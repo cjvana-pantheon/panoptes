@@ -1,0 +1,1178 @@
+import { spawnSync } from 'node:child_process';
+import {
+  closeSync,
+  copyFileSync,
+  existsSync,
+  fstatSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { PassThrough, Writable } from 'node:stream';
+import { parseEnv } from 'node:util';
+import { afterEach, describe, expect, it } from 'vitest';
+import { configuredFeeds } from '../apps/worker/src/providers/settings.js';
+import {
+  bareMetalInstallHints,
+  createPrompter,
+  detectRuntime,
+  parseWizardArgs,
+  renderBareMetalServiceTemplates,
+  renderLinuxAutoupdateUnits,
+  renderLinuxBackupUnits,
+  renderMacLaunchAgentAutoupdate,
+  renderMacLaunchAgentBackup,
+  renderMcpQuickstartConfig,
+  renderReverseProxySnippet,
+  runDailyBackup,
+  runWizard,
+  validateNucleiHosts,
+  type ExecSyncFn,
+  type ExecSyncResult,
+} from './install-wizard.mjs';
+
+const REPO_ROOT = resolve(import.meta.dirname, '..');
+const POSIX = process.platform !== 'win32';
+const HAS_DOCKER = spawnSync('docker', ['compose', 'version'], { encoding: 'utf8' }).status === 0;
+const HAS_SHELLCHECK = spawnSync('shellcheck', ['--version'], { encoding: 'utf8' }).status === 0;
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix = 'panoptes-wizard-test-'): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function readFileWithMode(filePath: string): { content: string; mode: number } {
+  const fd = openSync(filePath, 'r');
+  try {
+    const mode = fstatSync(fd).mode & 0o777;
+    const content = readFileSync(fd, 'utf8');
+    return { content, mode };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function stageComposeFiles(targetDir: string): void {
+  for (const name of ['docker-compose.yml', 'compose.access.yaml', 'compose.models.yaml']) {
+    copyFileSync(join(REPO_ROOT, name), join(targetDir, name));
+  }
+}
+
+function captureOutput(): { stream: Writable; text: () => string } {
+  const chunks: string[] = [];
+  const stream = new Writable({
+    write(chunk, _encoding, callback) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk));
+      callback();
+    },
+  });
+  return { stream, text: () => chunks.join('') };
+}
+
+function scriptedInput(lines: string[]): PassThrough {
+  const stream = new PassThrough();
+  stream.end(lines.join('\n') + '\n');
+  return stream;
+}
+
+function okExec(stdout = ''): ExecSyncResult {
+  return { status: 0, stdout, stderr: '' };
+}
+
+function failExec(stderr = 'unavailable', status = 1): ExecSyncResult {
+  return { status, stdout: '', stderr };
+}
+
+function dockerComposeConfigExec(cwd?: string): ExecSyncFn {
+  return (file, args, options) => {
+    if (file === 'docker' && args[0] === '--version') return okExec('Docker version 27.0.0');
+    if (file === 'docker' && args[0] === 'compose' && args[1] === 'version')
+      return okExec('Docker Compose version v2.30.0');
+    if (file === 'docker' && args[0] === 'info') return okExec('27.0.0');
+    if (file === 'docker' && args[0] === 'compose' && args.includes('config')) {
+      if (!HAS_DOCKER) return okExec('');
+      const real = spawnSync('docker', args, {
+        cwd: options?.cwd ?? cwd,
+        encoding: 'utf8',
+        timeout: 20_000,
+      });
+      return {
+        status: real.status ?? 1,
+        stdout: real.stdout ?? '',
+        stderr: real.stderr ?? '',
+      };
+    }
+    return failExec(`unexpected command: ${file} ${args.join(' ')}`);
+  };
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('runtime detection priority', () => {
+  it('prefers docker when docker compose and docker info succeed', () => {
+    const exec: ExecSyncFn = (file, args) => {
+      if (file === 'docker' && args[0] === '--version') return okExec('Docker version 27.2.0');
+      if (file === 'docker' && args[0] === 'compose') return okExec('Docker Compose v2.29.0');
+      if (file === 'docker' && args[0] === 'info') return okExec('27.2.0');
+      if (file === 'podman') return okExec('podman 5.0');
+      return failExec();
+    };
+    const detected = detectRuntime({ exec });
+    expect(detected.mode).toBe('docker');
+    expect(detected.composeBinary).toBe('docker');
+    expect(detected.composeArgs).toEqual(['compose']);
+    expect(detected.diagnostics).toEqual([]);
+  });
+
+  it('falls back to podman when docker daemon is unreachable', () => {
+    const exec: ExecSyncFn = (file, args) => {
+      if (file === 'docker' && args[0] === '--version') return okExec('Docker version 27.2.0');
+      if (file === 'docker' && args[0] === 'compose') return okExec('Docker Compose v2.29.0');
+      if (file === 'docker' && args[0] === 'info')
+        return failExec('Cannot connect to the Docker daemon');
+      if (file === 'podman' && args[0] === '--version') return okExec('podman version 5.2.0');
+      if (file === 'podman' && args[0] === 'info') return okExec('rootless: true');
+      if (file === 'podman' && args[0] === 'compose') return okExec('podman compose 1.2');
+      return failExec();
+    };
+    const detected = detectRuntime({ exec });
+    expect(detected.mode).toBe('podman');
+    expect(detected.composeBinary).toBe('podman');
+    expect(detected.composeArgs).toEqual(['compose']);
+    expect(detected.rootless).toBe(true);
+    expect(detected.diagnostics).toHaveLength(1);
+    expect(detected.diagnostics[0]?.runtime).toBe('docker');
+  });
+
+  it('supports standalone podman-compose when podman compose plugin is absent', () => {
+    const exec: ExecSyncFn = (file, args) => {
+      if (file === 'podman' && args[0] === '--version') return okExec('podman version 5.1.0');
+      if (file === 'podman' && args[0] === 'info') return okExec('rootless: true');
+      if (file === 'podman' && args[0] === 'compose') return failExec('unknown command');
+      if (file === 'podman-compose' && args[0] === '--version')
+        return okExec('podman-compose 1.2.0');
+      return failExec();
+    };
+    const detected = detectRuntime({ exec });
+    expect(detected.mode).toBe('podman');
+    expect(detected.composeBinary).toBe('podman-compose');
+    expect(detected.composeArgs).toEqual([]);
+  });
+
+  it('falls back to nerdctl when docker and podman are unavailable', () => {
+    const exec: ExecSyncFn = (file, args) => {
+      if (file === 'nerdctl' && args[0] === '--version') return okExec('nerdctl version 2.0.0');
+      if (file === 'nerdctl' && args[0] === 'compose') return okExec('compose v2');
+      if (file === 'nerdctl' && args[0] === 'info') return okExec('Server Version: 2.0');
+      return failExec();
+    };
+    const detected = detectRuntime({ exec });
+    expect(detected.mode).toBe('nerdctl');
+    expect(detected.composeBinary).toBe('nerdctl');
+    expect(detected.composeArgs).toEqual(['compose']);
+  });
+
+  it('falls back to bare-metal with prerequisite checks and OS install hints', () => {
+    const exec: ExecSyncFn = (file) => {
+      if (file === 'node') return okExec('v24.3.0');
+      if (file === 'git') return okExec('git version 2.47.0');
+      return failExec();
+    };
+    const detected = detectRuntime({ exec, platform: 'darwin' });
+    expect(detected.mode).toBe('bare-metal');
+    expect(detected.bareMetal?.checks.node24.ok).toBe(true);
+    expect(detected.bareMetal?.checks.git.ok).toBe(true);
+    expect(detected.bareMetal?.checks.pnpm.ok).toBe(false);
+    expect(detected.bareMetal?.missing).toEqual(['pnpm', 'postgres']);
+    expect(detected.bareMetal?.installHint.command).toContain('brew install');
+    expect(bareMetalInstallHints('linux', 'ID=fedora').command).toContain('dnf install');
+    expect(bareMetalInstallHints('linux', 'ID=ubuntu').command).toContain('apt-get install');
+  });
+});
+
+describe('non-interactive flows, security invariants, and real compose validation', () => {
+  it('generates 0400 vault key, 0600 .env and compose.local.yaml, passes docker compose config -q, and preserves on re-run', async () => {
+    const dir = makeTempDir();
+    stageComposeFiles(dir);
+    const homeDir = makeTempDir('panoptes-home-');
+    const out = captureOutput();
+
+    const parsed = parseWizardArgs([
+      '--non-interactive',
+      '--yes',
+      '--dry-run',
+      '--dir',
+      dir,
+      '--mode',
+      'docker',
+      '--port',
+      '8080',
+      '--client-port',
+      '8081',
+      '--mcp-config',
+      '--daily-backup',
+      '--autoupdate',
+      'latest',
+    ]);
+    const result = await runWizard(parsed, {
+      output: out.stream,
+      env: { NO_COLOR: '1' },
+      platform: 'linux',
+      homeDir,
+      exec: dockerComposeConfigExec(dir),
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.doctor?.composeConfig).toBe('pass');
+    expect(result.doctor?.health).toBe('not_run');
+    expect(out.text()).not.toContain('\x1b[');
+
+    const vaultPath = join(dir, 'secrets', 'model-key-encryption.private');
+    const envPath = join(dir, '.env');
+    const overlayPath = join(dir, 'compose.local.yaml');
+    const mcpPath = join(dir, 'mcp-quickstart.json');
+
+    const vaultFile = readFileWithMode(vaultPath);
+    const vaultKey = vaultFile.content.trim();
+    expect(vaultKey).toMatch(/^[0-9a-f]{64}$/);
+    const envFile = readFileWithMode(envPath);
+    const envText = envFile.content;
+    expect(envText).not.toContain(vaultKey);
+    expect(out.text()).not.toContain(vaultKey);
+
+    const envMap = parseEnv(envText);
+    expect(envMap.PANOPTES_PORT).toBe('8080');
+    expect(envMap.PANOPTES_CLIENT_PORT).toBe('8081');
+    expect(envMap.PANOPTES_PUBLIC_URL).toBe('http://127.0.0.1:8080');
+    expect(envMap.PANOPTES_USAGE_ENABLED).toBe('false');
+    expect(envMap.POSTGRES_PASSWORD).toMatch(/^[A-Za-z0-9_-]{32}$/);
+    expect(envMap.PANOPTES_APP_DB_PASSWORD).toMatch(/^[A-Za-z0-9_-]{32}$/);
+    expect(envMap.PANOPTES_SCANNER_DB_PASSWORD).toMatch(/^[A-Za-z0-9_-]{32}$/);
+    expect(envMap.PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE).toBe('');
+    expect(out.text()).not.toContain(envMap.POSTGRES_PASSWORD ?? 'never');
+
+    const overlayFile = readFileWithMode(overlayPath);
+    const mcpFile = readFileWithMode(mcpPath);
+    if (POSIX) {
+      expect(statSync(dir).mode & 0o777).toBe(0o700);
+      expect(statSync(join(dir, 'secrets')).mode & 0o777).toBe(0o700);
+      expect(vaultFile.mode).toBe(0o400);
+      expect(envFile.mode).toBe(0o600);
+      expect(overlayFile.mode).toBe(0o600);
+      expect(mcpFile.mode).toBe(0o600);
+    }
+
+    const mcpDoc = JSON.parse(mcpFile.content) as {
+      endpoint: string;
+      claudeCode: { command: string };
+    };
+    expect(mcpDoc.endpoint).toBe('http://127.0.0.1:8080/mcp');
+    expect(mcpDoc.claudeCode.command).toContain('<PASTE_TOKEN_FROM_/tokens>');
+
+    // Idempotent re-run must preserve existing vault key, .env, and compose.local.yaml byte-for-byte.
+    const originalOverlay = overlayFile.content;
+    const out2 = captureOutput();
+    const rerun = await runWizard(
+      parseWizardArgs([
+        '--non-interactive',
+        '--yes',
+        '--dry-run',
+        '--dir',
+        dir,
+        '--mode',
+        'docker',
+      ]),
+      {
+        output: out2.stream,
+        env: { NO_COLOR: '1' },
+        platform: 'linux',
+        homeDir,
+        exec: dockerComposeConfigExec(dir),
+      }
+    );
+    expect(rerun.exitCode).toBe(0);
+    expect(rerun.files?.['secrets/model-key-encryption.private']).toBe('preserved');
+    expect(rerun.files?.['.env']).toBe('preserved');
+    expect(rerun.files?.['compose.local.yaml']).toBe('preserved');
+    expect(readFileSync(vaultPath, 'utf8').trim()).toBe(vaultKey);
+    expect(readFileSync(envPath, 'utf8')).toBe(envText);
+    expect(readFileSync(overlayPath, 'utf8')).toBe(originalOverlay);
+  });
+
+  it('refuses symlink at .env without modifying target', async () => {
+    const dir = makeTempDir();
+    const outside = join(dir, 'outside.txt');
+    writeFileSync(outside, 'keep-me', { mode: 0o600 });
+    symlinkSync(outside, join(dir, '.env'));
+
+    await expect(
+      runWizard(
+        parseWizardArgs([
+          '--non-interactive',
+          '--yes',
+          '--dry-run',
+          '--dir',
+          dir,
+          '--mode',
+          'bare-metal',
+        ]),
+        { output: captureOutput().stream, env: { NO_COLOR: '1' } }
+      )
+    ).rejects.toThrow('regular file');
+    expect(readFileSync(outside, 'utf8')).toBe('keep-me');
+  });
+
+  it('supports Podman and Bare-Metal modes cleanly', async () => {
+    const podmanDir = makeTempDir('panoptes-podman-');
+    stageComposeFiles(podmanDir);
+    const invoked: string[] = [];
+    const podmanExec: ExecSyncFn = (file, args) => {
+      invoked.push(`${file} ${args.join(' ')}`);
+      if (file === 'podman' && args[0] === '--version') return okExec('podman 5.2');
+      if (file === 'podman' && args[0] === 'info') return okExec('rootless: true');
+      if (file === 'podman' && args[0] === 'compose' && args[1] === 'version')
+        return failExec('no plugin');
+      if (file === 'podman-compose') return okExec('ok');
+      return failExec();
+    };
+    const podmanRes = await runWizard(
+      parseWizardArgs([
+        '--non-interactive',
+        '--yes',
+        '--dry-run',
+        '--dir',
+        podmanDir,
+        '--mode',
+        'podman',
+      ]),
+      { output: captureOutput().stream, env: { NO_COLOR: '1' }, exec: podmanExec }
+    );
+    expect(podmanRes.exitCode).toBe(0);
+    expect(podmanRes.mode).toBe('podman');
+    expect(invoked.some((cmd) => cmd.startsWith('podman-compose -f docker-compose.yml'))).toBe(
+      true
+    );
+
+    const bmDir = makeTempDir('panoptes-baremetal-');
+    const bmRes = await runWizard(
+      parseWizardArgs([
+        '--non-interactive',
+        '--yes',
+        '--dry-run',
+        '--dir',
+        bmDir,
+        '--mode',
+        'bare-metal',
+        '--enable-scanner',
+      ]),
+      { output: captureOutput().stream, env: { NO_COLOR: '1' }, platform: 'linux' }
+    );
+    expect(bmRes.exitCode).toBe(0);
+    expect(bmRes.mode).toBe('bare-metal');
+    expect(existsSync(join(bmDir, 'compose.local.yaml'))).toBe(false);
+    expect(existsSync(join(bmDir, 'services', 'panoptes-api.service'))).toBe(true);
+    expect(existsSync(join(bmDir, 'services', 'panoptes-worker.service'))).toBe(true);
+    expect(existsSync(join(bmDir, 'services', 'panoptes-scanner.service'))).toBe(true);
+    const bmEnv = parseEnv(readFileSync(join(bmDir, '.env'), 'utf8'));
+    expect(bmEnv.PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE).toBe(
+      join(bmDir, 'secrets', 'model-key-encryption.private')
+    );
+    const macTemplates = renderBareMetalServiceTemplates({
+      installDir: bmDir,
+      platform: 'darwin',
+      includeScanner: true,
+    });
+    expect(Object.keys(macTemplates).sort()).toEqual([
+      'io.eventools.panoptes.api.plist',
+      'io.eventools.panoptes.scanner.plist',
+      'io.eventools.panoptes.worker.plist',
+    ]);
+  });
+
+  it('configures Interactive Demo Sandbox with PANOPTES_DEMO_SEED=true and skips credentials', async () => {
+    const dir = makeTempDir('panoptes-demo-');
+    stageComposeFiles(dir);
+    const out = captureOutput();
+    const res = await runWizard(
+      parseWizardArgs([
+        '--non-interactive',
+        '--yes',
+        '--dry-run',
+        '--demo',
+        '--dir',
+        dir,
+        '--mode',
+        'docker',
+      ]),
+      {
+        output: out.stream,
+        env: { NO_COLOR: '1' },
+        exec: dockerComposeConfigExec(dir),
+      }
+    );
+    expect(res.exitCode).toBe(0);
+    expect(res.demo).toBe(true);
+    expect(res.doctor?.composeConfig).toBe('pass');
+    const envMap = parseEnv(readFileSync(join(dir, '.env'), 'utf8'));
+    expect(envMap.PANOPTES_DEMO_SEED).toBe('true');
+    expect(readFileSync(join(dir, 'compose.local.yaml'), 'utf8')).toContain(
+      'PANOPTES_DEMO_SEED: "true"'
+    );
+    expect(existsSync(join(dir, 'worker.env'))).toBe(false);
+  });
+
+  it('verifies live launch and /healthz pass and fail doctor states', async () => {
+    const dir = makeTempDir('panoptes-live-');
+    stageComposeFiles(dir);
+    const cmds: string[] = [];
+    const exec: ExecSyncFn = (file, args) => {
+      cmds.push(`${file} ${args.join(' ')}`);
+      return okExec('ok');
+    };
+    const okFetch = (() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ ok: true, migrations: ['0001.sql', '0067.sql'] }), {
+          status: 200,
+        })
+      )) as unknown as typeof fetch;
+
+    const okResult = await runWizard(
+      parseWizardArgs([
+        '--non-interactive',
+        '--yes',
+        '--no-service-enable',
+        '--dir',
+        dir,
+        '--mode',
+        'docker',
+      ]),
+      {
+        output: captureOutput().stream,
+        env: { NO_COLOR: '1' },
+        exec,
+        fetch: okFetch,
+        sleep: () => Promise.resolve(),
+      }
+    );
+    expect(okResult.exitCode).toBe(0);
+    expect(okResult.doctor?.health).toBe('pass');
+    expect(cmds.some((c) => c.includes('pull'))).toBe(true);
+    expect(cmds.some((c) => c.includes('up -d --wait'))).toBe(true);
+
+    const failDir = makeTempDir('panoptes-fail-');
+    stageComposeFiles(failDir);
+    let clock = 0;
+    const failFetch = (() =>
+      Promise.resolve(new Response('down', { status: 503 }))) as unknown as typeof fetch;
+    const failResult = await runWizard(
+      parseWizardArgs([
+        '--non-interactive',
+        '--yes',
+        '--no-service-enable',
+        '--dir',
+        failDir,
+        '--mode',
+        'docker',
+      ]),
+      {
+        output: captureOutput().stream,
+        env: { NO_COLOR: '1' },
+        exec,
+        fetch: failFetch,
+        sleep: () => {
+          clock += 70_000;
+          return Promise.resolve();
+        },
+        nowMs: () => clock,
+      }
+    );
+    expect(failResult.exitCode).toBe(1);
+    expect(failResult.doctor?.health).toBe('fail');
+  });
+});
+
+describe('passive Nuclei opt-in (default OFF vs ON with validated hosts)', () => {
+  it('keeps passive Nuclei strictly off by default when scanner suite is enabled', async () => {
+    const dir = makeTempDir('panoptes-nuclei-off-');
+    stageComposeFiles(dir);
+    const res = await runWizard(
+      parseWizardArgs([
+        '--non-interactive',
+        '--yes',
+        '--dry-run',
+        '--dir',
+        dir,
+        '--mode',
+        'docker',
+        '--enable-scanner',
+      ]),
+      { output: captureOutput().stream, env: { NO_COLOR: '1' }, exec: dockerComposeConfigExec(dir) }
+    );
+    expect(res.exitCode).toBe(0);
+    expect(res.scannerEnabled).toBe(true);
+    expect(res.nucleiPassive).toBe(false);
+    expect(res.doctor?.composeConfig).toBe('pass');
+    const scannerEnv = parseEnv(readFileSync(join(dir, 'scanner.env'), 'utf8'));
+    expect(scannerEnv.PANOPTES_SCANNER_NUCLEI_PASSIVE_ENABLED).toBe('false');
+    expect(scannerEnv.PANOPTES_SCANNER_NUCLEI_HOSTS).toBe('');
+    expect(scannerEnv.PANOPTES_SCANNER_CODE_ENABLED).toBe('true');
+    expect(scannerEnv.PANOPTES_SCANNER_PQC_ENABLED).toBe('true');
+  });
+
+  it('enables passive Nuclei only with validated owned public hostnames and validates compose', async () => {
+    const dir = makeTempDir('panoptes-nuclei-on-');
+    stageComposeFiles(dir);
+    const res = await runWizard(
+      parseWizardArgs([
+        '--non-interactive',
+        '--yes',
+        '--dry-run',
+        '--dir',
+        dir,
+        '--mode',
+        'docker',
+        '--enable-scanner',
+        '--enable-nuclei-passive',
+        '--nuclei-hosts=App.Example.com, *.example.com',
+      ]),
+      { output: captureOutput().stream, env: { NO_COLOR: '1' }, exec: dockerComposeConfigExec(dir) }
+    );
+    expect(res.exitCode).toBe(0);
+    expect(res.nucleiPassive).toBe(true);
+    expect(res.nucleiHosts).toEqual(['app.example.com', '*.example.com']);
+    expect(res.doctor?.composeConfig).toBe('pass');
+    const scannerEnv = parseEnv(readFileSync(join(dir, 'scanner.env'), 'utf8'));
+    expect(scannerEnv.PANOPTES_SCANNER_NUCLEI_PASSIVE_ENABLED).toBe('true');
+    expect(scannerEnv.PANOPTES_SCANNER_NUCLEI_HOSTS).toBe('app.example.com,*.example.com');
+  });
+
+  it('rejects empty, IP literal, loopback, and local/internal hosts for passive Nuclei', () => {
+    expect(() => parseWizardArgs(['--non-interactive', '--enable-nuclei-passive'])).toThrow(
+      '--nuclei-hosts'
+    );
+    for (const bad of [
+      '',
+      '127.0.0.1',
+      '169.254.169.254',
+      'localhost',
+      'api.localhost',
+      'desk.local',
+      'db.internal',
+      'https://app.example.com',
+    ]) {
+      expect(() => validateNucleiHosts(bad), bad).toThrow();
+    }
+  });
+});
+
+describe('Access, OIDC SSO, reverse proxy, and MCP quick-config', () => {
+  it('configures Cloudflare Access with compose.access.yaml and validates with docker compose config -q', async () => {
+    const dir = makeTempDir('panoptes-access-');
+    stageComposeFiles(dir);
+    const aud = 'a'.repeat(64);
+    const res = await runWizard(
+      parseWizardArgs([
+        '--non-interactive',
+        '--yes',
+        '--dry-run',
+        '--dir',
+        dir,
+        '--mode',
+        'docker',
+        '--access-mode',
+        'cloudflare-access',
+        '--public-url',
+        'https://desk.example.com',
+        '--cf-team',
+        'acme-team.cloudflareaccess.com',
+        '--cf-aud',
+        aud,
+        '--cf-emails',
+        'owner@example.com',
+        '--mcp-config',
+      ]),
+      { output: captureOutput().stream, env: { NO_COLOR: '1' }, exec: dockerComposeConfigExec(dir) }
+    );
+    expect(res.exitCode).toBe(0);
+    expect(res.doctor?.composeConfig).toBe('pass');
+    expect(res.mcpUrl).toBe('http://127.0.0.1:8081/mcp');
+    const envMap = parseEnv(readFileSync(join(dir, '.env'), 'utf8'));
+    expect(envMap.COMPOSE_FILE).toBe('docker-compose.yml:compose.access.yaml:compose.local.yaml');
+    expect(envMap.PANOPTES_ACCESS_ISSUER).toBe('https://acme-team.cloudflareaccess.com');
+    expect(envMap.PANOPTES_ACCESS_AUDIENCE).toBe(aud);
+    expect(envMap.PANOPTES_CLOUDFLARE_ACCESS_TEAM).toBe('acme-team.cloudflareaccess.com');
+    expect(envMap.PANOPTES_CLOUDFLARE_ACCESS_AUD).toBe(aud);
+  });
+
+  it('configures Standard OIDC SSO keeping client secret strictly in 0400 file and never in .env', async () => {
+    const dir = makeTempDir('panoptes-oidc-');
+    stageComposeFiles(dir);
+    const srcSecret = join(makeTempDir('panoptes-oidc-src-'), 'oidc.secret');
+    const syntheticOidcSecret = 'oidc-synthetic-secret-value-987654321';
+    writeFileSync(srcSecret, syntheticOidcSecret + '\n', { mode: 0o600 });
+
+    const out = captureOutput();
+    const res = await runWizard(
+      parseWizardArgs([
+        '--non-interactive',
+        '--yes',
+        '--dry-run',
+        '--dir',
+        dir,
+        '--mode',
+        'docker',
+        '--access-mode',
+        'oidc',
+        '--public-url',
+        'https://desk.example.com',
+        '--oidc-issuer',
+        'https://id.example.com',
+        '--oidc-client-id',
+        'panoptes-web',
+        '--oidc-secret-file',
+        srcSecret,
+        '--oidc-allowed-domains',
+        'example.com',
+        '--oidc-label',
+        'Okta SSO',
+      ]),
+      { output: out.stream, env: { NO_COLOR: '1' }, exec: dockerComposeConfigExec(dir) }
+    );
+    expect(res.exitCode).toBe(0);
+    expect(res.doctor?.composeConfig).toBe('pass');
+
+    const envText = readFileSync(join(dir, '.env'), 'utf8');
+    expect(envText).not.toContain(syntheticOidcSecret);
+    expect(out.text()).not.toContain(syntheticOidcSecret);
+    const envMap = parseEnv(envText);
+    expect(envMap.PANOPTES_OIDC_ENABLED).toBe('true');
+    expect(envMap.PANOPTES_OIDC_ISSUER).toBe('https://id.example.com');
+    expect(envMap.PANOPTES_OIDC_CLIENT_ID).toBe('panoptes-web');
+    expect(envMap.PANOPTES_OIDC_ALLOWED_DOMAINS).toBe('example.com');
+    expect(envMap.PANOPTES_OIDC_LABEL).toBe('Okta SSO');
+
+    const secretDest = join(dir, 'secrets', 'oidc-client-secret.private');
+    const oidcSecretFile = readFileWithMode(secretDest);
+    expect(oidcSecretFile.content.trim()).toBe(syntheticOidcSecret);
+    if (POSIX) expect(oidcSecretFile.mode).toBe(0o400);
+
+    const overlay = readFileSync(join(dir, 'compose.local.yaml'), 'utf8');
+    expect(overlay).toContain(
+      'PANOPTES_OIDC_CLIENT_SECRET_FILE: "/run/secrets/oidc_client_secret"'
+    );
+    expect(overlay).toContain('file: "./secrets/oidc-client-secret.private"');
+  });
+
+  it('renders Caddy, Nginx, Traefik snippets and redacted MCP quick-config', () => {
+    expect(
+      renderReverseProxySnippet({
+        proxyType: 'caddy',
+        publicUrl: 'https://desk.example.com',
+        port: 8080,
+      })
+    ).toContain('reverse_proxy 127.0.0.1:8080');
+    expect(
+      renderReverseProxySnippet({
+        proxyType: 'nginx',
+        publicUrl: 'https://desk.example.com',
+        port: 8080,
+      })
+    ).toContain('proxy_pass http://127.0.0.1:8080');
+    expect(
+      renderReverseProxySnippet({
+        proxyType: 'traefik',
+        publicUrl: 'https://desk.example.com',
+        port: 8080,
+      })
+    ).toContain('http://127.0.0.1:8080');
+    const mcp = JSON.parse(renderMcpQuickstartConfig({ mcpUrl: 'http://127.0.0.1:8081/mcp' })) as {
+      claudeCode: unknown;
+      codex: unknown;
+      cursor: unknown;
+      antigravity: unknown;
+    };
+    expect(mcp).toHaveProperty('claudeCode');
+    expect(mcp).toHaveProperty('codex');
+    expect(mcp).toHaveProperty('cursor');
+    expect(mcp).toHaveProperty('antigravity');
+  });
+});
+
+describe('interactive TTY flows: masked secrets, AI providers, and Cloud/SCM/Netlify providers', () => {
+  it('masks raw-mode TTY secret input with asterisks and supports backspace without echoing plaintext', async () => {
+    const fakeTty = new PassThrough() as PassThrough & {
+      isTTY?: boolean;
+      setRawMode?: (mode: boolean) => void;
+    };
+    const rawModes: boolean[] = [];
+    fakeTty.isTTY = true;
+    fakeTty.setRawMode = (mode: boolean) => {
+      rawModes.push(mode);
+    };
+    const out = captureOutput();
+    const prompter = createPrompter(fakeTty, out.stream);
+    const pending = prompter.askSecret('API key');
+    fakeTty.write('sk-ant-abX\x7fcd\r');
+    const secret = await pending;
+    prompter.close();
+
+    expect(secret).toBe('sk-ant-abcd');
+    expect(rawModes).toEqual([true, false]);
+    expect(out.text()).not.toContain('sk-ant-abcd');
+    expect(out.text()).toContain('*');
+  });
+
+  it('runs full interactive wizard configuring scanner + passive Nuclei + OpenRouter + AWS/GCP/Azure/Cloudflare/GitHub/Netlify', async () => {
+    const dir = makeTempDir('panoptes-interactive-');
+    stageComposeFiles(dir);
+    const saSrcDir = makeTempDir('panoptes-sa-src-');
+    const gcpSaSrc = join(saSrcDir, 'gcp-sa.json');
+    writeFileSync(
+      gcpSaSrc,
+      JSON.stringify({
+        client_email: 'scanner@acme-prod-123.iam.gserviceaccount.com',
+        private_key: '-----BEGIN PRIVATE KEY-----\nSYNTHETIC\n-----END PRIVATE KEY-----\n',
+      }),
+      { mode: 0o600 }
+    );
+
+    const syntheticOpenRouterKey = 'sk-or-v1-' + 'a'.repeat(64);
+    const syntheticAwsSecret = 'syntheticAwsSecretKey1234567890abcd';
+    const syntheticAzureSecret = 'synthetic-azure-client-secret-987654';
+    const syntheticCfToken = 'cf-synthetic-readonly-token-123456';
+    const syntheticGhToken = 'ghp_syntheticReadOnlyToken1234567890';
+    const syntheticNetlifyToken = 'nfp_syntheticNetlifyToken1234567890';
+    const tenantUuid = '11111111-2222-4333-8444-555555555555';
+    const subUuid = '22222222-3333-4444-8555-666666666666';
+    const clientUuid = '33333333-4444-4555-8666-777777777777';
+    const netlifySiteUuid = '44444444-5555-4666-8777-888888888888';
+
+    const answers = [
+      // Step 1: profile=1 (prod), mode=1 (docker), dir, port, clientPort, dbPort
+      '1',
+      '1',
+      dir,
+      '8080',
+      '8081',
+      '55432',
+      // Step 2: scanner=2 (full 10-engine), passive nuclei=y, hosts, access=1 (localhost)
+      '2',
+      'y',
+      'app.example.com,api.example.com',
+      '1',
+      // Step 3: AI=2 (openrouter), masked key, dailyCap, monthlyCap, ZDR=y
+      '2',
+      syntheticOpenRouterKey,
+      '15',
+      '75',
+      'y',
+      // Step 4: Provider menu loop:
+      // [1] AWS
+      '1',
+      '123456789012',
+      'us-east-1',
+      'AKIAIOSFODNN7EXAMPLE',
+      syntheticAwsSecret,
+      'acme-audit-bucket',
+      // [2] GCP (option 1: SA JSON file)
+      '2',
+      'acme-prod-123',
+      '1',
+      gcpSaSrc,
+      // [3] Azure / Entra ID
+      '3',
+      tenantUuid,
+      subUuid,
+      clientUuid,
+      syntheticAzureSecret,
+      // [4] Cloudflare
+      '4',
+      '0123456789abcdef0123456789abcdef',
+      syntheticCfToken,
+      // [5] GitHub
+      '5',
+      'demo/api-service',
+      syntheticGhToken,
+      // [6] Netlify + hosted drift hosts
+      '6',
+      `Main=${netlifySiteUuid}`,
+      syntheticNetlifyToken,
+      'web.example.com',
+      // [0] Done
+      '0',
+      // Step 5: autoupdate=3 (nightly), dailyBackup=y, mcpConfig=y
+      '3',
+      'y',
+      'y',
+    ];
+
+    const out = captureOutput();
+    const res = await runWizard(parseWizardArgs(['--dry-run', '--dir', dir]), {
+      input: scriptedInput(answers),
+      output: out.stream,
+      env: { NO_COLOR: '1' },
+      platform: 'linux',
+      homeDir: makeTempDir('panoptes-home-'),
+      exec: dockerComposeConfigExec(dir),
+    });
+
+    expect(res.exitCode).toBe(0);
+    expect(res.channel).toBe('nightly');
+    expect(res.autoupdate).toBe('nightly');
+    expect(res.scannerEnabled).toBe(true);
+    expect(res.nucleiPassive).toBe(true);
+    expect(res.aiProvider).toBe('openrouter');
+    expect(res.dailyCapUsd).toBe(15);
+    expect(res.monthlyCapUsd).toBe(75);
+    expect(res.doctor?.composeConfig).toBe('pass');
+
+    // Verify ZERO secrets leaked into stdout or .env!
+    const stdoutText = out.text();
+    const envText = readFileSync(join(dir, '.env'), 'utf8');
+    for (const secret of [
+      syntheticOpenRouterKey,
+      syntheticAwsSecret,
+      syntheticAzureSecret,
+      syntheticCfToken,
+      syntheticGhToken,
+      syntheticNetlifyToken,
+    ]) {
+      expect(stdoutText).not.toContain(secret);
+      expect(envText).not.toContain(secret);
+    }
+
+    // Verify 0400 secret files created
+    const openrouterPath = join(dir, 'secrets', 'openrouter.key');
+    const ghSecretPath = join(dir, 'secrets', 'scanner-github-token.private');
+    const gcpSaDest = join(dir, 'secrets', 'gcp-sa.json');
+    const awsCredsDest = join(dir, 'secrets', 'aws-creds.json');
+    const azureCredsDest = join(dir, 'secrets', 'azure-creds.json');
+    const secretContents = new Map<string, string>();
+    for (const path of [openrouterPath, ghSecretPath, gcpSaDest, awsCredsDest, azureCredsDest]) {
+      const file = readFileWithMode(path);
+      if (POSIX) expect(file.mode, path).toBe(0o400);
+      secretContents.set(path, file.content);
+    }
+    expect(secretContents.get(openrouterPath)?.trim()).toBe(syntheticOpenRouterKey);
+    expect(secretContents.get(ghSecretPath)?.trim()).toBe(syntheticGhToken);
+
+    // Verify scanner.env has passive Nuclei + Netlify hosted drift hosts
+    const scannerEnv = parseEnv(readFileSync(join(dir, 'scanner.env'), 'utf8'));
+    expect(scannerEnv.PANOPTES_SCANNER_NUCLEI_PASSIVE_ENABLED).toBe('true');
+    expect(scannerEnv.PANOPTES_SCANNER_NUCLEI_HOSTS).toBe('app.example.com,api.example.com');
+    expect(scannerEnv.PANOPTES_SCANNER_HOSTED_DRIFT_ENABLED).toBe('true');
+    expect(scannerEnv.PANOPTES_SCANNER_HOSTED_DRIFT_HOSTS).toBe('web.example.com');
+
+    // Verify generated worker.env passes the REAL Panoptes worker provider settings parser!
+    const workerEnvPath = join(dir, 'worker.env');
+    const workerEnvFile = readFileWithMode(workerEnvPath);
+    if (POSIX) expect(workerEnvFile.mode).toBe(0o600);
+    const workerEnv = parseEnv(workerEnvFile.content);
+    const feeds = configuredFeeds({
+      ...workerEnv,
+      // Container mounts ./secrets/gcp-sa.json at /run/secrets/gcp_sa; point to host path for unit parse check.
+      PANOPTES_PROVIDER_GCP_SA_FILE: gcpSaDest,
+    });
+    for (const provider of ['aws', 'gcp', 'azure', 'cloudflare', 'github', 'netlify'] as const) {
+      const matched = feeds.filter((f) => f.provider === provider);
+      expect(matched.length, provider).toBeGreaterThan(0);
+      expect(
+        matched.every((f) => f.configured === true),
+        provider
+      ).toBe(true);
+    }
+  });
+});
+
+describe('auto-update, daily backup units (Linux systemd + macOS launchd), and retention pruning', () => {
+  it('renders hardened Linux systemd auto-update and daily backup unit pairs', () => {
+    const au = renderLinuxAutoupdateUnits({
+      installDir: '/home/operator/.local/share/panoptes',
+      channel: 'latest',
+      port: 8080,
+      nodePath: '/usr/bin/node',
+    });
+    expect(au.service).toContain('UMask=0077');
+    expect(au.service).toContain('NoNewPrivileges=yes');
+    expect(au.service).toContain(
+      'scripts/autoupdate.mjs --compose-dir /home/operator/.local/share/panoptes --channel latest'
+    );
+    expect(au.timer).toContain('OnUnitActiveSec=15min');
+    expect(au.timer).toContain('Unit=panoptes-autoupdate.service');
+
+    const bk = renderLinuxBackupUnits({
+      installDir: '/home/operator/.local/share/panoptes',
+      retainDays: 14,
+      nodePath: '/usr/bin/node',
+    });
+    expect(bk.service).toContain(
+      '--run-daily-backup --dir /home/operator/.local/share/panoptes --retain-days 14'
+    );
+    expect(bk.timer).toContain('OnCalendar=daily');
+    expect(bk.timer).toContain('Unit=panoptes-backup.service');
+  });
+
+  it('renders valid macOS LaunchAgent plists with XML escaping', () => {
+    const auPlist = renderMacLaunchAgentAutoupdate({
+      installDir: '/Users/demo/.local/share/panoptes',
+      channel: 'nightly',
+      port: 8080,
+      nodePath: '/opt/homebrew/bin/node',
+    });
+    expect(auPlist).toContain('<string>io.eventools.panoptes.autoupdate</string>');
+    expect(auPlist).toContain('<key>StartInterval</key>\n  <integer>900</integer>');
+    expect(auPlist).toContain('<key>Umask</key>\n  <integer>63</integer>');
+    expect(auPlist).toContain('<string>nightly</string>');
+
+    const bkPlist = renderMacLaunchAgentBackup({
+      installDir: '/Users/demo/.local/share/panoptes',
+      retainDays: 14,
+      nodePath: '/opt/homebrew/bin/node',
+    });
+    expect(bkPlist).toContain('<string>io.eventools.panoptes.backup</string>');
+    expect(bkPlist).toContain('<string>--run-daily-backup</string>');
+    expect(bkPlist).toContain('<key>Hour</key>\n    <integer>3</integer>');
+  });
+
+  it('runs daily backup via argv exec and prunes archives older than retainDays', () => {
+    const dir = makeTempDir('panoptes-daily-backup-');
+    const dailyDir = join(dir, 'backups', 'daily');
+    mkdirSync(dailyDir, { recursive: true, mode: 0o700 });
+    const now = new Date('2026-12-20T03:15:00Z');
+    const oldFile = join(dailyDir, 'panoptes-daily-2026-11-01T03-15-00Z.desk.gz');
+    const recentFile = join(dailyDir, 'panoptes-daily-2026-12-15T03-15-00Z.desk.gz');
+    writeFileSync(oldFile, 'old');
+    writeFileSync(recentFile, 'recent');
+    const oldDate = new Date('2026-11-01T03:15:00Z');
+    const recentDate = new Date('2026-12-15T03:15:00Z');
+    utimesSync(oldFile, oldDate, oldDate);
+    utimesSync(recentFile, recentDate, recentDate);
+
+    const mockExec: ExecSyncFn = (_file, args) => {
+      const outFile = args[1];
+      if (outFile) {
+        writeFileSync(outFile, 'fresh-archive', { mode: 0o600 });
+        utimesSync(outFile, now, now);
+      }
+      return okExec('Backup saved');
+    };
+
+    const outcome = runDailyBackup(
+      { installDir: dir, retainDays: 14 },
+      { exec: mockExec, now: () => now }
+    );
+    expect(outcome.archivePath).toContain('panoptes-daily-');
+    expect(existsSync(outcome.archivePath)).toBe(true);
+    expect(existsSync(recentFile)).toBe(true);
+    expect(existsSync(oldFile)).toBe(false);
+    expect(outcome.pruned).toEqual([oldFile]);
+  });
+
+  it('writes macOS LaunchAgent plists during dry-run on darwin and prints launchctl load commands', async () => {
+    const dir = makeTempDir('panoptes-mac-');
+    stageComposeFiles(dir);
+    const out = captureOutput();
+    const res = await runWizard(
+      parseWizardArgs([
+        '--non-interactive',
+        '--yes',
+        '--dry-run',
+        '--dir',
+        dir,
+        '--mode',
+        'docker',
+        '--autoupdate',
+        'latest',
+        '--daily-backup',
+      ]),
+      {
+        output: out.stream,
+        env: { NO_COLOR: '1' },
+        platform: 'darwin',
+        homeDir: makeTempDir('panoptes-mac-home-'),
+        exec: dockerComposeConfigExec(dir),
+      }
+    );
+    expect(res.exitCode).toBe(0);
+    expect(res.autoupdateUnits?.[0]).toContain('io.eventools.panoptes.autoupdate.plist');
+    expect(res.backupUnits?.[0]).toContain('io.eventools.panoptes.backup.plist');
+    expect(existsSync(res.autoupdateUnits?.[0] ?? '')).toBe(true);
+    expect(existsSync(res.backupUnits?.[0] ?? '')).toBe(true);
+    expect(out.text()).toContain('launchctl load -w');
+  });
+});
+
+describe('install.sh syntax, shellcheck, end-to-end dry-run, and hygiene', () => {
+  it('passes sh -n and strict shellcheck with zero warnings', () => {
+    const syntax = spawnSync('sh', ['-n', join(REPO_ROOT, 'install.sh')], { encoding: 'utf8' });
+    expect(syntax.status, syntax.stderr).toBe(0);
+    if (POSIX) {
+      expect((statSync(join(REPO_ROOT, 'install.sh')).mode & 0o111) !== 0).toBe(true);
+    }
+    if (HAS_SHELLCHECK) {
+      const sc = spawnSync(
+        'shellcheck',
+        ['-s', 'sh', '-S', 'style', join(REPO_ROOT, 'install.sh')],
+        {
+          encoding: 'utf8',
+        }
+      );
+      expect(sc.status, sc.stdout + sc.stderr).toBe(0);
+    }
+  });
+
+  it('stages minimal runtime bundle and completes --non-interactive --dry-run from local checkout', () => {
+    const dir = makeTempDir('panoptes-sh-e2e-');
+    const result = spawnSync(
+      'sh',
+      [
+        join(REPO_ROOT, 'install.sh'),
+        '--non-interactive',
+        '--yes',
+        '--dry-run',
+        '--mode',
+        'bare-metal',
+        '--dir',
+        dir,
+        '--mcp-config',
+      ],
+      {
+        cwd: REPO_ROOT,
+        env: { ...process.env, NO_COLOR: '1' },
+        encoding: 'utf8',
+        timeout: 30_000,
+      }
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(existsSync(join(dir, 'docker-compose.yml'))).toBe(true);
+    expect(existsSync(join(dir, 'scripts', 'install-wizard.mjs'))).toBe(true);
+    expect(existsSync(join(dir, 'scripts', 'autoupdate.mjs'))).toBe(true);
+    expect(existsSync(join(dir, 'scripts', 'backup.mjs'))).toBe(true);
+    expect(existsSync(join(dir, 'scripts', 'restore.mjs'))).toBe(true);
+    expect(existsSync(join(dir, 'infra', 'systemd', 'panoptes-autoupdate.timer'))).toBe(true);
+    expect(existsSync(join(dir, 'mcp-quickstart.json'))).toBe(true);
+    const stagedVault = readFileWithMode(join(dir, 'secrets', 'model-key-encryption.private'));
+    const stagedEnv = readFileWithMode(join(dir, '.env'));
+    expect(stagedVault.content.trim()).toMatch(/^[0-9a-f]{64}$/);
+    expect(stagedEnv.content).toContain('PANOPTES_PORT=');
+    if (POSIX) {
+      expect(stagedVault.mode).toBe(0o400);
+      expect(stagedEnv.mode).toBe(0o600);
+    }
+  });
+
+  it.runIf(POSIX)(
+    'runs POSIX sh fallback cleanly when host has no Node.js 24 binary in PATH',
+    () => {
+      const dir = makeTempDir('panoptes-posix-fallback-');
+      const fakeBin = makeTempDir('panoptes-fakebin-');
+      // Stub docker that accepts `compose ... config -q`, `compose version`, and `info` with no node binary in PATH.
+      const fakeDocker = join(fakeBin, 'docker');
+      writeFileSync(
+        fakeDocker,
+        [
+          '#!/bin/sh',
+          'if [ "$1" = "compose" ] && [ "$2" = "version" ]; then echo "Docker Compose v2.30.0"; exit 0; fi',
+          'if [ "$1" = "info" ]; then echo "27.0.0"; exit 0; fi',
+          'if [ "$1" = "compose" ]; then exit 0; fi',
+          'exit 0',
+          '',
+        ].join('\n'),
+        { mode: 0o755 }
+      );
+      // Force Node < 24 so check_host_node24 deterministically triggers the POSIX fallback even if /usr/bin/node exists.
+      writeFileSync(join(fakeBin, 'node'), '#!/bin/sh\necho 20\n', { mode: 0o755 });
+      const minimalPath = `${fakeBin}:/usr/bin:/bin`;
+      const result = spawnSync(
+        '/bin/sh',
+        [
+          join(REPO_ROOT, 'install.sh'),
+          '--non-interactive',
+          '--yes',
+          '--dry-run',
+          '--mode',
+          'docker',
+          '--enable-scanner',
+          '--dir',
+          dir,
+        ],
+        {
+          cwd: REPO_ROOT,
+          env: { HOME: process.env.HOME ?? tmpdir(), PATH: minimalPath, NO_COLOR: '1' },
+          encoding: 'utf8',
+          timeout: 30_000,
+        }
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toContain('POSIX setup fallback');
+      const vaultPath = join(dir, 'secrets', 'model-key-encryption.private');
+      const envPath = join(dir, '.env');
+      const overlayPath = join(dir, 'compose.local.yaml');
+      const scannerEnvPath = join(dir, 'scanner.env');
+      const vaultFile = readFileWithMode(vaultPath);
+      const envFile = readFileWithMode(envPath);
+      const overlayFile = readFileWithMode(overlayPath);
+      const scannerEnvFile = readFileWithMode(scannerEnvPath);
+      expect(vaultFile.mode).toBe(0o400);
+      expect(envFile.mode).toBe(0o600);
+      expect(overlayFile.mode).toBe(0o600);
+      expect(scannerEnvFile.mode).toBe(0o600);
+      const vaultKey = vaultFile.content.trim();
+      expect(vaultKey).toMatch(/^[0-9a-f]{64}$/);
+      expect(envFile.content).not.toContain(vaultKey);
+      expect(parseEnv(scannerEnvFile.content).PANOPTES_SCANNER_NUCLEI_PASSIVE_ENABLED).toBe(
+        'false'
+      );
+      if (HAS_DOCKER) {
+        const validate = spawnSync(
+          'docker',
+          [
+            'compose',
+            '-f',
+            'docker-compose.yml',
+            '-f',
+            'compose.local.yaml',
+            '--profile',
+            'scanner',
+            'config',
+            '-q',
+          ],
+          { cwd: dir, encoding: 'utf8', timeout: 20_000 }
+        );
+        expect(validate.status, validate.stderr).toBe(0);
+      }
+    }
+  );
+
+  it('keeps install.sh and wizard files strictly ASCII-only with zero forbidden leak tokens', () => {
+    const forbidden = ['eventools' + '.io', 'ev' + 'sec', 'cj-' + 'vps'];
+    for (const rel of [
+      'install.sh',
+      'scripts/install-wizard.mjs',
+      'scripts/install-wizard.d.mts',
+    ]) {
+      const content = readFileSync(join(REPO_ROOT, rel), 'utf8');
+      const hasNonAscii = Array.from(content).some((ch) => (ch.codePointAt(0) ?? 0) > 0x7f);
+      expect(hasNonAscii, `${rel} contains non-ASCII`).toBe(false);
+      for (const token of forbidden) {
+        expect(content.toLowerCase().includes(token), `${rel} contains ${token}`).toBe(false);
+      }
+    }
+  });
+});

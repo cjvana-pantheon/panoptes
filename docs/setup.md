@@ -6,6 +6,94 @@ Use one installation for the internal team that shares these reports and inciden
 
 For an installation shared over HTTPS, follow [Shared desk](shared-access.md) before putting a hostname into service. The commands below start a local desk. Keep its ports on loopback.
 
+## One-line installer and interactive setup wizard
+
+Use the POSIX installer ([install.sh](../install.sh)) and zero-dependency Node.js 24 wizard ([scripts/install-wizard.mjs](../scripts/install-wizard.mjs), also runnable locally as `pnpm run install:wizard`) to stage and configure a self-hosted installation under `~/.local/share/panoptes` (`mode 0700`).
+
+### Run or inspect the installer
+
+Direct installation:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/eventools-io/panoptes/main/install.sh | sh
+```
+
+Verify-first download (inspect before running):
+
+```sh
+curl -fsSL -o install.sh https://raw.githubusercontent.com/eventools-io/panoptes/main/install.sh
+less install.sh
+sh install.sh
+```
+
+Non-interactive and preview flags:
+
+```sh
+# Validate generated configs without pulling images or starting services
+sh install.sh --non-interactive --yes --dry-run --dir "$HOME/.local/share/panoptes"
+
+# Interactive Demo Sandbox with synthetic data and zero external credentials
+sh install.sh --demo --yes
+
+# Enable the 10-engine scanner suite plus explicit opt-in passive Nuclei on owned hosts
+sh install.sh --non-interactive --yes --enable-scanner \
+  --enable-nuclei-passive --nuclei-hosts app.example.com,*.example.com \
+  --autoupdate latest --daily-backup --mcp-config
+```
+
+### Runtime auto-detection
+
+`install.sh` and `scripts/install-wizard.mjs` check container runtimes in priority order and verify that the daemon is reachable before selecting it:
+
+1. `docker` with `docker compose` (`docker info` reachable)
+2. `podman` with `podman compose` or standalone `podman-compose` (rootless-ready)
+3. `nerdctl` with `nerdctl compose` (Colima, Lima, or containerd)
+4. Bare-metal native fallback when no container runtime is reachable (or whenever `--mode bare-metal` is selected)
+
+When invoked over a pipe (`curl ... | sh`), `install.sh` re-attaches interactive input to `/dev/tty`. If the host does not have Node.js 24 installed, `install.sh` runs `scripts/install-wizard.mjs` inside `ghcr.io/eventools-io/panoptes/desk:<channel>` without mounting the container socket, or falls back to a POSIX `sh` setup flow while preserving the same `0400`/`0600` secret file boundaries.
+
+### Interactive wizard steps and security contract
+
+1. **Runtime, profile, and location:** Choose **Production / Self-Hosted** or **Interactive Demo Sandbox** (`--demo`, sets `PANOPTES_DEMO_SEED=true` and skips external credentials), confirm or override the runtime (`docker`, `podman`, `nerdctl`, or `bare-metal`), set the installation directory (`~/.local/share/panoptes`), browser loopback port (`127.0.0.1:8080`), private MCP/CLI loopback port (`127.0.0.1:8081`), and PostgreSQL loopback port (`127.0.0.1:55432`).
+2. **Scanner suite and access mode:**
+   - Choose **Standard Desk** (API, worker, and PostgreSQL 17 with zero outbound scanners) or **Full 10-Engine Security Suite** (enables OpenGrep, Gitleaks, Kingfisher, Trivy, Syft, OSV-Scanner, Zizmor, Actionlint, PQC, and Cloud/K8s/Host CIS in `0600` `scanner.env`).
+   - Passive Nuclei stays off by default (`PANOPTES_SCANNER_NUCLEI_PASSIVE_ENABLED=false`). When you explicitly opt in (`y` or `--enable-nuclei-passive`), the wizard requires non-empty owned public hostnames in `PANOPTES_SCANNER_NUCLEI_HOSTS` and rejects IP literals, loopback, and `.local`/`.internal` names.
+   - Select how operators reach Panoptes: **Localhost only**, **Cloudflare Access Zero Trust** (attaches [compose.access.yaml](../compose.access.yaml) and sets `PANOPTES_ACCESS_*` plus `PANOPTES_CLOUDFLARE_ACCESS_TEAM` / `PANOPTES_CLOUDFLARE_ACCESS_AUD`), **Standard OIDC SSO** (writes `PANOPTES_OIDC_*` non-secret settings and stores the client secret strictly in `0400` `secrets/oidc-client-secret.private`), or **Behind Reverse Proxy** (prints a hardened Caddy, Nginx, or Traefik snippet proxying only the browser listener).
+3. **Agent and AI model keys (optional):** The wizard automatically creates a fresh 32-byte AES-256-GCM host vault key at `secrets/model-key-encryption.private` (`mode 0400`) and mounts it read-only via `compose.local.yaml`. Optional provider keys (OpenRouter, Anthropic, OpenAI, Google Gemini, or local Ollama) are read with masked hidden TTY input, never echoed, never written into `.env`, and stored in `0400` `secrets/<provider>.key` mounted via `PANOPTES_<PROVIDER>_KEY_FILE=/run/secrets/...`. All AI features remain draft-only and off until enabled by an administrator.
+4. **Cloud, SCM, identity, and alert integrations (optional):** Repeatable menu (`[0] Done / skip`) writing read-only provider credentials strictly to `0600` `worker.env` and `0400` files under `secrets/`:
+   - **AWS** (`PANOPTES_PROVIDER_AWS_ACCOUNTS`, `PANOPTES_PROVIDER_AWS_ACCESS_KEY_ID`, `PANOPTES_PROVIDER_AWS_SECRET_ACCESS_KEY`, optional `PANOPTES_PROVIDER_AWS_S3_BUCKETS`, plus `0400` `secrets/aws-creds.json` for scanner CSPM)
+   - **GCP** (`PANOPTES_PROVIDER_GCP_PROJECTS` with Service Account JSON copied to `0400` `secrets/gcp-sa.json` or masked token)
+   - **Azure / Entra ID** (`PANOPTES_PROVIDER_AZURE_TENANTS`, `PANOPTES_PROVIDER_AZURE_CLIENT_ID`, `PANOPTES_PROVIDER_AZURE_CLIENT_SECRET`, plus `0400` `secrets/azure-creds.json` for scanner posture)
+   - **Cloudflare** (`PANOPTES_PROVIDER_CLOUDFLARE_ACCOUNT`, `PANOPTES_PROVIDER_CLOUDFLARE_TOKEN`)
+   - **GitHub** (`0400` `secrets/scanner-github-token.private` plus optional `PANOPTES_PROVIDER_GITHUB_REPOS` / `PANOPTES_PROVIDER_GITHUB_TOKEN`)
+   - **Netlify** (`PANOPTES_PROVIDER_NETLIFY_SITES`, `PANOPTES_PROVIDER_NETLIFY_TOKEN`, and optional `PANOPTES_SCANNER_HOSTED_DRIFT_ENABLED` / `PANOPTES_SCANNER_HOSTED_DRIFT_HOSTS` in `scanner.env`)
+   - **More SaaS and identity providers:** Supabase, Vercel, GitLab, Okta, Auth0, Google Workspace, Stripe, Sentry, and Datadog
+   - **Alert sinks:** Optional Discord webhook URL in `worker.env`, or add Slack, PagerDuty, Linear, Jira, and HMAC-SHA256 webhooks encrypted at rest in the web console under `/providers`
+5. **Automatic updates, daily backups, and MCP quick-config:**
+   - Choose `latest` (stable), `main`, `nightly`, or `manual` updates. On Linux, the wizard writes hardened user systemd units (`panoptes-autoupdate.{service,timer}`) running [scripts/autoupdate.mjs](../scripts/autoupdate.mjs) every 15 minutes with pre-update backup and automatic rollback; on macOS, it generates `io.eventools.panoptes.autoupdate.plist` (`launchctl load -w`).
+   - Optionally enable automated daily local backups (`panoptes-backup.timer` on Linux or `io.eventools.panoptes.backup.plist` on macOS, running `scripts/install-wizard.mjs --run-daily-backup --retain-days 14`).
+   - Optionally write a redacted `0600` `mcp-quickstart.json` containing ready-to-paste Streamable HTTP MCP configs for Claude Code, Codex, Cursor, and Antigravity with `<PASTE_TOKEN_FROM_/tokens>`.
+6. **Hardened config generation and doctor verification:** Generates CSPRNG `base64url` passwords for `postgres`, `panoptes_app`, and `panoptes_scanner` in `0600` `.env`, writes `0600` `compose.local.yaml` without overwriting existing secrets or overlays on re-run, validates `<runtime> compose config -q`, pulls and launches services (skipped under `--dry-run`), checks `/healthz`, and prints a Post-Install Doctor summary with explicit `pass`, `warn`, `fail`, and `not_run` states.
+
+## Bare-metal native mode
+
+When running without Docker, Podman, or nerdctl (or when selecting `--mode bare-metal`):
+
+1. Install prerequisites if missing:
+   - macOS (Homebrew): `brew install node@24 pnpm git postgresql@17`
+   - Debian / Ubuntu: `sudo apt-get update && sudo apt-get install -y git postgresql-17 curl ca-certificates && corepack enable pnpm`
+   - Fedora / RHEL: `sudo dnf install -y nodejs pnpm git postgresql-server`
+2. Run `sh install.sh --mode bare-metal --dir "$HOME/.local/share/panoptes"` (or `pnpm run install:wizard -- --mode bare-metal --dir .` inside an existing checkout). The wizard writes `0600` `.env` (referencing `0400` secret file paths under `secrets/`, never raw key bytes) and generates `systemd` (`panoptes-api.service`, `panoptes-worker.service`, optional `panoptes-scanner.service`) or macOS `launchd` templates under `<install-dir>/services/`.
+3. Create the PostgreSQL 17 database matching `PANOPTES_DB_NAME`, install dependencies, build workspaces, and run migrations:
+
+```sh
+pnpm install --frozen-lockfile
+pnpm build
+node --env-file=.env apps/api/dist/bin/migrate-main.js
+```
+
+4. Start the API and worker processes from the generated service templates, check `http://127.0.0.1:8080/healthz`, and create the first administrator account with `pnpm admin:create`.
+
 ## First start
 
 Install Node.js 24, the [pnpm version in the manifest](../package.json) and Docker with a current Compose plugin that supports `--wait` and [symbolic copy permissions](https://docs.docker.com/reference/dockerfile/#copy---chmod) in Dockerfile 1.14 or newer. The image grants the runtime group read access to packaged bundles, rules and migrations even when the checkout is private. Plan profiles remain private to the account running the service. Use a private checkout and a local filesystem with hard links. Check `node --version`, `pnpm --version` and `docker compose version` before starting. Run the commands below from the repository root. Include `run` in `pnpm run setup` because bare `pnpm setup` configures the package manager itself.

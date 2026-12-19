@@ -20,6 +20,8 @@
 
 Panoptes is an MIT-licensed, self-hosted, strictly defensive security operations platform built on PostgreSQL 17 and Docker Compose. It runs deterministic multi-engine code, secret, SBOM, IaC, cloud/Kubernetes/host posture, and post-quantum cryptography (PQC) checks on your own infrastructure, connects findings to services, attack paths, compliance controls, and incidents, and offers optional spend-capped AI drafts that humans review and decide.
 
+> **Why the name Panoptes?** Panoptes takes its name from **Argus Panoptes** ("all-seeing"), the hundred-eyed watchman of Greek mythology. The name reflects the platform's goal: continuous, wide-spectrum visibility across code, dependencies, secrets, cloud accounts, databases, and post-quantum cryptography from your own infrastructure, while keeping humans in charge of every decision.
+
 [Operator handbook](docs/README.md) | [Auto-updates](docs/auto-updates.md) | [Agent guide](docs/agents.md) | [Agent engineering handbook](docs/agents/README.md) | [Brand guide](docs/BRAND_GUIDE.md) | [Design guide](docs/DESIGN_GUIDE.md) | [Change instructions](AGENTS.md)
 
 ![The Trends tab shows open work, opening and closing trends, overdue items and severity. All data is fictional.](docs/overview.png)
@@ -39,7 +41,23 @@ Every scanner engine, cloud collector, alert sink, and LLM provider starts **off
 
 ## 5-minute GHCR self-host quickstart
 
-Run signed multi-arch (`linux/amd64`, `linux/arm64`) containers straight from GitHub Container Registry using [docker-compose.yml](docker-compose.yml):
+Install Panoptes with the POSIX one-line installer and interactive setup wizard (`install.sh` and `scripts/install-wizard.mjs`), which auto-detects `docker`, `podman`, `nerdctl`, or bare-metal Node.js 24, generates `0400` host vault keys (never in `.env`), and validates Compose before launch:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/eventools-io/panoptes/main/install.sh | sh
+```
+
+Prefer to inspect the script before running it (verify-first), or launch a zero-credential Interactive Demo Sandbox (`--demo`):
+
+```sh
+curl -fsSL -o install.sh https://raw.githubusercontent.com/eventools-io/panoptes/main/install.sh
+less install.sh
+sh install.sh
+# Optional zero-credential demo sandbox or non-interactive dry run:
+sh install.sh --demo --yes --dry-run
+```
+
+Or configure manually with signed multi-arch (`linux/amd64`, `linux/arm64`) containers straight from GitHub Container Registry using [docker-compose.yml](docker-compose.yml):
 
 1. Create a private `.env` file (`mode 0600`) with generated PostgreSQL passwords:
 
