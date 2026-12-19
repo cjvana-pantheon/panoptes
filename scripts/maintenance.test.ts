@@ -85,7 +85,13 @@ it('checks a single root lockfile for all app, package and catalog updates', () 
   expect(docker).toContain('packageManager');
   expect(docker).toContain('pnpm install --frozen-lockfile --ignore-scripts --prefer-offline');
   const [dependencies, rest] = docker.split('FROM dependencies AS build');
-  expect(dependencies).toContain('id=panoptes-npm-${TARGETARCH},target=/root/.npm,sharing=locked');
+  expect(dependencies).toContain(
+    'id=panoptes-pnpm-bin-${TARGETARCH},target=/var/cache/panoptes/pnpm-bin,sharing=locked'
+  );
+  expect(dependencies).toContain('PNPM_SHA256_AMD64=');
+  expect(dependencies).toContain('PNPM_SHA256_ARM64=');
+  expect(dependencies).toContain('sha256sum -c -');
+  expect(dependencies).not.toMatch(/\bnpm install\b/);
   expect(dependencies).toContain(
     'id=panoptes-pnpm-${TARGETARCH},target=/var/cache/panoptes/pnpm,sharing=locked'
   );
@@ -209,6 +215,8 @@ it('keeps all public GHAS and CI workflows least-privilege and pinned by immutab
   expect(releaseSource).toContain('scripts/scanner-live-compat.mjs');
   expect(releaseSource).toContain('actions/attest-build-provenance@');
   expect(releaseSource).toContain('actions/attest-sbom@');
+  expect(releaseSource).toContain('panoptes-release.sigstore.json');
+  expect(releaseSource).toContain('release-assets/SHA256SUMS.txt');
 });
 
 it('checks installed package notices before a database or site build is needed', () => {

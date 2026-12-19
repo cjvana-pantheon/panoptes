@@ -130,9 +130,11 @@ def read_versions():
         .split("image: ", 1)[1]
         .splitlines()[0],
     }
-    for k in ["node", "actions", "lint"]:
+    for k in ["node", "pnpm", "actions", "lint"]:
         values[k.upper() + "_VERSION"] = data[k]
         values[k.upper() + "_DIGEST"] = data[k + "Sha256"]
+    if values["PACKAGE_MANAGER"] != "pnpm@" + values["PNPM_VERSION"]:
+        raise SystemExit("versions.json pnpm pin must match package.json packageManager")
     for k, value in values.items():
         if k.endswith("_VERSION"):
             pattern = r"[0-9]+\.[0-9]+\.[0-9]+"

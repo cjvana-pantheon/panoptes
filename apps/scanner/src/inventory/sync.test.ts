@@ -164,7 +164,7 @@ describe('inventory.sync', () => {
         path.join(FIXTURES, 'workflows/ci.yml.fixture'),
         path.join(origin, '.github/workflows/ci.yml')
       );
-      cpSync(path.join(FIXTURES, 'Dockerfile.fixture'), path.join(origin, 'Dockerfile'));
+      cpSync(path.join(FIXTURES, 'docker-sample.fixture'), path.join(origin, 'Dockerfile'));
       const first = commit('first');
       await watch(db);
 

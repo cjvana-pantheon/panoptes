@@ -249,7 +249,7 @@ describe('pins, images and runtimes', () => {
   });
 
   it('reads Dockerfile FROM images with ARG defaults, not stages or scratch', () => {
-    expect(tuples(parseDockerfile(fixture('Dockerfile')))).toEqual([
+    expect(tuples(parseDockerfile(fixture('docker-sample')))).toEqual([
       [
         'docker',
         'image',
