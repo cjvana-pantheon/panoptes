@@ -5,7 +5,7 @@
 // return immediately at $0 cost. Cache misses invoke runModelCallTracked outside any open
 // database transaction on the pinned ZDR `investigation` profile.
 
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomInt } from 'node:crypto';
 import {
   ACTOR_KINDS,
   PanoptesError,
@@ -317,9 +317,10 @@ export function computeFindingEvidenceHash(source: FindingEvidenceSource): strin
 }
 
 function randomModelNonce(): string {
-  const bytes = randomBytes(24);
   let out = '';
-  for (const byte of bytes) out += NONCE_ALPHABET[byte % NONCE_ALPHABET.length] ?? 'a';
+  for (let i = 0; i < 24; i += 1) {
+    out += NONCE_ALPHABET[randomInt(0, NONCE_ALPHABET.length)] ?? 'a';
+  }
   return out;
 }
 

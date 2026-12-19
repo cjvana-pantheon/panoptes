@@ -39,23 +39,37 @@ export const AI_CHECK_IDS = [
   'ai-no-kill-switch',
 ] as const;
 
+/** Matches scheme-qualified URL tokens inside scanned edge-function source code. */
+const URL_IN_SOURCE = /\b(?:https?|wss?):\/\/[^\s'"`\\<>)\]},;$]+/gi;
+
+interface ProviderSpec {
+  readonly id: string;
+  readonly hosts: readonly string[];
+  readonly pathPrefix?: string;
+  readonly keys: RegExp;
+}
+
 /**
  * The model providers, by the address their requests go to (the host after a scheme, as in a URL:
  * a bare host name in an allow list is not an address a request is sent to) and the prefix of
  * their keys' names.
  */
-const PROVIDERS: readonly { id: string; host: RegExp; keys: RegExp }[] = [
-  { id: 'anthropic', host: /:\/\/api\.anthropic\.com\b/, keys: /^ANTHROPIC_/ },
+const PROVIDERS: readonly ProviderSpec[] = [
+  { id: 'anthropic', hosts: ['api.anthropic.com'], keys: /^ANTHROPIC_/ },
   {
     id: 'gemini',
-    host: /:\/\/generativelanguage\.googleapis\.com\b/,
+    hosts: ['generativelanguage.googleapis.com'],
     keys: /^(?:GEMINI|GOOGLE_AI|GOOGLE_GENAI)_/,
   },
-  { id: 'openai', host: /:\/\/api\.openai\.com\b/, keys: /^OPENAI_/ },
-  { id: 'typesafe', host: /:\/\/api\.typesafe\.ai\b/, keys: /^(?:TYPESAFE|JEV)_/ },
-  { id: 'assemblyai', host: /:\/\/(?:streaming|api)\.assemblyai\.com\b/, keys: /^ASSEMBLYAI_/ },
-  { id: 'deepgram', host: /:\/\/api\.deepgram\.com\b/, keys: /^DEEPGRAM_/ },
-  { id: 'openrouter', host: /:\/\/openrouter\.ai\/api\b/, keys: /^OPENROUTER_/ },
+  { id: 'openai', hosts: ['api.openai.com'], keys: /^OPENAI_/ },
+  { id: 'typesafe', hosts: ['api.typesafe.ai'], keys: /^(?:TYPESAFE|JEV)_/ },
+  {
+    id: 'assemblyai',
+    hosts: ['streaming.assemblyai.com', 'api.assemblyai.com'],
+    keys: /^ASSEMBLYAI_/,
+  },
+  { id: 'deepgram', hosts: ['api.deepgram.com'], keys: /^DEEPGRAM_/ },
+  { id: 'openrouter', hosts: ['openrouter.ai'], pathPrefix: '/api', keys: /^OPENROUTER_/ },
 ];
 /**
  * Code that sends a request: a call of fetch or of a function named for it (fetchFn,
@@ -263,6 +277,33 @@ function firstMatch(
   return undefined;
 }
 
+function firstProviderMatch(
+  modules: readonly Module[],
+  provider: ProviderSpec
+): { path: string; line: number } | undefined {
+  for (const module of modules) {
+    for (const match of module.text.matchAll(URL_IN_SOURCE)) {
+      let parsed: URL;
+      try {
+        parsed = new URL(match[0]);
+      } catch {
+        continue;
+      }
+      const host = parsed.hostname.toLowerCase();
+      if (!provider.hosts.includes(host)) continue;
+      if (
+        provider.pathPrefix !== undefined &&
+        parsed.pathname !== provider.pathPrefix &&
+        !parsed.pathname.startsWith(`${provider.pathPrefix}/`)
+      ) {
+        continue;
+      }
+      return { path: module.file, line: lineOf(module.text, match.index ?? 0) };
+    }
+  }
+  return undefined;
+}
+
 /** The agent gateway's workflow catalog: each entry's fields, or a gap when its shape is unknown. */
 function readWorkflows(
   file: string,
@@ -323,7 +364,7 @@ export async function aiPosture(
     const reached = modules.filter((module) => sentTo.has(module.file));
     const calls: { provider: string; path: string; line: number }[] = [];
     for (const provider of PROVIDERS) {
-      const at = firstMatch(reached, provider.host);
+      const at = firstProviderMatch(reached, provider);
       if (at !== undefined) calls.push({ provider: provider.id, ...at });
     }
     const called = new Set(calls.map((call) => call.provider));

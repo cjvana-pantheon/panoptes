@@ -7,7 +7,7 @@
 // a log, a job error or an event. The report is read only up to REPORT_MAX_BYTES.
 
 import { spawn } from 'node:child_process';
-import { readFile, stat } from 'node:fs/promises';
+import { open } from 'node:fs/promises';
 import { runActionlint } from '../thirdparty/actionlint.js';
 import { runKingfisher } from '../thirdparty/kingfisher.js';
 import { runOsvScanner } from '../thirdparty/osv.js';
@@ -309,18 +309,25 @@ export class ReportUnreadable extends Error {
 
 /** Reads and parses the JSON report at `file`, refusing one over REPORT_MAX_BYTES. */
 export async function readReport(file: string, maxBytes = REPORT_MAX_BYTES): Promise<unknown> {
+  let handle;
   let size: number;
   try {
-    size = (await stat(file)).size;
+    handle = await open(file, 'r');
+    size = (await handle.stat()).size;
   } catch {
+    await handle?.close().catch(() => undefined);
     throw new ReportUnreadable('the engine wrote no report');
   }
-  if (size > maxBytes) throw new ReportUnreadable('the engine report is over the size limit');
   try {
-    const report: unknown = JSON.parse(await readFile(file, 'utf8'));
-    return report;
-  } catch {
-    // The parser's message can quote the report, which can quote the scanned files.
-    throw new ReportUnreadable('the engine report is not JSON');
+    if (size > maxBytes) throw new ReportUnreadable('the engine report is over the size limit');
+    try {
+      const report: unknown = JSON.parse(await handle.readFile('utf8'));
+      return report;
+    } catch {
+      // The parser's message can quote the report, which can quote the scanned files.
+      throw new ReportUnreadable('the engine report is not JSON');
+    }
+  } finally {
+    await handle.close().catch(() => undefined);
   }
 }

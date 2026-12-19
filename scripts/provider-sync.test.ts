@@ -1,9 +1,13 @@
 import {
   chmodSync,
+  closeSync,
+  constants,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   readdirSync,
   realpathSync,
@@ -133,13 +137,24 @@ it('opts in to one locked relay schedule without embedding the login agent addre
     expect(result.status).toBe(0);
   }
 });
+function inspectFileSync(filePath: string): { mode: number; ino: number; text: string } {
+  const fd = openSync(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const info = fstatSync(fd);
+    return { mode: info.mode, ino: info.ino, text: readFileSync(fd, 'utf8') };
+  } finally {
+    closeSync(fd);
+  }
+}
+
 it('atomically replaces one validated snapshot and leaves no staging files in the inbox', () => {
   const folder = stage(home, executable, Buffer.from('test'), config);
   const inbox = join(folder, 'inbox');
   publish(folder, saved);
   const target = join(inbox, source + '.json');
-  expect(lstatSync(target).mode & 0o777).toBe(0o444);
-  const first = lstatSync(target).ino;
+  const before = inspectFileSync(target);
+  expect(before.mode & 0o777).toBe(0o444);
+  const first = before.ino;
   const snapshot = providerSnapshotSchema.parse({
     version: 1,
     provider: 'dependabot',
@@ -148,9 +163,10 @@ it('atomically replaces one validated snapshot and leaves no staging files in th
     observed_at: '2026-05-01T09:05:00Z',
   });
   publish(folder, snapshot);
-  expect(lstatSync(target).ino).not.toBe(first);
+  const after = inspectFileSync(target);
+  expect(after.ino).not.toBe(first);
   expect(() => publish(folder, { ...saved, source: '../wrong' })).toThrow();
-  expect(JSON.parse(readFileSync(target, 'utf8'))).toEqual(snapshot);
+  expect(JSON.parse(inspectFileSync(target).text)).toEqual(snapshot);
   expect(readdirSync(inbox)).toEqual([source + '.json']);
   chmodSync(folder, 0o755);
   expect(() => publish(folder, saved)).toThrow('permissions');
@@ -218,8 +234,9 @@ it('resumes a persisted cooldown across invocations without copying headers into
   };
   expect(collectAll(selected, folder, true, fail, () => new Date(time))).toBe(1);
   const retry = join(folder, 'retry.private');
-  expect(lstatSync(retry).mode & 0o777).toBe(0o600);
-  expect(JSON.parse(readFileSync(retry, 'utf8'))).toEqual({
+  const firstRetry = inspectFileSync(retry);
+  expect(firstRetry.mode & 0o777).toBe(0o600);
+  expect(JSON.parse(firstRetry.text)).toEqual({
     dependabot: { attempts: 1, until: time + 2400000 },
   });
   expect(collectAll(selected, folder, true, github, () => new Date(time + 1000))).toBe(1);
@@ -227,6 +244,6 @@ it('resumes a persisted cooldown across invocations without copying headers into
     'private header'
   );
   expect(collectAll(selected, folder, true, github, () => new Date(time + 2400000))).toBe(0);
-  expect(JSON.parse(readFileSync(retry, 'utf8'))).toEqual({});
+  expect(JSON.parse(inspectFileSync(retry).text)).toEqual({});
   expect(readdirSync(join(folder, 'inbox'))).toEqual([source + '.json']);
 });

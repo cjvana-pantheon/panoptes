@@ -227,6 +227,24 @@ export function isValidSha512Base64(value: string): boolean {
   return Buffer.from(value, 'base64').length === 64;
 }
 
+function cspReferencesHost(csp: string, expectedHost: string): boolean {
+  const target = expectedHost.toLowerCase();
+  for (const rawToken of csp.split(/[\s;]+/)) {
+    const token = rawToken.trim().toLowerCase();
+    if (token === '' || token.startsWith("'")) continue;
+    const candidate = token.includes('://')
+      ? token
+      : `https://${token.startsWith('*.') ? token.slice(2) : token}`;
+    try {
+      const hostname = new URL(candidate).hostname.toLowerCase().replace(/\.$/, '');
+      if (hostname === target || hostname.endsWith(`.${target}`)) return true;
+    } catch {
+      // Ignore non-URL CSP directives and keywords.
+    }
+  }
+  return false;
+}
+
 /**
  * Detects Cloudflare Managed Challenge / Bot Fight Mode interstitials (matching
  * `hosted-drift.ts`), so challenged fetches record an honest `not_run` instead of a
@@ -238,7 +256,7 @@ export function isCloudflareChallenge(status: number, headers: Headers, bodyText
   if (status === 401 || status === 403 || status === 503) {
     const server = headers.get('server')?.toLowerCase() ?? '';
     const csp = headers.get('content-security-policy')?.toLowerCase() ?? '';
-    if (csp.includes('challenges.cloudflare.com')) return true;
+    if (cspReferencesHost(csp, 'challenges.cloudflare.com')) return true;
     if (/challenges\.cloudflare\.com|\/cdn-cgi\/challenge-platform/i.test(bodyText)) return true;
     if (
       server.includes('cloudflare') &&

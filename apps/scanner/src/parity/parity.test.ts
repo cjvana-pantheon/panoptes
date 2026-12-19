@@ -672,7 +672,8 @@ describe('Hosted Config Drift & Ops CSP (drift.hosted)', () => {
       let opsHasCsp = false;
       const fetchMock = vi.fn<typeof fetch>((input) => {
         const url = urlOf(input);
-        if (url.startsWith('https://ops.example.test')) {
+        const parsed = new URL(url);
+        if (parsed.origin === 'https://ops.example.test') {
           return Promise.resolve(
             new Response('<html>ops</html>', {
               status: 200,
@@ -687,7 +688,7 @@ describe('Hosted Config Drift & Ops CSP (drift.hosted)', () => {
             })
           );
         }
-        if (url.includes('supabase.example.test')) {
+        if (parsed.hostname === 'api.supabase.example.test') {
           return Promise.resolve(
             new Response(
               JSON.stringify({
@@ -699,7 +700,7 @@ describe('Hosted Config Drift & Ops CSP (drift.hosted)', () => {
             )
           );
         }
-        if (url.includes('stripe.example.test')) {
+        if (parsed.hostname === 'api.stripe.example.test') {
           return Promise.resolve(
             new Response(
               JSON.stringify({

@@ -69,7 +69,8 @@ describe('hosted-drift Round 2 false-positive and parser fixes', () => {
 
       const fetchMock = vi.fn<typeof fetch>((input) => {
         const url = urlOf(input);
-        if (url.startsWith('https://ops.example.test')) {
+        const parsed = new URL(url);
+        if (parsed.origin === 'https://ops.example.test') {
           return Promise.resolve(
             new Response('', {
               status: 302,
@@ -79,7 +80,7 @@ describe('hosted-drift Round 2 false-positive and parser fixes', () => {
             })
           );
         }
-        if (url.startsWith('https://challenge.example.test')) {
+        if (parsed.origin === 'https://challenge.example.test') {
           return Promise.resolve(
             new Response('<html><title>Just a moment...</title></html>', {
               status: 403,
@@ -91,10 +92,10 @@ describe('hosted-drift Round 2 false-positive and parser fixes', () => {
             })
           );
         }
-        if (url.startsWith('https://outage.example.test')) {
+        if (parsed.origin === 'https://outage.example.test') {
           return Promise.resolve(new Response('unavailable', { status: 503 }));
         }
-        if (url.startsWith('https://quoted-hsts.example.test')) {
+        if (parsed.origin === 'https://quoted-hsts.example.test') {
           return Promise.resolve(
             new Response('<html>ok</html>', {
               status: 200,
@@ -105,7 +106,7 @@ describe('hosted-drift Round 2 false-positive and parser fixes', () => {
             })
           );
         }
-        if (url.startsWith('https://expected-404.example.test')) {
+        if (parsed.origin === 'https://expected-404.example.test') {
           return Promise.resolve(
             new Response('not found', {
               status: 404,
@@ -113,7 +114,7 @@ describe('hosted-drift Round 2 false-positive and parser fixes', () => {
             })
           );
         }
-        if (url.includes('api.cloudflare.com')) {
+        if (parsed.hostname === 'api.cloudflare.com') {
           return Promise.resolve(
             new Response(
               JSON.stringify({ success: true, result: { id: 'min_tls_version', value: '1.0' } }),

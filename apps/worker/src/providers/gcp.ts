@@ -2,7 +2,7 @@
 // (or bearer token) and pure Node 24 fetch.
 // Reads Cloud Audit Logs (entries:list), IAM policy bindings, GCS bucket public access,
 // and Compute Engine firewall rules.
-import { createSign } from 'node:crypto';
+import { sign } from 'node:crypto';
 import { open } from 'node:fs/promises';
 import type { EventAction, EventInput } from '@panoptes/core';
 import { z } from 'zod';
@@ -15,7 +15,8 @@ import type {
 import { collectionWindow, createProviderHttpClient, ReadError } from './read.js';
 import { digest, type RemoteFeed } from './settings.js';
 
-export const GCP_OAUTH_TOKEN_URI = 'https://oauth2.googleapis.com/token';
+const GCP_OAUTH_AUDIENCE = 'https://oauth2.googleapis.com/token';
+export const GCP_OAUTH_TOKEN_URI = GCP_OAUTH_AUDIENCE;
 const GCP_LOGGING_ORIGIN = 'https://logging.googleapis.com';
 const GCP_CRM_ORIGIN = 'https://cloudresourcemanager.googleapis.com';
 const GCP_STORAGE_ORIGIN = 'https://storage.googleapis.com';
@@ -30,7 +31,7 @@ export interface GoogleServiceAccount {
 const serviceAccountSchema = z.object({
   client_email: z.string().email().max(256),
   private_key: z.string().includes('PRIVATE KEY').max(16_384),
-  token_uri: z.literal(GCP_OAUTH_TOKEN_URI).optional(),
+  token_uri: z.literal(GCP_OAUTH_AUDIENCE).optional(),
 });
 
 const oauthTokenResponse = z.object({
@@ -56,20 +57,22 @@ export function createGoogleServiceAccountJwt(input: {
   const iat = Math.floor(input.now.getTime() / 1000);
   const exp = iat + 300;
   const header = base64Url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
+  const aud = input.serviceAccount.token_uri ?? GCP_OAUTH_AUDIENCE;
   const claims: Record<string, unknown> = {
     iss: input.serviceAccount.client_email,
     scope: input.scopes.join(' '),
-    aud: input.serviceAccount.token_uri ?? GCP_OAUTH_TOKEN_URI,
+    aud,
     iat,
     exp,
     ...(input.subject ? { sub: input.subject } : {}),
   };
   const payload = base64Url(JSON.stringify(claims));
   const signingInput = `${header}.${payload}`;
-  const signer = createSign('RSA-SHA256');
-  signer.update(signingInput, 'utf8');
-  signer.end();
-  const signature = signer.sign(input.serviceAccount.private_key).toString('base64url');
+  const signature = sign(
+    'RSA-SHA256',
+    Buffer.from(signingInput, 'utf8'),
+    input.serviceAccount.private_key
+  ).toString('base64url');
   return `${signingInput}.${signature}`;
 }
 
@@ -128,7 +131,7 @@ export async function exchangeGoogleAccessToken(input: {
     assertion,
   }).toString();
   const token = await tokenClient.requestJson(
-    GCP_OAUTH_TOKEN_URI,
+    GCP_OAUTH_AUDIENCE,
     {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },

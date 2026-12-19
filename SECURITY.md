@@ -51,7 +51,7 @@ Panoptes is strictly defensive and non-destructive:
 
 The public repository enforces automated security controls on every change:
 
-- **CodeQL** (`.github/workflows/codeql.yml`) scanning JavaScript/TypeScript and GitHub Actions with `security-extended` queries.
+- **CodeQL** (`.github/workflows/codeql.yml` with `.github/codeql/codeql-config.yml`) scanning JavaScript/TypeScript and GitHub Actions with `security-extended` queries (excluding immutable SHA-256-pinned `vendor/**` bundles).
 - **Dependency Review** (`.github/workflows/dependency-review.yml`) blocking PRs with high/critical vulnerabilities or copyleft/AGPL/GPL license regressions.
 - **OpenSSF Scorecard** (`.github/workflows/scorecard.yml`) auditing pinned 40-character Action SHAs, minimal token permissions, and repository posture.
 - **Dependabot** ([.github/dependabot.yml](.github/dependabot.yml)) proposing weekly grouped updates for npm/pnpm workspaces, GitHub Actions, Docker, and Compose alongside immediate security alerts.

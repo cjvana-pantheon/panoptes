@@ -1,0 +1,6 @@
+name: Panoptes CodeQL configuration
+
+# Exclude the immutable, SHA-256-pinned upstream vendor bundle checked by
+# scripts/vendor-audit-skill.mjs and apps/scanner/src/audit/skill.ts.
+paths-ignore:
+  - vendor/**

@@ -104,17 +104,20 @@ function extractSameOriginLinks(html: string, currentUrl: URL): string[] {
     /<(?:a|link)\b[^>]{0,1000}\bhref\s*=\s*(?:"([^"]{1,500})"|'([^']{1,500})')/gi
   )) {
     const raw = (match[1] ?? match[2] ?? '').trim();
+    const lower = raw.toLowerCase();
     if (
       raw === '' ||
       raw.startsWith('#') ||
-      raw.startsWith('mailto:') ||
-      raw.startsWith('javascript:') ||
-      raw.startsWith('data:')
+      lower.startsWith('mailto:') ||
+      lower.startsWith('javascript:') ||
+      lower.startsWith('vbscript:') ||
+      lower.startsWith('data:')
     ) {
       continue;
     }
     try {
       const resolved = new URL(raw, currentUrl);
+      if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') continue;
       if (resolved.origin !== currentUrl.origin) continue;
       resolved.hash = '';
       links.push(resolved.toString());

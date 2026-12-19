@@ -143,18 +143,37 @@ async function readPlatformMatches(db: Sql, repoId: string): Promise<PlatformMat
       and m.state in ('open', 'awaiting_promotion', 'suppressed')`;
 }
 
+const URL_TOKEN_RE = /\bhttps?:\/\/[^\s"'`<>]+/gi;
+
 const SCANNER_SECRET_PATTERNS: readonly RegExp[] = [
-  /\bsk-or-v1-[!#-&(-;=?-_a-~]{8,}/g,
+  /\bsk-or-v1-[A-Za-z0-9!#$%&()*+,./:;=?@[\\\]^_{|}~-]{8,}/g,
   /\bsk-ant-[A-Za-z0-9_-]{20,240}/g,
   /\bsk-(?:proj-|svcacct-)[A-Za-z0-9_-]{20,240}/g,
   /\bAIza[0-9A-Za-z_-]{30,60}/g,
-  /https:\/\/hooks\.slack\.com\/services\/[^\s]+/gi,
   /\b(?:gh[pousr]|github_pat)_[A-Za-z0-9_]{16,}/g,
   /\bpanoptes_[A-Za-z0-9]{8}_[A-Za-z0-9]{32}/g,
   /\bpansl_[A-Za-z0-9]{32}/g,
   /(?<=:[/][/][^\s/:@"'`]{0,128}:)[^\s/@"'`]{1,256}(?=@)/g,
   /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{12,}/gi,
 ];
+
+function redactSlackWebhookUrls(text: string): string {
+  return text.replace(URL_TOKEN_RE, (candidate) => {
+    try {
+      const parsed = new URL(candidate);
+      if (
+        parsed.protocol === 'https:' &&
+        parsed.hostname.toLowerCase() === 'hooks.slack.com' &&
+        (parsed.pathname.startsWith('/services/') || parsed.pathname.startsWith('/workflows/'))
+      ) {
+        return '[redacted]';
+      }
+    } catch {
+      // Leave malformed URL tokens for downstream redaction rules.
+    }
+    return candidate;
+  });
+}
 
 function addSecretVariants(set: Set<string>, raw: string | undefined): void {
   if (raw === undefined || raw.length < 4) return;
@@ -200,6 +219,7 @@ export function redactorFor(settings: Settings, token: TokenSource): (text: stri
   return (text: string): string => {
     let out = token.redact(text);
     for (const needle of orderedNeedles) out = out.replaceAll(needle, '[redacted]');
+    out = redactSlackWebhookUrls(out);
     for (const pattern of SCANNER_SECRET_PATTERNS) out = out.replace(pattern, '[redacted]');
     return out;
   };

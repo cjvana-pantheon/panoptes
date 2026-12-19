@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   mkdtemp,
+  open,
   readdir,
   rm,
   stat,
@@ -24,6 +25,17 @@ import { PlanError } from './errors.js';
 import { LocalPlan, type PlanOptions } from './service.js';
 import { accountFor, signIn } from '../session.js';
 import { seedCase } from '../../../../e2e/investigator-fixture.js';
+
+async function readFileAndMode(filePath: string): Promise<{ mode: number; text: string }> {
+  const handle = await open(filePath, 'r');
+  try {
+    const info = await handle.stat();
+    const text = await handle.readFile('utf8');
+    return { mode: info.mode, text };
+  } finally {
+    await handle.close();
+  }
+}
 
 async function run(
   check: (data: Awaited<ReturnType<typeof fixture>>) => Promise<void>,
@@ -234,10 +246,11 @@ describe('local managed ChatGPT sign-in', () => {
         runner_state: 'online',
       });
       const settings = join(directory, id + '.local');
-      expect((await stat(settings)).mode & 0o077).toBe(0);
+      const settingsInfo = await readFileAndMode(settings);
+      expect(settingsInfo.mode & 0o077).toBe(0);
       const home = join(directory, 'codex-' + id + '-' + profile);
       expect((await stat(home)).mode & 0o077).toBe(0);
-      expect(await readFile(settings, 'utf8')).not.toMatch(
+      expect(settingsInfo.text).not.toMatch(
         /authorize|openai.com|code_challenge|operator@example|ABCD-1234|refresh_token/
       );
       expect((await plan.act(user, { action: 'start', revision: 1 })).notice).toBe('changed');
@@ -652,10 +665,15 @@ describe('local managed ChatGPT sign-in', () => {
       const files = await records();
       expect(files).toHaveLength(1);
       const file = join(dir, files[0] ?? '');
-      expect((await stat(file)).mode & 0o777).toBe(0o600);
-      expect(
-        Object.keys(JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown>).sort()
-      ).toEqual(['issue', 'model', 'profile', 'retryAt', 'runner']);
+      const holdInfo = await readFileAndMode(file);
+      expect(holdInfo.mode & 0o777).toBe(0o600);
+      expect(Object.keys(JSON.parse(holdInfo.text) as Record<string, unknown>).sort()).toEqual([
+        'issue',
+        'model',
+        'profile',
+        'retryAt',
+        'runner',
+      ]);
       await plan.stop();
       const next = new LocalPlan(opts);
       try {

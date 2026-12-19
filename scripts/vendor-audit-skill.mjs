@@ -5,10 +5,11 @@
 // already fetched local checkout and rewrites manifest.json for human review.
 import { createHash } from 'node:crypto';
 import {
-  copyFileSync,
-  existsSync,
-  lstatSync,
+  closeSync,
+  constants,
+  fstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
   readdirSync,
   rmSync,
@@ -87,10 +88,34 @@ function computeSkillVersion(vendorDir) {
   return attackClasses.skillVersion(skillDir);
 }
 
+function readRegularFileSync(fullPath, rel, missingPrefix = null) {
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
+  let fd;
+  try {
+    fd = openSync(fullPath, flags);
+    const info = fstatSync(fd);
+    if (!info.isFile()) {
+      throw new Error((missingPrefix ?? 'Expected regular file: ') + rel);
+    }
+    return readFileSync(fd);
+  } catch (error) {
+    if (error?.code === 'ENOENT' && missingPrefix !== null) {
+      throw new Error(missingPrefix + rel, { cause: error });
+    }
+    if (error?.code === 'ELOOP') {
+      throw new Error((missingPrefix ?? 'Expected regular file: ') + rel, { cause: error });
+    }
+    throw error;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
 export function verifyVendoredSkill(vendorDir = VENDOR_DIR) {
   const manifestPath = join(vendorDir, MANIFEST_NAME);
-  if (!existsSync(manifestPath)) throw new Error('Missing vendor manifest: ' + manifestPath);
-  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  const manifest = JSON.parse(
+    readRegularFileSync(manifestPath, manifestPath, 'Missing vendor manifest: ').toString('utf8')
+  );
   if (manifest.repository !== REPOSITORY_URL)
     throw new Error('Unexpected repository in manifest: ' + String(manifest.repository));
   if (typeof manifest.commit !== 'string' || !COMMIT_RE.test(manifest.commit))
@@ -121,9 +146,7 @@ export function verifyVendoredSkill(vendorDir = VENDOR_DIR) {
     )
       throw new Error('Invalid manifest entry for ' + rel);
     const full = join(vendorDir, rel);
-    const stat = lstatSync(full);
-    if (!stat.isFile()) throw new Error('Expected regular file: ' + rel);
-    const bytes = readFileSync(full);
+    const bytes = readRegularFileSync(full, rel);
     if (bytes.length !== entry.bytes)
       throw new Error('Byte size mismatch for ' + rel + ': expected ' + entry.bytes);
     const digest = sha256Buffer(bytes);
@@ -150,20 +173,18 @@ export function verifyVendoredSkill(vendorDir = VENDOR_DIR) {
 export function updateVendoredSkill({ sourceDir, commit, vendorDir = VENDOR_DIR }) {
   if (!COMMIT_RE.test(commit)) throw new Error('Commit must be a 40-character lowercase hex SHA.');
   const root = resolve(sourceDir);
-  for (const rel of VENDORED_FILES) {
+  const staged = new Map();
+  for (const rel of [...VENDORED_FILES].sort()) {
     const src = join(root, rel);
-    if (!existsSync(src) || !lstatSync(src).isFile())
-      throw new Error('Missing expected upstream file: ' + rel);
+    staged.set(rel, readRegularFileSync(src, rel, 'Missing expected upstream file: '));
   }
   rmSync(vendorDir, { recursive: true, force: true });
   mkdirSync(vendorDir, { recursive: true });
   const files = {};
-  for (const rel of [...VENDORED_FILES].sort()) {
-    const src = join(root, rel);
+  for (const [rel, bytes] of staged) {
     const dst = join(vendorDir, rel);
     mkdirSync(dirname(dst), { recursive: true });
-    copyFileSync(src, dst);
-    const bytes = readFileSync(dst);
+    writeFileSync(dst, bytes);
     files[rel] = { sha256: sha256Buffer(bytes), bytes: bytes.length };
   }
   const licenseText = readFileSync(join(vendorDir, 'LICENSE'), 'utf8');

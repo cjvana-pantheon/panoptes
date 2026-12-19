@@ -37,7 +37,7 @@ const SPECIFIC_SHAPES: readonly RegExp[] = [
   /(?<=:[/][/][^\s/:@"'`]{0,128}:)[^\s/@"'`]{1,256}(?=@)/g,
   /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{12,}/gi,
   // Aligned with OPENROUTER_KEY_SHAPE (sk-or-v1-[!-~]{11,247}), stopping at whitespace/quotes/angles.
-  /\bsk-or-v1-[!#-&(-;=?-_a-~]{8,}/g,
+  /\bsk-or-v1-[A-Za-z0-9!#$%&()*+,./:;=?@[\\\]^_{|}~-]{8,}/g,
   /\bsk-[A-Za-z0-9_-]{16,}/g,
   /\bsb_secret_[A-Za-z0-9_-]{16,}/g,
   /\bAGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{38,}/g,

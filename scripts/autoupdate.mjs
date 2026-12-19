@@ -291,6 +291,35 @@ function defaultIsProcessAlive(pid) {
   }
 }
 
+async function inspectExistingLock(lockPath, isProcessAlive, now) {
+  let lockHandle;
+  try {
+    lockHandle = await open(lockPath, 'r');
+    const raw = await lockHandle.readFile('utf8');
+    const holder = JSON.parse(raw);
+    if (holder && Number.isInteger(holder.pid)) {
+      return { holder, stale: !isProcessAlive(holder.pid), missing: false };
+    }
+    const info = await lockHandle.stat();
+    return { holder, stale: now().getTime() - info.mtimeMs > 10_000, missing: false };
+  } catch (readError) {
+    if (readError?.code === 'ENOENT') {
+      return { holder: null, stale: false, missing: true };
+    }
+    if (lockHandle) {
+      try {
+        const info = await lockHandle.stat();
+        return { holder: null, stale: now().getTime() - info.mtimeMs > 10_000, missing: false };
+      } catch {
+        // Leave stale as false when lockfile metadata cannot be read.
+      }
+    }
+    return { holder: null, stale: false, missing: false };
+  } finally {
+    await lockHandle?.close().catch(() => undefined);
+  }
+}
+
 export async function acquireLock(lockPath, deps = {}) {
   const isProcessAlive = deps.isProcessAlive ?? defaultIsProcessAlive;
   const pid = deps.pid ?? process.pid;
@@ -341,27 +370,9 @@ export async function acquireLock(lockPath, deps = {}) {
     } catch (error) {
       if (error?.code !== 'EEXIST') throw error;
 
-      let holder = null;
-      let stale = false;
-      try {
-        const raw = await readFile(lockPath, 'utf8');
-        holder = JSON.parse(raw);
-        if (holder && Number.isInteger(holder.pid)) {
-          stale = !isProcessAlive(holder.pid);
-        } else {
-          const info = await stat(lockPath);
-          stale = now().getTime() - info.mtimeMs > 10_000;
-        }
-      } catch (readError) {
-        if (readError?.code === 'ENOENT') {
-          continue;
-        }
-        try {
-          const info = await stat(lockPath);
-          stale = now().getTime() - info.mtimeMs > 10_000;
-        } catch {
-          // Leave stale as false when lockfile metadata cannot be read.
-        }
+      const { holder, stale, missing } = await inspectExistingLock(lockPath, isProcessAlive, now);
+      if (missing) {
+        continue;
       }
 
       if (!stale || attempt === 1) {

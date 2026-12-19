@@ -261,7 +261,8 @@ export function parseUnauthenticatedSupabaseFunctions(configToml: string): Set<s
   const result = new Set<string>();
   let currentFunction: string | null = null;
   for (const rawLine of configToml.split(/\r?\n/)) {
-    const line = rawLine.replace(/#.*$/, '').trim();
+    const commentStart = rawLine.indexOf('#');
+    const line = (commentStart === -1 ? rawLine : rawLine.slice(0, commentStart)).trim();
     if (line === '') continue;
     const section = /^\[([^\]]+)\]$/.exec(line);
     if (section?.[1] !== undefined) {

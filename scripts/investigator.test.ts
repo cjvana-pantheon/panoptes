@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, open, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -22,6 +22,17 @@ import { startServer } from '../apps/api/src/server.js';
 import { canStart, codexEnvironment, remainingPercent } from './codex-client.js';
 import { investigatorOrigins, promptFor, readTranscript, serviceOrigin } from './investigator.js';
 import { createGrant, devicePath, pairComputer } from './pair-computer.js';
+
+async function readFileAndMode(filePath: string): Promise<{ mode: number; text: string }> {
+  const handle = await open(filePath, 'r');
+  try {
+    const info = await handle.stat();
+    const text = await handle.readFile('utf8');
+    return { mode: info.mode, text };
+  } finally {
+    await handle.close();
+  }
+}
 
 const now = new Date('2026-09-17T10:10:00Z');
 const plus = (minutes: number) => new Date(now.getTime() + 60_000 * minutes);
@@ -606,7 +617,7 @@ it('pairs through the HTTPS desk, returns to that desk and resumes only on the s
       };
       const file = await pair(true);
       expect(file).toBe(devicePath(target, directory));
-      expect((await stat(file)).mode & 0o777).toBe(0o600);
+      expect((await readFileAndMode(file)).mode & 0o777).toBe(0o600);
       await expect(pair(false)).rejects.toThrow('connection refused');
       expect(await readdir(directory)).toEqual([basename(file)]);
       await writeFile(join(directory, 'codex'), localProvider, { mode: 0o700 });
@@ -639,7 +650,7 @@ it('pairs through the HTTPS desk, returns to that desk and resumes only on the s
       for (const script of [direct, linked])
         expect((await run(script, browser)).stdout).toContain('Drafts paused');
       await server.stop();
-      const previous = await readFile(file, 'utf8');
+      const previous = (await readFileAndMode(file)).text;
       for (const script of [direct, linked])
         await expect(run(script, browser, '--connect')).rejects.toMatchObject({
           code: 1,
@@ -647,7 +658,7 @@ it('pairs through the HTTPS desk, returns to that desk and resumes only on the s
           stderr:
             'Pairing did not finish. Check the private connection and both addresses, then run pnpm investigator --connect again.\n',
         });
-      expect((await readFile(file, 'utf8')) === previous).toBe(true);
+      expect((await readFileAndMode(file)).text === previous).toBe(true);
       expect(await db`select id from investigator_runs`).toHaveLength(0);
     } finally {
       output.mockRestore();

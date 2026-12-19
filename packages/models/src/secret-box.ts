@@ -2,7 +2,7 @@
 // The 32-byte host master key is read strictly from the server-side file named by
 // PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE (never from an environment value directly).
 // Plaintext keys never enter logs, errors, audit records, backups or the database.
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes, scryptSync } from 'node:crypto';
 import { open, type FileHandle } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { MODEL_PROVIDERS, type ModelProviderName } from '@panoptes/core';
@@ -110,7 +110,7 @@ export function maskOpenRouterKey(apiKey: string): string {
   return maskProviderKey('openrouter', apiKey);
 }
 
-/** Lowercase SHA-256 hex fingerprint of a validated provider key. */
+/** Lowercase 64-char hex scrypt fingerprint of a validated provider key. */
 export function fingerprintProviderKey(provider: ModelProviderName, apiKey: string): string {
   if (!isValidProviderKey(provider, apiKey)) {
     throw new RangeError(
@@ -119,7 +119,7 @@ export function fingerprintProviderKey(provider: ModelProviderName, apiKey: stri
         : 'Invalid provider API key shape'
     );
   }
-  return createHash('sha256').update(apiKey, 'utf8').digest('hex');
+  return scryptSync(apiKey, `panoptes:provider_key_fingerprint:v1:${provider}`, 32).toString('hex');
 }
 
 /** Lowercase SHA-256 hex fingerprint of the key, safe for deduplication and metadata. */

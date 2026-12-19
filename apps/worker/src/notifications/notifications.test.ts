@@ -251,7 +251,7 @@ describe('5 individual alert & ticketing sink adapters', () => {
   });
 
   it('Generic Webhook signs payload with HMAC-SHA256 + timestamp, refuses 3xx redirects, and retries 503', async () => {
-    const signingSecret = 'whsec_fixture_hmac_signing_secret_0123456789';
+    const signingSecret = 'test-webhook-hmac-signing-key-0002';
     let capturedBody = '';
     let capturedSig = '';
     let capturedTs = '';
@@ -340,7 +340,7 @@ describe('inbox.ts multi-sink DB fan-out, deduplication & encryption', () => {
       );
       const whSecret = sealOpaqueSecret(
         alertSinkSecretAad(webhookRow!.id),
-        'whsec_0123456789abcdef0123456789abcdef',
+        'test-webhook-hmac-signing-key-0001',
         masterKey
       );
       await db`
@@ -398,7 +398,7 @@ describe('inbox.ts multi-sink DB fan-out, deduplication & encryption', () => {
       expect(audits).toHaveLength(3);
       const dumped = JSON.stringify([deliveries, audits]);
       expect(dumped).not.toContain('secretTokenValue1234');
-      expect(dumped).not.toContain('whsec_0123456789abcdef0123456789abcdef');
+      expect(dumped).not.toContain('test-webhook-hmac-signing-key-0001');
 
       // Malformed PANOPTES_SINK_WEBHOOK_HOSTS must fail closed (never skip allowlist).
       await db`

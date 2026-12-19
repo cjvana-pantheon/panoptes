@@ -1,11 +1,22 @@
 import { spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, open, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { createDb, migrate, prepareDatabase, RUNTIME_ROLE } from '@panoptes/db';
 import { expect, it } from 'vitest';
+
+async function readFileAndMode(filePath: string): Promise<{ mode: number; data: Buffer }> {
+  const handle = await open(filePath, 'r');
+  try {
+    const info = await handle.stat();
+    const data = await handle.readFile();
+    return { mode: info.mode, data };
+  } finally {
+    await handle.close();
+  }
+}
 
 const root = resolve(import.meta.dirname, '..');
 function run(program: string, args: string[], env: NodeJS.ProcessEnv, cwd: string, status = 0) {
@@ -271,8 +282,8 @@ it.runIf(process.env.PANOPTES_TEST_RECOVERY === '1')(
         const file = join(parent, entry);
         expect(output).toContain(file);
         expect((await stat(parent)).mode & 0o777).toBe(0o700);
-        expect((await stat(file)).mode & 0o777).toBe(0o600);
-        const archive = await readFile(file);
+        const { mode: archiveMode, data: archive } = await readFileAndMode(file);
+        expect(archiveMode & 0o777).toBe(0o600);
         const lines = gunzipSync(archive).toString().trimEnd().split('\n');
         const decoded = lines
           .slice(1, -1)
@@ -281,7 +292,7 @@ it.runIf(process.env.PANOPTES_TEST_RECOVERY === '1')(
         expect(decoded.includes('placeholder-')).toBe(false);
         expect(decoded).toContain('First line');
         command('backup', [file], 1);
-        expect((await readFile(file)).equals(archive)).toBe(true);
+        expect((await readFileAndMode(file)).data.equals(archive)).toBe(true);
         expect(await readdir(parent)).toEqual([entry]);
         const explicit = join(dir, 'explicit.desk.gz');
         run('pnpm', ['backup', explicit], env, root);

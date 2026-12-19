@@ -60,12 +60,15 @@ function reportHash(fields: readonly unknown[]): string {
 }
 
 function slugifyRulePart(raw: string, fallback = 'finding'): string {
-  const cleaned = raw
+  const normalized = raw
     .trim()
     .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 120);
+    .replace(/[^a-z0-9._-]+/g, '-');
+  let start = 0;
+  while (start < normalized.length && normalized[start] === '-') start += 1;
+  let end = normalized.length;
+  while (end > start && normalized[end - 1] === '-') end -= 1;
+  const cleaned = normalized.slice(start, end).slice(0, 120);
   return cleaned.length > 0 ? cleaned : fallback;
 }
 
@@ -791,8 +794,45 @@ function readCsv(text: string, workspace: string): ExtendedBatch | null {
 // 6. Structured Markdown Pentest Reports (GFM Tables & ### [SEV] Headings)
 // ---------------------------------------------------------------------------
 
-const MD_HEADING_RE = /^#{2,4}\s+\[([A-Za-z]+)\]\s+(.+)$/;
-const MD_BULLET_RE = /^[-*]\s+\*{0,2}([A-Za-z_ ]+?)\*{0,2}\s*:\s*(.+)$/;
+function parseMarkdownHeading(line: string): [string, string] | null {
+  let hashes = 0;
+  while (hashes < line.length && line[hashes] === '#') hashes += 1;
+  if (hashes < 2 || hashes > 4) return null;
+  let idx = hashes;
+  while (idx < line.length && (line[idx] === ' ' || line[idx] === '\t')) idx += 1;
+  if (idx === hashes || line[idx] !== '[') return null;
+  const closeBracket = line.indexOf(']', idx + 1);
+  if (closeBracket <= idx + 1) return null;
+  const severity = line.slice(idx + 1, closeBracket);
+  if (!/^[A-Za-z]+$/.test(severity)) return null;
+  let titleStart = closeBracket + 1;
+  while (titleStart < line.length && (line[titleStart] === ' ' || line[titleStart] === '\t')) {
+    titleStart += 1;
+  }
+  if (titleStart === closeBracket + 1 || titleStart >= line.length) return null;
+  return [severity, line.slice(titleStart)];
+}
+
+function parseMarkdownBullet(line: string): [string, string] | null {
+  if (line.length < 4 || (line[0] !== '-' && line[0] !== '*')) return null;
+  let idx = 1;
+  while (idx < line.length && (line[idx] === ' ' || line[idx] === '\t')) idx += 1;
+  if (idx === 1 || idx >= line.length) return null;
+  const colonIdx = line.indexOf(':', idx);
+  if (colonIdx <= idx) return null;
+  let keyPart = line.slice(idx, colonIdx).trimEnd();
+  const leadStars = keyPart.startsWith('**') ? 2 : keyPart.startsWith('*') ? 1 : 0;
+  keyPart = keyPart.slice(leadStars);
+  const trailStars = keyPart.endsWith('**') ? 2 : keyPart.endsWith('*') ? 1 : 0;
+  if (trailStars > 0) keyPart = keyPart.slice(0, -trailStars);
+  if (keyPart.length === 0 || !/^[A-Za-z_ ]+$/.test(keyPart)) return null;
+  let valPart = line.slice(colonIdx + 1).trim();
+  if (leadStars > 0 && trailStars === 0 && valPart.startsWith('*'.repeat(leadStars))) {
+    valPart = valPart.slice(leadStars).trim();
+  }
+  if (valPart.length === 0) return null;
+  return [keyPart, valPart];
+}
 
 function readMarkdown(text: string, workspace: string): ExtendedBatch | null {
   const lines = text.split(/\r?\n/);
@@ -803,10 +843,10 @@ function readMarkdown(text: string, workspace: string): ExtendedBatch | null {
   let i = 0;
   while (i < lines.length) {
     const line = (lines[i] ?? '').trim();
-    const headingMatch = MD_HEADING_RE.exec(line);
+    const headingMatch = parseMarkdownHeading(line);
     if (headingMatch !== null) {
-      const severity = parseSeverity(headingMatch[1]);
-      const title = sanitizeText(headingMatch[2], 250);
+      const severity = parseSeverity(headingMatch[0]);
+      const title = sanitizeText(headingMatch[1], 250);
       if (severity !== null && title !== null) {
         if (rows.length >= MAX_EXTENDED_ISSUES) {
           invalid('Markdown pentest report exceeds 500 findings.');
@@ -815,11 +855,11 @@ function readMarkdown(text: string, workspace: string): ExtendedBatch | null {
         let j = i + 1;
         while (j < lines.length) {
           const next = (lines[j] ?? '').trim();
-          if (/^#{1,4}\s+/.test(next)) break;
-          const bullet = MD_BULLET_RE.exec(next);
+          if (/^#{1,4}[ \t]+/.test(next)) break;
+          const bullet = parseMarkdownBullet(next);
           if (bullet !== null) {
-            const k = (bullet[1] ?? '').trim().toLowerCase().replace(/\s+/g, '_');
-            const v = (bullet[2] ?? '').trim();
+            const k = bullet[0].trim().toLowerCase().replace(/\s+/g, '_');
+            const v = bullet[1].trim();
             if (k.length > 0 && v.length > 0) meta.set(k, v);
           }
           j += 1;

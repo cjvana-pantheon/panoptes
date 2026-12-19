@@ -85,13 +85,31 @@ function isCloudflareAccessRedirect(location: string, targetUrl: string): boolea
   return /cloudflareaccess\.com|\/cdn-cgi\/access\/login/i.test(location);
 }
 
+function cspReferencesHost(csp: string, expectedHost: string): boolean {
+  const target = expectedHost.toLowerCase();
+  for (const rawToken of csp.split(/[\s;]+/)) {
+    const token = rawToken.trim().toLowerCase();
+    if (token === '' || token.startsWith("'")) continue;
+    const candidate = token.includes('://')
+      ? token
+      : `https://${token.startsWith('*.') ? token.slice(2) : token}`;
+    try {
+      const hostname = new URL(candidate).hostname.toLowerCase().replace(/\.$/, '');
+      if (hostname === target || hostname.endsWith(`.${target}`)) return true;
+    } catch {
+      // Ignore non-URL CSP directives and keywords.
+    }
+  }
+  return false;
+}
+
 function isCloudflareChallenge(status: number, headers: Headers, bodyText: string): boolean {
   const mitigated = headers.get('cf-mitigated');
   if (mitigated !== null && mitigated.toLowerCase().includes('challenge')) return true;
   if (status === 401 || status === 403 || status === 503) {
     const server = headers.get('server')?.toLowerCase() ?? '';
     const csp = headers.get('content-security-policy')?.toLowerCase() ?? '';
-    if (csp.includes('challenges.cloudflare.com')) return true;
+    if (cspReferencesHost(csp, 'challenges.cloudflare.com')) return true;
     if (
       server.includes('cloudflare') &&
       (/\/cdn-cgi\/challenge-platform|cf-chl-|just a moment\.\.\./i.test(bodyText) ||

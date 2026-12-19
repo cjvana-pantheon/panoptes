@@ -3,7 +3,7 @@
 // checked against pinned constants before any vendored script is loaded or any prompt is rendered,
 // so tampered or drifted vendor files fail closed.
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, lstatSync, readFileSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -362,6 +362,30 @@ export function resolveAuditSkillDir(override?: string): string {
   return candidates[0] ?? '/opt/desk/vendor/cloudflare-security-audit-skill';
 }
 
+function readRegularVendorFileSync(
+  filePath: string,
+  missingMessage: string | null,
+  nonFileMessage: string
+): Buffer {
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
+  let fd: number | undefined;
+  try {
+    fd = openSync(filePath, flags);
+    const info = fstatSync(fd);
+    if (!info.isFile()) throw new Error(nonFileMessage);
+    return readFileSync(fd);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (code === 'ENOENT' && missingMessage !== null) {
+      throw new Error(missingMessage, { cause: error });
+    }
+    if (code === 'ELOOP') throw new Error(nonFileMessage, { cause: error });
+    throw error;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
 /**
  * Loads the vendored skill and verifies manifest.json against the pinned DEEP_AUDIT_MANIFEST_SHA256
  * plus every required file's SHA-256 digest and byte size before loading any `.cjs` script.
@@ -369,12 +393,11 @@ export function resolveAuditSkillDir(override?: string): string {
 export function loadVerifiedAuditSkill(vendorDir?: string): LoadedAuditSkill {
   const dir = resolveAuditSkillDir(vendorDir);
   const manifestPath = path.join(dir, 'manifest.json');
-  if (!existsSync(manifestPath))
-    throw new Error(`Vendored audit skill manifest not found at ${manifestPath}`);
-  const manifestStat = lstatSync(manifestPath);
-  if (!manifestStat.isFile())
-    throw new Error(`Expected regular vendored manifest file at ${manifestPath}`);
-  const manifestRaw = readFileSync(manifestPath);
+  const manifestRaw = readRegularVendorFileSync(
+    manifestPath,
+    `Vendored audit skill manifest not found at ${manifestPath}`,
+    `Expected regular vendored manifest file at ${manifestPath}`
+  );
   const manifestDigest = createHash('sha256').update(manifestRaw).digest('hex');
   if (manifestDigest !== DEEP_AUDIT_MANIFEST_SHA256)
     throw new Error('Vendored audit skill manifest SHA-256 does not match pinned digest');
@@ -394,9 +417,7 @@ export function loadVerifiedAuditSkill(vendorDir?: string): LoadedAuditSkill {
     if (rel.includes('..') || path.isAbsolute(rel))
       throw new Error(`Unsafe path in vendor manifest: ${rel}`);
     const full = path.join(dir, rel);
-    const stat = lstatSync(full);
-    if (!stat.isFile()) throw new Error(`Expected regular vendored file: ${rel}`);
-    const data = readFileSync(full);
+    const data = readRegularVendorFileSync(full, null, `Expected regular vendored file: ${rel}`);
     if (data.length !== expected.bytes) throw new Error(`Vendored file byte size mismatch: ${rel}`);
     const digest = createHash('sha256').update(data).digest('hex');
     if (digest !== expected.sha256) throw new Error(`Vendored file SHA-256 mismatch: ${rel}`);

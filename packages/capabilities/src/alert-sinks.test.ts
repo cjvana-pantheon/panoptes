@@ -104,7 +104,7 @@ describe('alert-sinks encrypted CRUD, test queueing, and deliveries pagination',
           name: 'Bad Hook',
           enabled: true,
           target_config: { url: 'http://169.254.169.254/latest/meta-data' },
-          secret: 'whsec_0123456789abcdef0123456789',
+          secret: 'test-webhook-hmac-signing-key-0001',
         }),
         'invalid_input'
       );
