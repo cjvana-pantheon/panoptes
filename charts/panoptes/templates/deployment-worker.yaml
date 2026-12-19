@@ -1,0 +1,126 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "panoptes.fullname" . }}-worker
+  labels:
+    {{- include "panoptes.componentLabels" (dict "root" . "component" "worker") | nindent 4 }}
+  {{- with .Values.commonAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  replicas: {{ .Values.worker.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "panoptes.componentSelectorLabels" (dict "root" . "component" "worker") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "panoptes.componentLabels" (dict "root" . "component" "worker") | nindent 8 }}
+      {{- with .Values.worker.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "panoptes.serviceAccountName" . }}
+      automountServiceAccountToken: {{ .Values.serviceAccount.automountServiceAccountToken }}
+      hostNetwork: false
+      hostPID: false
+      hostIPC: false
+      terminationGracePeriodSeconds: {{ .Values.worker.terminationGracePeriodSeconds }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: worker
+          image: {{ include "panoptes.deskImage" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - node
+            - /opt/desk/worker/bin/main.js
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          {{- if .Values.secrets.workerProvidersExistingSecret }}
+          envFrom:
+            - secretRef:
+                name: {{ .Values.secrets.workerProvidersExistingSecret }}
+          {{- end }}
+          env:
+            - name: PANOPTES_APP_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "panoptes.databaseSecretName" . }}
+                  key: {{ .Values.database.appDatabaseUrlKey }}
+            - name: PANOPTES_PUBLIC_URL
+              value: {{ .Values.config.publicUrl | quote }}
+            - name: PANOPTES_USAGE_ENABLED
+              value: {{ .Values.config.usageEnabled | quote }}
+            - name: PANOPTES_WORKER_HEALTHCHECK
+              value: "1"
+            {{- if .Values.secrets.modelKeyEncryptionExistingSecret }}
+            - name: PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE
+              value: /run/secrets/model-key/{{ .Values.secrets.modelKeyEncryptionKey }}
+            {{- end }}
+            {{- with .Values.worker.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          livenessProbe:
+            exec:
+              command:
+                - node
+                - -e
+                - >-
+                  const state = require('node:fs').statSync('/tmp/desk-worker-ready', { throwIfNoEntry: false });
+                  process.exit(state && Date.now() - state.mtimeMs < 150000 ? 0 : 1)
+            initialDelaySeconds: {{ .Values.worker.livenessProbe.initialDelaySeconds }}
+            periodSeconds: {{ .Values.worker.livenessProbe.periodSeconds }}
+            timeoutSeconds: {{ .Values.worker.livenessProbe.timeoutSeconds }}
+            failureThreshold: {{ .Values.worker.livenessProbe.failureThreshold }}
+          readinessProbe:
+            exec:
+              command:
+                - node
+                - -e
+                - >-
+                  const state = require('node:fs').statSync('/tmp/desk-worker-ready', { throwIfNoEntry: false });
+                  process.exit(state && Date.now() - state.mtimeMs < 150000 ? 0 : 1)
+            initialDelaySeconds: {{ .Values.worker.readinessProbe.initialDelaySeconds }}
+            periodSeconds: {{ .Values.worker.readinessProbe.periodSeconds }}
+            timeoutSeconds: {{ .Values.worker.readinessProbe.timeoutSeconds }}
+            failureThreshold: {{ .Values.worker.readinessProbe.failureThreshold }}
+          resources:
+            {{- toYaml .Values.worker.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- if .Values.secrets.modelKeyEncryptionExistingSecret }}
+            - name: model-key
+              mountPath: /run/secrets/model-key
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: {{ .Values.worker.tmpSizeLimit }}
+        {{- if .Values.secrets.modelKeyEncryptionExistingSecret }}
+        - name: model-key
+          secret:
+            secretName: {{ .Values.secrets.modelKeyEncryptionExistingSecret }}
+            defaultMode: 256
+        {{- end }}
+      {{- with .Values.worker.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.worker.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.worker.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

@@ -1,0 +1,32 @@
+Panoptes {{ .Chart.AppVersion }} has been deployed into namespace "{{ .Release.Namespace }}".
+
+1. Check rollout and readiness:
+
+   kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ include "panoptes.fullname" . }}-api
+   kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ include "panoptes.fullname" . }}-worker
+{{- if .Values.scanner.enabled }}
+   kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ include "panoptes.fullname" . }}-scanner
+{{- end }}
+
+2. Verify API health (/healthz):
+{{- if .Values.ingress.enabled }}
+{{- range .Values.ingress.hosts }}
+   curl -fsSL https://{{ .host }}/healthz
+{{- end }}
+{{- else }}
+   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "panoptes.fullname" . }} 58080:{{ .Values.service.port }}
+   curl -fsSL http://127.0.0.1:58080/healthz
+{{- end }}
+{{- if or .Values.service.mcp.enabled .Values.api.mcpPort.enabled }}
+
+3. Cluster-internal bearer API and Streamable HTTP MCP Service:
+
+   http://{{ include "panoptes.fullname" . }}-mcp.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.mcp.port }}/mcp
+{{- end }}
+
+4. Security posture reminder:
+   - All workloads run as non-root UID 1000 with readOnlyRootFilesystem, seccomp RuntimeDefault,
+     capabilities dropped (ALL), and automountServiceAccountToken disabled.
+   - All scanner engines, cloud collectors, and optional LLM providers start off by default.
+   - Verify container provenance before upgrading:
+     gh attestation verify oci://{{ include "panoptes.deskImage" . }} --owner eventools-io

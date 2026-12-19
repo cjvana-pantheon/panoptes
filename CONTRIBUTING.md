@@ -64,7 +64,7 @@ IMAGE=assembly-small blender --background --factory-startup --disable-autoexec -
 
 ## CI, GHAS, and license discipline
 
-Public workflows run on GitHub-hosted `ubuntu-latest` runners (`.github/workflows/verify.yml`, `codeql.yml`, `dependency-review.yml`, `scorecard.yml`, `release-ghcr.yml`). See [docs/agents/testing-ci-and-release.md](docs/agents/testing-ci-and-release.md) and [the runner notes](docs/runners.md) for automation details.
+Public workflows run on GitHub-hosted `ubuntu-latest` runners (`.github/workflows/verify.yml`, `codeql.yml`, `dependency-review.yml`, `pages.yml`, `scorecard.yml`, `release-ghcr.yml`). See [docs/agents/testing-ci-and-release.md](docs/agents/testing-ci-and-release.md), [Kubernetes Helm chart](docs/kubernetes.md), [GitHub Action and SARIF gate](docs/github-action.md), and [the runner notes](docs/runners.md) for automation details.
 
 When editing workflows or adding dependencies:
 

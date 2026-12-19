@@ -1,0 +1,42 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "panoptes.fullname" . }}
+  labels:
+    {{- include "panoptes.componentLabels" (dict "root" . "component" "api") | nindent 4 }}
+  {{- with .Values.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.service.type }}
+  selector:
+    {{- include "panoptes.componentSelectorLabels" (dict "root" . "component" "api") | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.service.port }}
+      targetPort: http
+      protocol: TCP
+{{- if or .Values.service.mcp.enabled .Values.api.mcpPort.enabled }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "panoptes.fullname" . }}-mcp
+  labels:
+    {{- include "panoptes.componentLabels" (dict "root" . "component" "api") | nindent 4 }}
+  {{- with .Values.service.mcp.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  # Always ClusterIP so bearer API and Streamable HTTP MCP traffic stay cluster-internal.
+  type: ClusterIP
+  selector:
+    {{- include "panoptes.componentSelectorLabels" (dict "root" . "component" "api") | nindent 4 }}
+  ports:
+    - name: mcp
+      port: {{ .Values.service.mcp.port }}
+      targetPort: {{ if .Values.api.mcpPort.enabled }}mcp{{ else }}http{{ end }}
+      protocol: TCP
+{{- end }}

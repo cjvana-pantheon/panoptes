@@ -1,0 +1,1317 @@
+/**
+ * Panoptes unified SARIF 2.1.0 normalizer, secret redactor, and PR severity gate.
+ * Pure Node.js 24 ESM with zero third-party runtime dependencies so it executes
+ * standalone inside reusable GitHub Actions (`uses: eventools-io/panoptes@v1`).
+ */
+import { createHash } from 'node:crypto';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, posix, resolve } from 'node:path';
+import { isCommand } from './entrypoint.mjs';
+
+export const SARIF_SCHEMA_URI = 'https://json.schemastore.org/sarif-2.1.0.json';
+export const SARIF_VERSION = '2.1.0';
+export const TOOL_NAME = 'Panoptes Gate';
+export const TOOL_VERSION = '1.0.0';
+export const TOOL_INFO_URI = 'https://github.com/eventools-io/panoptes';
+
+export const SUPPORTED_ENGINES = [
+  'opengrep',
+  'gitleaks',
+  'kingfisher',
+  'trivy',
+  'osv-scanner',
+  'zizmor',
+  'actionlint',
+  'pqc',
+];
+
+export const SEVERITY_ORDER = ['critical', 'high', 'medium', 'low', 'info'];
+export const SEVERITY_RANK = {
+  critical: 4,
+  high: 3,
+  medium: 2,
+  low: 1,
+  info: 0,
+};
+
+export const FAIL_ON_LEVELS = ['critical', 'high', 'medium', 'low', 'none'];
+
+const SARIF_LEVEL = {
+  critical: 'error',
+  high: 'error',
+  medium: 'warning',
+  low: 'note',
+  info: 'note',
+};
+
+const SARIF_SECURITY_SCORE = {
+  critical: '9.5',
+  high: '8.0',
+  medium: '5.5',
+  low: '2.5',
+  info: '0.0',
+};
+
+const ACTIONLINT_MEDIUM_KINDS = new Set([
+  'credentials',
+  'expression',
+  'permissions',
+  'syntax-check',
+  'events',
+]);
+
+const ENGINE_ALIASES = {
+  opengrep: 'opengrep',
+  semgrep: 'opengrep',
+  gitleaks: 'gitleaks',
+  kingfisher: 'kingfisher',
+  trivy: 'trivy',
+  osv: 'osv-scanner',
+  osv_scanner: 'osv-scanner',
+  'osv-scanner': 'osv-scanner',
+  zizmor: 'zizmor',
+  actionlint: 'actionlint',
+  pqc: 'pqc',
+};
+
+const SECRET_TEXT_PATTERNS = [
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+  /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
+  /\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b/g,
+  /\bsk-(?:proj-|ant-|or-v1-|live-|test-)?[A-Za-z0-9_-]{16,}\b/g,
+  /\b(?:sk|rk)_live_[A-Za-z0-9]{16,}\b/g,
+  /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g,
+  /\bAIza[0-9A-Za-z_-]{30,}\b/g,
+  /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
+  /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}\b/gi,
+  /([a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:)([^/\s@]+)(@)/gi,
+  /\b((?:api[_-]?key|secret|token|password|passwd|access[_-]?key|client[_-]?secret)\s*[:=]\s*["']?)([^\s"',;}{]{8,})(["']?)/gi,
+];
+
+const CRITICAL_SECRET_PATTERNS = [
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
+  /^(?:ghp|gho|ghu|ghs|ghr)_/,
+  /^github_pat_/,
+  /^(?:AKIA|ASIA)[0-9A-Z]{16}$/,
+  /^(?:sk_live_|rk_live_|sk-ant-|sk-or-v1-|sk-proj-)/,
+  /^xox[bp]-/,
+];
+
+/**
+ * Strip control characters and redact credential-like substrings from freeform text.
+ */
+export function redactSecretsInText(value) {
+  if (typeof value !== 'string' || value.length === 0) return '';
+  let text = value.replace(/\r\n?/g, '\n');
+  // Remove ASCII control characters except newline and tab.
+  let cleaned = '';
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code === 9 || code === 10 || (code >= 32 && code !== 127)) {
+      cleaned += text[i];
+    }
+  }
+  text = cleaned;
+  text = text.replace(SECRET_TEXT_PATTERNS[0], '[REDACTED_PRIVATE_KEY]');
+  for (let i = 1; i <= 8; i += 1) {
+    text = text.replace(SECRET_TEXT_PATTERNS[i], '[REDACTED]');
+  }
+  text = text.replace(SECRET_TEXT_PATTERNS[9], '$1[REDACTED]');
+  text = text.replace(SECRET_TEXT_PATTERNS[10], '$1[REDACTED]$3');
+  text = text.replace(SECRET_TEXT_PATTERNS[11], '$1[REDACTED]$3');
+  return text.trim();
+}
+
+/**
+ * Convert a raw secret match into a safe, non-reversible summary.
+ * Retains at most the first 4 characters and never more than 25% of total length.
+ */
+export function redactSecretValue(secret) {
+  const raw = typeof secret === 'string' ? secret : '';
+  const chars = [...raw];
+  const length = chars.length;
+  const keep = Math.min(4, Math.floor(length / 4));
+  const prefix = keep > 0 ? chars.slice(0, keep).join('') : '';
+  const sha256 = createHash('sha256').update(raw, 'utf8').digest('hex');
+  return {
+    prefix,
+    length,
+    digest12: sha256.slice(0, 12),
+    sha256,
+    label: prefix
+      ? `${prefix}... (len ${length}, sha256:${sha256.slice(0, 12)})`
+      : `(len ${length}, sha256:${sha256.slice(0, 12)})`,
+  };
+}
+
+function secretSeverity(ruleId, rawSecret) {
+  const lowerRule = String(ruleId || '').toLowerCase();
+  if (
+    lowerRule.includes('private-key') ||
+    lowerRule.includes('private_key') ||
+    lowerRule.includes('aws-access') ||
+    lowerRule.includes('stripe') ||
+    lowerRule.includes('github-pat') ||
+    lowerRule.includes('github_pat')
+  ) {
+    return 'critical';
+  }
+  if (typeof rawSecret === 'string' && CRITICAL_SECRET_PATTERNS.some((re) => re.test(rawSecret))) {
+    return 'critical';
+  }
+  return 'high';
+}
+
+export function normalizeEngineName(name) {
+  const key = String(name || '')
+    .trim()
+    .toLowerCase();
+  return Object.hasOwn(ENGINE_ALIASES, key) ? ENGINE_ALIASES[key] : null;
+}
+
+export function normalizeSeverity(raw, fallback = 'medium') {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw >= 9.0) return 'critical';
+    if (raw >= 7.0) return 'high';
+    if (raw >= 4.0) return 'medium';
+    if (raw > 0) return 'low';
+    return 'info';
+  }
+  const text = String(raw || '')
+    .trim()
+    .toLowerCase();
+  if (!text) return fallback;
+  const asNum = Number(text);
+  if (Number.isFinite(asNum) && /^\d+(?:\.\d+)?$/.test(text)) {
+    return normalizeSeverity(asNum, fallback);
+  }
+  if (text === 'critical' || text === 'crit') return 'critical';
+  if (text === 'high' || text === 'error' || text === 'err') return 'high';
+  if (
+    text === 'medium' ||
+    text === 'moderate' ||
+    text === 'med' ||
+    text === 'warning' ||
+    text === 'warn'
+  ) {
+    return 'medium';
+  }
+  if (text === 'low' || text === 'note' || text === 'minor') return 'low';
+  if (text === 'info' || text === 'informational' || text === 'none' || text === 'unknown') {
+    return 'info';
+  }
+  return fallback;
+}
+
+function sanitizeRuleSegment(raw) {
+  const clean = String(raw || '')
+    .trim()
+    .replace(/[^A-Za-z0-9_@:+#./~-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 140);
+  return clean || 'finding';
+}
+
+function formatRuleId(namespace, rawRule) {
+  const segment = sanitizeRuleSegment(rawRule);
+  if (segment.startsWith(`${namespace}:`) || segment.startsWith('panoptes-')) {
+    return segment.slice(0, 180);
+  }
+  return `${namespace}:${segment}`.slice(0, 180);
+}
+
+/**
+ * Normalize any tool path into a safe workspace-relative POSIX URI accepted by
+ * both GitHub Code Scanning and Panoptes SARIF intake.
+ */
+export function normalizeRelativePath(rawPath, rootDir = '') {
+  if (typeof rawPath !== 'string' || rawPath.trim() === '') return 'repository';
+  let candidate = rawPath.trim().replaceAll('\\', '/');
+  if (candidate.startsWith('file://')) {
+    try {
+      candidate = decodeURIComponent(new URL(candidate).pathname);
+    } catch {
+      candidate = candidate.slice('file://'.length);
+    }
+  }
+  const normalizedRoot = rootDir ? rootDir.replaceAll('\\', '/').replace(/\/+$/, '') : '';
+  if (normalizedRoot && candidate.startsWith(`${normalizedRoot}/`)) {
+    candidate = candidate.slice(normalizedRoot.length + 1);
+  } else if (candidate.startsWith('/work/')) {
+    candidate = candidate.slice('/work/'.length);
+  } else if (candidate.startsWith('/')) {
+    candidate = candidate.replace(/^\/+/, '');
+  }
+  candidate = posix.normalize(candidate).replace(/^\.\//, '');
+  if (!candidate || candidate === '.' || candidate === '..' || candidate.startsWith('../')) {
+    return 'repository';
+  }
+  const safeSegments = candidate
+    .split('/')
+    .map((seg) => seg.trim().replace(/[<>%?#:\\]/g, '_'))
+    .filter((seg) => seg !== '' && seg !== '.' && seg !== '..');
+  if (safeSegments.length === 0) return 'repository';
+  return safeSegments.join('/').slice(0, 700);
+}
+
+function positiveLine(value) {
+  const num = Number(value);
+  return Number.isInteger(num) && num >= 1 && num <= 2147483647 ? num : 1;
+}
+
+function optionalColumn(value) {
+  const num = Number(value);
+  return Number.isInteger(num) && num >= 1 && num <= 2147483647 ? num : undefined;
+}
+
+function boundText(text, max = 4000) {
+  const safe = redactSecretsInText(text);
+  return safe.length > max ? `${safe.slice(0, max - 3)}...` : safe;
+}
+
+function isObject(value) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parseOpengrep(report, rootDir, namespace = 'opengrep') {
+  if (!isObject(report) || !Array.isArray(report.results)) return [];
+  const findings = [];
+  for (const item of report.results) {
+    if (!isObject(item) || typeof item.check_id !== 'string') continue;
+    const extra = isObject(item.extra) ? item.extra : {};
+    if (extra.is_ignored === true) continue;
+    const start = isObject(item.start) ? item.start : {};
+    const end = isObject(item.end) ? item.end : {};
+    const meta = isObject(extra.metadata) ? extra.metadata : {};
+    const path = normalizeRelativePath(item.path, rootDir);
+    const startLine = positiveLine(start.line);
+    const endLine = Math.max(startLine, positiveLine(end.line ?? startLine));
+    const startColumn = optionalColumn(start.col);
+    const ruleId = formatRuleId(namespace, item.check_id);
+    const severity = normalizeSeverity(extra.severity, 'medium');
+    const message = boundText(
+      typeof extra.message === 'string' && extra.message.trim()
+        ? extra.message
+        : `Static check ${ruleId} matched in ${path}.`
+    );
+    const remediation =
+      typeof meta.remediation === 'string' && meta.remediation.trim()
+        ? boundText(meta.remediation)
+        : undefined;
+    findings.push({
+      engine: namespace,
+      ruleId,
+      severity,
+      path,
+      startLine,
+      endLine,
+      ...(startColumn !== undefined ? { startColumn } : {}),
+      title: boundText(`${ruleId} in ${path}`, 240),
+      message,
+      ...(remediation ? { remediation } : {}),
+    });
+  }
+  return findings;
+}
+
+function parseGitleaks(report, rootDir) {
+  const entries = Array.isArray(report)
+    ? report
+    : isObject(report) && Array.isArray(report.findings)
+      ? report.findings
+      : [];
+  const findings = [];
+  for (const item of entries) {
+    if (!isObject(item) || typeof item.RuleID !== 'string') continue;
+    const path = normalizeRelativePath(item.File, rootDir);
+    const startLine = positiveLine(item.StartLine);
+    const endLine = Math.max(startLine, positiveLine(item.EndLine ?? startLine));
+    const startColumn = optionalColumn(item.StartColumn);
+    const rawSecret =
+      typeof item.Secret === 'string'
+        ? item.Secret
+        : typeof item.Match === 'string'
+          ? item.Match
+          : '';
+    const redacted = redactSecretValue(rawSecret);
+    const ruleId = formatRuleId('gitleaks', item.RuleID);
+    const severity = secretSeverity(item.RuleID, rawSecret);
+    const desc =
+      typeof item.Description === 'string' && item.Description.trim()
+        ? boundText(item.Description, 240)
+        : `Secret matched rule ${item.RuleID}`;
+    findings.push({
+      engine: 'gitleaks',
+      ruleId,
+      severity,
+      path,
+      startLine,
+      endLine,
+      ...(startColumn !== undefined ? { startColumn } : {}),
+      title: boundText(`Secret detected (${item.RuleID}) in ${path}`, 240),
+      message: `${desc}. Redacted secret fingerprint: ${redacted.label}. Revoke and rotate the credential.`,
+      remediation:
+        'Revoke and rotate the exposed credential at its provider, remove it from git history, and inject it from a secret store.',
+      dedupKey: `secret:${path}:${startLine}:${redacted.digest12}`,
+    });
+  }
+  return findings;
+}
+
+function parseKingfisher(report, rootDir) {
+  let entries = [];
+  if (Array.isArray(report)) entries = report;
+  else if (isObject(report)) {
+    if (Array.isArray(report.findings)) entries = report.findings;
+    else if (Array.isArray(report.results)) entries = report.results;
+    else if (Array.isArray(report.matches)) entries = report.matches;
+  }
+  const findings = [];
+  for (const item of entries) {
+    if (!isObject(item)) continue;
+    const ruleObj = isObject(item.rule) ? item.rule : {};
+    const findingObj = isObject(item.finding) ? item.finding : {};
+    const rawRule = ruleObj.id ?? item.rule_id;
+    const rawPath = findingObj.path ?? item.path ?? item.file;
+    const rawSecret = findingObj.secret ?? item.secret ?? item.match ?? '';
+    if (typeof rawRule !== 'string' || typeof rawPath !== 'string') continue;
+    const path = normalizeRelativePath(rawPath, rootDir);
+    const startLine = positiveLine(findingObj.line ?? item.start_line ?? item.line);
+    const endLine = Math.max(
+      startLine,
+      positiveLine(findingObj.end_line ?? item.end_line ?? startLine)
+    );
+    const redacted = redactSecretValue(String(rawSecret));
+    const ruleId = formatRuleId('kingfisher', rawRule);
+    const severity = secretSeverity(rawRule, String(rawSecret));
+    const ruleName = boundText(String(ruleObj.name ?? item.rule_name ?? rawRule), 200);
+    findings.push({
+      engine: 'kingfisher',
+      ruleId,
+      severity,
+      path,
+      startLine,
+      endLine,
+      title: boundText(`Secret detected (${rawRule}) in ${path}`, 240),
+      message: `Kingfisher rule ${ruleName} matched a secret candidate. Redacted secret fingerprint: ${redacted.label}.`,
+      remediation:
+        'Revoke and rotate the credential where it was issued, purge it from version control, and supply it via mounted secret files.',
+      dedupKey: `secret:${path}:${startLine}:${redacted.digest12}`,
+    });
+  }
+  return findings;
+}
+
+function parseTrivy(report, rootDir) {
+  if (!isObject(report) || !Array.isArray(report.Results)) return [];
+  const findings = [];
+  for (const result of report.Results) {
+    if (!isObject(result) || typeof result.Target !== 'string') continue;
+    const path = normalizeRelativePath(result.Target, rootDir);
+    if (Array.isArray(result.Vulnerabilities)) {
+      for (const vuln of result.Vulnerabilities) {
+        if (!isObject(vuln) || typeof vuln.VulnerabilityID !== 'string') continue;
+        const pkg = typeof vuln.PkgName === 'string' ? vuln.PkgName : 'package';
+        const installed =
+          typeof vuln.InstalledVersion === 'string' ? vuln.InstalledVersion : 'unknown';
+        const fixed =
+          typeof vuln.FixedVersion === 'string' && vuln.FixedVersion ? vuln.FixedVersion : null;
+        const ruleId = formatRuleId('trivy_vuln', vuln.VulnerabilityID);
+        const severity = normalizeSeverity(vuln.Severity, 'medium');
+        const detail =
+          vuln.Title ||
+          vuln.Description ||
+          `Vulnerability ${vuln.VulnerabilityID} in ${pkg}@${installed}.`;
+        findings.push({
+          engine: 'trivy',
+          ruleId,
+          severity,
+          path,
+          startLine: 1,
+          endLine: 1,
+          title: boundText(`${vuln.VulnerabilityID} in ${pkg}@${installed}`, 240),
+          message: boundText(`${vuln.VulnerabilityID} affecting ${pkg}@${installed}: ${detail}`),
+          remediation: fixed
+            ? boundText(`Upgrade ${pkg} from ${installed} to ${fixed} or later.`)
+            : boundText(
+                `Review ${vuln.VulnerabilityID} in ${pkg}@${installed} and apply upstream mitigations.`
+              ),
+          dedupKey: `trivy_vuln:${path}:${pkg}@${installed}:${vuln.VulnerabilityID}`,
+        });
+      }
+    }
+    if (Array.isArray(result.Misconfigurations)) {
+      for (const mis of result.Misconfigurations) {
+        if (!isObject(mis)) continue;
+        if (typeof mis.Status === 'string' && mis.Status.toUpperCase() !== 'FAIL') continue;
+        const rawId = mis.AVDID ?? mis.ID;
+        if (typeof rawId !== 'string') continue;
+        const cause = isObject(mis.CauseMetadata) ? mis.CauseMetadata : {};
+        const startLine = positiveLine(cause.StartLine);
+        const endLine = Math.max(startLine, positiveLine(cause.EndLine ?? startLine));
+        const ruleId = formatRuleId('trivy_config', rawId);
+        const severity = normalizeSeverity(mis.Severity, 'medium');
+        const title = mis.Title || mis.Message || rawId;
+        const message =
+          mis.Message ||
+          mis.Description ||
+          `Trivy misconfiguration check ${rawId} failed in ${path}.`;
+        findings.push({
+          engine: 'trivy',
+          ruleId,
+          severity,
+          path,
+          startLine,
+          endLine,
+          title: boundText(title, 240),
+          message: boundText(message),
+          remediation: boundText(
+            mis.Resolution ||
+              'Harden the infrastructure or container manifest so the Trivy check passes.'
+          ),
+        });
+      }
+    }
+  }
+  return findings;
+}
+
+function parseOsvScanner(report, rootDir) {
+  if (!isObject(report) || !Array.isArray(report.results)) return [];
+  const findings = [];
+  for (const res of report.results) {
+    if (!isObject(res) || !isObject(res.source) || typeof res.source.path !== 'string') continue;
+    const path = normalizeRelativePath(res.source.path, rootDir);
+    if (!Array.isArray(res.packages)) continue;
+    for (const pkgEntry of res.packages) {
+      if (
+        !isObject(pkgEntry) ||
+        !isObject(pkgEntry.package) ||
+        typeof pkgEntry.package.name !== 'string'
+      ) {
+        continue;
+      }
+      const pkg = pkgEntry.package;
+      const version = typeof pkg.version === 'string' ? pkg.version : 'unknown';
+      const ecosystem = typeof pkg.ecosystem === 'string' ? pkg.ecosystem : 'unknown';
+      const groupMax = new Map();
+      if (Array.isArray(pkgEntry.groups)) {
+        for (const group of pkgEntry.groups) {
+          if (!isObject(group) || !Array.isArray(group.ids) || group.max_severity === undefined)
+            continue;
+          for (const id of group.ids) {
+            if (typeof id === 'string') groupMax.set(id, group.max_severity);
+          }
+        }
+      }
+      if (Array.isArray(pkgEntry.vulnerabilities)) {
+        for (const vuln of pkgEntry.vulnerabilities) {
+          if (!isObject(vuln) || typeof vuln.id !== 'string') continue;
+          const dbSpec = isObject(vuln.database_specific) ? vuln.database_specific : {};
+          const severity = normalizeSeverity(groupMax.get(vuln.id) ?? dbSpec.severity, 'medium');
+          const ruleId = formatRuleId('osv', vuln.id);
+          const summary =
+            vuln.summary ||
+            vuln.details ||
+            `Advisory ${vuln.id} affects ${ecosystem} package ${pkg.name}@${version}.`;
+          findings.push({
+            engine: 'osv-scanner',
+            ruleId,
+            severity,
+            path,
+            startLine: 1,
+            endLine: 1,
+            title: boundText(`${vuln.id} in ${pkg.name}@${version}`, 240),
+            message: boundText(`${vuln.id} (${ecosystem} ${pkg.name}@${version}): ${summary}`),
+            remediation: boundText(
+              `Upgrade ${pkg.name} (${ecosystem}) to a patched release and update ${path}.`
+            ),
+            dedupKey: `osv:${path}:${ecosystem}:${pkg.name}@${version}:${vuln.id}`,
+          });
+        }
+      }
+      if (Array.isArray(pkgEntry.license_violations)) {
+        for (const lic of pkgEntry.license_violations) {
+          if (typeof lic !== 'string' || !lic.trim()) continue;
+          const ruleId = formatRuleId('osv', `license_${lic}`);
+          findings.push({
+            engine: 'osv-scanner',
+            ruleId,
+            severity: 'medium',
+            path,
+            startLine: 1,
+            endLine: 1,
+            title: boundText(`Disallowed license ${lic} on ${pkg.name}@${version}`, 240),
+            message: boundText(
+              `OSV-Scanner flagged license ${lic} on ${ecosystem} package ${pkg.name}@${version}.`
+            ),
+            remediation:
+              'Replace the dependency with a permissively licensed package (MIT, Apache-2.0, BSD, or ISC).',
+            dedupKey: `osv-lic:${path}:${ecosystem}:${pkg.name}@${version}:${lic}`,
+          });
+        }
+      }
+    }
+  }
+  return findings;
+}
+
+function parseZizmor(report, rootDir) {
+  if (!Array.isArray(report)) return [];
+  const findings = [];
+  for (const item of report) {
+    if (!isObject(item) || typeof item.ident !== 'string') continue;
+    const locations = Array.isArray(item.locations) ? item.locations : [];
+    const primary = isObject(locations[0]) ? locations[0] : {};
+    const symbolic = isObject(primary.symbolic) ? primary.symbolic : {};
+    const concrete = isObject(primary.concrete) ? primary.concrete : {};
+    const keyObj = isObject(symbolic.key) ? symbolic.key : {};
+    const localObj = isObject(keyObj.Local) ? keyObj.Local : {};
+    const givenPath = localObj.given_path ?? '.github/workflows';
+    const path = normalizeRelativePath(givenPath, rootDir);
+    const symLoc = isObject(symbolic.location) ? symbolic.location : {};
+    const conLoc = isObject(concrete.location) ? concrete.location : {};
+    const startRow =
+      (isObject(symLoc.start_point) ? symLoc.start_point.row : undefined) ??
+      (isObject(conLoc.start_point) ? conLoc.start_point.row : undefined) ??
+      0;
+    const endRow =
+      (isObject(symLoc.end_point) ? symLoc.end_point.row : undefined) ??
+      (isObject(conLoc.end_point) ? conLoc.end_point.row : undefined) ??
+      startRow;
+    const startLine = positiveLine(Number(startRow) + 1);
+    const endLine = Math.max(startLine, positiveLine(Number(endRow) + 1));
+    const det = isObject(item.determinations) ? item.determinations : {};
+    const severity = normalizeSeverity(det.severity, 'medium');
+    const ruleId = formatRuleId('zizmor', item.ident);
+    const desc =
+      typeof item.desc === 'string' && item.desc.trim()
+        ? item.desc
+        : `Zizmor audit ${item.ident} triggered.`;
+    const annotation =
+      typeof symbolic.annotation === 'string' && symbolic.annotation.trim()
+        ? ` Detail: ${symbolic.annotation}`
+        : '';
+    findings.push({
+      engine: 'zizmor',
+      ruleId,
+      severity,
+      path,
+      startLine,
+      endLine,
+      title: boundText(`${desc} (${path})`, 240),
+      message: boundText(`${desc}${annotation}`),
+      remediation: boundText(
+        typeof item.url === 'string' && item.url
+          ? `Harden ${path} per Zizmor guidance (${item.url}).`
+          : `Harden ${path} to resolve the Zizmor ${item.ident} finding.`
+      ),
+    });
+  }
+  return findings;
+}
+
+function parseActionlint(report, rootDir) {
+  if (!Array.isArray(report)) return [];
+  const findings = [];
+  for (const item of report) {
+    if (!isObject(item) || typeof item.message !== 'string' || typeof item.filepath !== 'string')
+      continue;
+    const kind = typeof item.kind === 'string' && item.kind ? item.kind : 'workflow';
+    const path = normalizeRelativePath(item.filepath, rootDir);
+    const startLine = positiveLine(item.line);
+    const startColumn = optionalColumn(item.column);
+    const ruleId = formatRuleId('actionlint', kind);
+    const severity = ACTIONLINT_MEDIUM_KINDS.has(kind) ? 'medium' : 'low';
+    findings.push({
+      engine: 'actionlint',
+      ruleId,
+      severity,
+      path,
+      startLine,
+      endLine: startLine,
+      ...(startColumn !== undefined ? { startColumn } : {}),
+      title: boundText(`Actionlint ${kind} issue in ${path}`, 240),
+      message: boundText(item.message),
+      remediation: boundText(
+        `Fix the GitHub Actions workflow ${kind} issue in ${path} at line ${startLine}.`
+      ),
+    });
+  }
+  return findings;
+}
+
+function parsePqc(report, rootDir) {
+  // Accept OpenGrep JSON (e.g. rules/opengrep/pqc.yaml) or Panoptes native PQC JSON.
+  if (isObject(report) && Array.isArray(report.results)) {
+    const first = report.results[0];
+    if (isObject(first) && typeof first.check_id === 'string') {
+      return parseOpengrep(report, rootDir, 'pqc');
+    }
+  }
+  let entries = [];
+  if (Array.isArray(report)) entries = report;
+  else if (isObject(report)) {
+    if (Array.isArray(report.assets)) entries = report.assets;
+    else if (Array.isArray(report.findings)) entries = report.findings;
+    else if (Array.isArray(report.results)) entries = report.results;
+  }
+  const findings = [];
+  for (const item of entries) {
+    if (!isObject(item)) continue;
+    const rawRule = item.ruleId ?? item.rule_id ?? item.algorithm ?? 'crypto_finding';
+    const rawPath = item.sourcePath ?? item.source_path ?? item.path ?? 'repository';
+    const path = normalizeRelativePath(String(rawPath), rootDir);
+    const startLine = positiveLine(
+      item.lineNumber ?? item.line_number ?? item.start_line ?? item.line
+    );
+    const ruleId = formatRuleId('pqc', String(rawRule));
+    const severity = normalizeSeverity(item.severity, 'medium');
+    const algorithm =
+      typeof item.algorithm === 'string' ? item.algorithm : 'cryptographic primitive';
+    const target =
+      typeof item.cnsa2Target === 'string'
+        ? item.cnsa2Target
+        : typeof item.cnsa2_target === 'string'
+          ? item.cnsa2_target
+          : '';
+    const desc =
+      typeof item.description === 'string' && item.description.trim()
+        ? item.description
+        : `Post-quantum readiness finding for ${algorithm}${target ? ` (target: ${target})` : ''}.`;
+    findings.push({
+      engine: 'pqc',
+      ruleId,
+      severity,
+      path,
+      startLine,
+      endLine: startLine,
+      title: boundText(`PQC ${algorithm} in ${path}`, 240),
+      message: boundText(desc),
+      remediation: boundText(
+        typeof item.remediation === 'string' && item.remediation.trim()
+          ? item.remediation
+          : 'Migrate vulnerable asymmetric algorithms to NIST FIPS 203/204/205 (CNSA 2.0) primitives.'
+      ),
+    });
+  }
+  return findings;
+}
+
+/**
+ * Normalize one engine's raw JSON document into Panoptes redacted findings.
+ */
+export function normalizeEngineFindings(engineName, rawDocument, options = {}) {
+  const engine = normalizeEngineName(engineName);
+  if (!engine) {
+    throw new Error(`Unsupported scanner engine: ${String(engineName)}`);
+  }
+  const rootDir = options.rootDir ?? '';
+  switch (engine) {
+    case 'opengrep':
+      return parseOpengrep(rawDocument, rootDir, 'opengrep');
+    case 'gitleaks':
+      return parseGitleaks(rawDocument, rootDir);
+    case 'kingfisher':
+      return parseKingfisher(rawDocument, rootDir);
+    case 'trivy':
+      return parseTrivy(rawDocument, rootDir);
+    case 'osv-scanner':
+      return parseOsvScanner(rawDocument, rootDir);
+    case 'zizmor':
+      return parseZizmor(rawDocument, rootDir);
+    case 'actionlint':
+      return parseActionlint(rawDocument, rootDir);
+    case 'pqc':
+      return parsePqc(rawDocument, rootDir);
+    default:
+      return [];
+  }
+}
+
+/**
+ * Deduplicate findings deterministically, keeping the highest-severity instance.
+ */
+export function deduplicateFindings(findings) {
+  const byKey = new Map();
+  let duplicatesRemoved = 0;
+  for (const item of findings) {
+    const key = item.dedupKey ?? `${item.ruleId}\0${item.path}\0${item.startLine}`;
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, item);
+      continue;
+    }
+    duplicatesRemoved += 1;
+    if (SEVERITY_RANK[item.severity] > SEVERITY_RANK[existing.severity]) {
+      byKey.set(key, item);
+    }
+  }
+  const deduped = [...byKey.values()].sort((a, b) => {
+    const sevDiff = SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity];
+    if (sevDiff !== 0) return sevDiff;
+    if (a.path !== b.path) return a.path < b.path ? -1 : 1;
+    if (a.startLine !== b.startLine) return a.startLine - b.startLine;
+    return a.ruleId < b.ruleId ? -1 : a.ruleId > b.ruleId ? 1 : 0;
+  });
+  return { findings: deduped, duplicatesRemoved };
+}
+
+/**
+ * Build a valid SARIF 2.1.0 document compatible with GitHub Code Scanning and Panoptes intake.
+ */
+export function buildSarifDocument(findings, metadata = {}) {
+  const { findings: deduped } = deduplicateFindings(findings);
+  const rulesById = new Map();
+
+  for (const item of deduped) {
+    const existing = rulesById.get(item.ruleId);
+    if (!existing || SEVERITY_RANK[item.severity] > SEVERITY_RANK[existing.severity]) {
+      rulesById.set(item.ruleId, item);
+    }
+  }
+
+  const ruleIds = [...rulesById.keys()].sort();
+  const ruleIndexById = new Map(ruleIds.map((id, idx) => [id, idx]));
+
+  const rules = ruleIds.map((id) => {
+    const sample = rulesById.get(id);
+    const level = SARIF_LEVEL[sample.severity];
+    const score = SARIF_SECURITY_SCORE[sample.severity];
+    return {
+      id,
+      name: id,
+      shortDescription: { text: sample.title || id },
+      fullDescription: { text: sample.message || id },
+      ...(sample.remediation ? { help: { text: sample.remediation } } : {}),
+      defaultConfiguration: { level },
+      properties: {
+        'security-severity': score,
+        tags: ['security', 'panoptes', sample.engine],
+      },
+    };
+  });
+
+  const results = deduped.map((item) => {
+    const level = SARIF_LEVEL[item.severity];
+    const score = SARIF_SECURITY_SCORE[item.severity];
+    const fingerprint = createHash('sha256')
+      .update(JSON.stringify([item.ruleId, item.path, item.startLine, item.dedupKey ?? '']))
+      .digest('hex');
+    const region = {
+      startLine: item.startLine,
+      ...(item.endLine && item.endLine > item.startLine ? { endLine: item.endLine } : {}),
+      ...(item.startColumn ? { startColumn: item.startColumn } : {}),
+    };
+    return {
+      ruleId: item.ruleId,
+      ruleIndex: ruleIndexById.get(item.ruleId),
+      level,
+      message: { text: item.message },
+      locations: [
+        {
+          physicalLocation: {
+            artifactLocation: { uri: item.path },
+            region,
+          },
+        },
+      ],
+      partialFingerprints: {
+        primaryLocationLineHash: fingerprint,
+      },
+      properties: {
+        engine: item.engine,
+        severity: item.severity,
+        'security-severity': score,
+      },
+    };
+  });
+
+  return {
+    $schema: SARIF_SCHEMA_URI,
+    version: SARIF_VERSION,
+    runs: [
+      {
+        tool: {
+          driver: {
+            name: metadata.toolName ?? TOOL_NAME,
+            version: TOOL_VERSION,
+            informationUri: TOOL_INFO_URI,
+            rules,
+          },
+        },
+        invocations: [
+          {
+            executionSuccessful: true,
+            properties: {
+              enginesRequested: metadata.enginesRequested ?? [],
+              enginesExecuted: metadata.enginesExecuted ?? [],
+              enginesNotRun: metadata.enginesNotRun ?? [],
+            },
+          },
+        ],
+        results,
+      },
+    ],
+  };
+}
+
+/**
+ * Evaluate findings against a `--fail-on` threshold (`critical|high|medium|low|none`).
+ */
+export function evaluateGate(findings, failOn = 'high') {
+  const threshold = String(failOn || 'high')
+    .trim()
+    .toLowerCase();
+  if (!FAIL_ON_LEVELS.includes(threshold)) {
+    throw new Error(
+      `Invalid --fail-on threshold "${failOn}". Expected one of: ${FAIL_ON_LEVELS.join(', ')}.`
+    );
+  }
+  const counts = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
+  for (const item of findings) {
+    counts[item.severity] = (counts[item.severity] ?? 0) + 1;
+  }
+  const minRank = threshold === 'none' ? Infinity : SEVERITY_RANK[threshold];
+  const blocking = findings.filter((item) => SEVERITY_RANK[item.severity] >= minRank);
+  const passed = blocking.length === 0;
+  return {
+    passed,
+    exitCode: passed ? 0 : 1,
+    failOn: threshold,
+    totalCount: findings.length,
+    blockingCount: blocking.length,
+    counts,
+    blockingFindings: blocking,
+  };
+}
+
+export function formatSummaryTable(gate, engineStatuses = []) {
+  const lines = [
+    'Panoptes Security Gate Summary',
+    '------------------------------',
+    `Result     : ${gate.passed ? 'PASS' : 'FAIL'} (fail-on: ${gate.failOn})`,
+    `Findings   : ${gate.totalCount} total, ${gate.blockingCount} blocking`,
+    '',
+    'Severity | Count',
+    '---------+------',
+    `critical | ${gate.counts.critical}`,
+    `high     | ${gate.counts.high}`,
+    `medium   | ${gate.counts.medium}`,
+    `low      | ${gate.counts.low}`,
+    `info     | ${gate.counts.info}`,
+  ];
+  if (engineStatuses.length > 0) {
+    lines.push('', 'Engine       | Status   | Findings', '-------------+----------+---------');
+    for (const row of engineStatuses) {
+      lines.push(`${row.engine.padEnd(12)} | ${row.status.padEnd(8)} | ${row.findings}`);
+    }
+  }
+  return lines.join('\n');
+}
+
+export function formatMarkdownSummary(
+  gate,
+  engineStatuses = [],
+  sarifPath = 'panoptes-results.sarif'
+) {
+  const lines = [
+    '## Panoptes Security Gate',
+    '',
+    `- **Outcome:** ${gate.passed ? 'Pass' : 'Fail'} (\`fail-on: ${gate.failOn}\`)`,
+    `- **Findings:** ${gate.totalCount} total (${gate.blockingCount} blocking)`,
+    `- **SARIF 2.1.0 report:** \`${sarifPath}\``,
+    '',
+    '| Severity | Count |',
+    '| -------- | ----- |',
+    `| critical | ${gate.counts.critical} |`,
+    `| high | ${gate.counts.high} |`,
+    `| medium | ${gate.counts.medium} |`,
+    `| low | ${gate.counts.low} |`,
+    `| info | ${gate.counts.info} |`,
+  ];
+  if (engineStatuses.length > 0) {
+    lines.push('', '| Engine | Status | Findings |', '| ------ | ------ | -------- |');
+    for (const row of engineStatuses) {
+      lines.push(`| ${row.engine} | ${row.status} | ${row.findings} |`);
+    }
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+async function uploadReceiptToPanoptes({
+  panoptesUrl,
+  token,
+  sarifText,
+  repository,
+  workspace,
+  branch,
+  commitSha,
+  channel,
+}) {
+  let parsed;
+  try {
+    parsed = new URL(panoptesUrl);
+  } catch {
+    throw new Error('Invalid --panoptes-url value. Provide a valid https:// origin.');
+  }
+  const isLoopback = parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost';
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopback)) {
+    throw new Error(
+      'Refusing non-HTTPS --panoptes-url (only loopback http://127.0.0.1 is permitted for local tests).'
+    );
+  }
+  const base = parsed.origin;
+  const payload = {
+    repository,
+    workspace: workspace || '.',
+    branch,
+    commit_sha: commitSha,
+    channel: channel || 'Panoptes Action',
+    report: sarifText,
+  };
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    'Content-Type': 'application/json',
+  };
+  const previewRes = await fetch(`${base}/api/v1/capabilities/intake.preview`, {
+    method: 'POST',
+    redirect: 'error',
+    signal: globalThis.AbortSignal.timeout(30_000),
+    headers,
+    body: JSON.stringify(payload),
+  });
+  if (!previewRes.ok) {
+    throw new Error(`Panoptes intake preview failed with HTTP ${previewRes.status}.`);
+  }
+  const previewBody = await previewRes.json();
+  const digest = previewBody?.result?.digest;
+  if (typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest)) {
+    throw new Error('Panoptes intake preview returned an unexpected response.');
+  }
+  const applyRes = await fetch(`${base}/api/v1/capabilities/intake.apply`, {
+    method: 'POST',
+    redirect: 'error',
+    signal: globalThis.AbortSignal.timeout(30_000),
+    headers,
+    body: JSON.stringify({ ...payload, digest }),
+  });
+  if (!applyRes.ok) {
+    throw new Error(`Panoptes intake apply failed with HTTP ${applyRes.status}.`);
+  }
+  const applyBody = await applyRes.json();
+  const rawId = applyBody?.result?.id;
+  if (
+    typeof rawId !== 'string' ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawId)
+  ) {
+    return null;
+  }
+  // Reconstruct validated UUID strictly from a constant alphabet so untrusted network strings
+  // never propagate directly into local summary files.
+  const alphabet = '0123456789abcdef-';
+  const lower = rawId.toLowerCase();
+  let safeId = '';
+  for (let i = 0; i < 36; i += 1) {
+    const idx = alphabet.indexOf(lower[i]);
+    if (idx < 0) return null;
+    safeId += alphabet[idx];
+  }
+  return safeId;
+}
+
+export function usageText() {
+  return [
+    'Panoptes unified SARIF 2.1.0 normalizer and PR gate',
+    '',
+    'Usage:',
+    '  node scripts/panoptes-sarif-gate.mjs [options]',
+    '',
+    'Options:',
+    '  --input <engine=file>    Add an engine JSON report (repeatable)',
+    '  --input-dir <dir>        Auto-discover <engine>.json files in directory',
+    '  --engines <csv>          Requested engine list for executed/not_run accounting',
+    '  --root <dir>             Workspace root used to relativize paths',
+    '  --fail-on <level>        critical | high | medium | low | none (default: high)',
+    '  --output <file>          Output SARIF 2.1.0 path (default: panoptes-results.sarif)',
+    '  --summary-json <file>    Optional JSON gate summary output path',
+    '  --github-step-summary    Append Markdown summary to $GITHUB_STEP_SUMMARY when set',
+    '  --panoptes-url <origin>  Optional Panoptes desk origin for receipt upload (reads PANOPTES_TOKEN)',
+    '  --repo <owner/repo>      Repository slug for receipt upload',
+    '  --branch <name>          Git branch for receipt upload',
+    '  --commit <sha>           Full 40-char commit SHA for receipt upload',
+    '  --workspace <path>       Workspace path for receipt upload (default: .)',
+    '  --channel <label>        Intake channel label (default: Panoptes Action)',
+    '  --no-exit-on-fail        Write SARIF and exit 0 while recording gate failure in summary JSON',
+    '  --help, -h               Show this message',
+  ].join('\n');
+}
+
+export function parseCliArgs(argv) {
+  const options = {
+    help: false,
+    inputs: [],
+    inputDir: '',
+    engines: [],
+    rootDir: process.cwd(),
+    failOn: 'high',
+    output: 'panoptes-results.sarif',
+    summaryJson: '',
+    githubStepSummary: false,
+    panoptesUrl: '',
+    repo: '',
+    branch: '',
+    commit: '',
+    workspace: '.',
+    channel: 'Panoptes Action',
+    noExitOnFail: false,
+  };
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    const next = () => {
+      if (i + 1 >= argv.length) throw new Error(`Missing value for ${arg}`);
+      i += 1;
+      return argv[i];
+    };
+    switch (arg) {
+      case '--help':
+      case '-h':
+        options.help = true;
+        break;
+      case '--input': {
+        const spec = next();
+        const eq = spec.indexOf('=');
+        if (eq <= 0 || eq === spec.length - 1) {
+          throw new Error(`Invalid --input "${spec}". Expected <engine>=<path>.`);
+        }
+        options.inputs.push({ engine: spec.slice(0, eq), file: spec.slice(eq + 1) });
+        break;
+      }
+      case '--input-dir':
+        options.inputDir = next();
+        break;
+      case '--engines':
+        options.engines = next()
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        break;
+      case '--root':
+        options.rootDir = next();
+        break;
+      case '--fail-on':
+        options.failOn = next();
+        break;
+      case '--output':
+        options.output = next();
+        break;
+      case '--summary-json':
+        options.summaryJson = next();
+        break;
+      case '--github-step-summary':
+        options.githubStepSummary = true;
+        break;
+      case '--panoptes-url':
+        options.panoptesUrl = next();
+        break;
+      case '--repo':
+        options.repo = next();
+        break;
+      case '--branch':
+        options.branch = next();
+        break;
+      case '--commit':
+        options.commit = next();
+        break;
+      case '--workspace':
+        options.workspace = next();
+        break;
+      case '--channel':
+        options.channel = next();
+        break;
+      case '--no-exit-on-fail':
+        options.noExitOnFail = true;
+        break;
+      default:
+        throw new Error(`Unknown option: ${arg}`);
+    }
+  }
+  return options;
+}
+
+/**
+ * Execute the full normalization, redaction, SARIF emission, gating, and optional receipt upload.
+ */
+export async function runSarifGate(options, env = process.env) {
+  const inputSpecs = [...options.inputs];
+  if (options.inputDir && existsSync(options.inputDir)) {
+    const entries = readdirSync(options.inputDir, { withFileTypes: true }).sort((a, b) =>
+      a.name.localeCompare(b.name)
+    );
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+      const base = entry.name.slice(0, -'.json'.length);
+      const engine = normalizeEngineName(base);
+      if (engine) {
+        inputSpecs.push({ engine, file: resolve(options.inputDir, entry.name) });
+      }
+    }
+  }
+
+  const requested =
+    options.engines.length > 0
+      ? options.engines.map((name) => {
+          const normalized = normalizeEngineName(name);
+          if (!normalized) throw new Error(`Unsupported engine in --engines: ${name}`);
+          return normalized;
+        })
+      : [...new Set(inputSpecs.map((spec) => normalizeEngineName(spec.engine)).filter(Boolean))];
+
+  const executedSet = new Set();
+  const perEngineCounts = new Map();
+  const rawFindings = [];
+
+  for (const spec of inputSpecs) {
+    const engine = normalizeEngineName(spec.engine);
+    if (!engine) throw new Error(`Unsupported scanner engine: ${spec.engine}`);
+    if (!existsSync(spec.file)) continue;
+    const text = readFileSync(spec.file, 'utf8').trim();
+    executedSet.add(engine);
+    if (!text || text === 'null') {
+      perEngineCounts.set(engine, perEngineCounts.get(engine) ?? 0);
+      continue;
+    }
+    const parsed = JSON.parse(text);
+    const normalized = normalizeEngineFindings(engine, parsed, { rootDir: options.rootDir });
+    rawFindings.push(...normalized);
+    perEngineCounts.set(engine, (perEngineCounts.get(engine) ?? 0) + normalized.length);
+  }
+
+  const allTrackedEngines = [...new Set([...requested, ...executedSet])];
+  const enginesExecuted = allTrackedEngines.filter((engine) => executedSet.has(engine));
+  const enginesNotRun = allTrackedEngines.filter((engine) => !executedSet.has(engine));
+  const engineStatuses = allTrackedEngines.map((engine) => ({
+    engine,
+    status: executedSet.has(engine) ? 'executed' : 'not_run',
+    findings: perEngineCounts.get(engine) ?? 0,
+  }));
+
+  const { findings: deduped, duplicatesRemoved } = deduplicateFindings(rawFindings);
+  const sarif = buildSarifDocument(deduped, {
+    enginesRequested: requested,
+    enginesExecuted,
+    enginesNotRun,
+  });
+  const gate = evaluateGate(deduped, options.failOn);
+  const sarifText = `${JSON.stringify(sarif, null, 2)}\n`;
+
+  if (options.output) {
+    mkdirSync(dirname(resolve(options.output)), { recursive: true });
+    writeFileSync(options.output, sarifText, 'utf8');
+  }
+
+  let receiptId = null;
+  if (options.panoptesUrl) {
+    const token = env.PANOPTES_TOKEN || '';
+    if (!token) {
+      throw new Error(
+        'PANOPTES_TOKEN environment variable is required when --panoptes-url is set.'
+      );
+    }
+    if (!options.repo || !options.branch || !options.commit) {
+      throw new Error(
+        '--repo, --branch, and --commit are required when uploading receipts to Panoptes.'
+      );
+    }
+    receiptId = await uploadReceiptToPanoptes({
+      panoptesUrl: options.panoptesUrl,
+      token,
+      sarifText,
+      repository: options.repo,
+      workspace: options.workspace,
+      branch: options.branch,
+      commitSha: options.commit,
+      channel: options.channel,
+    });
+  }
+
+  const summary = {
+    passed: gate.passed,
+    gateResult: gate.passed ? 'pass' : 'fail',
+    exitCode: gate.exitCode,
+    failOn: gate.failOn,
+    totalCount: gate.totalCount,
+    blockingCount: gate.blockingCount,
+    duplicatesRemoved,
+    counts: gate.counts,
+    sarifOutput: options.output,
+    engineStatuses,
+    receiptId,
+  };
+
+  if (options.summaryJson) {
+    mkdirSync(dirname(resolve(options.summaryJson)), { recursive: true });
+    // Keep the on-disk summary strictly local/boolean so network responses are never written to disk.
+    const diskSummary = {
+      passed: summary.passed,
+      gateResult: summary.gateResult,
+      exitCode: summary.exitCode,
+      failOn: summary.failOn,
+      totalCount: summary.totalCount,
+      blockingCount: summary.blockingCount,
+      duplicatesRemoved: summary.duplicatesRemoved,
+      counts: summary.counts,
+      sarifOutput: summary.sarifOutput,
+      engineStatuses: summary.engineStatuses,
+      receiptUploaded: receiptId !== null,
+    };
+    writeFileSync(options.summaryJson, `${JSON.stringify(diskSummary, null, 2)}\n`, 'utf8');
+  }
+
+  if (options.githubStepSummary && env.GITHUB_STEP_SUMMARY) {
+    appendFileSync(
+      env.GITHUB_STEP_SUMMARY,
+      formatMarkdownSummary(gate, engineStatuses, options.output),
+      'utf8'
+    );
+  }
+
+  return {
+    sarif,
+    gate,
+    summary,
+    table: formatSummaryTable(gate, engineStatuses),
+  };
+}
+
+if (isCommand(import.meta)) {
+  try {
+    const options = parseCliArgs(process.argv.slice(2));
+    if (options.help) {
+      console.log(usageText());
+      process.exitCode = 0;
+    } else {
+      const result = await runSarifGate(options, process.env);
+      console.log(result.table);
+      if (result.summary.receiptId) {
+        console.log(`Panoptes receipt: ${result.summary.receiptId}`);
+      }
+      if (!options.noExitOnFail) {
+        process.exitCode = result.gate.exitCode;
+      }
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Unexpected gate failure.';
+    console.error(`Panoptes SARIF gate error: ${redactSecretsInText(message)}`);
+    process.exitCode = 2;
+  }
+}

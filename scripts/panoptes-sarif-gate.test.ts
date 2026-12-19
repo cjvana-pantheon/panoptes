@@ -1,0 +1,566 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
+import { inspectDocument, reportInput } from '../packages/capabilities/src/intake-document.js';
+import {
+  SARIF_SCHEMA_URI,
+  SARIF_VERSION,
+  buildSarifDocument,
+  deduplicateFindings,
+  evaluateGate,
+  formatSummaryTable,
+  normalizeEngineFindings,
+  parseCliArgs,
+  redactSecretValue,
+  redactSecretsInText,
+  runSarifGate,
+} from './panoptes-sarif-gate.mjs';
+
+const SYNTHETIC_GH_TOKEN = ['ghp', '_SyntheticNorthwindToken9876543210ABCDE'].join('');
+const SYNTHETIC_AWS_KEY = ['AKIA', 'IOSFODNN7EXAMPLE'].join('');
+const SYNTHETIC_STRIPE_KEY = ['sk_live', '_SyntheticAcmeKey1234567890abcdef'].join('');
+
+describe('Panoptes SARIF 2.1.0 PR Gate', () => {
+  it('validates root action.yml structure, pinned upload-sarif SHA, and safe env passing', () => {
+    const raw = readFileSync(new URL('../action.yml', import.meta.url), 'utf8');
+    const parsed = parse(raw) as {
+      name: string;
+      inputs: Record<string, { default?: string }>;
+      runs: { using: string; steps: Array<{ uses?: string; run?: string }> };
+    };
+    expect(parsed.name).toBe('Panoptes Security Gate');
+    expect(parsed.runs.using).toBe('composite');
+    expect(parsed.inputs.image?.default).toBe('ghcr.io/eventools-io/panoptes/scanner:latest');
+    expect(parsed.inputs.engines?.default).toBe('opengrep,gitleaks,trivy,zizmor,actionlint,pqc');
+    expect(parsed.inputs['fail-on']?.default).toBe('high');
+    expect(parsed.inputs['sarif-output']?.default).toBe('panoptes-results.sarif');
+    expect(parsed.inputs['upload-sarif']?.default).toBe('true');
+    expect(parsed.inputs['panoptes-url']).toBeDefined();
+    expect(parsed.inputs['panoptes-token']).toBeDefined();
+
+    const uploadStep = parsed.runs.steps.find((step) =>
+      step.uses?.startsWith('github/codeql-action/upload-sarif@')
+    );
+    expect(uploadStep?.uses).toMatch(/@[0-9a-f]{40}$/);
+
+    for (const step of parsed.runs.steps) {
+      if (step.run) {
+        expect(step.run).not.toContain('${{ inputs.');
+        expect(step.run).not.toContain('${{ github.event.');
+      }
+    }
+  });
+
+  it('normalizes all 8 supported scanner engines into a valid SARIF 2.1.0 document accepted by Panoptes intake', () => {
+    const opengrep = normalizeEngineFindings(
+      'opengrep',
+      {
+        version: '2.2.0',
+        results: [
+          {
+            check_id: 'panoptes-sql-concat',
+            path: '/work/apps/api/src/query.ts',
+            start: { line: 42, col: 7 },
+            end: { line: 42, col: 51 },
+            extra: {
+              severity: 'ERROR',
+              message: 'Unsanitized SQL concatenation detected.',
+              metadata: { remediation: 'Use parameterized SQL queries.' },
+            },
+          },
+          {
+            check_id: 'panoptes-ignored-rule',
+            path: '/work/apps/api/src/ignored.ts',
+            start: { line: 10, col: 1 },
+            extra: { severity: 'WARNING', is_ignored: true },
+          },
+        ],
+      },
+      { rootDir: '/work' }
+    );
+
+    const gitleaks = normalizeEngineFindings(
+      'gitleaks',
+      [
+        {
+          RuleID: 'github-pat',
+          Description: 'GitHub Personal Access Token',
+          StartLine: 18,
+          EndLine: 18,
+          File: '/work/config/ci.env',
+          Match: `GITHUB_TOKEN=${SYNTHETIC_GH_TOKEN}`,
+          Secret: SYNTHETIC_GH_TOKEN,
+        },
+      ],
+      { rootDir: '/work' }
+    );
+
+    const kingfisher = normalizeEngineFindings(
+      'kingfisher',
+      {
+        findings: [
+          {
+            rule: { id: 'stripe-live-key', name: 'Stripe Live Secret Key' },
+            finding: {
+              path: '/work/apps/billing/client.ts',
+              line: 9,
+              secret: SYNTHETIC_STRIPE_KEY,
+              snippet: `const key = "${SYNTHETIC_STRIPE_KEY}";`,
+            },
+          },
+        ],
+      },
+      { rootDir: '/work' }
+    );
+
+    const trivy = normalizeEngineFindings(
+      'trivy',
+      {
+        Results: [
+          {
+            Target: '/work/package-lock.json',
+            Vulnerabilities: [
+              {
+                VulnerabilityID: 'CVE-2026-0001',
+                PkgName: 'northwind-parser',
+                InstalledVersion: '1.2.3',
+                FixedVersion: '1.2.4',
+                Severity: 'HIGH',
+                Title: 'Prototype pollution in northwind-parser',
+              },
+            ],
+            Misconfigurations: [
+              {
+                ID: 'DS002',
+                AVDID: 'AVD-DS-0002',
+                Title: 'Container runs as root',
+                Severity: 'MEDIUM',
+                Status: 'FAIL',
+                CauseMetadata: { StartLine: 12, EndLine: 12 },
+              },
+              {
+                ID: 'DS003',
+                Title: 'Passing check ignored',
+                Severity: 'LOW',
+                Status: 'PASS',
+              },
+            ],
+          },
+        ],
+      },
+      { rootDir: '/work' }
+    );
+
+    const osv = normalizeEngineFindings(
+      'osv-scanner',
+      {
+        results: [
+          {
+            source: { path: '/work/pnpm-lock.yaml' },
+            packages: [
+              {
+                package: { name: 'acme-jwt', version: '0.9.0', ecosystem: 'npm' },
+                groups: [{ ids: ['GHSA-demo-1234-5678'], max_severity: '7.5' }],
+                vulnerabilities: [
+                  {
+                    id: 'GHSA-demo-1234-5678',
+                    summary: 'Signature confusion in acme-jwt',
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      { rootDir: '/work' }
+    );
+
+    const zizmor = normalizeEngineFindings(
+      'zizmor',
+      [
+        {
+          ident: 'unpinned-uses',
+          desc: 'Action reference is not pinned to a full-length commit SHA',
+          url: 'https://docs.zizmor.sh/audits/#unpinned-uses',
+          determinations: { severity: 'High', confidence: 'High' },
+          locations: [
+            {
+              symbolic: {
+                key: { Local: { given_path: '/work/.github/workflows/deploy.yml' } },
+                annotation: 'uses mutable tag',
+                location: { start_point: { row: 24 }, end_point: { row: 24 } },
+              },
+            },
+          ],
+        },
+      ],
+      { rootDir: '/work' }
+    );
+
+    const actionlint = normalizeEngineFindings(
+      'actionlint',
+      [
+        {
+          message: 'expression may allow script injection',
+          filepath: '/work/.github/workflows/deploy.yml',
+          line: 30,
+          column: 11,
+          kind: 'expression',
+        },
+      ],
+      { rootDir: '/work' }
+    );
+
+    const pqc = normalizeEngineFindings(
+      'pqc',
+      {
+        assets: [
+          {
+            ruleId: 'pqc:rsa_1024_weak',
+            sourcePath: '/work/infra/tls/nginx.conf',
+            lineNumber: 14,
+            severity: 'high',
+            algorithm: 'RSA-1024',
+            cnsa2Target: 'FIPS 204 ML-DSA-87',
+            description: 'Quantum-vulnerable RSA-1024 key exchange configured.',
+          },
+        ],
+      },
+      { rootDir: '/work' }
+    );
+
+    const combined = [
+      ...opengrep,
+      ...gitleaks,
+      ...kingfisher,
+      ...trivy,
+      ...osv,
+      ...zizmor,
+      ...actionlint,
+      ...pqc,
+    ];
+    expect(combined).toHaveLength(9);
+
+    const sarif = buildSarifDocument(combined, {
+      enginesRequested: [
+        'opengrep',
+        'gitleaks',
+        'kingfisher',
+        'trivy',
+        'osv-scanner',
+        'zizmor',
+        'actionlint',
+        'pqc',
+      ],
+      enginesExecuted: [
+        'opengrep',
+        'gitleaks',
+        'kingfisher',
+        'trivy',
+        'osv-scanner',
+        'zizmor',
+        'actionlint',
+        'pqc',
+      ],
+      enginesNotRun: [],
+    });
+
+    expect(sarif.$schema).toBe(SARIF_SCHEMA_URI);
+    expect(sarif.version).toBe(SARIF_VERSION);
+    expect(sarif.runs).toHaveLength(1);
+    const run = sarif.runs[0]!;
+    expect(run.results).toHaveLength(9);
+    expect(run.tool.driver.rules.length).toBe(9);
+    expect(run.invocations[0]?.executionSuccessful).toBe(true);
+
+    // Every result must have valid ruleIndex, relative URI, positive line, and fingerprint.
+    for (const res of run.results) {
+      expect(run.tool.driver.rules[res.ruleIndex]?.id).toBe(res.ruleId);
+      const uri = res.locations[0]?.physicalLocation.artifactLocation.uri ?? '';
+      expect(uri.startsWith('/')).toBe(false);
+      expect(uri.includes('..')).toBe(false);
+      expect(res.locations[0]?.physicalLocation.region.startLine).toBeGreaterThanOrEqual(1);
+      expect(res.partialFingerprints.primaryLocationLineHash).toMatch(/^[0-9a-f]{64}$/);
+    }
+
+    // Zizmor 0-based row 24 must become 1-based line 25.
+    const zizmorResult = run.results.find((r) => r.ruleId === 'zizmor:unpinned-uses');
+    expect(zizmorResult?.locations[0]?.physicalLocation.region.startLine).toBe(25);
+
+    // End-to-end verification against Panoptes's real SARIF intake parser.
+    const sarifJson = JSON.stringify(sarif);
+    const inspected = inspectDocument(
+      reportInput.parse({
+        repository: 'demo/api-service',
+        workspace: '.',
+        branch: 'main',
+        commit_sha: 'a'.repeat(40),
+        report: sarifJson,
+      })
+    );
+    expect(inspected.summary.format).toBe('sarif');
+    expect(inspected.summary.count).toBe(9);
+    expect(inspected.summary.skipped).toBe(0);
+    expect(inspected.summary.duplicates).toBe(0);
+  });
+
+  it('strictly redacts secrets from Gitleaks, Kingfisher, and freeform engine messages before emitting SARIF', () => {
+    const secretSummary = redactSecretValue(SYNTHETIC_GH_TOKEN);
+    expect(secretSummary.prefix).toBe('ghp_');
+    expect(secretSummary.prefix.length).toBeLessThanOrEqual(4);
+    expect(secretSummary.label).not.toContain(SYNTHETIC_GH_TOKEN);
+
+    const scrubbed = redactSecretsInText(
+      `Leaked ${SYNTHETIC_GH_TOKEN}, ${SYNTHETIC_AWS_KEY}, https://alice:SuperSecretPass99@example.com/repo and Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature1234567890`
+    );
+    expect(scrubbed).not.toContain(SYNTHETIC_GH_TOKEN);
+    expect(scrubbed).not.toContain(SYNTHETIC_AWS_KEY);
+    expect(scrubbed).not.toContain('SuperSecretPass99');
+    expect(scrubbed).not.toContain('signature1234567890');
+    expect(scrubbed).toContain('[REDACTED]');
+
+    const findings = [
+      ...normalizeEngineFindings('gitleaks', [
+        {
+          RuleID: 'aws-access-token',
+          Description: `Hardcoded key ${SYNTHETIC_AWS_KEY}`,
+          StartLine: 7,
+          EndLine: 7,
+          File: '/work/src/aws.ts',
+          Match: `AWS_ACCESS_KEY_ID=${SYNTHETIC_AWS_KEY}`,
+          Secret: SYNTHETIC_AWS_KEY,
+        },
+      ]),
+      ...normalizeEngineFindings('kingfisher', [
+        {
+          rule: { id: 'github-pat', name: 'GitHub Token' },
+          finding: {
+            path: '/work/src/gh.ts',
+            line: 12,
+            secret: SYNTHETIC_GH_TOKEN,
+            snippet: `const token = "${SYNTHETIC_GH_TOKEN}";`,
+          },
+        },
+      ]),
+      ...normalizeEngineFindings('actionlint', [
+        {
+          message: `inline credential leaked: ${SYNTHETIC_STRIPE_KEY}`,
+          filepath: '.github/workflows/ci.yml',
+          line: 19,
+          kind: 'credentials',
+        },
+      ]),
+    ];
+
+    const sarifText = JSON.stringify(buildSarifDocument(findings));
+    expect(sarifText).not.toContain(SYNTHETIC_GH_TOKEN);
+    expect(sarifText).not.toContain(SYNTHETIC_AWS_KEY);
+    expect(sarifText).not.toContain(SYNTHETIC_STRIPE_KEY);
+  });
+
+  it('enforces severity threshold gating accurately across critical, high, medium, low, and none', () => {
+    const sample = [
+      {
+        engine: 'gitleaks',
+        ruleId: 'gitleaks:github-pat',
+        severity: 'critical' as const,
+        path: 'a.ts',
+        startLine: 1,
+        endLine: 1,
+        title: 'Critical',
+        message: 'Critical secret',
+      },
+      {
+        engine: 'opengrep',
+        ruleId: 'panoptes-xss',
+        severity: 'high' as const,
+        path: 'b.ts',
+        startLine: 2,
+        endLine: 2,
+        title: 'High',
+        message: 'High finding',
+      },
+      {
+        engine: 'actionlint',
+        ruleId: 'actionlint:expression',
+        severity: 'medium' as const,
+        path: 'c.yml',
+        startLine: 3,
+        endLine: 3,
+        title: 'Medium',
+        message: 'Medium finding',
+      },
+      {
+        engine: 'actionlint',
+        ruleId: 'actionlint:style',
+        severity: 'low' as const,
+        path: 'd.yml',
+        startLine: 4,
+        endLine: 4,
+        title: 'Low',
+        message: 'Low finding',
+      },
+      {
+        engine: 'pqc',
+        ruleId: 'pqc:hybrid_kex_present',
+        severity: 'info' as const,
+        path: 'e.conf',
+        startLine: 5,
+        endLine: 5,
+        title: 'Info',
+        message: 'Info baseline',
+      },
+    ];
+
+    expect(evaluateGate(sample, 'critical')).toMatchObject({
+      passed: false,
+      exitCode: 1,
+      blockingCount: 1,
+    });
+    expect(evaluateGate(sample, 'high')).toMatchObject({
+      passed: false,
+      exitCode: 1,
+      blockingCount: 2,
+    });
+    expect(evaluateGate(sample, 'medium')).toMatchObject({
+      passed: false,
+      exitCode: 1,
+      blockingCount: 3,
+    });
+    expect(evaluateGate(sample, 'low')).toMatchObject({
+      passed: false,
+      exitCode: 1,
+      blockingCount: 4,
+    });
+    expect(evaluateGate(sample, 'none')).toMatchObject({
+      passed: true,
+      exitCode: 0,
+      blockingCount: 0,
+    });
+
+    const mediumAndBelow = sample.filter((f) => f.severity !== 'critical' && f.severity !== 'high');
+    expect(evaluateGate(mediumAndBelow, 'high')).toMatchObject({
+      passed: true,
+      exitCode: 0,
+      blockingCount: 0,
+    });
+    expect(evaluateGate(mediumAndBelow, 'medium')).toMatchObject({
+      passed: false,
+      exitCode: 1,
+      blockingCount: 1,
+    });
+
+    const table = formatSummaryTable(evaluateGate(sample, 'high'), [
+      { engine: 'opengrep', status: 'executed', findings: 1 },
+      { engine: 'trivy', status: 'not_run', findings: 0 },
+    ]);
+    expect(table).toContain('FAIL (fail-on: high)');
+    expect(table).toContain('not_run');
+  });
+
+  it('deduplicates overlapping findings across engines and preserves highest severity', () => {
+    const gitleaksDup = normalizeEngineFindings('gitleaks', [
+      {
+        RuleID: 'generic-api-key',
+        StartLine: 11,
+        EndLine: 11,
+        File: '/work/src/config.ts',
+        Secret: SYNTHETIC_GH_TOKEN,
+      },
+    ]);
+    const kingfisherDup = normalizeEngineFindings('kingfisher', [
+      {
+        rule: { id: 'github-pat' },
+        finding: {
+          path: '/work/src/config.ts',
+          line: 11,
+          secret: SYNTHETIC_GH_TOKEN,
+        },
+      },
+    ]);
+    const opengrepRepeat = [
+      ...normalizeEngineFindings('opengrep', {
+        results: [
+          {
+            check_id: 'panoptes-ssrf',
+            path: 'src/net.ts',
+            start: { line: 22, col: 3 },
+            extra: { severity: 'WARNING', message: 'SSRF warning' },
+          },
+          {
+            check_id: 'panoptes-ssrf',
+            path: 'src/net.ts',
+            start: { line: 22, col: 3 },
+            extra: { severity: 'ERROR', message: 'SSRF error' },
+          },
+        ],
+      }),
+    ];
+
+    const { findings, duplicatesRemoved } = deduplicateFindings([
+      ...gitleaksDup,
+      ...kingfisherDup,
+      ...opengrepRepeat,
+    ]);
+    expect(duplicatesRemoved).toBe(2);
+    expect(findings).toHaveLength(2);
+    const ssrf = findings.find((f) => f.ruleId === 'panoptes-ssrf');
+    expect(ssrf?.severity).toBe('high');
+  });
+
+  it('passes cleanly on empty engine runs and emits valid SARIF 2.1.0 with honest executed/not_run accounting', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'panoptes-sarif-gate-'));
+    try {
+      const rawDir = join(dir, 'raw');
+      const sarifOut = join(dir, 'out', 'panoptes-results.sarif');
+      const summaryOut = join(dir, 'out', 'summary.json');
+      writeFileSync(join(dir, 'opengrep.json'), JSON.stringify({ version: '2.2.0', results: [] }));
+      writeFileSync(join(dir, 'gitleaks.json'), JSON.stringify([]));
+      const options = parseCliArgs([
+        '--input',
+        `opengrep=${join(dir, 'opengrep.json')}`,
+        '--input',
+        `gitleaks=${join(dir, 'gitleaks.json')}`,
+        '--input-dir',
+        rawDir,
+        '--engines',
+        'opengrep,gitleaks,trivy',
+        '--fail-on',
+        'high',
+        '--output',
+        sarifOut,
+        '--summary-json',
+        summaryOut,
+      ]);
+
+      const result = await runSarifGate(options, {});
+      expect(result.gate.passed).toBe(true);
+      expect(result.gate.exitCode).toBe(0);
+      expect(result.gate.totalCount).toBe(0);
+      expect(result.sarif.runs[0]?.results).toEqual([]);
+      expect(result.sarif.runs[0]?.invocations[0]?.properties.enginesExecuted).toEqual([
+        'opengrep',
+        'gitleaks',
+      ]);
+      expect(result.sarif.runs[0]?.invocations[0]?.properties.enginesNotRun).toEqual(['trivy']);
+
+      const writtenSarif = JSON.parse(readFileSync(sarifOut, 'utf8')) as {
+        version: string;
+        runs: Array<{ results: unknown[] }>;
+      };
+      expect(writtenSarif.version).toBe('2.1.0');
+      expect(writtenSarif.runs[0]?.results).toEqual([]);
+
+      const writtenSummary = JSON.parse(readFileSync(summaryOut, 'utf8')) as {
+        gateResult: string;
+        totalCount: number;
+      };
+      expect(writtenSummary.gateResult).toBe('pass');
+      expect(writtenSummary.totalCount).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

@@ -1,0 +1,203 @@
+{{- if .Values.scanner.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "panoptes.fullname" . }}-scanner
+  labels:
+    {{- include "panoptes.componentLabels" (dict "root" . "component" "scanner") | nindent 4 }}
+  {{- with .Values.commonAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  replicas: {{ .Values.scanner.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "panoptes.componentSelectorLabels" (dict "root" . "component" "scanner") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "panoptes.componentLabels" (dict "root" . "component" "scanner") | nindent 8 }}
+      {{- with .Values.scanner.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "panoptes.serviceAccountName" . }}
+      automountServiceAccountToken: {{ .Values.serviceAccount.automountServiceAccountToken }}
+      hostNetwork: false
+      hostPID: false
+      hostIPC: false
+      terminationGracePeriodSeconds: {{ .Values.scanner.terminationGracePeriodSeconds }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: scanner
+          image: {{ include "panoptes.scannerImage" . }}
+          imagePullPolicy: {{ .Values.scanner.image.pullPolicy }}
+          command:
+            - node
+            - /opt/desk/scanner/bin/main.js
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          env:
+            - name: PANOPTES_APP_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "panoptes.databaseSecretName" . }}
+                  key: {{ .Values.database.appDatabaseUrlKey }}
+            {{- if .Values.database.includeScannerCredentials }}
+            - name: PANOPTES_SCANNER_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "panoptes.databaseSecretName" . }}
+                  key: {{ .Values.database.scannerDatabaseUrlKey }}
+                  optional: true
+            {{- end }}
+            - name: PANOPTES_SCANNER_HEALTHCHECK
+              value: "1"
+            - name: PANOPTES_SCANNER_SCRATCH_DIR
+              value: /var/lib/panoptes/scratch
+            - name: PANOPTES_SCANNER_INVENTORY_ENABLED
+              value: {{ .Values.scanner.engines.inventory | quote }}
+            - name: PANOPTES_SCANNER_POSTURE_ENABLED
+              value: {{ .Values.scanner.engines.posture | quote }}
+            - name: PANOPTES_SCANNER_INTEL_ENABLED
+              value: {{ .Values.scanner.engines.intel | quote }}
+            - name: PANOPTES_SCANNER_SUPPLY_ENABLED
+              value: {{ .Values.scanner.engines.supply | quote }}
+            - name: PANOPTES_SCANNER_IMAGES_ENABLED
+              value: {{ .Values.scanner.engines.images | quote }}
+            - name: PANOPTES_SCANNER_ADDRESSES_ENABLED
+              value: {{ .Values.scanner.engines.addresses | quote }}
+            - name: PANOPTES_SCANNER_CODE_ENABLED
+              value: {{ .Values.scanner.engines.code | quote }}
+            - name: PANOPTES_SCANNER_PULLS_ENABLED
+              value: {{ .Values.scanner.engines.pulls | quote }}
+            - name: PANOPTES_SCANNER_SURFACE_ENABLED
+              value: {{ .Values.scanner.engines.surface | quote }}
+            - name: PANOPTES_SCANNER_HOSTS_ENABLED
+              value: {{ .Values.scanner.engines.hosts | quote }}
+            - name: PANOPTES_SCANNER_DISCOVERY_ENABLED
+              value: {{ .Values.scanner.engines.discovery | quote }}
+            - name: PANOPTES_SCANNER_MONITOR_ENABLED
+              value: {{ .Values.scanner.engines.monitor | quote }}
+            - name: PANOPTES_SCANNER_DEEP_AUDIT_ENABLED
+              value: {{ .Values.scanner.engines.deepAudit | quote }}
+            - name: PANOPTES_SCANNER_CIEM_ENABLED
+              value: {{ .Values.scanner.engines.ciem | quote }}
+            - name: PANOPTES_SCANNER_DSPM_ENABLED
+              value: {{ .Values.scanner.engines.dspm | quote }}
+            - name: PANOPTES_SCANNER_TRIVY_ENABLED
+              value: {{ .Values.scanner.engines.trivy | quote }}
+            - name: PANOPTES_SCANNER_TRIVY_DB_UPDATE
+              value: {{ .Values.scanner.engines.trivyDbUpdate | quote }}
+            - name: PANOPTES_SCANNER_KINGFISHER_ENABLED
+              value: {{ .Values.scanner.engines.kingfisher | quote }}
+            - name: PANOPTES_SCANNER_SYFT_ENABLED
+              value: {{ .Values.scanner.engines.syft | quote }}
+            - name: PANOPTES_SCANNER_OSV_ENABLED
+              value: {{ .Values.scanner.engines.osv | quote }}
+            - name: PANOPTES_SCANNER_ZIZMOR_ENABLED
+              value: {{ .Values.scanner.engines.zizmor | quote }}
+            - name: PANOPTES_SCANNER_ACTIONLINT_ENABLED
+              value: {{ .Values.scanner.engines.actionlint | quote }}
+            - name: PANOPTES_SCANNER_NUCLEI_PASSIVE_ENABLED
+              value: {{ .Values.scanner.engines.nucleiPassive | quote }}
+            - name: PANOPTES_SCANNER_PQC_ENABLED
+              value: {{ .Values.scanner.engines.pqc | quote }}
+            - name: PANOPTES_SCANNER_CLOUD_POSTURE_ENABLED
+              value: {{ .Values.scanner.engines.cloudPosture | quote }}
+            - name: PANOPTES_SCANNER_K8S_POSTURE_ENABLED
+              value: {{ .Values.scanner.engines.k8sPosture | quote }}
+            - name: PANOPTES_SCANNER_HOST_CIS_ENABLED
+              value: {{ .Values.scanner.engines.hostCis | quote }}
+            {{- if .Values.secrets.scannerGithubTokenExistingSecret }}
+            - name: PANOPTES_SCANNER_GITHUB_TOKEN_FILE
+              value: /run/secrets/scanner-github/{{ .Values.secrets.scannerGithubTokenKey }}
+            {{- end }}
+            {{- if .Values.secrets.modelKeyEncryptionExistingSecret }}
+            - name: PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE
+              value: /run/secrets/model-key/{{ .Values.secrets.modelKeyEncryptionKey }}
+            {{- end }}
+            {{- with .Values.scanner.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          livenessProbe:
+            exec:
+              command:
+                - node
+                - -e
+                - >-
+                  const state = require('node:fs').statSync('/tmp/desk-scanner-ready', { throwIfNoEntry: false });
+                  process.exit(state && Date.now() - state.mtimeMs < 150000 ? 0 : 1)
+            initialDelaySeconds: {{ .Values.scanner.livenessProbe.initialDelaySeconds }}
+            periodSeconds: {{ .Values.scanner.livenessProbe.periodSeconds }}
+            timeoutSeconds: {{ .Values.scanner.livenessProbe.timeoutSeconds }}
+            failureThreshold: {{ .Values.scanner.livenessProbe.failureThreshold }}
+          readinessProbe:
+            exec:
+              command:
+                - node
+                - -e
+                - >-
+                  const state = require('node:fs').statSync('/tmp/desk-scanner-ready', { throwIfNoEntry: false });
+                  process.exit(state && Date.now() - state.mtimeMs < 150000 ? 0 : 1)
+            initialDelaySeconds: {{ .Values.scanner.readinessProbe.initialDelaySeconds }}
+            periodSeconds: {{ .Values.scanner.readinessProbe.periodSeconds }}
+            timeoutSeconds: {{ .Values.scanner.readinessProbe.timeoutSeconds }}
+            failureThreshold: {{ .Values.scanner.readinessProbe.failureThreshold }}
+          resources:
+            {{- toYaml .Values.scanner.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: scratch
+              mountPath: /var/lib/panoptes/scratch
+            {{- if .Values.secrets.scannerGithubTokenExistingSecret }}
+            - name: scanner-github-token
+              mountPath: /run/secrets/scanner-github
+              readOnly: true
+            {{- end }}
+            {{- if .Values.secrets.modelKeyEncryptionExistingSecret }}
+            - name: model-key
+              mountPath: /run/secrets/model-key
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: {{ .Values.scanner.tmpSizeLimit }}
+        - name: scratch
+          emptyDir:
+            sizeLimit: {{ .Values.scanner.scratchSizeLimit }}
+        {{- if .Values.secrets.scannerGithubTokenExistingSecret }}
+        - name: scanner-github-token
+          secret:
+            secretName: {{ .Values.secrets.scannerGithubTokenExistingSecret }}
+            defaultMode: 256
+        {{- end }}
+        {{- if .Values.secrets.modelKeyEncryptionExistingSecret }}
+        - name: model-key
+          secret:
+            secretName: {{ .Values.secrets.modelKeyEncryptionExistingSecret }}
+            defaultMode: 256
+        {{- end }}
+      {{- with .Values.scanner.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.scanner.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.scanner.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

@@ -1,0 +1,41 @@
+{{- if .Values.podDisruptionBudget.api.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "panoptes.fullname" . }}-api
+  labels:
+    {{- include "panoptes.componentLabels" (dict "root" . "component" "api") | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.podDisruptionBudget.api.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "panoptes.componentSelectorLabels" (dict "root" . "component" "api") | nindent 6 }}
+{{- end }}
+{{- if .Values.podDisruptionBudget.worker.enabled }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "panoptes.fullname" . }}-worker
+  labels:
+    {{- include "panoptes.componentLabels" (dict "root" . "component" "worker") | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.podDisruptionBudget.worker.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "panoptes.componentSelectorLabels" (dict "root" . "component" "worker") | nindent 6 }}
+{{- end }}
+{{- if and .Values.scanner.enabled .Values.podDisruptionBudget.scanner.enabled }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "panoptes.fullname" . }}-scanner
+  labels:
+    {{- include "panoptes.componentLabels" (dict "root" . "component" "scanner") | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.podDisruptionBudget.scanner.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "panoptes.componentSelectorLabels" (dict "root" . "component" "scanner") | nindent 6 }}
+{{- end }}

@@ -1,0 +1,319 @@
+name: 'Panoptes Security Gate'
+description: >-
+  Run deterministic multi-engine security scans (OpenGrep, Gitleaks, Kingfisher, Trivy,
+  OSV-Scanner, Zizmor, Actionlint, PQC), emit strictly redacted SARIF 2.1.0, gate pull
+  requests by severity, and optionally upload receipts to a self-hosted Panoptes desk.
+author: 'Panoptes Maintainers'
+branding:
+  icon: 'eye'
+  color: 'orange'
+
+inputs:
+  image:
+    description: >-
+      Scanner container image reference (recommend pinning an immutable @sha256 digest
+      from ghcr.io/eventools-io/panoptes/scanner).
+    required: false
+    default: 'ghcr.io/eventools-io/panoptes/scanner:latest'
+  engines:
+    description: >-
+      Comma-separated list of engines to execute
+      (opengrep,gitleaks,kingfisher,trivy,osv-scanner,zizmor,actionlint,pqc).
+    required: false
+    default: 'opengrep,gitleaks,trivy,zizmor,actionlint,pqc'
+  fail-on:
+    description: 'Fail the gate when any finding meets or exceeds this severity (critical|high|medium|low|none).'
+    required: false
+    default: 'high'
+  sarif-output:
+    description: 'Workspace-relative path for the generated SARIF 2.1.0 report.'
+    required: false
+    default: 'panoptes-results.sarif'
+  upload-sarif:
+    description: 'Upload the generated SARIF 2.1.0 report to GitHub Code Scanning (true|false).'
+    required: false
+    default: 'true'
+  panoptes-url:
+    description: 'Optional HTTPS origin of a self-hosted Panoptes desk for receipt upload.'
+    required: false
+    default: ''
+  panoptes-token:
+    description: 'Optional bearer token with run scope for uploading receipts to Panoptes.'
+    required: false
+    default: ''
+  working-directory:
+    description: 'Relative subdirectory inside the repository to scan.'
+    required: false
+    default: '.'
+  channel:
+    description: 'Intake channel label when uploading receipts to Panoptes.'
+    required: false
+    default: 'Panoptes Action'
+
+outputs:
+  sarif-file:
+    description: 'Path to the generated redacted SARIF 2.1.0 document.'
+    value: ${{ steps.gate.outputs.sarif-file }}
+  finding-count:
+    description: 'Total deduplicated security findings.'
+    value: ${{ steps.gate.outputs.finding-count }}
+  blocking-count:
+    description: 'Number of findings meeting or exceeding fail-on severity.'
+    value: ${{ steps.gate.outputs.blocking-count }}
+  gate-result:
+    description: 'Gate verdict (pass or fail).'
+    value: ${{ steps.gate.outputs.gate-result }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Run Panoptes multi-engine scan and SARIF 2.1.0 gate
+      id: gate
+      shell: bash
+      env:
+        PANOPTES_SCANNER_IMAGE: ${{ inputs.image }}
+        PANOPTES_ENGINES: ${{ inputs.engines }}
+        PANOPTES_FAIL_ON: ${{ inputs.fail-on }}
+        PANOPTES_SARIF_OUTPUT: ${{ inputs.sarif-output }}
+        PANOPTES_URL: ${{ inputs.panoptes-url }}
+        PANOPTES_TOKEN: ${{ inputs.panoptes-token }}
+        PANOPTES_WORKDIR: ${{ inputs.working-directory }}
+        PANOPTES_CHANNEL: ${{ inputs.channel }}
+        PANOPTES_ACTION_PATH: ${{ github.action_path }}
+        PANOPTES_REPO: ${{ github.repository }}
+        PANOPTES_BRANCH: ${{ github.head_ref || github.ref_name }}
+        PANOPTES_COMMIT: ${{ github.sha }}
+      run: |
+        set -euo pipefail
+
+        case "$PANOPTES_FAIL_ON" in
+          critical|high|medium|low|none) ;;
+          *)
+            echo "::error::Invalid fail-on value '$PANOPTES_FAIL_ON'. Expected critical, high, medium, low, or none."
+            exit 2
+            ;;
+        esac
+
+        if [[ "$PANOPTES_SARIF_OUTPUT" == /* ]] || [[ "$PANOPTES_SARIF_OUTPUT" == *".."* ]]; then
+          echo "::error::sarif-output must be a workspace-relative path without '..'."
+          exit 2
+        fi
+
+        if [[ "$PANOPTES_WORKDIR" == /* ]] || [[ "$PANOPTES_WORKDIR" == *".."* ]]; then
+          echo "::error::working-directory must be a workspace-relative path without '..'."
+          exit 2
+        fi
+
+        SCAN_ROOT="$(cd "$PANOPTES_WORKDIR" && pwd)"
+        TMP_BASE="$(mktemp -d "${RUNNER_TEMP:-/tmp}/panoptes-gate.XXXXXX")"
+        chmod 0700 "$TMP_BASE"
+        RAW_DIR="$TMP_BASE/raw"
+        SUMMARY_JSON="$TMP_BASE/summary.json"
+        mkdir -p "$RAW_DIR"
+        # Scanner image runs as unprivileged UID/GID 1000 (node); parent TMP_BASE stays mode 0700.
+        chmod 0777 "$RAW_DIR"
+        cleanup() {
+          rm -rf "$TMP_BASE"
+        }
+        trap cleanup EXIT
+
+        IFS=',' read -r -a REQUESTED_ENGINES <<< "$PANOPTES_ENGINES"
+        VALIDATED_ENGINES=()
+        for raw_engine in "${REQUESTED_ENGINES[@]}"; do
+          eng="$(printf '%s' "$raw_engine" | tr '[:upper:]' '[:lower:]' | xargs)"
+          [ -z "$eng" ] && continue
+          case "$eng" in
+            opengrep|gitleaks|kingfisher|trivy|osv-scanner|zizmor|actionlint|pqc)
+              VALIDATED_ENGINES+=("$eng")
+              ;;
+            *)
+              echo "::error::Unsupported scanner engine '$eng'."
+              exit 2
+              ;;
+          esac
+        done
+
+        if [ "${#VALIDATED_ENGINES[@]}" -eq 0 ]; then
+          echo "::error::Specify at least one supported engine in 'engines'."
+          exit 2
+        fi
+
+        ENGINE_CSV="$(IFS=,; echo "${VALIDATED_ENGINES[*]}")"
+
+        docker run --rm \
+          --read-only \
+          --cap-drop=ALL \
+          --security-opt=no-new-privileges:true \
+          --tmpfs /tmp:rw,noexec,nosuid,nodev,size=256m \
+          -e HOME=/tmp \
+          -e PANOPTES_ENGINE_CSV="$ENGINE_CSV" \
+          -v "${SCAN_ROOT}:/work:ro" \
+          -v "${RAW_DIR}:/out:rw" \
+          --entrypoint sh \
+          "$PANOPTES_SCANNER_IMAGE" \
+          -c '
+            set -eu
+            IFS=,
+            for eng in $PANOPTES_ENGINE_CSV; do
+              case "$eng" in
+                opengrep)
+                  set +e
+                  /usr/local/bin/opengrep scan \
+                    --config /opt/desk/rules/opengrep \
+                    --json --output /out/opengrep.json \
+                    --no-rewrite-rule-ids --disable-nosem --no-git-ignore --quiet /work
+                  rc=$?
+                  set -e
+                  if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ] && [ "$rc" -ne 3 ]; then
+                    echo "opengrep exited with unexpected code $rc" >&2
+                    exit "$rc"
+                  fi
+                  ;;
+                gitleaks)
+                  mkdir -p /tmp/gitleaks-ignore
+                  /usr/local/bin/gitleaks dir /work \
+                    --gitleaks-ignore-path /tmp/gitleaks-ignore \
+                    --ignore-gitleaks-allow --no-banner --no-color --log-level error \
+                    --max-target-megabytes 2 \
+                    --report-format json --report-path /out/gitleaks.json --exit-code 0
+                  ;;
+                kingfisher)
+                  set +e
+                  /usr/local/bin/kingfisher scan /work \
+                    --no-validate --format json --output /out/kingfisher.json \
+                    --no-update-check --quiet
+                  rc=$?
+                  set -e
+                  if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ] && [ "$rc" -ne 200 ] && [ "$rc" -ne 205 ]; then
+                    echo "kingfisher exited with unexpected code $rc" >&2
+                    exit "$rc"
+                  fi
+                  ;;
+                trivy)
+                  set +e
+                  /usr/local/bin/trivy fs --scanners vuln,misconfig \
+                    --format json --output /out/trivy.json \
+                    --quiet --cache-dir /tmp/trivy-cache --skip-check-update /work
+                  rc=$?
+                  set -e
+                  if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then
+                    echo "trivy exited with unexpected code $rc" >&2
+                    exit "$rc"
+                  fi
+                  ;;
+                osv-scanner)
+                  set +e
+                  /usr/local/bin/osv-scanner scan source --format json -r /work > /out/osv-scanner.json
+                  rc=$?
+                  set -e
+                  if [ "$rc" -eq 128 ]; then
+                    printf "{\"results\":[]}\n" > /out/osv-scanner.json
+                  elif [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then
+                    echo "osv-scanner exited with unexpected code $rc" >&2
+                    exit "$rc"
+                  fi
+                  ;;
+                zizmor)
+                  if [ -d /work/.github/workflows ]; then
+                    set +e
+                    /usr/local/bin/zizmor --format json --offline --no-progress --no-config /work/.github/workflows > /out/zizmor.json
+                    rc=$?
+                    set -e
+                    if [ "$rc" -ne 0 ] && { [ "$rc" -lt 10 ] || [ "$rc" -gt 14 ]; }; then
+                      echo "zizmor exited with unexpected code $rc" >&2
+                      exit "$rc"
+                    fi
+                  else
+                    printf "[]\n" > /out/zizmor.json
+                  fi
+                  ;;
+                actionlint)
+                  if [ -d /work/.github/workflows ]; then
+                    set +e
+                    (cd /work && /usr/local/bin/actionlint -format "{{json .}}" -no-color -shellcheck= -pyflakes= .github/workflows/*.yml .github/workflows/*.yaml 2>/dev/null) > /out/actionlint.json
+                    rc=$?
+                    set -e
+                    if [ ! -s /out/actionlint.json ]; then
+                      printf "[]\n" > /out/actionlint.json
+                    elif [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then
+                      echo "actionlint exited with unexpected code $rc" >&2
+                      exit "$rc"
+                    fi
+                  else
+                    printf "[]\n" > /out/actionlint.json
+                  fi
+                  ;;
+                pqc)
+                  set +e
+                  /usr/local/bin/opengrep scan \
+                    --config /opt/desk/rules/opengrep/pqc.yaml \
+                    --json --output /out/pqc.json \
+                    --no-rewrite-rule-ids --disable-nosem --no-git-ignore --quiet /work
+                  rc=$?
+                  set -e
+                  if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ] && [ "$rc" -ne 3 ]; then
+                    echo "pqc opengrep exited with unexpected code $rc" >&2
+                    exit "$rc"
+                  fi
+                  ;;
+              esac
+            done
+          '
+
+        GATE_ARGS=(
+          "${PANOPTES_ACTION_PATH}/scripts/panoptes-sarif-gate.mjs"
+          --input-dir "$RAW_DIR"
+          --engines "$ENGINE_CSV"
+          --root /work
+          --fail-on "$PANOPTES_FAIL_ON"
+          --output "$PANOPTES_SARIF_OUTPUT"
+          --summary-json "$SUMMARY_JSON"
+          --github-step-summary
+          --no-exit-on-fail
+        )
+
+        if [ -n "$PANOPTES_URL" ]; then
+          GATE_ARGS+=(
+            --panoptes-url "$PANOPTES_URL"
+            --repo "$PANOPTES_REPO"
+            --branch "$PANOPTES_BRANCH"
+            --commit "$PANOPTES_COMMIT"
+            --workspace "$PANOPTES_WORKDIR"
+            --channel "$PANOPTES_CHANNEL"
+          )
+        fi
+
+        node "${GATE_ARGS[@]}"
+
+        # Immediately erase raw scanner output containing any unredacted secret matches.
+        rm -rf "$RAW_DIR"
+
+        node -e '
+          const fs = require("node:fs");
+          const summary = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+          const out = process.env.GITHUB_OUTPUT;
+          fs.appendFileSync(out, `sarif-file=${summary.sarifOutput}\n`);
+          fs.appendFileSync(out, `finding-count=${summary.totalCount}\n`);
+          fs.appendFileSync(out, `blocking-count=${summary.blockingCount}\n`);
+          fs.appendFileSync(out, `gate-result=${summary.gateResult}\n`);
+        ' "$SUMMARY_JSON"
+
+    - name: Upload redacted SARIF 2.1.0 to GitHub Code Scanning
+      if: ${{ inputs.upload-sarif == 'true' }}
+      uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+      with:
+        sarif_file: ${{ inputs.sarif-output }}
+        category: panoptes-security-gate
+
+    - name: Enforce Panoptes severity gate verdict
+      shell: bash
+      env:
+        GATE_RESULT: ${{ steps.gate.outputs.gate-result }}
+        BLOCKING_COUNT: ${{ steps.gate.outputs.blocking-count }}
+        FAIL_ON: ${{ inputs.fail-on }}
+      run: |
+        set -euo pipefail
+        if [ "$GATE_RESULT" = "fail" ]; then
+          echo "::error::Panoptes security gate failed with ${BLOCKING_COUNT} blocking finding(s) at or above '${FAIL_ON}'."
+          exit 1
+        fi

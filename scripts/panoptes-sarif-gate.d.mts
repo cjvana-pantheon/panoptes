@@ -1,0 +1,191 @@
+export const SARIF_SCHEMA_URI: string;
+export const SARIF_VERSION: '2.1.0';
+export const TOOL_NAME: string;
+export const TOOL_VERSION: string;
+export const TOOL_INFO_URI: string;
+export const SUPPORTED_ENGINES: readonly string[];
+export const SEVERITY_ORDER: readonly ('critical' | 'high' | 'medium' | 'low' | 'info')[];
+export const SEVERITY_RANK: Readonly<
+  Record<'critical' | 'high' | 'medium' | 'low' | 'info', number>
+>;
+export const FAIL_ON_LEVELS: readonly ('critical' | 'high' | 'medium' | 'low' | 'none')[];
+
+export type GateSeverity = 'critical' | 'high' | 'medium' | 'low' | 'info';
+export type FailOnLevel = 'critical' | 'high' | 'medium' | 'low' | 'none';
+
+export interface NormalizedGateFinding {
+  engine: string;
+  ruleId: string;
+  severity: GateSeverity;
+  path: string;
+  startLine: number;
+  endLine: number;
+  startColumn?: number;
+  title: string;
+  message: string;
+  remediation?: string;
+  dedupKey?: string;
+}
+
+export interface RedactedSecretSummary {
+  prefix: string;
+  length: number;
+  digest12: string;
+  sha256: string;
+  label: string;
+}
+
+export interface SarifDocument {
+  $schema: string;
+  version: '2.1.0';
+  runs: Array<{
+    tool: {
+      driver: {
+        name: string;
+        version: string;
+        informationUri: string;
+        rules: Array<{
+          id: string;
+          name: string;
+          shortDescription: { text: string };
+          fullDescription: { text: string };
+          help?: { text: string };
+          defaultConfiguration: { level: 'error' | 'warning' | 'note' };
+          properties: {
+            'security-severity': string;
+            tags: string[];
+          };
+        }>;
+      };
+    };
+    invocations: Array<{
+      executionSuccessful: boolean;
+      properties: {
+        enginesRequested: string[];
+        enginesExecuted: string[];
+        enginesNotRun: string[];
+      };
+    }>;
+    results: Array<{
+      ruleId: string;
+      ruleIndex: number;
+      level: 'error' | 'warning' | 'note';
+      message: { text: string };
+      locations: Array<{
+        physicalLocation: {
+          artifactLocation: { uri: string };
+          region: {
+            startLine: number;
+            endLine?: number;
+            startColumn?: number;
+          };
+        };
+      }>;
+      partialFingerprints: {
+        primaryLocationLineHash: string;
+      };
+      properties: {
+        engine: string;
+        severity: GateSeverity;
+        'security-severity': string;
+      };
+    }>;
+  }>;
+}
+
+export interface GateEvaluation {
+  passed: boolean;
+  exitCode: 0 | 1;
+  failOn: FailOnLevel;
+  totalCount: number;
+  blockingCount: number;
+  counts: Record<GateSeverity, number>;
+  blockingFindings: NormalizedGateFinding[];
+}
+
+export interface EngineStatusRow {
+  engine: string;
+  status: 'executed' | 'not_run';
+  findings: number;
+}
+
+export interface CliOptions {
+  help: boolean;
+  inputs: Array<{ engine: string; file: string }>;
+  inputDir: string;
+  engines: string[];
+  rootDir: string;
+  failOn: string;
+  output: string;
+  summaryJson: string;
+  githubStepSummary: boolean;
+  panoptesUrl: string;
+  repo: string;
+  branch: string;
+  commit: string;
+  workspace: string;
+  channel: string;
+  noExitOnFail: boolean;
+}
+
+export interface SarifGateResult {
+  sarif: SarifDocument;
+  gate: GateEvaluation;
+  summary: {
+    passed: boolean;
+    gateResult: 'pass' | 'fail';
+    exitCode: 0 | 1;
+    failOn: FailOnLevel;
+    totalCount: number;
+    blockingCount: number;
+    duplicatesRemoved: number;
+    counts: Record<GateSeverity, number>;
+    sarifOutput: string;
+    engineStatuses: EngineStatusRow[];
+    receiptId: string | null;
+  };
+  table: string;
+}
+
+export function redactSecretsInText(value: string): string;
+export function redactSecretValue(secret: string): RedactedSecretSummary;
+export function normalizeEngineName(name: string): string | null;
+export function normalizeSeverity(raw: unknown, fallback?: GateSeverity): GateSeverity;
+export function normalizeRelativePath(rawPath: string, rootDir?: string): string;
+export function normalizeEngineFindings(
+  engineName: string,
+  rawDocument: unknown,
+  options?: { rootDir?: string }
+): NormalizedGateFinding[];
+export function deduplicateFindings(findings: readonly NormalizedGateFinding[]): {
+  findings: NormalizedGateFinding[];
+  duplicatesRemoved: number;
+};
+export function buildSarifDocument(
+  findings: readonly NormalizedGateFinding[],
+  metadata?: {
+    toolName?: string;
+    enginesRequested?: string[];
+    enginesExecuted?: string[];
+    enginesNotRun?: string[];
+  }
+): SarifDocument;
+export function evaluateGate(
+  findings: readonly NormalizedGateFinding[],
+  failOn?: string
+): GateEvaluation;
+export function formatSummaryTable(
+  gate: GateEvaluation,
+  engineStatuses?: readonly EngineStatusRow[]
+): string;
+export function formatMarkdownSummary(
+  gate: GateEvaluation,
+  engineStatuses?: readonly EngineStatusRow[],
+  sarifPath?: string
+): string;
+export function usageText(): string;
+export function parseCliArgs(argv: readonly string[]): CliOptions;
+export function runSarifGate(
+  options: CliOptions,
+  env?: NodeJS.ProcessEnv
+): Promise<SarifGateResult>;

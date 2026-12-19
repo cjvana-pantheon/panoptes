@@ -128,6 +128,7 @@ it('keeps all public GHAS and CI workflows least-privilege and pinned by immutab
   expect(workflowFiles).toEqual([
     'codeql.yml',
     'dependency-review.yml',
+    'pages.yml',
     'release-ghcr.yml',
     'scorecard.yml',
     'verify.yml',

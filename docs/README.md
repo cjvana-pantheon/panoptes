@@ -38,7 +38,7 @@ Use this desk to trace a CI report to a service owner, coordinate an incident an
 
 - [Check a request in the API log](operations-runbook.md#inspect-a-failure-privately) to distinguish a canceled read from a failed service call.
 - [Recreate both Compose services](operations-runbook.md#change-usage-sharing) after changing analytics settings. Open **Usage sharing** in the account menu to read the browser status. When an API request carries several measurements, count each one. Review [usage sharing](usage.md), the installation settings, [delivery limits](usage.md#delivery-limits-and-verification) and [internal dashboards](usage.md#read-the-dashboards).
-- Manage [access and permissions](access.md), [configuration](configuration.md), [upgrades](setup.md), [automatic GHCR updates](auto-updates.md), [routine checks](operations-runbook.md) and [recovery](recovery.md).
+- Manage [access and permissions](access.md), [configuration](configuration.md), [upgrades](setup.md), [Kubernetes Helm chart](kubernetes.md), [automatic GHCR updates](auto-updates.md), [routine checks](operations-runbook.md) and [recovery](recovery.md).
 - [Read Netlify publications and saved Dependabot alerts](provider-sync.md) with the Mac reader. Check the account, repository, status and timestamp before acting.
 - Read [Model provider](models.md) and **Settings -> Models & budget** before letting the installation call a language model with its own key. It is off by default, capped per day and month up to 100 dollars, shown in the top-bar spend meter, and can be turned off in one click.
 - [Add the optional repository scanner](scanning.md) and review **Inventory** (Assets, Repositories & scans, Domains & hosts, Images, Attack paths) and **Code** (Pull requests, Advisories & supply, Deep audit) to inspect scanned codebases, graph paths, SBOMs and advisories. Every scanner engine starts off.
@@ -48,6 +48,7 @@ Use this desk to trace a CI report to a service owner, coordinate an incident an
 
 ### Build and automate
 
+- See [GitHub Action and SARIF 2.1.0 PR gate](github-action.md) to run multi-engine scans and gate pull requests in CI.
 - See [private Actions runners](runners.md) for image builds, verification, Dependabot, rotation and recovery. The [development guide](../CONTRIBUTING.md) explains browser test setup and how to repeat a phone check.
 - Read the [agent operating guide](agents.md) and [REST and MCP contracts](api.md). The [operation index](operations.md) summarizes scope and access. The [machine reference](operations.json) describes inputs and outputs.
 - Use the [brand and copy guide](BRAND_GUIDE.md) for wording and identity and the [design guide](DESIGN_GUIDE.md) for the console and accessibility.

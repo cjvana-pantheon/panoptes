@@ -134,7 +134,8 @@ Panoptes is a single-team, authorized, non-destructive security operations desk.
 
 ## Documentation and community
 
-- [Operator handbook](docs/README.md) and [setup and upgrades](docs/setup.md)
+- [Operator handbook](docs/README.md), [setup and upgrades](docs/setup.md), and [Kubernetes Helm chart](docs/kubernetes.md)
+- [GitHub Action and SARIF 2.1.0 PR gate](docs/github-action.md)
 - [Automatic GHCR updates and systemd rollback](docs/auto-updates.md)
 - [REST, MCP, and integration permissions](docs/api.md)
 - [Backup and recovery](docs/recovery.md)

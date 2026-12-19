@@ -1,0 +1,298 @@
+# Default values for the Panoptes Helm chart.
+# Zero plaintext secrets belong in this file. Supply database URLs, passwords,
+# encryption keys, and provider tokens exclusively through pre-created
+# Kubernetes Secrets or ExternalSecrets resources.
+
+nameOverride: ''
+fullnameOverride: ''
+
+imagePullSecrets: []
+commonLabels: {}
+commonAnnotations: {}
+
+serviceAccount:
+  create: true
+  name: ''
+  automountServiceAccountToken: false
+  annotations: {}
+
+# Hardened Pod-level security context applied to API, Worker, Scanner, and Migrate pods.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  runAsGroup: 1000
+  fsGroup: 1000
+  fsGroupChangePolicy: OnRootMismatch
+  seccompProfile:
+    type: RuntimeDefault
+
+# Hardened Container-level security context applied to every Panoptes container.
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  runAsGroup: 1000
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  privileged: false
+  capabilities:
+    drop:
+      - ALL
+  seccompProfile:
+    type: RuntimeDefault
+
+# Desk image serves the API/UI, Worker, and pre-upgrade Migration job.
+image:
+  repository: ghcr.io/eventools-io/panoptes/desk
+  tag: 'v1.0.0'
+  # Optional immutable digest pin (e.g. "sha256:..."). When set, overrides tag.
+  digest: ''
+  pullPolicy: IfNotPresent
+
+# PostgreSQL 17 connection settings via existingSecret / ExternalSecrets.
+database:
+  # Required existing Secret holding least-privilege runtime URLs and migration keys.
+  # Recommended keys:
+  #   PANOPTES_APP_DATABASE_URL     (runtime panoptes_app role DSN)
+  #   DATABASE_URL                  (owner DSN for pre-install/pre-upgrade migrate hook)
+  #   PANOPTES_APP_DB_PASSWORD      (runtime role password provisioned by migrate hook)
+  #   PANOPTES_SCANNER_DB_PASSWORD  (optional scanner role password)
+  #   PANOPTES_SCANNER_DATABASE_URL (optional panoptes_scanner role DSN)
+  existingSecret: ''
+  appDatabaseUrlKey: PANOPTES_APP_DATABASE_URL
+  ownerDatabaseUrlKey: DATABASE_URL
+  appDbPasswordKey: PANOPTES_APP_DB_PASSWORD
+  scannerDbPasswordKey: PANOPTES_SCANNER_DB_PASSWORD
+  scannerDatabaseUrlKey: PANOPTES_SCANNER_DATABASE_URL
+  includeScannerCredentials: false
+  port: 5432
+
+# Optional ExternalSecrets-compatible mounted secret references (read-only files).
+secrets:
+  # Optional Secret holding a 32-byte host key for AES-256-GCM model provider vault.
+  modelKeyEncryptionExistingSecret: ''
+  modelKeyEncryptionKey: encryption.key
+  # Optional Secret holding a read-only GitHub token for private repo scanning.
+  scannerGithubTokenExistingSecret: ''
+  scannerGithubTokenKey: token
+  # Optional Secret injected via envFrom into the Worker for read-only provider tokens.
+  workerProvidersExistingSecret: ''
+
+# Non-secret application configuration.
+config:
+  publicUrl: 'https://panoptes.example.com'
+  allowedOrigins: ''
+  clientAddressHeader: ''
+  usageEnabled: false
+  # Optional Cloudflare Access authentication and listener separation.
+  access:
+    enabled: false
+    issuer: ''
+    audience: ''
+    emails: ''
+
+api:
+  replicaCount: 2
+  port: 58080
+  # Optional separate cluster-internal bearer/MCP listener port (requires Access when enabled).
+  mcpPort:
+    enabled: false
+    port: 58081
+  terminationGracePeriodSeconds: 20
+  tmpSizeLimit: 32Mi
+  planSizeLimit: 64Mi
+  resources:
+    requests:
+      cpu: 200m
+      memory: 256Mi
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+  livenessProbe:
+    path: /healthz
+    initialDelaySeconds: 15
+    periodSeconds: 15
+    timeoutSeconds: 5
+    failureThreshold: 3
+  readinessProbe:
+    path: /healthz
+    initialDelaySeconds: 5
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 3
+  startupProbe:
+    path: /healthz
+    initialDelaySeconds: 5
+    periodSeconds: 5
+    timeoutSeconds: 5
+    failureThreshold: 24
+  extraEnv: []
+  podAnnotations: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+worker:
+  replicaCount: 1
+  terminationGracePeriodSeconds: 20
+  tmpSizeLimit: 32Mi
+  resources:
+    requests:
+      cpu: 150m
+      memory: 256Mi
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+  livenessProbe:
+    initialDelaySeconds: 20
+    periodSeconds: 15
+    timeoutSeconds: 5
+    failureThreshold: 3
+  readinessProbe:
+    initialDelaySeconds: 10
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 3
+  extraEnv: []
+  podAnnotations: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# Optional read-only multi-engine scanner deployment.
+# Every individual engine defaults to false and stays off until explicitly enabled.
+scanner:
+  enabled: true
+  replicaCount: 1
+  terminationGracePeriodSeconds: 20
+  image:
+    repository: ghcr.io/eventools-io/panoptes/scanner
+    tag: 'v1.0.0'
+    digest: ''
+    pullPolicy: IfNotPresent
+  tmpSizeLimit: 64Mi
+  scratchSizeLimit: 2Gi
+  resources:
+    requests:
+      cpu: 500m
+      memory: 512Mi
+    limits:
+      cpu: '2'
+      memory: 2Gi
+  livenessProbe:
+    initialDelaySeconds: 20
+    periodSeconds: 15
+    timeoutSeconds: 5
+    failureThreshold: 3
+  readinessProbe:
+    initialDelaySeconds: 10
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 3
+  engines:
+    inventory: false
+    posture: false
+    intel: false
+    supply: false
+    images: false
+    addresses: false
+    code: false
+    pulls: false
+    surface: false
+    hosts: false
+    discovery: false
+    monitor: false
+    deepAudit: false
+    ciem: false
+    dspm: false
+    trivy: false
+    trivyDbUpdate: false
+    kingfisher: false
+    syft: false
+    osv: false
+    zizmor: false
+    actionlint: false
+    nucleiPassive: false
+    pqc: false
+    cloudPosture: false
+    k8sPosture: false
+    hostCis: false
+  extraEnv: []
+  podAnnotations: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# Pre-install / pre-upgrade forward-only database migration hook.
+migrate:
+  enabled: true
+  backoffLimit: 3
+  activeDeadlineSeconds: 300
+  ttlSecondsAfterFinished: 600
+  hookWeight: '-5'
+  hookDeletePolicy: before-hook-creation,hook-succeeded
+  tmpSizeLimit: 16Mi
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  podAnnotations: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+service:
+  type: ClusterIP
+  port: 80
+  annotations: {}
+  # Separate strictly cluster-internal Service for REST/MCP bearer clients.
+  mcp:
+    enabled: false
+    port: 58081
+    annotations: {}
+
+ingress:
+  enabled: false
+  className: ''
+  annotations: {}
+  hosts:
+    - host: panoptes.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+  # Example TLS block referencing a cert-manager or ExternalSecrets TLS Secret:
+  # tls:
+  #   - secretName: panoptes-tls
+  #     hosts:
+  #       - panoptes.example.com
+
+# Hardened default-deny ingress and egress NetworkPolicies.
+networkPolicy:
+  enabled: true
+  # Optional selector for your Ingress controller namespace (e.g. kubernetes.io/metadata.name: ingress-nginx).
+  ingressControllerNamespaceSelector: {}
+  # Optional selector for namespaces allowed to reach the cluster-internal MCP Service.
+  mcpClientNamespaceSelector: {}
+  # Target PostgreSQL pods or external CIDRs allowed on database.port.
+  databasePodSelector: {}
+  databaseNamespaceSelector: {}
+  databaseCidrs: []
+  # External HTTPS (TCP 443) egress stays closed by default; blocks private/metadata CIDRs when enabled.
+  allowExternalHttpsEgress:
+    worker: false
+    scanner: false
+  extraEgress: []
+
+podDisruptionBudget:
+  api:
+    enabled: true
+    minAvailable: 1
+  worker:
+    enabled: false
+    minAvailable: 1
+  scanner:
+    enabled: false
+    minAvailable: 1

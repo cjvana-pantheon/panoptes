@@ -1,0 +1,161 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "panoptes.fullname" . }}-api
+  labels:
+    {{- include "panoptes.componentLabels" (dict "root" . "component" "api") | nindent 4 }}
+  {{- with .Values.commonAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  replicas: {{ .Values.api.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "panoptes.componentSelectorLabels" (dict "root" . "component" "api") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "panoptes.componentLabels" (dict "root" . "component" "api") | nindent 8 }}
+      {{- with .Values.api.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "panoptes.serviceAccountName" . }}
+      automountServiceAccountToken: {{ .Values.serviceAccount.automountServiceAccountToken }}
+      hostNetwork: false
+      hostPID: false
+      hostIPC: false
+      terminationGracePeriodSeconds: {{ .Values.api.terminationGracePeriodSeconds }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: api
+          image: {{ include "panoptes.deskImage" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - node
+            - /opt/desk/api/bin/main.js
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.api.port }}
+              protocol: TCP
+            {{- if .Values.api.mcpPort.enabled }}
+            - name: mcp
+              containerPort: {{ .Values.api.mcpPort.port }}
+              protocol: TCP
+            {{- end }}
+          env:
+            - name: PANOPTES_APP_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "panoptes.databaseSecretName" . }}
+                  key: {{ .Values.database.appDatabaseUrlKey }}
+            - name: PANOPTES_BIND
+              value: "0.0.0.0"
+            - name: PANOPTES_PORT
+              value: {{ .Values.api.port | quote }}
+            - name: PANOPTES_SITE_DIR
+              value: /opt/desk/site
+            - name: PANOPTES_CHATGPT_LOCAL_DIR
+              value: /var/lib/panoptes/plan
+            - name: PANOPTES_PUBLIC_URL
+              value: {{ .Values.config.publicUrl | quote }}
+            - name: PANOPTES_USAGE_ENABLED
+              value: {{ .Values.config.usageEnabled | quote }}
+            {{- if .Values.config.allowedOrigins }}
+            - name: PANOPTES_ALLOWED_ORIGINS
+              value: {{ .Values.config.allowedOrigins | quote }}
+            {{- end }}
+            {{- if .Values.config.clientAddressHeader }}
+            - name: PANOPTES_CLIENT_ADDRESS_HEADER
+              value: {{ .Values.config.clientAddressHeader | quote }}
+            {{- end }}
+            {{- if .Values.config.access.enabled }}
+            - name: PANOPTES_ACCESS_ISSUER
+              value: {{ .Values.config.access.issuer | quote }}
+            - name: PANOPTES_ACCESS_AUDIENCE
+              value: {{ .Values.config.access.audience | quote }}
+            - name: PANOPTES_ACCESS_EMAILS
+              value: {{ .Values.config.access.emails | quote }}
+            {{- end }}
+            {{- if and .Values.config.access.enabled .Values.api.mcpPort.enabled }}
+            - name: PANOPTES_ACCESS_CLIENT_PORT
+              value: {{ .Values.api.mcpPort.port | quote }}
+            {{- end }}
+            {{- if .Values.secrets.modelKeyEncryptionExistingSecret }}
+            - name: PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE
+              value: /run/secrets/model-key/{{ .Values.secrets.modelKeyEncryptionKey }}
+            {{- end }}
+            {{- with .Values.api.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          livenessProbe:
+            httpGet:
+              path: {{ .Values.api.livenessProbe.path }}
+              port: http
+            initialDelaySeconds: {{ .Values.api.livenessProbe.initialDelaySeconds }}
+            periodSeconds: {{ .Values.api.livenessProbe.periodSeconds }}
+            timeoutSeconds: {{ .Values.api.livenessProbe.timeoutSeconds }}
+            failureThreshold: {{ .Values.api.livenessProbe.failureThreshold }}
+          readinessProbe:
+            httpGet:
+              path: {{ .Values.api.readinessProbe.path }}
+              port: http
+            initialDelaySeconds: {{ .Values.api.readinessProbe.initialDelaySeconds }}
+            periodSeconds: {{ .Values.api.readinessProbe.periodSeconds }}
+            timeoutSeconds: {{ .Values.api.readinessProbe.timeoutSeconds }}
+            failureThreshold: {{ .Values.api.readinessProbe.failureThreshold }}
+          startupProbe:
+            httpGet:
+              path: {{ .Values.api.startupProbe.path }}
+              port: http
+            initialDelaySeconds: {{ .Values.api.startupProbe.initialDelaySeconds }}
+            periodSeconds: {{ .Values.api.startupProbe.periodSeconds }}
+            timeoutSeconds: {{ .Values.api.startupProbe.timeoutSeconds }}
+            failureThreshold: {{ .Values.api.startupProbe.failureThreshold }}
+          resources:
+            {{- toYaml .Values.api.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: plan
+              mountPath: /var/lib/panoptes/plan
+            {{- if .Values.secrets.modelKeyEncryptionExistingSecret }}
+            - name: model-key
+              mountPath: /run/secrets/model-key
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: {{ .Values.api.tmpSizeLimit }}
+        - name: plan
+          emptyDir:
+            sizeLimit: {{ .Values.api.planSizeLimit }}
+        {{- if .Values.secrets.modelKeyEncryptionExistingSecret }}
+        - name: model-key
+          secret:
+            secretName: {{ .Values.secrets.modelKeyEncryptionExistingSecret }}
+            defaultMode: 256
+        {{- end }}
+      {{- with .Values.api.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.api.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.api.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
