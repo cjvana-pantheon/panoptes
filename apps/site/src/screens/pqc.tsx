@@ -2,7 +2,7 @@
 // CNSA 2.0 / NIST FIPS 203-205 Crypto-Agility Readiness dashboard featuring CBOM inventory
 // (quantum-safe vs hybrid-ready vs vulnerable-2030 vs deprecated-now), live TLS 1.3
 // X25519MLKEM768 endpoint probes, and prioritized migration roadmap.
-import { ArrowClockwise, DownloadSimple, Key, LockKey, Play } from '@phosphor-icons/react';
+import { ArrowClockwise, Copy, DownloadSimple, Key, LockKey, Play } from '@phosphor-icons/react';
 import { type ReactNode, useId, useRef, useState } from 'react';
 import { label } from '../enums.js';
 import { formatTime } from '../format.js';
@@ -22,7 +22,7 @@ import {
   useApp,
 } from '../ui.js';
 import { useAction } from './workflow-ui.js';
-import { KpiStrip, StatusPill, type Tone, downloadTextFile } from './parity-ui.js';
+import { KpiStrip, StatusPill, type Tone, copyTextSafely, downloadTextFile } from './parity-ui.js';
 import {
   PARITY_V2_CAPABILITIES,
   PQC_ASSET_TYPES,
@@ -169,6 +169,63 @@ export function buildCbomExportJson(
   );
 }
 
+/** Builds a clean, ASCII-only executive Markdown summary of PQC readiness and TLS 1.3 probes. */
+export function buildPqcSummaryMarkdown(
+  assets: readonly PqcAssetItem[],
+  probes: readonly PqcTlsProbeItem[],
+  generatedAtIso = new Date().toISOString()
+): string {
+  const metrics = summarizePqcReadiness(assets, probes);
+  const lines: string[] = [
+    '# Panoptes PQC Readiness Summary',
+    '',
+    `- Generated (UTC): ${generatedAtIso}`,
+    `- Standard target: CNSA 2.0 and NIST FIPS 203 (ML-KEM) / FIPS 204 (ML-DSA) / FIPS 205 (SLH-DSA)`,
+    `- CBOM readiness: ${metrics.readinessPct !== null ? `${metrics.readinessPct}% (${metrics.safeOrHybrid} of ${metrics.totalAssets} safe or hybrid)` : 'Not run'}`,
+    `- Deprecated now (P0): ${metrics.deprecatedNow}`,
+    `- Vulnerable 2030 (P2): ${metrics.vulnerable2030}`,
+    `- Safe / hybrid (P3): ${metrics.safeOrHybrid}`,
+    `- Live TLS 1.3 X25519MLKEM768 probes: ${metrics.tlsTotal > 0 ? `${metrics.tlsHybridPassing} / ${metrics.tlsTotal} hybrid negotiated` : 'Not run'}`,
+    '',
+  ];
+
+  if (assets.length > 0) {
+    lines.push('## CBOM Cryptographic Inventory', '');
+    for (const asset of assets.slice(0, 15)) {
+      const bits = asset.key_size_bits !== null ? ` (${asset.key_size_bits} bit)` : '';
+      const loc =
+        asset.line_number !== null
+          ? `${asset.source_path.text}:${asset.line_number}`
+          : asset.source_path.text;
+      const target = asset.cnsa2_target?.text ?? 'Review algorithm';
+      lines.push(
+        `- **${asset.algorithm.text}${bits}** [${pqcStatusLabel(asset.pqc_status)}] -- ${loc} -> Target: ${target}`
+      );
+    }
+    if (assets.length > 15) {
+      lines.push(`- ... and ${assets.length - 15} additional CBOM assets`);
+    }
+    lines.push('');
+  }
+
+  if (probes.length > 0) {
+    lines.push('## Live TLS 1.3 Endpoint Probes', '');
+    for (const probe of probes.slice(0, 15)) {
+      const group = probe.key_exchange_group?.text ?? 'Not negotiated';
+      lines.push(
+        `- **${probe.hostname.text}:${probe.port}** -- ${probe.tls_version?.text ?? 'Unknown'} | Group: ${group} | Verdict: ${pqcStatusLabel(probe.cnsa2_verdict)}`
+      );
+    }
+    lines.push('');
+  }
+
+  lines.push(
+    '> Boundary notice: Summarizes recorded Panoptes CBOM inventory and TLS 1.3 probe receipts. Unexecuted checks remain Not run.',
+    ''
+  );
+  return lines.join('\n');
+}
+
 type View = 'cbom' | 'tls' | 'migration';
 
 export function PqcReadinessScreen(): ReactNode {
@@ -250,6 +307,19 @@ export function PqcReadinessScreen(): ReactNode {
     action.announce('Downloaded CycloneDX 1.7 CBOM JSON snapshot.');
   }
 
+  function copySummary(): void {
+    const markdown = buildPqcSummaryMarkdown(assets, probes);
+    void copyTextSafely(markdown).then((outcome) => {
+      if (outcome === 'copied' || outcome === 'fallback') {
+        action.announce('Copied summary as Markdown.');
+      } else {
+        action.announce(
+          'Clipboard unavailable in this browser. Use Download CBOM or Print instead.'
+        );
+      }
+    });
+  }
+
   const p0Items = assets.filter((a) => a.pqc_status === 'deprecated_now');
   const p1TlsItems = probes.filter(
     (p) => p.cnsa2_verdict === 'legacy_insecure' || p.cnsa2_verdict === 'classical_only'
@@ -282,6 +352,10 @@ export function PqcReadinessScreen(): ReactNode {
         >
           <ArrowClockwise size={16} aria-hidden="true" />
           Refresh
+        </Button>
+        <Button onClick={copySummary}>
+          <Copy size={16} aria-hidden="true" />
+          Copy summary (Markdown)
         </Button>
         <Button onClick={downloadCbom} disabled={assets.length === 0 && probes.length === 0}>
           <DownloadSimple size={16} aria-hidden="true" />

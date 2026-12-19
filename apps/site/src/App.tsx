@@ -37,9 +37,17 @@ import {
   type AccessProblem,
 } from './access.js';
 import { Density, preference, savePreference } from './appearance.js';
+import {
+  CommandPalette,
+  CommandPaletteTrigger,
+  KeyboardShortcutsDialog,
+  isCommandPaletteShortcut,
+  isShortcutsHelpShortcut,
+  type AppearanceMode,
+} from './command-palette.js';
 import { SIDEBAR_QUERY, useMedia } from './media.js';
-import { areaOf, menu, searchMenu, resolveRoute, tabPath } from './routes.js';
-import { AppContext, Button, Dialog, INPUT, Link, PlaceContext, useApp } from './ui.js';
+import { areaOf, menu, resolveRoute, tabPath } from './routes.js';
+import { AppContext, Button, Dialog, Link, PlaceContext, useApp } from './ui.js';
 import { PanoptesMark, customInstanceTag, getInstanceName } from './brand-mark.js';
 import { InboxLink } from './screens/inbox-link.js';
 import { SpendMeter } from './screens/spend-meter.js';
@@ -366,40 +374,6 @@ function AreaLinks({ route, close }: { route: Route; close: () => void }) {
   );
 }
 
-/** Every page a role may open, grouped by area and filtered by Find a page. */
-function Pages({ route, close, query }: { route: Route; close: () => void; query: string }) {
-  const { account } = useApp();
-  const list = searchMenu(account.role === 'admin', query);
-  return (
-    <>
-      {list.length === 0 ? (
-        <p role="status" className="px-2 py-3 text-sm text-muted">
-          No matching pages. Try a shorter name.
-        </p>
-      ) : null}
-      {list.map((area) => (
-        <div key={area.key} className="nav-block mb-4">
-          <p className="nav-category tag-type">{area.title}</p>
-          <ul aria-label={area.title}>
-            {area.tabs.map((tab) => (
-              <li key={tab.name}>
-                <Link
-                  to={tabPath(tab)}
-                  current={route.section === tab.name && route.area === area.key}
-                  onNavigate={close}
-                  className="page-link"
-                >
-                  {tab.title}
-                </Link>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ))}
-    </>
-  );
-}
-
 /**
  * The screens of the current area as tabs on a hairline. Arrow keys, Home and End move focus;
  * Enter or Space opens the focused tab. An area with one screen shows no tabs.
@@ -514,8 +488,11 @@ function Shell({
   useEffect(() => {
     if (!wide) setEasing(false);
   }, [wide]);
-  const [query, setQuery] = useState('');
   const [finder, setFinder] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [appearance, setAppearance] = useState<AppearanceMode>('dark');
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [shellNotice, setShellNotice] = useState('');
   const [menuOpen, setMenuOpen] = useState(false);
   const [profile, setProfile] = useState<'account' | 'sharing' | null>(null);
   const [busy, setBusy] = useState(false);
@@ -525,8 +502,6 @@ function Shell({
     if (!busy && !held) usage.start();
     return usage.stop;
   }, [busy, held, usage]);
-  const field = useRef<HTMLInputElement>(null);
-  const results = useRef<HTMLElement>(null);
   const [hint, setHint] = useState<{ name: string; y: number; x: number } | null>(null);
   const showLabel = (el: EventTarget) => {
     if (!rail || !(el instanceof Element)) return;
@@ -540,50 +515,39 @@ function Shell({
     setHint(label ? { name: label, y: box.top + box.height / 2, x: box.right + 12 } : null);
   };
 
-  const selectPage = (direction: number) => {
-    const links = Array.from(results.current?.querySelectorAll('a') ?? []);
-    if (!links.length) return;
-    const selected = links.findIndex((link) => link === document.activeElement);
-    if (direction === 0) {
-      links[0]?.click();
-      return;
-    }
-    const index = selected === -1 ? (direction > 0 ? 0 : links.length - 1) : selected + direction;
-    if (index < 0 || index >= links.length) {
-      field.current?.focus();
-      return;
-    }
-    links[index]?.focus();
-  };
   const main = useRef<HTMLElement>(null);
   const current = route.name + '/' + (route.id ?? '');
   const openFinder = () => {
-    setQuery('');
     setFinder(true);
   };
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
-      if (
-        (event.metaKey || event.ctrlKey) &&
-        event.key.toLowerCase() === 'k' &&
-        !document.querySelector('dialog[open]')
-      ) {
+      if (isCommandPaletteShortcut(event)) {
+        if (finder) {
+          event.preventDefault();
+          setFinder(false);
+          return;
+        }
+        if (!document.querySelector('dialog[open]')) {
+          event.preventDefault();
+          setFinder(true);
+        }
+        return;
+      }
+      if (isShortcutsHelpShortcut(event) && !document.querySelector('dialog[open]')) {
         event.preventDefault();
-        setQuery('');
-        setFinder(true);
+        setShortcutsOpen(true);
       }
     };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
-  }, []);
-  useEffect(() => {
-    if (finder) field.current?.focus();
   }, [finder]);
   useEffect(() => {
     if (wide) setMenuOpen(false);
   }, [wide]);
   useEffect(() => {
     setHint(null);
+    setShellNotice('');
     document.title = route.title + ' | ' + getInstanceName();
     window.scrollTo(0, 0);
     // A tab keeps the focus when it opens its screen, so the arrow keys still reach its
@@ -607,6 +571,7 @@ function Shell({
   return (
     <div
       data-sidebar={compact ? 'compact' : 'full'}
+      data-appearance={appearance === 'light' ? 'light' : undefined}
       className="desk-shell"
       inert={held}
       onClickCapture={focusPointerButton}
@@ -648,11 +613,7 @@ function Shell({
           )}
           <Brand />
           <span className="mast-space" />
-          <button type="button" aria-haspopup="dialog" onClick={openFinder} className="desk-finder">
-            <MagnifyingGlass size={16} aria-hidden="true" />
-            <span className="desk-finder-label">Find a page</span>
-            <kbd>{/Mac/.test(navigator.platform) ? 'Cmd' : 'Ctrl'} K</kbd>
-          </button>
+          <CommandPaletteTrigger open={finder} onOpen={openFinder} />
           <div className="mast-tools">
             <span className="inline-flex items-center">
               <SpendMeter />
@@ -723,7 +684,7 @@ function Shell({
             <PlaceContext.Provider value={placed ? (areaOf(route.section)?.title ?? null) : null}>
               <ScreenBoundary key={current}>
                 <Suspense fallback={<Progress>Opening {route.title}...</Progress>}>
-                  <Screen route={route} />
+                  <Screen key={refreshTick} route={route} />
                   {placed ? <UsageScreen usage={usage} name={route.name} /> : null}
                 </Suspense>
               </ScreenBoundary>
@@ -765,56 +726,35 @@ function Shell({
           </Button>
         </div>
       </Dialog>
-      <Dialog title="Find a page" open={finder} onClose={() => setFinder(false)} dismissOnBackdrop>
-        <div className="flex gap-2">
-          <input
-            className={`${INPUT} ph-no-capture`}
-            onKeyDown={(event) => {
-              if (event.nativeEvent.isComposing) return;
-              if (event.key === 'Enter' && query.trim()) {
-                event.preventDefault();
-                selectPage(0);
-              }
-              if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-                event.preventDefault();
-                selectPage(event.key === 'ArrowDown' ? 1 : -1);
-              }
-            }}
-            aria-label="Filter pages"
-            placeholder="Search navigation"
-            value={query}
-            ref={field}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-          <Button aria-label="Close search" onClick={() => setFinder(false)}>
-            <X size={17} />
-          </Button>
-        </div>
-        <nav
-          aria-label="Pages"
-          ref={results}
-          className="max-h-[56dvh] overflow-y-auto p-1"
-          onKeyDown={(e) => {
-            if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-              e.preventDefault();
-              selectPage(e.key === 'ArrowUp' ? -1 : 1);
-            }
-          }}
-        >
-          <Pages route={route} query={query} close={() => setFinder(false)} />
-        </nav>
-        <div className="finder-ask">
-          <span>Looking for records instead?</span>
-          <Link
-            to="/search"
-            {...(query.trim() ? { state: { q: query.trim() } } : {})}
-            onNavigate={() => setFinder(false)}
-            className="finder-ask-link"
-          >
-            Ask in plain language
-          </Link>
-        </div>
-      </Dialog>
+      <CommandPalette
+        open={finder}
+        admin={account.role === 'admin'}
+        route={route}
+        appearance={appearance}
+        onClose={() => setFinder(false)}
+        onRefresh={() => {
+          setRefreshTick((tick) => tick + 1);
+          setShellNotice(`Refreshed ${route.title}.`);
+        }}
+        onToggleAppearance={() => {
+          setAppearance((prev) => {
+            const next = prev === 'dark' ? 'light' : 'dark';
+            setShellNotice(
+              next === 'light'
+                ? 'Switched to warm paper appearance preview.'
+                : 'Returned to dark ink console appearance.'
+            );
+            return next;
+          });
+        }}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
+      />
+      <KeyboardShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+      {shellNotice ? (
+        <p role="status" className="sr-only">
+          {shellNotice}
+        </p>
+      ) : null}
       <Dialog
         title="Your account"
         open={profile === 'account'}

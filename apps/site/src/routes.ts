@@ -168,6 +168,8 @@ const aliases: Record<string, string> = {
   governance: 'access review',
   response: 'approvals proposals',
 };
+/** Read-only map of search aliases per route slug for command palette filtering. */
+export const routeAliases: Readonly<Record<string, string>> = aliases;
 export function searchMenu(admin: boolean, query: string) {
   const words = query.trim().toLowerCase().split(/\s+/);
   return menu(admin)

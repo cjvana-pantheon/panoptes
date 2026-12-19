@@ -194,6 +194,55 @@ export function downloadTextFile(filename: string, content: string, mime = 'appl
   }
 }
 
+export type CopyOutcome = 'copied' | 'fallback' | 'unavailable';
+
+/**
+ * Copies text to the clipboard with a safe DOM fallback so headless browsers, insecure origins,
+ * or denied permissions never reject or emit console errors.
+ */
+export async function copyTextSafely(text: string): Promise<CopyOutcome> {
+  try {
+    if (
+      typeof navigator !== 'undefined' &&
+      navigator.clipboard &&
+      typeof navigator.clipboard.writeText === 'function'
+    ) {
+      await navigator.clipboard.writeText(text);
+      return 'copied';
+    }
+  } catch {
+    // Fall through silently to the selection fallback below.
+  }
+
+  try {
+    if (typeof document !== 'undefined' && document.body) {
+      const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      const area = document.createElement('textarea');
+      area.value = text;
+      area.setAttribute('readonly', '');
+      area.setAttribute('aria-hidden', 'true');
+      area.style.position = 'fixed';
+      area.style.top = '-9999px';
+      area.style.left = '-9999px';
+      area.style.opacity = '0';
+      document.body.appendChild(area);
+      try {
+        area.select();
+        area.setSelectionRange(0, text.length);
+        const copied = typeof document.execCommand === 'function' && document.execCommand('copy');
+        return copied ? 'fallback' : 'unavailable';
+      } finally {
+        area.remove();
+        if (active && active.isConnected) active.focus({ preventScroll: true });
+      }
+    }
+  } catch {
+    // Never log or throw when clipboard APIs are blocked.
+  }
+
+  return 'unavailable';
+}
+
 /** Keyboard handler for selectable master-detail rows: Enter/Space selects; Up/Down moves focus. */
 export function onSelectableRowKeyDown(
   event: KeyboardEvent<HTMLTableRowElement>,

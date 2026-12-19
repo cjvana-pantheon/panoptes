@@ -115,6 +115,9 @@ test('Cloud & K8s posture (/cloud-posture) and PQC readiness (/pqc) work end-to-
   await page.getByRole('button', { name: /Configured targets/ }).click();
   await expect(page.getByText('Northwind Prod K8s', { exact: true })).toBeVisible();
 
+  await button(page, 'Copy summary (Markdown)').click();
+  await expect(page.getByRole('status').first()).toBeVisible();
+
   await button(page, 'Run posture scan').click();
   await expect(page.getByRole('status').filter({ hasText: /Queued \d+ read-only/ })).toBeVisible();
   await expectNoAxeViolations(page, 'cloud-posture-targets');
@@ -156,10 +159,28 @@ test('Cloud & K8s posture (/cloud-posture) and PQC readiness (/pqc) work end-to-
   await expect(page.getByRole('heading', { name: 'P0: Deprecated now' })).toBeVisible();
   await expect(page.getByText('1 verified', { exact: true })).toBeVisible();
 
+  await button(page, 'Copy summary (Markdown)').click();
+  await expect(page.getByRole('status').first()).toBeVisible();
+
   await button(page, 'Run PQC scan').click();
   await expect(page.getByRole('status').filter({ hasText: /Queued \d+ PQC/ })).toBeVisible();
   await expectNoAxeViolations(page, 'pqc-migration');
   await fits(page);
+
+  // Verify warm-paper print layout on /pqc and Command Palette WCAG 2.2 AA accessibility.
+  await page.emulateMedia({ media: 'print' });
+  await expect(page.locator('.desk-header')).toBeHidden();
+  await expect(page.locator('.screen-header > .page-actions')).toBeHidden();
+  await expect(heading(page, 'PQC readiness')).toBeVisible();
+  await page.emulateMedia({ media: 'screen' });
+
+  await page.keyboard.press('Control+k');
+  const palette = page.getByRole('dialog', { name: 'Find a page' });
+  await expect(palette).toBeVisible();
+  await expect(palette.getByRole('listbox', { name: 'Quick actions' })).toBeVisible();
+  await expectNoAxeViolations(page, 'command-palette-v2-open');
+  await page.keyboard.press('Escape');
+  await expect(palette).toBeHidden();
 
   assertCleanBrowser();
 });

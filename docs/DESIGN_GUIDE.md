@@ -117,15 +117,15 @@ Verify `320 px`, `375 px`, `717 px`, `820 px`, `1024 px`, and `1440 px` in Playw
 
 Every operation in Panoptes MUST be completable with a keyboard alone. Render a crisp `2 px solid var(--signal)` focus outline with `2 px` offset on dark surfaces (and high-contrast dark `--paper-fg` outline on warm paper) on `:focus-visible`.
 
-| Interaction            | Required keyboard and focus behavior                                                                                                              |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Quick page search      | `Cmd+K` (macOS) or `Ctrl+K` (Linux/Windows) opens the search modal and focuses the query input immediately.                                       |
-| Search results         | `ArrowUp` / `ArrowDown` move through matches; `Enter` navigates to the active match; `Escape` closes the modal and restores focus to the trigger. |
-| Skip navigation        | First `Tab` stop on every page is `Skip to main content` (or `Skip to contents` in offline handbooks).                                            |
-| Tabs and option tracks | `ArrowLeft` / `ArrowRight` move across tabs; `Home` / `End` jump to ends; `Enter` or `Space` activates.                                           |
-| In-page case sections  | **Sections** jumps focus to the selected heading with `scroll-padding-block` clear of the sticky `48 px` masthead, preserving unsent drafts.      |
-| Route transitions      | Use real `<a href>` links for navigation; update `document.title` and move focus to the main region on client-side route change.                  |
-| Account or role change | Discard previous account views and unsaved form state before rendering the new session.                                                           |
+| Interaction            | Required keyboard and focus behavior                                                                                                                                              |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Command palette        | `Cmd+K` (macOS) or `Ctrl+K` (Linux/Windows) opens the combobox palette with fuzzy route search across all 7 areas and quick actions (refresh, paper preview, `?` shortcuts help). |
+| Palette navigation     | `ArrowUp` / `ArrowDown` / `Home` / `End` traverse listbox quick actions and route links; `Enter` activates; `Escape` closes and restores focus to the trigger.                    |
+| Skip navigation        | First `Tab` stop on every page is `Skip to main content` (or `Skip to contents` in offline handbooks).                                                                            |
+| Tabs and option tracks | `ArrowLeft` / `ArrowRight` move across tabs; `Home` / `End` jump to ends; `Enter` or `Space` activates.                                                                           |
+| In-page case sections  | **Sections** jumps focus to the selected heading with `scroll-padding-block` clear of the sticky `48 px` masthead, preserving unsent drafts.                                      |
+| Route transitions      | Use real `<a href>` links for navigation; update `document.title` and move focus to the main region on client-side route change.                                                  |
+| Account or role change | Discard previous account views and unsaved form state before rendering the new session.                                                                                           |
 
 ## Show one primary action.
 
@@ -460,11 +460,11 @@ Every changed screen MUST pass automated `@axe-core/playwright` checks AND manua
 
 Treat design, code, brand verification, and agent documentation as one indivisible PR deliverable. Review the running screen with synthetic data after your final edit.
 
-| Deliverable                | Required evidence before PR handoff                                                                                                                                                                                   |
-| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Brand alignment            | Verified against [BRAND_GUIDE.md](BRAND_GUIDE.md) and [ui-and-brand-engineering.md](agents/ui-and-brand-engineering.md) (naming, tone, tokens, zero FUD, honest `not_run`).                                           |
-| Shared tokens              | Reuses [brand.css](../apps/site/src/brand.css), [parts.css](../apps/site/src/parts.css), and Phosphor icons; `pnpm run brand` regenerates `dist/brand.html`, `dist/design.html`, and `dist/panoptes.tokens.json`.     |
-| State coverage             | Exercised loading, populated, first use, empty filter, stale, error, retry, conflict, and read-only role states.                                                                                                      |
-| Responsive and print proof | Verified zero horizontal overflow at `320`, `375`, `717`, `820`, `1024`, and `1440 px`, comfortable/compact density, reduced motion, and paper print layout.                                                          |
-| Automated checks           | Passed `pnpm check`, `pnpm build`, `pnpm run docs:check`, and affected `pnpm e2e` + axe-core specs with synthetic fixtures.                                                                                           |
-| Doc sync                   | Updated [BRAND_GUIDE.md](BRAND_GUIDE.md), [DESIGN_GUIDE.md](DESIGN_GUIDE.md), [ui-and-brand-engineering.md](agents/ui-and-brand-engineering.md), and [AGENTS.md](../AGENTS.md) in the same PR if any pattern changed. |
+| Deliverable                | Required evidence before PR handoff                                                                                                                                                                                                              |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Brand alignment            | Verified against [BRAND_GUIDE.md](BRAND_GUIDE.md) and [ui-and-brand-engineering.md](agents/ui-and-brand-engineering.md) (naming, tone, tokens, zero FUD, honest `not_run`).                                                                      |
+| Shared tokens              | Reuses [brand.css](../apps/site/src/brand.css), [parts.css](../apps/site/src/parts.css), and Phosphor icons; `pnpm run brand` regenerates `dist/brand.html`, `dist/design.html`, and `dist/panoptes.tokens.json`.                                |
+| State coverage             | Exercised loading, populated, first use, empty filter, stale, error, retry, conflict, and read-only role states.                                                                                                                                 |
+| Responsive and print proof | Verified zero horizontal overflow at `320` to `1440 px`, comfortable/compact density, reduced motion, warm-paper `@media print` summaries (`/pqc`, `/cloud-posture`, `/threat-model`, `/pentests`, `/controls`), and safe Markdown summary copy. |
+| Automated checks           | Passed `pnpm check`, `pnpm build`, `pnpm run docs:check`, and affected `pnpm e2e` + axe-core specs with synthetic fixtures.                                                                                                                      |
+| Doc sync                   | Updated [BRAND_GUIDE.md](BRAND_GUIDE.md), [DESIGN_GUIDE.md](DESIGN_GUIDE.md), [ui-and-brand-engineering.md](agents/ui-and-brand-engineering.md), and [AGENTS.md](../AGENTS.md) in the same PR if any pattern changed.                            |
