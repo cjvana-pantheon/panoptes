@@ -1,6 +1,7 @@
 // Assets inventory (assets.list): browsable catalog of repositories, packages, domains,
 // edge functions, container images, runtimes and pull requests with kind and parent filtering.
 import { ArrowClockwise } from '@phosphor-icons/react';
+import { IDENTIFIER_PATTERN } from '@panoptes/core';
 import { type ReactNode, useId, useState } from 'react';
 import { z } from 'zod';
 import { pageOf } from '../api.js';
@@ -43,6 +44,7 @@ export function AssetsScreen(): ReactNode {
   const [kind, setKind] = useState('');
   const [parentKey, setParentKey] = useState('');
   const [appliedParent, setAppliedParent] = useState('');
+  const [parentError, setParentError] = useState('');
   const [cursors, setCursors] = useState<string[]>([]);
 
   const cursor = cursors.at(-1);
@@ -90,8 +92,16 @@ export function AssetsScreen(): ReactNode {
           className="parity-filters"
           onSubmit={(e) => {
             e.preventDefault();
+            const trimmed = parentKey.trim();
+            if (trimmed && !IDENTIFIER_PATTERN.test(trimmed)) {
+              setParentError(
+                'Parent asset key may only contain letters, digits, and . _ : / @ + # ~ = - with no spaces (max 300 characters).'
+              );
+              return;
+            }
+            setParentError('');
             setCursors([]);
-            setAppliedParent(parentKey.trim());
+            setAppliedParent(trimmed);
           }}
         >
           <div className="parity-field">
@@ -120,20 +130,26 @@ export function AssetsScreen(): ReactNode {
                 id={parentId}
                 className={INPUT + ' ph-no-capture'}
                 placeholder="e.g. repo:acme/app"
+                maxLength={300}
                 value={parentKey}
-                onChange={(e) => setParentKey(e.target.value)}
+                aria-invalid={parentError ? true : undefined}
+                onChange={(e) => {
+                  setParentKey(e.target.value);
+                  if (parentError) setParentError('');
+                }}
               />
             </Field>
           </div>
           <Button type="submit" variant="primary">
             Filter
           </Button>
-          {kind || appliedParent ? (
+          {kind || appliedParent || parentError ? (
             <Button
               onClick={() => {
                 setKind('');
                 setParentKey('');
                 setAppliedParent('');
+                setParentError('');
                 setCursors([]);
               }}
             >
@@ -141,6 +157,11 @@ export function AssetsScreen(): ReactNode {
             </Button>
           ) : null}
         </form>
+        {parentError ? (
+          <p role="alert" className="parity-error">
+            {parentError}
+          </p>
+        ) : null}
 
         <TableFrame label="Assets">
           <thead>
