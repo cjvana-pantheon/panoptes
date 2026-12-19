@@ -29,7 +29,7 @@ import {
 const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures');
 
 function fixture(name: string): string {
-  return readFileSync(path.join(FIXTURES, name), 'utf8');
+  return readFileSync(path.join(FIXTURES, `${name}.fixture`), 'utf8');
 }
 
 /** Items as [ecosystem, kind, package, version] tuples, for compact comparison. */

@@ -77,6 +77,7 @@ jobs:
       packages: write
       id-token: write
       attestations: write
+      artifact-metadata: write
     strategy:
       fail-fast: false
       matrix:
@@ -218,10 +219,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           args=(
             release create "$RELEASE_TAG"
+            --repo "$GH_REPO"
             --title "Panoptes $RELEASE_TAG"
             --notes-file release-assets/RELEASE_NOTES.md
             --verify-tag

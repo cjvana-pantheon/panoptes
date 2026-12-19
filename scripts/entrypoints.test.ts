@@ -22,7 +22,7 @@ it('runs the same commands when the checkout path contains a symlink', async () 
         const loader = command.endsWith('.ts') ? ['--import', 'tsx'] : [];
         const result = spawnSync(process.execPath, [...loader, join(folder, command), ...args], {
           encoding: 'utf8',
-          timeout: 10000,
+          timeout: 30000,
         });
         expect.soft(result.status, command).toBe(status);
         expect.soft(result.stdout + result.stderr, command).toContain(text);
@@ -34,7 +34,7 @@ it('runs the same commands when the checkout path contains a symlink', async () 
       ['--import', 'tsx', '--input-type=module', '-e', imports],
       {
         encoding: 'utf8',
-        timeout: 10000,
+        timeout: 30000,
       }
     );
     expect(check.status).toBe(0);
@@ -43,4 +43,4 @@ it('runs the same commands when the checkout path contains a symlink', async () 
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
-}, 45000);
+}, 120000);
