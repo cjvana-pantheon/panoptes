@@ -1,5 +1,13 @@
-import { CaretDown, Check, Copy, TerminalWindow, WarningCircle } from '@phosphor-icons/react';
+import {
+  CaretDown,
+  Check,
+  Copy,
+  SignIn,
+  TerminalWindow,
+  WarningCircle,
+} from '@phosphor-icons/react';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { z } from 'zod';
 import type { SiteAnalytics } from '../analytics.js';
 import { signOutOfAccess, type AccessProblem } from '../access.js';
 import { SIGNIN_FAILED_SENTENCE, errorSentence } from '../errors.js';
@@ -10,6 +18,34 @@ import smallAssembly from './assembly-small.webp';
 import './welcome.css';
 
 export type SignedOutReason = 'failed' | 'expired' | null;
+
+export const oidcStatusSchema = z.object({
+  enabled: z.boolean(),
+  label: z.string().min(1).max(48),
+});
+export type OidcStatus = z.infer<typeof oidcStatusSchema>;
+
+const DEFAULT_OIDC_STATUS: OidcStatus = { enabled: false, label: 'SSO' };
+
+export async function fetchOidcStatus(
+  signal?: AbortSignal,
+  fetcher: typeof fetch = fetch
+): Promise<OidcStatus> {
+  try {
+    const response = await fetcher('/auth/oidc/status', {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      credentials: 'same-origin',
+      redirect: 'error',
+      ...(signal ? { signal } : {}),
+    });
+    if (!response.ok) return DEFAULT_OIDC_STATUS;
+    const parsed = oidcStatusSchema.safeParse(await response.json());
+    return parsed.success ? parsed.data : DEFAULT_OIDC_STATUS;
+  } catch {
+    return DEFAULT_OIDC_STATUS;
+  }
+}
 
 const command =
   'pnpm admin:create --email you@example.com --name "Your name" --out "$HOME/first.signin"';
@@ -72,7 +108,7 @@ function SetupSteps() {
 
 const requestText = 'Please send me a new one-time sign-in link for Panoptes.';
 
-function RequestLink() {
+function RequestLink({ variant = 'primary' }: { variant?: 'primary' | 'secondary' }) {
   const [copy, setCopy] = useState<'ready' | 'copying' | 'copied' | 'failed'>('ready');
   async function copyRequest() {
     setCopy('copying');
@@ -86,7 +122,7 @@ function RequestLink() {
   return (
     <div className="link-request">
       <Button
-        variant="primary"
+        variant={variant}
         busy={copy === 'copying'}
         busyLabel="Copying..."
         onClick={() => void copyRequest()}
@@ -263,15 +299,27 @@ export function AccessProblemScreen({ reason }: { reason: AccessProblem }) {
 export function SigninScreen({
   reason,
   analytics,
+  oidcStatus,
 }: {
   reason: SignedOutReason;
   analytics: SiteAnalytics;
+  oidcStatus?: OidcStatus;
 }): ReactNode {
   const main = useRef<HTMLElement>(null);
+  const [loadedOidc, setLoadedOidc] = useState<OidcStatus>(oidcStatus ?? DEFAULT_OIDC_STATUS);
+  const oidc = oidcStatus ?? loadedOidc;
   useLayoutEffect(() => {
     window.scrollTo(0, 0);
     main.current?.focus({ preventScroll: true });
   }, []);
+  useEffect(() => {
+    if (oidcStatus !== undefined) return;
+    const controller = new AbortController();
+    void fetchOidcStatus(controller.signal).then((status) => {
+      if (!controller.signal.aborted) setLoadedOidc(status);
+    });
+    return () => controller.abort();
+  }, [oidcStatus]);
   useEffect(() => {
     if (reason === null) return;
     analytics.track('error_shown', { code: 'unauthenticated', surface: 'page', capability: null });
@@ -307,13 +355,24 @@ export function SigninScreen({
                   </p>
                 </div>
               ) : null}
+              {oidc.enabled ? (
+                <div className="oidc-signin">
+                  <a href="/auth/oidc/start" className="primary-action oidc-signin-action">
+                    <SignIn size={18} weight="bold" aria-hidden="true" />
+                    Sign in with {oidc.label}
+                  </a>
+                  <p className="oidc-divider" aria-hidden="true">
+                    <span>Or use a one-time link</span>
+                  </p>
+                </div>
+              ) : null}
               {reason === 'failed' ? null : (
                 <p>
                   Ask your workspace administrator for a sign-in link. Open it in this browser
                   within <strong>15 minutes</strong>. Each link works once.
                 </p>
               )}
-              <RequestLink />
+              <RequestLink variant={oidc.enabled ? 'secondary' : 'primary'} />
             </div>
             <div className="entry-help">
               <SetupSteps />

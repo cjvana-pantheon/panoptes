@@ -18,6 +18,7 @@ import {
   type AccessRefusal,
   type CloudflareAccess,
 } from './cloudflare-access.js';
+import type { OidcRefusal } from './oidc.js';
 import { cookieName, accountFor } from './session.js';
 import { requireJson } from './request.js';
 
@@ -77,7 +78,7 @@ export class Access {
     c: Context,
     kind: CredentialKind,
     code: 'unauthenticated' | 'forbidden' = 'unauthenticated',
-    reason?: AccessRefusal
+    reason?: AccessRefusal | OidcRefusal
   ): Promise<never> {
     const tag = this.peer(c);
     const now = this.options.now().getTime();

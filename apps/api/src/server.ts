@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import type { Sql } from '@panoptes/db';
 import { getRequestListener } from '@hono/node-server';
 import { readAccessConfig, type CloudflareAccess } from './cloudflare-access.js';
+import { readOidcConfig, type OidcProvider } from './oidc.js';
 import { createApp, type AppDeps, type RequestLogLine } from './app.js';
 import type { McpSettings } from './mcp.js';
 
@@ -40,6 +41,10 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>) {
   if (header && !/^[a-z0-9-]{1,64}$/i.test(header))
     throw new Error('Invalid client address header.');
   const cloudflare = readAccessConfig(env, env.PANOPTES_PUBLIC_URL ?? publicUrl);
+  const oidc = readOidcConfig(env, env.PANOPTES_PUBLIC_URL ?? publicUrl);
+  if (cloudflare && oidc) {
+    throw new Error('Choose either Cloudflare Access or OIDC SSO, not both.');
+  }
   const clientPort = env.PANOPTES_ACCESS_CLIENT_PORT || undefined;
   if (cloudflare && port === 80) throw new Error('Use a non-default HTTP port for Access.');
   if (cloudflare && allowedOrigins.length > 0)
@@ -55,6 +60,7 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>) {
     throw new Error('Use a distinct private client port with Access.');
   return {
     ...(cloudflare && { cloudflare }),
+    ...(oidc && { oidc }),
     ...(clientPort && { clientPort: Number(clientPort) }),
     databaseUrl,
     planDirectory: env.PANOPTES_CHATGPT_LOCAL_DIR || undefined,
@@ -69,6 +75,7 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>) {
 
 export interface ServerOptions {
   cloudflare?: CloudflareAccess;
+  oidc?: OidcProvider | undefined;
   clientPort?: number;
   clientsOnly?: AppDeps['clientsOnly'];
   usage?: AppDeps['usage'];
@@ -97,7 +104,11 @@ export interface RunningServer {
 export async function startServer(options: ServerOptions): Promise<RunningServer> {
   if (
     options.clientsOnly &&
-    (options.cloudflare || options.siteDir || options.planDirectory || options.publicUrl)
+    (options.cloudflare ||
+      options.oidc ||
+      options.siteDir ||
+      options.planDirectory ||
+      options.publicUrl)
   )
     throw new Error('The private client listener cannot serve a browser application.');
   if (options.clientPort && !options.cloudflare)

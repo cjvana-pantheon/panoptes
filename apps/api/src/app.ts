@@ -19,9 +19,22 @@ import {
   type AccessRefusal,
   type CloudflareAccess,
 } from './cloudflare-access.js';
+import {
+  OIDC_STATE_COOKIE,
+  OIDC_STATE_TTL_SECONDS,
+  OidcUnavailableError,
+  type OidcProvider,
+} from './oidc.js';
 import { serveMcp, type McpSettings } from './mcp.js';
 import { publicError, inputJsonSchema, jsonObject } from './request.js';
-import { cookieName, lifetimeSeconds, signOut, signIn, signInWithAccess } from './session.js';
+import {
+  cookieName,
+  lifetimeSeconds,
+  signOut,
+  signIn,
+  signInWithAccess,
+  signInWithOidc,
+} from './session.js';
 import { planRoutes } from './plan/routes.js';
 import type { LocalPlan } from './plan/service.js';
 import { receiveLogs } from './otlp.js';
@@ -38,6 +51,7 @@ export interface RequestLogLine {
 }
 export interface AppDeps {
   cloudflare?: CloudflareAccess;
+  oidc?: OidcProvider | undefined;
   clientsOnly?: { browserOrigin: string } | undefined;
   clientPort?: number | undefined;
   usage?: (UsageDestination & Partial<Pick<InternalUsage, 'http'>>) | undefined;
@@ -81,16 +95,19 @@ export function createApp(deps: AppDeps) {
 
   app.onError((error, c) => {
     const problem = publicError(error);
-    const unavailable = error instanceof AccessKeysUnavailable;
-    if (
-      deps.cloudflare &&
+    const unavailable =
+      error instanceof AccessKeysUnavailable || error instanceof OidcUnavailableError;
+    const prefersHtml =
       c.req.method === 'GET' &&
-      (unavailable || problem.code === 'unauthenticated' || problem.code === 'rate_limited') &&
       c.req
         .header('accept')
         ?.split(',')
-        .some((type) => type.trim().split(';')[0]?.toLowerCase() === 'text/html') &&
-      !/^\/(?:api|mcp|healthz|v1|assets)(?:\/|$)/.test(c.req.path) &&
+        .some((type) => type.trim().split(';')[0]?.toLowerCase() === 'text/html');
+    if (
+      deps.cloudflare &&
+      prefersHtml &&
+      (unavailable || problem.code === 'unauthenticated' || problem.code === 'rate_limited') &&
+      !/^\/(?:api|auth|mcp|healthz|v1|assets)(?:\/|$)/.test(c.req.path) &&
       (c.req.path === '/index.html' || /^\/[a-zA-Z0-9_/-]*$/.test(c.req.path))
     )
       return accessPage(unavailable ? 503 : problem.code === 'rate_limited' ? 429 : 401);
@@ -105,7 +122,7 @@ export function createApp(deps: AppDeps) {
     const started = performance.now();
     const path = c.req.path;
     const surface =
-      path.startsWith('/api/') || path === '/v1/logs'
+      path.startsWith('/api/') || path.startsWith('/auth/') || path === '/v1/logs'
         ? 'api'
         : path === '/healthz'
           ? 'health'
@@ -222,6 +239,75 @@ export function createApp(deps: AppDeps) {
 
   app.post('/v1/logs', (c) => receiveLogs(c, access, db, now));
   app.all('/v1/logs', (c) => c.json({ message: 'Use POST to export logs.' }, 405));
+
+  const oidcCookieOptions = (c: Context) => ({
+    path: '/auth/oidc',
+    httpOnly: true,
+    sameSite: 'Lax' as const,
+    secure: access.cookieOptions(c).secure,
+  });
+
+  app.get('/auth/oidc/status', (c) => {
+    const active = !deps.cloudflare && deps.oidc !== undefined;
+    return c.json({
+      enabled: active,
+      label: active ? deps.oidc!.label : 'SSO',
+    });
+  });
+
+  app.get('/auth/oidc/start', async (c) => {
+    access.assertNotLimited(c);
+    if (deps.cloudflare || !deps.oidc) {
+      throw new PanoptesError('not_found', 'OIDC SSO is not enabled.');
+    }
+    const { authorizeUrl, cookieValue } = await deps.oidc.startAuthorization(now());
+    setCookie(c, OIDC_STATE_COOKIE, cookieValue, {
+      ...oidcCookieOptions(c),
+      maxAge: OIDC_STATE_TTL_SECONDS,
+    });
+    return c.redirect(authorizeUrl, 302);
+  });
+
+  app.get('/auth/oidc/callback', async (c) => {
+    access.assertNotLimited(c);
+    const stateCookie = getCookie(c, OIDC_STATE_COOKIE);
+    deleteCookie(c, OIDC_STATE_COOKIE, oidcCookieOptions(c));
+    if (deps.cloudflare || !deps.oidc) {
+      throw new PanoptesError('not_found', 'OIDC SSO is not enabled.');
+    }
+    const decision = await deps.oidc.completeCallback({
+      code: c.req.query('code'),
+      state: c.req.query('state'),
+      error: c.req.query('error'),
+      cookieValue: stateCookie,
+      now: now(),
+    });
+    if (decision.refused) {
+      return access.denied(
+        c,
+        'session',
+        decision.forbidden ? 'forbidden' : 'unauthenticated',
+        decision.refused
+      );
+    }
+    const current = await signInWithOidc(
+      db,
+      now,
+      decision.identity,
+      getCookie(c, cookieName),
+      access.peer(c)
+    );
+    if (!current) {
+      deleteCookie(c, cookieName, access.cookieOptions(c));
+      return access.denied(c, 'session', 'forbidden', 'account_disabled');
+    }
+    setCookie(c, cookieName, current.value, {
+      ...access.cookieOptions(c),
+      maxAge: lifetimeSeconds,
+    });
+    return c.redirect('/', 302);
+  });
+
   const prefix = '/api/v1';
   app.get(prefix + '/site-config', (c) => c.json({ analytics: null }));
   if (deps.cloudflare)

@@ -42,6 +42,14 @@ Use [the Access overlay](../compose.access.yaml) with [the deployment and recove
 
 For a paired computer with a private forward, set `PANOPTES_INVESTIGATOR_BROWSER_ORIGIN` to the public HTTPS origin and `PANOPTES_INVESTIGATOR_ORIGIN` to the matching IPv4 loopback origin. Use [the two-address example](shared-access.md#connect-a-computer). Leave the browser setting unset for a single-origin installation.
 
+## Optional OIDC SSO
+
+OIDC SSO starts **off** and cannot be combined with Cloudflare Access. See [OIDC single sign-on](./oidc-sso.md) for setup, SSRF boundaries, and claim enforcement. Configure the API with `PANOPTES_OIDC_ISSUER`, `PANOPTES_OIDC_CLIENT_ID`, `PANOPTES_OIDC_CLIENT_SECRET_FILE` (a `0400` file, never a raw env secret), and at least one of `PANOPTES_OIDC_ALLOWED_DOMAINS` or `PANOPTES_OIDC_ALLOWED_EMAILS`. Optional settings are `PANOPTES_OIDC_LABEL` (default `SSO`), `PANOPTES_OIDC_ADMIN_GROUPS`, and `PANOPTES_OIDC_SCOPES` (default `openid email profile`).
+
+## Optional live demo seeding
+
+For local evaluation against a disposable database, `PANOPTES_DEMO_SEED=true pnpm demo` runs [the demo seeder](../scripts/demo-seed.mjs) to populate idempotent synthetic `Northwind Ledger` (`acme.example`) fixtures across all core and enterprise parity tables and print a one-time sign-in URL for `demo@northwind.example`. The script refuses to run unless `PANOPTES_DEMO_SEED=true` is explicitly exported in the shell. Never set `PANOPTES_DEMO_SEED=true` in production.
+
 ## Optional usage sharing
 
 Reporting starts **off**. An installation operator can enable [usage sharing](./usage.md) for an approved internal PostHog project in the US. Read the [event inventory](./usage.md#which-data-leaves-the-desk) before enabling it. The supplied Compose file gives both the API and worker these settings at runtime. It keeps them out of the database service, migration task and web build.

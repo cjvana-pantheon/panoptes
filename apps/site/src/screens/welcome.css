@@ -125,6 +125,34 @@
 .entry-action > p {
   text-wrap: pretty;
 }
+.oidc-signin {
+  display: grid;
+  gap: var(--space-4);
+  margin-top: var(--space-2);
+}
+.oidc-signin-action {
+  min-height: 48px;
+  width: 100%;
+  font: 620 15px/1.35 var(--face-body);
+  letter-spacing: -0.016em;
+  border-radius: var(--control-radius);
+  gap: 10px;
+  text-decoration: none;
+}
+.oidc-divider {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  font: 500 12px/1.4 var(--face-body);
+  color: var(--ink-fg-3);
+}
+.oidc-divider::before,
+.oidc-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--ink-3);
+}
 .link-request {
   margin-block: 6px 14px;
 }

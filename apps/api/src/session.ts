@@ -1,11 +1,17 @@
 // A session is local to this desk. Only its hash is persisted, and the role comes from
 // the active account on each request. Login, rotation and auditing commit together.
 import { createHash, randomBytes } from 'node:crypto';
-import { SIGNIN_TOKEN_FORMAT, auditSessionEvent, scopesForRole } from '@panoptes/capabilities';
-import { ACCOUNT_ROLES } from '@panoptes/core';
+import {
+  SIGNIN_TOKEN_FORMAT,
+  auditSessionEvent,
+  scopesForRole,
+  writeAudit,
+} from '@panoptes/capabilities';
+import { ACCOUNT_ROLES, type AccountRole } from '@panoptes/core';
 import type { Sql, TransactionSql } from '@panoptes/db';
 import { z } from 'zod';
 import type { AccessIdentity } from './cloudflare-access.js';
+import type { OidcIdentity } from './oidc.js';
 
 export const cookieName = 'panoptes_session';
 export const lifetimeSeconds = 12 * 60 * 60;
@@ -111,6 +117,63 @@ export async function signInWithAccess(
     }
     const value = await issue(tx, account.id, previous, peer, time, expires, subjectHash);
     return { value, account, maxAge };
+  });
+}
+
+// Upsert or resolve an active Panoptes account from a verified OIDC ID token and issue
+// a standard local session cookie. Suspended accounts are always refused.
+export async function signInWithOidc(
+  db: Sql,
+  now: () => Date,
+  identity: OidcIdentity,
+  previous: string | undefined,
+  peer: string
+) {
+  return db.begin(async (tx) => {
+    await tx`set local lock_timeout='5s'`;
+    // Serialize account creation for the same normalized email without locking unrelated accounts.
+    await tx`select pg_advisory_xact_lock(hashtextextended('oidc-account:' || lower(${identity.email}), 17))`;
+    const [existing] = await tx<
+      {
+        id: string;
+        display_name: string;
+        email: string;
+        role: AccountRole;
+        disabled_at: Date | null;
+      }[]
+    >`select id,display_name,email::text,role,disabled_at from accounts
+      where email=${identity.email}::citext for update`;
+
+    const time = now();
+    let account: z.infer<typeof profile>;
+    if (existing) {
+      if (existing.disabled_at !== null) return null;
+      const desiredRole = identity.role ?? existing.role;
+      if (desiredRole !== existing.role) {
+        const [updated] = await tx`update accounts set role=${desiredRole}
+          where id=${existing.id} returning id,display_name,email::text,role`;
+        account = profile.parse(updated);
+      } else {
+        account = profile.parse(existing);
+      }
+    } else {
+      const initialRole: AccountRole = identity.role ?? 'member';
+      const [created] = await tx`insert into accounts(email,display_name,role,created_at)
+        values(${identity.email.toLowerCase()},${identity.displayName},${initialRole},${time})
+        returning id,display_name,email::text,role`;
+      account = profile.parse(created);
+      await writeAudit(tx, {
+        actor: { kind: 'system' },
+        capability: 'accounts.create',
+        args: { source: 'oidc', role: initialRole },
+        outcome: 'ok',
+        errorCode: null,
+      });
+    }
+
+    const expires = new Date(time.getTime() + lifetimeSeconds * 1000);
+    const value = await issue(tx, account.id, previous, peer, time, expires);
+    return { value, account };
   });
 }
 

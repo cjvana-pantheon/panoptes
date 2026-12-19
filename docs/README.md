@@ -34,7 +34,9 @@ Use this desk to trace a CI report to a service owner, coordinate an incident an
 
 ### Operate the service
 
+- [Sign in with OIDC SSO](oidc-sso.md) using PKCE (`S256`), JWKS key rotation, fail-closed domain/email allowlists, and optional admin group mapping.
 - [Sign in to the shared desk](shared-access.md) with Cloudflare Access, check both accounts, connect private clients and recover a service.
+- Seed a disposable local database with synthetic `Northwind Ledger` (`acme.example`) fixtures using `PANOPTES_DEMO_SEED=true pnpm demo` to explore every screen before connecting production repositories or cloud accounts.
 
 - [Check a request in the API log](operations-runbook.md#inspect-a-failure-privately) to distinguish a canceled read from a failed service call.
 - [Recreate both Compose services](operations-runbook.md#change-usage-sharing) after changing analytics settings. Open **Usage sharing** in the account menu to read the browser status. When an API request carries several measurements, count each one. Review [usage sharing](usage.md), the installation settings, [delivery limits](usage.md#delivery-limits-and-verification) and [internal dashboards](usage.md#read-the-dashboards).

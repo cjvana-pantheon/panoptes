@@ -17,6 +17,7 @@
     "prepare": "husky",
     "setup": "node scripts/setup.mjs",
     "install:wizard": "node scripts/install-wizard.mjs",
+    "demo": "node scripts/demo-seed.mjs",
     "start": "docker compose up -d --build --wait",
     "stop": "docker compose down",
     "lint:source": "node --max-old-space-size=4608 node_modules/eslint/bin/eslint.js --max-warnings=0",

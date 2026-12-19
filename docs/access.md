@@ -70,6 +70,8 @@ If Tab skips buttons in Safari on your Mac, use **Option-Tab** to reach them.
 
 ## Give someone access
 
+On an installation configured with [OIDC single sign-on](oidc-sso.md), approved users sign in with **Sign in with `<label>`** on `/signin`, subject to the configured domain/email allowlists and optional admin group mapping. Suspended accounts remain blocked even with a valid IdP assertion.
+
 On a [shared desk](shared-access.md), confirm that the person controls the approved email address. Add an account in **Team access**. Have the operator update the exact address list at the origin and the Cloudflare policy. Both checks and an active desk account are required. The application exchange uses the verified identity. Creating an account sends no email.
 
 ### On a local desk

@@ -30,7 +30,7 @@ export async function siteResponse(
   clientPort?: number
 ): Promise<Response> {
   const missing = () => new PanoptesError('not_found', 'Site resource unavailable.');
-  if (!directory || /^\/(?:api|mcp|healthz)(?:\/|$)/.test(path)) throw missing();
+  if (!directory || /^\/(?:api|auth|mcp|healthz)(?:\/|$)/.test(path)) throw missing();
   // Split bundles retain their original module suffix before the hash,
   // for example ArrowRight.es-aB_12.js. Only allow segments within assets.
   const asset = /^\/(?:assets\/(?:[a-zA-Z0-9_-]+\.)*)?[a-zA-Z0-9_-]+\.[a-z0-9]+$/.test(path);
