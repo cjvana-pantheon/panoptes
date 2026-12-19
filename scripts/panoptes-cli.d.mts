@@ -1,0 +1,182 @@
+export const DEFAULT_PORT: number;
+export const DEFAULT_HEALTH_URL: string;
+export const DEFAULT_INSTALL_DIR: string;
+export const MCP_TOKEN_PLACEHOLDER: '<PASTE_TOKEN_FROM_/tokens>';
+export const SUPPORTED_MCP_FORMATS: readonly ('claude' | 'codex' | 'cursor' | 'json')[];
+export const FORBIDDEN_ENV_SECRET_KEYS: readonly string[];
+export const SUBCOMMAND_SCRIPTS: Readonly<
+  Record<'install' | 'autoupdate' | 'backup' | 'restore' | 'demo' | 'sarif', string>
+>;
+export const CLI_VERSION: string;
+
+export type CheckStatus = 'pass' | 'warn' | 'fail' | 'not_run';
+export type RuntimeMode = 'docker' | 'podman' | 'nerdctl' | 'bare-metal';
+export type McpConfigFormat = 'claude' | 'codex' | 'cursor' | 'json';
+
+export class CliUsageError extends Error {
+  exitCode: number;
+  constructor(message: string);
+}
+
+export interface ExecResult {
+  status: number;
+  stdout: string;
+  stderr: string;
+  errorCode?: string | null;
+}
+
+export interface ExecOptions {
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  timeoutMs?: number;
+}
+
+export type ExecFn = (binary: string, args: string[], options?: ExecOptions) => ExecResult;
+
+export interface DispatchSpawnResult {
+  status: number;
+  errorCode?: string | null;
+}
+
+export type DispatchSpawnFn = (
+  nodeExecPath: string,
+  args: string[],
+  options?: { cwd?: string; env?: NodeJS.ProcessEnv }
+) => DispatchSpawnResult;
+
+export interface ContainerRuntimeInfo {
+  mode: RuntimeMode;
+  binary: string | null;
+  composeBinary: string | null;
+  composeArgs: string[];
+  rootless: boolean;
+  version: string;
+  composeVersion: string;
+  diagnostics: string[];
+}
+
+export interface DoctorCheck {
+  id: string;
+  label: string;
+  status: CheckStatus;
+  summary: string;
+  remediation?: string;
+  details: Record<string, unknown>;
+}
+
+export interface DoctorCounts {
+  pass: number;
+  warn: number;
+  fail: number;
+  not_run: number;
+}
+
+export interface DoctorReport {
+  command: 'doctor';
+  version: string;
+  checkedAt: string;
+  installDir: string;
+  healthUrl: string;
+  ok: boolean;
+  status: CheckStatus;
+  exitCode: 0 | 1;
+  counts: DoctorCounts;
+  runtime: {
+    nodeVersion: string;
+    mode: RuntimeMode;
+    composeBinary: string | null;
+    composeArgs: string[];
+    rootless: boolean;
+  };
+  checks: DoctorCheck[];
+}
+
+export interface ContainerInventory {
+  status: 'pass' | 'warn' | 'not_run';
+  summary: string;
+  services: Array<{ name: string; state: string }>;
+}
+
+export interface StatusReport {
+  command: 'status';
+  version: string;
+  checkedAt: string;
+  installDir: string;
+  healthUrl: string;
+  ok: boolean;
+  status: CheckStatus;
+  exitCode: 0 | 1;
+  runtime: {
+    nodeVersion: string;
+    nodeStatus: CheckStatus;
+    mode: RuntimeMode;
+    version: string;
+    composeVersion: string;
+    rootless: boolean;
+  };
+  containers: ContainerInventory;
+  health: DoctorCheck;
+}
+
+export interface DoctorOptions {
+  dir?: string;
+  healthUrl?: string;
+}
+
+export interface CliWritable {
+  write(chunk: string): unknown;
+}
+
+export interface CliDeps {
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+  homeDir?: string;
+  defaultInstallDir?: string;
+  nodeVersion?: string;
+  version?: string;
+  scriptsDir?: string;
+  nodeExecPath?: string;
+  exec?: ExecFn;
+  spawn?: DispatchSpawnFn;
+  fetch?: typeof fetch;
+  now?: () => Date;
+  nowMs?: () => number;
+  stdout?: CliWritable;
+  stderr?: CliWritable;
+}
+
+export function resolveCliVersion(rootDir?: string): string;
+export function usageText(): string;
+export function validatePort(raw: string | number, label?: string): number;
+export function validateHealthUrl(raw: string, label?: string): string;
+export function extractEnvKeyNames(content: string): string[];
+export function extractSafePortFromEnv(content: string): number | null;
+export function resolveDefaultInstallDir(deps?: {
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  defaultInstallDir?: string;
+}): string;
+export function checkNodeRuntime(nodeVersion?: string): DoctorCheck;
+export function detectContainerRuntime(deps?: { exec?: ExecFn }): ContainerRuntimeInfo;
+export function probeHealthEndpoint(
+  healthUrl: string,
+  deps?: { fetch?: typeof fetch; nowMs?: () => number }
+): Promise<DoctorCheck>;
+export function runDoctor(options?: DoctorOptions, deps?: CliDeps): Promise<DoctorReport>;
+export function formatDoctorReport(report: DoctorReport): string;
+export function runStatus(options?: DoctorOptions, deps?: CliDeps): Promise<StatusReport>;
+export function formatStatusReport(report: StatusReport): string;
+export function renderMcpConfig(options?: { port?: number; format?: string }): string;
+export function dispatchSubcommand(
+  subcommand: string,
+  forwardedArgs?: string[],
+  deps?: {
+    scriptsDir?: string;
+    nodeExecPath?: string;
+    spawn?: DispatchSpawnFn;
+    cwd?: string;
+    env?: NodeJS.ProcessEnv;
+  }
+): { exitCode: number; scriptPath: string; argv: string[] };
+export function runCli(argv?: string[], deps?: CliDeps): Promise<number>;

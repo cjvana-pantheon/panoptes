@@ -13,8 +13,12 @@
   "engines": {
     "node": ">=24"
   },
+  "bin": {
+    "panoptes": "./scripts/panoptes-cli.mjs"
+  },
   "scripts": {
     "prepare": "husky",
+    "panoptes": "node scripts/panoptes-cli.mjs",
     "setup": "node scripts/setup.mjs",
     "install:wizard": "node scripts/install-wizard.mjs",
     "demo": "node scripts/demo-seed.mjs",

@@ -89,6 +89,10 @@ docker compose -f docker-compose.yml --profile scanner up -d --wait
 
 4. Check readiness at `http://127.0.0.1:58080/healthz`, then create your first administrator account and sign in with the one-time link (valid for 15 minutes; no default password). See [setup and upgrades](docs/setup.md) and [shared access](docs/shared-access.md) for production deployment behind Cloudflare Access.
 
+## Operator CLI (`panoptes`)
+
+Run `pnpm panoptes doctor` to verify Node.js 24, container runtime, `0400`/`0600` secret file permissions, `.env` secret-key hygiene, Compose overlays, `/healthz`, and update/backup timers, or run `pnpm panoptes mcp-config --format claude` for redacted MCP client snippets. See [docs/cli.md](docs/cli.md) for `doctor`, `status`, `mcp-config`, and forwarded `install`, `autoupdate`, `backup`, `restore`, `demo`, and `sarif` commands.
+
 ## Automatic GHCR updates
 
 Keep self-hosted servers on signed releases with verified pre-update backups, forward migrations, `/healthz` gating, and automatic rollback on any failure. Host-local overlays (`compose.local.yaml`, `compose.access.yaml`, `compose.models.yaml`, `compose.scanner.yaml`, `.env`, and secret files) are never overwritten:
