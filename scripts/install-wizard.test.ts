@@ -19,12 +19,14 @@ import { join, resolve } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
 import { parseEnv } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
+import { readConfig as readApiConfig } from '../apps/api/src/server.js';
 import { configuredFeeds } from '../apps/worker/src/providers/settings.js';
 import {
   bareMetalInstallHints,
   createPrompter,
   detectRuntime,
   parseWizardArgs,
+  proxyConfigFilename,
   renderBareMetalServiceTemplates,
   renderLinuxAutoupdateUnits,
   renderLinuxBackupUnits,
@@ -32,9 +34,12 @@ import {
   renderMacLaunchAgentBackup,
   renderMcpQuickstartConfig,
   renderReverseProxySnippet,
+  renderTailscaleServeScript,
   runDailyBackup,
   runWizard,
+  validateAllowedHosts,
   validateNucleiHosts,
+  validateTrustedProxyCidrs,
   type ExecSyncFn,
   type ExecSyncResult,
 } from './install-wizard.mjs';
@@ -711,6 +716,376 @@ describe('Access, OIDC SSO, reverse proxy, and MCP quick-config', () => {
     expect(mcp).toHaveProperty('codex');
     expect(mcp).toHaveProperty('cursor');
     expect(mcp).toHaveProperty('antigravity');
+  });
+
+  it('configures Tailscale mode with tailscale-identity, generates 0700 tailscale-serve.sh, PANOPTES_ALLOWED_HOSTS, and passes docker compose config -q', async () => {
+    const dir = makeTempDir('panoptes-tailscale-');
+    stageComposeFiles(dir);
+    const out = captureOutput();
+    const res = await runWizard(
+      parseWizardArgs([
+        '--non-interactive',
+        '--yes',
+        '--dry-run',
+        '--dir',
+        dir,
+        '--mode',
+        'docker',
+        '--access-mode',
+        'tailscale',
+        '--public-url',
+        'https://panoptes.tail1234.ts.net',
+        '--tailscale-auth',
+        'tailscale-identity',
+        '--trusted-proxy-domains',
+        'northwind.example',
+        '--trusted-proxy-ips',
+        '127.0.0.1,::1,100.64.0.0/10',
+        '--allowed-hosts',
+        'desk.northwind.example',
+      ]),
+      { output: out.stream, env: { NO_COLOR: '1' }, exec: dockerComposeConfigExec(dir) }
+    );
+    expect(res.exitCode).toBe(0);
+    expect(res.accessMode).toBe('tailscale');
+    expect(res.mcpUrl).toBe('http://127.0.0.1:8081/mcp');
+    expect(res.doctor?.composeConfig).toBe('pass');
+    expect(res.tailscaleScriptPath).toBe(join(dir, 'tailscale-serve.sh'));
+
+    const tsScript = readFileWithMode(join(dir, 'tailscale-serve.sh'));
+    expect(tsScript.content).toContain('tailscale serve --bg --https=443 "http://127.0.0.1:8080"');
+    if (POSIX) expect(tsScript.mode).toBe(0o700);
+    const syntax = spawnSync('sh', ['-n', join(dir, 'tailscale-serve.sh')], { encoding: 'utf8' });
+    expect(syntax.status, syntax.stderr).toBe(0);
+
+    const envMap = parseEnv(readFileSync(join(dir, '.env'), 'utf8'));
+    expect(envMap.PANOPTES_TRUSTED_PROXY_PRESET).toBe('tailscale');
+    expect(envMap.PANOPTES_TRUSTED_PROXY_DOMAINS).toBe('northwind.example');
+    expect(envMap.PANOPTES_TRUSTED_PROXY_IPS).toBe('127.0.0.1,::1,100.64.0.0/10');
+    expect(envMap.PANOPTES_ALLOWED_HOSTS).toBe('desk.northwind.example');
+
+    const overlay = readFileSync(join(dir, 'compose.local.yaml'), 'utf8');
+    expect(overlay).toContain('PANOPTES_TRUSTED_PROXY_PRESET: "tailscale"');
+    expect(overlay).toContain('PANOPTES_ACCESS_CLIENT_PORT: "8081"');
+    expect(overlay).toContain('PANOPTES_ALLOWED_HOSTS: "desk.northwind.example"');
+  });
+
+  it('configures reverse-proxy forward-auth across all 5 proxies, generates 0400 trusted_proxy_secret never in .env/stdout, and writes proxy configs', async () => {
+    const cases = [
+      {
+        proxyType: 'caddy',
+        proxyAuth: 'authelia',
+        expectedFile: 'Caddyfile',
+        token: 'forward_auth',
+      },
+      {
+        proxyType: 'nginx',
+        proxyAuth: 'authentik',
+        expectedFile: 'nginx.conf',
+        token: 'auth_request',
+      },
+      {
+        proxyType: 'traefik',
+        proxyAuth: 'oauth2-proxy',
+        expectedFile: 'traefik-dynamic.yml',
+        token: 'forwardAuth:',
+      },
+      {
+        proxyType: 'haproxy',
+        proxyAuth: 'authelia',
+        expectedFile: 'haproxy.cfg',
+        token: 'timeout tunnel 3600s',
+      },
+      {
+        proxyType: 'pangolin',
+        proxyAuth: 'custom',
+        expectedFile: 'pangolin-notes.md',
+        token: 'X-Panoptes-Proxy-Secret',
+      },
+    ] as const;
+
+    for (const tc of cases) {
+      const dir = makeTempDir(`panoptes-proxy-${tc.proxyType}-`);
+      stageComposeFiles(dir);
+      const out = captureOutput();
+      const args = [
+        '--non-interactive',
+        '--yes',
+        '--dry-run',
+        '--dir',
+        dir,
+        '--mode',
+        'docker',
+        '--access-mode',
+        'reverse-proxy',
+        '--public-url',
+        'https://desk.northwind.example',
+        '--proxy-type',
+        tc.proxyType,
+        '--proxy-auth',
+        tc.proxyAuth,
+        '--trusted-proxy-ips',
+        '127.0.0.1,172.18.0.0/16',
+        '--trusted-proxy-domains',
+        'northwind.example',
+        ...(tc.proxyAuth === 'custom'
+          ? [
+              '--trusted-proxy-email-header',
+              'x-corp-email',
+              '--trusted-proxy-groups-header',
+              'x-corp-groups',
+            ]
+          : ['--trusted-proxy-required-group', 'secops']),
+      ];
+      const res = await runWizard(parseWizardArgs(args), {
+        output: out.stream,
+        env: { NO_COLOR: '1' },
+        exec: dockerComposeConfigExec(dir),
+      });
+      expect(res.exitCode, tc.proxyType).toBe(0);
+      expect(res.doctor?.composeConfig, tc.proxyType).toBe('pass');
+      expect(res.mcpUrl, tc.proxyType).toBe('http://127.0.0.1:8081/mcp');
+      expect(proxyConfigFilename(tc.proxyType)).toBe(tc.expectedFile);
+
+      const secretPath = join(dir, 'secrets', 'trusted_proxy_secret');
+      const secretFile = readFileWithMode(secretPath);
+      const secretVal = secretFile.content.trim();
+      expect(secretVal.length, tc.proxyType).toBeGreaterThanOrEqual(32);
+      if (POSIX) expect(secretFile.mode, tc.proxyType).toBe(0o400);
+
+      // Secret MUST NEVER appear in .env, stdout, or proxy config template!
+      const envText = readFileSync(join(dir, '.env'), 'utf8');
+      const proxyPath = join(dir, 'proxy', tc.expectedFile);
+      const proxyFile = readFileWithMode(proxyPath);
+      if (POSIX) expect(proxyFile.mode, tc.proxyType).toBe(0o600);
+      expect(envText, tc.proxyType).not.toContain(secretVal);
+      expect(out.text(), tc.proxyType).not.toContain(secretVal);
+      expect(proxyFile.content, tc.proxyType).not.toContain(secretVal);
+      expect(proxyFile.content, tc.proxyType).toContain(tc.token);
+      expect(proxyFile.content, tc.proxyType).toContain('X-Panoptes-Proxy-Secret');
+
+      const overlay = readFileSync(join(dir, 'compose.local.yaml'), 'utf8');
+      expect(overlay, tc.proxyType).toContain(
+        'PANOPTES_TRUSTED_PROXY_SECRET_FILE: "/run/secrets/trusted_proxy_secret"'
+      );
+      expect(overlay, tc.proxyType).toContain('file: "./secrets/trusted_proxy_secret"');
+    }
+  });
+
+  it('configures all 4 gateway-jwt providers (pomerium, google-iap, aws-alb, custom-jwt) and passes docker compose config -q', async () => {
+    const providerArgs: { name: string; extra: string[]; checkKey: string; checkVal: string }[] = [
+      {
+        name: 'pomerium',
+        extra: [
+          '--gateway-jwt-provider',
+          'pomerium',
+          '--gateway-jwt-issuer',
+          'https://authenticate.northwind.example',
+          '--gateway-jwt-audience',
+          'desk.northwind.example',
+        ],
+        checkKey: 'PANOPTES_GATEWAY_JWT_PROVIDER',
+        checkVal: 'pomerium',
+      },
+      {
+        name: 'google-iap',
+        extra: [
+          '--gateway-jwt-provider',
+          'google-iap',
+          '--gateway-jwt-audience',
+          '/projects/123456789/global/backendServices/987654321',
+        ],
+        checkKey: 'PANOPTES_GATEWAY_JWT_AUDIENCE',
+        checkVal: '/projects/123456789/global/backendServices/987654321',
+      },
+      {
+        name: 'aws-alb',
+        extra: ['--gateway-jwt-provider', 'aws-alb', '--gateway-jwt-aws-region', 'us-east-1'],
+        checkKey: 'PANOPTES_GATEWAY_JWT_AWS_REGION',
+        checkVal: 'us-east-1',
+      },
+      {
+        name: 'custom-jwt',
+        extra: [
+          '--gateway-jwt-provider',
+          'custom-jwt',
+          '--gateway-jwt-header',
+          'x-edge-jwt',
+          '--gateway-jwt-jwks-url',
+          'https://keys.northwind.example/.well-known/jwks.json',
+          '--gateway-jwt-issuer',
+          'https://keys.northwind.example',
+          '--gateway-jwt-audience',
+          'panoptes',
+        ],
+        checkKey: 'PANOPTES_GATEWAY_JWT_HEADER',
+        checkVal: 'x-edge-jwt',
+      },
+    ];
+
+    for (const tc of providerArgs) {
+      const dir = makeTempDir(`panoptes-jwt-${tc.name}-`);
+      stageComposeFiles(dir);
+      const res = await runWizard(
+        parseWizardArgs([
+          '--non-interactive',
+          '--yes',
+          '--dry-run',
+          '--dir',
+          dir,
+          '--mode',
+          'docker',
+          '--access-mode',
+          'gateway-jwt',
+          '--public-url',
+          'https://desk.northwind.example',
+          '--gateway-jwt-domains',
+          'northwind.example',
+          ...tc.extra,
+        ]),
+        {
+          output: captureOutput().stream,
+          env: { NO_COLOR: '1' },
+          exec: dockerComposeConfigExec(dir),
+        }
+      );
+      expect(res.exitCode, tc.name).toBe(0);
+      expect(res.accessMode, tc.name).toBe('gateway-jwt');
+      expect(res.mcpUrl, tc.name).toBe('http://127.0.0.1:8081/mcp');
+      expect(res.doctor?.composeConfig, tc.name).toBe('pass');
+      const envMap = parseEnv(readFileSync(join(dir, '.env'), 'utf8'));
+      expect(envMap[tc.checkKey], tc.name).toBe(tc.checkVal);
+    }
+  });
+
+  it('configures vpn-lan mode with explicit bind, allowed hosts, internal TLS template, and security notice', async () => {
+    const dir = makeTempDir('panoptes-vpn-lan-');
+    stageComposeFiles(dir);
+    const out = captureOutput();
+    const res = await runWizard(
+      parseWizardArgs([
+        '--non-interactive',
+        '--yes',
+        '--dry-run',
+        '--dir',
+        dir,
+        '--mode',
+        'docker',
+        '--access-mode',
+        'vpn-lan',
+        '--bind',
+        '10.8.0.1',
+        '--public-url',
+        'https://panoptes.corp.internal',
+        '--allowed-hosts',
+        'panoptes.corp.internal,10.8.0.1:8080',
+        '--vpn-tls-template',
+        'caddy',
+      ]),
+      { output: out.stream, env: { NO_COLOR: '1' }, exec: dockerComposeConfigExec(dir) }
+    );
+    expect(res.exitCode).toBe(0);
+    expect(res.accessMode).toBe('vpn-lan');
+    expect(res.doctor?.composeConfig).toBe('pass');
+    expect(out.text()).toContain('Private network / VPN / LAN security notice');
+
+    const envMap = parseEnv(readFileSync(join(dir, '.env'), 'utf8'));
+    expect(envMap.PANOPTES_BIND_ADDRESS).toBe('10.8.0.1');
+    expect(envMap.PANOPTES_ALLOWED_HOSTS).toBe('panoptes.corp.internal,10.8.0.1:8080');
+
+    const overlay = readFileSync(join(dir, 'compose.local.yaml'), 'utf8');
+    expect(overlay).toContain('"10.8.0.1:8080:58080"');
+    const caddyFile = readFileWithMode(join(dir, 'proxy', 'Caddyfile'));
+    expect(caddyFile.content).toContain('tls internal');
+  });
+
+  it('validates CIDR allowlists and allowed hosts strictly, rejecting wildcards and malformed values', () => {
+    expect(validateTrustedProxyCidrs('')).toBe('127.0.0.1,::1');
+    expect(validateTrustedProxyCidrs('127.0.0.1, 172.18.0.0/16, fd7a:115c:a1e0::/48')).toBe(
+      '127.0.0.1,172.18.0.0/16,fd7a:115c:a1e0::/48'
+    );
+    for (const bad of [
+      '*',
+      'any',
+      '0.0.0.0/0',
+      '::/0',
+      '::ffff:0:0/96',
+      '0.0.0.0',
+      '::',
+      '10.0.0.1/33',
+      'bad',
+    ]) {
+      expect(() => validateTrustedProxyCidrs(bad), bad).toThrow();
+    }
+    expect(validateAllowedHosts('Panoptes.Tail1234.ts.net, 10.8.0.1:8080')).toBe(
+      'panoptes.tail1234.ts.net,10.8.0.1:8080'
+    );
+    for (const badHost of ['*.example.com', 'https://a.example.com', 'a.example.com/path']) {
+      expect(() => validateAllowedHosts(badHost), badHost).toThrow();
+    }
+    expect(
+      renderTailscaleServeScript({
+        publicUrl: 'https://panoptes.tail1234.ts.net',
+        port: 8080,
+      })
+    ).toContain('tailscale serve --bg --https=443');
+  });
+
+  it('supports interactive 7-mode access picker for reverse-proxy + Authelia forward-auth', async () => {
+    const dir = makeTempDir('panoptes-interactive-authelia-');
+    stageComposeFiles(dir);
+    const answers = [
+      // Step 1: profile=1 (prod), mode=1 (docker), dir, port, clientPort, dbPort
+      '1',
+      '1',
+      dir,
+      '8080',
+      '8081',
+      '55432',
+      // Step 2: scanner=1 (standard), access=4 (reverse-proxy)
+      '1',
+      '4',
+      'https://desk.northwind.example',
+      '1', // Caddy
+      '2', // Authelia
+      '127.0.0.1,172.18.0.0/16',
+      '', // emails
+      'northwind.example', // domains
+      'secops', // required group
+      '', // extra allowed hosts
+      // Step 3: AI=1 (none)
+      '1',
+      // Step 4: Providers=0 (done)
+      '0',
+      // Step 5: autoupdate=4 (manual), dailyBackup=n, mcpConfig=y
+      '4',
+      'n',
+      'y',
+    ];
+    const out = captureOutput();
+    const res = await runWizard(parseWizardArgs(['--dry-run', '--dir', dir]), {
+      input: scriptedInput(answers),
+      output: out.stream,
+      env: { NO_COLOR: '1' },
+      platform: 'linux',
+      homeDir: makeTempDir('panoptes-home-'),
+      exec: dockerComposeConfigExec(dir),
+    });
+    expect(res.exitCode).toBe(0);
+    expect(res.accessMode).toBe('reverse-proxy');
+    expect(res.doctor?.composeConfig).toBe('pass');
+    expect(existsSync(join(dir, 'secrets', 'trusted_proxy_secret'))).toBe(true);
+    expect(existsSync(join(dir, 'proxy', 'Caddyfile'))).toBe(true);
+
+    // Verify generated .env + 0400 secret file parse cleanly through the REAL API readConfig()!
+    const apiEnv = {
+      ...parseEnv(readFileSync(join(dir, '.env'), 'utf8')),
+      PANOPTES_TRUSTED_PROXY_SECRET_FILE: join(dir, 'secrets', 'trusted_proxy_secret'),
+      PANOPTES_ACCESS_CLIENT_PORT: '8081',
+    };
+    const parsedApi = readApiConfig(apiEnv);
+    expect(parsedApi.trustedProxy?.meta.providerName).toBe('Authelia');
+    expect(parsedApi.clientPort).toBe(8081);
   });
 });
 

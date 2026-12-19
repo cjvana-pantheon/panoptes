@@ -78,6 +78,42 @@ export async function openShared(api: Pick<ApiClient, 'openAccess'>) {
   });
 }
 
+const KNOWN_LOGOUT_PATHS: Readonly<Record<string, string>> = {
+  '/cdn-cgi/access/logout': '/cdn-cgi/access/logout',
+  '/outpost.goauthentik.io/sign_out': '/outpost.goauthentik.io/sign_out',
+  '/oauth2/sign_out': '/oauth2/sign_out',
+  '/.pomerium/sign_out': '/.pomerium/sign_out',
+  '/_gcp_iap/clear_login_cookie': '/_gcp_iap/clear_login_cookie',
+};
+
+export function gatewayMetaInfo(): {
+  providerName: string;
+  logoutUrl: string | null;
+  logoutNote: string | null;
+} {
+  if (typeof document !== 'undefined') {
+    const meta = document.head?.querySelector('meta[name="panoptes-auth"]');
+    if (meta?.getAttribute('content') === 'gateway-access') {
+      const rawLogout = meta.getAttribute('data-logout-url');
+      const logoutUrl =
+        rawLogout !== null && Object.hasOwn(KNOWN_LOGOUT_PATHS, rawLogout)
+          ? (KNOWN_LOGOUT_PATHS[rawLogout] ?? null)
+          : null;
+      return {
+        providerName: meta.getAttribute('data-provider') || 'Access Gateway',
+        logoutUrl,
+        logoutNote: meta.getAttribute('data-logout-note') || null,
+      };
+    }
+  }
+  return {
+    providerName: 'Cloudflare Access',
+    logoutUrl: '/cdn-cgi/access/logout',
+    logoutNote:
+      'Signing out also ends your other Cloudflare Access sessions. You will need to sign in again to use those apps.',
+  };
+}
+
 export async function signOutOfAccess(revoke?: () => Promise<void>) {
   await exclusive(async () => {
     await revoke?.();
@@ -85,7 +121,8 @@ export async function signOutOfAccess(revoke?: () => Promise<void>) {
     advance(signouts);
     accountChanged('signed-out');
     // Begin leaving Access before any asynchronous storage cleanup.
-    window.location.replace('/cdn-cgi/access/logout');
+    const target = gatewayMetaInfo().logoutUrl;
+    window.location.replace(target !== null ? target : '/');
   });
 }
 

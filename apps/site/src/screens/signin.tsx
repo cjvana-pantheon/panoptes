@@ -9,7 +9,7 @@ import {
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { z } from 'zod';
 import type { SiteAnalytics } from '../analytics.js';
-import { signOutOfAccess, type AccessProblem } from '../access.js';
+import { gatewayMetaInfo, signOutOfAccess, type AccessProblem } from '../access.js';
 import { SIGNIN_FAILED_SENTENCE, errorSentence } from '../errors.js';
 import { Button } from '../ui.js';
 import { customInstanceTag, getInstanceName } from '../brand-mark.js';
@@ -255,7 +255,14 @@ export function AccessHold({
 export function AccessProblemScreen({ reason }: { reason: AccessProblem }) {
   const [leaving, setLeaving] = useState(false);
   const [failed, setFailed] = useState(false);
-  const { title, detail } = accessCopy[reason];
+  const gw = gatewayMetaInfo();
+  const base = accessCopy[reason];
+  const title = base.title;
+  const detail =
+    gw.providerName === 'Cloudflare Access'
+      ? base.detail
+      : base.detail.replaceAll('Cloudflare Access', gw.providerName);
+  const logoutNotice = gw.logoutNote ?? accessSignOutNotice;
   const main = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     window.scrollTo(0, 0);
@@ -269,24 +276,26 @@ export function AccessProblemScreen({ reason }: { reason: AccessProblem }) {
       <Button variant="primary" onClick={() => window.location.reload()}>
         Retry
       </Button>
-      {reason !== 'signed-out' ? (
+      {reason !== 'signed-out' && (gw.logoutUrl || gw.logoutNote) ? (
         <div className="grid gap-3 border-t border-line pt-4">
-          <p id="cloudflare-logout-notice">{accessSignOutNotice}</p>
-          <Button
-            className="justify-self-start"
-            aria-describedby="cloudflare-logout-notice"
-            busy={leaving}
-            onClick={() => {
-              setLeaving(true);
-              setFailed(false);
-              void signOutOfAccess().catch(() => {
-                setFailed(true);
-                setLeaving(false);
-              });
-            }}
-          >
-            Sign out of Cloudflare Access
-          </Button>
+          <p id="cloudflare-logout-notice">{logoutNotice}</p>
+          {gw.logoutUrl ? (
+            <Button
+              className="justify-self-start"
+              aria-describedby="cloudflare-logout-notice"
+              busy={leaving}
+              onClick={() => {
+                setLeaving(true);
+                setFailed(false);
+                void signOutOfAccess().catch(() => {
+                  setFailed(true);
+                  setLeaving(false);
+                });
+              }}
+            >
+              Sign out of {gw.providerName}
+            </Button>
+          ) : null}
           {failed ? (
             <p role="alert">Sign-out could not start. Close other desk tabs and try again.</p>
           ) : null}

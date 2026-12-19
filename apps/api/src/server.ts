@@ -1,14 +1,24 @@
 import type { PlanTransport } from './plan/wire.js';
 import { createServer } from 'node:http';
+import { isIP } from 'node:net';
 import type { Sql } from '@panoptes/db';
 import { getRequestListener } from '@hono/node-server';
+import { z } from 'zod';
 import { readAccessConfig, type CloudflareAccess } from './cloudflare-access.js';
 import { readOidcConfig, type OidcProvider } from './oidc.js';
+import {
+  readGatewayJwtConfig,
+  readTrustedProxyConfig,
+  type AccessGateway,
+} from './trusted-proxy.js';
 import { createApp, type AppDeps, type RequestLogLine } from './app.js';
 import type { McpSettings } from './mcp.js';
 
 export const DEFAULT_PORT = 58080;
 export const DEFAULT_BIND = '127.0.0.1';
+
+// eslint-disable-next-line no-control-regex
+const CONTROL_OR_SPACE_RE = /[\x00-\x20\x7f]/;
 
 function origin(value: string) {
   const parsed = URL.parse(value);
@@ -25,6 +35,66 @@ function origin(value: string) {
   return parsed.origin;
 }
 
+/**
+ * Parses and strictly validates comma-separated additional allowed Host header values
+ * (`hostname` or `hostname:port`, plus IPv4 / bracketed IPv6 literals) for multi-host access.
+ */
+export function parseAllowedHosts(raw: string | undefined): string[] {
+  if (!raw || raw.trim() === '') return [];
+  const entries = raw.split(',');
+  const result: string[] = [];
+  const seen = new Set<string>();
+
+  for (const part of entries) {
+    const entry = part.trim();
+    if (
+      entry === '' ||
+      entry.length > 255 ||
+      CONTROL_OR_SPACE_RE.test(entry) ||
+      entry.includes('*') ||
+      entry.includes('/') ||
+      entry.includes('?') ||
+      entry.includes('#') ||
+      entry.includes('@')
+    ) {
+      throw new Error('Invalid PANOPTES_ALLOWED_HOSTS entry.');
+    }
+    const parsed = URL.parse('https://' + entry);
+    if (
+      !parsed ||
+      parsed.username !== '' ||
+      parsed.password !== '' ||
+      parsed.pathname !== '/' ||
+      parsed.search !== '' ||
+      parsed.hash !== '' ||
+      parsed.host.toLowerCase() !== entry.toLowerCase()
+    ) {
+      throw new Error('Invalid PANOPTES_ALLOWED_HOSTS entry.');
+    }
+    const hostNoBrackets =
+      parsed.hostname.startsWith('[') && parsed.hostname.endsWith(']')
+        ? parsed.hostname.slice(1, -1)
+        : parsed.hostname;
+    if (
+      hostNoBrackets.endsWith('.') ||
+      (isIP(hostNoBrackets) === 0 && !z.hostname().safeParse(hostNoBrackets).success)
+    ) {
+      throw new Error('Invalid PANOPTES_ALLOWED_HOSTS entry.');
+    }
+    if (parsed.port) {
+      if (!/^[1-9][0-9]{0,4}$/.test(parsed.port) || Number(parsed.port) > 65535) {
+        throw new Error('Invalid PANOPTES_ALLOWED_HOSTS entry.');
+      }
+    }
+    const normalized = parsed.host.toLowerCase();
+    if (!seen.has(normalized)) {
+      seen.add(normalized);
+      result.push(normalized);
+    }
+  }
+  return result;
+}
+
 export function readConfig(env: Readonly<Record<string, string | undefined>>) {
   const databaseUrl = env.PANOPTES_APP_DATABASE_URL;
   if (!databaseUrl) throw new Error('Set the application database URL.');
@@ -37,21 +107,40 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>) {
       .map((s) => s.trim())
       .filter(Boolean)
       .map(origin) ?? [];
+  const allowedHosts = parseAllowedHosts(env.PANOPTES_ALLOWED_HOSTS);
   const header = env.PANOPTES_CLIENT_ADDRESS_HEADER || undefined;
   if (header && !/^[a-z0-9-]{1,64}$/i.test(header))
     throw new Error('Invalid client address header.');
-  const cloudflare = readAccessConfig(env, env.PANOPTES_PUBLIC_URL ?? publicUrl);
-  const oidc = readOidcConfig(env, env.PANOPTES_PUBLIC_URL ?? publicUrl);
-  if (cloudflare && oidc) {
-    throw new Error('Choose either Cloudflare Access or OIDC SSO, not both.');
+
+  const effectivePublicUrl = env.PANOPTES_PUBLIC_URL ?? publicUrl;
+  const cloudflare = readAccessConfig(env, effectivePublicUrl);
+  const oidc = readOidcConfig(env, effectivePublicUrl);
+  const trustedProxy = readTrustedProxyConfig(env, effectivePublicUrl);
+  const gatewayJwt = readGatewayJwtConfig(env, effectivePublicUrl);
+
+  const activeModes: string[] = [];
+  if (cloudflare) activeModes.push('Cloudflare Access');
+  if (oidc) activeModes.push('OIDC SSO');
+  if (trustedProxy) activeModes.push('Trusted Proxy');
+  if (gatewayJwt) activeModes.push('Gateway JWT');
+  if (activeModes.length > 1) {
+    if (activeModes.length === 2 && cloudflare && oidc) {
+      throw new Error('Choose either Cloudflare Access or OIDC SSO, not both.');
+    }
+    throw new Error(
+      `Enable at most one access gateway mode, not multiple (${activeModes.join(', ')}).`
+    );
   }
+
+  const hasGateway = Boolean(cloudflare || trustedProxy || gatewayJwt);
+  const hasAnyAccessMode = Boolean(hasGateway || oidc);
   const clientPort = env.PANOPTES_ACCESS_CLIENT_PORT || undefined;
-  if (cloudflare && port === 80) throw new Error('Use a non-default HTTP port for Access.');
-  if (cloudflare && allowedOrigins.length > 0)
+  if (hasGateway && port === 80) throw new Error('Use a non-default HTTP port for Access.');
+  if (hasGateway && allowedOrigins.length > 0)
     throw new Error('Access requires a single public origin.');
   if (
     clientPort &&
-    (!cloudflare ||
+    (!hasAnyAccessMode ||
       !/^[1-9][0-9]{0,4}$/.test(clientPort) ||
       Number(clientPort) === 80 ||
       Number(clientPort) > 65535 ||
@@ -61,7 +150,10 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>) {
   return {
     ...(cloudflare && { cloudflare }),
     ...(oidc && { oidc }),
+    ...(trustedProxy && { trustedProxy }),
+    ...(gatewayJwt && { gatewayJwt }),
     ...(clientPort && { clientPort: Number(clientPort) }),
+    ...(allowedHosts.length > 0 && { allowedHosts }),
     databaseUrl,
     planDirectory: env.PANOPTES_CHATGPT_LOCAL_DIR || undefined,
     hostname: env.PANOPTES_BIND || DEFAULT_BIND,
@@ -76,6 +168,9 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>) {
 export interface ServerOptions {
   cloudflare?: CloudflareAccess;
   oidc?: OidcProvider | undefined;
+  trustedProxy?: AccessGateway | undefined;
+  gatewayJwt?: AccessGateway | undefined;
+  gateway?: AccessGateway | undefined;
   clientPort?: number;
   clientsOnly?: AppDeps['clientsOnly'];
   usage?: AppDeps['usage'];
@@ -89,6 +184,7 @@ export interface ServerOptions {
   hostname: string;
   publicUrl?: string;
   allowedOrigins?: readonly string[];
+  allowedHosts?: readonly string[];
   clientAddressHeader?: string | undefined;
   siteDir?: string | undefined;
   log?: (line: RequestLogLine) => void;
@@ -102,16 +198,26 @@ export interface RunningServer {
 }
 
 export async function startServer(options: ServerOptions): Promise<RunningServer> {
+  const configuredGateways = [
+    options.cloudflare,
+    options.oidc,
+    options.trustedProxy,
+    options.gatewayJwt,
+    options.gateway,
+  ].filter(Boolean);
+  if (configuredGateways.length > 1) {
+    throw new Error('Enable at most one access gateway mode per server.');
+  }
+  const activeGateway = options.gateway ?? options.trustedProxy ?? options.gatewayJwt;
+  const hasGateway = Boolean(options.cloudflare || activeGateway);
+  const hasAnyAccessMode = Boolean(hasGateway || options.oidc);
+
   if (
     options.clientsOnly &&
-    (options.cloudflare ||
-      options.oidc ||
-      options.siteDir ||
-      options.planDirectory ||
-      options.publicUrl)
+    (hasAnyAccessMode || options.siteDir || options.planDirectory || options.publicUrl)
   )
     throw new Error('The private client listener cannot serve a browser application.');
-  if (options.clientPort && !options.cloudflare)
+  if (options.clientPort && !hasAnyAccessMode)
     throw new Error('The private client listener requires an Access installation.');
   let port = options.port;
   const mcp: McpSettings = {
@@ -122,7 +228,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     port: () => port,
   };
   const plan =
-    !options.cloudflare &&
+    !hasGateway &&
     !options.clientsOnly &&
     options.planDirectory &&
     mcp.publicUrl.protocol === 'http:' &&
@@ -184,7 +290,10 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
   let clients: RunningServer;
   try {
     clients = await startServer({
-      clientsOnly: { browserOrigin: mcp.publicUrl.origin },
+      clientsOnly: {
+        browserOrigin: mcp.publicUrl.origin,
+        ...(activeGateway ? { blockedHeaders: activeGateway.assertionHeaders } : {}),
+      },
       db: options.db,
       hostname: options.hostname,
       port: options.clientPort,

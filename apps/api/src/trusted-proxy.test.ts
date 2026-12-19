@@ -1,0 +1,1308 @@
+import {
+  createHmac,
+  generateKeyPairSync,
+  type KeyObject,
+  randomUUID,
+  sign as cryptoSign,
+} from 'node:crypto';
+import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  createServer,
+  request as httpRequest,
+  type IncomingMessage,
+  type ServerResponse,
+} from 'node:http';
+import { connect as netConnect, createServer as createNetServer } from 'node:net';
+import { once } from 'node:events';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { mintToken } from '@panoptes/capabilities';
+import { withRuntimeTestDb } from '@panoptes/db';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { accessPage } from './access-page.js';
+import { AccessKeysUnavailable } from './cloudflare-access.js';
+import { readConfig, parseAllowedHosts, startServer } from './server.js';
+import { siteResponse } from './static.js';
+import {
+  GATEWAY_REFUSALS,
+  isIpInCidrAllowlist,
+  normalizeIpAddress,
+  parseCidrAllowlist,
+  readGatewayJwtConfig,
+  readTrustedProxyConfig,
+  readTrustedProxySecretFile,
+  type GatewayRequestInfo,
+} from './trusted-proxy.js';
+
+type SigningAlg = 'RS256' | 'ES256' | 'EdDSA';
+
+interface TestKey {
+  kid: string;
+  alg: SigningAlg;
+  privateKey: KeyObject;
+  publicKeyPem: string;
+  publicJwk: Record<string, unknown>;
+}
+
+function makeKey(kid: string, alg: SigningAlg): TestKey {
+  const pair =
+    alg === 'RS256'
+      ? generateKeyPairSync('rsa', { modulusLength: 2048 })
+      : alg === 'ES256'
+        ? generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+        : generateKeyPairSync('ed25519');
+  const publicJwk = {
+    ...(pair.publicKey.export({ format: 'jwk' }) as Record<string, unknown>),
+    kid,
+    use: 'sig',
+    alg,
+  };
+  const publicKeyPem = pair.publicKey.export({ format: 'pem', type: 'spki' }).toString();
+  return { kid, alg, privateKey: pair.privateKey, publicKeyPem, publicJwk };
+}
+
+function signJwt(
+  claims: Record<string, unknown>,
+  key: TestKey,
+  headerOverrides: Record<string, unknown> = {}
+): string {
+  const header = { alg: key.alg, typ: 'JWT', kid: key.kid, ...headerOverrides };
+  const h = Buffer.from(JSON.stringify(header), 'utf8').toString('base64url');
+  const p = Buffer.from(JSON.stringify(claims), 'utf8').toString('base64url');
+  const input = Buffer.from(`${h}.${p}`, 'ascii');
+  const sig =
+    key.alg === 'RS256'
+      ? cryptoSign('sha256', input, key.privateKey)
+      : key.alg === 'ES256'
+        ? cryptoSign('sha256', input, { key: key.privateKey, dsaEncoding: 'ieee-p1363' })
+        : cryptoSign(null, input, key.privateKey);
+  return `${h}.${p}.${sig.toString('base64url')}`;
+}
+
+function signHs256Jwt(
+  claims: Record<string, unknown>,
+  secret: string,
+  headerOverrides: Record<string, unknown> = {}
+): string {
+  const header = { alg: 'HS256', typ: 'JWT', kid: 'k1', ...headerOverrides };
+  const h = Buffer.from(JSON.stringify(header), 'utf8').toString('base64url');
+  const p = Buffer.from(JSON.stringify(claims), 'utf8').toString('base64url');
+  const sig = createHmac('sha256', secret).update(`${h}.${p}`).digest();
+  return `${h}.${p}.${sig.toString('base64url')}`;
+}
+
+function reqInfo(
+  remoteAddress: string | undefined,
+  headers: Record<string, string | string[]> = {}
+): GatewayRequestInfo {
+  const lowered = new Map<string, string[]>();
+  for (const [k, v] of Object.entries(headers)) {
+    lowered.set(k.toLowerCase(), Array.isArray(v) ? v : [v]);
+  }
+  return {
+    remoteAddress,
+    getHeader: (name) => {
+      const vals = lowered.get(name.toLowerCase());
+      return vals && vals.length > 0 ? vals.join(', ') : undefined;
+    },
+    getRawHeaderValues: (name) => lowered.get(name.toLowerCase()) ?? [],
+  };
+}
+
+async function freePort(): Promise<number> {
+  const srv = createNetServer().listen(0, '127.0.0.1');
+  await once(srv, 'listening');
+  const addr = srv.address();
+  srv.close();
+  await once(srv, 'close');
+  if (!addr || typeof addr === 'string') throw new Error('No free test port');
+  return addr.port;
+}
+
+function sendHttp(
+  port: number,
+  path: string,
+  options: { method?: string; headers?: Record<string, string>; body?: string } = {}
+): Promise<{
+  status: number;
+  headers: Record<string, string | string[] | undefined>;
+  text: string;
+}> {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(
+      {
+        host: '127.0.0.1',
+        port,
+        path,
+        method: options.method ?? 'GET',
+        headers: { connection: 'close', ...options.headers },
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('end', () => {
+          resolve({
+            status: res.statusCode ?? 0,
+            headers: res.headers,
+            text: Buffer.concat(chunks).toString('utf8'),
+          });
+        });
+      }
+    );
+    req.on('error', reject);
+    if (options.body !== undefined) req.end(options.body);
+    else req.end();
+  });
+}
+
+function sendRawHttp(port: number, rawRequest: string): Promise<{ status: number; raw: string }> {
+  return new Promise((resolve, reject) => {
+    const socket = netConnect({ host: '127.0.0.1', port }, () => {
+      socket.write(rawRequest);
+    });
+    const chunks: Buffer[] = [];
+    socket.on('data', (chunk) => chunks.push(chunk));
+    socket.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8');
+      const status = Number(/^HTTP\/1\.[01] (\d{3})/.exec(raw)?.[1] ?? 0);
+      resolve({ status, raw });
+    });
+    socket.on('error', reject);
+  });
+}
+
+describe('strict IPv4/IPv6 CIDR parser and IPv4-mapped IPv6 normalization', () => {
+  it('defaults to strict loopback (127.0.0.1,::1) and normalizes ::ffff: mapped addresses', () => {
+    const defaults = parseCidrAllowlist(undefined);
+    expect(isIpInCidrAllowlist('127.0.0.1', defaults)).toBe(true);
+    expect(isIpInCidrAllowlist('::1', defaults)).toBe(true);
+    expect(isIpInCidrAllowlist('::ffff:127.0.0.1', defaults)).toBe(true);
+    expect(isIpInCidrAllowlist('::ffff:7f00:1', defaults)).toBe(true);
+    expect(isIpInCidrAllowlist('127.0.0.2', defaults)).toBe(false);
+    expect(isIpInCidrAllowlist('10.0.0.1', defaults)).toBe(false);
+    expect(isIpInCidrAllowlist(undefined, defaults)).toBe(false);
+    expect(isIpInCidrAllowlist('', defaults)).toBe(false);
+    expect(normalizeIpAddress('::ffff:10.20.30.40')).toEqual({
+      family: 4,
+      value: (10n << 24n) | (20n << 16n) | (30n << 8n) | 40n,
+    });
+  });
+
+  it('performs exact bitwise CIDR matching across IPv4, IPv6, and mapped subnets', () => {
+    const allowlist = parseCidrAllowlist(
+      '10.0.0.0/8, 172.16.0.0/12, 100.64.0.0/10, 192.168.10.4/31, ::ffff:198.51.100.0/120, fd7a:115c:a1e0::/48'
+    );
+    expect(isIpInCidrAllowlist('10.255.255.254', allowlist)).toBe(true);
+    expect(isIpInCidrAllowlist('11.0.0.1', allowlist)).toBe(false);
+    expect(isIpInCidrAllowlist('172.16.0.1', allowlist)).toBe(true);
+    expect(isIpInCidrAllowlist('172.31.255.254', allowlist)).toBe(true);
+    expect(isIpInCidrAllowlist('172.32.0.1', allowlist)).toBe(false);
+    expect(isIpInCidrAllowlist('::ffff:172.18.0.5', allowlist)).toBe(true);
+    expect(isIpInCidrAllowlist('100.64.0.1', allowlist)).toBe(true);
+    expect(isIpInCidrAllowlist('100.127.255.254', allowlist)).toBe(true);
+    expect(isIpInCidrAllowlist('100.128.0.1', allowlist)).toBe(false);
+    expect(isIpInCidrAllowlist('192.168.10.4', allowlist)).toBe(true);
+    expect(isIpInCidrAllowlist('192.168.10.5', allowlist)).toBe(true);
+    expect(isIpInCidrAllowlist('192.168.10.6', allowlist)).toBe(false);
+    expect(isIpInCidrAllowlist('198.51.100.42', allowlist)).toBe(true);
+    expect(isIpInCidrAllowlist('198.51.101.1', allowlist)).toBe(false);
+    expect(isIpInCidrAllowlist('fd7a:115c:a1e0::1234', allowlist)).toBe(true);
+    expect(isIpInCidrAllowlist('fd7a:115c:a1e1::1', allowlist)).toBe(false);
+  });
+
+  it('hard-refuses wildcards, 0.0.0.0/0, ::/0, ::ffff:0:0/96, and invalid CIDRs at startup', () => {
+    for (const bad of [
+      '*',
+      'any',
+      '0.0.0.0/0',
+      '::/0',
+      '10.0.0.0/0',
+      'fe80::/0',
+      '::ffff:0:0/96',
+      '::ffff:0.0.0.0/96',
+      '0.0.0.0',
+      '::',
+      '10.0.0.1/33',
+      '10.0.0.1/-1',
+      '10.0.0.1/08',
+      '::1/129',
+      '127.0.0.1,',
+      '127.0.0.1/24/8',
+      '010.0.0.1',
+      '999.0.0.1',
+      'not-an-ip',
+      'fe80::1%eth0',
+    ]) {
+      expect(() => parseCidrAllowlist(bad), bad).toThrow();
+    }
+  });
+});
+
+describe('Trusted Forward-Auth Proxy presets, shared secret, and header injection hardening', () => {
+  const now = new Date('2026-11-05T12:00:00Z');
+  const origin = 'https://desk.northwind.example';
+  let tempDir: string;
+  let secretFile: string;
+  const proxySecret = 'northwind-proxy-secret-0123456789abcdef';
+
+  beforeAll(() => {
+    tempDir = mkdtempSync(join(tmpdir(), 'panoptes-trusted-proxy-'));
+    secretFile = join(tempDir, 'trusted_proxy_secret');
+    writeFileSync(secretFile, proxySecret + '\n', { mode: 0o400 });
+    chmodSync(secretFile, 0o400);
+  });
+
+  afterAll(() => {
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it('stays disabled when no PANOPTES_TRUSTED_PROXY_* variables are set', () => {
+    expect(readTrustedProxyConfig({}, origin)).toBeUndefined();
+  });
+
+  it('enforces 0400 regular secret file, rejects symlinks and raw env secrets, and requires an allowlist', () => {
+    const loose = join(tempDir, 'loose-secret');
+    writeFileSync(loose, proxySecret + '\n', { mode: 0o644 });
+    chmodSync(loose, 0o644);
+    const link = join(tempDir, 'link-secret');
+    symlinkSync(secretFile, link);
+
+    expect(() => readTrustedProxySecretFile('relative/secret')).toThrow(/absolute path/);
+    if (process.platform !== 'win32') {
+      expect(() => readTrustedProxySecretFile(loose)).toThrow(/0400/);
+    }
+    expect(() => readTrustedProxySecretFile(link)).toThrow(/could not be read/);
+
+    expect(() =>
+      readTrustedProxyConfig(
+        {
+          PANOPTES_TRUSTED_PROXY_PRESET: 'authelia',
+          PANOPTES_TRUSTED_PROXY_SECRET: proxySecret,
+          PANOPTES_TRUSTED_PROXY_DOMAINS: 'northwind.example',
+        },
+        origin
+      )
+    ).toThrow(/PANOPTES_TRUSTED_PROXY_SECRET_FILE/);
+
+    // Fail-closed: no emails, no domains, no required group -> startup error.
+    expect(() =>
+      readTrustedProxyConfig({ PANOPTES_TRUSTED_PROXY_PRESET: 'tailscale' }, origin)
+    ).toThrow(/Configure at least one/);
+
+    // Required group without a groups header (tailscale default) -> startup error.
+    expect(() =>
+      readTrustedProxyConfig(
+        {
+          PANOPTES_TRUSTED_PROXY_PRESET: 'tailscale',
+          PANOPTES_TRUSTED_PROXY_REQUIRED_GROUP: 'secops',
+        },
+        origin
+      )
+    ).toThrow(/groups header/);
+
+    // Non-loopback HTTP public URL refused.
+    expect(() =>
+      readTrustedProxyConfig(
+        {
+          PANOPTES_TRUSTED_PROXY_PRESET: 'tailscale',
+          PANOPTES_TRUSTED_PROXY_DOMAINS: 'northwind.example',
+        },
+        'http://desk.northwind.example'
+      )
+    ).toThrow(/HTTPS/);
+  });
+
+  it('supports tailscale, authelia, authentik, oauth2-proxy, and custom presets with strict allowlists', async () => {
+    // 1. Tailscale preset
+    const ts = readTrustedProxyConfig(
+      {
+        PANOPTES_TRUSTED_PROXY_PRESET: 'tailscale',
+        PANOPTES_TRUSTED_PROXY_DOMAINS: 'northwind.example',
+      },
+      'https://panoptes.tail1234.ts.net'
+    )!;
+    expect(ts.meta.providerName).toBe('Tailscale');
+    expect(ts.meta.logoutUrl).toBeUndefined();
+    const tsOk = await ts.decide(
+      reqInfo('::ffff:127.0.0.1', {
+        'tailscale-user-login': 'Alice@Northwind.Example',
+        'tailscale-user-name': 'Alice Ops',
+        'tailscale-user-profile-pic': 'https://ignored.example/pic.png',
+      }),
+      now
+    );
+    expect(tsOk.identity).toMatchObject({
+      email: 'alice@northwind.example',
+      subject: 'proxy:tailscale:alice@northwind.example',
+    });
+    expect(
+      await ts.decide(
+        reqInfo('127.0.0.1', { 'tailscale-user-login': 'outsider@other.example' }),
+        now
+      )
+    ).toEqual({ refused: 'not_allowed' });
+
+    // 2. Authelia preset with shared secret + comma groups
+    const authelia = readTrustedProxyConfig(
+      {
+        PANOPTES_TRUSTED_PROXY_PRESET: 'authelia',
+        PANOPTES_TRUSTED_PROXY_IPS: '172.18.0.0/16',
+        PANOPTES_TRUSTED_PROXY_SECRET_FILE: secretFile,
+        PANOPTES_TRUSTED_PROXY_REQUIRED_GROUP: 'secops',
+      },
+      origin
+    )!;
+    expect(
+      await authelia.decide(
+        reqInfo('172.18.0.10', {
+          'x-panoptes-proxy-secret': proxySecret,
+          'remote-email': 'bob@northwind.example',
+          'remote-user': 'bob',
+          'remote-name': 'Bob Reviewer',
+          'remote-groups': 'engineering, secops, auditors',
+        }),
+        now
+      )
+    ).toMatchObject({
+      identity: { email: 'bob@northwind.example', subject: 'proxy:authelia:bob' },
+    });
+    // Missing or wrong shared secret fails closed even from a trusted Docker bridge IP!
+    expect(
+      await authelia.decide(
+        reqInfo('172.18.0.10', {
+          'remote-email': 'bob@northwind.example',
+          'remote-groups': 'secops',
+        }),
+        now
+      )
+    ).toEqual({ refused: 'missing_secret' });
+    expect(
+      await authelia.decide(
+        reqInfo('172.18.0.10', {
+          'x-panoptes-proxy-secret': 'wrong-secret',
+          'remote-email': 'bob@northwind.example',
+          'remote-groups': 'secops',
+        }),
+        now
+      )
+    ).toEqual({ refused: 'invalid_secret' });
+    // Substring group match MUST fail (must be exact group token)
+    expect(
+      await authelia.decide(
+        reqInfo('172.18.0.10', {
+          'x-panoptes-proxy-secret': proxySecret,
+          'remote-email': 'bob@northwind.example',
+          'remote-groups': 'super-secops-extra',
+        }),
+        now
+      )
+    ).toEqual({ refused: 'missing_group' });
+
+    // 3. Authentik preset with pipe-delimited groups
+    const authentik = readTrustedProxyConfig(
+      {
+        PANOPTES_TRUSTED_PROXY_PRESET: 'authentik',
+        PANOPTES_TRUSTED_PROXY_REQUIRED_GROUP: 'panoptes-admins',
+      },
+      origin
+    )!;
+    expect(authentik.meta.logoutUrl).toBe('/outpost.goauthentik.io/sign_out');
+    expect(
+      await authentik.decide(
+        reqInfo('127.0.0.1', {
+          'x-authentik-email': 'claire@northwind.example',
+          'x-authentik-username': 'claire',
+          'x-authentik-groups': 'staff|panoptes-admins|devs',
+        }),
+        now
+      )
+    ).toMatchObject({
+      identity: { email: 'claire@northwind.example', subject: 'proxy:authentik:claire' },
+    });
+
+    // 4. oauth2-proxy preset (supports x-auth-request-email, fallback x-forwarded-email, blocks mismatch)
+    const o2p = readTrustedProxyConfig(
+      {
+        PANOPTES_TRUSTED_PROXY_PRESET: 'oauth2-proxy',
+        PANOPTES_TRUSTED_PROXY_EMAILS: 'dan@northwind.example',
+      },
+      origin
+    )!;
+    expect(o2p.meta.logoutUrl).toBe('/oauth2/sign_out');
+    expect(
+      await o2p.decide(
+        reqInfo('127.0.0.1', {
+          'x-forwarded-email': 'dan@northwind.example',
+          'x-auth-request-user': 'dan-id',
+        }),
+        now
+      )
+    ).toMatchObject({
+      identity: { email: 'dan@northwind.example', subject: 'proxy:oauth2-proxy:dan-id' },
+    });
+    expect(
+      await o2p.decide(
+        reqInfo('127.0.0.1', {
+          'x-auth-request-email': 'dan@northwind.example',
+          'x-forwarded-email': 'spoofed@northwind.example',
+        }),
+        now
+      )
+    ).toEqual({ refused: 'duplicate_header' });
+
+    // 5. Custom preset
+    const custom = readTrustedProxyConfig(
+      {
+        PANOPTES_TRUSTED_PROXY_PRESET: 'custom',
+        PANOPTES_TRUSTED_PROXY_EMAIL_HEADER: 'x-corp-email',
+        PANOPTES_TRUSTED_PROXY_NAME_HEADER: 'x-corp-name',
+        PANOPTES_TRUSTED_PROXY_GROUPS_HEADER: 'x-corp-roles',
+        PANOPTES_TRUSTED_PROXY_REQUIRED_GROUP: 'desk-users',
+        PANOPTES_TRUSTED_PROXY_LABEL: 'Corp Gateway',
+      },
+      origin
+    )!;
+    expect(custom.meta.providerName).toBe('Corp Gateway');
+    expect(
+      await custom.decide(
+        reqInfo('127.0.0.1', {
+          'x-corp-email': 'eva@northwind.example',
+          'x-corp-name': 'Eva, Lead',
+          'x-corp-roles': 'desk-users',
+        }),
+        now
+      )
+    ).toMatchObject({
+      identity: { email: 'eva@northwind.example', subject: 'proxy:custom:eva@northwind.example' },
+    });
+  });
+
+  it('blocks untrusted peers, duplicate headers, control chars, oversize headers, and malformed emails', async () => {
+    const gw = readTrustedProxyConfig(
+      {
+        PANOPTES_TRUSTED_PROXY_PRESET: 'authelia',
+        PANOPTES_TRUSTED_PROXY_IPS: '127.0.0.1',
+        PANOPTES_TRUSTED_PROXY_DOMAINS: 'northwind.example',
+      },
+      origin
+    )!;
+
+    // Untrusted peer refused even with X-Forwarded-For spoofing 127.0.0.1
+    expect(
+      await gw.decide(
+        reqInfo('203.0.113.9', {
+          'x-forwarded-for': '127.0.0.1',
+          'remote-email': 'alice@northwind.example',
+        }),
+        now
+      )
+    ).toEqual({ refused: 'untrusted_peer' });
+
+    // Duplicate raw email header
+    expect(
+      await gw.decide(
+        reqInfo('127.0.0.1', {
+          'remote-email': ['alice@northwind.example', 'bob@northwind.example'],
+        }),
+        now
+      )
+    ).toEqual({ refused: 'duplicate_header' });
+
+    // Comma-coalesced email header
+    expect(
+      await gw.decide(
+        reqInfo('127.0.0.1', {
+          'remote-email': 'alice@northwind.example, bob@northwind.example',
+        }),
+        now
+      )
+    ).toEqual({ refused: 'duplicate_header' });
+
+    // Control characters in email or name header
+    expect(
+      await gw.decide(reqInfo('127.0.0.1', { 'remote-email': 'alice@northwind.example\r\n' }), now)
+    ).toEqual({ refused: 'invalid_header' });
+    expect(
+      await gw.decide(
+        reqInfo('127.0.0.1', {
+          'remote-email': 'alice@northwind.example',
+          'remote-name': 'Alice\x00Admin',
+        }),
+        now
+      )
+    ).toEqual({ refused: 'invalid_header' });
+
+    // Oversize header (>512 bytes)
+    expect(
+      await gw.decide(
+        reqInfo('127.0.0.1', {
+          'remote-email': 'alice@northwind.example',
+          'remote-name': 'A'.repeat(513),
+        }),
+        now
+      )
+    ).toEqual({ refused: 'invalid_header' });
+
+    // Missing or malformed email
+    expect(await gw.decide(reqInfo('127.0.0.1', {}), now)).toEqual({ refused: 'missing_header' });
+    expect(await gw.decide(reqInfo('127.0.0.1', { 'remote-email': 'not-an-email' }), now)).toEqual({
+      refused: 'invalid_email',
+    });
+  });
+});
+
+describe('Cloud & Zero-Trust Gateway JWT Verifier (Pomerium, Google IAP, AWS ALB, custom-jwt)', () => {
+  const nowSec = 1_800_000_000;
+  const now = new Date(nowSec * 1000);
+  const origin = 'https://desk.northwind.example';
+  const esKey1 = makeKey('11111111-2222-4333-8444-555555555555', 'ES256');
+  const esKey2 = makeKey('22222222-3333-4444-8555-666666666666', 'ES256');
+  const rsKey = makeKey('rsa-key-1', 'RS256');
+  const edKey = makeKey('ed-key-1', 'EdDSA');
+
+  it('verifies Pomerium JWTs (ES256, RS256, EdDSA), handles key rotation, and blocks alg none / HS256', async () => {
+    let activeKeys = [esKey1.publicJwk, rsKey.publicJwk, edKey.publicJwk];
+    let jwksCalls = 0;
+    const fetcher: typeof fetch = () => {
+      jwksCalls++;
+      return Promise.resolve(Response.json({ keys: activeKeys }));
+    };
+    const gw = readGatewayJwtConfig(
+      {
+        PANOPTES_GATEWAY_JWT_PROVIDER: 'pomerium',
+        PANOPTES_GATEWAY_JWT_ISSUER: 'https://authenticate.northwind.example',
+        PANOPTES_GATEWAY_JWT_AUDIENCE: 'desk.northwind.example',
+        PANOPTES_GATEWAY_JWT_DOMAINS: 'northwind.example',
+      },
+      origin,
+      {
+        fetcher,
+        resolveHost: () => Promise.resolve(['93.184.216.34']),
+        jwksRefreshCooldownMs: 0,
+      }
+    )!;
+    expect(gw.meta.providerName).toBe('Pomerium');
+    expect(gw.meta.logoutUrl).toBe('/.pomerium/sign_out');
+
+    const baseClaims = {
+      iss: 'https://authenticate.northwind.example',
+      aud: 'desk.northwind.example',
+      sub: 'user-pomerium-1',
+      email: 'alice@northwind.example',
+      iat: nowSec - 10,
+      nbf: nowSec - 10,
+      exp: nowSec + 300,
+    };
+
+    for (const key of [esKey1, rsKey, edKey]) {
+      const token = signJwt(baseClaims, key);
+      const res = await gw.decide(reqInfo('127.0.0.1', { 'x-pomerium-jwt-assertion': token }), now);
+      expect(res.identity, key.alg).toMatchObject({
+        email: 'alice@northwind.example',
+        subject: 'user-pomerium-1',
+      });
+    }
+    expect(jwksCalls).toBe(1);
+
+    // Key rotation triggers refresh on unknown kid
+    activeKeys = [esKey2.publicJwk];
+    const rotated = signJwt(baseClaims, esKey2);
+    expect(
+      await gw.decide(reqInfo('127.0.0.1', { 'x-pomerium-jwt-assertion': rotated }), now)
+    ).toMatchObject({ identity: { email: 'alice@northwind.example' } });
+    expect(jwksCalls).toBe(2);
+
+    // Reject alg: none and HS256 algorithm confusion
+    const noneToken = [
+      Buffer.from(JSON.stringify({ alg: 'none', kid: esKey2.kid })).toString('base64url'),
+      Buffer.from(JSON.stringify(baseClaims)).toString('base64url'),
+      'sig',
+    ].join('.');
+    expect(
+      await gw.decide(reqInfo('127.0.0.1', { 'x-pomerium-jwt-assertion': noneToken }), now)
+    ).toEqual({ refused: 'alg' });
+
+    const hsToken = signHs256Jwt(baseClaims, esKey2.publicKeyPem, { kid: esKey2.kid });
+    expect(
+      await gw.decide(reqInfo('127.0.0.1', { 'x-pomerium-jwt-assertion': hsToken }), now)
+    ).toEqual({ refused: 'alg' });
+
+    // Reject expired, future nbf, future iat, wrong aud, wrong iss, unlisted domain
+    expect(
+      await gw.decide(
+        reqInfo('127.0.0.1', {
+          'x-pomerium-jwt-assertion': signJwt({ ...baseClaims, exp: nowSec }, esKey2),
+        }),
+        now
+      )
+    ).toEqual({ refused: 'claim_exp' });
+    expect(
+      await gw.decide(
+        reqInfo('127.0.0.1', {
+          'x-pomerium-jwt-assertion': signJwt({ ...baseClaims, nbf: nowSec + 120 }, esKey2),
+        }),
+        now
+      )
+    ).toEqual({ refused: 'claim_nbf' });
+    expect(
+      await gw.decide(
+        reqInfo('127.0.0.1', {
+          'x-pomerium-jwt-assertion': signJwt({ ...baseClaims, iat: nowSec + 120 }, esKey2),
+        }),
+        now
+      )
+    ).toEqual({ refused: 'issued_ahead' });
+    expect(
+      await gw.decide(
+        reqInfo('127.0.0.1', {
+          'x-pomerium-jwt-assertion': signJwt({ ...baseClaims, aud: 'other.example' }, esKey2),
+        }),
+        now
+      )
+    ).toEqual({ refused: 'claim_aud' });
+    expect(
+      await gw.decide(
+        reqInfo('127.0.0.1', {
+          'x-pomerium-jwt-assertion': signJwt({ ...baseClaims, email: 'x@evil.example' }, esKey2),
+        }),
+        now
+      )
+    ).toEqual({ refused: 'not_allowed' });
+  });
+
+  it('verifies Google Cloud IAP ES256 assertions and enforces strict IAP audience + issuer', async () => {
+    expect(() =>
+      readGatewayJwtConfig(
+        {
+          PANOPTES_GATEWAY_JWT_PROVIDER: 'google-iap',
+          PANOPTES_GATEWAY_JWT_AUDIENCE: 'invalid-aud',
+          PANOPTES_GATEWAY_JWT_DOMAINS: 'northwind.example',
+        },
+        origin
+      )
+    ).toThrow(/Google Cloud IAP/);
+
+    const requestedUrls: string[] = [];
+    const gw = readGatewayJwtConfig(
+      {
+        PANOPTES_GATEWAY_JWT_PROVIDER: 'google-iap',
+        PANOPTES_GATEWAY_JWT_AUDIENCE: '/projects/123456789/global/backendServices/987654321',
+        PANOPTES_GATEWAY_JWT_EMAILS: 'ops@northwind.example',
+      },
+      origin,
+      {
+        resolveHost: () => Promise.resolve(['93.184.216.34']),
+        fetcher: (input) => {
+          requestedUrls.push(
+            typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+          );
+          return Promise.resolve(Response.json({ keys: [esKey1.publicJwk, rsKey.publicJwk] }));
+        },
+      }
+    )!;
+
+    const iapClaims = {
+      iss: 'https://cloud.google.com/iap',
+      aud: '/projects/123456789/global/backendServices/987654321',
+      sub: 'accounts.google.com:10987654321',
+      email: 'ops@northwind.example',
+      iat: nowSec - 5,
+      exp: nowSec + 600,
+    };
+    const okToken = signJwt(iapClaims, esKey1);
+    const res = await gw.decide(reqInfo('127.0.0.1', { 'x-goog-iap-jwt-assertion': okToken }), now);
+    expect(res.identity).toMatchObject({
+      email: 'ops@northwind.example',
+      subject: 'accounts.google.com:10987654321',
+    });
+    expect(requestedUrls).toEqual(['https://www.gstatic.com/iap/verify/public_key-jwk']);
+
+    // RS256 is refused for Google IAP (ES256 only!)
+    const rsToken = signJwt(iapClaims, rsKey);
+    expect(
+      await gw.decide(reqInfo('127.0.0.1', { 'x-goog-iap-jwt-assertion': rsToken }), now)
+    ).toEqual({ refused: 'alg' });
+  });
+
+  it('verifies AWS ALB x-amzn-oidc-data ES256 PEM keys with strict region regex and UUID kid validation (zero SSRF)', async () => {
+    // Invalid AWS regions must be refused at startup (prevents host injection / SSRF)
+    for (const badRegion of [
+      'us-east-1.evil.example',
+      'US-EAST-1',
+      'us-east-1/foo',
+      'us-east',
+      'us_east_1',
+    ]) {
+      expect(
+        () =>
+          readGatewayJwtConfig(
+            {
+              PANOPTES_GATEWAY_JWT_PROVIDER: 'aws-alb',
+              PANOPTES_GATEWAY_JWT_AWS_REGION: badRegion,
+              PANOPTES_GATEWAY_JWT_DOMAINS: 'northwind.example',
+            },
+            origin
+          ),
+        badRegion
+      ).toThrow(/PANOPTES_GATEWAY_JWT_AWS_REGION/);
+    }
+
+    const albArn =
+      'arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/panoptes-alb/0123456789abcdef';
+    const fetchedUrls: string[] = [];
+    const gw = readGatewayJwtConfig(
+      {
+        PANOPTES_GATEWAY_JWT_PROVIDER: 'aws-alb',
+        PANOPTES_GATEWAY_JWT_AWS_REGION: 'us-east-1',
+        PANOPTES_GATEWAY_JWT_AWS_SIGNER: albArn,
+        PANOPTES_GATEWAY_JWT_DOMAINS: 'northwind.example',
+      },
+      origin,
+      {
+        resolveHost: () => Promise.resolve(['93.184.216.34']),
+        fetcher: (input) => {
+          fetchedUrls.push(
+            typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+          );
+          return Promise.resolve(new Response(esKey1.publicKeyPem, { status: 200 }));
+        },
+      }
+    )!;
+
+    // AWS ALB OIDC payload (typically omits iat)
+    const albClaims = {
+      sub: 'aws-sub-1',
+      email: 'alice@northwind.example',
+      exp: nowSec + 300,
+    };
+    const validAlbToken = signJwt(albClaims, esKey1, { signer: albArn });
+    const res = await gw.decide(reqInfo('127.0.0.1', { 'x-amzn-oidc-data': validAlbToken }), now);
+    expect(res.identity).toMatchObject({
+      email: 'alice@northwind.example',
+      subject: 'aws-sub-1',
+    });
+    expect(fetchedUrls).toEqual([
+      `https://public-keys.auth.elb.us-east-1.amazonaws.com/${esKey1.kid}`,
+    ]);
+
+    // Second call hits PEM cache without re-fetching
+    expect(
+      await gw.decide(reqInfo('127.0.0.1', { 'x-amzn-oidc-data': validAlbToken }), now)
+    ).toMatchObject({ identity: { email: 'alice@northwind.example' } });
+    expect(fetchedUrls).toHaveLength(1);
+
+    // Path-traversal or non-UUID kid is rejected BEFORE any network call!
+    const ssrfToken = signJwt(albClaims, esKey1, {
+      kid: '../../latest/meta-data',
+      signer: albArn,
+    });
+    expect(await gw.decide(reqInfo('127.0.0.1', { 'x-amzn-oidc-data': ssrfToken }), now)).toEqual({
+      refused: 'kid',
+    });
+    expect(fetchedUrls).toHaveLength(1);
+
+    // Mismatched ALB signer ARN is rejected before network fetch
+    const wrongSignerToken = signJwt(albClaims, esKey2, {
+      signer:
+        'arn:aws:elasticloadbalancing:us-east-1:999999999999:loadbalancer/app/other/fedcba9876543210',
+    });
+    expect(
+      await gw.decide(reqInfo('127.0.0.1', { 'x-amzn-oidc-data': wrongSignerToken }), now)
+    ).toEqual({ refused: 'signer' });
+    expect(fetchedUrls).toHaveLength(1);
+  });
+
+  it('enforces SSRF guards, redirect refusal, outage 503 signaling, and optional peer IP pinning on custom-jwt', async () => {
+    // Reject HTTP, IP literal, and internal JWKS URLs by default
+    for (const badJwks of [
+      'http://keys.northwind.example/jwks.json',
+      'https://169.254.169.254/jwks.json',
+      'https://127.0.0.1/jwks.json',
+      'https://auth.internal/jwks.json',
+    ]) {
+      expect(
+        () =>
+          readGatewayJwtConfig(
+            {
+              PANOPTES_GATEWAY_JWT_PROVIDER: 'custom-jwt',
+              PANOPTES_GATEWAY_JWT_HEADER: 'x-edge-jwt',
+              PANOPTES_GATEWAY_JWT_JWKS_URL: badJwks,
+              PANOPTES_GATEWAY_JWT_ISSUER: 'https://edge.northwind.example',
+              PANOPTES_GATEWAY_JWT_AUDIENCE: 'panoptes',
+              PANOPTES_GATEWAY_JWT_DOMAINS: 'northwind.example',
+            },
+            origin
+          ),
+        badJwks
+      ).toThrow();
+    }
+
+    // DNS resolving to private IP blocks outbound fetch with AccessKeysUnavailable
+    const dnsBlocked = readGatewayJwtConfig(
+      {
+        PANOPTES_GATEWAY_JWT_PROVIDER: 'custom-jwt',
+        PANOPTES_GATEWAY_JWT_HEADER: 'x-edge-jwt',
+        PANOPTES_GATEWAY_JWT_JWKS_URL: 'https://keys.northwind.example/jwks.json',
+        PANOPTES_GATEWAY_JWT_ISSUER: 'https://edge.northwind.example',
+        PANOPTES_GATEWAY_JWT_AUDIENCE: 'panoptes',
+        PANOPTES_GATEWAY_JWT_DOMAINS: 'northwind.example',
+        PANOPTES_GATEWAY_JWT_TRUSTED_IPS: '10.42.0.0/16',
+      },
+      origin,
+      {
+        resolveHost: () => Promise.resolve(['169.254.169.254']),
+        fetcher: () => Promise.resolve(Response.json({ keys: [esKey1.publicJwk] })),
+      }
+    )!;
+    const token = signJwt(
+      {
+        iss: 'https://edge.northwind.example',
+        aud: 'panoptes',
+        sub: 'u1',
+        email: 'alice@northwind.example',
+        iat: nowSec - 5,
+        exp: nowSec + 300,
+      },
+      esKey1
+    );
+    // Untrusted peer IP rejected before JWKS fetch
+    expect(await dnsBlocked.decide(reqInfo('10.99.0.1', { 'x-edge-jwt': token }), now)).toEqual({
+      refused: 'untrusted_peer',
+    });
+    // Trusted peer IP proceeds to JWKS fetch -> DNS SSRF guard throws AccessKeysUnavailable
+    await expect(
+      dnsBlocked.decide(reqInfo('10.42.1.5', { 'x-edge-jwt': token }), now)
+    ).rejects.toThrow(AccessKeysUnavailable);
+
+    // Redirect on JWKS fetch fails closed with AccessKeysUnavailable
+    const redirectGw = readGatewayJwtConfig(
+      {
+        PANOPTES_GATEWAY_JWT_PROVIDER: 'custom-jwt',
+        PANOPTES_GATEWAY_JWT_HEADER: 'x-edge-jwt',
+        PANOPTES_GATEWAY_JWT_JWKS_URL: 'https://keys.northwind.example/jwks.json',
+        PANOPTES_GATEWAY_JWT_ISSUER: 'https://edge.northwind.example',
+        PANOPTES_GATEWAY_JWT_AUDIENCE: 'panoptes',
+        PANOPTES_GATEWAY_JWT_DOMAINS: 'northwind.example',
+      },
+      origin,
+      {
+        resolveHost: () => Promise.resolve(['93.184.216.34']),
+        fetcher: () => Promise.resolve(Response.redirect('https://elsewhere.example/jwks.json')),
+      }
+    )!;
+    await expect(
+      redirectGw.decide(reqInfo('127.0.0.1', { 'x-edge-jwt': token }), now)
+    ).rejects.toThrow(AccessKeysUnavailable);
+  });
+});
+
+describe('Server configuration, mutual exclusion, PANOPTES_ALLOWED_HOSTS, and generalized recovery page', () => {
+  it('validates PANOPTES_ALLOWED_HOSTS strictly and rejects wildcards or malformed hosts', () => {
+    expect(parseAllowedHosts(undefined)).toEqual([]);
+    expect(parseAllowedHosts('')).toEqual([]);
+    expect(
+      parseAllowedHosts('Panoptes.Tail1234.ts.net, panoptes.corp.internal:8443, 100.64.0.5:8080')
+    ).toEqual(['panoptes.tail1234.ts.net', 'panoptes.corp.internal:8443', '100.64.0.5:8080']);
+
+    for (const bad of [
+      '*.northwind.example',
+      'https://desk.northwind.example',
+      'desk.northwind.example/path',
+      'desk.northwind.example.',
+      'desk.northwind.example:443',
+      'desk.northwind.example:08080',
+      'desk.northwind.example:70000',
+      'desk.northwind.example,',
+      'user@desk.northwind.example',
+      'bad host.example',
+    ]) {
+      expect(() => parseAllowedHosts(bad), bad).toThrow(/PANOPTES_ALLOWED_HOSTS/);
+    }
+  });
+
+  it('enforces mutual exclusion across cloudflare, oidc, trustedProxy, and gatewayJwt and generalizes PANOPTES_ACCESS_CLIENT_PORT', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'panoptes-server-cfg-'));
+    const oidcSecret = join(dir, 'oidc.secret');
+    writeFileSync(oidcSecret, 'synthetic-oidc-secret-123456\n', { mode: 0o400 });
+    chmodSync(oidcSecret, 0o400);
+    try {
+      const base = {
+        PANOPTES_APP_DATABASE_URL: 'postgresql://fixture',
+        PANOPTES_PUBLIC_URL: 'https://desk.northwind.example',
+      };
+      const cf = {
+        PANOPTES_ACCESS_ISSUER: 'https://northwind.cloudflareaccess.com',
+        PANOPTES_ACCESS_AUDIENCE: 'a'.repeat(64),
+        PANOPTES_ACCESS_EMAILS: 'admin@northwind.example',
+      };
+      const oidc = {
+        PANOPTES_OIDC_ISSUER: 'https://id.northwind.example',
+        PANOPTES_OIDC_CLIENT_ID: 'panoptes',
+        PANOPTES_OIDC_CLIENT_SECRET_FILE: oidcSecret,
+        PANOPTES_OIDC_ALLOWED_DOMAINS: 'northwind.example',
+      };
+      const proxy = {
+        PANOPTES_TRUSTED_PROXY_PRESET: 'tailscale',
+        PANOPTES_TRUSTED_PROXY_DOMAINS: 'northwind.example',
+      };
+      const jwt = {
+        PANOPTES_GATEWAY_JWT_PROVIDER: 'google-iap',
+        PANOPTES_GATEWAY_JWT_AUDIENCE: '/projects/12345/global/backendServices/67890',
+        PANOPTES_GATEWAY_JWT_DOMAINS: 'northwind.example',
+      };
+
+      // All cross-combinations must fail closed
+      expect(() => readConfig({ ...base, ...cf, ...proxy })).toThrow(/at most one/);
+      expect(() => readConfig({ ...base, ...cf, ...jwt })).toThrow(/at most one/);
+      expect(() => readConfig({ ...base, ...oidc, ...proxy })).toThrow(/at most one/);
+      expect(() => readConfig({ ...base, ...oidc, ...jwt })).toThrow(/at most one/);
+      expect(() => readConfig({ ...base, ...proxy, ...jwt })).toThrow(/at most one/);
+
+      // Generalized clientPort works for trustedProxy, gatewayJwt, AND oidc!
+      expect(readConfig({ ...base, ...proxy, PANOPTES_ACCESS_CLIENT_PORT: '58081' })).toMatchObject(
+        { clientPort: 58081 }
+      );
+      expect(readConfig({ ...base, ...jwt, PANOPTES_ACCESS_CLIENT_PORT: '58081' })).toMatchObject({
+        clientPort: 58081,
+      });
+      expect(readConfig({ ...base, ...oidc, PANOPTES_ACCESS_CLIENT_PORT: '58081' })).toMatchObject({
+        clientPort: 58081,
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('renders generalized accessPage() and siteResponse() metadata safely with HTML escaping', async () => {
+    const cfHtml = await accessPage(401).text();
+    expect(cfHtml).toContain('/cdn-cgi/access/logout');
+    expect(cfHtml).toContain('Sign out of Access');
+    expect(cfHtml).toContain('Cloudflare Access');
+
+    const tsHtml = await accessPage(401, {
+      providerName: 'Tailscale',
+      logoutNote: 'Identity is managed by your Tailscale client.',
+    }).text();
+    expect(tsHtml).toContain('Retry');
+    expect(tsHtml).not.toContain('/cdn-cgi/access/logout');
+    expect(tsHtml).not.toContain('Sign out of');
+    expect(tsHtml).toContain('Tailscale client');
+
+    const xssHtml = await accessPage(503, {
+      providerName: 'Acme <script>alert(1)</script>',
+      logoutUrl: '/logout?x="y"',
+      logoutNote: '<b>note</b>',
+    }).text();
+    expect(xssHtml).not.toContain('<script>');
+    expect(xssHtml).not.toContain('<b>note</b>');
+    expect(xssHtml).toContain('&lt;script&gt;');
+    expect(xssHtml).toContain('href="/logout?x=&quot;y&quot;"');
+
+    // siteResponse emits gateway-access meta for non-Cloudflare gateways and preserves cloudflare-access for Cloudflare
+    const siteDir = mkdtempSync(join(tmpdir(), 'panoptes-site-meta-'));
+    try {
+      writeFileSync(
+        join(siteDir, 'index.html'),
+        '<!doctype html><html><head></head><body></body></html>'
+      );
+      const gwRes = await siteResponse(
+        siteDir,
+        '/',
+        {
+          kind: 'trusted-proxy',
+          providerName: 'Authelia',
+          logoutUrl: '/authelia/logout',
+          logoutNote: 'Ends Authelia session.',
+        },
+        58081
+      );
+      const gwHtml = await gwRes.text();
+      expect(gwHtml).toContain('content="gateway-access"');
+      expect(gwHtml).toContain('data-provider="Authelia"');
+      expect(gwHtml).toContain('data-logout-url="/authelia/logout"');
+      expect(gwHtml).toContain('data-client-port="58081"');
+      expect(gwRes.headers.get('cache-control')).toBe('no-store');
+    } finally {
+      rmSync(siteDir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps GATEWAY_REFUSALS unique lowercase fixed codes', () => {
+    const unique = new Set<string>(GATEWAY_REFUSALS);
+    expect(unique.size).toBe(GATEWAY_REFUSALS.length);
+    for (const code of GATEWAY_REFUSALS) {
+      expect(code).toMatch(/^[a-z]+(?:_[a-z]+)*$/);
+    }
+  });
+});
+
+describe('End-to-end TCP socket + PostgreSQL gateway flows', () => {
+  it('verifies real socket peer IP (ignoring forged X-Forwarded-For), blocks duplicate wire headers, binds sessions, supports PANOPTES_ALLOWED_HOSTS, and separates clientPort', () =>
+    withRuntimeTestDb(async (db) => {
+      const tempDir = mkdtempSync(join(tmpdir(), 'panoptes-gw-e2e-'));
+      const secretPath = join(tempDir, 'trusted_proxy_secret');
+      const secretVal = 'e2e-shared-proxy-secret-9876543210';
+      writeFileSync(secretPath, secretVal + '\n', { mode: 0o400 });
+      chmodSync(secretPath, 0o400);
+
+      const adminId = randomUUID();
+      await db`insert into accounts(id,role,email,display_name) values
+        (${adminId},'admin','alice@northwind.example','Alice')`;
+      const grant = mintToken();
+      await db`insert into api_tokens(owner_account_id,name,token_hash,prefix,scopes,expires_at) values
+        (${adminId},'CLI Reader',${grant.hash},${grant.prefix},array['read'],now()+interval '1 hour')`;
+
+      const fixed = new Date('2026-11-05T12:00:00Z');
+      const primaryOrigin = 'https://desk.northwind.example';
+      const tailnetHost = 'panoptes.tail1234.ts.net';
+      const clientPort = await freePort();
+
+      const trustedProxy = readTrustedProxyConfig(
+        {
+          PANOPTES_TRUSTED_PROXY_PRESET: 'authelia',
+          PANOPTES_TRUSTED_PROXY_IPS: '127.0.0.1,::1',
+          PANOPTES_TRUSTED_PROXY_SECRET_FILE: secretPath,
+          PANOPTES_TRUSTED_PROXY_DOMAINS: 'northwind.example',
+          PANOPTES_TRUSTED_PROXY_REQUIRED_GROUP: 'secops',
+        },
+        primaryOrigin
+      )!;
+
+      const running = await startServer({
+        db,
+        hostname: '127.0.0.1',
+        port: 0,
+        clientPort,
+        publicUrl: primaryOrigin,
+        allowedHosts: [tailnetHost],
+        trustedProxy,
+        now: () => fixed,
+        log: () => {},
+      });
+
+      try {
+        const proxyHeaders = {
+          host: tailnetHost,
+          origin: `https://${tailnetHost}`,
+          'content-type': 'application/json',
+          'x-panoptes-proxy-secret': secretVal,
+          'remote-email': 'alice@northwind.example',
+          'remote-user': 'alice',
+          'remote-groups': 'secops,ops',
+        };
+
+        // 1. Exchange verified proxy identity on additional allowed host (Tailnet MagicDNS)
+        const opened = await sendHttp(running.port, '/api/v1/session/access', {
+          method: 'POST',
+          headers: proxyHeaders,
+          body: '{}',
+        });
+        expect(opened.status).toBe(200);
+        expect(JSON.parse(opened.text)).toMatchObject({
+          account: { id: adminId, email: 'alice@northwind.example', role: 'admin' },
+        });
+        const setCookieHeader = opened.headers['set-cookie'];
+        const firstCookie = Array.isArray(setCookieHeader) ? setCookieHeader[0] : setCookieHeader;
+        const cookie = firstCookie!.split(';')[0]!;
+
+        // 2. Session read succeeds when identity matches and fails when group/secret missing
+        const sessionOk = await sendHttp(running.port, '/api/v1/session', {
+          headers: { ...proxyHeaders, cookie },
+        });
+        expect(sessionOk.status).toBe(200);
+
+        const missingSecret = await sendHttp(running.port, '/api/v1/session', {
+          headers: {
+            host: tailnetHost,
+            'remote-email': 'alice@northwind.example',
+            'remote-groups': 'secops',
+            cookie,
+          },
+        });
+        expect(missingSecret.status).toBe(401);
+
+        // 3. HTML recovery page uses Authelia metadata (not Cloudflare Access!)
+        const recovery = await sendHttp(running.port, '/cases', {
+          headers: { host: tailnetHost, accept: 'text/html' },
+        });
+        expect(recovery.status).toBe(401);
+        expect(recovery.text).toContain('Authelia');
+        expect(recovery.text).not.toContain('/cdn-cgi/access/logout');
+
+        // 4. Duplicate wire headers sent over raw TCP socket are rejected fail-closed!
+        const dupRes = await sendRawHttp(
+          running.port,
+          [
+            'GET /api/v1/session HTTP/1.1',
+            `Host: ${tailnetHost}`,
+            `X-Panoptes-Proxy-Secret: ${secretVal}`,
+            'Remote-Email: alice@northwind.example',
+            'Remote-Email: bob@northwind.example',
+            'Remote-Groups: secops',
+            `Cookie: ${cookie}`,
+            'Connection: close',
+            '',
+            '',
+          ].join('\r\n')
+        );
+        expect(dupRes.status).toBe(401);
+
+        // 5. Private clientPort listener accepts bearer tokens and blocks proxy headers + cookies!
+        const bearerOk = await sendHttp(clientPort, '/api/v1/capabilities', {
+          headers: { authorization: `Bearer ${grant.token}` },
+        });
+        expect(bearerOk.status).toBe(200);
+
+        const blockedProxyHeader = await sendHttp(clientPort, '/api/v1/capabilities', {
+          headers: {
+            authorization: `Bearer ${grant.token}`,
+            'remote-email': 'alice@northwind.example',
+          },
+        });
+        expect(blockedProxyHeader.status).toBe(403);
+
+        // 6. Browser listener rejects bearer tokens and sign-in link creation
+        const bearerOnPublic = await sendHttp(running.port, '/api/v1/capabilities', {
+          headers: { host: tailnetHost, authorization: `Bearer ${grant.token}` },
+        });
+        expect(bearerOnPublic.status).toBe(403);
+
+        const signinLinkBlocked = await sendHttp(
+          running.port,
+          '/api/v1/capabilities/accounts.create_signin_link',
+          {
+            method: 'POST',
+            headers: { ...proxyHeaders, cookie },
+            body: JSON.stringify({ account_id: adminId }),
+          }
+        );
+        expect(signinLinkBlocked.status).toBe(403);
+      } finally {
+        await running.stop(500);
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+
+      // 7. Verify X-Forwarded-For NEVER bypasses real socket peer IP allowlist!
+      const strictOnlyOtherIp = readTrustedProxyConfig(
+        {
+          PANOPTES_TRUSTED_PROXY_PRESET: 'tailscale',
+          PANOPTES_TRUSTED_PROXY_IPS: '10.250.0.1/32',
+          PANOPTES_TRUSTED_PROXY_DOMAINS: 'northwind.example',
+        },
+        primaryOrigin
+      )!;
+      const isolated = await startServer({
+        db,
+        hostname: '127.0.0.1',
+        port: 0,
+        publicUrl: primaryOrigin,
+        trustedProxy: strictOnlyOtherIp,
+        now: () => fixed,
+        log: () => {},
+      });
+      try {
+        const spoofed = await sendHttp(isolated.port, '/api/v1/session/access', {
+          method: 'POST',
+          headers: {
+            host: 'desk.northwind.example',
+            origin: primaryOrigin,
+            'content-type': 'application/json',
+            'x-forwarded-for': '10.250.0.1',
+            'tailscale-user-login': 'alice@northwind.example',
+          },
+          body: '{}',
+        });
+        expect(spoofed.status).toBe(401);
+      } finally {
+        await isolated.stop(500);
+      }
+    }));
+
+  it('completes end-to-end Gateway JWT session exchange via local JWKS server and separates clientPort', () =>
+    withRuntimeTestDb(async (db) => {
+      const esKey = makeKey('pomerium-e2e-1', 'ES256');
+      const jwksServer = createServer((_req: IncomingMessage, res: ServerResponse) => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ keys: [esKey.publicJwk] }));
+      });
+      jwksServer.listen(0, '127.0.0.1');
+      await once(jwksServer, 'listening');
+      const jwksAddr = jwksServer.address();
+      if (!jwksAddr || typeof jwksAddr === 'string') throw new Error('No JWKS port');
+      const jwksUrl = `http://127.0.0.1:${jwksAddr.port}/.well-known/pomerium/jwks.json`;
+
+      const adminId = randomUUID();
+      await db`insert into accounts(id,role,email,display_name) values
+        (${adminId},'admin','ops@northwind.example','Ops Admin')`;
+
+      const nowSec = 1_800_000_000;
+      const fixed = new Date(nowSec * 1000);
+      const origin = 'https://desk.northwind.example';
+      const gatewayJwt = readGatewayJwtConfig(
+        {
+          PANOPTES_GATEWAY_JWT_PROVIDER: 'pomerium',
+          PANOPTES_GATEWAY_JWT_ISSUER: 'https://authenticate.northwind.example',
+          PANOPTES_GATEWAY_JWT_AUDIENCE: 'desk.northwind.example',
+          PANOPTES_GATEWAY_JWT_JWKS_URL: jwksUrl,
+          PANOPTES_GATEWAY_JWT_DOMAINS: 'northwind.example',
+        },
+        origin,
+        { allowInsecureLoopback: true }
+      )!;
+
+      const running = await startServer({
+        db,
+        hostname: '127.0.0.1',
+        port: 0,
+        publicUrl: origin,
+        gatewayJwt,
+        now: () => fixed,
+        log: () => {},
+      });
+
+      try {
+        const jwt = signJwt(
+          {
+            iss: 'https://authenticate.northwind.example',
+            aud: 'desk.northwind.example',
+            sub: 'pomerium-ops-sub',
+            email: 'ops@northwind.example',
+            iat: nowSec - 15,
+            nbf: nowSec - 15,
+            exp: nowSec + 600,
+          },
+          esKey
+        );
+        const opened = await sendHttp(running.port, '/api/v1/session/access', {
+          method: 'POST',
+          headers: {
+            host: 'desk.northwind.example',
+            origin,
+            'content-type': 'application/json',
+            'x-pomerium-jwt-assertion': jwt,
+          },
+          body: '{}',
+        });
+        expect(opened.status).toBe(200);
+        const setCookieHeader = opened.headers['set-cookie'];
+        const firstCookie = Array.isArray(setCookieHeader) ? setCookieHeader[0] : setCookieHeader;
+        const cookie = firstCookie!.split(';')[0]!;
+
+        const check = await sendHttp(running.port, '/api/v1/session', {
+          headers: {
+            host: 'desk.northwind.example',
+            'x-pomerium-jwt-assertion': jwt,
+            cookie,
+          },
+        });
+        expect(check.status).toBe(200);
+        expect(JSON.parse(check.text)).toMatchObject({
+          account: { id: adminId, email: 'ops@northwind.example' },
+        });
+      } finally {
+        await running.stop(500);
+        jwksServer.close();
+        await once(jwksServer, 'close');
+      }
+    }));
+});

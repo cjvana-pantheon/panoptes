@@ -44,7 +44,11 @@ For a paired computer with a private forward, set `PANOPTES_INVESTIGATOR_BROWSER
 
 ## Optional OIDC SSO
 
-OIDC SSO starts **off** and cannot be combined with Cloudflare Access. See [OIDC single sign-on](./oidc-sso.md) for setup, SSRF boundaries, and claim enforcement. Configure the API with `PANOPTES_OIDC_ISSUER`, `PANOPTES_OIDC_CLIENT_ID`, `PANOPTES_OIDC_CLIENT_SECRET_FILE` (a `0400` file, never a raw env secret), and at least one of `PANOPTES_OIDC_ALLOWED_DOMAINS` or `PANOPTES_OIDC_ALLOWED_EMAILS`. Optional settings are `PANOPTES_OIDC_LABEL` (default `SSO`), `PANOPTES_OIDC_ADMIN_GROUPS`, and `PANOPTES_OIDC_SCOPES` (default `openid email profile`).
+OIDC SSO starts **off** and cannot be combined with Cloudflare Access, Trusted Proxy, or Gateway JWT. See [OIDC single sign-on](./oidc-sso.md) for setup, SSRF boundaries, and claim enforcement. Configure the API with `PANOPTES_OIDC_ISSUER`, `PANOPTES_OIDC_CLIENT_ID`, `PANOPTES_OIDC_CLIENT_SECRET_FILE` (a `0400` file, never a raw env secret), and at least one of `PANOPTES_OIDC_ALLOWED_DOMAINS` or `PANOPTES_OIDC_ALLOWED_EMAILS`. Optional settings are `PANOPTES_OIDC_LABEL` (default `SSO`), `PANOPTES_OIDC_ADMIN_GROUPS`, and `PANOPTES_OIDC_SCOPES` (default `openid email profile`).
+
+## Universal access gateways and multi-host access
+
+Panoptes also supports fail-closed forward-auth proxies (`PANOPTES_TRUSTED_PROXY_*` for Tailscale, Authelia, Authentik, oauth2-proxy, and custom proxies), cloud/zero-trust Gateway JWT verification (`PANOPTES_GATEWAY_JWT_*` for Pomerium, Google Cloud IAP, AWS ALB OIDC, and custom HTTPS JWKS), additional allowed `Host` headers (`PANOPTES_ALLOWED_HOSTS`), and generalized private loopback client listener separation (`PANOPTES_ACCESS_CLIENT_PORT`) across any active gateway or OIDC mode. See [Universal access gateways](./access-gateways.md) for complete variable references, peer CIDR allowlists, shared `0400` proxy secrets, and setup wizard flags.
 
 ## Optional live demo seeding
 

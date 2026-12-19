@@ -19,6 +19,7 @@ import {
   type CloudflareAccess,
 } from './cloudflare-access.js';
 import type { OidcRefusal } from './oidc.js';
+import { GATEWAY_REFUSALS, type AccessGateway, type GatewayRefusal } from './trusted-proxy.js';
 import { cookieName, accountFor } from './session.js';
 import { requireJson } from './request.js';
 
@@ -26,24 +27,58 @@ export interface AccessOptions {
   db: Sql;
   now: () => Date;
   publicOrigin: string;
+  allowedBrowserOrigins?: readonly string[] | undefined;
   cloudflare?: CloudflareAccess | undefined;
+  gateway?: AccessGateway | undefined;
   trustedAddressHeader?: string | undefined;
   env?: Readonly<Record<string, string | undefined>> | undefined;
 }
 
 // The verifier is injected. Accept only a listed code from it, whatever it returns.
 const refusals = new Set<unknown>(ACCESS_REFUSALS);
+const gatewayRefusals = new Set<unknown>([...ACCESS_REFUSALS, ...GATEWAY_REFUSALS]);
 const listed = (reason: unknown): AccessRefusal =>
   refusals.has(reason) ? (reason as AccessRefusal) : 'other';
+const listedGateway = (reason: unknown): AccessRefusal | GatewayRefusal =>
+  gatewayRefusals.has(reason) ? (reason as AccessRefusal | GatewayRefusal) : 'other';
+
+function extractRawHeaderValues(c: Context, name: string): readonly string[] | undefined {
+  const env = c.env as { incoming?: { rawHeaders?: readonly unknown[] } } | undefined;
+  const raw = env?.incoming?.rawHeaders;
+  if (!Array.isArray(raw)) return undefined;
+  const target = name.toLowerCase();
+  const values: string[] = [];
+  for (let i = 0; i + 1 < raw.length; i += 2) {
+    const headerName: unknown = raw[i];
+    const headerValue: unknown = raw[i + 1];
+    if (
+      typeof headerName === 'string' &&
+      typeof headerValue === 'string' &&
+      headerName.toLowerCase() === target
+    ) {
+      values.push(headerValue);
+    }
+  }
+  return values;
+}
 
 export class Access {
   readonly #limits = new Map<string, { end: number; count: number }>();
   readonly #verified = new WeakMap<Context, AccessIdentity>();
-  readonly #refused = new WeakMap<Context, AccessRefusal>();
+  readonly #refused = new WeakMap<Context, AccessRefusal | GatewayRefusal>();
   readonly #salt = randomBytes(32);
+  readonly #allowedBrowserOrigins: ReadonlySet<string>;
   readonly options: AccessOptions;
   constructor(options: AccessOptions) {
     this.options = options;
+    this.#allowedBrowserOrigins = new Set([
+      options.publicOrigin,
+      ...(options.allowedBrowserOrigins ?? []),
+    ]);
+  }
+
+  hasAccessGateway(): boolean {
+    return Boolean(this.options.cloudflare || this.options.gateway);
   }
 
   // Keep request logs free of addresses. Even the local audit uses only a process-local tag.
@@ -78,7 +113,7 @@ export class Access {
     c: Context,
     kind: CredentialKind,
     code: 'unauthenticated' | 'forbidden' = 'unauthenticated',
-    reason?: AccessRefusal | OidcRefusal
+    reason?: AccessRefusal | OidcRefusal | GatewayRefusal
   ): Promise<never> {
     const tag = this.peer(c);
     const now = this.options.now().getTime();
@@ -101,18 +136,55 @@ export class Access {
 
   async checkAssertion(c: Context) {
     this.assertNotLimited(c);
-    const { cloudflare, now } = this.options;
-    if (!cloudflare) return;
-    const assertion = c.req.header('cf-access-jwt-assertion');
-    let identity: AccessIdentity | null | undefined;
-    let reason: AccessRefusal = 'other';
-    if (cloudflare.decide) {
-      const decision = await cloudflare.decide(assertion, now());
-      identity = decision.identity;
-      if (!identity) reason = listed(decision.refused);
-    } else identity = await cloudflare.verify(assertion, now());
+    const { cloudflare, gateway, now } = this.options;
+    if (cloudflare) {
+      const assertion = c.req.header('cf-access-jwt-assertion');
+      let identity: AccessIdentity | null | undefined;
+      let reason: AccessRefusal = 'other';
+      if (cloudflare.decide) {
+        const decision = await cloudflare.decide(assertion, now());
+        identity = decision.identity;
+        if (!identity) reason = listed(decision.refused);
+      } else identity = await cloudflare.verify(assertion, now());
+      if (identity && identity.expiresAt <= now()) {
+        identity = null;
+        reason = 'expired';
+      }
+      if (!identity) {
+        this.#refused.set(c, reason);
+        return this.denied(c, 'session', 'unauthenticated', reason);
+      }
+      this.#verified.set(c, identity);
+      return;
+    }
+
+    if (!gateway) return;
+    // Always read the real TCP socket peer address (never X-Forwarded-For) for gateway checks.
+    let remoteAddress: string | undefined;
+    try {
+      remoteAddress = getConnInfo(c).remote.address;
+    } catch {
+      remoteAddress = undefined;
+    }
+    const hasRawHeaders = Array.isArray(
+      (c.env as { incoming?: { rawHeaders?: readonly string[] } } | undefined)?.incoming?.rawHeaders
+    );
+    const decision = await gateway.decide(
+      {
+        remoteAddress,
+        getHeader: (name) => c.req.header(name),
+        ...(hasRawHeaders
+          ? { getRawHeaderValues: (name: string) => extractRawHeaderValues(c, name) ?? [] }
+          : {}),
+      },
+      now()
+    );
+    let identity = decision.identity;
+    let reason: AccessRefusal | GatewayRefusal = identity
+      ? 'other'
+      : listedGateway(decision.refused);
     if (identity && identity.expiresAt <= now()) {
-      identity = null;
+      identity = undefined;
       reason = 'expired';
     }
     if (!identity) {
@@ -137,8 +209,8 @@ export class Access {
     const origin = c.req.header('origin');
     if (
       !origin ||
-      (origin !== this.options.publicOrigin &&
-        (this.options.cloudflare || origin !== new URL(c.req.url).origin))
+      (!this.#allowedBrowserOrigins.has(origin) &&
+        (this.hasAccessGateway() || origin !== new URL(c.req.url).origin))
     )
       throw new PanoptesError('forbidden', 'A same-site request is required.');
     requireJson(c);
@@ -159,16 +231,17 @@ export class Access {
     const cookie = getCookie(c, cookieName);
     if (!cookie) throw new PanoptesError('unauthenticated', 'Please sign in.');
     if (!['HEAD', 'GET'].includes(c.req.method)) this.assertBrowserWrite(c);
+    const hasGateway = this.hasAccessGateway();
     const current = await accountFor(
       this.options.db,
       this.options.now(),
       cookie,
-      this.options.cloudflare ? this.identity(c) : undefined
+      hasGateway ? this.identity(c) : undefined
     );
     if (current) return current;
     // A delayed refusal must not clear a newer session opened by a sibling tab.
     // Only the serialized shared exchange and sign-out can change that cookie.
-    if (!this.options.cloudflare) deleteCookie(c, cookieName, this.cookieOptions(c));
+    if (!hasGateway) deleteCookie(c, cookieName, this.cookieOptions(c));
     return this.denied(c, 'session');
   }
 

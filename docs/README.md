@@ -34,6 +34,7 @@ Use this desk to trace a CI report to a service owner, coordinate an incident an
 
 ### Operate the service
 
+- [Universal access gateways](access-gateways.md) covering all seven setup wizard access modes: localhost, Tailscale Serve, Cloudflare Access, reverse proxies (Caddy, Nginx, Traefik, Pangolin, HAProxy + Authelia/Authentik/oauth2-proxy/Custom), OIDC SSO, Gateway JWT (Pomerium, Google Cloud IAP, AWS ALB), and private WireGuard/VPN/LAN.
 - [Sign in with OIDC SSO](oidc-sso.md) using PKCE (`S256`), JWKS key rotation, fail-closed domain/email allowlists, and optional admin group mapping.
 - [Sign in to the shared desk](shared-access.md) with Cloudflare Access, check both accounts, connect private clients and recover a service.
 - Seed a disposable local database with synthetic `Northwind Ledger` (`acme.example`) fixtures using `PANOPTES_DEMO_SEED=true pnpm demo` to explore every screen before connecting production repositories or cloud accounts.

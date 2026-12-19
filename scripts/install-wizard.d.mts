@@ -17,14 +17,29 @@ export const DEFAULT_OLLAMA_URL: string;
 
 export type RuntimeMode = 'docker' | 'podman' | 'nerdctl' | 'bare-metal';
 export type AiProviderChoice = 'none' | 'openrouter' | 'anthropic' | 'openai' | 'gemini' | 'ollama';
-export type AccessMode = 'localhost' | 'cloudflare-access' | 'oidc' | 'reverse-proxy';
-export type ProxyType = 'caddy' | 'nginx' | 'traefik';
+export type AccessMode =
+  | 'localhost'
+  | 'tailscale'
+  | 'cloudflare-access'
+  | 'reverse-proxy'
+  | 'oidc'
+  | 'gateway-jwt'
+  | 'vpn-lan';
+export type ProxyType = 'caddy' | 'nginx' | 'traefik' | 'pangolin' | 'haproxy';
+export type ProxyAuthMode = 'builtin' | 'authelia' | 'authentik' | 'oauth2-proxy' | 'custom';
+export type TailscaleAuthMode = 'tailscale-identity' | 'builtin';
+export type GatewayJwtProviderChoice = 'pomerium' | 'google-iap' | 'aws-alb' | 'custom-jwt';
+export type VpnTlsTemplate = 'none' | 'caddy' | 'nginx';
 
 export const SUPPORTED_MODES: readonly RuntimeMode[];
 export const SUPPORTED_CHANNELS: readonly string[];
 export const SUPPORTED_AI_PROVIDERS: readonly AiProviderChoice[];
 export const SUPPORTED_ACCESS_MODES: readonly AccessMode[];
 export const SUPPORTED_PROXY_TYPES: readonly ProxyType[];
+export const SUPPORTED_PROXY_AUTH_MODES: readonly ProxyAuthMode[];
+export const SUPPORTED_TAILSCALE_AUTH_MODES: readonly TailscaleAuthMode[];
+export const SUPPORTED_GATEWAY_JWT_PROVIDERS: readonly GatewayJwtProviderChoice[];
+export const SUPPORTED_VPN_TLS_TEMPLATES: readonly VpnTlsTemplate[];
 export const PROVIDER_KEY_FILE_ENV: Readonly<Record<Exclude<AiProviderChoice, 'none'>, string>>;
 export const PROVIDER_KEY_SHAPES: Readonly<Record<Exclude<AiProviderChoice, 'none'>, RegExp>>;
 
@@ -115,7 +130,19 @@ export interface WizardOptions {
   enableNucleiPassive: boolean;
   nucleiHosts: string[];
   accessMode: AccessMode;
+  allowedHosts: string;
+  bindAddress: string;
+  vpnTlsTemplate: VpnTlsTemplate;
+  tailscaleAuth: TailscaleAuthMode;
   proxyType: ProxyType;
+  proxyAuth: ProxyAuthMode;
+  trustedProxyIps: string;
+  trustedProxyEmails: string;
+  trustedProxyDomains: string;
+  trustedProxyRequiredGroup: string;
+  trustedProxyEmailHeader: string;
+  trustedProxyNameHeader: string;
+  trustedProxyGroupsHeader: string;
   cfTeam: string;
   cfAud: string;
   cfEmails: string;
@@ -125,6 +152,15 @@ export interface WizardOptions {
   oidcAllowedDomains: string;
   oidcAllowedEmails: string;
   oidcLabel: string;
+  gatewayJwtProvider: GatewayJwtProviderChoice;
+  gatewayJwtHeader: string;
+  gatewayJwtJwksUrl: string;
+  gatewayJwtIssuer: string;
+  gatewayJwtAudience: string;
+  gatewayJwtAwsRegion: string;
+  gatewayJwtAwsSigner: string;
+  gatewayJwtEmails: string;
+  gatewayJwtDomains: string;
   aiProvider: AiProviderChoice;
   aiKeyFile: string;
   ollamaUrl: string;
@@ -188,6 +224,9 @@ export interface WizardResult {
   serviceCommands?: string[];
   mcpQuickstartPath?: string;
   reverseProxySnippet?: string;
+  proxyConfigPath?: string;
+  tailscaleScriptPath?: string;
+  trustedProxySecretPath?: string;
   files?: Record<string, 'created' | 'preserved'>;
   doctor?: {
     composeConfig: string;
@@ -204,6 +243,11 @@ export function validatePort(raw: string | number, label: string): number;
 export function validatePublicUrl(raw: string, label?: string): string;
 export function validateHttpsOrigin(raw: string, label: string): string;
 export function validateNucleiHosts(raw: string): string[];
+export function validateTrustedProxyCidrs(raw: string, label?: string): string;
+export function validateAllowedHosts(raw: string, label?: string): string;
+export function validateBindAddress(raw: string, label?: string): string;
+export function validateProxyHeaderName(raw: string, label: string): string;
+export function normalizeTailscaleOrigin(raw: string): string;
 export function validateProviderKey(provider: string, value: string): boolean;
 export function maskSecretValue(value: string, provider?: string): string;
 export function usageText(): string;
@@ -275,10 +319,23 @@ export function renderBareMetalServiceTemplates(input: {
   nodePath?: string;
   includeScanner?: boolean;
 }): Record<string, string>;
+export function proxyConfigFilename(proxyType: ProxyType): string;
+export function renderTailscaleServeScript(input: {
+  publicUrl: string;
+  port: number;
+  tailscaleAuth?: TailscaleAuthMode;
+}): string;
 export function renderReverseProxySnippet(input: {
   proxyType: ProxyType;
   publicUrl: string;
   port: number;
+  proxyAuth?: ProxyAuthMode;
+  trustedProxyIps?: string;
+  emailHeader?: string;
+  nameHeader?: string;
+  groupsHeader?: string;
+  secretFileRel?: string;
+  internalTls?: boolean;
 }): string;
 export function renderMcpQuickstartConfig(input: { mcpUrl: string }): string;
 export function runDailyBackup(
