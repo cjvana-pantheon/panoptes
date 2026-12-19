@@ -411,4 +411,143 @@ describe('pulls.scan', () => {
         select scanned_sha from pull_requests where number = 1`;
       expect(pr1?.scanned_sha).toBeNull();
     }));
+
+  it('files and auto-closes supply:intent-drift-* findings on modified lockfiles and workflows', () =>
+    withRuntimeTestDb(async (db) => {
+      osvDown = false;
+      const headBad = 'd'.repeat(40);
+      const headGood = 'e'.repeat(40);
+      const badLock = JSON.stringify({
+        name: 'northwind-app',
+        lockfileVersion: 3,
+        packages: {
+          '': { name: 'northwind-app', dependencies: { loadsh: '^4.17.21' } },
+          'node_modules/loadsh': {
+            version: '4.17.21',
+            license: 'MIT',
+            resolved: 'https://evil.example/loadsh-4.17.21.tgz',
+            integrity: 'sha512-typo==',
+          },
+        },
+      });
+      const goodLock = JSON.stringify({
+        name: 'northwind-app',
+        lockfileVersion: 3,
+        packages: {
+          '': { name: 'northwind-app', dependencies: { lodash: '^4.17.21' } },
+          'node_modules/lodash': {
+            version: '4.17.21',
+            license: 'MIT',
+            resolved: 'https://registry.npmjs.org/lodash/-/lodash-4.17.21.tgz',
+            integrity: 'sha512-clean==',
+          },
+        },
+      });
+      const badWorkflow = [
+        'name: CI',
+        'permissions: {}',
+        'jobs:',
+        '  test:',
+        '    steps:',
+        '      - uses: acme/unpinned-tool@main',
+      ].join(NL);
+      const goodWorkflow = [
+        'name: CI',
+        'permissions: {}',
+        'jobs:',
+        '  test:',
+        '    steps:',
+        `      - uses: actions/checkout@${'f'.repeat(40)} # v4.1.1`,
+      ].join(NL);
+
+      answers = new Map();
+      answers.set('/gh/repos/o/r/pulls?state=open&per_page=100', {
+        status: 200,
+        body: [
+          {
+            number: 9,
+            title: 'Update dependencies and workflow',
+            user: { login: 'dev' },
+            html_url: 'https://github.com/o/r/pull/9',
+            draft: false,
+            created_at: '2026-12-10T10:00:00Z',
+            updated_at: '2026-12-11T10:00:00Z',
+            head: { ref: 'feat/deps', sha: headBad, repo: { full_name: 'o/r' } },
+            base: { ref: 'main', repo: { full_name: 'o/r' } },
+          },
+        ],
+      });
+      answers.set('/gh/repos/o/r/pulls/9/files?per_page=100', {
+        status: 200,
+        body: [
+          { filename: 'package-lock.json', status: 'modified', sha: '8'.repeat(40), patch: null },
+          {
+            filename: '.github/workflows/ci.yml',
+            status: 'added',
+            sha: '9'.repeat(40),
+            patch: null,
+          },
+        ],
+      });
+      answers.set(`/gh/repos/o/r/git/blobs/${'8'.repeat(40)}`, blob(badLock));
+      answers.set(`/gh/repos/o/r/git/blobs/${'9'.repeat(40)}`, blob(badWorkflow));
+      for (const kind of ['reviews', 'comments']) {
+        answers.set(`/gh/repos/o/r/pulls/9/${kind}?per_page=100`, { status: 200, body: [] });
+      }
+      answers.set('/gh/repos/o/r/issues/9/comments?per_page=100', { status: 200, body: [] });
+
+      await db`
+        insert into repos (id, name, url, branches, enabled)
+        values (${REPO}, 'hosted', 'https://github.com/o/r.git', array['main'], true)`;
+
+      const first = await runJob(db, config);
+      expect(first).toMatchObject({ pulls_open: 1, pulls_scanned: 1 });
+      const opened = (await findingsOf(db, 9)).filter((f) => f.startsWith('supply:intent-drift-'));
+      expect(opened).toEqual([
+        'supply:intent-drift-action-floating-or-retargeted open acme/unpinned-tool',
+        'supply:intent-drift-registry-or-provenance-regression open loadsh',
+        'supply:intent-drift-typosquat-dependency open loadsh',
+      ]);
+
+      // Fix the PR head: replace typosquat + non-canonical tarball + floating action -> auto-closed!
+      answers.set('/gh/repos/o/r/pulls?state=open&per_page=100', {
+        status: 200,
+        body: [
+          {
+            number: 9,
+            title: 'Update dependencies and workflow',
+            user: { login: 'dev' },
+            html_url: 'https://github.com/o/r/pull/9',
+            draft: false,
+            created_at: '2026-12-10T10:00:00Z',
+            updated_at: '2026-12-11T11:00:00Z',
+            head: { ref: 'feat/deps', sha: headGood, repo: { full_name: 'o/r' } },
+            base: { ref: 'main', repo: { full_name: 'o/r' } },
+          },
+        ],
+      });
+      answers.set('/gh/repos/o/r/pulls/9/files?per_page=100', {
+        status: 200,
+        body: [
+          { filename: 'package-lock.json', status: 'modified', sha: 'a'.repeat(40), patch: null },
+          {
+            filename: '.github/workflows/ci.yml',
+            status: 'added',
+            sha: 'b'.repeat(40),
+            patch: null,
+          },
+        ],
+      });
+      answers.set(`/gh/repos/o/r/git/blobs/${'a'.repeat(40)}`, blob(goodLock));
+      answers.set(`/gh/repos/o/r/git/blobs/${'b'.repeat(40)}`, blob(goodWorkflow));
+
+      const second = await runJob(db, config);
+      expect(second).toMatchObject({ pulls_open: 1, pulls_scanned: 1 });
+      const closed = (await findingsOf(db, 9)).filter((f) => f.startsWith('supply:intent-drift-'));
+      expect(closed).toEqual([
+        'supply:intent-drift-action-floating-or-retargeted fixed acme/unpinned-tool',
+        'supply:intent-drift-registry-or-provenance-regression fixed loadsh',
+        'supply:intent-drift-typosquat-dependency fixed loadsh',
+      ]);
+    }));
 });

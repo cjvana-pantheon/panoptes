@@ -146,15 +146,17 @@ describe('runLoop', () => {
         () => jobRow(owner, failing),
         (r) => r.state === 'queued' && r.attempts === 1
       );
+      // Let the already-due `fine` job finish before jumping the simulated clock forward by 1 h,
+      // otherwise jumping past its 300 s lease while it is mid-flight invalidates its claim.
+      await waitFor(
+        () => jobRow(owner, fine),
+        (r) => r.state === 'done'
+      );
       // The retry waits out its backoff on the loop's clock.
       clock.now = new Date(NOW.getTime() + 3_600_000);
       const row = await waitFor(
         () => jobRow(owner, failing),
         (r) => r.state === 'failed'
-      );
-      await waitFor(
-        () => jobRow(owner, fine),
-        (r) => r.state === 'done'
       );
       await run.stop();
       expect(row).toMatchObject({ attempts: 2, error: `${ERROR_MARKER} went wrong` });

@@ -170,7 +170,7 @@ When `PANOPTES_SCANNER_CODE_ENABLED=true`, the scanner queues `code.scan` for ev
 When `PANOPTES_SCANNER_PULLS_ENABLED=true`, `pulls.scan` reads open GitHub pull requests every hour using strictly `GET` requests:
 
 - Each open pull request is recorded in `pull_requests` and represented as a child asset `pull:<repo>#<number>` whose `parent_id` points to the repository asset `repo:<repo>`.
-- Findings are scoped to changed lines in the pull request diff and closed automatically when the pull request closes or the offending change is removed.
+- Findings are scoped to changed lines in the pull request diff and closed automatically when the pull request closes or the offending change is removed. When a pull request modifies supported lockfiles (`pnpm-lock.yaml`, `package-lock.json`, `Cargo.lock`, `uv.lock`, `poetry.lock`) or `.github/workflows/*.yml`, `pulls.scan` also runs the offline [Intent-Drift supply-chain scanner](intent-drift-scanner.md) to flag pre-CVE hash mutations, newly added install scripts, non-canonical tarball hosts, floating/retargeted GitHub Actions, and typosquats under `supply:intent-drift-*`.
 - When `PANOPTES_SCANNER_PR_REVIEWER_LOGIN` is set, `pulls.scan` also counts and summarizes review comments from that GitHub login without posting anything back to GitHub.
 
 ## Website surface, discovery and the PostgreSQL monitor collector

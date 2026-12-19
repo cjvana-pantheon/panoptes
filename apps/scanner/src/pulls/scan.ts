@@ -46,6 +46,12 @@ import { isExtendedEcosystem, osvTargetFor } from '../intel/range.js';
 import { parserFor } from '../inventory/parse.js';
 import type { JobHandler } from '../loop.js';
 import { readPayload } from '../payload.js';
+import {
+  type PullBaseInventoryItem,
+  type PullChangedFileInput,
+  detectLockfileKind,
+  scanPullIntentDrift,
+} from '../supply/intent-drift.js';
 import type { GithubReader } from './client.js';
 import { addedLines } from './diff.js';
 import {
@@ -122,6 +128,17 @@ export interface PullsConfig {
   }>;
   /** The reviewer whose comments pulls.get shows beside the findings. */
   reviewerLogin?: string;
+  /**
+   * Offline deterministic supply-chain intent-drift pass over modified lockfiles and GitHub
+   * Actions workflows. Enabled by default; pass false to disable or an options object to supply
+   * enterprise allowlists.
+   */
+  intentDrift?:
+    | boolean
+    | {
+        allowedRegistryHosts?: readonly string[];
+        trustedActionOwners?: readonly string[];
+      };
   maxPulls?: number;
   maxFiles?: number;
   maxBytes?: number;
@@ -509,7 +526,12 @@ async function scanPull(
     });
 
     // 3. Added and bumped dependencies.
-    const dependencies = await changedDependencies(ctx.db, repo, pull, texts);
+    const { changed: dependencies, baseInventory } = await changedDependencies(
+      ctx.db,
+      repo,
+      pull,
+      texts
+    );
     const deps = {
       dependencies_changed: dependencies.length,
       base_watched: repo.branches.includes(pull.baseRef) ? 1 : 0,
@@ -598,6 +620,59 @@ async function scanPull(
       }
     }
 
+    // 3b. Deterministic offline supply-chain intent-drift pass over changed lockfiles & workflows.
+    let intentDriftCount = 0;
+    if (config.intentDrift !== false) {
+      const driftFiles: PullChangedFileInput[] = [];
+      for (const file of listed.files) {
+        const afterText = texts.get(file.path);
+        if (afterText === undefined || detectLockfileKind(file.path) === null) continue;
+        driftFiles.push({
+          path: file.path,
+          status: file.status,
+          patch: file.patch,
+          afterText,
+        });
+      }
+      if (driftFiles.length > 0) {
+        const driftOpts = typeof config.intentDrift === 'object' ? config.intentDrift : undefined;
+        const driftReport = scanPullIntentDrift({
+          files: driftFiles,
+          baseInventory,
+          ...(driftOpts?.allowedRegistryHosts === undefined
+            ? {}
+            : { allowedRegistryHosts: driftOpts.allowedRegistryHosts }),
+          ...(driftOpts?.trustedActionOwners === undefined
+            ? {}
+            : { trustedActionOwners: driftOpts.trustedActionOwners }),
+        });
+        for (const finding of driftReport.findings) {
+          intentDriftCount += 1;
+          reports.push({
+            source: 'scanner',
+            rule_id: `supply:${finding.ruleId}`,
+            title: finding.title,
+            severity: finding.severity,
+            anchor: finding.anchor,
+            path: finding.file,
+            location: {
+              ecosystem: finding.ecosystem,
+              package: finding.package,
+              files: [finding.file],
+              ...(finding.line === null ? {} : { line: finding.line }),
+              pull: pull.number,
+            },
+            evidence: {
+              ...finding.evidence,
+              cwes: [...finding.cwes],
+            },
+            description: finding.description,
+            remediation: finding.remediation,
+          });
+        }
+      }
+    }
+
     // 4. File on the pull request's own asset, parented to repo:<name>, and close gone findings.
     const enginesOk =
       ['ok', 'not_configured'].includes(scanned.outcomes.opengrep) &&
@@ -656,6 +731,7 @@ async function scanPull(
             }
             if (ruleId.startsWith('gitleaks:')) return scanned.outcomes.gitleaks === 'ok';
             if (ruleId.startsWith('panoptes:')) return true;
+            if (ruleId.startsWith('supply:intent-drift-')) return config.intentDrift !== false;
             if (ruleId.startsWith('supply:')) return config.checkSupply !== undefined;
             return false;
           }
@@ -697,6 +773,7 @@ async function scanPull(
         osv_not_run: osvNotRun,
         registry_reads: registryReads,
         registry_not_run: registryNotRun,
+        intent_drift_findings: intentDriftCount,
         findings_capped: capped ? 1 : 0,
         findings: reports.length,
       };
@@ -723,8 +800,9 @@ async function changedDependencies(
   repo: { id: string; branches: string[] },
   pull: PullSummary,
   texts: ReadonlyMap<string, string>
-): Promise<ChangedDependency[]> {
+): Promise<{ changed: ChangedDependency[]; baseInventory: PullBaseInventoryItem[] }> {
   const changed: ChangedDependency[] = [];
+  const baseInventory: PullBaseInventoryItem[] = [];
   for (const [file, text] of texts) {
     const parser = parserFor(file);
     if (parser === undefined) continue;
@@ -740,6 +818,14 @@ async function changedDependencies(
           where repo_id = ${repo.id} and branch = ${pull.baseRef} and source_path = ${file}
             and kind in ('dependency', 'action')`
       : [];
+    for (const row of base) {
+      baseInventory.push({
+        ecosystem: row.ecosystem,
+        package: row.package,
+        version: row.version,
+        sourcePath: file,
+      });
+    }
     const had = new Set(
       base.map((row) => JSON.stringify([row.ecosystem, row.package, row.version]))
     );
@@ -760,5 +846,5 @@ async function changedDependencies(
       });
     }
   }
-  return changed.slice(0, 2_000);
+  return { changed: changed.slice(0, 2_000), baseInventory };
 }
