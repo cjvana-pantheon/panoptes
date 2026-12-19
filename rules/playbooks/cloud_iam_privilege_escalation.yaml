@@ -1,0 +1,15 @@
+key: cloud_iam_privilege_escalation
+version: 1
+title: Cloud IAM privilege escalation review
+trigger: alert
+steps:
+  - kind: gather
+  - kind: checklist
+    tasks:
+      - Inspect the modified IAM policies and role bindings for wildcard or administrative grants.
+      - Confirm with the cloud account owner whether the privilege changes match an approved ticket.
+      - Revoke unauthorized role assignments and rotate affected credentials immediately.
+  - kind: analysis
+  - kind: due
+    days: 1
+  - kind: notify

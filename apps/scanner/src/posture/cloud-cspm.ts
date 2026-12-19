@@ -119,6 +119,66 @@ function openSensitivePorts(attrs: Record<string, unknown>): number[] {
   return [...exposed].sort((a, b) => a - b);
 }
 
+function readBoolAttr(attrs: Record<string, unknown>, ...keys: string[]): boolean | undefined {
+  for (const key of keys) {
+    if (typeof attrs[key] === 'boolean') return attrs[key];
+  }
+  return undefined;
+}
+
+function readUniformBucketAccess(attrs: Record<string, unknown>): boolean | undefined {
+  const direct = readBoolAttr(attrs, 'uniform_bucket_level_access', 'uniformBucketLevelAccess');
+  if (direct !== undefined) return direct;
+  const ubla = attrs.uniformBucketLevelAccess ?? attrs.uniform_bucket_level_access;
+  if (typeof ubla === 'object' && ubla !== null && !Array.isArray(ubla)) {
+    const enabled = (ubla as Record<string, unknown>).enabled;
+    if (typeof enabled === 'boolean') return enabled;
+  }
+  const iamConfig = attrs.iamConfiguration ?? attrs.iam_configuration;
+  if (typeof iamConfig === 'object' && iamConfig !== null && !Array.isArray(iamConfig)) {
+    const nested = (iamConfig as Record<string, unknown>).uniformBucketLevelAccess;
+    if (typeof nested === 'boolean') return nested;
+    if (typeof nested === 'object' && nested !== null && !Array.isArray(nested)) {
+      const enabled = (nested as Record<string, unknown>).enabled;
+      if (typeof enabled === 'boolean') return enabled;
+    }
+  }
+  return undefined;
+}
+
+function readAuthorizedNetworkCidrs(attrs: Record<string, unknown>): string[] {
+  const ipConfig =
+    typeof attrs.ipConfiguration === 'object' && attrs.ipConfiguration !== null
+      ? (attrs.ipConfiguration as Record<string, unknown>)
+      : typeof attrs.ip_configuration === 'object' && attrs.ip_configuration !== null
+        ? (attrs.ip_configuration as Record<string, unknown>)
+        : undefined;
+  const raw =
+    attrs.authorized_networks ??
+    attrs.authorizedNetworks ??
+    ipConfig?.authorized_networks ??
+    ipConfig?.authorizedNetworks;
+  if (!Array.isArray(raw)) return [];
+  const cidrs: string[] = [];
+  for (const entry of raw) {
+    if (typeof entry === 'string') {
+      cidrs.push(entry.trim().toLowerCase());
+    } else if (typeof entry === 'object' && entry !== null) {
+      const obj = entry as Record<string, unknown>;
+      const val =
+        typeof obj.value === 'string'
+          ? obj.value
+          : typeof obj.cidr === 'string'
+            ? obj.cidr
+            : typeof obj.network === 'string'
+              ? obj.network
+              : undefined;
+      if (val !== undefined) cidrs.push(val.trim().toLowerCase());
+    }
+  }
+  return cidrs;
+}
+
 /** Deterministically evaluates one cloud resource's posture attributes into pass/fail checks. */
 export function evaluateCloudResource(
   provider: 'aws' | 'gcp' | 'azure',
@@ -228,20 +288,50 @@ export function evaluateCloudResource(
       });
     }
 
-    if (resource.resource_kind === 'database_instance' && typeof attrs.encrypted === 'boolean') {
-      outcomes.push({
-        checkId: 'cspm_aws_rds_encrypted',
-        ruleId: 'cspm:aws:rds_encrypted',
-        title: `RDS database ${resource.name} encrypted at rest`,
-        severity: 'high',
-        status: attrs.encrypted ? 'pass' : 'fail',
-        description: attrs.encrypted
-          ? 'RDS instance storage is encrypted.'
-          : `RDS database ${resource.name} is not encrypted at rest.`,
-        remediation:
-          'Snapshot, copy with KMS encryption enabled, and cut over to the encrypted RDS instance.',
-        evidence: { ...baseEvidence, encrypted: attrs.encrypted },
-      });
+    if (resource.resource_kind === 'database_instance') {
+      const rdsEncrypted = readBoolAttr(
+        attrs,
+        'encrypted',
+        'storage_encrypted',
+        'storageEncrypted'
+      );
+      if (rdsEncrypted !== undefined) {
+        outcomes.push({
+          checkId: 'cspm_aws_rds_encrypted',
+          ruleId: 'cspm:aws:rds_encrypted',
+          title: `RDS database ${resource.name} encrypted at rest (CIS AWS 2.3.1)`,
+          severity: 'high',
+          status: rdsEncrypted ? 'pass' : 'fail',
+          description: rdsEncrypted
+            ? 'RDS instance storage is encrypted at rest.'
+            : `RDS database ${resource.name} is not encrypted at rest (CIS AWS 2.3.1).`,
+          remediation:
+            'Snapshot, copy with KMS encryption enabled, and cut over to the encrypted RDS instance.',
+          evidence: { ...baseEvidence, encrypted: rdsEncrypted },
+        });
+      }
+
+      const publiclyAccessibleAttr = readBoolAttr(
+        attrs,
+        'publicly_accessible',
+        'publiclyAccessible'
+      );
+      if (publiclyAccessibleAttr !== undefined || resource.exposure === 'public') {
+        const isPublic = resource.exposure === 'public' || publiclyAccessibleAttr === true;
+        outcomes.push({
+          checkId: 'cspm_aws_rds_public',
+          ruleId: 'cspm:aws:rds_public',
+          title: `RDS database ${resource.name} disables public accessibility (CIS AWS 2.3.2)`,
+          severity: 'critical',
+          status: isPublic ? 'fail' : 'pass',
+          description: isPublic
+            ? `RDS database ${resource.name} is publicly accessible (publiclyAccessible=true, CIS AWS 2.3.2).`
+            : 'RDS database disables public internet accessibility.',
+          remediation:
+            'Set PubliclyAccessible = false, place the DB subnet group in private subnets, and restrict security-group ingress.',
+          evidence: { ...baseEvidence, publicly_accessible: isPublic },
+        });
+      }
     }
 
     if (resource.resource_kind === 'iam_policy' || resource.resource_kind === 'iam_role') {
@@ -296,6 +386,77 @@ export function evaluateCloudResource(
         });
       }
     }
+
+    const kmsRotation = readBoolAttr(
+      attrs,
+      'kms_key_rotation_enabled',
+      'key_rotation_enabled',
+      'kmsKeyRotationEnabled'
+    );
+    if (kmsRotation !== undefined) {
+      outcomes.push({
+        checkId: 'cspm_aws_kms_rotation',
+        ruleId: 'cspm:aws:kms_rotation',
+        title: `AWS KMS key ${resource.name} enables automatic annual rotation (CIS AWS 3.6)`,
+        severity: 'medium',
+        status: kmsRotation ? 'pass' : 'fail',
+        description: kmsRotation
+          ? 'Customer-managed AWS KMS key enables automatic annual key rotation.'
+          : `AWS KMS key ${resource.name} has automatic key rotation disabled (CIS AWS 3.6).`,
+        remediation:
+          'Enable automatic key rotation (EnableKeyRotation) on customer-managed symmetric KMS keys.',
+        evidence: { ...baseEvidence, kms_key_rotation_enabled: kmsRotation },
+      });
+    }
+
+    const trailMultiRegion = readBoolAttr(
+      attrs,
+      'cloudtrail_multi_region',
+      'is_multi_region_trail',
+      'isMultiRegionTrail'
+    );
+    const trailEnabled = readBoolAttr(attrs, 'cloudtrail_enabled', 'is_logging', 'isLogging');
+    if (trailMultiRegion !== undefined || trailEnabled === false) {
+      const pass = trailMultiRegion === true && trailEnabled !== false;
+      outcomes.push({
+        checkId: 'cspm_aws_cloudtrail_multi_region',
+        ruleId: 'cspm:aws:cloudtrail_multi_region',
+        title: `AWS CloudTrail ${resource.name} enables multi-region logging (CIS AWS 3.1)`,
+        severity: 'high',
+        status: pass ? 'pass' : 'fail',
+        description: pass
+          ? 'CloudTrail is active and configured as a multi-region trail.'
+          : `CloudTrail ${resource.name} is not logging across all AWS regions (CIS AWS 3.1).`,
+        remediation:
+          'Enable IsMultiRegionTrail = true and StartLogging on an organization or account CloudTrail.',
+        evidence: {
+          ...baseEvidence,
+          cloudtrail_multi_region: trailMultiRegion ?? false,
+          cloudtrail_enabled: trailEnabled ?? true,
+        },
+      });
+    }
+
+    const trailLogValidation = readBoolAttr(
+      attrs,
+      'cloudtrail_log_file_validation',
+      'log_file_validation_enabled',
+      'logFileValidationEnabled'
+    );
+    if (trailLogValidation !== undefined) {
+      outcomes.push({
+        checkId: 'cspm_aws_cloudtrail_log_validation',
+        ruleId: 'cspm:aws:cloudtrail_log_validation',
+        title: `AWS CloudTrail ${resource.name} enables log file validation (CIS AWS 3.2)`,
+        severity: 'high',
+        status: trailLogValidation ? 'pass' : 'fail',
+        description: trailLogValidation
+          ? 'CloudTrail digest log file integrity validation is enabled.'
+          : `CloudTrail ${resource.name} disables log file validation, weakening tamper detection (CIS AWS 3.2).`,
+        remediation: 'Set EnableLogFileValidation = true on the CloudTrail trail.',
+        evidence: { ...baseEvidence, log_file_validation_enabled: trailLogValidation },
+      });
+    }
   }
 
   // ---- GCP Checks ----
@@ -316,6 +477,45 @@ export function evaluateCloudResource(
           : 'GCS bucket enforces private uniform access.',
         remediation: 'Enable Public Access Prevention (enforced) and Uniform Bucket-Level Access.',
         evidence: { ...baseEvidence, public: isPublic },
+      });
+
+      const uniformAccess = readUniformBucketAccess(attrs);
+      const uniformEnabled = uniformAccess === true;
+      outcomes.push({
+        checkId: 'cspm_gcp_gcs_uniform_access',
+        ruleId: 'cspm:gcp:gcs_uniform_access',
+        title: `GCS bucket ${resource.name} enforces Uniform Bucket-Level Access (CIS GCP 5.2)`,
+        severity: 'medium',
+        status: uniformEnabled ? 'pass' : 'fail',
+        description: uniformEnabled
+          ? 'GCS bucket enforces Uniform Bucket-Level Access and disables legacy object ACLs.'
+          : `GCS bucket ${resource.name} is missing Uniform Bucket-Level Access enforcement (CIS GCP 5.2).`,
+        remediation:
+          'Set iamConfiguration.uniformBucketLevelAccess.enabled = true on the GCS bucket.',
+        evidence: { ...baseEvidence, uniform_bucket_level_access: uniformEnabled },
+      });
+    }
+    if (resource.resource_kind === 'database_instance') {
+      const authorizedCidrs = readAuthorizedNetworkCidrs(attrs);
+      const openCidrs = authorizedCidrs.filter((cidr) => PUBLIC_CIDRS.has(cidr));
+      const publicSql =
+        resource.exposure === 'public' || attrs.public_ip_open === true || openCidrs.length > 0;
+      outcomes.push({
+        checkId: 'cspm_gcp_sql_public_network',
+        ruleId: 'cspm:gcp:sql_public_network',
+        title: `Cloud SQL instance ${resource.name} blocks 0.0.0.0/0 authorized networks (CIS GCP 6.5)`,
+        severity: 'critical',
+        status: publicSql ? 'fail' : 'pass',
+        description: publicSql
+          ? `Cloud SQL instance ${resource.name} permits public internet access (${openCidrs.join(', ') || 'public exposure'}, CIS GCP 6.5).`
+          : 'Cloud SQL instance does not authorize 0.0.0.0/0 or ::/0 networks.',
+        remediation:
+          'Remove 0.0.0.0/0 and ::/0 from Cloud SQL authorizedNetworks and connect over Private Service Connect or Cloud SQL Auth Proxy.',
+        evidence: {
+          ...baseEvidence,
+          public_authorized_networks: openCidrs.join(','),
+          public_sql: publicSql,
+        },
       });
     }
     if (resource.resource_kind === 'vm_instance') {
@@ -368,6 +568,28 @@ export function evaluateCloudResource(
         remediation: 'Set allowBlobPublicAccess = false on the Azure Storage account.',
         evidence: { ...baseEvidence, public: isPublic },
       });
+
+      const httpsOnly = readBoolAttr(
+        attrs,
+        'supports_https_traffic_only',
+        'supportsHttpsTrafficOnly',
+        'https_only'
+      );
+      if (httpsOnly !== undefined) {
+        outcomes.push({
+          checkId: 'cspm_azure_storage_https_only',
+          ruleId: 'cspm:azure:storage_https_only',
+          title: `Azure storage account ${resource.name} requires HTTPS traffic only (CIS Azure 3.1)`,
+          severity: 'high',
+          status: httpsOnly ? 'pass' : 'fail',
+          description: httpsOnly
+            ? 'Azure Storage account enforces encrypted HTTPS-only transport.'
+            : `Azure Storage account ${resource.name} permits unencrypted HTTP requests (supportsHttpsTrafficOnly=false).`,
+          remediation:
+            'Set supportsHttpsTrafficOnly = true (Secure transfer required) on the Azure Storage account.',
+          evidence: { ...baseEvidence, supports_https_traffic_only: httpsOnly },
+        });
+      }
     }
     if (resource.resource_kind === 'security_group') {
       const exposed = openSensitivePorts(attrs);
@@ -401,6 +623,49 @@ export function evaluateCloudResource(
         remediation:
           'Keep permanent subscription Owners <= 3 and enforce PIM just-in-time elevation.',
         evidence: { ...baseEvidence, owner_count: ownerCount },
+      });
+    }
+
+    const purgeProtection = readBoolAttr(
+      attrs,
+      'purge_protection_enabled',
+      'purgeProtection',
+      'enablePurgeProtection',
+      'enable_purge_protection'
+    );
+    const softDelete = readBoolAttr(
+      attrs,
+      'soft_delete_enabled',
+      'softDelete',
+      'enableSoftDelete',
+      'enable_soft_delete'
+    );
+    const isKeyVault =
+      attrs.resource_type === 'key_vault' ||
+      attrs.azure_service === 'key_vault' ||
+      attrs.key_vault === true ||
+      purgeProtection !== undefined ||
+      softDelete !== undefined;
+    if (isKeyVault) {
+      const purgeOk = purgeProtection === true;
+      const softDeleteOk = softDelete === true;
+      const pass = purgeOk && softDeleteOk;
+      outcomes.push({
+        checkId: 'cspm_azure_key_vault_protection',
+        ruleId: 'cspm:azure:key_vault_protection',
+        title: `Azure Key Vault ${resource.name} enables soft-delete and purge protection (CIS Azure 8.4)`,
+        severity: 'high',
+        status: pass ? 'pass' : 'fail',
+        description: pass
+          ? 'Azure Key Vault enables both soft-delete and purge protection.'
+          : `Azure Key Vault ${resource.name} is missing softDelete=${String(softDeleteOk)} or purgeProtection=${String(purgeOk)} (CIS Azure 8.4).`,
+        remediation:
+          'Enable enableSoftDelete = true and enablePurgeProtection = true on the Azure Key Vault.',
+        evidence: {
+          ...baseEvidence,
+          soft_delete_enabled: softDeleteOk,
+          purge_protection_enabled: purgeOk,
+        },
       });
     }
   }

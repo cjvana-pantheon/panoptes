@@ -92,6 +92,174 @@ describe('cloud CSPM evaluator (cloud-cspm.ts)', () => {
     ]);
   });
 
+  it('evaluates deepened AWS KMS/CloudTrail/RDS, GCP GCS/Cloud SQL, and Azure Key Vault/HTTPS checks', () => {
+    const awsRdsInsecure = evaluateCloudResource('aws', {
+      resource_kind: 'database_instance',
+      resource_uid: 'arn:aws:rds:us-east-1:111122223333:db:ledger-main',
+      name: 'ledger-main',
+      region: 'us-east-1',
+      exposure: 'private',
+      posture_attrs: { storageEncrypted: false, publiclyAccessible: true },
+    });
+    expect(awsRdsInsecure.map((c) => `${c.checkId}:${c.status}`)).toEqual([
+      'cspm_aws_rds_encrypted:fail',
+      'cspm_aws_rds_public:fail',
+    ]);
+
+    const awsRdsHardened = evaluateCloudResource('aws', {
+      resource_kind: 'database_instance',
+      resource_uid: 'arn:aws:rds:us-east-1:111122223333:db:ledger-safe',
+      name: 'ledger-safe',
+      region: 'us-east-1',
+      exposure: 'private',
+      posture_attrs: { storageEncrypted: true, publiclyAccessible: false },
+    });
+    expect(awsRdsHardened.map((c) => `${c.checkId}:${c.status}`)).toEqual([
+      'cspm_aws_rds_encrypted:pass',
+      'cspm_aws_rds_public:pass',
+    ]);
+
+    const awsKmsTrailFail = evaluateCloudResource('aws', {
+      resource_kind: 'iam_policy',
+      resource_uid: 'arn:aws:kms:us-east-1:111122223333:key/acme-cmk',
+      name: 'acme-cmk',
+      region: 'us-east-1',
+      exposure: 'private',
+      posture_attrs: {
+        wildcard_admin: false,
+        kms_key_rotation_enabled: false,
+        isMultiRegionTrail: false,
+        logFileValidationEnabled: false,
+      },
+    });
+    expect(awsKmsTrailFail.map((c) => `${c.checkId}:${c.status}`)).toEqual([
+      'cspm_aws_iam_wildcard:pass',
+      'cspm_aws_kms_rotation:fail',
+      'cspm_aws_cloudtrail_multi_region:fail',
+      'cspm_aws_cloudtrail_log_validation:fail',
+    ]);
+
+    const awsKmsTrailPass = evaluateCloudResource('aws', {
+      resource_kind: 'iam_policy',
+      resource_uid: 'arn:aws:kms:us-east-1:111122223333:key/acme-cmk-ok',
+      name: 'acme-cmk-ok',
+      region: 'us-east-1',
+      exposure: 'private',
+      posture_attrs: {
+        wildcard_admin: false,
+        kmsKeyRotationEnabled: true,
+        cloudtrail_multi_region: true,
+        cloudtrail_log_file_validation: true,
+      },
+    });
+    expect(awsKmsTrailPass.every((c) => c.status === 'pass')).toBe(true);
+
+    const gcpBucketMissingUbla = evaluateCloudResource('gcp', {
+      resource_kind: 'storage_bucket',
+      resource_uid: 'gs://acme-legacy-acl',
+      name: 'acme-legacy-acl',
+      exposure: 'private',
+      posture_attrs: { all_users: false },
+    });
+    expect(gcpBucketMissingUbla.map((c) => `${c.checkId}:${c.status}`)).toEqual([
+      'cspm_gcp_gcs_public:pass',
+      'cspm_gcp_gcs_uniform_access:fail',
+    ]);
+
+    const gcpBucketUniformOk = evaluateCloudResource('gcp', {
+      resource_kind: 'storage_bucket',
+      resource_uid: 'gs://acme-uniform',
+      name: 'acme-uniform',
+      exposure: 'private',
+      posture_attrs: { all_users: false, uniformBucketLevelAccess: { enabled: true } },
+    });
+    expect(gcpBucketUniformOk.map((c) => `${c.checkId}:${c.status}`)).toEqual([
+      'cspm_gcp_gcs_public:pass',
+      'cspm_gcp_gcs_uniform_access:pass',
+    ]);
+
+    const gcpSqlOpen = evaluateCloudResource('gcp', {
+      resource_kind: 'database_instance',
+      resource_uid: 'projects/acme/instances/ledger-sql',
+      name: 'ledger-sql',
+      exposure: 'private',
+      posture_attrs: {
+        ipConfiguration: {
+          authorizedNetworks: [{ name: 'any', value: '0.0.0.0/0' }],
+        },
+      },
+    });
+    expect(gcpSqlOpen).toMatchObject([
+      { checkId: 'cspm_gcp_sql_public_network', status: 'fail', severity: 'critical' },
+    ]);
+
+    const gcpSqlPrivate = evaluateCloudResource('gcp', {
+      resource_kind: 'database_instance',
+      resource_uid: 'projects/acme/instances/ledger-sql-priv',
+      name: 'ledger-sql-priv',
+      exposure: 'private',
+      posture_attrs: { authorizedNetworks: ['10.20.0.0/16'] },
+    });
+    expect(gcpSqlPrivate).toMatchObject([
+      { checkId: 'cspm_gcp_sql_public_network', status: 'pass' },
+    ]);
+
+    const azureVaultWeak = evaluateCloudResource('azure', {
+      resource_kind: 'iam_policy',
+      resource_uid: '/subs/1/resourceGroups/core/providers/Microsoft.KeyVault/vaults/acme-kv',
+      name: 'acme-kv',
+      exposure: 'private',
+      posture_attrs: {
+        owner_count: 1,
+        resource_type: 'key_vault',
+        softDelete: true,
+        purgeProtection: false,
+      },
+    });
+    expect(azureVaultWeak.map((c) => `${c.checkId}:${c.status}`)).toEqual([
+      'cspm_azure_rbac_owner_sprawl:pass',
+      'cspm_azure_key_vault_protection:fail',
+    ]);
+
+    const azureVaultHardened = evaluateCloudResource('azure', {
+      resource_kind: 'iam_policy',
+      resource_uid: '/subs/1/resourceGroups/core/providers/Microsoft.KeyVault/vaults/acme-kv-ok',
+      name: 'acme-kv-ok',
+      exposure: 'private',
+      posture_attrs: {
+        owner_count: 1,
+        resource_type: 'key_vault',
+        enableSoftDelete: true,
+        enablePurgeProtection: true,
+      },
+    });
+    expect(azureVaultHardened.every((c) => c.status === 'pass')).toBe(true);
+
+    const azureStorageHttp = evaluateCloudResource('azure', {
+      resource_kind: 'storage_bucket',
+      resource_uid: '/subs/1/storageAccounts/acmeplain',
+      name: 'acmeplain',
+      exposure: 'private',
+      posture_attrs: { allow_blob_public_access: false, supportsHttpsTrafficOnly: false },
+    });
+    expect(azureStorageHttp.map((c) => `${c.checkId}:${c.status}`)).toEqual([
+      'cspm_azure_blob_public:pass',
+      'cspm_azure_storage_https_only:fail',
+    ]);
+
+    const azureStorageHttps = evaluateCloudResource('azure', {
+      resource_kind: 'storage_bucket',
+      resource_uid: '/subs/1/storageAccounts/acmetls',
+      name: 'acmetls',
+      exposure: 'private',
+      posture_attrs: { allow_blob_public_access: false, supportsHttpsTrafficOnly: true },
+    });
+    expect(azureStorageHttps.map((c) => `${c.checkId}:${c.status}`)).toEqual([
+      'cspm_azure_blob_public:pass',
+      'cspm_azure_storage_https_only:pass',
+    ]);
+  });
+
   it('persists cloud_resources, posture_checks, and findings and closes findings when remediated', async () => {
     await withScannerTestDb(async (scanner, owner) => {
       const [acct] = await owner<{ id: string }[]>`
@@ -194,12 +362,111 @@ rules:
       'kspm_host_namespace',
       'kspm_host_path_mount',
       'kspm_missing_network_policy',
+      'kspm_missing_resource_limits',
       'kspm_privilege_escalation',
       'kspm_privileged_container',
       'kspm_run_as_root',
+      'kspm_unpinned_image_tag',
       'kspm_wildcard_cluster_role',
       'kspm_writable_rootfs',
     ]);
+  });
+
+  it('flags plaintext env secrets without leaking values, unpinned :latest images, and missing CPU/memory limits', () => {
+    const syntheticSecret = ['demo', 'plaintext', 'value', '9912'].join('-');
+    const insecureManifest = `
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: billing-api
+  namespace: prod
+spec:
+  template:
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+      containers:
+        - name: api
+          image: ghcr.io/acme/billing:latest
+          env:
+            - name: DB_PASSWORD
+              value: "${syntheticSecret}"
+            - name: LOG_LEVEL
+              value: "info"
+          securityContext:
+            privileged: false
+            runAsNonRoot: true
+            runAsUser: 1000
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: prod
+`;
+    const insecureChecks = evaluateK8sManifests([
+      { path: 'deploy/billing.yaml', content: insecureManifest },
+    ]);
+    const secretCheck = insecureChecks.find((c) => c.checkId === 'kspm_plaintext_secret_env');
+    expect(secretCheck).toMatchObject({ status: 'fail', severity: 'high' });
+    expect(secretCheck?.evidence.exposed_env_vars).toBe('DB_PASSWORD');
+    expect(JSON.stringify(secretCheck)).not.toContain(syntheticSecret);
+
+    const imageCheck = insecureChecks.find((c) => c.checkId === 'kspm_unpinned_image_tag');
+    expect(imageCheck).toMatchObject({ status: 'fail', severity: 'high' });
+    expect(imageCheck?.evidence.uses_latest).toBe(true);
+
+    const limitsCheck = insecureChecks.find((c) => c.checkId === 'kspm_missing_resource_limits');
+    expect(limitsCheck).toMatchObject({ status: 'fail', severity: 'medium' });
+
+    const pinnedDigest = 'a'.repeat(64);
+    const hardenedManifest = `
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: billing-api
+  namespace: prod
+spec:
+  template:
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+      containers:
+        - name: api
+          image: ghcr.io/acme/billing:2.1.0@sha256:${pinnedDigest}
+          env:
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: billing-db
+                  key: password
+          resources:
+            limits:
+              cpu: "500m"
+              memory: "256Mi"
+          securityContext:
+            privileged: false
+            runAsNonRoot: true
+            runAsUser: 1000
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: prod
+`;
+    const hardenedChecks = evaluateK8sManifests([
+      { path: 'deploy/billing-hardened.yaml', content: hardenedManifest },
+    ]);
+    expect(hardenedChecks.every((c) => c.status === 'pass')).toBe(true);
   });
 
   it('evaluates cluster snapshots in posture.k8s and persists posture_checks and findings', async () => {
@@ -218,6 +485,10 @@ rules:
                 containers: [
                   {
                     name: 'worker',
+                    image: `ghcr.io/acme/worker@sha256:${'b'.repeat(64)}`,
+                    resources: {
+                      limits: { cpu: '250m', memory: '256Mi' },
+                    },
                     securityContext: {
                       privileged: false,
                       runAsNonRoot: true,
@@ -309,6 +580,65 @@ describe('authorized host CIS evaluator (host-cis.ts)', () => {
       sysctl: { randomize_va_space: 2, rp_filter: 1 },
     });
     expect(hardened.every((c) => c.status === 'pass')).toBe(true);
+  });
+
+  it('evaluates Linux network sysctl hardening and private-key/backup path permissions', () => {
+    const weakHost = evaluateHostCisSnapshot({
+      hostname: 'node-3.example.test',
+      sysctl: {
+        randomize_va_space: 0,
+        ip_forward: 1,
+        is_router: false,
+        accept_redirects: 1,
+      },
+      sensitive_paths: [
+        { path: '/etc/ssl/private/service.key', kind: 'private_key', mode: '0644' },
+        { path: '/var/backups/ledger', kind: 'backup_dir', mode: '0755', encrypted: false },
+      ],
+    });
+    expect(weakHost.map((c) => `${c.checkId}:${c.status}`)).toEqual([
+      'host_cis_os_kernel_hardening:fail',
+      'host_cis_sysctl_network_hardening:fail',
+      'host_cis_sensitive_file_perms:fail',
+    ]);
+    expect(weakHost.find((c) => c.checkId === 'host_cis_sensitive_file_perms')?.severity).toBe(
+      'critical'
+    );
+
+    const hardenedHost = evaluateHostCisSnapshot({
+      hostname: 'node-4.example.test',
+      sysctl: {
+        randomize_va_space: 2,
+        ip_forward: 0,
+        accept_redirects: 0,
+      },
+      sensitive_paths: [
+        {
+          path: '/etc/ssl/private/service.key',
+          kind: 'private_key',
+          mode: '0600',
+          encrypted: true,
+        },
+        { path: '/var/backups/ledger', kind: 'backup_dir', mode: '0700', encrypted: true },
+      ],
+    });
+    expect(hardenedHost.map((c) => `${c.checkId}:${c.status}`)).toEqual([
+      'host_cis_os_kernel_hardening:pass',
+      'host_cis_sysctl_network_hardening:pass',
+      'host_cis_sensitive_file_perms:pass',
+    ]);
+
+    const routerHost = evaluateHostCisSnapshot({
+      hostname: 'edge-router.example.test',
+      sysctl: {
+        ip_forward: 1,
+        is_router: true,
+        accept_redirects: 0,
+      },
+    });
+    expect(routerHost.map((c) => `${c.checkId}:${c.status}`)).toEqual([
+      'host_cis_sysctl_network_hardening:pass',
+    ]);
   });
 
   it('persists host CIS posture_checks and findings in Postgres', async () => {

@@ -50,6 +50,76 @@ const WORKLOAD_KINDS = new Set([
 ]);
 const RBAC_KINDS = new Set(['ClusterRole', 'Role']);
 
+const SECRET_ENV_NAME_RE =
+  /(?:^|_)(?:SECRET|TOKEN|PASSWORD|PASSWD|PWD|API_KEY|APIKEY|PRIVATE_KEY|ACCESS_KEY|AUTH_KEY|CLIENT_SECRET|SIGNING_KEY|ENCRYPTION_KEY|DATABASE_URL|DB_PASSWORD|CREDENTIAL|BEARER)(?:$|_)/i;
+const K8S_VAR_REF_RE = /^\$\([A-Za-z0-9_.-]+\)$/;
+const DIGEST_PINNED_IMAGE_RE = /@sha256:[0-9a-f]{64}$/i;
+const SECRET_VALUE_PREFIXES = [
+  'ghp_',
+  'github_pat_',
+  'sk_live_',
+  'sk_test_',
+  'sk-',
+  'AKIA',
+  'ASIA',
+  'AIza',
+  '-----BEGIN ',
+  'Bearer ',
+] as const;
+
+function hasPlaintextSecretValue(value: string): boolean {
+  const trimmed = value.trim();
+  if (trimmed === '' || K8S_VAR_REF_RE.test(trimmed)) return false;
+  for (const prefix of SECRET_VALUE_PREFIXES) {
+    if (trimmed.startsWith(prefix)) return true;
+  }
+  const lower = trimmed.toLowerCase();
+  if (
+    lower.startsWith('postgres://') ||
+    lower.startsWith('postgresql://') ||
+    lower.startsWith('mysql://') ||
+    lower.startsWith('mongodb://') ||
+    lower.startsWith('redis://')
+  ) {
+    const schemeEnd = trimmed.indexOf('://');
+    const atPos = trimmed.indexOf('@', schemeEnd + 3);
+    const slashPos = trimmed.indexOf('/', schemeEnd + 3);
+    if (atPos > schemeEnd + 3 && (slashPos === -1 || atPos < slashPos)) {
+      const authority = trimmed.slice(schemeEnd + 3, atPos);
+      if (authority.includes(':')) return true;
+    }
+  }
+  return false;
+}
+
+function isPlaintextSecretEnv(entry: Record<string, unknown>): string | null {
+  if (typeof entry.value !== 'string') return null;
+  const val = entry.value.trim();
+  if (val === '' || K8S_VAR_REF_RE.test(val)) return null;
+  const envName =
+    typeof entry.name === 'string' && entry.name.trim() !== '' ? entry.name.trim() : 'unnamed';
+  if (SECRET_ENV_NAME_RE.test(envName) || hasPlaintextSecretValue(val)) {
+    return envName;
+  }
+  return null;
+}
+
+function classifyContainerImage(image: string): 'pinned' | 'latest' | 'unpinned_tag' {
+  const trimmed = image.trim();
+  if (DIGEST_PINNED_IMAGE_RE.test(trimmed)) return 'pinned';
+  const lastSegment = trimmed.slice(trimmed.lastIndexOf('/') + 1);
+  if (!lastSegment.includes(':') || lastSegment.toLowerCase().endsWith(':latest')) {
+    return 'latest';
+  }
+  return 'unpinned_tag';
+}
+
+function hasResourceLimit(value: unknown): boolean {
+  if (typeof value === 'string') return value.trim() !== '';
+  if (typeof value === 'number') return Number.isFinite(value) && value > 0;
+  return false;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -240,8 +310,17 @@ export function evaluateK8sObjects(
     let anyRoot = false;
     let anyWritableRootfs = false;
     let anyPrivEsc = false;
+    const exposedSecretEnvNames = new Set<string>();
+    let inspectedImages = 0;
+    let anyLatestImage = false;
+    const unpinnedImages: string[] = [];
+    const missingLimitsContainers: string[] = [];
 
     for (const container of containers) {
+      const containerName =
+        typeof container.name === 'string' && container.name.trim() !== ''
+          ? container.name.trim()
+          : 'unnamed';
       const sec = isRecord(container.securityContext) ? container.securityContext : {};
       if (sec.privileged === true) anyPrivileged = true;
       const runAsUser =
@@ -259,6 +338,27 @@ export function evaluateK8sObjects(
       if (runAsUser === 0 || !runAsNonRoot) anyRoot = true;
       if (sec.readOnlyRootFilesystem !== true) anyWritableRootfs = true;
       if (sec.allowPrivilegeEscalation !== false) anyPrivEsc = true;
+
+      for (const envEntry of asArray(container.env)) {
+        if (!isRecord(envEntry)) continue;
+        const secretName = isPlaintextSecretEnv(envEntry);
+        if (secretName !== null) exposedSecretEnvNames.add(secretName);
+      }
+
+      if (typeof container.image === 'string' && container.image.trim() !== '') {
+        inspectedImages += 1;
+        const status = classifyContainerImage(container.image);
+        if (status !== 'pinned') {
+          if (status === 'latest') anyLatestImage = true;
+          unpinnedImages.push(cutText(container.image.trim(), 120));
+        }
+      }
+
+      const resources = isRecord(container.resources) ? container.resources : {};
+      const limits = isRecord(resources.limits) ? resources.limits : {};
+      if (!hasResourceLimit(limits.cpu) || !hasResourceLimit(limits.memory)) {
+        missingLimitsContainers.push(containerName);
+      }
     }
 
     results.push({
@@ -333,6 +433,81 @@ export function evaluateK8sObjects(
       remediation:
         'Set securityContext.allowPrivilegeEscalation: false and capabilities.drop: ["ALL"].',
       evidence: { workload: workloadRef, allows_escalation: anyPrivEsc, source_path: sourcePath },
+    });
+
+    const exposedEnvList = [...exposedSecretEnvNames].sort();
+    results.push({
+      checkId: 'kspm_plaintext_secret_env',
+      ruleId: 'kspm:plaintext_secret_env',
+      title: `Workload ${workloadRef} avoids plaintext secrets in env values (CIS K8s 5.4.1)`,
+      severity: 'high',
+      status: exposedEnvList.length > 0 ? 'fail' : 'pass',
+      resourceName: workloadRef,
+      resourceKind: 'k8s_workload',
+      namespace,
+      sourcePath,
+      description:
+        exposedEnvList.length > 0
+          ? `Workload ${workloadRef} defines plaintext secret-like env values (${exposedEnvList.join(', ')}) instead of secretKeyRef or CSI mounts.`
+          : 'Workload does not embed plaintext secrets in container env values.',
+      remediation:
+        'Replace literal secret env.value entries with valueFrom.secretKeyRef or a Secrets Store CSI Driver volume mount.',
+      evidence: {
+        workload: workloadRef,
+        exposed_env_vars: cutText(exposedEnvList.join(','), 300),
+        exposed_count: exposedEnvList.length,
+        source_path: sourcePath,
+      },
+    });
+
+    if (inspectedImages > 0) {
+      const anyUnpinned = unpinnedImages.length > 0;
+      results.push({
+        checkId: 'kspm_unpinned_image_tag',
+        ruleId: 'kspm:unpinned_image_tag',
+        title: `Workload ${workloadRef} pins container images by immutable sha256 digest`,
+        severity: anyLatestImage ? 'high' : 'medium',
+        status: anyUnpinned ? 'fail' : 'pass',
+        resourceName: workloadRef,
+        resourceKind: 'k8s_workload',
+        namespace,
+        sourcePath,
+        description: anyUnpinned
+          ? `Workload ${workloadRef} references ${anyLatestImage ? 'mutable :latest or tagless' : 'digest-less'} container images (${unpinnedImages.join(', ')}).`
+          : 'All container images are pinned by immutable @sha256 digest.',
+        remediation:
+          'Pin production container images to immutable digests (registry/image:tag@sha256:<64-hex>) and avoid :latest tags.',
+        evidence: {
+          workload: workloadRef,
+          uses_latest: anyLatestImage,
+          unpinned_images: cutText(unpinnedImages.join(','), 300),
+          source_path: sourcePath,
+        },
+      });
+    }
+
+    const anyMissingLimits = missingLimitsContainers.length > 0;
+    results.push({
+      checkId: 'kspm_missing_resource_limits',
+      ruleId: 'kspm:missing_resource_limits',
+      title: `Workload ${workloadRef} defines CPU and memory resource limits (NSA-CISA)`,
+      severity: 'medium',
+      status: anyMissingLimits ? 'fail' : 'pass',
+      resourceName: workloadRef,
+      resourceKind: 'k8s_workload',
+      namespace,
+      sourcePath,
+      description: anyMissingLimits
+        ? `Workload ${workloadRef} omits resources.limits.cpu or resources.limits.memory on containers (${missingLimitsContainers.join(', ')}).`
+        : 'All containers define explicit CPU and memory resource limits.',
+      remediation:
+        'Set resources.limits.cpu and resources.limits.memory (with matching requests) on every container to prevent noisy-neighbor DoS.',
+      evidence: {
+        workload: workloadRef,
+        missing_limits: anyMissingLimits,
+        containers_missing_limits: cutText(missingLimitsContainers.join(','), 300),
+        source_path: sourcePath,
+      },
     });
   }
 

@@ -619,7 +619,7 @@ test('Domains, Images, Pulls, Advisories, AI posture and Hosted drift satisfy ke
   await fits(page);
 });
 
-test('Round 3 suppressions, deployment pills, advisory remediation brief, target alerts and 17 detections work end-to-end', async ({
+test('Round 3 suppressions, deployment pills, advisory remediation brief, target alerts and 23 detections work end-to-end', async ({
   page,
   desk,
 }) => {
@@ -773,7 +773,7 @@ test('Round 3 suppressions, deployment pills, advisory remediation brief, target
   ).toBeVisible();
   await fits(page);
 
-  // 3. Target-subject alert (on both Alerts and Case Detail) + 17 builtin detections including share_token_probing.
+  // 3. Target-subject alert (on both Alerts and Case Detail) + 23 builtin detections including share_token_probing.
   const [det] = await desk.owner<{ id: string }[]>`
     select id from detections where key = 'share_token_probing'`;
   if (!det) throw new Error('share_token_probing detection missing');
@@ -799,7 +799,7 @@ test('Round 3 suppressions, deployment pills, advisory remediation brief, target
 
   await page.goto(desk.origin + '/detections');
   await expect(heading(page, 'Detections')).toBeVisible();
-  const selector = page.getByLabel(/Application rule \(.* of 17 enabled\)/);
+  const selector = page.getByLabel(/Application rule \(.* of 23 enabled\)/);
   await expect(selector).toBeVisible();
   await selector.selectOption('share_token_probing');
   await expect(page.getByText('Target (target_kind:target_id)')).toBeVisible();

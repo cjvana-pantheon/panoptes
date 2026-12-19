@@ -20,8 +20,8 @@ import {
 describe('application events', () => {
   it('ships passing positive and ordinary examples for each installed rule', () => {
     const installed = platformRules();
-    expect(installed.length).toBe(17);
-    expect(new Set(installed.map((r) => r.key)).size).toBe(17);
+    expect(installed.length).toBe(23);
+    expect(new Set(installed.map((r) => r.key)).size).toBe(23);
     for (const rule of installed) {
       const results = runRuleTests(rule.document);
       expect(results.every((r) => r.passed)).toBe(true);
@@ -170,7 +170,7 @@ describe('application events', () => {
       });
       expect(closed.alerts_opened).toBe(0);
       expect(await db`select status from cases`).toEqual([{ status: 'closed' }]);
-      expect(await db`select count(*)::int n from detection_versions`).toEqual([{ n: 17 }]);
+      expect(await db`select count(*)::int n from detection_versions`).toEqual([{ n: 23 }]);
       expect(await refreshBaselines(db, now)).toEqual({ events: 3, identities: 1 });
     }));
 

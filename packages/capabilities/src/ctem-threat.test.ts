@@ -331,12 +331,12 @@ describe('CTEM, MITRE ATT&CK, Defensive STRIDE & OWASP LLM/MCP (Real Postgres)',
       }
     }));
 
-  it('maps all 17 YAML detection rules onto MITRE ATT&CK v16, detects blind spots, and updates coverage when rules activate', () =>
+  it('maps all 23 YAML detection rules onto MITRE ATT&CK v16, detects blind spots, and updates coverage when rules activate', () =>
     withRuntimeTestDb(async (app, owner) => {
       const { readToken, runToken } = await setupActors(owner);
 
       const yamlCount = platformRules().length;
-      expect(yamlCount).toBeGreaterThanOrEqual(17);
+      expect(yamlCount).toBe(23);
 
       // Before any refresh, mitre.coverage_get returns live read-only evaluation.
       const initial = mitreCoverageGet.output.parse(
@@ -365,11 +365,29 @@ describe('CTEM, MITRE ATT&CK, Defensive STRIDE & OWASP LLM/MCP (Real Postgres)',
       expect(refreshed.coverage.techniques.find((t) => t.id === 'T1567')?.status).toBe('covered');
       expect(refreshed.coverage.techniques.find((t) => t.id === 'T1110')?.status).toBe('covered');
 
+      // Enable the 6 deepened cloud/CI/secret/PQC/K8s rules and verify expanded technique coverage.
+      await app`
+        update detections set enabled = true, enabled_at = ${NOW}
+        where key in (
+          'cloud_iam_privilege_escalation',
+          'public_storage_exposure',
+          'ci_workflow_tampering',
+          'secret_leak_to_deploy_chain',
+          'pqc_tls_downgrade_drift',
+          'kubernetes_privileged_workload_drift'
+        )`;
+      const deepened = mitreCoverageRefresh.output.parse(
+        await call(app, runToken, 'mitre.coverage_refresh', {}, new Date(NOW.getTime() + 1_000))
+      );
+      for (const id of ['T1098', 'T1530', 'T1195.002', 'T1552.001', 'T1557', 'T1600', 'T1611']) {
+        expect(deepened.coverage.techniques.find((t) => t.id === id)?.status).toBe('covered');
+      }
+
       const stored = mitreCoverageGet.output.parse(
         await call(app, readToken, 'mitre.coverage_get', {})
       );
       expect(stored.stored).toBe(true);
-      expect(stored.snapshot?.id).toBe(refreshed.snapshot.id);
+      expect(stored.snapshot?.id).toBe(deepened.snapshot.id);
 
       // Append-only verified.
       await expect(app`delete from mitre_coverage_snapshots`).rejects.toMatchObject({

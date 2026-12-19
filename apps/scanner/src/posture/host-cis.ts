@@ -69,7 +69,20 @@ export const hostCisSnapshotSchema = z.object({
     .object({
       randomize_va_space: z.number().int().optional(),
       rp_filter: z.number().int().optional(),
+      ip_forward: z.number().int().optional(),
+      is_router: z.boolean().optional(),
+      accept_redirects: z.number().int().optional(),
     })
+    .optional(),
+  sensitive_paths: z
+    .array(
+      z.object({
+        path: z.string().min(1).max(300),
+        kind: z.enum(['private_key', 'backup_dir', 'secret_file']),
+        mode: z.string().min(3).max(6),
+        encrypted: z.boolean().optional(),
+      })
+    )
     .optional(),
 });
 export type HostCisSnapshot = z.output<typeof hostCisSnapshotSchema>;
@@ -84,6 +97,15 @@ export interface HostCisCheckOutcome {
   description: string;
   remediation: string;
   evidence: Record<string, string | number | boolean | null>;
+}
+
+const OCTAL_MODE_RE = /^0?[0-7]{3}$/;
+
+function parseOctalMode(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!OCTAL_MODE_RE.test(trimmed)) return null;
+  const parsed = Number.parseInt(trimmed, 8);
+  return Number.isFinite(parsed) ? parsed : null;
 }
 
 /** Deterministically evaluates one read-only host CIS posture snapshot. */
@@ -289,7 +311,11 @@ export function evaluateHostCisSnapshot(snapshot: HostCisSnapshot): HostCisCheck
     });
   }
 
-  if (snapshot.os_eol !== undefined || snapshot.sysctl !== undefined) {
+  if (
+    snapshot.os_eol !== undefined ||
+    snapshot.sysctl?.randomize_va_space !== undefined ||
+    snapshot.sysctl?.rp_filter !== undefined
+  ) {
     const eol = snapshot.os_eol === true;
     const aslrOk =
       snapshot.sysctl?.randomize_va_space === undefined || snapshot.sysctl.randomize_va_space === 2;
@@ -314,6 +340,85 @@ export function evaluateHostCisSnapshot(snapshot: HostCisSnapshot): HostCisCheck
         kernel_version: snapshot.kernel_version ?? null,
         randomize_va_space: snapshot.sysctl?.randomize_va_space ?? null,
         rp_filter: snapshot.sysctl?.rp_filter ?? null,
+      },
+    });
+  }
+
+  if (
+    snapshot.sysctl?.ip_forward !== undefined ||
+    snapshot.sysctl?.accept_redirects !== undefined
+  ) {
+    const isRouter = snapshot.sysctl.is_router === true;
+    const ipForwardOk =
+      snapshot.sysctl.ip_forward === undefined || snapshot.sysctl.ip_forward === 0 || isRouter;
+    const acceptRedirectsOk =
+      snapshot.sysctl.accept_redirects === undefined || snapshot.sysctl.accept_redirects === 0;
+    const pass = ipForwardOk && acceptRedirectsOk;
+    outcomes.push({
+      checkId: 'host_cis_sysctl_network_hardening',
+      ruleId: 'host_cis:sysctl_network_hardening',
+      title: `Host ${host} disables IPv4 forwarding and ICMP redirects (CIS Linux 3.1/3.2)`,
+      severity: 'medium',
+      status: pass ? 'pass' : 'fail',
+      resourceKind: 'host_os',
+      description: pass
+        ? 'Linux network sysctls disable unauthorized IP forwarding and ICMP redirect acceptance.'
+        : `Host ${host} failed network sysctl hardening (ip_forward=${String(snapshot.sysctl.ip_forward ?? 'unset')}, is_router=${String(isRouter)}, accept_redirects=${String(snapshot.sysctl.accept_redirects ?? 'unset')}).`,
+      remediation:
+        'Set net.ipv4.ip_forward=0 (unless host is an authorized router) and net.ipv4.conf.all.accept_redirects=0 in /etc/sysctl.d/99-hardening.conf.',
+      evidence: {
+        hostname: host,
+        ip_forward: snapshot.sysctl.ip_forward ?? null,
+        is_router: isRouter,
+        accept_redirects: snapshot.sysctl.accept_redirects ?? null,
+      },
+    });
+  }
+
+  if (snapshot.sensitive_paths !== undefined && snapshot.sensitive_paths.length > 0) {
+    const violations: string[] = [];
+    let hasPrivateKeyRisk = false;
+    for (const entry of snapshot.sensitive_paths) {
+      const mode = parseOctalMode(entry.mode);
+      const reasons: string[] = [];
+      if (mode === null) {
+        reasons.push(`invalid mode ${entry.mode}`);
+      } else {
+        if ((mode & 0o007) !== 0) {
+          reasons.push(`world-accessible mode ${entry.mode}`);
+        } else if (
+          (entry.kind === 'private_key' || entry.kind === 'secret_file') &&
+          (mode & 0o077) !== 0
+        ) {
+          reasons.push(`group-accessible mode ${entry.mode}`);
+        }
+      }
+      if (entry.encrypted === false) {
+        reasons.push('unencrypted');
+      }
+      if (reasons.length > 0) {
+        if (entry.kind === 'private_key') hasPrivateKeyRisk = true;
+        violations.push(`${entry.path} (${reasons.join(', ')})`);
+      }
+    }
+    const pass = violations.length === 0;
+    outcomes.push({
+      checkId: 'host_cis_sensitive_file_perms',
+      ruleId: 'host_cis:sensitive_file_perms',
+      title: `Host ${host} restricts private key and backup permissions and encryption`,
+      severity: hasPrivateKeyRisk ? 'critical' : 'high',
+      status: pass ? 'pass' : 'fail',
+      resourceKind: 'host_os',
+      description: pass
+        ? 'All inspected private keys, secret files, and backup directories enforce strict permissions and encryption.'
+        : `Host ${host} has overly permissive or unencrypted sensitive paths: ${cutText(violations.join('; '), 400)}.`,
+      remediation:
+        'Set private keys and secret files to mode 0600 (root:root), restrict backup directories to 0700/0750 with no world bits, and encrypt backup storage at rest.',
+      evidence: {
+        hostname: host,
+        checked_paths: snapshot.sensitive_paths.length,
+        violation_count: violations.length,
+        violations: cutText(violations.join('; '), 400),
       },
     });
   }

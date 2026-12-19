@@ -1,0 +1,50 @@
+key: 'pqc_tls_downgrade_drift'
+title: 'TLS and crypto posture downgrade drift'
+description: 'A TLS, certificate, or cryptographic policy configuration change or posture failure was recorded for a monitored target.'
+severity: 'high'
+events:
+  {
+    'actions': ['cloud_config_changed', 'provider_change'],
+    'where':
+      [
+        {
+          'field': 'target_kind',
+          'in': ['tls_policy', 'tls_endpoint', 'crypto_config', 'certificate'],
+        },
+        { 'field': 'target_id', 'exists': true },
+      ],
+  }
+match: { 'single': {} }
+alert:
+  { 'title': 'TLS and crypto posture downgrade drift ({count} records)', 'subject': ['target'] }
+tests:
+  [
+    {
+      'name': 'Review needed',
+      'expect': 'fire',
+      'events':
+        [
+          {
+            'at': '0s',
+            'action': 'cloud_config_changed',
+            'outcome': 'failure',
+            'actor': { 'kind': 'system' },
+            'target': { 'kind': 'tls_policy', 'id': 'edge.northwind.example' },
+          },
+        ],
+    },
+    {
+      'name': 'Ordinary activity',
+      'expect': 'no_fire',
+      'events':
+        [
+          {
+            'at': '0s',
+            'action': 'cloud_config_changed',
+            'outcome': 'success',
+            'actor': { 'kind': 'system' },
+            'target': { 'kind': 'storage_bucket', 'id': 'acme-archive' },
+          },
+        ],
+    },
+  ]

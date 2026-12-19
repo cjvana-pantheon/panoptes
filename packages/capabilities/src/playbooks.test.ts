@@ -283,7 +283,7 @@ describe('rule activation and historical review', () => {
       const original = await read('detections.list');
       expect(
         z.object({ items: z.array(z.object({ enabled: z.literal(false) })) }).parse(original).items
-      ).toHaveLength(17);
+      ).toHaveLength(23);
       expect(await read('detections.get', { key })).toMatchObject({
         key,
         version: 1,

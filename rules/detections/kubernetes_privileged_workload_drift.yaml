@@ -1,0 +1,54 @@
+key: 'kubernetes_privileged_workload_drift'
+title: 'Kubernetes privileged workload or RBAC drift'
+description: 'A successful Kubernetes RBAC mutation or cluster workload configuration change targeted a Kubernetes resource.'
+severity: 'high'
+events:
+  {
+    'actions': ['k8s_rbac_changed', 'cloud_config_changed'],
+    'where':
+      [
+        { 'field': 'outcome', 'equals': 'success' },
+        {
+          'field': 'target_kind',
+          'in': ['k8s_workload', 'k8s_rbac', 'k8s_cluster', 'k8s_namespace', 'cluster_role', 'pod'],
+        },
+        { 'field': 'target_id', 'exists': true },
+      ],
+  }
+match: { 'single': {} }
+alert:
+  {
+    'title': 'Kubernetes privileged workload or RBAC drift ({count} records)',
+    'subject': ['target'],
+  }
+tests:
+  [
+    {
+      'name': 'Review needed',
+      'expect': 'fire',
+      'events':
+        [
+          {
+            'at': '0s',
+            'action': 'k8s_rbac_changed',
+            'outcome': 'success',
+            'actor': { 'kind': 'user', 'id': 'cluster-ops' },
+            'target': { 'kind': 'k8s_workload', 'id': 'payments/Deployment/legacy-api' },
+          },
+        ],
+    },
+    {
+      'name': 'Ordinary activity',
+      'expect': 'no_fire',
+      'events':
+        [
+          {
+            'at': '0s',
+            'action': 'k8s_rbac_changed',
+            'outcome': 'denied',
+            'actor': { 'kind': 'user', 'id': 'cluster-ops' },
+            'target': { 'kind': 'k8s_workload', 'id': 'payments/Deployment/legacy-api' },
+          },
+        ],
+    },
+  ]

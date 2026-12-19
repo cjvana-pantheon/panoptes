@@ -1,0 +1,15 @@
+key: public_storage_exposure
+version: 1
+title: Public cloud storage exposure review
+trigger: alert
+steps:
+  - kind: gather
+  - kind: checklist
+    tasks:
+      - Verify bucket ACLs, IAM policies, and Block Public Access or Public Access Prevention settings.
+      - Review storage access logs for unauthorized downloads during the exposure window.
+      - Restore private bucket configuration and update DSPM classification for affected data.
+  - kind: analysis
+  - kind: due
+    days: 1
+  - kind: notify

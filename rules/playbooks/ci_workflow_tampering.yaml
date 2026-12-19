@@ -1,0 +1,15 @@
+key: ci_workflow_tampering
+version: 1
+title: CI workflow and deployment tampering review
+trigger: alert
+steps:
+  - kind: gather
+  - kind: checklist
+    tasks:
+      - Diff recently modified CI workflows, runners, and deployment provider integrations.
+      - Verify commit signatures, review approvals, and branch protection status on the deployed SHA.
+      - Roll back unapproved deployments and rotate CI/CD tokens if tampering is confirmed.
+  - kind: analysis
+  - kind: due
+    days: 1
+  - kind: notify
