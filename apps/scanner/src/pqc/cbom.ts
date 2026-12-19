@@ -22,6 +22,14 @@ import { fetchBranch } from '../inventory/git.js';
 import type { JobHandler } from '../loop.js';
 import { readPayload } from '../payload.js';
 import { persistSbomSnapshot } from '../thirdparty/syft.js';
+import {
+  HNDL_POLICY_FILENAME,
+  assessHndlExposure,
+  type HndlAssessmentReport,
+  type HndlPolicy,
+  type HndlSummary,
+  parseHndlPolicyText,
+} from './hndl.js';
 
 export const PANOPTES_PQC_VERSION = '1.0.0';
 export const PQC_MAX_FILE_BYTES = 512 * 1024;
@@ -83,6 +91,7 @@ const SCANNABLE_EXTENSIONS: ReadonlySet<string> = new Set([
   '.hcl',
   '.env',
   '.properties',
+  '.sh',
 ]);
 
 const SCANNABLE_BASENAMES: ReadonlySet<string> = new Set([
@@ -257,12 +266,57 @@ const CRYPTO_RULES: readonly CryptoRule[] = [
 
   // ---- Quantum-Vulnerable Classical Asymmetric & JWT (NIST IR 8547 / CNSA 2.0 2030 Deprecation) ----
   {
+    pattern: /\b(RSA-OAEP|RSA_OAEP|PKCS1_OAEP|RSAES-OAEP)\b/i,
+    assetType: 'algorithm',
+    algorithm: 'RSA-OAEP',
+    keySizeBits: null,
+    primitive: 'kem',
+    pqcStatus: 'vulnerable_2030',
+    cnsa2Target: 'FIPS 203 ML-KEM-1024 + AES-256-GCM',
+    ruleId: 'pqc:classical_rsa_oaep',
+    description:
+      'Classical RSA-OAEP asymmetric encryption or key wrapping detected (vulnerable to harvest-now-decrypt-later attacks).',
+    remediation:
+      'Wrap data-encryption keys with hybrid X25519 + ML-KEM-768/1024 (FIPS 203) and AES-256-GCM.',
+  },
+  {
+    pattern: /\b(ECIES|crypto_box|nacl\.box|box\.Seal|box\.Open)\b/i,
+    assetType: 'algorithm',
+    algorithm: (m) => (/ecies/i.test(m[1] ?? '') ? 'ECIES' : 'NaCl-Box'),
+    keySizeBits: 256,
+    primitive: 'kem',
+    pqcStatus: 'vulnerable_2030',
+    cnsa2Target: 'FIPS 203 ML-KEM-1024 + AES-256-GCM',
+    ruleId: 'pqc:classical_ecies_box',
+    description:
+      'Classical elliptic-curve asymmetric encryption (ECIES / NaCl box) detected (vulnerable to harvest-now-decrypt-later attacks).',
+    remediation:
+      'Migrate asymmetric archive or message key encapsulation to hybrid X25519 + ML-KEM-768/1024.',
+  },
+  {
     pattern:
-      /\b(?:modulusLength|key_size|keySize|bits|rsa\.GenerateKey|generateKeyPair(?:Sync)?\s*\(\s*['"]rsa['"]|RSA_?(\d{3,4}))[^\n]{0,60}?\b(512|1024|2048|3072|4096)\b/i,
+      /\b(AES-128-GCM|aes-128-gcm|AES_128_GCM|AES-128-CBC|aes-128-cbc|AES_128_CBC|AES-128-CTR|aes-128-ctr|AES128)\b/,
+    assetType: 'algorithm',
+    algorithm: (m) => {
+      const raw = (m[1] ?? 'AES-128').toUpperCase().replaceAll('_', '-');
+      return raw === 'AES128' ? 'AES-128' : raw;
+    },
+    keySizeBits: 128,
+    primitive: 'symmetric',
+    pqcStatus: 'vulnerable_2030',
+    cnsa2Target: 'AES-256-GCM',
+    ruleId: 'pqc:grover_aes_128',
+    description:
+      '128-bit AES symmetric cipher detected (effective 64-bit post-quantum strength under Grover algorithm; below CNSA 2.0 AES-256 target).',
+    remediation: 'Upgrade 128-bit AES encryption to AES-256-GCM or ChaCha20-Poly1305.',
+  },
+  {
+    pattern:
+      /\b(?:(?:modulusLength|key_size|keySize|bits|rsa\.GenerateKey|generateKeyPair(?:Sync)?\s*\(\s*['"]rsa['"])[^\n]{0,60}?\b(512|1024|2048|3072|4096)\b|RSA[-_]?(512|1024|2048|3072|4096)\b)/i,
     assetType: 'key',
-    algorithm: (m) => `RSA-${m[2] ?? m[1] ?? '2048'}`,
+    algorithm: (m) => `RSA-${m[1] ?? m[2] ?? '2048'}`,
     keySizeBits: (m) => {
-      const n = Number(m[2] ?? m[1]);
+      const n = Number(m[1] ?? m[2]);
       return Number.isFinite(n) && n >= 1 ? n : 2048;
     },
     primitive: 'signature',
@@ -460,11 +514,13 @@ export function computeCnsa2Readiness(
   };
 }
 
-/** Scans in-memory repository source files into deduplicated cryptographic assets (CBOM). */
-export function scanPqcFiles(files: readonly { path: string; content: string }[]): {
+export interface CbomReport {
   assets: DetectedCryptoAsset[];
   summary: PqcReadinessSummary;
-} {
+}
+
+/** Scans in-memory repository source files into deduplicated cryptographic assets (CBOM). */
+export function scanPqcFiles(files: readonly { path: string; content: string }[]): CbomReport {
   const dedup = new Map<string, DetectedCryptoAsset>();
 
   for (const file of files) {
@@ -519,6 +575,22 @@ export function scanPqcFiles(files: readonly { path: string; content: string }[]
   return { assets, summary: computeCnsa2Readiness(assets) };
 }
 
+/** Scans repository files into a CBOM and computes Mosca HNDL urgency assessment in one step. */
+export function scanPqcFilesWithHndl(
+  files: readonly { path: string; content: string }[],
+  options: { policy?: HndlPolicy; rootDir?: string; now?: Date } = {}
+): CbomReport & { hndl: HndlAssessmentReport } {
+  const cbom = scanPqcFiles(files);
+  const hndl = assessHndlExposure({
+    cbom,
+    files,
+    ...(options.policy === undefined ? {} : { policy: options.policy }),
+    ...(options.rootDir === undefined ? {} : { rootDir: options.rootDir }),
+    ...(options.now === undefined ? {} : { now: options.now }),
+  });
+  return { ...cbom, hndl };
+}
+
 /** Builds a CycloneDX 1.7 CBOM document from scanned cryptographic assets. */
 export function buildCbomDocument(options: {
   repo: string;
@@ -526,8 +598,29 @@ export function buildCbomDocument(options: {
   commitSha: string | null;
   assets: readonly DetectedCryptoAsset[];
   summary: PqcReadinessSummary;
+  hndl?: HndlSummary;
   now: Date;
 }): { document: Record<string, unknown>; digestSha256: string } {
+  const metadataProperties = [
+    { name: 'panoptes:cnsa2:readiness_score', value: String(options.summary.readinessScore) },
+    { name: 'panoptes:pqc:quantum_safe', value: String(options.summary.quantumSafe) },
+    { name: 'panoptes:pqc:hybrid_ready', value: String(options.summary.hybridReady) },
+    { name: 'panoptes:pqc:vulnerable_2030', value: String(options.summary.vulnerable2030) },
+    { name: 'panoptes:pqc:deprecated_now', value: String(options.summary.deprecatedNow) },
+    ...(options.hndl === undefined
+      ? []
+      : [
+          { name: 'panoptes:hndl:posture', value: options.hndl.posture },
+          { name: 'panoptes:hndl:immediate', value: String(options.hndl.immediateHndl) },
+          { name: 'panoptes:hndl:urgent', value: String(options.hndl.urgentMigration) },
+          { name: 'panoptes:hndl:plan_transition', value: String(options.hndl.planTransition) },
+          {
+            name: 'panoptes:hndl:noise_suppressed',
+            value: String(options.hndl.noiseSuppressedCount),
+          },
+          { name: 'panoptes:hndl:readiness_score', value: String(options.hndl.hndlReadinessScore) },
+        ]),
+  ];
   const document: Record<string, unknown> = {
     $schema: 'http://cyclonedx.org/schema/bom-1.7.schema.json',
     bomFormat: 'CycloneDX',
@@ -545,13 +638,7 @@ export function buildCbomDocument(options: {
         name: options.repo,
         version: options.commitSha ?? options.branch,
       },
-      properties: [
-        { name: 'panoptes:cnsa2:readiness_score', value: String(options.summary.readinessScore) },
-        { name: 'panoptes:pqc:quantum_safe', value: String(options.summary.quantumSafe) },
-        { name: 'panoptes:pqc:hybrid_ready', value: String(options.summary.hybridReady) },
-        { name: 'panoptes:pqc:vulnerable_2030', value: String(options.summary.vulnerable2030) },
-        { name: 'panoptes:pqc:deprecated_now', value: String(options.summary.deprecatedNow) },
-      ],
+      properties: metadataProperties,
     },
     components: options.assets.map((asset, index) => ({
       type: 'cryptographic-asset',
@@ -634,11 +721,26 @@ export function pqcScan(config: PqcScanConfig): JobHandler {
       await ctx.heartbeat();
 
       const files: { path: string; content: string }[] = [];
+      const hndlContextFiles: { path: string; content: string }[] = [];
+      let repoHndlPolicy: HndlPolicy | undefined;
       for (const rel of written.paths) {
-        if (!isPqcScannablePath(rel)) continue;
+        const lowerRel = rel.toLowerCase();
+        const isPolicy = rel === HNDL_POLICY_FILENAME;
+        const isSql = lowerRel.endsWith('.sql');
+        const isScannable = isPqcScannablePath(rel);
+        if (!isScannable && !isSql && !isPolicy) continue;
         try {
           const content = await readFile(path.join(tree, rel), 'utf8');
-          files.push({ path: rel, content });
+          if (isPolicy) {
+            try {
+              repoHndlPolicy = parseHndlPolicyText(content);
+            } catch {
+              // Ignore malformed untrusted policy file in background scan and use defaults.
+            }
+            continue;
+          }
+          if (isScannable) files.push({ path: rel, content });
+          hndlContextFiles.push({ path: rel, content });
         } catch {
           // Skip unreadable file.
         }
@@ -646,12 +748,19 @@ export function pqcScan(config: PqcScanConfig): JobHandler {
 
       const { assets, summary } = scanPqcFiles(files);
       const at = now();
+      const hndlReport = assessHndlExposure({
+        cbom: { assets, summary },
+        files: hndlContextFiles,
+        ...(repoHndlPolicy === undefined ? {} : { policy: repoHndlPolicy }),
+        now: at,
+      });
       const cbom = buildCbomDocument({
         repo: repo.name,
         branch,
         commitSha: fetched.commit,
         assets,
         summary,
+        hndl: hndlReport.summary,
         now: at,
       });
 
@@ -767,6 +876,11 @@ export function pqcScan(config: PqcScanConfig): JobHandler {
             hybrid_ready: summary.hybridReady,
             vulnerable_2030: summary.vulnerable2030,
             deprecated_now: summary.deprecatedNow,
+            hndl_immediate: hndlReport.summary.immediateHndl,
+            hndl_urgent: hndlReport.summary.urgentMigration,
+            hndl_plan_transition: hndlReport.summary.planTransition,
+            hndl_noise_suppressed: hndlReport.summary.noiseSuppressedCount,
+            hndl_readiness_score: hndlReport.summary.hndlReadinessScore,
           },
           document: cbom.document,
           createdAt: at,
@@ -780,6 +894,11 @@ export function pqcScan(config: PqcScanConfig): JobHandler {
         vulnerable_2030: summary.vulnerable2030,
         deprecated_now: summary.deprecatedNow,
         readiness_score: summary.readinessScore,
+        hndl_immediate: hndlReport.summary.immediateHndl,
+        hndl_urgent: hndlReport.summary.urgentMigration,
+        hndl_plan_transition: hndlReport.summary.planTransition,
+        hndl_noise_suppressed: hndlReport.summary.noiseSuppressedCount,
+        hndl_readiness_score: hndlReport.summary.hndlReadinessScore,
         findings_created: findingsCreated,
         findings_closed: findingsClosed,
       };

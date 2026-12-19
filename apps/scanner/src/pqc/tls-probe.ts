@@ -19,6 +19,7 @@ import {
   validateExternalUrl,
 } from '../parity/net.js';
 import { readPayload } from '../payload.js';
+import { assessHndlExposure, type HndlAssetAssessment, type HndlPolicy } from './hndl.js';
 
 export const PQC_TLS_PROBE_TIMEOUT_MS = 10_000;
 
@@ -82,6 +83,10 @@ export interface TlsPqcEvaluation {
   keyExchangeCode: number | null;
   cnsa2Verdict: PqcTlsVerdict;
   issues: TlsPqcIssue[];
+}
+
+export interface TlsProbeResult extends TlsHandshakeReading {
+  evaluation: TlsPqcEvaluation;
 }
 
 export function lookupKeyExchangeCode(group: string | null): number | null {
@@ -171,6 +176,31 @@ export function evaluateTlsHandshake(reading: TlsHandshakeReading): TlsPqcEvalua
     cnsa2Verdict: verdict,
     issues,
   };
+}
+
+/** Evaluates a TLS handshake reading for CNSA 2.0 readiness and Mosca HNDL urgency. */
+export function evaluateTlsHandshakeWithHndl(
+  reading: TlsHandshakeReading,
+  options: { policy?: HndlPolicy; endpointContext?: string; now?: Date } = {}
+): { evaluation: TlsPqcEvaluation; hndl: HndlAssetAssessment | null } {
+  const evaluation = evaluateTlsHandshake(reading);
+  if (evaluation.cnsa2Verdict === 'error') {
+    return { evaluation, hndl: null };
+  }
+  const report = assessHndlExposure({
+    tlsProbes: [
+      {
+        reading,
+        evaluation,
+        ...(options.endpointContext === undefined
+          ? {}
+          : { endpointContext: options.endpointContext }),
+      },
+    ],
+    ...(options.policy === undefined ? {} : { policy: options.policy }),
+    ...(options.now === undefined ? {} : { now: options.now }),
+  });
+  return { evaluation, hndl: report.assessments[0] ?? null };
 }
 
 function connectTlsOnce(options: {
@@ -422,6 +452,11 @@ export function pqcTlsProbe(config: PqcTlsProbeConfig): JobHandler {
 
     const evaluation = evaluateTlsHandshake(reading);
     const at = now();
+    const hndlAssessment =
+      evaluation.cnsa2Verdict === 'error'
+        ? null
+        : (assessHndlExposure({ tlsProbes: [{ reading, evaluation }], now: at }).assessments[0] ??
+          null);
     const assetKey = `domain:${hostname}`;
     let findingsCreated = 0;
     let findingsClosed = 0;
@@ -474,6 +509,14 @@ export function pqcTlsProbe(config: PqcTlsProbeConfig): JobHandler {
                 key_exchange_code: evaluation.keyExchangeCode,
                 pqc_hybrid_negotiated: evaluation.pqcHybridNegotiated,
                 cnsa2_verdict: evaluation.cnsa2Verdict,
+                ...(hndlAssessment === null
+                  ? {}
+                  : {
+                      hndl_tier: hndlAssessment.tier,
+                      hndl_urgency_score: hndlAssessment.urgencyScore,
+                      hndl_mosca_margin_years: hndlAssessment.mosca.moscaMarginYears,
+                      hndl_data_classification: hndlAssessment.dataClassification,
+                    }),
               },
               description: cutText(issue.description, 10_000),
               remediation: cutText(issue.remediation, 10_000),
