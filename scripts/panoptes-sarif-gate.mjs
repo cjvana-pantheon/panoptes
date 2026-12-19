@@ -894,7 +894,7 @@ export function evaluateGate(findings, failOn = 'high') {
   };
 }
 
-export function formatSummaryTable(gate, engineStatuses = []) {
+export function formatSummaryTable(gate, engineStatuses = [], attackDelta = null) {
   const lines = [
     'Panoptes Security Gate Summary',
     '------------------------------',
@@ -915,13 +915,90 @@ export function formatSummaryTable(gate, engineStatuses = []) {
       lines.push(`${row.engine.padEnd(12)} | ${row.status.padEnd(8)} | ${row.findings}`);
     }
   }
+  if (attackDelta && attackDelta.status === 'executed') {
+    const signedRisk =
+      attackDelta.netRiskDelta > 0 ? `+${attackDelta.netRiskDelta}` : `${attackDelta.netRiskDelta}`;
+    lines.push(
+      '',
+      'Pre-Merge Attack-Path Delta',
+      '---------------------------',
+      `Verdict             : ${String(attackDelta.verdict).toUpperCase()}`,
+      `New Attack Paths    : ${attackDelta.newPathCount}`,
+      `Shortened Paths     : ${attackDelta.shortenedPathCount}`,
+      `Elevated Paths      : ${attackDelta.elevatedPathCount}`,
+      `New Toxic Combos    : ${attackDelta.newToxicCombinationCount}`,
+      `New Crown Jewels    : ${attackDelta.newlyReachableCrownJewelCount}`,
+      `Removed / Hardened  : ${attackDelta.removedPathCount + attackDelta.hardenedPathCount}`,
+      `Net Risk Delta      : ${signedRisk}`
+    );
+    if (Array.isArray(attackDelta.blockingReasons) && attackDelta.blockingReasons.length > 0) {
+      lines.push(`Gate Blockers       : ${attackDelta.blockingReasons.join('; ')}`);
+    }
+  }
+  return lines.join('\n');
+}
+
+export function formatAttackDeltaMarkdownSection(attackDelta) {
+  if (!attackDelta || attackDelta.status !== 'executed') return '';
+  const signed = (n) => (n > 0 ? `+${n}` : `${n}`);
+  const lines = [
+    '',
+    '### Pre-Merge Attack-Path Delta',
+    '',
+    `- **Delta verdict:** \`${String(attackDelta.verdict).toUpperCase()}\``,
+    `- **Attack-delta gate:** ${attackDelta.passed ? 'Pass' : 'Fail'}`,
+    '',
+    '| Blast-Radius Metric | Count / Delta |',
+    '| ------------------- | ------------- |',
+    `| Newly reachable crown jewels | ${attackDelta.newlyReachableCrownJewelCount} |`,
+    `| New attack paths | ${attackDelta.newPathCount} |`,
+    `| Shortened / weakened paths | ${attackDelta.shortenedPathCount} |`,
+    `| Elevated-risk paths | ${attackDelta.elevatedPathCount} |`,
+    `| New toxic combinations | ${attackDelta.newToxicCombinationCount} |`,
+    `| Removed / hardened paths | ${attackDelta.removedPathCount + attackDelta.hardenedPathCount} |`,
+    `| Net risk delta | ${signed(attackDelta.netRiskDelta)} |`,
+  ];
+
+  if (Array.isArray(attackDelta.blockingReasons) && attackDelta.blockingReasons.length > 0) {
+    lines.push('', '**Blocking reasons:**');
+    for (const reason of attackDelta.blockingReasons) {
+      lines.push(`- ${redactSecretsInText(String(reason))}`);
+    }
+  }
+
+  if (Array.isArray(attackDelta.newChains) && attackDelta.newChains.length > 0) {
+    lines.push('', '#### Newly Introduced Attack Paths', '');
+    for (const chain of attackDelta.newChains.slice(0, 10)) {
+      lines.push(
+        `- **[${String(chain.severity).toUpperCase()} | risk ${chain.riskScore}/100]** \`${redactSecretsInText(chain.asciiChain)}\``
+      );
+    }
+  }
+
+  if (Array.isArray(attackDelta.toxicCombinations) && attackDelta.toxicCombinations.length > 0) {
+    lines.push(
+      '',
+      '#### New Multi-Layer Toxic Combinations',
+      '',
+      '| Rule | Severity | Attack Chain |',
+      '| ---- | -------- | ------------ |'
+    );
+    for (const tc of attackDelta.toxicCombinations.slice(0, 10)) {
+      const safeChain = redactSecretsInText(tc.asciiChain).replaceAll('|', '\\|');
+      lines.push(
+        `| \`${redactSecretsInText(tc.ruleId)}\` | **${String(tc.severity).toUpperCase()}** | \`${safeChain}\` |`
+      );
+    }
+  }
+
   return lines.join('\n');
 }
 
 export function formatMarkdownSummary(
   gate,
   engineStatuses = [],
-  sarifPath = 'panoptes-results.sarif'
+  sarifPath = 'panoptes-results.sarif',
+  attackDelta = null
 ) {
   const lines = [
     '## Panoptes Security Gate',
@@ -944,7 +1021,281 @@ export function formatMarkdownSummary(
       lines.push(`| ${row.engine} | ${row.status} | ${row.findings} |`);
     }
   }
+  const deltaSection = formatAttackDeltaMarkdownSection(attackDelta);
+  if (deltaSection) {
+    lines.push(deltaSection);
+  }
   return `${lines.join('\n')}\n`;
+}
+
+/**
+ * Parse and normalize a Pre-Merge Attack-Path Delta JSON report into redacted SARIF findings
+ * and structured blast-radius counts with zero external dependencies.
+ */
+export function parseAttackDeltaReport(rawDocument, rootDir = '') {
+  if (!isObject(rawDocument)) {
+    throw new Error('Invalid --attack-delta JSON: expected an object.');
+  }
+  const blast = isObject(rawDocument.blastRadiusDelta) ? rawDocument.blastRadiusDelta : {};
+  const rawNewPaths = Array.isArray(rawDocument.newPaths) ? rawDocument.newPaths : [];
+  const rawShortened = Array.isArray(rawDocument.shortenedPaths) ? rawDocument.shortenedPaths : [];
+  const rawElevated = Array.isArray(rawDocument.elevatedPaths) ? rawDocument.elevatedPaths : [];
+  const rawRemoved = Array.isArray(rawDocument.removedPaths) ? rawDocument.removedPaths : [];
+  const rawHardened = Array.isArray(rawDocument.hardenedPaths) ? rawDocument.hardenedPaths : [];
+  const rawToxics = Array.isArray(rawDocument.newToxicCombinations)
+    ? rawDocument.newToxicCombinations
+    : [];
+  const rawResolvedToxics = Array.isArray(rawDocument.resolvedToxicCombinations)
+    ? rawDocument.resolvedToxicCombinations
+    : [];
+
+  const nonNegInt = (val, fallback) => {
+    const num = Number(val);
+    return Number.isInteger(num) && num >= 0 ? num : fallback;
+  };
+  const signedInt = (val, fallback = 0) => {
+    const num = Number(val);
+    return Number.isInteger(num) ? num : fallback;
+  };
+
+  const rawVerdict =
+    typeof rawDocument.verdict === 'string' ? rawDocument.verdict.toLowerCase() : '';
+  const verdict = ['block', 'warn', 'pass', 'improved'].includes(rawVerdict)
+    ? rawVerdict
+    : rawNewPaths.length > 0 || rawToxics.length > 0
+      ? 'block'
+      : rawShortened.length > 0 || rawElevated.length > 0
+        ? 'warn'
+        : rawRemoved.length > 0 || rawHardened.length > 0 || rawResolvedToxics.length > 0
+          ? 'improved'
+          : 'pass';
+
+  const findings = [];
+  const newChains = [];
+  const toxicCombinations = [];
+
+  for (const item of rawNewPaths) {
+    if (!isObject(item)) continue;
+    const severity = normalizeSeverity(item.severity, 'high');
+    const source = isObject(item.primarySource) ? item.primarySource : {};
+    const path = normalizeRelativePath(source.path ?? 'repository', rootDir);
+    const startLine = positiveLine(source.line);
+    const asciiChain = boundText(
+      typeof item.asciiChain === 'string' && item.asciiChain.trim()
+        ? item.asciiChain
+        : `${String(item.entrypointId ?? 'entrypoint')} -> ${String(item.crownJewelId ?? 'crown-jewel')}`,
+      500
+    );
+    const riskScore = nonNegInt(item.pathRiskScore, 75);
+    const pathId = typeof item.pathId === 'string' && item.pathId ? item.pathId : asciiChain;
+    newChains.push({ severity, riskScore, asciiChain, pathId });
+    findings.push({
+      engine: 'attack-delta',
+      ruleId: 'panoptes-attack-delta:new-attack-path',
+      severity,
+      path,
+      startLine,
+      endLine: startLine,
+      title: boundText(`New attack path (risk ${riskScore}/100) in ${path}`, 240),
+      message: boundText(
+        `New attack path introduced (risk ${riskScore}/100, hops ${nonNegInt(item.hopCount, 1)}, barrier ${nonNegInt(item.totalBarrier, 0)}): ${asciiChain}`
+      ),
+      remediation:
+        'Break the newly introduced graph edge or enforce authentication, MFA, and least-privilege access before merging.',
+      dedupKey: `attack-delta:new-path:${pathId}`,
+    });
+  }
+
+  let blockingShortenedPathCount = 0;
+  for (const item of rawShortened) {
+    if (!isObject(item)) continue;
+    const cand = isObject(item.candidatePath) ? item.candidatePath : {};
+    const severity = normalizeSeverity(cand.severity ?? item.severity, 'high');
+    const source = isObject(cand.primarySource) ? cand.primarySource : {};
+    const path = normalizeRelativePath(source.path ?? 'repository', rootDir);
+    const startLine = positiveLine(source.line);
+    const asciiChain = boundText(
+      typeof cand.asciiChain === 'string' && cand.asciiChain.trim()
+        ? cand.asciiChain
+        : `${String(item.entrypointId ?? 'entrypoint')} -> ${String(item.crownJewelId ?? 'crown-jewel')}`,
+      500
+    );
+    const candidateBarrier = nonNegInt(item.candidateBarrier, 0);
+    if (candidateBarrier === 0 && (severity === 'critical' || severity === 'high')) {
+      blockingShortenedPathCount += 1;
+    }
+    const reason = boundText(
+      typeof item.reason === 'string' && item.reason.trim()
+        ? item.reason
+        : 'Defensive barrier or hop count decreased',
+      240
+    );
+    const pathId = typeof item.pathId === 'string' && item.pathId ? item.pathId : asciiChain;
+    findings.push({
+      engine: 'attack-delta',
+      ruleId: 'panoptes-attack-delta:shortened-attack-path',
+      severity,
+      path,
+      startLine,
+      endLine: startLine,
+      title: boundText(`Shortened attack path in ${path}`, 240),
+      message: boundText(`Shortened attack path (${reason}): ${asciiChain}`),
+      remediation:
+        'Restore removed authentication/MFA middleware or remove the shortcut trust edge.',
+      dedupKey: `attack-delta:shortened:${pathId}:${candidateBarrier}`,
+    });
+  }
+
+  for (const item of rawElevated) {
+    if (!isObject(item)) continue;
+    const cand = isObject(item.candidatePath) ? item.candidatePath : {};
+    const severity = normalizeSeverity(cand.severity ?? item.severity, 'medium');
+    const source = isObject(cand.primarySource) ? cand.primarySource : {};
+    const path = normalizeRelativePath(source.path ?? 'repository', rootDir);
+    const startLine = positiveLine(source.line);
+    const asciiChain = boundText(
+      typeof cand.asciiChain === 'string' && cand.asciiChain.trim()
+        ? cand.asciiChain
+        : `${String(item.entrypointId ?? 'entrypoint')} -> ${String(item.crownJewelId ?? 'crown-jewel')}`,
+      500
+    );
+    const reason = boundText(
+      typeof item.reason === 'string' && item.reason.trim()
+        ? item.reason
+        : 'Attack-path risk score increased',
+      240
+    );
+    const pathId = typeof item.pathId === 'string' && item.pathId ? item.pathId : asciiChain;
+    findings.push({
+      engine: 'attack-delta',
+      ruleId: 'panoptes-attack-delta:elevated-attack-path',
+      severity,
+      path,
+      startLine,
+      endLine: startLine,
+      title: boundText(`Elevated attack path risk in ${path}`, 240),
+      message: boundText(`Elevated attack path (${reason}): ${asciiChain}`),
+      remediation: 'Patch vulnerable dependencies or reduce privileges along this reachable path.',
+      dedupKey: `attack-delta:elevated:${pathId}`,
+    });
+  }
+
+  for (const item of rawToxics) {
+    if (!isObject(item) || typeof item.ruleId !== 'string') continue;
+    const severity = normalizeSeverity(item.severity, 'critical');
+    const source = isObject(item.source) ? item.source : {};
+    const path = normalizeRelativePath(source.path ?? 'repository', rootDir);
+    const startLine = positiveLine(source.line);
+    const ruleSegment = sanitizeRuleSegment(item.ruleId);
+    const ruleId = formatRuleId('panoptes-attack-delta:toxic', ruleSegment);
+    const asciiChain = boundText(
+      typeof item.asciiChain === 'string' && item.asciiChain.trim() ? item.asciiChain : ruleSegment,
+      500
+    );
+    const title = boundText(
+      typeof item.title === 'string' && item.title.trim()
+        ? item.title
+        : `Toxic combination ${ruleSegment}`,
+      240
+    );
+    const remediation = boundText(
+      typeof item.remediation === 'string' && item.remediation.trim()
+        ? item.remediation
+        : 'Eliminate one or more layers of this toxic combination before merging.',
+      500
+    );
+    const findingId =
+      typeof item.findingId === 'string' && item.findingId
+        ? item.findingId
+        : `${ruleSegment}:${asciiChain}`;
+    toxicCombinations.push({ ruleId: item.ruleId, severity, title, asciiChain, findingId });
+    findings.push({
+      engine: 'attack-delta',
+      ruleId,
+      severity,
+      path,
+      startLine,
+      endLine: startLine,
+      title,
+      message: boundText(`Toxic combination (${item.ruleId}): ${title} -- ${asciiChain}`),
+      remediation,
+      dedupKey: `attack-delta:toxic:${findingId}`,
+    });
+  }
+
+  const summary = {
+    status: 'executed',
+    verdict,
+    newPathCount: nonNegInt(blast.newPathCount, rawNewPaths.length),
+    shortenedPathCount: nonNegInt(blast.shortenedPathCount, rawShortened.length),
+    blockingShortenedPathCount,
+    elevatedPathCount: nonNegInt(blast.elevatedPathCount, rawElevated.length),
+    removedPathCount: nonNegInt(blast.removedPathCount, rawRemoved.length),
+    hardenedPathCount: nonNegInt(blast.hardenedPathCount, rawHardened.length),
+    newToxicCombinationCount: nonNegInt(blast.newToxicCombinationCount, rawToxics.length),
+    resolvedToxicCombinationCount: nonNegInt(
+      blast.resolvedToxicCombinationCount,
+      rawResolvedToxics.length
+    ),
+    newlyReachableCrownJewelCount: nonNegInt(
+      blast.newlyReachableCrownJewelCount,
+      Array.isArray(blast.newlyReachableCrownJewels) ? blast.newlyReachableCrownJewels.length : 0
+    ),
+    netRiskDelta: signedInt(blast.netRiskDelta, 0),
+    newChains,
+    toxicCombinations,
+  };
+
+  return { summary, findings };
+}
+
+/**
+ * Evaluate attack-path delta gating policies (`--fail-on-new-attack-paths` and
+ * `--fail-on-toxic-combinations`).
+ */
+export function evaluateAttackDeltaGate(
+  attackDeltaSummary,
+  { failOnNewAttackPaths = false, failOnToxicCombinations = false } = {}
+) {
+  if (!attackDeltaSummary || attackDeltaSummary.status !== 'executed') {
+    return {
+      evaluated: false,
+      passed: true,
+      blockingCount: 0,
+      blockingReasons: [],
+    };
+  }
+  const blockingReasons = [];
+  let blockingCount = 0;
+
+  if (failOnNewAttackPaths) {
+    const pathBlockers =
+      attackDeltaSummary.newPathCount + attackDeltaSummary.blockingShortenedPathCount;
+    if (pathBlockers > 0 || attackDeltaSummary.newlyReachableCrownJewelCount > 0) {
+      const effectiveCount = Math.max(
+        pathBlockers,
+        attackDeltaSummary.newlyReachableCrownJewelCount
+      );
+      blockingCount += effectiveCount;
+      blockingReasons.push(
+        `PR introduces ${attackDeltaSummary.newPathCount} new attack path(s), ${attackDeltaSummary.blockingShortenedPathCount} barrier-zero shortened path(s), and ${attackDeltaSummary.newlyReachableCrownJewelCount} newly reachable crown jewel(s)`
+      );
+    }
+  }
+
+  if (failOnToxicCombinations && attackDeltaSummary.newToxicCombinationCount > 0) {
+    blockingCount += attackDeltaSummary.newToxicCombinationCount;
+    blockingReasons.push(
+      `PR introduces ${attackDeltaSummary.newToxicCombinationCount} new multi-layer toxic combination(s)`
+    );
+  }
+
+  return {
+    evaluated: true,
+    passed: blockingReasons.length === 0,
+    blockingCount,
+    blockingReasons,
+  };
 }
 
 async function uploadReceiptToPanoptes({
@@ -1041,6 +1392,10 @@ export function usageText() {
     '  --engines <csv>          Requested engine list for executed/not_run accounting',
     '  --root <dir>             Workspace root used to relativize paths',
     '  --fail-on <level>        critical | high | medium | low | none (default: high)',
+    '  --attack-delta <file>    Optional Pre-Merge Attack-Path Delta JSON report',
+    '  --fail-on-new-attack-paths  Fail when the attack-delta report adds new attack paths',
+    '  --fail-on-toxic-combinations Fail when the attack-delta report adds new toxic combinations',
+    '  --pr-comment-out <file>  Optional path to write Markdown PR comment summary',
     '  --output <file>          Output SARIF 2.1.0 path (default: panoptes-results.sarif)',
     '  --summary-json <file>    Optional JSON gate summary output path',
     '  --github-step-summary    Append Markdown summary to $GITHUB_STEP_SUMMARY when set',
@@ -1063,6 +1418,10 @@ export function parseCliArgs(argv) {
     engines: [],
     rootDir: process.cwd(),
     failOn: 'high',
+    attackDelta: '',
+    failOnNewAttackPaths: false,
+    failOnToxicCombinations: false,
+    prCommentOut: '',
     output: 'panoptes-results.sarif',
     summaryJson: '',
     githubStepSummary: false,
@@ -1110,6 +1469,18 @@ export function parseCliArgs(argv) {
         break;
       case '--fail-on':
         options.failOn = next();
+        break;
+      case '--attack-delta':
+        options.attackDelta = next();
+        break;
+      case '--fail-on-new-attack-paths':
+        options.failOnNewAttackPaths = true;
+        break;
+      case '--fail-on-toxic-combinations':
+        options.failOnToxicCombinations = true;
+        break;
+      case '--pr-comment-out':
+        options.prCommentOut = next();
         break;
       case '--output':
         options.output = next();
@@ -1196,6 +1567,54 @@ export async function runSarifGate(options, env = process.env) {
     perEngineCounts.set(engine, (perEngineCounts.get(engine) ?? 0) + normalized.length);
   }
 
+  let attackDeltaSummary = null;
+  let attackDeltaFindings = [];
+  if (options.attackDelta) {
+    if (!existsSync(options.attackDelta)) {
+      throw new Error(`Attack-path delta report not found: ${options.attackDelta}`);
+    }
+    const deltaRawText = readFileSync(options.attackDelta, 'utf8').trim();
+    if (!deltaRawText) {
+      throw new Error(`Attack-path delta report is empty: ${options.attackDelta}`);
+    }
+    const deltaDoc = JSON.parse(deltaRawText);
+    const parsedDelta = parseAttackDeltaReport(deltaDoc, options.rootDir);
+    attackDeltaSummary = parsedDelta.summary;
+    attackDeltaFindings = parsedDelta.findings;
+  }
+
+  const attackDeltaGate = evaluateAttackDeltaGate(attackDeltaSummary, {
+    failOnNewAttackPaths: Boolean(options.failOnNewAttackPaths),
+    failOnToxicCombinations: Boolean(options.failOnToxicCombinations),
+  });
+
+  const attackDeltaState = attackDeltaSummary
+    ? {
+        ...attackDeltaSummary,
+        passed: attackDeltaGate.passed,
+        blockingCount: attackDeltaGate.blockingCount,
+        blockingReasons: attackDeltaGate.blockingReasons,
+      }
+    : {
+        status: 'not_run',
+        verdict: 'not_run',
+        passed: true,
+        blockingCount: 0,
+        blockingReasons: [],
+        newPathCount: 0,
+        shortenedPathCount: 0,
+        blockingShortenedPathCount: 0,
+        elevatedPathCount: 0,
+        removedPathCount: 0,
+        hardenedPathCount: 0,
+        newToxicCombinationCount: 0,
+        resolvedToxicCombinationCount: 0,
+        newlyReachableCrownJewelCount: 0,
+        netRiskDelta: 0,
+        newChains: [],
+        toxicCombinations: [],
+      };
+
   const allTrackedEngines = [...new Set([...requested, ...executedSet])];
   const enginesExecuted = allTrackedEngines.filter((engine) => executedSet.has(engine));
   const enginesNotRun = allTrackedEngines.filter((engine) => !executedSet.has(engine));
@@ -1204,14 +1623,44 @@ export async function runSarifGate(options, env = process.env) {
     status: executedSet.has(engine) ? 'executed' : 'not_run',
     findings: perEngineCounts.get(engine) ?? 0,
   }));
+  if (attackDeltaSummary) {
+    engineStatuses.push({
+      engine: 'attack-delta',
+      status: 'executed',
+      findings: attackDeltaFindings.length,
+    });
+  }
 
-  const { findings: deduped, duplicatesRemoved } = deduplicateFindings(rawFindings);
+  const { findings: dedupedStatic, duplicatesRemoved: staticDupes } =
+    deduplicateFindings(rawFindings);
+  const { findings: deduped, duplicatesRemoved } = deduplicateFindings([
+    ...rawFindings,
+    ...attackDeltaFindings,
+  ]);
   const sarif = buildSarifDocument(deduped, {
-    enginesRequested: requested,
-    enginesExecuted,
+    enginesRequested: attackDeltaSummary ? [...requested, 'attack-delta'] : requested,
+    enginesExecuted: attackDeltaSummary ? [...enginesExecuted, 'attack-delta'] : enginesExecuted,
     enginesNotRun,
   });
-  const gate = evaluateGate(deduped, options.failOn);
+  const staticGate = evaluateGate(dedupedStatic, options.failOn);
+  const allCounts = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
+  for (const item of deduped) {
+    allCounts[item.severity] = (allCounts[item.severity] ?? 0) + 1;
+  }
+  const combinedPassed = staticGate.passed && attackDeltaGate.passed;
+  const combinedBlockingCount = staticGate.blockingCount + attackDeltaGate.blockingCount;
+  const gate = {
+    passed: combinedPassed,
+    exitCode: combinedPassed ? 0 : 1,
+    failOn: staticGate.failOn,
+    totalCount: deduped.length,
+    blockingCount: combinedBlockingCount,
+    counts: allCounts,
+    blockingFindings: staticGate.blockingFindings,
+    duplicatesRemoved: Math.max(staticDupes, duplicatesRemoved),
+    attackDeltaPassed: attackDeltaGate.passed,
+    attackDeltaBlockingReasons: attackDeltaGate.blockingReasons,
+  };
   const sarifText = `${JSON.stringify(sarif, null, 2)}\n`;
 
   if (options.output) {
@@ -1255,6 +1704,21 @@ export async function runSarifGate(options, env = process.env) {
     counts: gate.counts,
     sarifOutput: options.output,
     engineStatuses,
+    attackDelta: {
+      status: attackDeltaState.status,
+      verdict: attackDeltaState.verdict,
+      passed: attackDeltaState.passed,
+      newPathCount: attackDeltaState.newPathCount,
+      shortenedPathCount: attackDeltaState.shortenedPathCount,
+      elevatedPathCount: attackDeltaState.elevatedPathCount,
+      removedPathCount: attackDeltaState.removedPathCount,
+      hardenedPathCount: attackDeltaState.hardenedPathCount,
+      newToxicCombinationCount: attackDeltaState.newToxicCombinationCount,
+      resolvedToxicCombinationCount: attackDeltaState.resolvedToxicCombinationCount,
+      newlyReachableCrownJewelCount: attackDeltaState.newlyReachableCrownJewelCount,
+      netRiskDelta: attackDeltaState.netRiskDelta,
+      blockingReasons: attackDeltaState.blockingReasons,
+    },
     receiptId,
   };
 
@@ -1272,24 +1736,34 @@ export async function runSarifGate(options, env = process.env) {
       counts: summary.counts,
       sarifOutput: summary.sarifOutput,
       engineStatuses: summary.engineStatuses,
+      attackDelta: summary.attackDelta,
       receiptUploaded: receiptId !== null,
     };
     writeFileSync(options.summaryJson, `${JSON.stringify(diskSummary, null, 2)}\n`, 'utf8');
   }
 
+  const markdownSummary = formatMarkdownSummary(
+    gate,
+    engineStatuses,
+    options.output,
+    attackDeltaSummary ? attackDeltaState : null
+  );
+
+  if (options.prCommentOut) {
+    mkdirSync(dirname(resolve(options.prCommentOut)), { recursive: true });
+    writeFileSync(options.prCommentOut, markdownSummary, 'utf8');
+  }
+
   if (options.githubStepSummary && env.GITHUB_STEP_SUMMARY) {
-    appendFileSync(
-      env.GITHUB_STEP_SUMMARY,
-      formatMarkdownSummary(gate, engineStatuses, options.output),
-      'utf8'
-    );
+    appendFileSync(env.GITHUB_STEP_SUMMARY, markdownSummary, 'utf8');
   }
 
   return {
     sarif,
     gate,
     summary,
-    table: formatSummaryTable(gate, engineStatuses),
+    markdownSummary,
+    table: formatSummaryTable(gate, engineStatuses, attackDeltaSummary ? attackDeltaState : null),
   };
 }
 

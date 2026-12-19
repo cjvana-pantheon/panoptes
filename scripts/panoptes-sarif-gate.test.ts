@@ -39,6 +39,9 @@ describe('Panoptes SARIF 2.1.0 PR Gate', () => {
     expect(parsed.inputs['upload-sarif']?.default).toBe('true');
     expect(parsed.inputs['panoptes-url']).toBeDefined();
     expect(parsed.inputs['panoptes-token']).toBeDefined();
+    expect(parsed.inputs['attack-delta-path']?.default).toBe('');
+    expect(parsed.inputs['fail-on-new-attack-paths']?.default).toBe('false');
+    expect(parsed.inputs['fail-on-toxic-combinations']?.default).toBe('false');
 
     const uploadStep = parsed.runs.steps.find((step) =>
       step.uses?.startsWith('github/codeql-action/upload-sarif@')
@@ -556,9 +559,145 @@ describe('Panoptes SARIF 2.1.0 PR Gate', () => {
       const writtenSummary = JSON.parse(readFileSync(summaryOut, 'utf8')) as {
         gateResult: string;
         totalCount: number;
+        attackDelta: { status: string; verdict: string };
       };
       expect(writtenSummary.gateResult).toBe('pass');
       expect(writtenSummary.totalCount).toBe(0);
+      expect(writtenSummary.attackDelta.status).toBe('not_run');
+      expect(writtenSummary.attackDelta.verdict).toBe('not_run');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('gates pull requests on new attack paths and toxic combinations and renders Markdown step summary', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'panoptes-sarif-delta-'));
+    try {
+      const deltaFile = join(dir, 'delta.json');
+      const sarifOut = join(dir, 'out.sarif');
+      const stepSummary = join(dir, 'step.md');
+      const prComment = join(dir, 'comment.md');
+
+      writeFileSync(
+        deltaFile,
+        JSON.stringify({
+          schemaVersion: '1.0.0',
+          verdict: 'block',
+          blastRadiusDelta: {
+            baselineReachableCrownJewels: 0,
+            candidateReachableCrownJewels: 1,
+            newlyReachableCrownJewels: ['datastore:prod-ledger-db'],
+            newlyProtectedCrownJewels: [],
+            newlyReachableCrownJewelCount: 1,
+            netCrownJewelDelta: 1,
+            baselineMaxPathRisk: 0,
+            candidateMaxPathRisk: 92,
+            baselineTotalRiskScore: 0,
+            candidateTotalRiskScore: 92,
+            netRiskDelta: 92,
+            newPathCount: 1,
+            shortenedPathCount: 0,
+            elevatedPathCount: 0,
+            removedPathCount: 0,
+            hardenedPathCount: 0,
+            newToxicCombinationCount: 1,
+            resolvedToxicCombinationCount: 0,
+          },
+          newPaths: [
+            {
+              pathId: 'a'.repeat(64),
+              entrypointId: 'entrypoint:internet',
+              crownJewelId: 'datastore:prod-ledger-db',
+              hopCount: 3,
+              totalBarrier: 0,
+              pathRiskScore: 92,
+              severity: 'critical',
+              asciiChain:
+                'Internet -> [Ingress /api/export (no auth)] -> [svc-billing] -> [Crown Jewel: prod-ledger-db]',
+              primarySource: { path: '/work/infra/ingress.yaml', line: 14 },
+            },
+          ],
+          shortenedPaths: [],
+          elevatedPaths: [],
+          removedPaths: [],
+          hardenedPaths: [],
+          newToxicCombinations: [
+            {
+              findingId: 'b'.repeat(64),
+              ruleId: 'public-unauth-to-crown-jewel',
+              severity: 'critical',
+              title: 'Internet-exposed unauthenticated path to crown jewel',
+              remediation: `Enforce auth (never leak ${SYNTHETIC_GH_TOKEN})`,
+              asciiChain:
+                'Internet -> [Ingress /api/export (no auth)] -> [Crown Jewel: prod-ledger-db]',
+              source: { path: '/work/infra/ingress.yaml', line: 14 },
+            },
+          ],
+          resolvedToxicCombinations: [],
+        }),
+        'utf8'
+      );
+
+      // Fail when --fail-on-new-attack-paths is set (even with --fail-on none)
+      const failOpts = parseCliArgs([
+        '--attack-delta',
+        deltaFile,
+        '--root',
+        '/work',
+        '--fail-on',
+        'none',
+        '--fail-on-new-attack-paths',
+        '--fail-on-toxic-combinations',
+        '--output',
+        sarifOut,
+        '--pr-comment-out',
+        prComment,
+        '--github-step-summary',
+      ]);
+      const failResult = await runSarifGate(failOpts, { GITHUB_STEP_SUMMARY: stepSummary });
+      expect(failResult.gate.passed).toBe(false);
+      expect(failResult.gate.exitCode).toBe(1);
+      expect(failResult.summary.attackDelta.verdict).toBe('block');
+      expect(failResult.summary.attackDelta.newPathCount).toBe(1);
+      expect(failResult.summary.attackDelta.newToxicCombinationCount).toBe(1);
+      expect(failResult.summary.attackDelta.blockingReasons).toHaveLength(2);
+
+      // Verify SARIF redaction and intake compatibility
+      const sarifText = readFileSync(sarifOut, 'utf8');
+      expect(sarifText).not.toContain(SYNTHETIC_GH_TOKEN);
+      const inspected = inspectDocument(
+        reportInput.parse({
+          repository: 'demo/api-service',
+          workspace: '.',
+          branch: 'feat/export',
+          commit_sha: 'c'.repeat(40),
+          report: sarifText,
+        })
+      );
+      expect(inspected.summary.format).toBe('sarif');
+      expect(inspected.summary.count).toBe(2);
+
+      // Verify Markdown summary rendered cleanly to both step summary and PR comment
+      const stepText = readFileSync(stepSummary, 'utf8');
+      const commentText = readFileSync(prComment, 'utf8');
+      expect(stepText).toContain('### Pre-Merge Attack-Path Delta');
+      expect(stepText).toContain('public-unauth-to-crown-jewel');
+      expect(stepText).toContain('Ingress /api/export');
+      expect(commentText).toContain('Newly reachable crown jewels | 1');
+
+      // Missing attack-delta file must fail explicitly instead of silently passing
+      await expect(
+        runSarifGate(
+          parseCliArgs([
+            '--attack-delta',
+            join(dir, 'does-not-exist.json'),
+            '--fail-on-new-attack-paths',
+            '--output',
+            sarifOut,
+          ]),
+          {}
+        )
+      ).rejects.toThrow(/Attack-path delta report not found/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
