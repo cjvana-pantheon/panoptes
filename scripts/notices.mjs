@@ -14,7 +14,7 @@ const read = (directory, file) =>
   readFileSync(join(directory, file), 'utf8').replace(/\r\n/g, '\n').trim();
 // These openai/codex release tags ship identical notices. Check both files
 // against the tag before extending this list, including on a rollback.
-const reviewed = new Set(['0.162.0', '0.175.0', '0.177.1']);
+const reviewed = new Set(['0.162.0', '0.175.0', '0.177.1', '0.178.0']);
 const codex = '@openai/codex';
 const platform = process.platform + '-' + process.arch;
 const nativeName = codex + '-' + platform;
