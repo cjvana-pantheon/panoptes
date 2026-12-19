@@ -28,7 +28,7 @@ async function failure(work: Promise<unknown>): Promise<unknown> {
 describe('the file reader thread', () => {
   it('answers what the parsers answer in place', async () => {
     reader = fileReader({ signal: new AbortController().signal });
-    const lock = readFileSync(`${FIXTURES}package-lock.json`, 'utf8');
+    const lock = readFileSync(`${FIXTURES}package-lock.json.fixture`, 'utf8');
     expect(await reader.items('apps/web/package-lock.json', lock)).toEqual(
       cleanItems(parsePackageLock(lock))
     );

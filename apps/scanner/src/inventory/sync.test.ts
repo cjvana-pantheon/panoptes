@@ -150,18 +150,21 @@ async function receipts(owner: Sql): Promise<z.output<typeof receiptRow>[]> {
 describe('inventory.sync', () => {
   it('reads a branch, stores its inventory and files one receipt per workspace as the scanner', () =>
     withRuntimeTestDb(async (db, owner) => {
-      cpSync(path.join(FIXTURES, 'package-lock.json'), path.join(origin, 'package-lock.json'));
+      cpSync(
+        path.join(FIXTURES, 'package-lock.json.fixture'),
+        path.join(origin, 'package-lock.json')
+      );
       mkdirSync(path.join(origin, 'apps/web'), { recursive: true });
       cpSync(
-        path.join(FIXTURES, 'package-lock.json'),
+        path.join(FIXTURES, 'package-lock.json.fixture'),
         path.join(origin, 'apps/web/package-lock.json')
       );
       mkdirSync(path.join(origin, '.github/workflows'), { recursive: true });
       cpSync(
-        path.join(FIXTURES, 'workflows/ci.yml'),
+        path.join(FIXTURES, 'workflows/ci.yml.fixture'),
         path.join(origin, '.github/workflows/ci.yml')
       );
-      cpSync(path.join(FIXTURES, 'Dockerfile'), path.join(origin, 'Dockerfile'));
+      cpSync(path.join(FIXTURES, 'Dockerfile.fixture'), path.join(origin, 'Dockerfile'));
       const first = commit('first');
       await watch(db);
 
