@@ -43,6 +43,14 @@ export function kingfisherArgs(options: { targetDir: string; reportPath: string 
   ];
 }
 
+const entropyField = z.union([z.number(), z.string()]).optional();
+
+function parseEntropy(raw: number | string | undefined): number | null {
+  if (raw === undefined) return null;
+  const num = typeof raw === 'number' ? raw : Number(raw);
+  return Number.isFinite(num) ? Math.round(num * 100) / 100 : null;
+}
+
 const kingfisherMatchSchema = z.object({
   rule: z
     .object({
@@ -57,7 +65,7 @@ const kingfisherMatchSchema = z.object({
     .object({
       snippet: z.string().optional(),
       secret: z.string().optional(),
-      entropy: z.number().optional(),
+      entropy: entropyField,
       path: z.string().optional(),
       line: z.number().int().min(0).optional(),
       end_line: z.number().int().min(0).optional(),
@@ -70,7 +78,7 @@ const kingfisherMatchSchema = z.object({
   end_line: z.number().int().min(0).optional(),
   secret: z.string().optional(),
   match: z.string().optional(),
-  entropy: z.number().optional(),
+  entropy: entropyField,
 });
 
 export interface ParsedKingfisherReport {
@@ -113,7 +121,7 @@ export function parseKingfisherReport(
     const data = parsed.data;
     const rawRule = data.rule?.id ?? data.rule_id;
     const rawPath = data.finding?.path ?? data.path ?? data.file;
-    const rawSecret = data.finding?.secret ?? data.secret ?? data.match;
+    const rawSecret = data.finding?.secret ?? data.finding?.snippet ?? data.secret ?? data.match;
     if (
       rawRule === undefined ||
       rawPath === undefined ||
@@ -152,8 +160,7 @@ export function parseKingfisherReport(
 
     const startLine = Math.max(1, data.finding?.line ?? data.start_line ?? data.line ?? 1);
     const endLine = Math.max(startLine, data.finding?.end_line ?? data.end_line ?? startLine);
-    const entropyRaw = data.finding?.entropy ?? data.entropy;
-    const entropy = entropyRaw === undefined ? null : Math.round(entropyRaw * 100) / 100;
+    const entropy = parseEntropy(data.finding?.entropy ?? data.entropy);
     const redacted = `${prefix}#${length}`;
     const occKey = `${suffix}\0${relative}\0${digest.slice(0, 16)}`;
     const occ = occurrences.get(occKey) ?? 0;

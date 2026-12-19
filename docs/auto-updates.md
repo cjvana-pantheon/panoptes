@@ -6,14 +6,19 @@ Auto-updates are opt-in and off by default. Every run is single-flight locked, v
 
 ## Channels and immutable digests
 
-Panoptes publishes multi-arch (`linux/amd64` and `linux/arm64`) OCI images from [the GHCR release workflow](../.github/workflows/release-ghcr.yml):
+Panoptes publishes multi-arch (`linux/amd64` and `linux/arm64`) OCI images from [the GHCR release workflow](../.github/workflows/release-ghcr.yml) and [the nightly qualification workflow](../.github/workflows/nightly.yml):
 
-| Channel or tag | Published on        | Intended audience                                              |
-| -------------- | ------------------- | -------------------------------------------------------------- |
-| `latest`       | Stable `vX.Y.Z` tag | Production self-hosted servers tracking reviewed releases.     |
-| `vX.Y`         | Stable `vX.Y.Z` tag | Installations pinning a minor release line.                    |
-| `vX.Y.Z`       | Stable `vX.Y.Z` tag | Installations pinned to one exact release with `--pin vX.Y.Z`. |
-| `main`         | Push to `main`      | Staging or QA hosts tracking verified `main` builds.           |
+| Channel or tag                 | Published on                         | Intended audience                                                                                        |
+| ------------------------------ | ------------------------------------ | -------------------------------------------------------------------------------------------------------- |
+| `latest`                       | Stable `vX.Y.Z` tag                  | Production self-hosted servers tracking reviewed releases.                                               |
+| `vX.Y`                         | Stable `vX.Y.Z` tag                  | Installations pinning a minor release line.                                                              |
+| `vX.Y.Z`                       | Stable `vX.Y.Z` tag                  | Installations pinned to one exact release with `--pin vX.Y.Z`.                                           |
+| `main`                         | Push to `main`                       | Staging or production hosts tracking human-reviewed `main` builds (including merged nightly promotions). |
+| `nightly` / `nightly-YYYYMMDD` | Daily (`06:00 UTC`) & `nightly` push | Pre-release qualification channel built against fresh upstream scanner releases and verified end-to-end. |
+
+### Nightly qualification and human-reviewed Promotion PR (`nightly -> main`)
+
+Every night at `06:00 UTC` (and on pushes to `nightly`), [nightly.yml](../.github/workflows/nightly.yml) runs the full verification suite, Playwright E2E + WCAG 2.2 AA accessibility, Docker Compose backup/recovery drills, authenticated Buttonmash UI chaos crawl (`--fail-on info`), and a fresh upstream-latest 9-binary scanner build + live parser compatibility proof (`scripts/scanner-live-compat.mjs`). Only when every gate passes does it publish signed multi-arch `:nightly` and `:nightly-YYYYMMDD` digests and run `scripts/nightly-promo.mjs` to create or update one `release:promotion` PR (`nightly -> main`) listing the commit diff, branch divergence (`nightly..main`), qualification scorecard, immutable digests, and live-tested scanner versions. Promotion PRs are never auto-merged; merge manually using **"Create a merge commit"** (never squash-merge `nightly` into `main`, so Git ancestry stays intact and `main..nightly` resets to `0`), which triggers `release-ghcr.yml` to publish `:main` for `panoptes-autoupdate`.
 
 `scripts/autoupdate.mjs` never relies on mutable tag comparisons alone. It resolves the remote manifest `@sha256:...` digest for the chosen channel and compares it against the running containers' immutable `RepoDigests`. When digests already match, it exits `0` immediately without restarting any service.
 

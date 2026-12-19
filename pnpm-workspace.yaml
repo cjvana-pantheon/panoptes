@@ -5,6 +5,9 @@ packages:
 allowBuilds:
   esbuild: false
 
+overrides:
+  'buttonmash>zod': ^4.6.7
+
 catalog:
   '@types/node': ^24.19.4
   typescript: ~6.0.3

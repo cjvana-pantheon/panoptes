@@ -1,0 +1,90 @@
+name: Buttonmash UI Chaos
+
+on:
+  pull_request:
+    branches: [main, nightly]
+  push:
+    branches: [main]
+  schedule:
+    - cron: '37 6 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: buttonmash-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  buttonmash:
+    name: Buttonmash UI chaos crawl
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_DB: panoptes
+          POSTGRES_PASSWORD: panoptes_bm_test_password
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d panoptes"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Cache Playwright Chromium
+        id: playwright-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Install Playwright Chromium browser
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: pnpm exec playwright install chromium
+
+      - name: Install Chromium system dependencies
+        run: pnpm exec playwright install-deps chromium
+
+      - name: Build production bundles
+        run: pnpm build
+
+      - name: Run authenticated Buttonmash UI chaos crawl
+        env:
+          DATABASE_URL: postgresql://postgres:panoptes_bm_test_password@127.0.0.1:55432/panoptes
+          PANOPTES_APP_DB_PASSWORD: panoptes_bm_app_password
+          PANOPTES_SCANNER_DB_PASSWORD: panoptes_bm_scanner_password
+          PANOPTES_DB_PORT: '55432'
+          PANOPTES_DB_NAME: panoptes
+        run: pnpm run test:buttonmash
+
+      - name: Upload Buttonmash report artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: buttonmash-report
+          path: buttonmash-report/
+          retention-days: 7
+          if-no-files-found: ignore

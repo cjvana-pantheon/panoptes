@@ -1,0 +1,98 @@
+{
+  "seed": "ci",
+  "explore": {
+    "crawl": true
+  },
+  "budget": {
+    "maxActions": 400,
+    "maxDurationMs": 240000,
+    "maxDepth": 6,
+    "maxPages": 45
+  },
+  "routes": [
+    "/",
+    "/work",
+    "/inbox",
+    "/search",
+    "/overview",
+    "/services",
+    "/workspaces",
+    "/assets",
+    "/repositories",
+    "/domains",
+    "/images",
+    "/cloud-posture",
+    "/attack-paths",
+    "/identities",
+    "/findings",
+    "/intake",
+    "/releases",
+    "/pulls",
+    "/advisories",
+    "/deep-audit",
+    "/pentests",
+    "/alerts",
+    "/cases",
+    "/investigations",
+    "/events",
+    "/hunts",
+    "/detections",
+    "/lists",
+    "/playbooks",
+    "/response",
+    "/threat-model",
+    "/controls",
+    "/governance",
+    "/ai-posture",
+    "/access-data",
+    "/hosted-drift",
+    "/pqc",
+    "/reports",
+    "/providers",
+    "/models",
+    "/people",
+    "/tokens",
+    "/audit",
+    "/jobs"
+  ],
+  "guardrails": {
+    "blockedRequests": [
+      {
+        "method": "DELETE",
+        "path": "^/api/v1/session$"
+      },
+      {
+        "method": "POST",
+        "path": "^/api/v1/capabilities/(?:people\\.update|tokens\\.revoke|models\\.provider_key_clear|sinks\\.delete|repos\\.remove|domains\\.remove|services\\.archive)$"
+      }
+    ],
+    "billing": {
+      "mode": "refuse"
+    },
+    "destructive": {
+      "enabled": true,
+      "extraVerbs": [
+        "sign out",
+        "revoke",
+        "suspend",
+        "clear key",
+        "remove key",
+        "wipe",
+        "delete",
+        "remove",
+        "archive",
+        "disable"
+      ]
+    },
+    "blockMedia": false
+  },
+  "detectors": {
+    "consoleErrors": true,
+    "consoleWarnings": true,
+    "httpErrors": true,
+    "useDefaultIgnore": false,
+    "ignoreHttpStatuses": [],
+    "ignorePatterns": []
+  },
+  "failOn": "info"
+}

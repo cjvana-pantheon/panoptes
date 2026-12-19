@@ -46,7 +46,7 @@ Use this matrix on every PR. If a file under a listed path changes, update every
 Read the relevant subsystem guide under [docs/agents/README.md](docs/agents/README.md) before modifying code:
 
 - [docs/agents/architecture.md](docs/agents/architecture.md) -- Monorepo layout, `@panoptes/*` packages, capability registry, request/job lifecycles, and listener separation.
-- [docs/agents/scanners.md](docs/agents/scanners.md) -- Ten-engine scanner pipeline, SHA-256 binary pinning, license policy, SSRF guard, custom checks, and Postgres `security_monitor` collector.
+- [docs/agents/scanners.md](docs/agents/scanners.md) -- Ten-engine scanner pipeline, integrity-verified upstream binary fetching, live 9-binary compatibility proof, license policy, SSRF guard, custom checks, and Postgres `security_monitor` collector.
 - [docs/agents/providers-and-integrations.md](docs/agents/providers-and-integrations.md) -- Read-only cloud/SCM/identity collectors and alert/ticketing sinks, scopes, pagination, and rate limits.
 - [docs/agents/models-and-ai.md](docs/agents/models-and-ai.md) -- Deterministic-first AI architecture, multi-LLM providers, AES-256-GCM vault, ZDR pinning, hard spend ledger, prompt-injection barriers, and `redactBriefProse`.
 - [docs/agents/database-and-migrations.md](docs/agents/database-and-migrations.md) -- Forward-only `public.schema_migrations` ledger, least-privilege roles (`panoptes_app`, `panoptes_worker`, `panoptes_scanner`), `search_path = pg_catalog`, isolated Postgres testing, and recovery drills.
@@ -94,6 +94,6 @@ Before opening or updating a pull request, complete [the PR template](.github/pu
 2. `pnpm build` succeeds across all workspaces.
 3. `pnpm run docs:generate` (when capabilities/schemas changed) and `pnpm run docs:check` pass.
 4. `pnpm run brand` passes if brand tokens, shared UI styles, SVGs, or brand/design guides changed.
-5. Affected database, scanner, browser (`pnpm e2e`), accessibility (axe-core), and recovery (`PANOPTES_TEST_RECOVERY=1 pnpm exec vitest run scripts/recovery.test.ts`) tests pass against synthetic fixtures.
+5. Affected database, scanner, browser (`pnpm e2e`), UI chaos (`pnpm run test:buttonmash`), accessibility (axe-core), and recovery (`PANOPTES_TEST_RECOVERY=1 pnpm exec vitest run scripts/recovery.test.ts`) tests pass against synthetic fixtures.
 6. Brand Guide compliance and Agent Docs sync have been checked against the freshness matrix above.
 7. Diff audit confirms pure ASCII compliance, zero leaked secrets or internal identifiers, and honest reporting of exact tested commit SHA and any unverified boundaries.

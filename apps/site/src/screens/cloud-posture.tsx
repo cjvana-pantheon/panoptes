@@ -9,6 +9,7 @@ import {
   Plus,
   ShieldCheck,
 } from '@phosphor-icons/react';
+import { IDENTIFIER_PATTERN } from '@panoptes/core';
 import type { CloudPostureProvider } from '@panoptes/core/parity-v2';
 import { type FormEvent, type ReactNode, useId, useRef, useState } from 'react';
 import { z } from 'zod';
@@ -198,6 +199,7 @@ export function CloudPostureScreen(): ReactNode {
   const [acctKey, setAcctKey] = useState('');
   const [acctName, setAcctName] = useState('');
   const [acctEnv, setAcctEnv] = useState<(typeof CLOUD_ENVIRONMENTS)[number]>('production');
+  const [acctFormError, setAcctFormError] = useState<string | null>(null);
 
   const checkFilterRef = useRef<HTMLSelectElement>(null);
   const resFilterRef = useRef<HTMLSelectElement>(null);
@@ -338,7 +340,21 @@ export function CloudPostureScreen(): ReactNode {
     event.preventDefault();
     const key = acctKey.trim();
     const name = acctName.trim();
-    if (!key || !name) return;
+    if (!key || !name) {
+      setAcctFormError('Enter both an account or target key and a display name.');
+      return;
+    }
+    if (!IDENTIFIER_PATTERN.test(key)) {
+      setAcctFormError(
+        'Target key may only contain letters, digits, and . _ : / @ + # ~ = - with no spaces (max 300 characters).'
+      );
+      return;
+    }
+    if (name.length > 160) {
+      setAcctFormError('Display name must be 160 characters or fewer.');
+      return;
+    }
+    setAcctFormError(null);
     addAction.run(async () => {
       await api.call(
         PARITY_V2_CAPABILITIES.cloudAccountUpsert,
@@ -354,6 +370,7 @@ export function CloudPostureScreen(): ReactNode {
       setAddOpen(false);
       setAcctKey('');
       setAcctName('');
+      setAcctFormError(null);
       accountsLoad.reload();
       action.announce(`Saved read-only posture target ${name}.`);
     });
@@ -382,6 +399,7 @@ export function CloudPostureScreen(): ReactNode {
             <Button
               onClick={() => {
                 addAction.reset();
+                setAcctFormError(null);
                 setAddOpen(true);
               }}
             >
@@ -1026,14 +1044,19 @@ export function CloudPostureScreen(): ReactNode {
           <Field
             label="Account or target key"
             htmlFor={acctKeyId}
-            hint="e.g. acme-prod-aws or prod-us-east-k8s"
+            hint="e.g. acme-prod-aws or prod-us-east-k8s (no spaces)"
           >
             <input
               id={acctKeyId}
               className={INPUT + ' ph-no-capture font-mono'}
               required
+              maxLength={300}
+              pattern="^[A-Za-z0-9._:\/@+#\~=\-]{1,300}$"
               value={acctKey}
-              onChange={(e) => setAcctKey(e.target.value)}
+              onChange={(e) => {
+                setAcctKey(e.target.value);
+                if (acctFormError) setAcctFormError(null);
+              }}
             />
           </Field>
           <Field label="Display name" htmlFor={acctNameId} hint="e.g. Acme Cloud Production AWS">
@@ -1041,8 +1064,12 @@ export function CloudPostureScreen(): ReactNode {
               id={acctNameId}
               className={INPUT + ' ph-no-capture'}
               required
+              maxLength={160}
               value={acctName}
-              onChange={(e) => setAcctName(e.target.value)}
+              onChange={(e) => {
+                setAcctName(e.target.value);
+                if (acctFormError) setAcctFormError(null);
+              }}
             />
           </Field>
           <Field label="Environment" htmlFor={acctEnvId}>
@@ -1059,6 +1086,11 @@ export function CloudPostureScreen(): ReactNode {
               ))}
             </select>
           </Field>
+          {acctFormError ? (
+            <p className="text-xs text-stop" role="alert">
+              {acctFormError}
+            </p>
+          ) : null}
           {addAction.feedback}
           <div className="flex justify-end gap-2 pt-2">
             <Button disabled={addAction.busy} onClick={() => setAddOpen(false)}>

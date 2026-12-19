@@ -29,14 +29,14 @@ const updates = z
             })
           )
           .optional(),
-        'target-branch': z.never().optional(),
+        'target-branch': z.literal('nightly'),
         ignore: z.never().optional(),
       })
     ),
   })
   .parse(parse(read('.github/dependabot.yml'))).updates;
 
-it('maintains every root ecosystem without diverting security updates or suppressing majors', () => {
+it('routes all root ecosystem updates through nightly without suppressing majors', () => {
   expect(updates.map((item) => item['package-ecosystem']).sort()).toEqual([
     'docker',
     'docker-compose',
@@ -126,8 +126,10 @@ it('keeps all public GHAS and CI workflows least-privilege and pinned by immutab
     .filter((name) => name.endsWith('.yml') || name.endsWith('.yaml'))
     .sort();
   expect(workflowFiles).toEqual([
+    'buttonmash.yml',
     'codeql.yml',
     'dependency-review.yml',
+    'nightly.yml',
     'pages.yml',
     'release-ghcr.yml',
     'scorecard.yml',
@@ -180,13 +182,31 @@ it('keeps all public GHAS and CI workflows least-privilege and pinned by immutab
   expect(verifySource).toContain('pnpm run docs:check');
   expect(verifySource).toContain('pnpm run brand');
   expect(verifySource).toContain('pnpm build');
+  expect(verifySource).toContain('pnpm e2e');
+  expect(verifySource).toContain('scripts/recovery.test.ts');
+  expect(verifySource).toContain('scripts/scanner-live-compat.mjs');
+  expect(verifySource).toContain('scripts/opengrep-rules.test.ts');
   expect(verifySource).toContain('actionlint');
   expect(verifySource).toContain('NOTICE.txt');
+
+  const buttonmashSource = read('.github/workflows/buttonmash.yml');
+  expect(buttonmashSource).toContain('pnpm run test:buttonmash');
+  expect(buttonmashSource).toContain('buttonmash-report');
+
+  const nightlySource = read('.github/workflows/nightly.yml');
+  expect(nightlySource).toContain('pnpm run test:buttonmash');
+  expect(nightlySource).toContain('scripts/scanner-live-compat.mjs');
+  expect(nightlySource).toContain('scripts/nightly-promo.mjs');
+  expect(nightlySource).toContain('ghcr.io/eventools-io/panoptes/desk');
+  expect(nightlySource).toContain('ghcr.io/eventools-io/panoptes/scanner');
+  expect(nightlySource).toContain('actions/attest-build-provenance@');
+  expect(nightlySource).toContain('actions/attest-sbom@');
 
   const releaseSource = read('.github/workflows/release-ghcr.yml');
   expect(releaseSource).toContain('linux/amd64,linux/arm64');
   expect(releaseSource).toContain('ghcr.io/eventools-io/panoptes/desk');
   expect(releaseSource).toContain('ghcr.io/eventools-io/panoptes/scanner');
+  expect(releaseSource).toContain('scripts/scanner-live-compat.mjs');
   expect(releaseSource).toContain('actions/attest-build-provenance@');
   expect(releaseSource).toContain('actions/attest-sbom@');
 });
@@ -199,36 +219,42 @@ it('checks installed package notices before a database or site build is needed',
   expect(result).toMatch(/^Verified notices for [1-9]\d* third-party packages\./);
 });
 
-it('runs notice and maintenance checks in verify before lint, typecheck and tests', () => {
+it('runs notice and maintenance checks in verify static lane before lint, typecheck and tests', () => {
   const steps = z.object({ steps: z.array(z.object({ run: z.string().optional() })) });
   const { jobs } = z
-    .object({ jobs: z.object({ verify: steps }) })
+    .object({
+      jobs: z.object({
+        static: steps,
+        tests: steps,
+        'browser-e2e': steps,
+        recovery: steps,
+        'docker-smoke': steps,
+        'verify-gate': steps,
+      }),
+    })
     .parse(parse(read('.github/workflows/verify.yml')));
-  const install = jobs.verify.steps.findIndex((step) => step.run?.startsWith('pnpm install '));
+  const install = jobs.static.steps.findIndex((step) => step.run?.startsWith('pnpm install '));
   expect(install).toBeGreaterThanOrEqual(0);
-  expect(jobs.verify.steps[install + 1]?.run).toContain('scripts/notices.mjs --check');
-  expect(jobs.verify.steps[install + 1]?.run).toContain('scripts/maintenance.test.ts');
+  expect(jobs.static.steps[install + 1]?.run).toContain('scripts/notices.mjs --check');
+  expect(jobs.static.steps[install + 1]?.run).toContain('scripts/maintenance.test.ts');
+  expect(jobs.static.steps[install + 1]?.run).toContain('scripts/opengrep-rules.test.ts');
 });
 
 it('locks every Node stage and the database to multi-platform image digests', () => {
   const stages = [...read('Dockerfile').matchAll(/^FROM (\S+) AS (\S+)$/gm)];
   const bases = stages.map((m) => m[1]);
-  expect([...read('Dockerfile').matchAll(/^FROM /gm)]).toHaveLength(7);
+  expect([...read('Dockerfile').matchAll(/^FROM /gm)]).toHaveLength(5);
   expect(bases[0]).toMatch(/^node:[^@]+@sha256:[0-9a-f]{64}$/);
   expect(bases[1]).toBe('dependencies');
   expect(bases[2]).toBe(bases[0]);
   expect(bases[3]).toBe(bases[0]);
-  expect(bases[4]).toBe('engines-${TARGETARCH}');
-  expect(bases[5]).toBe(bases[0]);
-  expect(bases[6]).toBe(bases[0]);
+  expect(bases[4]).toBe(bases[0]);
   // Compose builds the last stage for the API and worker. The optional scanner and its engine
-  // stages must stay named targets before it, so the default image never gains git, opengrep,
+  // stage must stay named targets before it, so the default image never gains git, opengrep,
   // gitleaks or a package manager step.
   expect(stages.map((m) => m[2])).toEqual([
     'dependencies',
     'build',
-    'engines-arm64',
-    'engines-amd64',
     'engines',
     'scanner',
     'runtime',

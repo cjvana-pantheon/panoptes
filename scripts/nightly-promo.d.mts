@@ -1,0 +1,39 @@
+export const PROMOTION_MARKER: string;
+
+export function formatScannerVersionsTable(versions: unknown): string;
+export function buildPromotionPrTitle(dateStamp: string): string;
+export function buildPromotionPrBody(options: {
+  base?: string;
+  head?: string;
+  commits?: readonly { sha: string; message: string }[];
+  behindBy?: number;
+  versions?: unknown;
+  buttonmash?: unknown;
+  deskDigest?: string;
+  scannerDigest?: string;
+  runUrl?: string;
+  dateStamp?: string;
+}): string;
+export function reconcilePromotionPr(options: {
+  repo: string;
+  token: string;
+  base?: string;
+  head?: string;
+  label?: string;
+  versions?: unknown;
+  buttonmash?: unknown;
+  deskDigest?: string;
+  scannerDigest?: string;
+  runUrl?: string;
+  dateStamp?: string;
+  dryRun?: boolean;
+  fetchImpl?: typeof fetch;
+}): Promise<{
+  action: 'created' | 'updated' | 'skipped_up_to_date' | 'dry_run';
+  number?: number;
+  url?: string;
+  aheadBy?: number;
+  behindBy?: number;
+  title: string;
+  body: string;
+}>;

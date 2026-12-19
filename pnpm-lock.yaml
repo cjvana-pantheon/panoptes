@@ -117,6 +117,9 @@ catalogs:
       specifier: ^5.1.2
       version: 5.1.2
 
+overrides:
+  buttonmash>zod: ^4.6.7
+
 importers:
 
   .:
@@ -148,6 +151,9 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 24.19.5
+      buttonmash:
+        specifier: 0.5.0
+        version: 0.5.0
       esbuild:
         specifier: ^0.28.2
         version: 0.28.2
@@ -1291,6 +1297,11 @@ packages:
     resolution: {integrity: sha512-67xbBmHsLUybwUsV3GakzDq/IcaE7bdwqj3BVasf47RkxthHS8jWUTDVydoODGiIUJbsgqDlII9SAIA83YlfHQ==}
     engines: {node: 20 || >=22}
 
+  buttonmash@0.5.0:
+    resolution: {integrity: sha512-7Kvd+Ky+W7ZruGdS7A71x68rv12lgcOJI6ybObYN1WI4Ylx2cCvl71p/kXCM06F84/4Drm/NxDd8xtr90QeU4A==}
+    engines: {node: '>=20'}
+    hasBin: true
+
   cacheable@2.5.0:
     resolution: {integrity: sha512-60cyAOytib/OzBw1JNSoSV/boK1AtHryDIjvVBk7XbN4ugfkM3+Sry7fEjNgPMGgOjuaZPAp8ruZ0Cxafwyq9g==}
 
@@ -1305,6 +1316,10 @@ packages:
   cliui@9.0.1:
     resolution: {integrity: sha512-k7ndgKhwoQveBL+/1tqGJYNz097I7WOvwbmmU2AR5+magtbjPWQTS1C5vzGkBC8Ym8UWRzfKUzUUqFLypY4Q+w==}
     engines: {node: '>=20'}
+
+  commander@12.1.0:
+    resolution: {integrity: sha512-Vw8qHK3bZM9y/P10u3Vib8o/DdkvA2OtPtZvD871QKjy74Wj1WSKFILMPRPSdUSx5RFK1arlJzEtA4PkFgnbuA==}
+    engines: {node: '>=18'}
 
   conventional-changelog-angular@9.4.1:
     resolution: {integrity: sha512-sV9p9DTo6dC5dnzNaJfdGr+bn6FhIh2DDQJo5gEV8kgSnPNcKERrQj3hmx5lru37bANn3twXT+6qlAF9mUQ49Q==}
@@ -2709,6 +2724,15 @@ snapshots:
     dependencies:
       balanced-match: 4.0.4
 
+  buttonmash@0.5.0:
+    dependencies:
+      axe-core: 4.14.1
+      commander: 12.1.0
+      jiti: 2.7.0
+      picocolors: 1.1.1
+      playwright: 1.65.2
+      zod: 4.6.7
+
   cacheable@2.5.0:
     dependencies:
       '@cacheable/memory': 2.2.0
@@ -2726,6 +2750,8 @@ snapshots:
       string-width: 7.2.0
       strip-ansi: 7.2.0
       wrap-ansi: 9.0.2
+
+  commander@12.1.0: {}
 
   conventional-changelog-angular@9.4.1:
     dependencies:

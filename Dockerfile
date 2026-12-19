@@ -37,111 +37,49 @@ COPY apps/ apps/
 COPY packages/ packages/
 RUN pnpm --filter @panoptes/api --filter @panoptes/scanner --filter @panoptes/worker --filter @panoptes/site run build
 
-# The 9 checksum-pinned scanner binaries, downloaded from their GitHub releases and checked
-# against their published SHA-256 digests (SCANNER_PINNED_VERSIONS.json). One stage per
-# architecture; BuildKit builds only the one TARGETARCH names. Only the optional scanner image
-# below copies them; the default API and worker image never includes them.
-# - opengrep 2.2.0 (LGPL-2.1): static analysis, IaC and PQC rules in rules/opengrep.
-# - gitleaks 8.30.1 (MIT): secrets in the fetched tree and git history.
-# - kingfisher 2.23.0 (Apache-2.0): high-throughput offline secret detection.
-# - trivy 0.77.0 (Apache-2.0): filesystem/image vulnerability and IaC misconfiguration scanner.
-# - syft 1.58.0 (Apache-2.0): CycloneDX and SPDX SBOM generator.
-# - osv-scanner 2.8.0 (Apache-2.0): OSV dependency and SBOM vulnerability matching.
-# - zizmor 1.33.1 (MIT): GitHub Actions security static analysis.
-# - actionlint 1.7.12 (MIT): GitHub Actions workflow linter.
-# - nuclei 3.11.1 (MIT): opt-in strictly passive surface probe engine.
-FROM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS engines-arm64
-ADD --checksum=sha256:135a399a546e555f386dec49fd66ccd4a569245d0e304b0109974c98d97470ca \
-  https://github.com/opengrep/opengrep/releases/download/v2.2.0/opengrep_linux_aarch64 \
-  /engines/opengrep
-ADD --checksum=sha256:e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080 \
-  https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_arm64.tar.gz \
-  /engines/gitleaks.tar.gz
-ADD --checksum=sha256:815e053917057bcb0a6726f85b5285dfad8fc5e8efab44365aea042242b79eeb \
-  https://github.com/mongodb/kingfisher/releases/download/v2.23.0/kingfisher-linux-arm64.tgz \
-  /engines/kingfisher.tgz
-ADD --checksum=sha256:fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595 \
-  https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-ARM64.tar.gz \
-  /engines/trivy.tar.gz
-ADD --checksum=sha256:3d9c44f7ce58599d3bd81461dfec1db79d0df5590485376831b079896448b1e2 \
-  https://github.com/anchore/syft/releases/download/v1.58.0/syft_1.58.0_linux_arm64.tar.gz \
-  /engines/syft.tar.gz
-ADD --checksum=sha256:ec0fa80a543d7d932b9dbc2e8dab5ccf683a10ca236dde51070509bb04a43f63 \
-  https://github.com/google/osv-scanner/releases/download/v2.8.0/osv-scanner_linux_arm64 \
-  /engines/osv-scanner
-ADD --checksum=sha256:aa487c792a7cbbe86e4f8dccd3b66de33b3b51813c090aaa0842d7ea08a3fc35 \
-  https://github.com/zizmorcore/zizmor/releases/download/v1.33.1/zizmor-aarch64-unknown-linux-gnu.tar.gz \
-  /engines/zizmor.tar.gz
-ADD --checksum=sha256:325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6 \
-  https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_arm64.tar.gz \
-  /engines/actionlint.tar.gz
-ADD --checksum=sha256:8044e3d9768ba0a744b2872c1a87e813006f013da97ca9f50f7661a4203bec07 \
-  https://github.com/projectdiscovery/nuclei/releases/download/v3.11.1/nuclei_3.11.1_linux_arm64.zip \
-  /engines/nuclei.zip
-
-FROM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS engines-amd64
-ADD --checksum=sha256:c5c4eaa125fb86348107e90faedee4fb8dfcd69b02eede3d035a7dd798e73a74 \
-  https://github.com/opengrep/opengrep/releases/download/v2.2.0/opengrep_linux_x86 \
-  /engines/opengrep
-ADD --checksum=sha256:551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb \
-  https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
-  /engines/gitleaks.tar.gz
-ADD --checksum=sha256:88cdd642b62d5a324b05bbdf0f66826c59a8eb2e6054bf5b6c3fa5da32652e0e \
-  https://github.com/mongodb/kingfisher/releases/download/v2.23.0/kingfisher-linux-x64.tgz \
-  /engines/kingfisher.tgz
-ADD --checksum=sha256:c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6 \
-  https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz \
-  /engines/trivy.tar.gz
-ADD --checksum=sha256:8bf6b1b9f1cd0b9eaca595f8f4b45f5d2815850a5b0f78d31fac0023772d24e8 \
-  https://github.com/anchore/syft/releases/download/v1.58.0/syft_1.58.0_linux_amd64.tar.gz \
-  /engines/syft.tar.gz
-ADD --checksum=sha256:8ef2f8645e489d8801cfa658c6e7baca2a51e8972170a09e80bedd4ccb768494 \
-  https://github.com/google/osv-scanner/releases/download/v2.8.0/osv-scanner_linux_amd64 \
-  /engines/osv-scanner
-ADD --checksum=sha256:3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43 \
-  https://github.com/zizmorcore/zizmor/releases/download/v1.33.1/zizmor-x86_64-unknown-linux-gnu.tar.gz \
-  /engines/zizmor.tar.gz
-ADD --checksum=sha256:8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8 \
-  https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
-  /engines/actionlint.tar.gz
-ADD --checksum=sha256:ea63d4ae232808cd7c6bc00d0142428e231fab59dae01042246097d195835ab6 \
-  https://github.com/projectdiscovery/nuclei/releases/download/v3.11.1/nuclei_3.11.1_linux_amd64.zip \
-  /engines/nuclei.zip
-
-FROM engines-${TARGETARCH} AS engines
+# Fetches the 9 optional scanner binaries for TARGETARCH from their official GitHub Releases
+# (defaulting to latest, overridable via *_VERSION ARGs) and verifies every download against
+# the release asset's live SHA-256 digest before extracting to /engines/ and writing
+# /engines/versions.json. Only the optional scanner stage copies them; the default runtime
+# image for the API and worker never includes them.
+FROM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS engines
+ARG TARGETARCH
+ARG SCANNER_CACHE_BUST=
+ARG OPENGREP_VERSION=latest
+ARG GITLEAKS_VERSION=latest
+ARG KINGFISHER_VERSION=latest
+ARG TRIVY_VERSION=latest
+ARG SYFT_VERSION=latest
+ARG OSV_SCANNER_VERSION=latest
+ARG ZIZMOR_VERSION=latest
+ARG ACTIONLINT_VERSION=latest
+ARG NUCLEI_VERSION=latest
 RUN set -eu; \
   rm -f /etc/apt/sources.list.d/debian.sources; \
   snapshot=20261201T000000Z; \
   printf 'deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/%s bookworm main\ndeb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/%s bookworm-security main\n' \
     "$snapshot" "$snapshot" > /etc/apt/sources.list; \
   apt-get update; \
-  apt-get install --yes --no-install-recommends unzip; \
-  rm -rf /var/lib/apt/lists/*; \
-  extract_tar() { \
-    archive="$1"; bin="$2"; \
-    mkdir -p /tmp/extract; \
-    tar --no-same-owner -xzf "$archive" -C /tmp/extract; \
-    found="$(find /tmp/extract -maxdepth 3 -type f -name "$bin" | head -n 1)"; \
-    test -n "$found"; \
-    mv "$found" "/engines/$bin"; \
-    rm -rf /tmp/extract "$archive"; \
-  }; \
-  extract_tar /engines/gitleaks.tar.gz gitleaks; \
-  extract_tar /engines/kingfisher.tgz kingfisher; \
-  extract_tar /engines/trivy.tar.gz trivy; \
-  extract_tar /engines/syft.tar.gz syft; \
-  extract_tar /engines/zizmor.tar.gz zizmor; \
-  extract_tar /engines/actionlint.tar.gz actionlint; \
-  mkdir -p /tmp/extract; \
-  unzip -q -o /engines/nuclei.zip -d /tmp/extract; \
-  found_nuclei="$(find /tmp/extract -maxdepth 3 -type f -name nuclei | head -n 1)"; \
-  test -n "$found_nuclei"; \
-  mv "$found_nuclei" /engines/nuclei; \
-  rm -rf /tmp/extract /engines/nuclei.zip; \
-  chmod 0755 /engines/opengrep /engines/gitleaks /engines/kingfisher /engines/trivy /engines/syft /engines/osv-scanner /engines/zizmor /engines/actionlint /engines/nuclei; \
+  apt-get install --yes --no-install-recommends ca-certificates unzip; \
+  rm -rf /var/lib/apt/lists/*
+COPY scripts/install-scanner-tools.mjs /tmp/install-scanner-tools.mjs
+RUN --mount=type=secret,id=github_token,required=false set -eu; \
+  test -n "${SCANNER_CACHE_BUST}" || true; \
+  OPENGREP_VERSION="${OPENGREP_VERSION}" \
+  GITLEAKS_VERSION="${GITLEAKS_VERSION}" \
+  KINGFISHER_VERSION="${KINGFISHER_VERSION}" \
+  TRIVY_VERSION="${TRIVY_VERSION}" \
+  SYFT_VERSION="${SYFT_VERSION}" \
+  OSV_SCANNER_VERSION="${OSV_SCANNER_VERSION}" \
+  ZIZMOR_VERSION="${ZIZMOR_VERSION}" \
+  ACTIONLINT_VERSION="${ACTIONLINT_VERSION}" \
+  NUCLEI_VERSION="${NUCLEI_VERSION}" \
+  node /tmp/install-scanner-tools.mjs --arch "${TARGETARCH}" --out /engines; \
+  rm -f /tmp/install-scanner-tools.mjs; \
   for b in opengrep gitleaks kingfisher trivy syft osv-scanner zizmor actionlint nuclei; do \
     test -x "/engines/$b"; \
-  done
+  done; \
+  test -f /engines/versions.json
 
 # The optional scanner. Only this image holds git and the code scan engines; the API and worker
 # image below does not. The package index is one dated Debian snapshot, so a rebuild installs the
@@ -159,6 +97,7 @@ RUN set -eu; \
   rm -rf /var/lib/apt/lists/*; \
   test "$(git --version)" = "git version 2.39.5"
 COPY --from=engines --chown=root:node --chmod=u=rX,g=rX,o= /engines/opengrep /engines/gitleaks /engines/kingfisher /engines/trivy /engines/syft /engines/osv-scanner /engines/zizmor /engines/actionlint /engines/nuclei /usr/local/bin/
+COPY --from=engines --chown=root:node --chmod=u=r,g=r,o= /engines/versions.json /opt/desk/scanner-versions.json
 COPY --chown=root:node --chmod=u=rX,g=rX,o= rules/opengrep/ rules/opengrep/
 ENV PANOPTES_SCANNER_OPENGREP_BIN=/usr/local/bin/opengrep \
   PANOPTES_SCANNER_GITLEAKS_BIN=/usr/local/bin/gitleaks \

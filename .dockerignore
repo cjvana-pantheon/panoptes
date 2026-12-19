@@ -3,6 +3,7 @@
 !package.json
 !LICENSE
 !scripts/notices.mjs
+!scripts/install-scanner-tools.mjs
 !third-party/codex/LICENSE
 !third-party/codex/NOTICE
 !third-party/scanner/actionlint-LICENSE

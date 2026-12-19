@@ -9,29 +9,15 @@ permissions: {}
 
 concurrency:
   group: verify-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  verify:
-    name: Lint, typecheck, tests, docs and build
+  static:
+    name: Static, lint, typecheck, docs, brand and build
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 25
     permissions:
       contents: read
-    services:
-      postgres:
-        image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_DB: panoptes
-          POSTGRES_PASSWORD: panoptes_ci_test_password
-        ports:
-          - 55432:5432
-        options: >-
-          --health-cmd="pg_isready -U postgres -d panoptes"
-          --health-interval=5s
-          --health-timeout=5s
-          --health-retries=10
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -53,6 +39,8 @@ jobs:
           tar -xzf "$archive" -C "$tmp" actionlint
           "$tmp/actionlint"
           shellcheck infra/actions/*.sh
+          shellcheck -s sh -S style install.sh
+          sh -n install.sh
 
       - name: Set up pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -66,25 +54,16 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Verify third-party notices and maintenance contracts
+      - name: Verify third-party notices, maintenance contracts, and OpenGrep YAML rules
         run: |
           node scripts/notices.mjs --check
-          pnpm exec vitest run scripts/maintenance.test.ts
+          pnpm exec vitest run scripts/maintenance.test.ts scripts/opengrep-rules.test.ts
 
       - name: Lint and format check
         run: pnpm lint
 
       - name: Typecheck all workspaces
         run: pnpm typecheck
-
-      - name: Run unit, database and autoupdate tests
-        env:
-          DATABASE_URL: postgresql://postgres:panoptes_ci_test_password@127.0.0.1:55432/panoptes
-          PANOPTES_APP_DB_PASSWORD: panoptes_ci_app_password
-          PANOPTES_SCANNER_DB_PASSWORD: panoptes_ci_scanner_password
-          PANOPTES_DB_PORT: '55432'
-          PANOPTES_DB_NAME: panoptes
-        run: pnpm test
 
       - name: Verify documentation and generated reference
         run: pnpm run docs:check
@@ -98,8 +77,172 @@ jobs:
       - name: Build production bundles
         run: pnpm build
 
+  tests:
+    name: Unit, database and autoupdate tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_DB: panoptes
+          POSTGRES_PASSWORD: panoptes_ci_test_password
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d panoptes"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run unit, database and autoupdate tests
+        env:
+          DATABASE_URL: postgresql://postgres:panoptes_ci_test_password@127.0.0.1:55432/panoptes
+          PANOPTES_APP_DB_PASSWORD: panoptes_ci_app_password
+          PANOPTES_SCANNER_DB_PASSWORD: panoptes_ci_scanner_password
+          PANOPTES_DB_PORT: '55432'
+          PANOPTES_DB_NAME: panoptes
+        run: pnpm test
+
+  browser-e2e:
+    name: Playwright E2E and WCAG 2.2 AA accessibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_DB: panoptes
+          POSTGRES_PASSWORD: panoptes_e2e_test_password
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d panoptes"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Cache Playwright Chromium
+        id: playwright-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Install Playwright Chromium browser
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: pnpm exec playwright install chromium
+
+      - name: Install Chromium system dependencies
+        run: pnpm exec playwright install-deps chromium
+
+      - name: Build production bundles
+        run: pnpm build
+
+      - name: Run Playwright E2E and WCAG 2.2 AA suites
+        env:
+          DATABASE_URL: postgresql://postgres:panoptes_e2e_test_password@127.0.0.1:55432/panoptes
+          PANOPTES_APP_DB_PASSWORD: panoptes_e2e_app_password
+          PANOPTES_SCANNER_DB_PASSWORD: panoptes_e2e_scanner_password
+          PANOPTES_DB_PORT: '55432'
+          PANOPTES_DB_NAME: panoptes
+        run: >-
+          pnpm e2e
+          e2e/parity-v2.operations.spec.ts
+          e2e/accessibility.operations.spec.ts
+          e2e/shell.operations.spec.ts
+          e2e/controls.operations.spec.ts
+          e2e/welcome.operations.spec.ts
+          e2e/parity-screens.operations.spec.ts
+
+      - name: Upload Playwright failure traces and reports
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-e2e-failures
+          path: |
+            test-results/
+            playwright-report/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  recovery:
+    name: Backup, interruption and recovery proof
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Pull pinned PostgreSQL 17 image for recovery drill
+        env:
+          POSTGRES_PASSWORD: ci-recovery-owner-password
+          PANOPTES_APP_DB_PASSWORD: ci-recovery-app-password
+        run: docker compose -f compose.yaml pull db
+
+      - name: Run full Docker Compose backup and restore proof
+        env:
+          PANOPTES_TEST_RECOVERY: '1'
+        run: pnpm exec vitest run scripts/recovery.test.ts
+
   docker-smoke:
-    name: Docker build smoke
+    name: Docker hardening and 9-binary scanner smoke
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -141,6 +284,9 @@ jobs:
             test -f /opt/desk/worker/bin/main.js
             test -f /opt/desk/site/NOTICE.txt
             ! command -v git >/dev/null 2>&1
+            for b in opengrep gitleaks kingfisher trivy syft osv-scanner zizmor actionlint nuclei; do
+              ! command -v "$b" >/dev/null 2>&1
+            done
           '
 
       - name: Build scanner image smoke
@@ -151,15 +297,64 @@ jobs:
           load: true
           push: false
           tags: panoptes-scanner:ci-smoke
+          secrets: |
+            github_token=${{ secrets.GITHUB_TOKEN }}
           cache-from: type=gha,scope=scanner-smoke
           cache-to: ${{ github.event_name == 'push' && 'type=gha,mode=max,scope=scanner-smoke' || '' }}
 
-      - name: Verify scanner image hardening
+      - name: Verify scanner image hardening and live 9-binary compatibility
         run: |
           set -euo pipefail
           docker run --rm --entrypoint sh panoptes-scanner:ci-smoke -c '
             test "$(id -u)" != "0"
             test -f /opt/desk/scanner/bin/main.js
-            test -x /usr/local/bin/opengrep
-            test -x /usr/local/bin/gitleaks
+            test -f /opt/desk/scanner/bin/compat-parsers.js
+            test -f /opt/desk/scanner-versions.json
+            test -f /opt/desk/NOTICE.txt
+            for b in opengrep gitleaks kingfisher trivy syft osv-scanner zizmor actionlint nuclei; do
+              test -x "/usr/local/bin/$b"
+            done
           '
+          docker run --rm \
+            -v "$PWD/scripts/scanner-live-compat.mjs:/tmp/scanner-live-compat.mjs:ro" \
+            --entrypoint node \
+            panoptes-scanner:ci-smoke \
+            /tmp/scanner-live-compat.mjs
+
+  verify-gate:
+    name: Verify Panoptes
+    needs: [static, tests, browser-e2e, recovery, docker-smoke]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Summarize verification lanes and enforce gate
+        env:
+          RES_STATIC: ${{ needs.static.result }}
+          RES_TESTS: ${{ needs.tests.result }}
+          RES_E2E: ${{ needs.browser-e2e.result }}
+          RES_RECOVERY: ${{ needs.recovery.result }}
+          RES_DOCKER: ${{ needs.docker-smoke.result }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Verify Panoptes Summary"
+            echo ""
+            echo "| Lane | Result |"
+            echo "| --- | --- |"
+            echo "| Static, lint, typecheck, docs, brand and build | \`${RES_STATIC}\` |"
+            echo "| Unit, database and autoupdate tests | \`${RES_TESTS}\` |"
+            echo "| Playwright E2E and WCAG 2.2 AA accessibility | \`${RES_E2E}\` |"
+            echo "| Backup, interruption and recovery proof | \`${RES_RECOVERY}\` |"
+            echo "| Docker hardening and 9-binary scanner smoke | \`${RES_DOCKER}\` |"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          for status in "$RES_STATIC" "$RES_TESTS" "$RES_E2E" "$RES_RECOVERY" "$RES_DOCKER"; do
+            if [ "$status" != "success" ]; then
+              echo "One or more verification lanes did not succeed." >&2
+              exit 1
+            fi
+          done

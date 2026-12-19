@@ -12,6 +12,7 @@ coverage/
 backups/
 test-results/
 playwright-report/
+buttonmash-report/
 /inventory/
 .DS_Store
 

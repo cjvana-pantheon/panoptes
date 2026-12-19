@@ -189,6 +189,36 @@ describe('kingfisher adapter', () => {
     expect(parsed.findings[0]?.evidence.validated_live).toBe(false);
   });
 
+  it('parses Kingfisher v2.23+ snippet and string entropy fields without leaking raw secrets', () => {
+    const fakeSecret = ['pat', 'demo', 'token', 'aB9xK2mP7qR4tV8wY1zC'].join('_');
+    const parsed = parseKingfisherReport(
+      {
+        findings: [
+          {
+            rule: { id: 'betterleaks.github-pat', name: 'github-pat' },
+            finding: {
+              path: '/scan/tree/config.env',
+              line: 2,
+              snippet: fakeSecret,
+              entropy: '5.22',
+            },
+          },
+        ],
+      },
+      '/scan/tree'
+    );
+
+    expect(parsed.malformed).toBe(0);
+    expect(parsed.findings).toHaveLength(1);
+    expect(JSON.stringify(parsed)).not.toContain(fakeSecret);
+    expect(parsed.findings[0]).toMatchObject({
+      ruleId: 'kingfisher:betterleaks.github-pat',
+      path: 'config.env',
+      startLine: 2,
+    });
+    expect(parsed.findings[0]?.evidence.entropy).toBe(5.22);
+  });
+
   it('returns not_run when binary is absent', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'panoptes-kf-'));
     try {
@@ -368,6 +398,37 @@ describe('osv-scanner, zizmor, and actionlint adapters', () => {
       path: '.github/workflows/ci.yml',
       startLine: 19,
       endLine: 20,
+    });
+
+    const v133 = parseZizmorReport(
+      [
+        {
+          ident: 'artipacked',
+          desc: 'credential persistence through GitHub Actions artifacts',
+          determinations: { confidence: 'Low', severity: 'Medium' },
+          locations: [
+            {
+              symbolic: {
+                key: { Local: { verbatim_path: '/scan/tree/.github/workflows/release.yml' } },
+                annotation: 'does not set persist-credentials: false',
+                kind: 'Primary',
+              },
+              concrete: {
+                location: { start_point: { row: 7 }, end_point: { row: 7 } },
+              },
+            },
+          ],
+        },
+      ],
+      '/scan/tree'
+    );
+    expect(v133.malformed).toBe(0);
+    expect(v133.findings).toHaveLength(1);
+    expect(v133.findings[0]).toMatchObject({
+      ruleId: 'zizmor:artipacked',
+      path: '.github/workflows/release.yml',
+      startLine: 8,
+      endLine: 8,
     });
   });
 

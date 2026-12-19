@@ -11,6 +11,7 @@ import {
   Trash,
   X,
 } from '@phosphor-icons/react';
+import { isRepoName } from '@panoptes/core';
 import { type FormEvent, type ReactNode, useId, useState } from 'react';
 import { z } from 'zod';
 import { pageOf } from '../api.js';
@@ -228,6 +229,42 @@ export function isDeskWideScanKind(kind: string): boolean {
   return DESK_WIDE_SCAN_KINDS.has(kind);
 }
 
+const HTTPS_REPO_URL = /^https:\/\/[A-Za-z0-9.-]+(\/[A-Za-z0-9._~/-]*)?$/;
+const BRANCH_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/;
+
+function isValidRepoBranch(branch: string): boolean {
+  return (
+    BRANCH_NAME_PATTERN.test(branch) &&
+    !branch.includes('..') &&
+    !branch.includes('//') &&
+    !branch.endsWith('/') &&
+    !branch.endsWith('.') &&
+    !branch.endsWith('.lock')
+  );
+}
+
+function isValidRepoUrl(raw: string): boolean {
+  if (!HTTPS_REPO_URL.test(raw) || raw.length > 2000) return false;
+  try {
+    const parsed = new URL(raw);
+    const host = parsed.hostname.toLowerCase();
+    return (
+      parsed.protocol === 'https:' &&
+      parsed.port === '' &&
+      parsed.username === '' &&
+      parsed.password === '' &&
+      host.includes('.') &&
+      !host.endsWith('.local') &&
+      !host.endsWith('.internal') &&
+      !host.endsWith('.invalid') &&
+      !host.endsWith('.localhost') &&
+      !/^\d+(?:\.\d+){3}$/.test(host)
+    );
+  } catch {
+    return false;
+  }
+}
+
 export const repoSchema = z.object({
   id: z.guid(),
   name: z.string(),
@@ -333,6 +370,7 @@ export function RepositoriesScreen(): ReactNode {
   const [scanStateFilter, setScanStateFilter] = useState('');
   const [scanCursors, setScanCursors] = useState<string[]>([]);
   const [selectedScanId, setSelectedScanId] = useState<string | null>(null);
+  const [addError, setAddError] = useState<string | null>(null);
 
   const nameId = useId();
   const urlId = useId();
@@ -425,12 +463,14 @@ export function RepositoriesScreen(): ReactNode {
 
   function openAddDialog(): void {
     addAction.reset();
+    setAddError(null);
     setAddOpen(true);
   }
 
   function closeAddDialog(): void {
     if (addAction.busy) return;
     addAction.reset();
+    setAddError(null);
     setAddOpen(false);
   }
 
@@ -454,6 +494,21 @@ export function RepositoriesScreen(): ReactNode {
       .map((b) => b.trim())
       .filter(Boolean);
     if (!name || !url) return;
+    if (!isRepoName(name)) {
+      setAddError('Use a repository name such as demo/shop without spaces.');
+      return;
+    }
+    if (!isValidRepoUrl(url)) {
+      setAddError(
+        'Clone URL must be a valid public HTTPS URL without credentials (for example https://github.com/acme/app.git).'
+      );
+      return;
+    }
+    if (branches.length > 20 || branches.some((b) => !isValidRepoBranch(b))) {
+      setAddError('Use valid comma-separated branch names such as main, staging.');
+      return;
+    }
+    setAddError(null);
     addAction.run(async () => {
       await api.call(
         'repos.add',
@@ -464,6 +519,7 @@ export function RepositoriesScreen(): ReactNode {
       setRepoName('');
       setRepoUrl('');
       setRepoBranches('main');
+      setAddError(null);
       repos.reload();
       action.announce(`Watching ${name}.`);
     });
@@ -1293,6 +1349,11 @@ export function RepositoriesScreen(): ReactNode {
               onChange={(e) => setRepoBranches(e.target.value)}
             />
           </Field>
+          {addError ? (
+            <p role="alert" className="text-sm text-danger">
+              {addError}
+            </p>
+          ) : null}
           {addAction.feedback}
           <div className="flex justify-end gap-2 pt-2">
             <Button disabled={addAction.busy} onClick={closeAddDialog}>

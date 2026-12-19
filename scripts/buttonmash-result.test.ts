@@ -1,0 +1,132 @@
+import { describe, expect, it } from 'vitest';
+import { formatButtonmashSummary, verifyButtonmashResult } from './buttonmash-result.mjs';
+
+function makePassingReport() {
+  return {
+    schemaVersion: 1,
+    tool: { name: 'buttonmash', version: '0.5.0' },
+    run: { exitCode: 0, complete: true, dryRun: false, durationMs: 42_500, seed: 'ci' },
+    config: { failOn: 'info', failOnNew: false, seed: 'ci' },
+    resolvedConfig: {
+      detectors: {
+        consoleErrors: true,
+        consoleWarnings: true,
+        httpErrors: true,
+        useDefaultIgnore: false,
+        ignorePatterns: [] as string[],
+        ignoreHttpStatuses: [] as number[],
+      },
+    },
+    findings: [] as unknown[],
+    stats: {
+      actionsTaken: 2,
+      pagesVisited: 12,
+      statesDiscovered: 18,
+      findingsBySeverity: { critical: 0, high: 0, medium: 0, low: 0, info: 0 },
+    },
+    actions: [
+      { index: 0, kind: 'click', url: 'http://127.0.0.1:58080/' },
+      { index: 1, kind: 'click', url: 'http://127.0.0.1:58080/cases' },
+    ] as { index: number; kind: string; url: string; error?: string }[],
+  };
+}
+
+describe('verifyButtonmashResult', () => {
+  it('accepts a complete zero-finding report with strict detectors', () => {
+    const report = makePassingReport();
+    expect(() => verifyButtonmashResult(report, '0')).not.toThrow();
+    const summary = formatButtonmashSummary(report, 'pass');
+    expect(summary).toContain('| Status | PASS |');
+    expect(summary).toContain('| Pages visited | 12 |');
+    expect(summary).toContain('| Actions taken | 2 |');
+    expect(summary).toContain('| Findings | 0 |');
+  });
+
+  it('rejects non-zero exit codes', () => {
+    expect(() => verifyButtonmashResult(makePassingReport(), '1')).toThrow(
+      /must exit successfully/
+    );
+  });
+
+  it('rejects incomplete crawls and dry runs', () => {
+    const incomplete = makePassingReport();
+    incomplete.run.complete = false;
+    expect(() => verifyButtonmashResult(incomplete, 0)).toThrow(/Crawl must complete/);
+
+    const dry = makePassingReport();
+    dry.run.dryRun = true;
+    expect(() => verifyButtonmashResult(dry, 0)).toThrow(/Dry runs cannot pass/);
+  });
+
+  it('rejects weakened detector or failOn thresholds', () => {
+    const laxFail = makePassingReport();
+    laxFail.config.failOn = 'high';
+    expect(() => verifyButtonmashResult(laxFail, 0)).toThrow(/Every severity must fail/);
+
+    const noWarnings = makePassingReport();
+    noWarnings.resolvedConfig.detectors.consoleWarnings = false;
+    expect(() => verifyButtonmashResult(noWarnings, 0)).toThrow(
+      /Console warnings must be detected/
+    );
+
+    const suppressed = makePassingReport();
+    suppressed.resolvedConfig.detectors.ignorePatterns = ['warning'];
+    expect(() => verifyButtonmashResult(suppressed, 0)).toThrow(/must not be suppressed/);
+
+    const ignoredStatus = makePassingReport();
+    ignoredStatus.resolvedConfig.detectors.ignoreHttpStatuses = [404];
+    expect(() => verifyButtonmashResult(ignoredStatus, 0)).toThrow(
+      /HTTP errors must not be suppressed/
+    );
+  });
+
+  it('rejects any findings, missing traversal stats, or failed actions', () => {
+    const withFinding = makePassingReport();
+    withFinding.findings = [{ severity: 'info', title: 'Console warning' }];
+    expect(() => verifyButtonmashResult(withFinding, 0)).toThrow(/All findings/);
+
+    const noPages = makePassingReport();
+    noPages.stats.pagesVisited = 0;
+    expect(() => verifyButtonmashResult(noPages, 0)).toThrow(/No pagesVisited evidence/);
+
+    const failedAction = makePassingReport();
+    failedAction.actions[1] = {
+      index: 1,
+      kind: 'click',
+      url: 'http://127.0.0.1:58080/cases',
+      error: 'timeout',
+    };
+    expect(() => verifyButtonmashResult(failedAction, 0)).toThrow(/Failed actions cannot pass/);
+  });
+
+  it('accepts verified guardrail audit records and rejects unverified ones', () => {
+    const withValidAudit = {
+      ...makePassingReport(),
+      auditRecords: [
+        {
+          kind: 'guardrail',
+          severity: 'info',
+          detail: 'skipped destructive control (verb:sign out): Sign out',
+        },
+        {
+          kind: 'guardrail',
+          severity: 'info',
+          detail: 'skipped form (auth/login form): Save sink',
+        },
+      ],
+    };
+    expect(() => verifyButtonmashResult(withValidAudit, 0)).not.toThrow();
+
+    const withFakeAudit = {
+      ...makePassingReport(),
+      auditRecords: [
+        {
+          kind: 'console-warning',
+          severity: 'info',
+          detail: 'Warning: React hydration mismatch',
+        },
+      ],
+    };
+    expect(() => verifyButtonmashResult(withFakeAudit, 0)).toThrow(/Unverified audit record/);
+  });
+});

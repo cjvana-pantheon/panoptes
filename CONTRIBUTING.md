@@ -28,11 +28,12 @@ pnpm run brand
 pnpm build
 ```
 
-For browser journeys and recovery drills:
+For browser journeys, UI chaos crawling, and recovery drills:
 
 ```sh
 pnpm exec playwright install chromium
 pnpm e2e
+pnpm run test:buttonmash
 docker compose pull db
 PANOPTES_TEST_RECOVERY=1 pnpm exec vitest run scripts/recovery.test.ts
 ```
@@ -64,7 +65,7 @@ IMAGE=assembly-small blender --background --factory-startup --disable-autoexec -
 
 ## CI, GHAS, and license discipline
 
-Public workflows run on GitHub-hosted `ubuntu-latest` runners (`.github/workflows/verify.yml`, `codeql.yml`, `dependency-review.yml`, `pages.yml`, `scorecard.yml`, `release-ghcr.yml`). See [docs/agents/testing-ci-and-release.md](docs/agents/testing-ci-and-release.md), [Kubernetes Helm chart](docs/kubernetes.md), [GitHub Action and SARIF gate](docs/github-action.md), and [the runner notes](docs/runners.md) for automation details.
+Public workflows run on GitHub-hosted `ubuntu-latest` runners (`.github/workflows/verify.yml`, `buttonmash.yml`, `nightly.yml`, `codeql.yml`, `dependency-review.yml`, `pages.yml`, `scorecard.yml`, `release-ghcr.yml`). See [docs/agents/testing-ci-and-release.md](docs/agents/testing-ci-and-release.md), [Kubernetes Helm chart](docs/kubernetes.md), [GitHub Action and SARIF gate](docs/github-action.md), and [the runner notes](docs/runners.md) for automation details.
 
 When editing workflows or adding dependencies:
 

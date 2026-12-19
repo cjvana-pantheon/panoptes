@@ -654,7 +654,9 @@ function Shell({
             <kbd>{/Mac/.test(navigator.platform) ? 'Cmd' : 'Ctrl'} K</kbd>
           </button>
           <div className="mast-tools">
-            <SpendMeter />
+            <span className="inline-flex items-center">
+              <SpendMeter />
+            </span>
             <Density />
             <InboxLink />
             <button

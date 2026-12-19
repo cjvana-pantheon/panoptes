@@ -9,26 +9,31 @@ import { z } from 'zod';
 
 const root = resolve(import.meta.dirname, '..');
 
-it('builds the scanner image from pinned packages, as an unprivileged user, with its notices', () => {
+it('builds the scanner image with integrity-verified upstream engines, as an unprivileged user, with its notices', () => {
   const docker = readFileSync(resolve(root, 'Dockerfile'), 'utf8');
-  // The 9 scanner engines come from checksum-pinned release assets in dedicated per-arch stages.
-  for (const arch of ['engines-arm64', 'engines-amd64']) {
-    const engineStage = docker.split(` AS ${arch}\n`)[1]?.split('\nFROM ')[0] ?? '';
-    const adds = [...engineStage.matchAll(/^ADD --checksum=sha256:[0-9a-f]{64} /gm)];
-    expect(adds, arch).toHaveLength(9);
-    for (const bin of [
-      '/opengrep',
-      '/gitleaks',
-      '/kingfisher',
-      '/trivy',
-      '/syft',
-      '/osv-scanner',
-      '/zizmor',
-      '/actionlint',
-      '/nuclei',
-    ]) {
-      expect(engineStage, `${arch} ${bin}`).toContain(bin);
-    }
+  // The 9 scanner engines are fetched by scripts/install-scanner-tools.mjs (verified against
+  // live GitHub Release SHA-256 digests) inside a dedicated engines stage before runtime.
+  const engineStage = docker.split(' AS engines\n')[1]?.split('\nFROM ')[0] ?? '';
+  expect(engineStage).toContain(
+    'COPY scripts/install-scanner-tools.mjs /tmp/install-scanner-tools.mjs'
+  );
+  expect(engineStage).toContain('--mount=type=secret,id=github_token,required=false');
+  expect(engineStage).toContain(
+    'node /tmp/install-scanner-tools.mjs --arch "${TARGETARCH}" --out /engines'
+  );
+  expect(engineStage).toContain('test -f /engines/versions.json');
+  for (const bin of [
+    'opengrep',
+    'gitleaks',
+    'kingfisher',
+    'trivy',
+    'syft',
+    'osv-scanner',
+    'zizmor',
+    'actionlint',
+    'nuclei',
+  ]) {
+    expect(engineStage, `engines ${bin}`).toContain(bin);
   }
   const stage = docker.split(' AS scanner\n')[1]?.split('\nFROM ')[0] ?? '';
   // git and its certificates come from one dated Debian snapshot, so a rebuild installs the
@@ -39,9 +44,10 @@ it('builds the scanner image from pinned packages, as an unprivileged user, with
   expect(stage).toContain('apt-get install --yes --no-install-recommends git ca-certificates;');
   expect(stage).toMatch(/test "\$\(git --version\)" = "git version \d+\.\d+\.\d+"\n/);
   expect(stage).toContain('rm -rf /var/lib/apt/lists/*;');
-  // Only the pinned engines, opengrep rules, bundle, vendored audit skill, licence, third-party notices and database CA are copied in.
+  // Only the verified engines, versions manifest, opengrep rules, bundle, vendored audit skill, licence, third-party notices and database CA are copied in.
   expect([...stage.matchAll(/^COPY (.+)$/gm)].map((m) => m[1])).toEqual([
     '--from=engines --chown=root:node --chmod=u=rX,g=rX,o= /engines/opengrep /engines/gitleaks /engines/kingfisher /engines/trivy /engines/syft /engines/osv-scanner /engines/zizmor /engines/actionlint /engines/nuclei /usr/local/bin/',
+    '--from=engines --chown=root:node --chmod=u=r,g=r,o= /engines/versions.json /opt/desk/scanner-versions.json',
     '--chown=root:node --chmod=u=rX,g=rX,o= rules/opengrep/ rules/opengrep/',
     '--from=build --chown=root:node --chmod=u=rX,g=rX,o= /src/apps/scanner/dist/ scanner/',
     '--from=build --chown=root:node --chmod=u=rX,g=rX,o= /src/vendor/cloudflare-security-audit-skill/ vendor/cloudflare-security-audit-skill/',

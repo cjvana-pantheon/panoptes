@@ -43,6 +43,9 @@ import './parity-v2.css';
 export const SEVEN_FRAMEWORKS: readonly [ComplianceFramework, string][] = COMPLIANCE_FRAMEWORKS.map(
   (id) => [id, FRAMEWORK_LABELS[id]]
 );
+const CONTROL_ID_PATTERN = /^[A-Za-z0-9._-]{1,40}$/;
+const DESK_CONTROL_ID_PATTERN = /^[A-Z0-9.-]{1,40}$/;
+const RULE_PREFIX_PATTERN = /^[A-Za-z0-9._:/@+#~=-]{1,300}$/;
 
 const DEFAULT_SLA_ROWS: readonly Omit<ComplianceSlaRuleItem, 'id'>[] = [
   {
@@ -224,6 +227,7 @@ export function FrameworkCoveragePanel(): ReactNode {
   const [mRulePrefix, setMRulePrefix] = useState('');
   const [mSource, setMSource] = useState('');
   const [mNotes, setMNotes] = useState('');
+  const [mappingError, setMappingError] = useState<string | null>(null);
 
   // SLA edit form
   const [slaSeverity, setSlaSeverity] = useState<(typeof SEVERITIES)[number]>('critical');
@@ -282,12 +286,14 @@ export function FrameworkCoveragePanel(): ReactNode {
 
   function openMappingDialog(): void {
     mappingAction.reset();
+    setMappingError(null);
     setDialogOpen(true);
   }
 
   function closeMappingDialog(): void {
     if (mappingAction.busy) return;
     mappingAction.reset();
+    setMappingError(null);
     setDialogOpen(false);
   }
 
@@ -296,7 +302,25 @@ export function FrameworkCoveragePanel(): ReactNode {
     const control_id = mControlId.trim();
     const control_title = mTitle.trim();
     const rule_prefix = mRulePrefix.trim();
+    const desk_control_id = mDeskId.trim();
     if (!control_id || !control_title || !rule_prefix) return;
+    if (!CONTROL_ID_PATTERN.test(control_id)) {
+      setMappingError(
+        'Control ID must be 1 to 40 characters using letters, numbers, dots, underscores, or hyphens.'
+      );
+      return;
+    }
+    if (!RULE_PREFIX_PATTERN.test(rule_prefix)) {
+      setMappingError('Rule prefix cannot contain spaces or control characters.');
+      return;
+    }
+    if (desk_control_id && !DESK_CONTROL_ID_PATTERN.test(desk_control_id)) {
+      setMappingError(
+        'Desk control ID must use uppercase letters, numbers, dots, or hyphens (for example AC-2).'
+      );
+      return;
+    }
+    setMappingError(null);
     mappingAction.run(async () => {
       await api.call(
         'controls.mapping_set',
@@ -304,7 +328,7 @@ export function FrameworkCoveragePanel(): ReactNode {
           framework: selected,
           control_id,
           control_title,
-          desk_control_id: mDeskId.trim() ? mDeskId.trim() : null,
+          desk_control_id: desk_control_id ? desk_control_id : null,
           rule_prefix,
           finding_source: mSource ? mSource : null,
           enabled: true,
@@ -318,6 +342,7 @@ export function FrameworkCoveragePanel(): ReactNode {
       setMDeskId('');
       setMRulePrefix('');
       setMNotes('');
+      setMappingError(null);
       legacyState.reload();
       scorecardLoad.reload();
       action.announce(`Saved mapping for ${control_id}.`);
@@ -633,6 +658,8 @@ export function FrameworkCoveragePanel(): ReactNode {
               id={cId}
               className={INPUT + ' ph-no-capture'}
               required
+              maxLength={40}
+              pattern="[A-Za-z0-9._\-]{1,40}"
               value={mControlId}
               onChange={(e) => setMControlId(e.target.value)}
             />
@@ -642,6 +669,7 @@ export function FrameworkCoveragePanel(): ReactNode {
               id={tId}
               className={INPUT + ' ph-no-capture'}
               required
+              maxLength={200}
               value={mTitle}
               onChange={(e) => setMTitle(e.target.value)}
             />
@@ -651,6 +679,8 @@ export function FrameworkCoveragePanel(): ReactNode {
               id={rId}
               className={INPUT + ' ph-no-capture'}
               required
+              maxLength={300}
+              pattern="[A-Za-z0-9._:\/@+#~=\-]{1,300}"
               value={mRulePrefix}
               onChange={(e) => setMRulePrefix(e.target.value)}
             />
@@ -661,6 +691,8 @@ export function FrameworkCoveragePanel(): ReactNode {
                 id={dId}
                 className={INPUT + ' ph-no-capture'}
                 placeholder="e.g. AC-2"
+                maxLength={40}
+                pattern="[A-Z0-9.\-]{1,40}"
                 value={mDeskId}
                 onChange={(e) => setMDeskId(e.target.value)}
               />
@@ -685,10 +717,16 @@ export function FrameworkCoveragePanel(): ReactNode {
             <input
               id={nId}
               className={INPUT + ' ph-no-capture'}
+              maxLength={500}
               value={mNotes}
               onChange={(e) => setMNotes(e.target.value)}
             />
           </Field>
+          {mappingError ? (
+            <p role="alert" className="text-sm text-danger">
+              {mappingError}
+            </p>
+          ) : null}
           {mappingAction.feedback}
           <div className="flex justify-end gap-2 pt-2">
             <Button disabled={mappingAction.busy} onClick={closeMappingDialog}>

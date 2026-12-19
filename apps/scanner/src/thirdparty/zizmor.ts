@@ -31,10 +31,12 @@ const zizmorLocationSchema = z.object({
           Local: z
             .object({
               given_path: z.string().optional(),
+              verbatim_path: z.string().optional(),
             })
             .optional(),
         })
         .optional(),
+      kind: z.string().optional(),
       annotation: z.string().optional(),
       location: z
         .object({
@@ -96,8 +98,11 @@ export function parseZizmorReport(
       continue;
     }
     const suffix = sanitizeRuleSuffix(parsed.data.ident);
-    const primary = parsed.data.locations?.[0];
-    const givenPath = primary?.symbolic?.key?.Local?.given_path;
+    const primary =
+      parsed.data.locations?.find((loc) => loc.symbolic?.kind === 'Primary') ??
+      parsed.data.locations?.[0];
+    const givenPath =
+      primary?.symbolic?.key?.Local?.verbatim_path ?? primary?.symbolic?.key?.Local?.given_path;
     const relative = givenPath === undefined ? undefined : normalizeTreePath(givenPath, rootDir);
     if (suffix === undefined || relative === undefined) {
       malformed += 1;

@@ -65,6 +65,7 @@ const initial = {
 };
 type Filters = typeof initial;
 const active = ['open', 'triaged', 'awaiting_promotion'];
+const REPO_PATTERN = /^[A-Za-z0-9._:/@+#~=-]{1,295}$/;
 
 export function FindingsScreen({ findingId }: { findingId: string | null }): ReactNode {
   return findingId ? <FindingDetail key={findingId} id={findingId} /> : <List />;
@@ -97,6 +98,8 @@ function List(): ReactNode {
     overdue: overdue === 'true',
   };
   const [search, setSearch] = useState(filters.q);
+  const [repoInput, setRepoInput] = useState(filters.repo);
+  const repoInvalid = repoInput.trim() !== '' && !REPO_PATTERN.test(repoInput.trim());
   const draft = search.trim() !== filters.q;
   const write = useAction();
   const resetFocus = useFilterReset();
@@ -119,9 +122,12 @@ function List(): ReactNode {
     setNotice('');
   }
   const params = Object.fromEntries(
-    Object.entries(filters).filter(
-      ([key, value]) => value !== '' && value !== false && (all || key !== 'status')
-    )
+    Object.entries(filters).filter(([key, value]) => {
+      if (value === '' || value === false) return false;
+      if (!all && key === 'status') return false;
+      if (key === 'repo' && typeof value === 'string' && !REPO_PATTERN.test(value)) return false;
+      return true;
+    })
   );
   const grouped = useRows('findings.groups', all ? null : params, group, route);
   const individual = useRows('findings.search', all ? params : null, finding, route);
@@ -210,6 +216,7 @@ function List(): ReactNode {
               onClick={resetFocus.clear(() => {
                 apply(initial);
                 setSearch('');
+                setRepoInput('');
               })}
             >
               Reset
@@ -239,8 +246,16 @@ function List(): ReactNode {
                 className={INPUT}
                 placeholder="Any repo"
                 maxLength={295}
-                value={filters.repo}
-                onChange={(e) => apply({ repo: e.target.value.trim() })}
+                pattern="[A-Za-z0-9._:\/@+#~=\-]+"
+                value={repoInput}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setRepoInput(raw);
+                  const trimmed = raw.trim();
+                  if (trimmed === '' || REPO_PATTERN.test(trimmed)) {
+                    apply({ repo: trimmed });
+                  }
+                }}
               />
               <datalist id="finding-options">
                 {assets.data?.items
@@ -271,6 +286,11 @@ function List(): ReactNode {
               />
             ) : null}
           </div>
+          {repoInvalid ? (
+            <p className={hint} role="status">
+              Repository names use letters, numbers, and / . _ - without spaces.
+            </p>
+          ) : null}
           {draft ? (
             <p className={hint} role="status">
               Choose Search to apply the edited text. Results still use the last search.
