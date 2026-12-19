@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS dependencies
+FROM node:25-bookworm-slim@sha256:81db02c4b671288a03915da9534dbd54f96d0e7c24d80ccc54f5b36b2e684370 AS dependencies
 WORKDIR /src
 ARG TARGETARCH
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml tsconfig.base.json ./
@@ -50,7 +50,7 @@ RUN pnpm --filter @panoptes/api --filter @panoptes/scanner --filter @panoptes/wo
 # - zizmor 1.33.1 (MIT): GitHub Actions security static analysis.
 # - actionlint 1.7.12 (MIT): GitHub Actions workflow linter.
 # - nuclei 3.11.1 (MIT): opt-in strictly passive surface probe engine.
-FROM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS engines-arm64
+FROM node:25-bookworm-slim@sha256:81db02c4b671288a03915da9534dbd54f96d0e7c24d80ccc54f5b36b2e684370 AS engines-arm64
 ADD --checksum=sha256:135a399a546e555f386dec49fd66ccd4a569245d0e304b0109974c98d97470ca \
   https://github.com/opengrep/opengrep/releases/download/v2.2.0/opengrep_linux_aarch64 \
   /engines/opengrep
@@ -79,7 +79,7 @@ ADD --checksum=sha256:8044e3d9768ba0a744b2872c1a87e813006f013da97ca9f50f7661a420
   https://github.com/projectdiscovery/nuclei/releases/download/v3.11.1/nuclei_3.11.1_linux_arm64.zip \
   /engines/nuclei.zip
 
-FROM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS engines-amd64
+FROM node:25-bookworm-slim@sha256:81db02c4b671288a03915da9534dbd54f96d0e7c24d80ccc54f5b36b2e684370 AS engines-amd64
 ADD --checksum=sha256:c5c4eaa125fb86348107e90faedee4fb8dfcd69b02eede3d035a7dd798e73a74 \
   https://github.com/opengrep/opengrep/releases/download/v2.2.0/opengrep_linux_x86 \
   /engines/opengrep
@@ -146,7 +146,7 @@ RUN set -eu; \
 # The optional scanner. Only this image holds git and the code scan engines; the API and worker
 # image below does not. The package index is one dated Debian snapshot, so a rebuild installs the
 # same git, and the check fails the build if that ever changes.
-FROM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS scanner
+FROM node:25-bookworm-slim@sha256:81db02c4b671288a03915da9534dbd54f96d0e7c24d80ccc54f5b36b2e684370 AS scanner
 ENV NODE_ENV=production
 WORKDIR /opt/desk
 RUN set -eu; \
@@ -179,7 +179,7 @@ RUN install -d -m 0700 -o node -g node /var/lib/panoptes/scratch
 USER node
 CMD ["node", "/opt/desk/scanner/bin/main.js"]
 
-FROM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS runtime
+FROM node:25-bookworm-slim@sha256:81db02c4b671288a03915da9534dbd54f96d0e7c24d80ccc54f5b36b2e684370 AS runtime
 ENV NODE_ENV=production
 WORKDIR /opt/desk
 COPY --from=dependencies /usr/local/bin/codex /usr/local/bin/codex
