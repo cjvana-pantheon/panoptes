@@ -80,6 +80,8 @@ jobs:
       - name: Run unit, database and autoupdate tests
         env:
           DATABASE_URL: postgresql://postgres:panoptes_ci_test_password@127.0.0.1:55432/panoptes
+          PANOPTES_APP_DB_PASSWORD: panoptes_ci_app_password
+          PANOPTES_SCANNER_DB_PASSWORD: panoptes_ci_scanner_password
           PANOPTES_DB_PORT: '55432'
           PANOPTES_DB_NAME: panoptes
         run: pnpm test

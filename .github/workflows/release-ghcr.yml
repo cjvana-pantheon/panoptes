@@ -56,6 +56,8 @@ jobs:
       - name: Verify notices, lint, typecheck, tests, docs and build
         env:
           DATABASE_URL: postgresql://postgres:panoptes_release_test_password@127.0.0.1:55432/panoptes
+          PANOPTES_APP_DB_PASSWORD: panoptes_release_app_password
+          PANOPTES_SCANNER_DB_PASSWORD: panoptes_release_scanner_password
           PANOPTES_DB_PORT: '55432'
           PANOPTES_DB_NAME: panoptes
         run: |
