@@ -1,0 +1,43 @@
+# Rule cases (scanned as src/jobs.py): a shell command line and SQL text built from values.
+import subprocess
+
+
+def archive(name):
+    # ruleid: panoptes-py-subprocess-shell-true
+    subprocess.run(f"tar czf /backups/{name}.tgz /data", shell=True, check=True)
+
+
+def listing(folder):
+    # ruleid: panoptes-py-subprocess-shell-true
+    return subprocess.check_output("ls " + folder, shell=True)
+
+
+def fixed():
+    # ok: panoptes-py-subprocess-shell-true
+    subprocess.run("df -h", shell=True, check=True)
+
+
+def args(name):
+    # ok: panoptes-py-subprocess-shell-true
+    subprocess.run(["tar", "czf", f"/backups/{name}.tgz", "/data"], check=True)
+
+
+def find_user(cursor, email):
+    # ruleid: panoptes-py-sql-formatted
+    cursor.execute(f"SELECT * FROM users WHERE email = '{email}'")
+
+
+def by_id(cursor, user_id):
+    # ruleid: panoptes-py-sql-formatted
+    cursor.execute("DELETE FROM sessions WHERE user_id = %s" % user_id)
+
+
+def by_name(cursor, name):
+    query = "SELECT id FROM projects WHERE name = '{}'".format(name)
+    # ruleid: panoptes-py-sql-formatted
+    cursor.execute(query)
+
+
+def bound(cursor, email):
+    # ok: panoptes-py-sql-formatted
+    cursor.execute("SELECT * FROM users WHERE email = %s", (email,))

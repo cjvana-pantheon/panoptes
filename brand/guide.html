@@ -1,0 +1,798 @@
+<template id="brand-cover">
+  <section id="cover" class="night cover">
+    <div class="page">
+      <div class="folio">
+        <img class="logo" src="panoptes-wordmark.svg" width="160" height="37" alt="Panoptes" /><span
+          class="tag-type"
+          >Brand guide</span
+        >
+      </div>
+      <div class="cover-body">
+        <div class="title-block">
+          <h1>Panoptes<br /><em>brand</em></h1>
+          <p>All-seeing security operations, self-hosted on your terms.</p>
+        </div>
+        <div class="cover-emblem">
+          <img
+            src="panoptes-mark.svg"
+            width="280"
+            height="280"
+            alt="Panoptes octagonal sentinel eye emblem with concentric iris and signal orange pupil."
+          />
+        </div>
+      </div>
+      <nav aria-label="Chapters"><a href="#contents">Contents</a><!--chapters--></nav>
+    </div>
+  </section>
+</template>
+<template id="path">
+  <div class="route-example example" aria-label="Example workflow">
+    <div><span class="tag-type">Example package</span><code>@northwind/ledger-auth</code></div>
+    <div><span class="tag-type">Workspace</span><code>apps/api-service</code></div>
+    <div><span class="tag-type">Service owner</span><span>Core Platform</span></div>
+    <div><span class="tag-type">Next step</span><span>Review attack path</span></div>
+  </div>
+</template>
+<template id="identity">
+  <div class="halves">
+    <div class="sample">
+      <img src="panoptes-wordmark.svg" width="240" height="55" alt="Panoptes wordmark" />
+    </div>
+    <div class="sample">
+      <span class="console-signature panoptes-lockup"
+        ><img src="panoptes-mark.svg" width="24" height="24" alt="" aria-hidden="true" /><span
+          class="wordmark"
+          >Panoptes</span
+        >
+        <b class="product-name">console</b></span
+      >
+    </div>
+  </div>
+</template>
+<template id="mark">
+  <div class="mark-variants">
+    <div class="mark-tile mark-dark">
+      <img src="panoptes-mark.svg" width="72" height="72" alt="Panoptes mark on dark ink" />
+      <span class="tag-type">Dark ink (#0a0a0b)</span>
+    </div>
+    <div class="mark-tile mark-paper">
+      <svg
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 64 64"
+        width="72"
+        height="72"
+        fill="none"
+        role="img"
+        aria-label="Panoptes mark on warm paper"
+      >
+        <polygon
+          points="19,5 45,5 59,19 59,45 45,59 19,59 5,45 5,19"
+          stroke="#0a0a0b"
+          stroke-width="3"
+          stroke-linejoin="miter"
+        />
+        <line x1="32" y1="5" x2="32" y2="12" stroke="#0a0a0b" stroke-width="3" />
+        <line x1="32" y1="52" x2="32" y2="59" stroke="#0a0a0b" stroke-width="3" />
+        <path
+          d="M 12 32 C 18 15 46 15 52 32 C 46 49 18 49 12 32 Z"
+          stroke="#0a0a0b"
+          stroke-width="3"
+          stroke-linejoin="round"
+        />
+        <circle cx="32" cy="32" r="9.5" stroke="#0a0a0b" stroke-width="3" />
+        <circle cx="32" cy="32" r="4.5" fill="#ff6b35" />
+      </svg>
+      <span class="tag-type">Warm paper (#f5f4f0)</span>
+    </div>
+    <div class="mark-tile mark-mono">
+      <svg
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 64 64"
+        width="72"
+        height="72"
+        fill="none"
+        role="img"
+        aria-label="Panoptes monochrome mark"
+      >
+        <polygon
+          points="19,5 45,5 59,19 59,45 45,59 19,59 5,45 5,19"
+          stroke="currentColor"
+          stroke-width="3"
+          stroke-linejoin="miter"
+        />
+        <line x1="32" y1="5" x2="32" y2="12" stroke="currentColor" stroke-width="3" />
+        <line x1="32" y1="52" x2="32" y2="59" stroke="currentColor" stroke-width="3" />
+        <path
+          d="M 12 32 C 18 15 46 15 52 32 C 46 49 18 49 12 32 Z"
+          stroke="currentColor"
+          stroke-width="3"
+          stroke-linejoin="round"
+        />
+        <circle cx="32" cy="32" r="9.5" stroke="currentColor" stroke-width="3" />
+        <circle cx="32" cy="32" r="4.5" fill="currentColor" />
+      </svg>
+      <span class="tag-type">Single-ink monochrome</span>
+    </div>
+  </div>
+</template>
+<template id="logo">
+  <div class="sample logo-study">
+    <div class="box-x">
+      <div>
+        <img
+          src="panoptes-wordmark.svg"
+          width="360"
+          height="82"
+          alt="Panoptes horizontal wordmark showing 1x clearspace on all four sides."
+        />
+      </div>
+    </div>
+    <div class="size-strip">
+      <img
+        src="panoptes-wordmark.svg"
+        width="160"
+        height="37"
+        alt="Panoptes at desktop size"
+      /><span class="tag-type">160 px</span>
+      <img src="panoptes-wordmark.svg" width="128" height="29" alt="Panoptes at phone size" /><span
+        class="tag-type"
+        >128 px</span
+      >
+    </div>
+  </div>
+</template>
+<template id="lockup">
+  <div class="lockup-board">
+    <div class="console-signature panoptes-lockup">
+      <img src="panoptes-mark.svg" width="40" height="40" alt="" aria-hidden="true" />
+      <span class="wordmark">Panoptes</span>
+      <b class="product-name">console</b>
+    </div>
+    <div class="actual-size">
+      <span class="console-signature panoptes-lockup"
+        ><img src="panoptes-mark.svg" width="20" height="20" alt="" aria-hidden="true" /><span
+          class="wordmark"
+          >Panoptes</span
+        >
+        <b class="product-name">console</b></span
+      ><span class="tag-type">16 px / Actual masthead size</span>
+    </div>
+  </div>
+</template>
+<template id="type">
+  <div class="type-list">
+    <div>
+      <div>
+        <h3>Bricolage Grotesque</h3>
+        <p>Page titles and editorial headings</p>
+      </div>
+      <p class="display-example">Attack paths</p>
+    </div>
+    <div>
+      <div>
+        <h3>Inter</h3>
+        <p>Navigation, forms, tables, and prose</p>
+      </div>
+      <div class="example">
+        <h3>Missing baseline receipt</h3>
+        <p>Import the inventory receipt for this commit before evaluating the release.</p>
+        <span>Repository</span>
+      </div>
+    </div>
+    <div>
+      <div>
+        <h3>JetBrains Mono</h3>
+        <p>SHAs, CVE IDs, paths, spend, and UTC times</p>
+      </div>
+      <div class="example-data">
+        <span class="tag-type">Verified commit</span>
+        <p>8ba036c</p>
+      </div>
+    </div>
+  </div>
+</template>
+<template id="social">
+  <div class="social-frame">
+    <div class="social-card">
+      <div>
+        <img src="panoptes-wordmark.svg" alt="Panoptes" width="150" height="34" />
+        <p>Every scanner reports.<br />See what connects.</p>
+        <span>github.com/eventools-io/panoptes</span>
+      </div>
+      <div class="social-mark-wrap">
+        <img src="panoptes-mark.svg" width="200" height="200" alt="Panoptes sentinel emblem" />
+      </div>
+    </div>
+  </div>
+</template>
+<template id="privacy">
+  <div class="trust-panel">
+    <div>
+      <span class="status-tag">AI off by default</span>
+      <h3>Models and budget</h3>
+      <p>
+        Deterministic scans run locally with zero LLM calls. Optional drafts stay under your hard
+        spend cap.
+      </p>
+    </div>
+    <div>
+      <h3>What leaves the host when enabled</h3>
+      <p>
+        Redacted case context or source snippets routed to ZDR-pinned endpoints under your daily and
+        monthly caps.
+      </p>
+      <h3>What Panoptes withholds</h3>
+      <p>
+        Raw credentials, API keys, sign-in links, unredacted logs, and backups never leave through
+        model calls.
+      </p>
+    </div>
+  </div>
+</template>
+<template id="handoff">
+  <article class="paper-report">
+    <header>
+      <h3>Northwind Ledger release check</h3>
+      <span class="tag-type">Example handoff</span>
+    </header>
+    <div><span class="tag-type">Candidate</span><code>demo/api-service | 8ba036c</code></div>
+    <div>
+      <span class="tag-type">Decision</span
+      ><span>Incomplete -- awaiting CycloneDX inventory receipt</span>
+    </div>
+    <div><span class="tag-type">Owner</span><span>Core Platform</span></div>
+    <footer>
+      <span class="wordmark">Panoptes</span><span class="data-type">19 Dec 2026, 18:04 UTC</span>
+    </footer>
+  </article>
+</template>
+<template id="design-cover">
+  <section id="cover" class="night cover">
+    <div class="page">
+      <div class="folio">
+        <img class="logo" src="panoptes-wordmark.svg" width="160" height="37" alt="Panoptes" /><span
+          class="tag-type"
+          >Design guide</span
+        >
+      </div>
+      <div class="cover-body design-cover">
+        <div class="title-block">
+          <h1>Design<br /><em>guide</em></h1>
+          <p>How the Panoptes console looks, reads, and responds.</p>
+        </div>
+        <div
+          class="cover-plot"
+          role="img"
+          aria-label="Working drawing of a seven day activity chart with measurements for a 24 pixel inset and 32 pixel heading row."
+        >
+          <div class="design-box">
+            <span class="measure-x">24 px</span><span class="measure-y">32 px</span>
+            <div class="plot-name">
+              <span>Finding activity</span><span class="tag-type">Example</span>
+            </div>
+            <div class="key"><span>Opened</span><span>Closed</span></div>
+            <!--activity-->
+            <span class="plot-caption">Dec 2026 | UTC</span>
+          </div>
+        </div>
+      </div>
+      <nav aria-label="Chapters"><a href="#contents">Contents</a><!--chapters--></nav>
+    </div>
+  </section>
+</template>
+<template id="frame">
+  <div class="lab frame-lab" data-mode="desktop">
+    <div class="lab-head">
+      <span class="tag-type">Layout example</span>
+      <div class="option-track" role="group" aria-label="Example layout">
+        <button type="button" aria-pressed="true" data-size="desktop">Desktop</button>
+        <button type="button" aria-pressed="false" data-size="rail">Rail</button>
+        <button type="button" aria-pressed="false" data-size="phone">Phone</button>
+      </div>
+    </div>
+    <div class="blueprint" aria-hidden="true">
+      <div class="plan-bar">48 px</div>
+      <div class="plan-side">240 px</div>
+      <div class="plan-main"><span></span><span></span><span></span></div>
+    </div>
+    <p class="lab-result" role="status">Desktop with a 240 px sidebar and 32 px insets.</p>
+  </div>
+</template>
+<template id="spacing">
+  <div class="steps" aria-label="Spacing scale">
+    <div><i style="width: 4px"></i><span class="data-type">4 px</span></div>
+    <div><i style="width: 8px"></i><span class="data-type">8 px</span></div>
+    <div><i style="width: 12px"></i><span class="data-type">12 px</span></div>
+    <div><i style="width: 16px"></i><span class="data-type">16 px</span></div>
+    <div><i style="width: 24px"></i><span class="data-type">24 px</span></div>
+    <div><i style="width: 32px"></i><span class="data-type">32 px</span></div>
+  </div>
+</template>
+<template id="buttons">
+  <div class="lab action-lab">
+    <div class="lab-head">
+      <span class="tag-type">Example report</span>
+      <span class="status-tag" id="preview-state">Selected</span>
+    </div>
+    <div class="lab-row">
+      <span class="data-type">northwind.issues.json</span>
+      <div class="lab-actions">
+        <button class="press" data-variant="secondary" id="clear-report" type="button">
+          Clear file
+        </button>
+        <button class="press" data-variant="primary" type="button" id="preview-report">
+          Preview report
+        </button>
+      </div>
+    </div>
+    <p class="lab-result" role="status" id="preview-result">
+      The example stays in this page. Previewing it creates no records.
+    </p>
+  </div>
+</template>
+<template id="forms">
+  <form class="lab" id="limits-demo" novalidate autocomplete="off">
+    <div class="lab-head">
+      <span class="tag-type">Example only</span
+      ><span class="data-type" id="recorded-limit">Saved limit 5</span>
+    </div>
+    <div class="limit-line">
+      <label for="attempts">Draft attempts per 24 hours</label>
+      <div class="lab-row">
+        <input
+          id="attempts"
+          type="text"
+          class="desk-field"
+          value="5"
+          inputmode="numeric"
+          required
+          maxlength="5"
+          aria-describedby="attempts-hint attempts-error"
+        />
+        <button class="press" data-variant="primary" type="submit">Save limit</button>
+      </div>
+      <p id="attempts-hint">Use a whole number from 1 to 100. Retries count toward the limit.</p>
+      <p id="attempts-error" role="alert"></p>
+    </div>
+    <p id="attempts-status" class="lab-result" role="status">
+      Changes apply to this example until you reload.
+    </p>
+  </form>
+</template>
+<template id="dialog">
+  <div class="lab">
+    <div class="lab-head">
+      <span class="tag-type">Example token</span
+      ><span class="status-tag" data-tone="go" id="token-state">Active</span>
+    </div>
+    <div class="lab-row">
+      <div>
+        <h3>CI intake token</h3>
+        <p>One synthetic pipeline uses this token.</p>
+      </div>
+      <button class="press" data-variant="danger" id="revoke-open" type="button">
+        Revoke token
+      </button>
+    </div>
+    <p class="lab-result" role="status" id="revoke-result">
+      Open the dialog. Try Cancel or Escape before confirming.
+    </p>
+  </div>
+  <dialog
+    class="example-modal"
+    aria-labelledby="revoke-title"
+    aria-describedby="revoke-consequence"
+  >
+    <form method="dialog">
+      <h3 id="revoke-title">Revoke this token?</h3>
+      <p id="revoke-consequence">
+        The CI intake pipeline will lose access immediately. You cannot undo this action.
+      </p>
+      <div class="lab-actions">
+        <button class="press" autofocus value="keep" data-variant="secondary">Cancel</button>
+        <button class="press" value="revoke" data-variant="danger">Revoke token</button>
+      </div>
+    </form>
+  </dialog>
+  <div class="print-spec">
+    <b>Revoke this token?</b> The CI intake pipeline will lose access immediately. You cannot undo
+    this action. <span>Cancel / Revoke token</span>
+  </div>
+</template>
+<template id="status">
+  <div class="lab statuses">
+    <div>
+      <span class="status-tag" data-tone="go">Pass</span
+      ><span class="status-tag" data-tone="warn">Warn</span
+      ><span class="status-tag" data-tone="stop">Fail</span><span class="status-tag">Not run</span>
+    </div>
+    <div>
+      <span class="scale-rank" data-level="Critical"
+        ><span class="rank-bars" aria-hidden="true"
+          ><i style="height: 4px; opacity: 1"></i><i style="height: 6px; opacity: 1"></i
+          ><i style="height: 8px; opacity: 1"></i><i style="height: 10px; opacity: 1"></i
+          ><i style="height: 12px; opacity: 1"></i></span
+        >Critical</span
+      ><span class="scale-rank" data-level="High"
+        ><span class="rank-bars" aria-hidden="true"
+          ><i style="height: 4px; opacity: 1"></i><i style="height: 6px; opacity: 1"></i
+          ><i style="height: 8px; opacity: 1"></i><i style="height: 10px; opacity: 1"></i
+          ><i style="height: 12px; opacity: 0.24"></i></span
+        >High</span
+      ><span class="scale-rank" data-level="Medium"
+        ><span class="rank-bars" aria-hidden="true"
+          ><i style="height: 4px; opacity: 1"></i><i style="height: 6px; opacity: 1"></i
+          ><i style="height: 8px; opacity: 1"></i><i style="height: 10px; opacity: 0.24"></i
+          ><i style="height: 12px; opacity: 0.24"></i></span
+        >Medium</span
+      ><span class="scale-rank" data-level="Low"
+        ><span class="rank-bars" aria-hidden="true"
+          ><i style="height: 4px; opacity: 1"></i><i style="height: 6px; opacity: 1"></i
+          ><i style="height: 8px; opacity: 0.24"></i><i style="height: 10px; opacity: 0.24"></i
+          ><i style="height: 12px; opacity: 0.24"></i></span
+        >Low</span
+      ><span class="scale-rank" data-level="Info"
+        ><span class="rank-bars" aria-hidden="true"
+          ><i style="height: 4px; opacity: 1"></i><i style="height: 6px; opacity: 0.24"></i
+          ><i style="height: 8px; opacity: 0.24"></i><i style="height: 10px; opacity: 0.24"></i
+          ><i style="height: 12px; opacity: 0.24"></i></span
+        >Info</span
+      >
+    </div>
+  </div>
+</template>
+<template id="states">
+  <div class="lab states-lab">
+    <div class="lab-head">
+      <label for="state-select">Example state</label>
+      <select class="desk-field" id="state-select" autocomplete="off">
+        <option value="first">First use</option>
+        <option value="empty">No matches</option>
+        <option value="loading">Loading</option>
+        <option value="failed">Service failure</option>
+        <option value="stale">Stale result</option>
+        <option value="ready">Ready</option>
+      </select>
+    </div>
+    <div class="lab-row state-example">
+      <div role="status">
+        <h3 id="state-title">No reports yet</h3>
+        <p id="state-description">Import a report to add your first workspace.</p>
+      </div>
+      <button type="button" id="state-action" class="press" data-variant="primary">
+        Load example
+      </button>
+    </div>
+  </div>
+</template>
+<template id="recovery">
+  <div class="lab">
+    <div class="lab-head">
+      <span class="tag-type">Example assignment</span
+      ><span id="recorded-owner">Current owner: Core Platform</span>
+    </div>
+    <div class="limit-line">
+      <label for="owner-select">Proposed owner</label>
+      <div class="lab-row">
+        <select id="owner-select" class="desk-field" autocomplete="off">
+          <option>Payments</option>
+          <option>Identity</option>
+          <option>Core Platform</option>
+        </select>
+        <div class="lab-actions">
+          <button class="press" type="button" data-variant="quiet" id="assignment-reset">
+            Reset example
+          </button>
+          <button class="press" type="button" data-variant="primary" id="assignment-save">
+            Save owner
+          </button>
+        </div>
+      </div>
+    </div>
+    <p class="lab-result" id="owner-result" role="status">
+      The first save simulates a failed request. Retry to save this example.
+    </p>
+  </div>
+</template>
+<template id="access">
+  <div class="lab night">
+    <div class="lab-head">
+      <span class="tag-type">Example role</span>
+      <div class="option-track" role="group" aria-label="Example role">
+        <button type="button" aria-pressed="true" id="view-scope">Member</button
+        ><button type="button" aria-pressed="false" id="manage-scope">Administrator</button>
+      </div>
+    </div>
+    <div class="lab-row">
+      <div>
+        <h3>Access reviews</h3>
+        <p id="scope-count">3 identities in scope</p>
+      </div>
+      <span class="status-tag" id="readonly-tag">View only</span>
+      <button class="press" data-variant="primary" type="button" id="scope-edit" hidden>
+        Edit scope
+      </button>
+    </div>
+    <div class="lab-row scope-line" hidden>
+      <label
+        ><input type="checkbox" id="include-more" autocomplete="off" /> Include the example build
+        service</label
+      ><button class="press" data-variant="secondary" type="button" id="scope-cancel">
+        Cancel
+      </button>
+    </div>
+    <p class="lab-result" id="scope-result" role="status">
+      Ask a console administrator to change the review scope.
+    </p>
+  </div>
+</template>
+<template id="motion">
+  <div class="lab">
+    <div class="lab-head">
+      <span class="tag-type">Transition example</span
+      ><button id="play-motion" class="press" type="button" data-variant="secondary">
+        Play once
+      </button>
+    </div>
+    <div class="tracks">
+      <div>
+        <span class="data-type">80 ms</span
+        ><span class="track"><i style="--length: 23.5%"></i></span>
+      </div>
+      <div>
+        <span class="data-type">140 ms</span
+        ><span class="track"><i style="--length: 41.2%"></i></span>
+      </div>
+      <div>
+        <span class="data-type">220 ms</span
+        ><span class="track"><i style="--length: 64.7%"></i></span>
+      </div>
+      <div>
+        <span class="data-type">340 ms</span
+        ><span class="track"><i style="--length: 100%"></i></span>
+      </div>
+    </div>
+    <p class="lab-result" id="motion-result" role="status">Each line travels the same distance.</p>
+  </div>
+</template>
+<template id="queue">
+  <div class="lab queue-lab desk-shell">
+    <div class="lab-head queue-filters">
+      <div class="option-track" role="group" aria-label="Example density">
+        <button id="comfortable" aria-pressed="true" type="button">Comfortable</button
+        ><button id="compact" aria-pressed="false" type="button">Compact</button>
+      </div>
+      <div class="queue-filter">
+        <label for="queue-filter">Decision state</label>
+        <select class="desk-field" id="queue-filter" autocomplete="off">
+          <option value="all">All</option>
+          <option value="review">Review</option>
+          <option value="failed">Failed</option>
+        </select>
+      </div>
+    </div>
+    <div aria-live="polite" aria-atomic="true">
+      <table class="demo-table">
+        <caption class="visually-hidden">
+          Example decisions
+        </caption>
+        <thead>
+          <tr>
+            <th>Service</th>
+            <th>Owner</th>
+            <th>State</th>
+            <th>Received</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr data-check="review">
+            <td>
+              API Gateway<span class="phone-only data-type"
+                ><span class="visually-hidden">Received </span>18:04 UTC</span
+              >
+            </td>
+            <td>Payments</td>
+            <td><span class="status-tag" data-tone="warn">Review</span></td>
+            <td class="data-type">18:04 UTC</td>
+          </tr>
+          <tr data-check="passed">
+            <td>
+              Web Portal<span class="phone-only data-type"
+                ><span class="visually-hidden">Received </span>17:55 UTC</span
+              >
+            </td>
+            <td>Core Platform</td>
+            <td><span class="status-tag" data-tone="go">Passed</span></td>
+            <td class="data-type">17:55 UTC</td>
+          </tr>
+          <tr data-check="passed">
+            <td>
+              Auth Worker<span class="phone-only data-type"
+                ><span class="visually-hidden">Received </span>17:32 UTC</span
+              >
+            </td>
+            <td>Identity</td>
+            <td><span class="status-tag" data-tone="go">Passed</span></td>
+            <td class="data-type">17:32 UTC</td>
+          </tr>
+          <tr id="queue-clear" hidden>
+            <td colspan="4">
+              No failed checks.
+              <button class="press" data-variant="secondary" type="button" id="clear-filter">
+                Clear filter
+              </button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="lab-result" id="queue-summary" role="status">3 example decisions</p>
+  </div>
+</template>
+<template id="chart">
+  <div class="lab chart-lab">
+    <div class="lab-head">
+      <span class="tag-type">Example findings</span>
+      <div class="key"><span>Opened</span><span>Closed</span></div>
+    </div>
+    <div class="day-plot">
+      <div class="axis" aria-hidden="true"><span>8</span><span>4</span><span>0</span></div>
+      <!--activity-->
+      <input
+        type="range"
+        autocomplete="off"
+        aria-label="Inspect example day"
+        min="0"
+        max="6"
+        value="6"
+        step="1"
+        aria-valuetext="Dec 12, 2026 UTC. 4 opened, 2 closed."
+        id="day-index"
+      />
+    </div>
+    <div class="lab-row">
+      <span id="daily-value" class="data-type">Dec 12, 2026 UTC. 4 opened, 2 closed.</span>
+      <button
+        type="button"
+        aria-expanded="false"
+        aria-controls="chart-table"
+        id="table-toggle"
+        class="press"
+        data-variant="secondary"
+      >
+        View totals
+      </button>
+    </div>
+    <div id="chart-table" hidden>
+      <table class="demo-table">
+        <caption>
+          Example findings in December 2026, UTC
+        </caption>
+        <thead>
+          <tr>
+            <th>Day</th>
+            <th>Opened</th>
+            <th>Closed</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Dec 06</th>
+            <td>5</td>
+            <td>2</td>
+          </tr>
+          <tr>
+            <th scope="row">Dec 07</th>
+            <td>8</td>
+            <td>5</td>
+          </tr>
+          <tr>
+            <th scope="row">Dec 08</th>
+            <td>6</td>
+            <td>3</td>
+          </tr>
+          <tr>
+            <th scope="row">Dec 09</th>
+            <td>7</td>
+            <td>4</td>
+          </tr>
+          <tr>
+            <th scope="row">Dec 10</th>
+            <td>5</td>
+            <td>4</td>
+          </tr>
+          <tr>
+            <th scope="row">Dec 11</th>
+            <td>3</td>
+            <td>5</td>
+          </tr>
+          <tr>
+            <th scope="row">Dec 12</th>
+            <td>4</td>
+            <td>2</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</template>
+<template id="attack-path">
+  <div class="lab attack-path-specimen">
+    <div class="lab-head">
+      <span class="tag-type">Example chain | Score 9.4</span>
+      <span class="status-tag" data-tone="stop">LIVE: CONFIRMED</span>
+    </div>
+    <ol class="path-steps">
+      <li><span class="tag-type">Entry</span><code>POST /api/v1/export</code></li>
+      <li><span class="tag-type">Compute</span><code>edge/public-export</code></li>
+      <li><span class="tag-type">Privilege</span><code>service_role</code></li>
+      <li><span class="tag-type">Target</span><code>public.customer_invoices</code></li>
+    </ol>
+  </div>
+</template>
+<template id="ai-meter">
+  <div class="lab night ai-meter-specimen">
+    <div class="lab-head">
+      <span class="tag-type">Models and budget | Synthetic</span>
+      <span class="status-tag" data-tone="go">Pinned ZDR</span>
+    </div>
+    <div class="ai-meter-grid">
+      <div>
+        <span class="tag-type">Month spend</span>
+        <strong class="data-type">$14.80 / $100.00</strong>
+      </div>
+      <div>
+        <span class="tag-type">Day spend</span>
+        <strong class="data-type">$2.25 / $10.00</strong>
+      </div>
+      <div>
+        <span class="tag-type">Vault key</span>
+        <strong class="data-type">sk-or-v1-...demo</strong>
+      </div>
+      <div>
+        <span class="tag-type">Brief status</span>
+        <span class="status-tag">Draft -- awaiting review</span>
+      </div>
+    </div>
+  </div>
+</template>
+<template id="component">
+  <div class="lab component-lab">
+    <div class="lab-head">
+      <span class="tag-type">Example inventory</span><code>demo/api-service | main</code>
+    </div>
+    <div class="component-body">
+      <div>
+        <code>@northwind/ledger-auth</code>
+        <p>Version 2.1.0</p>
+      </div>
+      <div>
+        <div><code>apps/api-service</code><span>Core Platform</span></div>
+        <div><code>apps/web-app</code><span>Commerce</span></div>
+        <div><code>apps/preview</code><span>Unassigned</span></div>
+      </div>
+    </div>
+  </div>
+</template>
+<template id="case">
+  <div class="lab timeline-demo">
+    <div class="lab-head">
+      <h3>Release review</h3>
+      <span class="tag-type">Example case</span>
+    </div>
+    <ol>
+      <li>
+        <time>18:04 UTC</time><span>Receipt</span>
+        <p>Northwind API submitted an updated CycloneDX report.</p>
+      </li>
+      <li>
+        <time>18:07 UTC</time><span>Draft</span>
+        <p>AI draft flagged 1 unverified signal; awaiting analyst review.</p>
+      </li>
+      <li>
+        <time>18:12 UTC</time><span>Decision</span>
+        <p>Core Platform accepted the review task. Release remains on hold.</p>
+      </li>
+    </ol>
+  </div>
+</template>

@@ -1,0 +1,263 @@
+{
+  "version": "2.1.0",
+  "results": [
+    {
+      "check_id": "panoptes-ts-eval",
+      "path": "e2e/helper.spec.ts",
+      "start": {
+        "line": 2,
+        "col": 10,
+        "offset": 57
+      },
+      "end": {
+        "line": 2,
+        "col": 51,
+        "offset": 98
+      },
+      "extra": {
+        "metavars": {},
+        "message": "Text that is not a constant is run as code with eval or the Function constructor. If any part of it can come from a request, a file or a database row, it runs with this process's rights.",
+        "metadata": {
+          "cwe": "CWE-95",
+          "remediation": "Parse the data instead (JSON.parse, a lookup table); never run built text."
+        },
+        "severity": "ERROR",
+        "fingerprint": "a8b72fc997589f6e0f95efe1ae05d3b0fc460849ebc14eeb7c1a359eee083ae95e301a106e01c324f3abfbf0474f688568fe1e981276db31cd7c7c3e75bb7dbb_0",
+        "lines": "  return new Function(source + ' return collect;')();",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-ts-eval",
+      "path": "src/dynamic.ts",
+      "start": {
+        "line": 2,
+        "col": 3,
+        "offset": 66
+      },
+      "end": {
+        "line": 2,
+        "col": 14,
+        "offset": 77
+      },
+      "extra": {
+        "metavars": {
+          "$CODE": {
+            "start": {
+              "line": 2,
+              "col": 8,
+              "offset": 71
+            },
+            "end": {
+              "line": 2,
+              "col": 13,
+              "offset": 76
+            },
+            "abstract_content": "input"
+          }
+        },
+        "message": "Text that is not a constant is run as code with eval or the Function constructor. If any part of it can come from a request, a file or a database row, it runs with this process's rights.",
+        "metadata": {
+          "cwe": "CWE-95",
+          "remediation": "Parse the data instead (JSON.parse, a lookup table); never run built text."
+        },
+        "severity": "ERROR",
+        "fingerprint": "2359e42bd8c5b766dbc6b85d382ba82d5b34b1989a0f7b573360af138003f923834354859c5eadc280bd072058b795280650912c0380490530472131bdf78587_0",
+        "lines": "  eval(input);",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-ts-eval",
+      "path": "src/dynamic.ts",
+      "start": {
+        "line": 5,
+        "col": 3,
+        "offset": 115
+      },
+      "end": {
+        "line": 5,
+        "col": 26,
+        "offset": 138
+      },
+      "extra": {
+        "metavars": {
+          "$CODE": {
+            "start": {
+              "line": 5,
+              "col": 8,
+              "offset": 120
+            },
+            "end": {
+              "line": 5,
+              "col": 25,
+              "offset": 137
+            },
+            "abstract_content": "``return input`"
+          }
+        },
+        "message": "Text that is not a constant is run as code with eval or the Function constructor. If any part of it can come from a request, a file or a database row, it runs with this process's rights.",
+        "metadata": {
+          "cwe": "CWE-95",
+          "remediation": "Parse the data instead (JSON.parse, a lookup table); never run built text."
+        },
+        "severity": "ERROR",
+        "fingerprint": "4d8ebc86ccc6eebee545496bcad6fc8137135e29242c5da748dae96ba9dc9d681cb469e33d5d8a468a059be3691ad1d8efe6ea930416778cb7e45afc7b711ec1_0",
+        "lines": "  eval(`return ${input}`);",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-ts-eval",
+      "path": "src/dynamic.ts",
+      "start": {
+        "line": 6,
+        "col": 13,
+        "offset": 152
+      },
+      "end": {
+        "line": 6,
+        "col": 37,
+        "offset": 176
+      },
+      "extra": {
+        "metavars": {},
+        "message": "Text that is not a constant is run as code with eval or the Function constructor. If any part of it can come from a request, a file or a database row, it runs with this process's rights.",
+        "metadata": {
+          "cwe": "CWE-95",
+          "remediation": "Parse the data instead (JSON.parse, a lookup table); never run built text."
+        },
+        "severity": "ERROR",
+        "fingerprint": "03268851efca86bf16d3afd561fb47681d971422b3af5df85a60d26d73ae3df31bff0ca02cd2f77a3bf3da6f9e2bb18f2c9a8f78c60d71c7634eedda4fa132a6_0",
+        "lines": "  const a = new Function('a', input);",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-ts-eval",
+      "path": "src/dynamic.ts",
+      "start": {
+        "line": 9,
+        "col": 13,
+        "offset": 276
+      },
+      "end": {
+        "line": 9,
+        "col": 47,
+        "offset": 310
+      },
+      "extra": {
+        "metavars": {},
+        "message": "Text that is not a constant is run as code with eval or the Function constructor. If any part of it can come from a request, a file or a database row, it runs with this process's rights.",
+        "metadata": {
+          "cwe": "CWE-95",
+          "remediation": "Parse the data instead (JSON.parse, a lookup table); never run built text."
+        },
+        "severity": "ERROR",
+        "fingerprint": "03268851efca86bf16d3afd561fb47681d971422b3af5df85a60d26d73ae3df31bff0ca02cd2f77a3bf3da6f9e2bb18f2c9a8f78c60d71c7634eedda4fa132a6_1",
+        "lines": "  const d = new Function(source + ' return x');",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-ts-eval",
+      "path": "src/dynamic.ts",
+      "start": {
+        "line": 10,
+        "col": 13,
+        "offset": 324
+      },
+      "end": {
+        "line": 10,
+        "col": 44,
+        "offset": 355
+      },
+      "extra": {
+        "metavars": {},
+        "message": "Text that is not a constant is run as code with eval or the Function constructor. If any part of it can come from a request, a file or a database row, it runs with this process's rights.",
+        "metadata": {
+          "cwe": "CWE-95",
+          "remediation": "Parse the data instead (JSON.parse, a lookup table); never run built text."
+        },
+        "severity": "ERROR",
+        "fingerprint": "03268851efca86bf16d3afd561fb47681d971422b3af5df85a60d26d73ae3df31bff0ca02cd2f77a3bf3da6f9e2bb18f2c9a8f78c60d71c7634eedda4fa132a6_2",
+        "lines": "  const e = new Function(`return ${input}`);",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-ts-eval",
+      "path": "src/dynamic.ts",
+      "start": {
+        "line": 17,
+        "col": 13,
+        "offset": 574
+      },
+      "end": {
+        "line": 17,
+        "col": 44,
+        "offset": 605
+      },
+      "extra": {
+        "metavars": {},
+        "message": "Text that is not a constant is run as code with eval or the Function constructor. If any part of it can come from a request, a file or a database row, it runs with this process's rights.",
+        "metadata": {
+          "cwe": "CWE-95",
+          "remediation": "Parse the data instead (JSON.parse, a lookup table); never run built text."
+        },
+        "severity": "ERROR",
+        "fingerprint": "03268851efca86bf16d3afd561fb47681d971422b3af5df85a60d26d73ae3df31bff0ca02cd2f77a3bf3da6f9e2bb18f2c9a8f78c60d71c7634eedda4fa132a6_3",
+        "lines": "  const j = new Function(input, 'return 1');",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-ts-eval",
+      "path": "src/dynamic.ts",
+      "start": {
+        "line": 18,
+        "col": 13,
+        "offset": 619
+      },
+      "end": {
+        "line": 18,
+        "col": 45,
+        "offset": 651
+      },
+      "extra": {
+        "metavars": {},
+        "message": "Text that is not a constant is run as code with eval or the Function constructor. If any part of it can come from a request, a file or a database row, it runs with this process's rights.",
+        "metadata": {
+          "cwe": "CWE-95",
+          "remediation": "Parse the data instead (JSON.parse, a lookup table); never run built text."
+        },
+        "severity": "ERROR",
+        "fingerprint": "03268851efca86bf16d3afd561fb47681d971422b3af5df85a60d26d73ae3df31bff0ca02cd2f77a3bf3da6f9e2bb18f2c9a8f78c60d71c7634eedda4fa132a6_4",
+        "lines": "  const k = Function(input, 'b', 'return b');",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    }
+  ],
+  "errors": [],
+  "paths": {
+    "scanned": ["e2e/helper.spec.ts", "src/dynamic.ts"]
+  },
+  "interfile_languages_used": [],
+  "skipped_rules": []
+}

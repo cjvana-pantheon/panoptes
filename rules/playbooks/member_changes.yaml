@@ -1,0 +1,11 @@
+key: member_changes
+version: 1
+title: Membership changes review
+trigger: alert
+steps:
+  - kind: gather
+  - kind: checklist
+    tasks:
+      - Check the current onboarding plan.
+      - Confirm the approved group and invited roles.
+  - kind: analysis

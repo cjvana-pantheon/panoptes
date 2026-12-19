@@ -1,0 +1,20 @@
+key: 'sharing_volume'
+title: 'New shared items'
+description: 'One account shared at least six items in 30 minutes.'
+severity: 'medium'
+events: { 'actions': ['share_created'], 'where': [{ 'field': 'outcome', 'equals': 'success' }] }
+match: { 'threshold': { 'window': '30m', 'group_by': ['identity'], 'count': 6 } }
+alert: { 'title': 'New shared items ({count} records)', 'subject': ['identity'] }
+tests:
+  [
+    {
+      'name': 'Review needed',
+      'expect': 'fire',
+      'events': [{ 'at': '0s', 'action': 'share_created', 'repeat': 6, 'every': '1m' }],
+    },
+    {
+      'name': 'Ordinary activity',
+      'expect': 'no_fire',
+      'events': [{ 'at': '0s', 'action': 'share_created', 'repeat': 5, 'every': '1m' }],
+    },
+  ]

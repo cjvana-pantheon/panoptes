@@ -1,0 +1,15 @@
+key: live_catalog_posture_drift
+version: 1
+title: Live database posture drift review
+trigger: alert
+steps:
+  - kind: gather
+  - kind: checklist
+    tasks:
+      - Inspect the live table or security-definer function against release branch migrations.
+      - Check whether client roles can read or execute the object without intended guards.
+      - Apply a forward migration to restore row-level security or pin search_path.
+  - kind: analysis
+  - kind: due
+    days: 1
+  - kind: notify

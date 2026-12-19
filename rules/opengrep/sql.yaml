@@ -1,0 +1,47 @@
+# The platform's opengrep rules for SQL. opengrep has no SQL parser, so these are regex rules
+# limited to .sql files. The Supabase-specific judgements (row-level security left off, grants to
+# anon, security definer search paths) are the platform's own checks, which read the migrations in
+# order; these rules flag single statements that are a risk wherever they appear.
+rules:
+  - id: panoptes-sql-execute-concatenated
+    languages: [regex]
+    severity: ERROR
+    message: >-
+      Dynamic SQL is built by concatenating text into EXECUTE. A value with SQL in it changes the
+      statement that runs, with the function's rights.
+    paths:
+      include:
+        - '*.sql'
+    pattern-either:
+      - pattern-regex: (?i)\bexecute\s+'[^';]*'\s*\|\|
+      - pattern-regex: (?i)\bexecute\s+[a-z_][a-z0-9_.]*\s*\|\|
+    metadata:
+      cwe: 'CWE-89'
+      remediation: Use EXECUTE format() with %I and %L, or EXECUTE ... USING with parameters.
+
+  - id: panoptes-sql-grant-to-public
+    languages: [regex]
+    severity: ERROR
+    message: >-
+      A privilege is granted to PUBLIC, which every role holds, including anon and authenticated.
+    paths:
+      include:
+        - '*.sql'
+    pattern-regex: (?i)\bgrant\s[^;]*?\bto\s+public\s*;
+    metadata:
+      cwe: 'CWE-732'
+      remediation: Grant to the named roles that need it, and revoke from PUBLIC.
+
+  - id: panoptes-sql-disable-rls
+    languages: [regex]
+    severity: ERROR
+    message: >-
+      Row-level security is turned off for a table, so every role with a grant on it reads and
+      writes every row.
+    paths:
+      include:
+        - '*.sql'
+    pattern-regex: (?i)\bdisable\s+row\s+level\s+security\b
+    metadata:
+      cwe: 'CWE-284'
+      remediation: Keep row-level security on and write policies for the access that is needed.

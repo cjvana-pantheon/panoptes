@@ -1,0 +1,14 @@
+[Unit]
+Description=Check for signed Panoptes GHCR updates every 15 minutes
+Documentation=https://github.com/eventools-io/panoptes/blob/main/docs/auto-updates.md
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=15min
+RandomizedDelaySec=120
+AccuracySec=30s
+Persistent=true
+Unit=panoptes-autoupdate.service
+
+[Install]
+WantedBy=timers.target

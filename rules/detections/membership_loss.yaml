@@ -1,0 +1,20 @@
+key: 'membership_loss'
+title: 'Membership removals'
+description: 'One account removed at least six members in an hour.'
+severity: 'high'
+events: { 'actions': ['member_removed'], 'where': [{ 'field': 'outcome', 'equals': 'success' }] }
+match: { 'threshold': { 'window': '1h', 'group_by': ['identity'], 'count': 6 } }
+alert: { 'title': 'Membership removals ({count} records)', 'subject': ['identity'] }
+tests:
+  [
+    {
+      'name': 'Review needed',
+      'expect': 'fire',
+      'events': [{ 'at': '0s', 'action': 'member_removed', 'repeat': 6, 'every': '1m' }],
+    },
+    {
+      'name': 'Ordinary activity',
+      'expect': 'no_fire',
+      'events': [{ 'at': '0s', 'action': 'member_removed', 'repeat': 5, 'every': '1m' }],
+    },
+  ]

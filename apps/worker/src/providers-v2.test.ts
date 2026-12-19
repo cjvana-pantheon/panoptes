@@ -1,0 +1,816 @@
+import { createVerify, generateKeyPairSync } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { withRuntimeTestDb } from '@panoptes/db';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { collectProviders } from './providers.js';
+import { checkAuth0Health } from './providers/auth0.js';
+import { checkAwsHealth, signAwsV4Request } from './providers/aws.js';
+import { checkAzureHealth } from './providers/azure.js';
+import { checkDatadogHealth } from './providers/datadog.js';
+import { checkGcpHealth, createGoogleServiceAccountJwt } from './providers/gcp.js';
+import { checkGitLabHealth } from './providers/gitlab.js';
+import { checkGoogleWorkspaceHealth } from './providers/google-workspace.js';
+import { checkOktaHealth } from './providers/okta.js';
+import { checkSentryHealth } from './providers/sentry.js';
+import { configuredFeeds, type RemoteFeed } from './providers/settings.js';
+import { checkVercelHealth } from './providers/vercel.js';
+
+const NOW = new Date('2026-12-10T12:00:00.000Z');
+const OBSERVED = new Date('2026-12-10T11:40:00.000Z');
+const COMMIT_SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
+
+const urlOf = (input: Parameters<typeof fetch>[0]): URL =>
+  new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
+
+let tempDir: string;
+let rsaPrivateKeyPem: string;
+let rsaPublicKeyPem: string;
+
+beforeEach(async () => {
+  tempDir = await mkdtemp(join(tmpdir(), 'panoptes-providers-v2-'));
+  const pair = generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  });
+  rsaPrivateKeyPem = pair.privateKey;
+  rsaPublicKeyPem = pair.publicKey;
+});
+
+afterEach(async () => {
+  await rm(tempDir, { recursive: true, force: true });
+});
+
+describe('native cryptography helpers (AWS SigV4 & GCP RS256 JWT)', () => {
+  it('computes deterministic AWS SigV4 Authorization headers with session token support', () => {
+    const signed = signAwsV4Request({
+      method: 'POST',
+      url: 'https://cloudtrail.us-east-1.amazonaws.com/',
+      service: 'cloudtrail',
+      region: 'us-east-1',
+      body: '{"MaxResults":50}',
+      headers: { 'content-type': 'application/x-amz-json-1.1' },
+      credentials: {
+        accessKeyId: 'AKIAIOSFODNN7EXAMPLE',
+        secretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+        sessionToken: 'FwoGZXIvYXdzEBYaDTestSessionToken',
+      },
+      now: NOW,
+    });
+    expect(signed.headers['x-amz-date']).toBe('20261210T120000Z');
+    expect(signed.headers['x-amz-security-token']).toBe('FwoGZXIvYXdzEBYaDTestSessionToken');
+    expect(signed.headers['x-amz-content-sha256']).toMatch(/^[0-9a-f]{64}$/);
+    expect(signed.headers.authorization).toMatch(
+      /^AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE\/20261210\/us-east-1\/cloudtrail\/aws4_request, SignedHeaders=[^,]+, Signature=[0-9a-f]{64}$/
+    );
+  });
+
+  it('signs verifiable RS256 Google service-account JWT assertions with optional delegation sub', () => {
+    const jwt = createGoogleServiceAccountJwt({
+      serviceAccount: {
+        client_email: 'reader@acme-cloud.iam.gserviceaccount.com',
+        private_key: rsaPrivateKeyPem,
+      },
+      scopes: ['https://www.googleapis.com/auth/logging.read'],
+      now: NOW,
+      subject: 'admin@example.com',
+    });
+    const parts = jwt.split('.');
+    expect(parts).toHaveLength(3);
+    const header = JSON.parse(Buffer.from(parts[0]!, 'base64url').toString('utf8')) as Record<
+      string,
+      unknown
+    >;
+    const payload = JSON.parse(Buffer.from(parts[1]!, 'base64url').toString('utf8')) as Record<
+      string,
+      unknown
+    >;
+    expect(header).toEqual({ alg: 'RS256', typ: 'JWT' });
+    expect(payload.iss).toBe('reader@acme-cloud.iam.gserviceaccount.com');
+    expect(payload.sub).toBe('admin@example.com');
+
+    const verifier = createVerify('RSA-SHA256');
+    verifier.update(`${parts[0]!}.${parts[1]!}`, 'utf8');
+    verifier.end();
+    expect(verifier.verify(rsaPublicKeyPem, Buffer.from(parts[2]!, 'base64url'))).toBe(true);
+  });
+});
+
+describe('10 new read-only provider configuration validation', () => {
+  it('validates all 10 provider env scopes and rejects malformed or unsafe origins', () => {
+    for (const invalidEnv of [
+      { PANOPTES_PROVIDER_AWS_ACCOUNTS: 'bad-account' },
+      { PANOPTES_PROVIDER_GCP_PROJECTS: 'BAD_PROJECT', PANOPTES_PROVIDER_GCP_TOKEN: 'tok-123' },
+      { PANOPTES_PROVIDER_AZURE_TENANTS: 'not-a-uuid', PANOPTES_PROVIDER_AZURE_TOKEN: 'tok-123' },
+      {
+        PANOPTES_PROVIDER_GITLAB_PROJECTS: 'acme/api',
+        PANOPTES_PROVIDER_GITLAB_TOKEN: 'glpat-fixture',
+        PANOPTES_PROVIDER_GITLAB_ORIGIN: 'http://gitlab.example.com',
+      },
+      {
+        PANOPTES_PROVIDER_GITLAB_PROJECTS: 'acme/api',
+        PANOPTES_PROVIDER_GITLAB_TOKEN: 'glpat-fixture',
+        PANOPTES_PROVIDER_GITLAB_ORIGIN: 'https://169.254.169.254',
+      },
+      { PANOPTES_PROVIDER_VERCEL_PROJECTS: 'web', PANOPTES_PROVIDER_VERCEL_TOKEN: '' },
+      { PANOPTES_PROVIDER_OKTA_ORG: 'evil.example.com', PANOPTES_PROVIDER_OKTA_TOKEN: 'tok-123' },
+      { PANOPTES_PROVIDER_AUTH0_DOMAIN: 'evil.example.com', PANOPTES_PROVIDER_AUTH0_TOKEN: 'tok' },
+      {
+        PANOPTES_PROVIDER_GOOGLE_WORKSPACE_CUSTOMER: 'bad customer',
+        PANOPTES_PROVIDER_GOOGLE_WORKSPACE_TOKEN: 'tok',
+      },
+      {
+        PANOPTES_PROVIDER_SENTRY_ORG: 'acme',
+        PANOPTES_PROVIDER_SENTRY_TOKEN: 'sntrys-fixture',
+        PANOPTES_PROVIDER_SENTRY_ORIGIN: 'https://127.0.0.1',
+      },
+      {
+        PANOPTES_PROVIDER_DATADOG_SITE: 'evil.example.com',
+        PANOPTES_PROVIDER_DATADOG_API_KEY: 'a',
+        PANOPTES_PROVIDER_DATADOG_APP_KEY: 'b',
+      },
+    ]) {
+      const feeds = configuredFeeds(invalidEnv);
+      expect(feeds.some((f) => !f.configured && f.error === 'invalid_setting')).toBe(true);
+    }
+  });
+});
+
+describe('10 new read-only providers end-to-end collection & health checks', () => {
+  it('collects AWS CloudTrail, IAM, S3, EC2 SG, and Security Hub + persists cloud posture', () =>
+    withRuntimeTestDb(async (db) => {
+      const credsPath = join(tempDir, 'aws-creds.json');
+      await writeFile(
+        credsPath,
+        JSON.stringify({
+          accessKeyId: 'AKIAIOSFODNN7EXAMPLE',
+          secretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+        }),
+        { mode: 0o600 }
+      );
+      const env = {
+        PANOPTES_PROVIDER_AWS_ACCOUNTS: 'Prod=123456789012:us-east-1',
+        PANOPTES_PROVIDER_AWS_CREDS_FILE: credsPath,
+        PANOPTES_PROVIDER_AWS_S3_BUCKETS: 'acme-ledger-bucket',
+      };
+
+      const stub: typeof fetch = (input) => {
+        const url = urlOf(input);
+        if (url.hostname === 'cloudtrail.us-east-1.amazonaws.com') {
+          return Promise.resolve(
+            Response.json({
+              Events: [
+                {
+                  EventId: 'ct-evt-1',
+                  EventName: 'CreateAccessKey',
+                  EventTime: OBSERVED.toISOString(),
+                  Username: 'alice',
+                  ReadOnly: 'false',
+                  Resources: [{ ResourceType: 'AWS::IAM::User', ResourceName: 'alice' }],
+                },
+                {
+                  EventId: 'ct-evt-ro',
+                  EventName: 'GetObject',
+                  EventTime: OBSERVED.toISOString(),
+                  ReadOnly: 'true',
+                },
+              ],
+            })
+          );
+        }
+        if (url.hostname === 'iam.amazonaws.com') {
+          return Promise.resolve(
+            new Response(
+              '<GetAccountSummaryResponse><SummaryMap><entry><key>AccountMFAEnabled</key><value>0</value></entry><entry><key>AccountAccessKeysPresent</key><value>1</value></entry></SummaryMap></GetAccountSummaryResponse>',
+              { status: 200 }
+            )
+          );
+        }
+        if (url.hostname === 'acme-ledger-bucket.s3.us-east-1.amazonaws.com') {
+          return Promise.resolve(
+            new Response(
+              '<PublicAccessBlockConfiguration><BlockPublicAcls>false</BlockPublicAcls><IgnorePublicAcls>true</IgnorePublicAcls><BlockPublicPolicy>true</BlockPublicPolicy><RestrictPublicBuckets>true</RestrictPublicBuckets></PublicAccessBlockConfiguration>',
+              { status: 200 }
+            )
+          );
+        }
+        if (url.hostname === 'ec2.us-east-1.amazonaws.com') {
+          return Promise.resolve(
+            new Response(
+              '<DescribeSecurityGroupsResponse><securityGroupInfo><item><groupId>sg-12345</groupId><groupName>ssh-open</groupName><ipPermissions><item><fromPort>22</fromPort><ipRanges><item><cidrIp>0.0.0.0/0</cidrIp></item></ipRanges></item></ipPermissions></item></securityGroupInfo></DescribeSecurityGroupsResponse>',
+              { status: 200 }
+            )
+          );
+        }
+        if (url.hostname === 'securityhub.us-east-1.amazonaws.com') {
+          return Promise.resolve(
+            Response.json({
+              Findings: [
+                {
+                  Id: 'arn:aws:securityhub:us-east-1:123456789012:finding/1',
+                  Title: 'S3 bucket public',
+                  UpdatedAt: OBSERVED.toISOString(),
+                  Severity: { Label: 'CRITICAL' },
+                  Resources: [{ Type: 'AwsS3Bucket', Id: 'arn:aws:s3:::acme-ledger-bucket' }],
+                },
+              ],
+            })
+          );
+        }
+        if (url.hostname === 'sts.amazonaws.com') {
+          return Promise.resolve(new Response('<GetCallerIdentityResponse/>', { status: 200 }));
+        }
+        return Promise.resolve(new Response('not found', { status: 404 }));
+      };
+
+      await collectProviders(db, NOW, env, stub);
+      const events = await db<{ action: string; outcome: string }[]>`
+        select action, outcome from events order by action`;
+      expect(events.map((e) => e.action)).toEqual([
+        'cloud_config_changed',
+        'idp_mfa_bypassed',
+        'key_created',
+      ]);
+      const resources =
+        await db`select provider, resource_kind, exposure from cloud_resources order by resource_kind`;
+      expect(resources).toEqual([
+        { provider: 'aws', resource_kind: 'iam_policy', exposure: 'authenticated' },
+        { provider: 'aws', resource_kind: 'security_group', exposure: 'public' },
+        { provider: 'aws', resource_kind: 'storage_bucket', exposure: 'public' },
+      ]);
+      const checks = await db`select check_id, status from posture_checks order by check_id`;
+      expect(checks).toEqual([
+        { check_id: 'cspm.aws.ec2_sg_open_admin_port', status: 'fail' },
+        { check_id: 'cspm.aws.iam_root_mfa', status: 'fail' },
+        { check_id: 'cspm.aws.s3_public_access_block', status: 'fail' },
+      ]);
+
+      const feed = configuredFeeds(env).find(
+        (f) => f.provider === 'aws' && f.configured
+      ) as RemoteFeed;
+      expect(await checkAwsHealth(feed, NOW, stub)).toEqual({ ok: true, provider: 'aws' });
+    }));
+
+  it('collects GCP Audit Logs, IAM, GCS, and Compute firewalls using RS256 service-account JWT exchange', () =>
+    withRuntimeTestDb(async (db) => {
+      const saPath = join(tempDir, 'gcp-sa.json');
+      await writeFile(
+        saPath,
+        JSON.stringify({
+          client_email: 'panoptes@acme-prod.iam.gserviceaccount.com',
+          private_key: rsaPrivateKeyPem,
+        }),
+        { mode: 0o600 }
+      );
+      const env = {
+        PANOPTES_PROVIDER_GCP_PROJECTS: 'Prod=acme-prod-123',
+        PANOPTES_PROVIDER_GCP_SA_FILE: saPath,
+      };
+      let tokenExchanged = false;
+      const stub: typeof fetch = (input) => {
+        const url = urlOf(input);
+        if (url.hostname === 'oauth2.googleapis.com') {
+          tokenExchanged = true;
+          return Promise.resolve(Response.json({ access_token: 'ya29.fixture-gcp-access-token' }));
+        }
+        if (url.hostname === 'logging.googleapis.com') {
+          return Promise.resolve(
+            Response.json({
+              entries: [
+                {
+                  insertId: 'gcp-log-1',
+                  timestamp: OBSERVED.toISOString(),
+                  protoPayload: {
+                    methodName: 'SetIamPolicy',
+                    resourceName: 'projects/acme-prod-123',
+                    authenticationInfo: { principalEmail: 'ops@example.com' },
+                  },
+                },
+              ],
+            })
+          );
+        }
+        if (url.hostname === 'cloudresourcemanager.googleapis.com') {
+          if (url.pathname.endsWith(':getIamPolicy')) {
+            return Promise.resolve(
+              Response.json({
+                bindings: [{ role: 'roles/viewer', members: ['allUsers'] }],
+              })
+            );
+          }
+          return Promise.resolve(Response.json({ projectId: 'acme-prod-123' }));
+        }
+        if (url.hostname === 'storage.googleapis.com') {
+          return Promise.resolve(
+            Response.json({
+              items: [
+                {
+                  name: 'acme-gcs-public',
+                  location: 'US',
+                  iamConfiguration: {
+                    publicAccessPrevention: 'inherited',
+                    uniformBucketLevelAccess: { enabled: false },
+                  },
+                },
+              ],
+            })
+          );
+        }
+        if (url.hostname === 'compute.googleapis.com') {
+          return Promise.resolve(
+            Response.json({
+              items: [
+                {
+                  name: 'allow-ssh',
+                  direction: 'INGRESS',
+                  sourceRanges: ['0.0.0.0/0'],
+                  allowed: [{ IPProtocol: 'tcp', ports: ['22'] }],
+                },
+              ],
+            })
+          );
+        }
+        return Promise.resolve(new Response('not found', { status: 404 }));
+      };
+
+      await collectProviders(db, NOW, env, stub);
+      expect(tokenExchanged).toBe(true);
+      const events = await db`select action from events`;
+      expect(events).toEqual([{ action: 'iam_policy_changed' }]);
+      const checks = await db`select check_id, status from posture_checks order by check_id`;
+      expect(checks).toEqual([
+        { check_id: 'cspm.gcp.compute_firewall_admin_ports', status: 'fail' },
+        { check_id: 'cspm.gcp.gcs_public_access_prevention', status: 'fail' },
+        { check_id: 'cspm.gcp.iam_no_public_bindings', status: 'fail' },
+      ]);
+      const feed = configuredFeeds(env).find(
+        (f) => f.provider === 'gcp' && f.configured
+      ) as RemoteFeed;
+      expect(await checkGcpHealth(feed, NOW, stub)).toEqual({ ok: true, provider: 'gcp' });
+    }));
+
+  it('collects Azure Entra ID audits, sign-ins, privileged roles, and ARM NSG posture', () =>
+    withRuntimeTestDb(async (db) => {
+      const tenant = '11111111-1111-4111-8111-111111111111';
+      const sub = '22222222-2222-4222-8222-222222222222';
+      const env = {
+        PANOPTES_PROVIDER_AZURE_TENANTS: `Corp=${tenant}:${sub}`,
+        PANOPTES_PROVIDER_AZURE_CLIENT_ID: '33333333-3333-4333-8333-333333333333',
+        PANOPTES_PROVIDER_AZURE_CLIENT_SECRET: 'azure-fixture-client-secret-value',
+      };
+      const stub: typeof fetch = (input) => {
+        const url = urlOf(input);
+        if (url.hostname === 'login.microsoftonline.com') {
+          return Promise.resolve(Response.json({ access_token: 'eyJ-azure-fixture-token' }));
+        }
+        if (url.pathname === '/v1.0/auditLogs/directoryAudits') {
+          return Promise.resolve(
+            Response.json({
+              value: [
+                {
+                  id: 'entra-audit-1',
+                  activityDateTime: OBSERVED.toISOString(),
+                  activityDisplayName: 'Add member to role',
+                  result: 'success',
+                  initiatedBy: { user: { id: 'usr-1', ipAddress: '198.51.100.10' } },
+                  targetResources: [{ id: 'role-1', type: 'Role' }],
+                },
+              ],
+            })
+          );
+        }
+        if (url.pathname === '/v1.0/auditLogs/signIns') {
+          return Promise.resolve(
+            Response.json({
+              value: [
+                {
+                  id: 'signin-1',
+                  createdDateTime: OBSERVED.toISOString(),
+                  userId: 'usr-2',
+                  ipAddress: '198.51.100.20',
+                  conditionalAccessStatus: 'failure',
+                  status: { errorCode: 50126 },
+                },
+              ],
+            })
+          );
+        }
+        if (url.pathname === '/v1.0/roleManagement/directory/roleAssignments') {
+          return Promise.resolve(Response.json({ value: [{ id: 'ra-1', principalId: 'usr-1' }] }));
+        }
+        if (url.pathname === '/v1.0/organization') {
+          return Promise.resolve(Response.json({ value: [{ id: tenant }] }));
+        }
+        if (url.hostname === 'management.azure.com') {
+          return Promise.resolve(
+            Response.json({
+              value: [
+                {
+                  id: `/subscriptions/${sub}/resourceGroups/rg/providers/Microsoft.Network/networkSecurityGroups/nsg1`,
+                  name: 'nsg1',
+                  location: 'eastus',
+                  properties: {
+                    securityRules: [
+                      {
+                        properties: {
+                          access: 'Allow',
+                          direction: 'Inbound',
+                          sourceAddressPrefix: '*',
+                          destinationPortRange: '3389',
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            })
+          );
+        }
+        return Promise.resolve(new Response('not found', { status: 404 }));
+      };
+
+      await collectProviders(db, NOW, env, stub);
+      const events = await db<{ action: string }[]>`select action from events order by action`;
+      expect(events.map((e) => e.action)).toEqual(['role_change', 'sign_in_failed']);
+      const checks = await db`select check_id, status from posture_checks order by check_id`;
+      expect(checks).toEqual([
+        { check_id: 'cspm.azure.entra_privileged_roles_bounded', status: 'pass' },
+        { check_id: 'cspm.azure.nsg_open_admin_port', status: 'fail' },
+      ]);
+      const feed = configuredFeeds(env).find(
+        (f) => f.provider === 'azure' && f.configured
+      ) as RemoteFeed;
+      expect(await checkAzureHealth(feed, NOW, stub)).toEqual({ ok: true, provider: 'azure' });
+    }));
+
+  it('collects GitLab, Vercel, Okta, Auth0, Google Workspace, Sentry, and Datadog cleanly', () =>
+    withRuntimeTestDb(async (db) => {
+      const env = {
+        PANOPTES_PROVIDER_GITLAB_PROJECTS: 'Core=acme/api-service',
+        PANOPTES_PROVIDER_GITLAB_TOKEN: 'glpat-fixture-token-123',
+        PANOPTES_PROVIDER_GITLAB_GROUP: 'acme',
+        PANOPTES_PROVIDER_VERCEL_PROJECTS: 'Site=prj_acme_site',
+        PANOPTES_PROVIDER_VERCEL_TOKEN: 'vercel-fixture-token-123',
+        PANOPTES_PROVIDER_OKTA_ORG: 'Idp=acme.okta.com',
+        PANOPTES_PROVIDER_OKTA_TOKEN: 'okta-fixture-token-123',
+        PANOPTES_PROVIDER_AUTH0_DOMAIN: 'Auth=acme.us.auth0.com',
+        PANOPTES_PROVIDER_AUTH0_TOKEN: 'auth0-fixture-token-123',
+        PANOPTES_PROVIDER_GOOGLE_WORKSPACE_CUSTOMER: 'Gws=my_customer',
+        PANOPTES_PROVIDER_GOOGLE_WORKSPACE_TOKEN: 'gws-fixture-token-123',
+        PANOPTES_PROVIDER_SENTRY_ORG: 'Obs=acme-org',
+        PANOPTES_PROVIDER_SENTRY_TOKEN: 'sentry-fixture-token-123',
+        PANOPTES_PROVIDER_DATADOG_SITE: 'Siem=datadoghq.com',
+        PANOPTES_PROVIDER_DATADOG_API_KEY: 'dd-api-fixture-123',
+        PANOPTES_PROVIDER_DATADOG_APP_KEY: 'dd-app-fixture-123',
+      };
+
+      const stub: typeof fetch = (input) => {
+        const url = urlOf(input);
+        const host = url.hostname;
+        const path = url.pathname;
+        if (host === 'gitlab.com') {
+          if (path === '/api/v4/projects/acme%2Fapi-service') {
+            return Promise.resolve(
+              Response.json({ id: 42, path_with_namespace: 'acme/api-service' })
+            );
+          }
+          if (path.endsWith('/deployments')) {
+            return Promise.resolve(
+              Response.json([
+                {
+                  id: 701,
+                  sha: COMMIT_SHA,
+                  status: 'success',
+                  created_at: OBSERVED.toISOString(),
+                  environment: { name: 'production' },
+                  user: { id: 7 },
+                },
+              ])
+            );
+          }
+          if (path.endsWith('/merge_requests')) {
+            return Promise.resolve(
+              Response.json([
+                { iid: 12, state: 'merged', updated_at: OBSERVED.toISOString(), author: { id: 8 } },
+              ])
+            );
+          }
+          if (path === '/api/graphql') {
+            return Promise.resolve(
+              Response.json({
+                data: {
+                  project: {
+                    vulnerabilities: {
+                      nodes: [
+                        {
+                          id: 'gid://gitlab/Vulnerability/1',
+                          severity: 'HIGH',
+                          state: 'DETECTED',
+                          detectedAt: OBSERVED.toISOString(),
+                        },
+                      ],
+                    },
+                  },
+                },
+              })
+            );
+          }
+          if (path.endsWith('/audit_events')) {
+            return Promise.resolve(
+              Response.json([
+                {
+                  id: 901,
+                  author_id: 7,
+                  entity_type: 'Group',
+                  entity_id: 1,
+                  created_at: OBSERVED.toISOString(),
+                  details: { add: 'maintainer' },
+                },
+              ])
+            );
+          }
+        }
+        if (host === 'api.vercel.com') {
+          if (path === '/v9/projects/prj_acme_site') {
+            return Promise.resolve(Response.json({ id: 'prj_acme_site', name: 'acme-site' }));
+          }
+          if (path === '/v6/deployments') {
+            return Promise.resolve(
+              Response.json({
+                deployments: [
+                  {
+                    uid: 'dpl_1',
+                    readyState: 'READY',
+                    target: 'production',
+                    created: OBSERVED.getTime(),
+                    ready: OBSERVED.getTime(),
+                    meta: { githubCommitSha: COMMIT_SHA },
+                  },
+                ],
+              })
+            );
+          }
+          if (path.endsWith('/domains')) {
+            return Promise.resolve(
+              Response.json({ domains: [{ name: 'app.example.com', verified: false }] })
+            );
+          }
+          if (path === '/v3/events') {
+            return Promise.resolve(
+              Response.json({
+                events: [
+                  {
+                    id: 'vev-1',
+                    type: 'env-variable-update',
+                    created: OBSERVED.getTime(),
+                    userId: 'u1',
+                  },
+                ],
+              })
+            );
+          }
+        }
+        if (host === 'acme.okta.com') {
+          if (path === '/api/v1/logs') {
+            return Promise.resolve(
+              Response.json([
+                {
+                  uuid: 'okta-1',
+                  published: OBSERVED.toISOString(),
+                  eventType: 'user.session.start',
+                  outcome: { result: 'FAILURE' },
+                  actor: { id: 'okta-u1' },
+                  client: { ipAddress: '198.51.100.55' },
+                },
+              ])
+            );
+          }
+          if (path === '/api/v1/policies') {
+            return Promise.resolve(
+              Response.json([{ id: 'pol-1', status: 'INACTIVE', type: 'MFA_ENROLL' }])
+            );
+          }
+          if (path === '/api/v1/users') {
+            return Promise.resolve(Response.json([{ id: 'okta-admin-1', status: 'ACTIVE' }]));
+          }
+          if (path.endsWith('/roles')) {
+            return Promise.resolve(
+              Response.json([{ id: 'r1', type: 'SUPER_ADMIN', status: 'ACTIVE' }])
+            );
+          }
+        }
+        if (host === 'acme.us.auth0.com') {
+          if (path === '/api/v2/logs') {
+            return Promise.resolve(
+              Response.json([
+                {
+                  log_id: 'a0-1',
+                  date: OBSERVED.toISOString(),
+                  type: 'f',
+                  user_id: 'auth0|1',
+                  ip: '198.51.100.77',
+                },
+              ])
+            );
+          }
+          if (path === '/api/v2/guardian/factors') {
+            return Promise.resolve(Response.json([{ name: 'otp', enabled: false }]));
+          }
+          if (path === '/api/v2/connections') {
+            return Promise.resolve(
+              Response.json([
+                {
+                  id: 'con-1',
+                  name: 'db',
+                  strategy: 'auth0',
+                  options: { brute_force_protection: false },
+                },
+              ])
+            );
+          }
+        }
+        if (host === 'admin.googleapis.com') {
+          const app = path.split('/').at(-1);
+          if (app === 'login') {
+            return Promise.resolve(
+              Response.json({
+                items: [
+                  {
+                    id: { time: OBSERVED.toISOString(), uniqueQualifier: 'gws-l1' },
+                    actor: { profileId: 'p1' },
+                    ipAddress: '198.51.100.88',
+                    events: [{ name: 'login_failure' }],
+                  },
+                ],
+              })
+            );
+          }
+          if (app === 'drive') {
+            return Promise.resolve(
+              Response.json({
+                items: [
+                  {
+                    id: { time: OBSERVED.toISOString(), uniqueQualifier: 'gws-d1' },
+                    actor: { profileId: 'p1' },
+                    events: [
+                      {
+                        name: 'change_document_visibility',
+                        parameters: [{ name: 'visibility', value: 'people_with_link' }],
+                      },
+                    ],
+                  },
+                ],
+              })
+            );
+          }
+          return Promise.resolve(Response.json({ items: [] }));
+        }
+        if (host === 'sentry.io') {
+          if (path === '/api/0/organizations/acme-org/') {
+            return Promise.resolve(Response.json({ slug: 'acme-org' }));
+          }
+          if (path.endsWith('/issues/')) {
+            return Promise.resolve(
+              Response.json([
+                {
+                  id: 'sen-1',
+                  level: 'error',
+                  count: '42',
+                  lastSeen: OBSERVED.toISOString(),
+                  project: { slug: 'web' },
+                },
+              ])
+            );
+          }
+          if (path.endsWith('/releases/')) {
+            return Promise.resolve(
+              Response.json([
+                {
+                  version: 'v2.4.0',
+                  dateCreated: OBSERVED.toISOString(),
+                  lastDeploy: { environment: 'production', dateFinished: OBSERVED.toISOString() },
+                },
+              ])
+            );
+          }
+          if (path.endsWith('/audit-logs/')) {
+            return Promise.resolve(
+              Response.json({
+                rows: [
+                  {
+                    id: 10,
+                    event: 'org.token.create',
+                    dateCreated: OBSERVED.toISOString(),
+                    actor: { id: 'su1' },
+                  },
+                ],
+              })
+            );
+          }
+        }
+        if (host === 'api.datadoghq.com') {
+          if (path === '/api/v1/validate') return Promise.resolve(Response.json({ valid: true }));
+          if (path === '/api/v2/security_monitoring/signals/search') {
+            return Promise.resolve(
+              Response.json({
+                data: [
+                  {
+                    id: 'dd-sig-1',
+                    attributes: {
+                      timestamp: OBSERVED.toISOString(),
+                      severity: 'high',
+                      workflow: { rule: { id: 'rule-cred-stuffing' } },
+                    },
+                  },
+                ],
+              })
+            );
+          }
+          if (path === '/api/v2/audit/events/search') {
+            return Promise.resolve(
+              Response.json({
+                data: [
+                  {
+                    id: 'dd-aud-1',
+                    attributes: {
+                      timestamp: OBSERVED.toISOString(),
+                      attributes: {
+                        evt: { name: 'api_key.created', outcome: 'success' },
+                        usr: { id: 'dd-u1' },
+                        asset: { type: 'api_key', id: 'key-99' },
+                      },
+                    },
+                  },
+                ],
+              })
+            );
+          }
+        }
+        return Promise.resolve(new Response('not found', { status: 404 }));
+      };
+
+      // MAX_TARGETS_PER_TICK is 5, so run two ticks to poll all 7 configured feeds cleanly.
+      await collectProviders(db, NOW, env, stub);
+      await collectProviders(db, NOW, env, stub);
+
+      const okFeeds = await db<
+        { provider: string; last_inserted: number; last_error: string | null }[]
+      >`
+        select provider, last_inserted, last_error
+        from provider_feeds
+        where configured
+        order by provider`;
+      expect(okFeeds.map((f) => f.provider)).toEqual([
+        'auth0',
+        'datadog',
+        'gitlab',
+        'google_workspace',
+        'okta',
+        'sentry',
+        'vercel',
+      ]);
+      expect(okFeeds.every((f) => f.last_error === null && f.last_inserted > 0)).toBe(true);
+
+      // GitLab and Vercel production deploys enqueue post-deploy drift.hosted checks.
+      const driftJobs = await db`select dedupe_key from scan_jobs where kind = 'drift.hosted'`;
+      expect(driftJobs.length).toBeGreaterThanOrEqual(1);
+
+      // Health checks succeed for all 7 providers.
+      const feeds = configuredFeeds(env).filter(
+        (f): f is RemoteFeed => f.configured && 'credential' in f
+      );
+      const byProvider = new Map(feeds.map((f) => [f.provider, f] as const));
+      expect(await checkGitLabHealth(byProvider.get('gitlab')!, NOW, stub)).toEqual({
+        ok: true,
+        provider: 'gitlab',
+      });
+      expect(await checkVercelHealth(byProvider.get('vercel')!, NOW, stub)).toEqual({
+        ok: true,
+        provider: 'vercel',
+      });
+      expect(await checkOktaHealth(byProvider.get('okta')!, NOW, stub)).toEqual({
+        ok: true,
+        provider: 'okta',
+      });
+      expect(await checkAuth0Health(byProvider.get('auth0')!, NOW, stub)).toEqual({
+        ok: true,
+        provider: 'auth0',
+      });
+      expect(
+        await checkGoogleWorkspaceHealth(byProvider.get('google_workspace')!, NOW, stub)
+      ).toEqual({
+        ok: true,
+        provider: 'google_workspace',
+      });
+      expect(await checkSentryHealth(byProvider.get('sentry')!, NOW, stub)).toEqual({
+        ok: true,
+        provider: 'sentry',
+      });
+      expect(await checkDatadogHealth(byProvider.get('datadog')!, NOW, stub)).toEqual({
+        ok: true,
+        provider: 'datadog',
+      });
+    }));
+});

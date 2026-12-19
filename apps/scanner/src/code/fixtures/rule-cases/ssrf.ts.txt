@@ -1,0 +1,54 @@
+// Rule cases (scanned as src/ssrf.ts): a server-side request whose address comes from the request,
+// so a caller can make the server fetch an internal address or another site with its credentials.
+import axios from 'axios';
+
+export async function proxy(req) {
+  const target = new URL(req.url).searchParams.get('url');
+  // ruleid: panoptes-ts-ssrf
+  return await fetch(target);
+}
+
+export async function preview(req) {
+  const { link } = await req.json();
+  // ruleid: panoptes-ts-ssrf
+  const page = await axios.get(link);
+  return page.data;
+}
+
+export async function hook(c) {
+  const callback = c.req.query('callback');
+  // ruleid: panoptes-ts-ssrf
+  await fetch(callback, { method: 'POST' });
+}
+
+export async function fixedHost(req) {
+  const { id } = await req.json();
+  // ok: panoptes-ts-ssrf
+  return await fetch(`https://api.stripe.com/v1/customers/${id}`);
+}
+
+export async function envBase(req) {
+  const { name } = await req.json();
+  const base = Deno.env.get('SUPABASE_URL');
+  // ok: panoptes-ts-ssrf
+  return await fetch(`${base}/functions/v1/${name}`);
+}
+
+export async function allowListed(req) {
+  const { link } = await req.json();
+  const parsed = new URL(link);
+  if (!ALLOWED_HOSTS.has(parsed.hostname)) throw new Error('host not allowed');
+  // ok: panoptes-ts-ssrf
+  return await fetch(parsed);
+}
+
+export async function transport(request) {
+  // ok: panoptes-ts-ssrf
+  await fetch(request.url, { method: 'POST', body: request.body });
+}
+
+export async function bodyOnly(req) {
+  const payload = await req.json();
+  // ok: panoptes-ts-ssrf
+  return await fetch('https://hooks.example.com/in', { method: 'POST', body: JSON.stringify(payload) });
+}

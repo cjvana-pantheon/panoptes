@@ -1,0 +1,29 @@
+{
+  "name": "@panoptes/scanner",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build": "esbuild main=src/main.ts parse-worker=src/inventory/parse-worker.ts --bundle --platform=node --target=node24 --format=esm --outdir=dist/bin --banner:js=\"import {createRequire as __panoptesCreateRequire} from 'node:module'; const require=__panoptesCreateRequire(import.meta.url);\""
+  },
+  "dependencies": {
+    "@panoptes/capabilities": "workspace:*",
+    "@panoptes/core": "workspace:*",
+    "@panoptes/db": "workspace:*",
+    "@panoptes/models": "workspace:*",
+    "@renovatebot/pep440": "^6.0.1",
+    "semver": "^7.8.6",
+    "smol-toml": "^1.9.1",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "@types/semver": "^7.8.0",
+    "typescript": "catalog:",
+    "vitest": "catalog:",
+    "esbuild": "^0.28.2"
+  }
+}

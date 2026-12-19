@@ -1,0 +1,105 @@
+{
+  "$comment": "Example custom security_monitor view configuration for Panoptes. Set PANOPTES_MONITOR_CONFIG_PATH to this file's path to collect organization-specific log, state, and counter views alongside the core generic views.",
+  "schema_version": 1,
+  "schema": "security_monitor",
+  "views": [
+    {
+      "name": "billing_export_audit",
+      "kind": "log",
+      "description": "Append-only log of privileged billing and invoice export actions without customer PII or file payloads.",
+      "action": "admin_action",
+      "addressed": true,
+      "watermark_time_column": "created_at",
+      "watermark_key_column": "id",
+      "actor_kind": "admin",
+      "actor_id_column": "actor_user_id",
+      "target_kind": "organization",
+      "target_id_column": "organization_id",
+      "ip_column": "client_address",
+      "source_action_column": "export_kind",
+      "detail_columns": ["export_kind", "row_count", "outcome"],
+      "columns": [
+        ["id", "uuid"],
+        ["organization_id", "uuid"],
+        ["actor_user_id", "uuid"],
+        ["export_kind", "text"],
+        ["row_count", "integer"],
+        ["outcome", "text"],
+        ["client_address", "text"],
+        ["created_at", "timestamptz"]
+      ]
+    },
+    {
+      "name": "feature_flag_overrides",
+      "kind": "state",
+      "description": "Tenant-level security feature flag state; Panoptes snapshots rows and emits change events when overrides are added, modified, or removed.",
+      "actions": ["admin_action"],
+      "addressed": false,
+      "key_columns": ["organization_id", "flag_key"],
+      "tracked_columns": ["enabled", "updated_by"],
+      "on_insert_action": "admin_action",
+      "on_update_action": "admin_action",
+      "on_delete_action": "admin_action",
+      "actor_kind": "admin",
+      "actor_id_column": "updated_by",
+      "target_kind": "feature_flag",
+      "target_id_column": "flag_key",
+      "detail_columns": ["organization_id", "flag_key", "enabled"],
+      "columns": [
+        ["organization_id", "uuid"],
+        ["flag_key", "text"],
+        ["enabled", "boolean"],
+        ["updated_by", "uuid"],
+        ["updated_at", "timestamptz"]
+      ]
+    },
+    {
+      "name": "document_share_password_attempts",
+      "kind": "counter",
+      "description": "Windowed failed-password counter for password-protected public document shares; each rise emits share_verify_failed events.",
+      "action": "share_verify_failed",
+      "addressed": true,
+      "key_columns": ["share_id", "visitor_address"],
+      "count_column": "attempt_count",
+      "window_start_column": "window_start",
+      "locked_until_column": "locked_until",
+      "updated_at_column": "updated_at",
+      "address_column": "visitor_address",
+      "target_kind": "share",
+      "target_id_column": "share_id",
+      "detail_columns": ["share_family", "locked_until"],
+      "columns": [
+        ["share_id", "uuid"],
+        ["share_family", "text"],
+        ["visitor_address", "text"],
+        ["attempt_count", "integer"],
+        ["window_start", "timestamptz"],
+        ["locked_until", "timestamptz"],
+        ["updated_at", "timestamptz"]
+      ]
+    },
+    {
+      "name": "webhook_signature_failures",
+      "kind": "counter",
+      "description": "Windowed counter of invalid HMAC signatures per inbound webhook endpoint to detect probing or secret drift.",
+      "action": "rate_limit_counted",
+      "addressed": true,
+      "key_columns": ["endpoint_name", "source_address"],
+      "count_column": "attempt_count",
+      "window_start_column": "window_start",
+      "updated_at_column": "updated_at",
+      "address_column": "source_address",
+      "target_kind": "endpoint",
+      "target_id_column": "endpoint_name",
+      "detail_columns": ["provider", "endpoint_name"],
+      "columns": [
+        ["provider", "text"],
+        ["endpoint_name", "text"],
+        ["source_address", "text"],
+        ["attempt_count", "integer"],
+        ["window_start", "timestamptz"],
+        ["updated_at", "timestamptz"]
+      ]
+    }
+  ]
+}

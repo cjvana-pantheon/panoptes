@@ -1,0 +1,25 @@
+node_modules/
+__pycache__/
+.ruff_cache/
+*.pyc
+dist/
+coverage/
+*.local
+*.private
+*.signin
+.env*
+!.env.example
+backups/
+test-results/
+playwright-report/
+/inventory/
+.DS_Store
+
+*.desk.gz
+.desk-*.part
+
+# The Mac reader generates a host-specific override next to compose.yaml.
+/compose.override.yaml
+/compose.reader.yaml
+/access.env
+/worker.env

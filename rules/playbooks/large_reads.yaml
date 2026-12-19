@@ -1,0 +1,11 @@
+key: large_reads
+version: 1
+title: Bulk reading review
+trigger: alert
+steps:
+  - kind: gather
+  - kind: checklist
+    tasks:
+      - Compare the volume with other scheduled processing.
+      - Ask the data owner to confirm the expected scope.
+  - kind: analysis

@@ -1,0 +1,472 @@
+# Panoptes OpenGrep Post-Quantum Cryptography (PQC) crypto-agility rules.
+# Detects legacy TLS versions and small RSA keys (WARNING) plus quantum-vulnerable classical
+# asymmetric primitives (INFO inventory) so teams can map and execute migrations to NIST FIPS 203
+# (ML-KEM), FIPS 204 (ML-DSA), and FIPS 205 (SLH-DSA) without breaking builds on inventory items.
+rules:
+  - id: panoptes-pqc-tls-legacy-js
+    languages: [typescript, javascript]
+    severity: WARNING
+    message: >-
+      A Node.js TLS configuration permits legacy TLSv1.0, TLSv1.1, or SSLv3. Legacy TLS versions
+      have known cryptographic weaknesses and cannot negotiate TLS 1.3 hybrid post-quantum key
+      exchange (X25519MLKEM768, NIST FIPS 203).
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern: '{..., minVersion: $V, ...}'
+              - pattern: '{..., maxVersion: $V, ...}'
+              - pattern: '{..., secureProtocol: $V, ...}'
+          - metavariable-regex:
+              metavariable: $V
+              regex: ^['"](TLSv1(\.0|\.1)?|SSLv[23]|TLSv1(_1)?_method|SSLv[23]_method)['"]$
+      - pattern: tls.DEFAULT_MIN_VERSION = "TLSv1"
+      - pattern: tls.DEFAULT_MIN_VERSION = "TLSv1.1"
+    metadata:
+      cwe: 'CWE-327'
+      owasp: 'A02:2021 - Cryptographic Failures'
+      category: security
+      confidence: HIGH
+      pqc_standard: 'NIST FIPS 203 (ML-KEM / TLS 1.3 X25519MLKEM768)'
+      remediation: >-
+        Enforce TLS 1.2 minimum (and prefer TLS 1.3 with hybrid post-quantum X25519MLKEM768 key
+        exchange where supported by the OpenSSL runtime).
+
+  - id: panoptes-pqc-tls-legacy-py
+    languages: [python]
+    severity: WARNING
+    message: >-
+      Python SSL/TLS code selects deprecated TLSv1.0, TLSv1.1, or SSLv3 protocol versions,
+      preventing modern TLS 1.3 and hybrid post-quantum key exchange (NIST FIPS 203).
+    pattern-either:
+      - pattern: ssl.PROTOCOL_TLSv1
+      - pattern: ssl.PROTOCOL_TLSv1_1
+      - pattern: ssl.PROTOCOL_SSLv23
+      - pattern: ssl.PROTOCOL_SSLv3
+      - pattern: $CTX.minimum_version = ssl.TLSVersion.TLSv1
+      - pattern: $CTX.minimum_version = ssl.TLSVersion.TLSv1_1
+      - pattern: $CTX.minimum_version = ssl.TLSVersion.SSLv3
+      - pattern: $CTX.maximum_version = ssl.TLSVersion.TLSv1_1
+    metadata:
+      cwe: 'CWE-327'
+      owasp: 'A02:2021 - Cryptographic Failures'
+      category: security
+      confidence: HIGH
+      pqc_standard: 'NIST FIPS 203 (ML-KEM / TLS 1.3 X25519MLKEM768)'
+      remediation: >-
+        Use ssl.create_default_context() and set minimum_version = ssl.TLSVersion.TLSv1_2 (or
+        TLSv1_3) to enable modern cipher suites and hybrid post-quantum key exchange.
+
+  - id: panoptes-pqc-tls-legacy-go
+    languages: [go]
+    severity: WARNING
+    message: >-
+      Go tls.Config allows legacy TLS 1.0, TLS 1.1, or SSL 3.0. Legacy TLS versions are deprecated
+      and preclude Go's TLS 1.3 hybrid post-quantum X25519MLKEM768 key exchange (NIST FIPS 203).
+    pattern-either:
+      - pattern: 'tls.Config{..., MinVersion: tls.VersionTLS10, ...}'
+      - pattern: 'tls.Config{..., MinVersion: tls.VersionTLS11, ...}'
+      - pattern: 'tls.Config{..., MinVersion: tls.VersionSSL30, ...}'
+      - pattern: 'tls.Config{..., MaxVersion: tls.VersionTLS11, ...}'
+      - pattern: '$CFG.MinVersion = tls.VersionTLS10'
+      - pattern: '$CFG.MinVersion = tls.VersionTLS11'
+    metadata:
+      cwe: 'CWE-327'
+      owasp: 'A02:2021 - Cryptographic Failures'
+      category: security
+      confidence: HIGH
+      pqc_standard: 'NIST FIPS 203 (ML-KEM / TLS 1.3 X25519MLKEM768)'
+      remediation: >-
+        Set MinVersion: tls.VersionTLS12 (or tls.VersionTLS13) on Go 1.24+ to automatically use
+        X25519MLKEM768 hybrid post-quantum key exchange.
+
+  - id: panoptes-pqc-tls-legacy-java
+    languages: [java]
+    severity: WARNING
+    message: >-
+      Java SSLContext requests legacy TLSv1.0, TLSv1.1, or SSLv3, preventing modern TLS 1.3 cipher
+      suites and post-quantum hybrid key exchange (NIST FIPS 203).
+    patterns:
+      - pattern: SSLContext.getInstance($PROTO, ...)
+      - metavariable-regex:
+          metavariable: $PROTO
+          regex: (?i)^"(SSL|SSLv2|SSLv3|TLS|TLSv1|TLSv1\.0|TLSv1\.1)"$
+    metadata:
+      cwe: 'CWE-327'
+      owasp: 'A02:2021 - Cryptographic Failures'
+      category: security
+      confidence: HIGH
+      pqc_standard: 'NIST FIPS 203 (ML-KEM / TLS 1.3 X25519MLKEM768)'
+      remediation: >-
+        Use SSLContext.getInstance("TLSv1.3") (or "TLSv1.2" minimum) and keep JDK crypto providers
+        updated for NIST FIPS 203 ML-KEM hybrid support.
+
+  - id: panoptes-pqc-rsa-small-key-js
+    languages: [typescript, javascript]
+    severity: WARNING
+    message: >-
+      RSA key generation uses a modulus length below 3072 bits. RSA keys under 3072 bits fail
+      modern classical security margins and must be prioritized for migration to hybrid NIST
+      FIPS 203/204 post-quantum algorithms.
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern: 'crypto.generateKeyPair($ALG, {..., modulusLength: $BITS, ...}, ...)'
+              - pattern: 'crypto.generateKeyPairSync($ALG, {..., modulusLength: $BITS, ...})'
+              - pattern: 'generateKeyPair($ALG, {..., modulusLength: $BITS, ...}, ...)'
+              - pattern: 'generateKeyPairSync($ALG, {..., modulusLength: $BITS, ...})'
+          - metavariable-regex:
+              metavariable: $ALG
+              regex: ^['"]rsa(-pss)?['"]$
+          - metavariable-comparison:
+              metavariable: $BITS
+              comparison: $BITS < 3072
+      - patterns:
+          - pattern: 'crypto.subtle.generateKey({..., name: $NAME, ..., modulusLength: $BITS, ...}, ...)'
+          - metavariable-regex:
+              metavariable: $NAME
+              regex: ^['"](RSASSA-PKCS1-v1_5|RSA-PSS|RSA-OAEP)['"]$
+          - metavariable-comparison:
+              metavariable: $BITS
+              comparison: $BITS < 3072
+    metadata:
+      cwe: 'CWE-326'
+      owasp: 'A02:2021 - Cryptographic Failures'
+      category: security
+      confidence: HIGH
+      pqc_standard: 'NIST FIPS 203 (ML-KEM) / FIPS 204 (ML-DSA)'
+      remediation: >-
+        Increase temporary RSA key sizes to at least 3072 bits and plan migration to hybrid
+        ML-KEM-768 (FIPS 203) for key establishment or ML-DSA-65 (FIPS 204) for signing.
+
+  - id: panoptes-pqc-rsa-small-key-py
+    languages: [python]
+    severity: WARNING
+    message: >-
+      Python RSA key generation specifies a key size below 3072 bits. Sub-3072-bit RSA falls short
+      of current security baselines and should be prioritized for post-quantum hybrid migration.
+    patterns:
+      - pattern-either:
+          - pattern: rsa.generate_private_key(..., key_size=$BITS, ...)
+          - pattern: RSA.generate($BITS, ...)
+      - metavariable-comparison:
+          metavariable: $BITS
+          comparison: $BITS < 3072
+    metadata:
+      cwe: 'CWE-326'
+      owasp: 'A02:2021 - Cryptographic Failures'
+      category: security
+      confidence: HIGH
+      pqc_standard: 'NIST FIPS 203 (ML-KEM) / FIPS 204 (ML-DSA)'
+      remediation: >-
+        Use key_size >= 3072 as an interim floor and design crypto-agile migration toward hybrid
+        ML-KEM (FIPS 203) and ML-DSA (FIPS 204).
+
+  - id: panoptes-pqc-rsa-small-key-go
+    languages: [go]
+    severity: WARNING
+    message: >-
+      Go rsa.GenerateKey creates an RSA key smaller than 3072 bits. Prioritize migrating this key
+      path to at least 3072-bit interim keys and hybrid NIST FIPS 203/204 post-quantum primitives.
+    patterns:
+      - pattern: rsa.GenerateKey($RAND, $BITS)
+      - metavariable-comparison:
+          metavariable: $BITS
+          comparison: $BITS < 3072
+    metadata:
+      cwe: 'CWE-326'
+      owasp: 'A02:2021 - Cryptographic Failures'
+      category: security
+      confidence: HIGH
+      pqc_standard: 'NIST FIPS 203 (ML-KEM) / FIPS 204 (ML-DSA)'
+      remediation: >-
+        Use at least 3072 bits for legacy RSA compatibility and plan hybrid ML-KEM-768 (Go
+        crypto/mlkem, FIPS 203) or ML-DSA (FIPS 204) upgrades.
+
+  - id: panoptes-pqc-rsa-small-key-java
+    languages: [java]
+    severity: WARNING
+    message: >-
+      Java KeyPairGenerator initializes an RSA key smaller than 3072 bits. Upgrade interim RSA key
+      lengths to >= 3072 bits and plan migration to NIST FIPS 203/204 post-quantum algorithms.
+    patterns:
+      - pattern-inside: |
+          $KPG = KeyPairGenerator.getInstance("RSA", ...);
+          ...
+      - pattern: $KPG.initialize($BITS, ...)
+      - metavariable-comparison:
+          metavariable: $BITS
+          comparison: $BITS < 3072
+    metadata:
+      cwe: 'CWE-326'
+      owasp: 'A02:2021 - Cryptographic Failures'
+      category: security
+      confidence: HIGH
+      pqc_standard: 'NIST FIPS 203 (ML-KEM) / FIPS 204 (ML-DSA)'
+      remediation: >-
+        Initialize RSA keys with >= 3072 bits for transition periods and adopt JDK 24+ ML-KEM
+        (FIPS 203) and ML-DSA (FIPS 204) KeyPairGenerator implementations.
+
+  - id: panoptes-pqc-jwt-classical-alg-js
+    languages: [typescript, javascript]
+    severity: INFO
+    message: >-
+      PQC inventory: JWT signing or verification uses a classical quantum-vulnerable asymmetric
+      algorithm (RS*/PS*/ES*/EdDSA). Track this token issuer/verifier for crypto-agility and
+      future hybrid NIST FIPS 204 (ML-DSA) migration.
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern: 'jwt.sign($P, $K, {..., algorithm: $ALG, ...})'
+              - pattern: 'jwt.verify($T, $K, {..., algorithms: [..., $ALG, ...], ...})'
+              - pattern: 'jwtVerify($T, $K, {..., algorithms: [..., $ALG, ...], ...})'
+              - pattern: '$SIGN.setProtectedHeader({..., alg: $ALG, ...})'
+          - metavariable-regex:
+              metavariable: $ALG
+              regex: ^['"](RS256|RS384|RS512|PS256|PS384|PS512|ES256|ES384|ES512|EdDSA)['"]$
+    metadata:
+      cwe: 'CWE-327'
+      owasp: 'A02:2021 - Cryptographic Failures'
+      category: security
+      confidence: HIGH
+      pqc_standard: 'NIST FIPS 204 (ML-DSA)'
+      remediation: >-
+        Record this token flow in your PQC migration inventory; ensure algorithm negotiation and
+        key rotation support dual-signing with ML-DSA-65 (FIPS 204) for long-lived assertions.
+
+  - id: panoptes-pqc-jwt-classical-alg-py
+    languages: [python]
+    severity: INFO
+    message: >-
+      PQC inventory: Python JWT signing or verification relies on a classical asymmetric algorithm
+      (RS*/PS*/ES*/EdDSA). Track for crypto-agility and hybrid NIST FIPS 204 (ML-DSA) migration.
+    pattern-either:
+      - patterns:
+          - pattern: jwt.encode(..., algorithm=$ALG, ...)
+          - metavariable-regex:
+              metavariable: $ALG
+              regex: ^['"](RS256|RS384|RS512|PS256|PS384|PS512|ES256|ES384|ES512|EdDSA)['"]$
+      - patterns:
+          - pattern: jwt.decode(..., algorithms=[..., $ALG, ...], ...)
+          - metavariable-regex:
+              metavariable: $ALG
+              regex: ^['"](RS256|RS384|RS512|PS256|PS384|PS512|ES256|ES384|ES512|EdDSA)['"]$
+    metadata:
+      cwe: 'CWE-327'
+      owasp: 'A02:2021 - Cryptographic Failures'
+      category: security
+      confidence: HIGH
+      pqc_standard: 'NIST FIPS 204 (ML-DSA)'
+      remediation: >-
+        Keep JWT verification crypto-agile with versioned JWKS key IDs so hybrid ML-DSA-65
+        (FIPS 204) signatures can be rolled out without breaking active tokens.
+
+  - id: panoptes-pqc-ecc-keygen-js
+    languages: [typescript, javascript]
+    severity: INFO
+    message: >-
+      PQC inventory: Classical elliptic-curve key generation (secp256k1, prime256v1/P-256, P-384,
+      Ed25519, or X25519) is vulnerable to Shor's algorithm. Track for NIST FIPS 203/204 hybrid
+      post-quantum migration.
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern: 'crypto.generateKeyPair($ALG, {..., namedCurve: $CURVE, ...}, ...)'
+              - pattern: 'crypto.generateKeyPairSync($ALG, {..., namedCurve: $CURVE, ...})'
+              - pattern: 'generateKeyPair($ALG, {..., namedCurve: $CURVE, ...}, ...)'
+              - pattern: 'generateKeyPairSync($ALG, {..., namedCurve: $CURVE, ...})'
+          - metavariable-regex:
+              metavariable: $CURVE
+              regex: (?i)^['"](secp256k1|prime256v1|secp256r1|secp384r1|secp521r1|P-256|P-384|P-521)['"]$
+      - patterns:
+          - pattern-either:
+              - pattern: crypto.generateKeyPair($ALG, ...)
+              - pattern: crypto.generateKeyPairSync($ALG, ...)
+              - pattern: generateKeyPair($ALG, ...)
+              - pattern: generateKeyPairSync($ALG, ...)
+          - metavariable-regex:
+              metavariable: $ALG
+              regex: (?i)^['"](ed25519|ed448|x25519|x448)['"]$
+      - patterns:
+          - pattern: 'crypto.subtle.generateKey({..., name: $NAME, ..., namedCurve: $CURVE, ...}, ...)'
+          - metavariable-regex:
+              metavariable: $NAME
+              regex: ^['"](ECDSA|ECDH)['"]$
+          - metavariable-regex:
+              metavariable: $CURVE
+              regex: (?i)^['"](P-256|P-384|P-521|secp256k1)['"]$
+    metadata:
+      cwe: 'CWE-327'
+      owasp: 'A02:2021 - Cryptographic Failures'
+      category: security
+      confidence: HIGH
+      pqc_standard: 'NIST FIPS 203 (ML-KEM) / FIPS 204 (ML-DSA)'
+      remediation: >-
+        Inventory this key lifecycle for hybrid post-quantum transition: pair ECDH/X25519 with
+        ML-KEM-768 (FIPS 203) and pair ECDSA/Ed25519 signatures with ML-DSA-65 (FIPS 204).
+
+  - id: panoptes-pqc-ecc-keygen-py
+    languages: [python]
+    severity: INFO
+    message: >-
+      PQC inventory: Classical elliptic-curve key generation (SECP256K1, SECP256R1/prime256v1,
+      Ed25519, or X25519) is quantum-vulnerable. Track for NIST FIPS 203/204 hybrid migration.
+    pattern-either:
+      - pattern: ec.generate_private_key(ec.SECP256K1(), ...)
+      - pattern: ec.generate_private_key(ec.SECP256R1(), ...)
+      - pattern: ec.generate_private_key(ec.SECP384R1(), ...)
+      - pattern: ec.generate_private_key(ec.SECP521R1(), ...)
+      - pattern: Ed25519PrivateKey.generate()
+      - pattern: X25519PrivateKey.generate()
+    metadata:
+      cwe: 'CWE-327'
+      owasp: 'A02:2021 - Cryptographic Failures'
+      category: security
+      confidence: HIGH
+      pqc_standard: 'NIST FIPS 203 (ML-KEM) / FIPS 204 (ML-DSA)'
+      remediation: >-
+        Catalog this ECC key path for hybrid post-quantum adoption (ML-KEM-768 per FIPS 203 for
+        key encapsulation; ML-DSA-65 per FIPS 204 for long-lived digital signatures).
+
+  - id: panoptes-pqc-ecc-keygen-go
+    languages: [go]
+    severity: INFO
+    message: >-
+      PQC inventory: Classical elliptic-curve key generation (ECDSA P-256/P-384/P-521, Ed25519, or
+      ECDH) is quantum-vulnerable. Track for NIST FIPS 203/204 hybrid post-quantum migration.
+    pattern-either:
+      - pattern: ecdsa.GenerateKey(elliptic.P256(), ...)
+      - pattern: ecdsa.GenerateKey(elliptic.P384(), ...)
+      - pattern: ecdsa.GenerateKey(elliptic.P521(), ...)
+      - pattern: ed25519.GenerateKey(...)
+      - pattern: ecdh.P256().GenerateKey(...)
+      - pattern: ecdh.X25519().GenerateKey(...)
+    metadata:
+      cwe: 'CWE-327'
+      owasp: 'A02:2021 - Cryptographic Failures'
+      category: security
+      confidence: HIGH
+      pqc_standard: 'NIST FIPS 203 (ML-KEM) / FIPS 204 (ML-DSA)'
+      remediation: >-
+        Plan hybrid key establishment with Go standard-library crypto/mlkem (FIPS 203) and hybrid
+        signatures with ML-DSA-65 (FIPS 204) for long-lived artifacts and release manifests.
+
+  - id: panoptes-pqc-ecc-keygen-java
+    languages: [java]
+    severity: INFO
+    message: >-
+      PQC inventory: Classical elliptic-curve key generation (secp256k1, secp256r1/prime256v1,
+      Ed25519, or X25519) is quantum-vulnerable. Track for NIST FIPS 203/204 hybrid migration.
+    pattern-either:
+      - patterns:
+          - pattern: new ECGenParameterSpec($CURVE)
+          - metavariable-regex:
+              metavariable: $CURVE
+              regex: (?i)^"(secp256k1|secp256r1|prime256v1|secp384r1|secp521r1)"$
+      - patterns:
+          - pattern: KeyPairGenerator.getInstance($ALG, ...)
+          - metavariable-regex:
+              metavariable: $ALG
+              regex: (?i)^"(EC|Ed25519|Ed448|X25519|X448)"$
+    metadata:
+      cwe: 'CWE-327'
+      owasp: 'A02:2021 - Cryptographic Failures'
+      category: security
+      confidence: HIGH
+      pqc_standard: 'NIST FIPS 203 (ML-KEM) / FIPS 204 (ML-DSA)'
+      remediation: >-
+        Inventory this ECC key generator for hybrid post-quantum migration using JCA ML-KEM
+        (FIPS 203) and ML-DSA (FIPS 204) providers.
+
+  - id: panoptes-pqc-classical-sign-js
+    languages: [typescript, javascript]
+    severity: INFO
+    message: >-
+      PQC inventory: Pure classical asymmetric signing (crypto.sign / crypto.createSign) detected
+      without a hybrid PQC companion. Long-lived signed artifacts, leases, and manifests should be
+      planned for hybrid NIST FIPS 204 (ML-DSA-65) or FIPS 205 (SLH-DSA) signing.
+    pattern-either:
+      - pattern: crypto.sign($ALG, $DATA, $KEY)
+      - pattern: crypto.createSign($ALG)
+      - patterns:
+          - pattern: 'crypto.subtle.sign({..., name: $NAME, ...}, ...)'
+          - metavariable-regex:
+              metavariable: $NAME
+              regex: ^['"](RSASSA-PKCS1-v1_5|RSA-PSS|ECDSA|Ed25519)['"]$
+    metadata:
+      cwe: 'CWE-327'
+      owasp: 'A02:2021 - Cryptographic Failures'
+      category: security
+      confidence: MEDIUM
+      pqc_standard: 'NIST FIPS 204 (ML-DSA-65) / FIPS 205 (SLH-DSA)'
+      remediation: >-
+        For application-controlled signatures (offline bundles, release manifests, service
+        assertions), plan dual classical + ML-DSA-65 (FIPS 204) verification and envelope formats.
+
+  - id: panoptes-pqc-classical-sign-go
+    languages: [go]
+    severity: INFO
+    message: >-
+      PQC inventory: Classical RSA, ECDSA, or Ed25519 digital signature call detected. Track
+      long-lived signing flows for hybrid NIST FIPS 204 (ML-DSA-65) or FIPS 205 (SLH-DSA)
+      migration.
+    pattern-either:
+      - pattern: ed25519.Sign(...)
+      - pattern: ecdsa.SignASN1(...)
+      - pattern: rsa.SignPSS(...)
+      - pattern: rsa.SignPKCS1v15(...)
+    metadata:
+      cwe: 'CWE-327'
+      owasp: 'A02:2021 - Cryptographic Failures'
+      category: security
+      confidence: HIGH
+      pqc_standard: 'NIST FIPS 204 (ML-DSA-65) / FIPS 205 (SLH-DSA)'
+      remediation: >-
+        Add algorithm agility and hybrid ML-DSA-65 (FIPS 204) companion signatures for long-lived
+        tokens, offline licenses, and software update metadata.
+
+  - id: panoptes-pqc-classical-sign-java
+    languages: [java]
+    severity: INFO
+    message: >-
+      PQC inventory: Classical RSA, ECDSA, or Ed25519 Java Signature instance detected. Track
+      long-lived signing paths for hybrid NIST FIPS 204 (ML-DSA) or FIPS 205 (SLH-DSA) migration.
+    patterns:
+      - pattern: Signature.getInstance($ALG, ...)
+      - metavariable-regex:
+          metavariable: $ALG
+          regex: (?i)^"(SHA(256|384|512)with(RSA|ECDSA)|RSASSA-PSS|Ed25519|Ed448)"$
+    metadata:
+      cwe: 'CWE-327'
+      owasp: 'A02:2021 - Cryptographic Failures'
+      category: security
+      confidence: HIGH
+      pqc_standard: 'NIST FIPS 204 (ML-DSA-65) / FIPS 205 (SLH-DSA)'
+      remediation: >-
+        Inventory this signature scheme and plan crypto-agile hybrid ML-DSA-65 (FIPS 204) support
+        for long-lived artifacts and assertions.
+
+  - id: panoptes-pqc-classical-kex-js
+    languages: [typescript, javascript]
+    severity: INFO
+    message: >-
+      PQC inventory: Classical Diffie-Hellman or ECDH key agreement is exposed to harvest-now,
+      decrypt-later attacks. Track confidential transport and key-wrapping flows for hybrid NIST
+      FIPS 203 (ML-KEM-768) upgrade.
+    pattern-either:
+      - pattern: crypto.createDiffieHellman(...)
+      - pattern: crypto.createECDH(...)
+      - pattern: crypto.diffieHellman(...)
+      - patterns:
+          - pattern: 'crypto.subtle.deriveBits({..., name: $NAME, ...}, ...)'
+          - metavariable-regex:
+              metavariable: $NAME
+              regex: ^['"](ECDH|X25519)['"]$
+    metadata:
+      cwe: 'CWE-327'
+      owasp: 'A02:2021 - Cryptographic Failures'
+      category: security
+      confidence: HIGH
+      pqc_standard: 'NIST FIPS 203 (ML-KEM-768)'
+      remediation: >-
+        Combine classical X25519/ECDH shared secrets with ML-KEM-768 (FIPS 203) through a KDF
+        such as HKDF-SHA-256 to protect long-term confidentiality against harvest-now decryption.

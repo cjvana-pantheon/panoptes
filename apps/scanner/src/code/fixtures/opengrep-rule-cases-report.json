@@ -1,0 +1,1951 @@
+{
+  "version": "2.1.0",
+  "results": [
+    {
+      "check_id": "panoptes-gha-workflow-run",
+      "path": ".github/workflows/release.yml",
+      "start": { "line": 5, "col": 1, "offset": 156 },
+      "end": { "line": 5, "col": 16, "offset": 171 },
+      "extra": {
+        "metavars": {
+          "$1": {
+            "start": { "line": 5, "col": 3, "offset": 158 },
+            "end": { "line": 5, "col": 16, "offset": 171 },
+            "abstract_content": "workflow_run:"
+          }
+        },
+        "message": "The workflow runs on workflow_run, after another workflow, with the base repository's secrets and a write token, also when that workflow ran for a pull request from a fork. Artifacts or code it reads from that run are the fork's.",
+        "metadata": {
+          "cwe": "CWE-829",
+          "remediation": "Treat everything the triggering run left (artifacts, its head branch) as untrusted: never run it, and pass it to steps only as data."
+        },
+        "severity": "WARNING",
+        "fingerprint": "2a607f32eebc5b24e9e240b855ea329f816906e04ad65fc254157d58adfbe801a4296c5bf9927e4b8e89ed8741a88628b7b89d55df6db32b8973dc65645aaba7_0",
+        "lines": "  workflow_run:",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-gha-event-text-in-expression",
+      "path": ".github/workflows/release.yml",
+      "start": { "line": 18, "col": 20, "offset": 501 },
+      "end": { "line": 18, "col": 58, "offset": 539 },
+      "extra": {
+        "metavars": {
+          "$1": {
+            "start": { "line": 18, "col": 24, "offset": 505 },
+            "end": { "line": 18, "col": 55, "offset": 536 },
+            "abstract_content": "github.event.pull_request.title"
+          },
+          "$2": {
+            "start": { "line": 18, "col": 37, "offset": 518 },
+            "end": { "line": 18, "col": 55, "offset": 536 },
+            "abstract_content": "pull_request.title"
+          },
+          "$4": {
+            "start": { "line": 18, "col": 50, "offset": 531 },
+            "end": { "line": 18, "col": 55, "offset": 536 },
+            "abstract_content": "title"
+          }
+        },
+        "message": "A workflow expression reads text an outside contributor writes (an issue or pull request title or body, a comment, a commit message, a branch name). In a run step or a script it is pasted into the command before it runs, so the text can run commands of its own.",
+        "metadata": {
+          "cwe": "CWE-78",
+          "remediation": "Pass the value through an environment variable (env: TITLE: ...) and quote \"$TITLE\" in the script."
+        },
+        "severity": "ERROR",
+        "fingerprint": "0aea62b4b84c1c4e25c51679640ca8d806ed0c8c6714f8fcd6d5e417ef7eb9b991f69d91405b342766485c8a88cdb2da0c1876823abab18a69cfe3cb91540eae_0",
+        "lines": "      - run: echo \"${{ github.event.pull_request.title }}\"",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-gha-event-text-in-expression",
+      "path": ".github/workflows/release.yml",
+      "start": { "line": 28, "col": 32, "offset": 977 },
+      "end": { "line": 28, "col": 63, "offset": 1008 },
+      "extra": {
+        "metavars": {
+          "$1": {
+            "start": { "line": 28, "col": 36, "offset": 981 },
+            "end": { "line": 28, "col": 60, "offset": 1005 },
+            "abstract_content": "github.event.issue.title"
+          },
+          "$2": {
+            "start": { "line": 28, "col": 49, "offset": 994 },
+            "end": { "line": 28, "col": 60, "offset": 1005 },
+            "abstract_content": "issue.title"
+          },
+          "$3": {
+            "start": { "line": 28, "col": 55, "offset": 1000 },
+            "end": { "line": 28, "col": 60, "offset": 1005 },
+            "abstract_content": "title"
+          }
+        },
+        "message": "A workflow expression reads text an outside contributor writes (an issue or pull request title or body, a comment, a commit message, a branch name). In a run step or a script it is pasted into the command before it runs, so the text can run commands of its own.",
+        "metadata": {
+          "cwe": "CWE-78",
+          "remediation": "Pass the value through an environment variable (env: TITLE: ...) and quote \"$TITLE\" in the script."
+        },
+        "severity": "ERROR",
+        "fingerprint": "0aea62b4b84c1c4e25c51679640ca8d806ed0c8c6714f8fcd6d5e417ef7eb9b991f69d91405b342766485c8a88cdb2da0c1876823abab18a69cfe3cb91540eae_1",
+        "lines": "          script: console.log('${{ github.event.issue.title }}')",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-ts-secret-compare",
+      "path": "src/compare.ts",
+      "start": { "line": 9, "col": 7, "offset": 459 },
+      "end": { "line": 9, "col": 16, "offset": 468 },
+      "extra": {
+        "metavars": {
+          "$1": {
+            "start": { "line": 1, "col": 1, "offset": 0 },
+            "end": { "line": 1, "col": 4, "offset": 3 },
+            "abstract_content": "req"
+          },
+          "$REQ": {
+            "start": { "line": 7, "col": 21, "offset": 388 },
+            "end": { "line": 7, "col": 24, "offset": 391 },
+            "abstract_content": "req"
+          },
+          "$A": {
+            "start": { "line": 9, "col": 7, "offset": 459 },
+            "end": { "line": 9, "col": 16, "offset": 468 },
+            "abstract_content": "signature",
+            "propagated_value": {
+              "svalue_start": { "line": 7, "col": 21, "offset": 388 },
+              "svalue_end": { "line": 7, "col": 47, "offset": 414 },
+              "svalue_abstract_content": "req.headers['x-signature']"
+            }
+          },
+          "$B": {
+            "start": { "line": 9, "col": 21, "offset": 473 },
+            "end": { "line": 9, "col": 38, "offset": 490 },
+            "abstract_content": "expectedSignature"
+          }
+        },
+        "message": "A secret, token, signature or password from a request is compared with === or ==, which stops at the first character that differs. A caller who can time the answer can learn the value a character at a time.",
+        "metadata": {
+          "cwe": "CWE-208",
+          "remediation": "Compare with crypto.timingSafeEqual on equal-length buffers (or compare digests of both values), never with === on the values themselves.",
+          "mark_ids": ["AIK_ts_node_timing_attack"]
+        },
+        "severity": "ERROR",
+        "fingerprint": "6474c434504e7093c7003128a7235a23bbc6f4c9b2c2197cf88ee3315508635248ccd71afedd33e578a0bc12812a155f0e1265b15f284466e0369ddbab2a66f5_0",
+        "lines": "  if (signature !== expectedSignature) throw new Error('bad signature');",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "dataflow_trace": [
+          {
+            "kind": "source",
+            "location": {
+              "path": "src/compare.ts",
+              "start": { "line": 7, "col": 21, "offset": 388 },
+              "end": { "line": 7, "col": 32, "offset": 399 }
+            },
+            "content": "req.headers",
+            "children": []
+          },
+          {
+            "kind": "through",
+            "location": {
+              "path": "src/compare.ts",
+              "start": { "line": 7, "col": 9, "offset": 376 },
+              "end": { "line": 7, "col": 18, "offset": 385 }
+            },
+            "content": "signature",
+            "children": []
+          },
+          {
+            "kind": "sink",
+            "location": {
+              "path": "src/compare.ts",
+              "start": { "line": 9, "col": 7, "offset": 459 },
+              "end": { "line": 9, "col": 16, "offset": 468 }
+            },
+            "content": "signature",
+            "children": []
+          }
+        ],
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-ts-secret-compare",
+      "path": "src/compare.ts",
+      "start": { "line": 15, "col": 10, "offset": 660 },
+      "end": { "line": 15, "col": 18, "offset": 668 },
+      "extra": {
+        "metavars": {
+          "$1": {
+            "start": { "line": 1, "col": 1, "offset": 0 },
+            "end": { "line": 1, "col": 4, "offset": 3 },
+            "abstract_content": "req"
+          },
+          "$REQ": {
+            "start": { "line": 13, "col": 20, "offset": 588 },
+            "end": { "line": 13, "col": 23, "offset": 591 },
+            "abstract_content": "req"
+          },
+          "$A": {
+            "start": { "line": 15, "col": 10, "offset": 660 },
+            "end": { "line": 15, "col": 18, "offset": 668 },
+            "abstract_content": "provided",
+            "propagated_value": {
+              "svalue_start": { "line": 13, "col": 20, "offset": 588 },
+              "svalue_end": { "line": 13, "col": 44, "offset": 612 },
+              "svalue_abstract_content": "req.headers['x-api-key']"
+            }
+          },
+          "$B": {
+            "start": { "line": 15, "col": 23, "offset": 673 },
+            "end": { "line": 15, "col": 36, "offset": 686 },
+            "abstract_content": "config.apiKey"
+          }
+        },
+        "message": "A secret, token, signature or password from a request is compared with === or ==, which stops at the first character that differs. A caller who can time the answer can learn the value a character at a time.",
+        "metadata": {
+          "cwe": "CWE-208",
+          "remediation": "Compare with crypto.timingSafeEqual on equal-length buffers (or compare digests of both values), never with === on the values themselves.",
+          "mark_ids": ["AIK_ts_node_timing_attack"]
+        },
+        "severity": "ERROR",
+        "fingerprint": "3828dfd7d389442537154530a2f9d25eb94b5248d297b045cdc07e2bd594cc7c670bf7ac0c16f6cd3ea71613e252e76cf30650dfc4ec0434ea982467f8013f2e_0",
+        "lines": "  return provided === config.apiKey;",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "dataflow_trace": [
+          {
+            "kind": "source",
+            "location": {
+              "path": "src/compare.ts",
+              "start": { "line": 13, "col": 20, "offset": 588 },
+              "end": { "line": 13, "col": 31, "offset": 599 }
+            },
+            "content": "req.headers",
+            "children": []
+          },
+          {
+            "kind": "through",
+            "location": {
+              "path": "src/compare.ts",
+              "start": { "line": 13, "col": 9, "offset": 577 },
+              "end": { "line": 13, "col": 17, "offset": 585 }
+            },
+            "content": "provided",
+            "children": []
+          },
+          {
+            "kind": "sink",
+            "location": {
+              "path": "src/compare.ts",
+              "start": { "line": 15, "col": 10, "offset": 660 },
+              "end": { "line": 15, "col": 18, "offset": 668 }
+            },
+            "content": "provided",
+            "children": []
+          }
+        ],
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-ts-secret-compare",
+      "path": "src/compare.ts",
+      "start": { "line": 21, "col": 27, "offset": 844 },
+      "end": { "line": 21, "col": 35, "offset": 852 },
+      "extra": {
+        "metavars": {
+          "$1": {
+            "start": { "line": 1, "col": 1, "offset": 0 },
+            "end": { "line": 1, "col": 4, "offset": 3 },
+            "abstract_content": "req"
+          },
+          "$REQ": {
+            "start": { "line": 19, "col": 30, "offset": 769 },
+            "end": { "line": 19, "col": 33, "offset": 772 },
+            "abstract_content": "req"
+          },
+          "$A": {
+            "start": { "line": 21, "col": 10, "offset": 827 },
+            "end": { "line": 21, "col": 23, "offset": 840 },
+            "abstract_content": "user.password"
+          },
+          "$B": {
+            "start": { "line": 21, "col": 27, "offset": 844 },
+            "end": { "line": 21, "col": 35, "offset": 852 },
+            "abstract_content": "password"
+          }
+        },
+        "message": "A secret, token, signature or password from a request is compared with === or ==, which stops at the first character that differs. A caller who can time the answer can learn the value a character at a time.",
+        "metadata": {
+          "cwe": "CWE-208",
+          "remediation": "Compare with crypto.timingSafeEqual on equal-length buffers (or compare digests of both values), never with === on the values themselves.",
+          "mark_ids": ["AIK_ts_node_timing_attack"]
+        },
+        "severity": "ERROR",
+        "fingerprint": "edd8fa0e38f7427f0c314bb0ce2982e2ecfd9c13d075857a9d83abcaa28286445f883c8a079c9f44c488797a253c1aa86f6a5179560ab930c5f09797686f95ba_0",
+        "lines": "  return user.password == password;",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "dataflow_trace": [
+          {
+            "kind": "source",
+            "location": {
+              "path": "src/compare.ts",
+              "start": { "line": 19, "col": 30, "offset": 769 },
+              "end": { "line": 19, "col": 40, "offset": 779 }
+            },
+            "content": "req.json()",
+            "children": []
+          },
+          {
+            "kind": "through",
+            "location": {
+              "path": "src/compare.ts",
+              "start": { "line": 19, "col": 11, "offset": 750 },
+              "end": { "line": 19, "col": 19, "offset": 758 }
+            },
+            "content": "password",
+            "children": []
+          },
+          {
+            "kind": "sink",
+            "location": {
+              "path": "src/compare.ts",
+              "start": { "line": 21, "col": 27, "offset": 844 },
+              "end": { "line": 21, "col": 35, "offset": 852 }
+            },
+            "content": "password",
+            "children": []
+          }
+        ],
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-ts-secret-compare",
+      "path": "src/compare.ts",
+      "start": { "line": 27, "col": 27, "offset": 1032 },
+      "end": { "line": 27, "col": 32, "offset": 1037 },
+      "extra": {
+        "metavars": {
+          "$1": {
+            "start": { "line": 1, "col": 1, "offset": 0 },
+            "end": { "line": 1, "col": 8, "offset": 7 },
+            "abstract_content": "request"
+          },
+          "$REQ": {
+            "start": { "line": 25, "col": 25, "offset": 929 },
+            "end": { "line": 25, "col": 32, "offset": 936 },
+            "abstract_content": "request"
+          },
+          "$A": {
+            "start": { "line": 27, "col": 7, "offset": 1012 },
+            "end": { "line": 27, "col": 22, "offset": 1027 },
+            "abstract_content": "row.share_token"
+          },
+          "$B": {
+            "start": { "line": 27, "col": 27, "offset": 1032 },
+            "end": { "line": 27, "col": 32, "offset": 1037 },
+            "abstract_content": "token",
+            "propagated_value": {
+              "svalue_start": { "line": 25, "col": 17, "offset": 921 },
+              "svalue_end": { "line": 25, "col": 63, "offset": 967 },
+              "svalue_abstract_content": "new URL(request.url).searchParams.get('token')"
+            }
+          }
+        },
+        "message": "A secret, token, signature or password from a request is compared with === or ==, which stops at the first character that differs. A caller who can time the answer can learn the value a character at a time.",
+        "metadata": {
+          "cwe": "CWE-208",
+          "remediation": "Compare with crypto.timingSafeEqual on equal-length buffers (or compare digests of both values), never with === on the values themselves.",
+          "mark_ids": ["AIK_ts_node_timing_attack"]
+        },
+        "severity": "ERROR",
+        "fingerprint": "186cc0416c3ba8622453761a540a134b8c50f892df53307c3f3996aeb4a55a27836d14d25655c3eeba214689345bbc095e87b0098fcfdc45edba02489aa71d56_0",
+        "lines": "  if (row.share_token === token) return row;",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "dataflow_trace": [
+          {
+            "kind": "source",
+            "location": {
+              "path": "src/compare.ts",
+              "start": { "line": 25, "col": 25, "offset": 929 },
+              "end": { "line": 25, "col": 36, "offset": 940 }
+            },
+            "content": "request.url",
+            "children": []
+          },
+          {
+            "kind": "through",
+            "location": {
+              "path": "src/compare.ts",
+              "start": { "line": 25, "col": 9, "offset": 913 },
+              "end": { "line": 25, "col": 14, "offset": 918 }
+            },
+            "content": "token",
+            "children": []
+          },
+          {
+            "kind": "sink",
+            "location": {
+              "path": "src/compare.ts",
+              "start": { "line": 27, "col": 27, "offset": 1032 },
+              "end": { "line": 27, "col": 32, "offset": 1037 }
+            },
+            "content": "token",
+            "children": []
+          }
+        ],
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-rust-unsafe-block",
+      "path": "src/ffi.rs",
+      "start": { "line": 6, "col": 16, "offset": 203 },
+      "end": { "line": 6, "col": 46, "offset": 233 },
+      "extra": {
+        "metavars": {},
+        "message": "An unsafe block, where the compiler no longer checks memory safety.",
+        "metadata": {
+          "cwe": "CWE-119",
+          "remediation": "Keep unsafe blocks small, with a comment saying why each is sound."
+        },
+        "severity": "INFO",
+        "fingerprint": "00296edbbc656029cb18c446eec0e0f08ab37f04f9415755c587346fe38525edd9c9b49db657c9ea54f43b56eee91d9c4ec8ff6165fbecfed29472c19da6b5e5_0",
+        "lines": "    let text = unsafe { CStr::from_ptr(ptr) };",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-rust-unsafe-block",
+      "path": "src/ffi.rs",
+      "start": { "line": 12, "col": 5, "offset": 359 },
+      "end": { "line": 14, "col": 6, "offset": 386 },
+      "extra": {
+        "metavars": {},
+        "message": "An unsafe block, where the compiler no longer checks memory safety.",
+        "metadata": {
+          "cwe": "CWE-119",
+          "remediation": "Keep unsafe blocks small, with a comment saying why each is sound."
+        },
+        "severity": "INFO",
+        "fingerprint": "00296edbbc656029cb18c446eec0e0f08ab37f04f9415755c587346fe38525edd9c9b49db657c9ea54f43b56eee91d9c4ec8ff6165fbecfed29472c19da6b5e5_1",
+        "lines": "    unsafe {\n        *ptr\n    }",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-ts-inner-html-variable",
+      "path": "src/html.tsx",
+      "start": { "line": 9, "col": 40, "offset": 399 },
+      "end": { "line": 9, "col": 61, "offset": 420 },
+      "extra": {
+        "metavars": {
+          "$HTML": {
+            "start": { "line": 9, "col": 50, "offset": 409 },
+            "end": { "line": 9, "col": 59, "offset": 418 },
+            "abstract_content": "note.body"
+          }
+        },
+        "message": "HTML from a variable is put into the page with dangerouslySetInnerHTML. Text that reaches it from a user or a stored row can run script in the page.",
+        "metadata": {
+          "cwe": "CWE-79",
+          "remediation": "Render text as React children, or sanitise the HTML with a vetted sanitiser.",
+          "mark_ids": ["AIK_react-dangerouslysetinnerhtml", "react-dangerouslysetinnerhtml"]
+        },
+        "severity": "WARNING",
+        "fingerprint": "ca9d57dfb19a97ebdebf6f49f52e6fcf6881677ad40beec0cdc375e1851e0f6d201c896c7ecd6e0193fb168863deafb1c23d8225a73642b3029fd4ed8ae8a748_0",
+        "lines": "  return <div dangerouslySetInnerHTML={{ __html: note.body }} />;",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-py-subprocess-shell-true",
+      "path": "src/jobs.py",
+      "start": { "line": 7, "col": 5, "offset": 180 },
+      "end": { "line": 7, "col": 81, "offset": 256 },
+      "extra": {
+        "metavars": {
+          "$1": {
+            "start": { "line": 1, "col": 1, "offset": 0 },
+            "end": { "line": 1, "col": 4, "offset": 3 },
+            "abstract_content": "run"
+          },
+          "$F": {
+            "start": { "line": 7, "col": 16, "offset": 191 },
+            "end": { "line": 7, "col": 19, "offset": 194 },
+            "abstract_content": "run"
+          },
+          "$CMD": {
+            "start": { "line": 7, "col": 20, "offset": 195 },
+            "end": { "line": 7, "col": 56, "offset": 231 },
+            "abstract_content": "f\"tar czf /backups/name.tgz /data\""
+          }
+        },
+        "message": "A subprocess runs through a shell (shell=True) with a command line that is not a constant. A value with shell syntax in it runs commands of its own.",
+        "metadata": {
+          "cwe": "CWE-78",
+          "remediation": "Pass the program and its arguments as a list, without shell=True."
+        },
+        "severity": "ERROR",
+        "fingerprint": "3c49cd4762210e6bb3200c9934e61a904723f50573620507e7a644fe0bccaea4fd94554d5a3762c4f0943054f13250698d98765c026b8e202cbde1920fab947d_0",
+        "lines": "    subprocess.run(f\"tar czf /backups/{name}.tgz /data\", shell=True, check=True)",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-py-subprocess-shell-true",
+      "path": "src/jobs.py",
+      "start": { "line": 12, "col": 12, "offset": 336 },
+      "end": { "line": 12, "col": 63, "offset": 387 },
+      "extra": {
+        "metavars": {
+          "$1": {
+            "start": { "line": 1, "col": 1, "offset": 0 },
+            "end": { "line": 1, "col": 13, "offset": 12 },
+            "abstract_content": "check_output"
+          },
+          "$F": {
+            "start": { "line": 12, "col": 23, "offset": 347 },
+            "end": { "line": 12, "col": 35, "offset": 359 },
+            "abstract_content": "check_output"
+          },
+          "$CMD": {
+            "start": { "line": 12, "col": 36, "offset": 360 },
+            "end": { "line": 12, "col": 50, "offset": 374 },
+            "abstract_content": "\"ls \"+folder"
+          }
+        },
+        "message": "A subprocess runs through a shell (shell=True) with a command line that is not a constant. A value with shell syntax in it runs commands of its own.",
+        "metadata": {
+          "cwe": "CWE-78",
+          "remediation": "Pass the program and its arguments as a list, without shell=True."
+        },
+        "severity": "ERROR",
+        "fingerprint": "ce538c1574f0ded083170990439298e857e1f273da8be20af2f45d06b437f0a53986b327bde1d76d4edbfa89bb6d73887552c03318b5a584d99acd67b6862720_0",
+        "lines": "    return subprocess.check_output(\"ls \" + folder, shell=True)",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-py-sql-formatted",
+      "path": "src/jobs.py",
+      "start": { "line": 27, "col": 5, "offset": 708 },
+      "end": { "line": 27, "col": 67, "offset": 770 },
+      "extra": {
+        "metavars": {
+          "$1": {
+            "start": { "line": 1, "col": 1, "offset": 0 },
+            "end": { "line": 1, "col": 8, "offset": 7 },
+            "abstract_content": "execute"
+          },
+          "$CUR": {
+            "start": { "line": 27, "col": 5, "offset": 708 },
+            "end": { "line": 27, "col": 11, "offset": 714 },
+            "abstract_content": "cursor"
+          },
+          "$M": {
+            "start": { "line": 27, "col": 12, "offset": 715 },
+            "end": { "line": 27, "col": 19, "offset": 722 },
+            "abstract_content": "execute"
+          },
+          "$SQL": {
+            "start": { "line": 27, "col": 20, "offset": 723 },
+            "end": { "line": 27, "col": 66, "offset": 769 },
+            "abstract_content": "f\"SELECT * FROM users WHERE email = 'email'\""
+          }
+        },
+        "message": "SQL text is built with an f-string, % formatting, str.format or concatenation and then run. A value with SQL in it changes the statement.",
+        "metadata": {
+          "cwe": "CWE-89",
+          "remediation": "Pass values as query parameters (cursor.execute(sql, params)), never in the text."
+        },
+        "severity": "ERROR",
+        "fingerprint": "e3c076d99c7800fe662a6f68c1b19ddea1ce345f670fa45424083cf8eec5d3769603fe2cca68f172916c196dfd6ef6e0b916d8daf2ea75c054613869479b4fb2_0",
+        "lines": "    cursor.execute(f\"SELECT * FROM users WHERE email = '{email}'\")",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-py-sql-formatted",
+      "path": "src/jobs.py",
+      "start": { "line": 32, "col": 5, "offset": 842 },
+      "end": { "line": 32, "col": 72, "offset": 909 },
+      "extra": {
+        "metavars": {
+          "$1": {
+            "start": { "line": 1, "col": 1, "offset": 0 },
+            "end": { "line": 1, "col": 8, "offset": 7 },
+            "abstract_content": "execute"
+          },
+          "$CUR": {
+            "start": { "line": 32, "col": 5, "offset": 842 },
+            "end": { "line": 32, "col": 11, "offset": 848 },
+            "abstract_content": "cursor"
+          },
+          "$M": {
+            "start": { "line": 32, "col": 12, "offset": 849 },
+            "end": { "line": 32, "col": 19, "offset": 856 },
+            "abstract_content": "execute"
+          },
+          "$SQL": {
+            "start": { "line": 32, "col": 20, "offset": 857 },
+            "end": { "line": 32, "col": 71, "offset": 908 },
+            "abstract_content": "\"DELETE FROM sessions WHERE user_id = %s\"%user_id"
+          }
+        },
+        "message": "SQL text is built with an f-string, % formatting, str.format or concatenation and then run. A value with SQL in it changes the statement.",
+        "metadata": {
+          "cwe": "CWE-89",
+          "remediation": "Pass values as query parameters (cursor.execute(sql, params)), never in the text."
+        },
+        "severity": "ERROR",
+        "fingerprint": "b71b3678b0bd3e5e84edfe4165d80f031f70bf0ec430ef39c42271f9e67352dbe650695ed190185d36e0a057b9dde26782c6458663653dd57204ee393a3a8f8e_0",
+        "lines": "    cursor.execute(\"DELETE FROM sessions WHERE user_id = %s\" % user_id)",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-py-sql-formatted",
+      "path": "src/jobs.py",
+      "start": { "line": 38, "col": 5, "offset": 1049 },
+      "end": { "line": 38, "col": 26, "offset": 1070 },
+      "extra": {
+        "metavars": {
+          "$1": {
+            "start": { "line": 1, "col": 1, "offset": 0 },
+            "end": { "line": 1, "col": 8, "offset": 7 },
+            "abstract_content": "execute"
+          },
+          "$SQL": {
+            "start": { "line": 36, "col": 13, "offset": 951 },
+            "end": { "line": 36, "col": 69, "offset": 1007 },
+            "abstract_content": "\"SELECT id FROM projects WHERE name = '{}'\".format(name)"
+          },
+          "$CUR": {
+            "start": { "line": 38, "col": 5, "offset": 1049 },
+            "end": { "line": 38, "col": 11, "offset": 1055 },
+            "abstract_content": "cursor"
+          },
+          "$M": {
+            "start": { "line": 38, "col": 12, "offset": 1056 },
+            "end": { "line": 38, "col": 19, "offset": 1063 },
+            "abstract_content": "execute"
+          },
+          "$Q": {
+            "start": { "line": 38, "col": 20, "offset": 1064 },
+            "end": { "line": 38, "col": 25, "offset": 1069 },
+            "abstract_content": "query",
+            "propagated_value": {
+              "svalue_start": { "line": 36, "col": 13, "offset": 951 },
+              "svalue_end": { "line": 36, "col": 69, "offset": 1007 },
+              "svalue_abstract_content": "\"SELECT id FROM projects WHERE name = '{}'\".format(name)"
+            }
+          }
+        },
+        "message": "SQL text is built with an f-string, % formatting, str.format or concatenation and then run. A value with SQL in it changes the statement.",
+        "metadata": {
+          "cwe": "CWE-89",
+          "remediation": "Pass values as query parameters (cursor.execute(sql, params)), never in the text."
+        },
+        "severity": "ERROR",
+        "fingerprint": "b5e0ca370d69757a68e4ec5395a3275d03a2d4d6e2c5d336c1b909fe052f2bb6a2c47f9f5b144df16d9491a2e9182af9327289d7abf5112502c11309d9139e3f_0",
+        "lines": "    cursor.execute(query)",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-ts-location-from-untrusted",
+      "path": "src/location.ts",
+      "start": { "line": 8, "col": 26, "offset": 426 },
+      "end": { "line": 8, "col": 30, "offset": 430 },
+      "extra": {
+        "metavars": {
+          "$U": {
+            "start": { "line": 8, "col": 26, "offset": 426 },
+            "end": { "line": 8, "col": 30, "offset": 430 },
+            "abstract_content": "next",
+            "propagated_value": {
+              "svalue_start": { "line": 6, "col": 16, "offset": 298 },
+              "svalue_end": { "line": 6, "col": 71, "offset": 353 },
+              "svalue_abstract_content": "new URLSearchParams(window.location.search).get('next')"
+            }
+          }
+        },
+        "message": "The page is sent to an address that came from the address bar, browser storage or a network answer, with no check of its scheme or origin. A link can carry javascript: (which runs in the page) or send the user to another site.",
+        "metadata": {
+          "cwe": "CWE-601",
+          "remediation": "Accept only a path on this site (starts with one / and not //) or parse it with new URL and check its protocol and origin before navigating.",
+          "mark_ids": ["AIK_js_xss_location", "js-open-redirect-from-function"]
+        },
+        "severity": "ERROR",
+        "fingerprint": "c86a8b01aed80d1f6f8b29439c905eb797c33e0bdb9cfef092b4ffdad817096d96e756001afa127e2bdb5058a4dcee0964299802cacb8a3073766c0c162a7845_0",
+        "lines": "  window.location.href = next;",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "dataflow_trace": [
+          {
+            "kind": "source",
+            "location": {
+              "path": "src/location.ts",
+              "start": { "line": 6, "col": 36, "offset": 318 },
+              "end": { "line": 6, "col": 58, "offset": 340 }
+            },
+            "content": "window.location.search",
+            "children": []
+          },
+          {
+            "kind": "through",
+            "location": {
+              "path": "src/location.ts",
+              "start": { "line": 6, "col": 9, "offset": 291 },
+              "end": { "line": 6, "col": 13, "offset": 295 }
+            },
+            "content": "next",
+            "children": []
+          },
+          {
+            "kind": "sink",
+            "location": {
+              "path": "src/location.ts",
+              "start": { "line": 8, "col": 26, "offset": 426 },
+              "end": { "line": 8, "col": 30, "offset": 430 }
+            },
+            "content": "next",
+            "children": []
+          }
+        ],
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-ts-location-from-untrusted",
+      "path": "src/location.ts",
+      "start": { "line": 14, "col": 26, "offset": 584 },
+      "end": { "line": 14, "col": 31, "offset": 589 },
+      "extra": {
+        "metavars": {
+          "$U": {
+            "start": { "line": 14, "col": 26, "offset": 584 },
+            "end": { "line": 14, "col": 31, "offset": 589 },
+            "abstract_content": "saved",
+            "propagated_value": {
+              "svalue_start": { "line": 12, "col": 17, "offset": 479 },
+              "svalue_end": { "line": 12, "col": 49, "offset": 511 },
+              "svalue_abstract_content": "localStorage.getItem('returnTo')"
+            }
+          }
+        },
+        "message": "The page is sent to an address that came from the address bar, browser storage or a network answer, with no check of its scheme or origin. A link can carry javascript: (which runs in the page) or send the user to another site.",
+        "metadata": {
+          "cwe": "CWE-601",
+          "remediation": "Accept only a path on this site (starts with one / and not //) or parse it with new URL and check its protocol and origin before navigating.",
+          "mark_ids": ["AIK_js_xss_location", "js-open-redirect-from-function"]
+        },
+        "severity": "ERROR",
+        "fingerprint": "40e6a46589ea15413cf172045a8e801653366f64772110d55250f5b899dc52194c3df436f9ae7486b921d4cdee3a2ba1a467cfced377e09a2edb719e8fa979df_0",
+        "lines": "  window.location.assign(saved);",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "dataflow_trace": [
+          {
+            "kind": "source",
+            "location": {
+              "path": "src/location.ts",
+              "start": { "line": 12, "col": 17, "offset": 479 },
+              "end": { "line": 12, "col": 49, "offset": 511 }
+            },
+            "content": "localStorage.getItem('returnTo')",
+            "children": []
+          },
+          {
+            "kind": "through",
+            "location": {
+              "path": "src/location.ts",
+              "start": { "line": 12, "col": 9, "offset": 471 },
+              "end": { "line": 12, "col": 14, "offset": 476 }
+            },
+            "content": "saved",
+            "children": []
+          },
+          {
+            "kind": "sink",
+            "location": {
+              "path": "src/location.ts",
+              "start": { "line": 14, "col": 26, "offset": 584 },
+              "end": { "line": 14, "col": 31, "offset": 589 }
+            },
+            "content": "saved",
+            "children": []
+          }
+        ],
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-ts-location-from-untrusted",
+      "path": "src/location.ts",
+      "start": { "line": 21, "col": 15, "offset": 793 },
+      "end": { "line": 21, "col": 23, "offset": 801 },
+      "extra": {
+        "metavars": {
+          "$RESPONSE": {
+            "start": { "line": 19, "col": 22, "offset": 718 },
+            "end": { "line": 19, "col": 28, "offset": 724 },
+            "abstract_content": "answer"
+          },
+          "$U": {
+            "start": { "line": 21, "col": 15, "offset": 793 },
+            "end": { "line": 21, "col": 23, "offset": 801 },
+            "abstract_content": "body.url"
+          }
+        },
+        "message": "The page is sent to an address that came from the address bar, browser storage or a network answer, with no check of its scheme or origin. A link can carry javascript: (which runs in the page) or send the user to another site.",
+        "metadata": {
+          "cwe": "CWE-601",
+          "remediation": "Accept only a path on this site (starts with one / and not //) or parse it with new URL and check its protocol and origin before navigating.",
+          "mark_ids": ["AIK_js_xss_location", "js-open-redirect-from-function"]
+        },
+        "severity": "ERROR",
+        "fingerprint": "14f3a899e134d549bced14930dc7c22ff5fff1d3beeaf44ffeb0635997d22f96854d758c8c8720e3b41967a3f35f842c0932053fcee72c7b3ebd0bbbf3db0bdf_0",
+        "lines": "  window.open(body.url, '_blank');",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "dataflow_trace": [
+          {
+            "kind": "source",
+            "location": {
+              "path": "src/location.ts",
+              "start": { "line": 19, "col": 22, "offset": 718 },
+              "end": { "line": 19, "col": 35, "offset": 731 }
+            },
+            "content": "answer.json()",
+            "children": []
+          },
+          {
+            "kind": "through",
+            "location": {
+              "path": "src/location.ts",
+              "start": { "line": 19, "col": 9, "offset": 705 },
+              "end": { "line": 19, "col": 13, "offset": 709 }
+            },
+            "content": "body",
+            "children": []
+          },
+          {
+            "kind": "sink",
+            "location": {
+              "path": "src/location.ts",
+              "start": { "line": 21, "col": 15, "offset": 793 },
+              "end": { "line": 21, "col": 23, "offset": 801 }
+            },
+            "content": "body.url",
+            "children": []
+          }
+        ],
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-ts-location-from-untrusted",
+      "path": "src/location.ts",
+      "start": { "line": 26, "col": 20, "offset": 911 },
+      "end": { "line": 26, "col": 42, "offset": 933 },
+      "extra": {
+        "metavars": {
+          "$U": {
+            "start": { "line": 26, "col": 20, "offset": 911 },
+            "end": { "line": 26, "col": 42, "offset": 933 },
+            "abstract_content": "location.hash.slice(1)"
+          }
+        },
+        "message": "The page is sent to an address that came from the address bar, browser storage or a network answer, with no check of its scheme or origin. A link can carry javascript: (which runs in the page) or send the user to another site.",
+        "metadata": {
+          "cwe": "CWE-601",
+          "remediation": "Accept only a path on this site (starts with one / and not //) or parse it with new URL and check its protocol and origin before navigating.",
+          "mark_ids": ["AIK_js_xss_location", "js-open-redirect-from-function"]
+        },
+        "severity": "ERROR",
+        "fingerprint": "629726f4f11d8c49394567aab1bd10902ba7d83f23408801a67faca6d66a20466c539e1a296643fdc9d130c55a6945a47aa3f6fbe22b406da22dd861433fb7ea_0",
+        "lines": "  location.replace(location.hash.slice(1));",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "dataflow_trace": [
+          {
+            "kind": "source",
+            "location": {
+              "path": "src/location.ts",
+              "start": { "line": 26, "col": 20, "offset": 911 },
+              "end": { "line": 26, "col": 33, "offset": 924 }
+            },
+            "content": "location.hash",
+            "children": []
+          },
+          {
+            "kind": "sink",
+            "location": {
+              "path": "src/location.ts",
+              "start": { "line": 26, "col": 20, "offset": 911 },
+              "end": { "line": 26, "col": 42, "offset": 933 }
+            },
+            "content": "location.hash.slice(1)",
+            "children": []
+          }
+        ],
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-ts-location-from-untrusted",
+      "path": "src/location.ts",
+      "start": { "line": 32, "col": 26, "offset": 1110 },
+      "end": { "line": 32, "col": 30, "offset": 1114 },
+      "extra": {
+        "metavars": {
+          "$U": {
+            "start": { "line": 32, "col": 26, "offset": 1110 },
+            "end": { "line": 32, "col": 30, "offset": 1114 },
+            "abstract_content": "next",
+            "propagated_value": {
+              "svalue_start": { "line": 30, "col": 16, "offset": 983 },
+              "svalue_end": { "line": 30, "col": 70, "offset": 1037 },
+              "svalue_abstract_content": "new URL(window.location.href).searchParams.get('next')"
+            }
+          }
+        },
+        "message": "The page is sent to an address that came from the address bar, browser storage or a network answer, with no check of its scheme or origin. A link can carry javascript: (which runs in the page) or send the user to another site.",
+        "metadata": {
+          "cwe": "CWE-601",
+          "remediation": "Accept only a path on this site (starts with one / and not //) or parse it with new URL and check its protocol and origin before navigating.",
+          "mark_ids": ["AIK_js_xss_location", "js-open-redirect-from-function"]
+        },
+        "severity": "ERROR",
+        "fingerprint": "c86a8b01aed80d1f6f8b29439c905eb797c33e0bdb9cfef092b4ffdad817096d96e756001afa127e2bdb5058a4dcee0964299802cacb8a3073766c0c162a7845_1",
+        "lines": "  window.location.assign(next);",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "dataflow_trace": [
+          {
+            "kind": "source",
+            "location": {
+              "path": "src/location.ts",
+              "start": { "line": 30, "col": 24, "offset": 991 },
+              "end": { "line": 30, "col": 44, "offset": 1011 }
+            },
+            "content": "window.location.href",
+            "children": []
+          },
+          {
+            "kind": "through",
+            "location": {
+              "path": "src/location.ts",
+              "start": { "line": 30, "col": 9, "offset": 976 },
+              "end": { "line": 30, "col": 13, "offset": 980 }
+            },
+            "content": "next",
+            "children": []
+          },
+          {
+            "kind": "sink",
+            "location": {
+              "path": "src/location.ts",
+              "start": { "line": 32, "col": 26, "offset": 1110 },
+              "end": { "line": 32, "col": 30, "offset": 1114 }
+            },
+            "content": "next",
+            "children": []
+          }
+        ],
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-ts-insecure-websocket",
+      "path": "src/net.ts",
+      "start": { "line": 6, "col": 10, "offset": 238 },
+      "end": { "line": 6, "col": 53, "offset": 281 },
+      "extra": {
+        "metavars": {
+          "$URL": {
+            "start": { "line": 6, "col": 25, "offset": 253 },
+            "end": { "line": 6, "col": 51, "offset": 279 },
+            "abstract_content": "ws://live.example.com/feed"
+          }
+        },
+        "message": "A WebSocket is opened over plain ws://, so the traffic (session tokens included) can be read and changed on the way. Only loopback addresses are left out.",
+        "metadata": {
+          "cwe": "CWE-319",
+          "remediation": "Use wss:// for every socket that leaves the machine.",
+          "mark_ids": ["detect-insecure-websocket"]
+        },
+        "severity": "WARNING",
+        "fingerprint": "ce5f52d5ac7315fc141ec74187dfbb9fe7079e8f8ccd288072e11d4ee012416333e598a85a74c7334956be7483c5e0e025264b77a11d260c218dc88ac8cb837c_0",
+        "lines": "  return new WebSocket('ws://live.example.com/feed');",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-ts-insecure-websocket",
+      "path": "src/net.ts",
+      "start": { "line": 11, "col": 10, "offset": 373 },
+      "end": { "line": 11, "col": 44, "offset": 407 },
+      "extra": {
+        "metavars": {
+          "$ARG": {
+            "start": { "line": 11, "col": 24, "offset": 387 },
+            "end": { "line": 11, "col": 43, "offset": 406 },
+            "abstract_content": "``ws://host/feed`"
+          }
+        },
+        "message": "A WebSocket is opened over plain ws://, so the traffic (session tokens included) can be read and changed on the way. Only loopback addresses are left out.",
+        "metadata": {
+          "cwe": "CWE-319",
+          "remediation": "Use wss:// for every socket that leaves the machine.",
+          "mark_ids": ["detect-insecure-websocket"]
+        },
+        "severity": "WARNING",
+        "fingerprint": "522f7bc2f6f02c7ef541d5339f950b889808a547534f2eecd29eac45dd569fa17c35077198cdbaace7979ba936ebd11c70f3a73a676f8adda8b4b66fc47162f7_0",
+        "lines": "  return new WebSocket(`ws://${host}/feed`);",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-ts-insecure-websocket",
+      "path": "src/net.ts",
+      "start": { "line": 17, "col": 10, "offset": 540 },
+      "end": { "line": 17, "col": 29, "offset": 559 },
+      "extra": {
+        "metavars": {
+          "$URL": {
+            "start": { "line": 14, "col": 15, "offset": 426 },
+            "end": { "line": 14, "col": 43, "offset": 454 },
+            "abstract_content": "ws://feed.example.com/socket"
+          }
+        },
+        "message": "A WebSocket is opened over plain ws://, so the traffic (session tokens included) can be read and changed on the way. Only loopback addresses are left out.",
+        "metadata": {
+          "cwe": "CWE-319",
+          "remediation": "Use wss:// for every socket that leaves the machine.",
+          "mark_ids": ["detect-insecure-websocket"]
+        },
+        "severity": "WARNING",
+        "fingerprint": "9959d243865bfec7943db3edfa70b28e4b418c3cf70981b77dd5c4039b63d7d4c1d609b7b78dc60391ae954ab01154494b58145112e3be2d0fef2b0c0b3729de_0",
+        "lines": "  return new WebSocket(FEED);",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-ts-sql-built",
+      "path": "src/net.ts",
+      "start": { "line": 34, "col": 16, "offset": 957 },
+      "end": { "line": 34, "col": 72, "offset": 1013 },
+      "extra": {
+        "metavars": {
+          "$1": {
+            "start": { "line": 1, "col": 1, "offset": 0 },
+            "end": { "line": 1, "col": 6, "offset": 5 },
+            "abstract_content": "query"
+          },
+          "$DB": {
+            "start": { "line": 34, "col": 16, "offset": 957 },
+            "end": { "line": 34, "col": 18, "offset": 959 },
+            "abstract_content": "db"
+          },
+          "$M": {
+            "start": { "line": 34, "col": 19, "offset": 960 },
+            "end": { "line": 34, "col": 24, "offset": 965 },
+            "abstract_content": "query"
+          },
+          "$SQL": {
+            "start": { "line": 34, "col": 25, "offset": 966 },
+            "end": { "line": 34, "col": 71, "offset": 1012 },
+            "abstract_content": "``select * from users where email = 'email'`"
+          }
+        },
+        "message": "SQL text is built with a template literal or concatenation and then run. A value with SQL in it changes the statement.",
+        "metadata": {
+          "cwe": "CWE-89",
+          "remediation": "Pass values as bound parameters ($1, ?) or use a tagged sql template that binds them; never put a value into the SQL text.",
+          "mark_ids": ["AIK_ts_sql_injection_template_literal", "AIK_node_sqli_injection"]
+        },
+        "severity": "ERROR",
+        "fingerprint": "9d9a89ff7abd44733d2ce2695022d68fc34d29aa1382f5e018c2d876648517aa17a8cafb51ea79d50009c590a03ea799531c3f16825de930303cad517ce914da_0",
+        "lines": "  return await db.query(`select * from users where email = '${email}'`);",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-ts-sql-built",
+      "path": "src/net.ts",
+      "start": { "line": 40, "col": 16, "offset": 1176 },
+      "end": { "line": 40, "col": 37, "offset": 1197 },
+      "extra": {
+        "metavars": {
+          "$1": {
+            "start": { "line": 1, "col": 1, "offset": 0 },
+            "end": { "line": 1, "col": 6, "offset": 5 },
+            "abstract_content": "query"
+          },
+          "$SQL": {
+            "start": { "line": 38, "col": 21, "offset": 1081 },
+            "end": { "line": 38, "col": 67, "offset": 1127 },
+            "abstract_content": "'SELECT id FROM projects WHERE name = '+name"
+          },
+          "$DB": {
+            "start": { "line": 40, "col": 16, "offset": 1176 },
+            "end": { "line": 40, "col": 20, "offset": 1180 },
+            "abstract_content": "pool"
+          },
+          "$M": {
+            "start": { "line": 40, "col": 21, "offset": 1181 },
+            "end": { "line": 40, "col": 26, "offset": 1186 },
+            "abstract_content": "query"
+          },
+          "$Q": {
+            "start": { "line": 40, "col": 27, "offset": 1187 },
+            "end": { "line": 40, "col": 36, "offset": 1196 },
+            "abstract_content": "statement",
+            "propagated_value": {
+              "svalue_start": { "line": 38, "col": 21, "offset": 1081 },
+              "svalue_end": { "line": 38, "col": 67, "offset": 1127 },
+              "svalue_abstract_content": "'SELECT id FROM projects WHERE name = '+name"
+            }
+          }
+        },
+        "message": "SQL text is built with a template literal or concatenation and then run. A value with SQL in it changes the statement.",
+        "metadata": {
+          "cwe": "CWE-89",
+          "remediation": "Pass values as bound parameters ($1, ?) or use a tagged sql template that binds them; never put a value into the SQL text.",
+          "mark_ids": ["AIK_ts_sql_injection_template_literal", "AIK_node_sqli_injection"]
+        },
+        "severity": "ERROR",
+        "fingerprint": "aa018c0b7ea19a182da2c4c330fc66eda8026caafa9072e3621c49ca8bbef6f5050773d40b54b7f4293df41468cf2f94b5ae606ddcc990b17585b8406914fcd4_0",
+        "lines": "  return await pool.query(statement);",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-ts-sql-built",
+      "path": "src/net.ts",
+      "start": { "line": 45, "col": 16, "offset": 1289 },
+      "end": { "line": 45, "col": 79, "offset": 1352 },
+      "extra": {
+        "metavars": {
+          "$1": {
+            "start": { "line": 1, "col": 1, "offset": 0 },
+            "end": { "line": 1, "col": 16, "offset": 15 },
+            "abstract_content": "$queryRawUnsafe"
+          },
+          "$DB": {
+            "start": { "line": 45, "col": 16, "offset": 1289 },
+            "end": { "line": 45, "col": 22, "offset": 1295 },
+            "abstract_content": "prisma"
+          },
+          "$M": {
+            "start": { "line": 45, "col": 23, "offset": 1296 },
+            "end": { "line": 45, "col": 38, "offset": 1311 },
+            "abstract_content": "$queryRawUnsafe"
+          },
+          "$SQL": {
+            "start": { "line": 45, "col": 39, "offset": 1312 },
+            "end": { "line": 45, "col": 78, "offset": 1351 },
+            "abstract_content": "``DELETE FROM sessions WHERE id = id`"
+          }
+        },
+        "message": "SQL text is built with a template literal or concatenation and then run. A value with SQL in it changes the statement.",
+        "metadata": {
+          "cwe": "CWE-89",
+          "remediation": "Pass values as bound parameters ($1, ?) or use a tagged sql template that binds them; never put a value into the SQL text.",
+          "mark_ids": ["AIK_ts_sql_injection_template_literal", "AIK_node_sqli_injection"]
+        },
+        "severity": "ERROR",
+        "fingerprint": "34f028184b8d65b2e389e9df28969d2b02184a9cc56e09bc7d4ed1f13c8ccff51b840d5d503f18b00f73ce16b59aed6e9c983ca6ede838a522bb5fe04cb4ee66_0",
+        "lines": "  return await prisma.$queryRawUnsafe(`DELETE FROM sessions WHERE id = ${id}`);",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-ts-exec-interpolated",
+      "path": "src/net.ts",
+      "start": { "line": 61, "col": 3, "offset": 1733 },
+      "end": { "line": 61, "col": 59, "offset": 1789 },
+      "extra": {
+        "metavars": {
+          "$CP": {
+            "start": { "line": 61, "col": 3, "offset": 1733 },
+            "end": { "line": 61, "col": 11, "offset": 1741 },
+            "abstract_content": "database"
+          },
+          "$X": {
+            "start": { "line": 61, "col": 42, "offset": 1772 },
+            "end": { "line": 61, "col": 56, "offset": 1786 },
+            "abstract_content": "SCHEMA_VERSION",
+            "propagated_value": {
+              "svalue_start": { "line": 58, "col": 24, "offset": 1664 },
+              "svalue_end": { "line": 58, "col": 25, "offset": 1665 },
+              "svalue_abstract_content": "4"
+            }
+          }
+        },
+        "message": "A shell command is built from a template literal with a value in it and run through a shell (child_process exec). A value with shell syntax in it runs commands of its own.",
+        "metadata": {
+          "cwe": "CWE-78",
+          "remediation": "Use execFile or spawn with the arguments as an array, and no shell."
+        },
+        "severity": "ERROR",
+        "fingerprint": "2c51dccf58e4d06f677e31b91244cd1f670e711893561185ad8ec5d1cf7a48525e7e0e13a16fdf1bc3be3752928049a6c9233cd38d4ebd9aa766fe6b442f5783_0",
+        "lines": "  database.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-ts-path-from-request",
+      "path": "src/paths.ts",
+      "start": { "line": 14, "col": 32, "offset": 548 },
+      "end": { "line": 14, "col": 53, "offset": 569 },
+      "extra": {
+        "metavars": {
+          "$1": {
+            "start": { "line": 1, "col": 1, "offset": 0 },
+            "end": { "line": 1, "col": 4, "offset": 3 },
+            "abstract_content": "req"
+          },
+          "$REQ": {
+            "start": { "line": 12, "col": 16, "offset": 461 },
+            "end": { "line": 12, "col": 19, "offset": 464 },
+            "abstract_content": "req"
+          },
+          "$F": {
+            "start": { "line": 14, "col": 19, "offset": 535 },
+            "end": { "line": 14, "col": 31, "offset": 547 },
+            "abstract_content": "readFileSync"
+          },
+          "$P": {
+            "start": { "line": 14, "col": 32, "offset": 548 },
+            "end": { "line": 14, "col": 53, "offset": 569 },
+            "abstract_content": "path.join(ROOT name)"
+          }
+        },
+        "message": "A file is read, written or removed at a path built from request or IPC input. A value with ../ in it, or an absolute path, reaches files outside the folder the code means.",
+        "metadata": {
+          "cwe": "CWE-22",
+          "remediation": "Take only a file name (path.basename) or an id the code maps to a path, or resolve the path and check that it is still under the intended folder before using it.",
+          "mark_ids": ["AIK_ts_generic_path_traversal", "path-join-resolve-traversal"]
+        },
+        "severity": "ERROR",
+        "fingerprint": "e6eefc3768523143dc7d07e574bea715211e9d848f2b31672ce662679951f1fe2a31c1a46d085571549c48c5c6aa78638e2ec9793ec72ef2a50652c818c0b773_0",
+        "lines": "  const body = fs.readFileSync(path.join(ROOT, name));",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "dataflow_trace": [
+          {
+            "kind": "source",
+            "location": {
+              "path": "src/paths.ts",
+              "start": { "line": 12, "col": 16, "offset": 461 },
+              "end": { "line": 12, "col": 25, "offset": 470 }
+            },
+            "content": "req.query",
+            "children": []
+          },
+          {
+            "kind": "through",
+            "location": {
+              "path": "src/paths.ts",
+              "start": { "line": 12, "col": 9, "offset": 454 },
+              "end": { "line": 12, "col": 13, "offset": 458 }
+            },
+            "content": "name",
+            "children": []
+          },
+          {
+            "kind": "sink",
+            "location": {
+              "path": "src/paths.ts",
+              "start": { "line": 14, "col": 32, "offset": 548 },
+              "end": { "line": 14, "col": 53, "offset": 569 }
+            },
+            "content": "path.join(ROOT, name)",
+            "children": []
+          }
+        ],
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-ts-path-from-request",
+      "path": "src/paths.ts",
+      "start": { "line": 21, "col": 19, "offset": 730 },
+      "end": { "line": 21, "col": 36, "offset": 747 },
+      "extra": {
+        "metavars": {
+          "$1": {
+            "start": { "line": 1, "col": 1, "offset": 0 },
+            "end": { "line": 1, "col": 4, "offset": 3 },
+            "abstract_content": "req"
+          },
+          "$REQ": {
+            "start": { "line": 19, "col": 32, "offset": 660 },
+            "end": { "line": 19, "col": 35, "offset": 663 },
+            "abstract_content": "req"
+          },
+          "$F": {
+            "start": { "line": 21, "col": 9, "offset": 720 },
+            "end": { "line": 21, "col": 18, "offset": 729 },
+            "abstract_content": "writeFile"
+          },
+          "$P": {
+            "start": { "line": 21, "col": 19, "offset": 730 },
+            "end": { "line": 21, "col": 36, "offset": 747 },
+            "abstract_content": "``ROOT/file`"
+          }
+        },
+        "message": "A file is read, written or removed at a path built from request or IPC input. A value with ../ in it, or an absolute path, reaches files outside the folder the code means.",
+        "metadata": {
+          "cwe": "CWE-22",
+          "remediation": "Take only a file name (path.basename) or an id the code maps to a path, or resolve the path and check that it is still under the intended folder before using it.",
+          "mark_ids": ["AIK_ts_generic_path_traversal", "path-join-resolve-traversal"]
+        },
+        "severity": "ERROR",
+        "fingerprint": "713fd51086ed38a166572ac45490c3994bc8657a8eec2344d712005795b5f82cde13fe5808a0ba0c807c6d13994cecf85fb07953576cc102cf5af17c72b13db6_0",
+        "lines": "  await writeFile(`${ROOT}/${file}`, data);",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "dataflow_trace": [
+          {
+            "kind": "source",
+            "location": {
+              "path": "src/paths.ts",
+              "start": { "line": 19, "col": 32, "offset": 660 },
+              "end": { "line": 19, "col": 42, "offset": 670 }
+            },
+            "content": "req.json()",
+            "children": []
+          },
+          {
+            "kind": "through",
+            "location": {
+              "path": "src/paths.ts",
+              "start": { "line": 19, "col": 11, "offset": 639 },
+              "end": { "line": 19, "col": 15, "offset": 643 }
+            },
+            "content": "file",
+            "children": []
+          },
+          {
+            "kind": "sink",
+            "location": {
+              "path": "src/paths.ts",
+              "start": { "line": 21, "col": 19, "offset": 730 },
+              "end": { "line": 21, "col": 36, "offset": 747 }
+            },
+            "content": "`${ROOT}/${file}`",
+            "children": []
+          }
+        ],
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-ts-path-from-request",
+      "path": "src/paths.ts",
+      "start": { "line": 29, "col": 34, "offset": 1021 },
+      "end": { "line": 29, "col": 40, "offset": 1027 },
+      "extra": {
+        "metavars": {
+          "$1": {
+            "start": { "line": 1, "col": 1, "offset": 0 },
+            "end": { "line": 1, "col": 8, "offset": 7 },
+            "abstract_content": "request"
+          },
+          "$REQ": {
+            "start": { "line": 27, "col": 26, "offset": 909 },
+            "end": { "line": 27, "col": 33, "offset": 916 },
+            "abstract_content": "request"
+          },
+          "$F": {
+            "start": { "line": 29, "col": 21, "offset": 1008 },
+            "end": { "line": 29, "col": 33, "offset": 1020 },
+            "abstract_content": "readTextFile"
+          },
+          "$P": {
+            "start": { "line": 29, "col": 34, "offset": 1021 },
+            "end": { "line": 29, "col": 40, "offset": 1027 },
+            "abstract_content": "wanted",
+            "propagated_value": {
+              "svalue_start": { "line": 27, "col": 18, "offset": 901 },
+              "svalue_end": { "line": 27, "col": 63, "offset": 946 },
+              "svalue_abstract_content": "new URL(request.url).searchParams.get('path')"
+            }
+          }
+        },
+        "message": "A file is read, written or removed at a path built from request or IPC input. A value with ../ in it, or an absolute path, reaches files outside the folder the code means.",
+        "metadata": {
+          "cwe": "CWE-22",
+          "remediation": "Take only a file name (path.basename) or an id the code maps to a path, or resolve the path and check that it is still under the intended folder before using it.",
+          "mark_ids": ["AIK_ts_generic_path_traversal", "path-join-resolve-traversal"]
+        },
+        "severity": "ERROR",
+        "fingerprint": "61b78cb7b291e346c98258a83b5725c3893bc20f6616e1065c1792b875c20e3fcb4698d3a369cd4852cd407114f8e7f62d632e5ba7114f8610a0a4b138497879_0",
+        "lines": "  return await Deno.readTextFile(wanted);",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "dataflow_trace": [
+          {
+            "kind": "source",
+            "location": {
+              "path": "src/paths.ts",
+              "start": { "line": 27, "col": 26, "offset": 909 },
+              "end": { "line": 27, "col": 37, "offset": 920 }
+            },
+            "content": "request.url",
+            "children": []
+          },
+          {
+            "kind": "through",
+            "location": {
+              "path": "src/paths.ts",
+              "start": { "line": 27, "col": 9, "offset": 892 },
+              "end": { "line": 27, "col": 15, "offset": 898 }
+            },
+            "content": "wanted",
+            "children": []
+          },
+          {
+            "kind": "sink",
+            "location": {
+              "path": "src/paths.ts",
+              "start": { "line": 29, "col": 34, "offset": 1021 },
+              "end": { "line": 29, "col": 40, "offset": 1027 }
+            },
+            "content": "wanted",
+            "children": []
+          }
+        ],
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-ts-path-from-request",
+      "path": "src/paths.ts",
+      "start": { "line": 61, "col": 25, "offset": 2005 },
+      "end": { "line": 61, "col": 31, "offset": 2011 },
+      "extra": {
+        "metavars": {
+          "$1": {
+            "start": { "line": 1, "col": 1, "offset": 0 },
+            "end": { "line": 1, "col": 9, "offset": 8 },
+            "abstract_content": "readFile"
+          },
+          "$CH": {
+            "start": { "line": 59, "col": 16, "offset": 1901 },
+            "end": { "line": 59, "col": 27, "offset": 1912 },
+            "abstract_content": "'open-file'"
+          },
+          "$E": {
+            "start": { "line": 59, "col": 36, "offset": 1921 },
+            "end": { "line": 59, "col": 41, "offset": 1926 },
+            "abstract_content": "event"
+          },
+          "$F": {
+            "start": { "line": 61, "col": 16, "offset": 1996 },
+            "end": { "line": 61, "col": 24, "offset": 2004 },
+            "abstract_content": "readFile"
+          },
+          "$ARG": {
+            "start": { "line": 61, "col": 25, "offset": 2005 },
+            "end": { "line": 61, "col": 31, "offset": 2011 },
+            "abstract_content": "wanted"
+          },
+          "$P": {
+            "start": { "line": 61, "col": 25, "offset": 2005 },
+            "end": { "line": 61, "col": 31, "offset": 2011 },
+            "abstract_content": "wanted"
+          }
+        },
+        "message": "A file is read, written or removed at a path built from request or IPC input. A value with ../ in it, or an absolute path, reaches files outside the folder the code means.",
+        "metadata": {
+          "cwe": "CWE-22",
+          "remediation": "Take only a file name (path.basename) or an id the code maps to a path, or resolve the path and check that it is still under the intended folder before using it.",
+          "mark_ids": ["AIK_ts_generic_path_traversal", "path-join-resolve-traversal"]
+        },
+        "severity": "ERROR",
+        "fingerprint": "d2e6b80d3eb4f78622633587a927328935b48eb1b307259167a4f19bd93e2ebbb0264aa4454edcd96dfbbc7bae7d568a92e28b45caf64b0ac6fd71a9aed47d59_0",
+        "lines": "  return await readFile(wanted, 'utf8');",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "dataflow_trace": [
+          {
+            "kind": "source",
+            "location": {
+              "path": "src/paths.ts",
+              "start": { "line": 61, "col": 25, "offset": 2005 },
+              "end": { "line": 61, "col": 31, "offset": 2011 }
+            },
+            "content": "wanted",
+            "children": []
+          },
+          {
+            "kind": "sink",
+            "location": {
+              "path": "src/paths.ts",
+              "start": { "line": 61, "col": 25, "offset": 2005 },
+              "end": { "line": 61, "col": 31, "offset": 2011 }
+            },
+            "content": "wanted",
+            "children": []
+          }
+        ],
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-ts-storage-path-from-request",
+      "path": "src/paths.ts",
+      "start": { "line": 73, "col": 49, "offset": 2410 },
+      "end": { "line": 73, "col": 59, "offset": 2420 },
+      "extra": {
+        "metavars": {
+          "$1": {
+            "start": { "line": 1, "col": 1, "offset": 0 },
+            "end": { "line": 1, "col": 4, "offset": 3 },
+            "abstract_content": "req"
+          },
+          "$REQ": {
+            "start": { "line": 71, "col": 45, "offset": 2302 },
+            "end": { "line": 71, "col": 48, "offset": 2305 },
+            "abstract_content": "req"
+          },
+          "$SB": {
+            "start": { "line": 73, "col": 9, "offset": 2370 },
+            "end": { "line": 73, "col": 17, "offset": 2378 },
+            "abstract_content": "supabase"
+          },
+          "$B": {
+            "start": { "line": 73, "col": 31, "offset": 2392 },
+            "end": { "line": 73, "col": 40, "offset": 2401 },
+            "abstract_content": "'avatars'"
+          },
+          "$M": {
+            "start": { "line": 73, "col": 42, "offset": 2403 },
+            "end": { "line": 73, "col": 48, "offset": 2409 },
+            "abstract_content": "upload"
+          },
+          "$P": {
+            "start": { "line": 73, "col": 49, "offset": 2410 },
+            "end": { "line": 73, "col": 59, "offset": 2420 },
+            "abstract_content": "objectPath"
+          }
+        },
+        "message": "A Supabase Storage object path comes from request input. A caller can name another user's object, or a path outside the folder the code means, and read, replace or remove it with the function's rights.",
+        "metadata": {
+          "cwe": "CWE-22",
+          "remediation": "Build the object path from values the function checked (the caller's own id, a UUID it validated, a slug with an allowed character set), never from the request as it came.",
+          "mark_ids": ["AIK_supabase_sdk_storage_path_traversal"]
+        },
+        "severity": "ERROR",
+        "fingerprint": "cf37f14d48177f0abee2f1c01466f482c1d4debc83dcbcaf040242d06a21c273b24750615c4508ae62180465a006cc4ee24fbc4c715012d8d62fa5aee95b74fe_0",
+        "lines": "  await supabase.storage.from('avatars').upload(objectPath, bytes);",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "dataflow_trace": [
+          {
+            "kind": "source",
+            "location": {
+              "path": "src/paths.ts",
+              "start": { "line": 71, "col": 45, "offset": 2302 },
+              "end": { "line": 71, "col": 55, "offset": 2312 }
+            },
+            "content": "req.json()",
+            "children": []
+          },
+          {
+            "kind": "through",
+            "location": {
+              "path": "src/paths.ts",
+              "start": { "line": 71, "col": 17, "offset": 2274 },
+              "end": { "line": 71, "col": 27, "offset": 2284 }
+            },
+            "content": "objectPath",
+            "children": []
+          },
+          {
+            "kind": "sink",
+            "location": {
+              "path": "src/paths.ts",
+              "start": { "line": 73, "col": 49, "offset": 2410 },
+              "end": { "line": 73, "col": 59, "offset": 2420 }
+            },
+            "content": "objectPath",
+            "children": []
+          }
+        ],
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-ts-storage-path-from-request",
+      "path": "src/paths.ts",
+      "start": { "line": 79, "col": 47, "offset": 2641 },
+      "end": { "line": 79, "col": 55, "offset": 2649 },
+      "extra": {
+        "metavars": {
+          "$1": {
+            "start": { "line": 1, "col": 1, "offset": 0 },
+            "end": { "line": 1, "col": 4, "offset": 3 },
+            "abstract_content": "req"
+          },
+          "$REQ": {
+            "start": { "line": 77, "col": 26, "offset": 2510 },
+            "end": { "line": 77, "col": 29, "offset": 2513 },
+            "abstract_content": "req"
+          },
+          "$SB": {
+            "start": { "line": 79, "col": 9, "offset": 2603 },
+            "end": { "line": 79, "col": 17, "offset": 2611 },
+            "abstract_content": "supabase"
+          },
+          "$B": {
+            "start": { "line": 79, "col": 31, "offset": 2625 },
+            "end": { "line": 79, "col": 38, "offset": 2632 },
+            "abstract_content": "'files'"
+          },
+          "$M": {
+            "start": { "line": 79, "col": 40, "offset": 2634 },
+            "end": { "line": 79, "col": 46, "offset": 2640 },
+            "abstract_content": "remove"
+          },
+          "$P": {
+            "start": { "line": 79, "col": 47, "offset": 2641 },
+            "end": { "line": 79, "col": 55, "offset": 2649 },
+            "abstract_content": "[target]"
+          }
+        },
+        "message": "A Supabase Storage object path comes from request input. A caller can name another user's object, or a path outside the folder the code means, and read, replace or remove it with the function's rights.",
+        "metadata": {
+          "cwe": "CWE-22",
+          "remediation": "Build the object path from values the function checked (the caller's own id, a UUID it validated, a slug with an allowed character set), never from the request as it came.",
+          "mark_ids": ["AIK_supabase_sdk_storage_path_traversal"]
+        },
+        "severity": "ERROR",
+        "fingerprint": "c35895b1f33fab7dfb75b49e40aa18752a3de693399df3114a59f005a47a961a02f7af2117c9e3a63b79e9ed3406293af483b389d7e8051478adf1e42159e9f7_0",
+        "lines": "  await supabase.storage.from('files').remove([target]);",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "dataflow_trace": [
+          {
+            "kind": "source",
+            "location": {
+              "path": "src/paths.ts",
+              "start": { "line": 77, "col": 26, "offset": 2510 },
+              "end": { "line": 77, "col": 33, "offset": 2517 }
+            },
+            "content": "req.url",
+            "children": []
+          },
+          {
+            "kind": "through",
+            "location": {
+              "path": "src/paths.ts",
+              "start": { "line": 77, "col": 9, "offset": 2493 },
+              "end": { "line": 77, "col": 15, "offset": 2499 }
+            },
+            "content": "target",
+            "children": []
+          },
+          {
+            "kind": "sink",
+            "location": {
+              "path": "src/paths.ts",
+              "start": { "line": 79, "col": 47, "offset": 2641 },
+              "end": { "line": 79, "col": 55, "offset": 2649 }
+            },
+            "content": "[target]",
+            "children": []
+          }
+        ],
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-ts-ssrf",
+      "path": "src/ssrf.ts",
+      "start": { "line": 8, "col": 22, "offset": 369 },
+      "end": { "line": 8, "col": 28, "offset": 375 },
+      "extra": {
+        "metavars": {
+          "$1": {
+            "start": { "line": 1, "col": 1, "offset": 0 },
+            "end": { "line": 1, "col": 4, "offset": 3 },
+            "abstract_content": "req"
+          },
+          "$REQ": {
+            "start": { "line": 6, "col": 26, "offset": 287 },
+            "end": { "line": 6, "col": 29, "offset": 290 },
+            "abstract_content": "req"
+          },
+          "$U": {
+            "start": { "line": 8, "col": 22, "offset": 369 },
+            "end": { "line": 8, "col": 28, "offset": 375 },
+            "abstract_content": "target",
+            "propagated_value": {
+              "svalue_start": { "line": 6, "col": 18, "offset": 279 },
+              "svalue_end": { "line": 6, "col": 58, "offset": 319 },
+              "svalue_abstract_content": "new URL(req.url).searchParams.get('url')"
+            }
+          }
+        },
+        "message": "A server-side request goes to an address taken from the request. A caller can make the server fetch an internal address, the cloud metadata service or another site, with the server's network position and credentials.",
+        "metadata": {
+          "cwe": "CWE-918",
+          "remediation": "Fetch only addresses the code builds from a fixed origin, or parse the address and check its host against an allow list before the request.",
+          "mark_ids": ["AIK_js_ssrf"]
+        },
+        "severity": "ERROR",
+        "fingerprint": "919250429a64a422c9873315abffc8fcacddca52b3a3243f5bc74711b7947c5eee808f7f41823a2c1712b2238ca664191ae8f5e00b877cb6d16255932701664c_0",
+        "lines": "  return await fetch(target);",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "dataflow_trace": [
+          {
+            "kind": "source",
+            "location": {
+              "path": "src/ssrf.ts",
+              "start": { "line": 6, "col": 26, "offset": 287 },
+              "end": { "line": 6, "col": 33, "offset": 294 }
+            },
+            "content": "req.url",
+            "children": []
+          },
+          {
+            "kind": "through",
+            "location": {
+              "path": "src/ssrf.ts",
+              "start": { "line": 6, "col": 9, "offset": 270 },
+              "end": { "line": 6, "col": 15, "offset": 276 }
+            },
+            "content": "target",
+            "children": []
+          },
+          {
+            "kind": "sink",
+            "location": {
+              "path": "src/ssrf.ts",
+              "start": { "line": 8, "col": 22, "offset": 369 },
+              "end": { "line": 8, "col": 28, "offset": 375 }
+            },
+            "content": "target",
+            "children": []
+          }
+        ],
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-ts-ssrf",
+      "path": "src/ssrf.ts",
+      "start": { "line": 14, "col": 32, "offset": 513 },
+      "end": { "line": 14, "col": 36, "offset": 517 },
+      "extra": {
+        "metavars": {
+          "$1": {
+            "start": { "line": 1, "col": 1, "offset": 0 },
+            "end": { "line": 1, "col": 4, "offset": 3 },
+            "abstract_content": "req"
+          },
+          "$REQ": {
+            "start": { "line": 12, "col": 26, "offset": 443 },
+            "end": { "line": 12, "col": 29, "offset": 446 },
+            "abstract_content": "req"
+          },
+          "$M": {
+            "start": { "line": 14, "col": 28, "offset": 509 },
+            "end": { "line": 14, "col": 31, "offset": 512 },
+            "abstract_content": "get"
+          },
+          "$U": {
+            "start": { "line": 14, "col": 32, "offset": 513 },
+            "end": { "line": 14, "col": 36, "offset": 517 },
+            "abstract_content": "link"
+          }
+        },
+        "message": "A server-side request goes to an address taken from the request. A caller can make the server fetch an internal address, the cloud metadata service or another site, with the server's network position and credentials.",
+        "metadata": {
+          "cwe": "CWE-918",
+          "remediation": "Fetch only addresses the code builds from a fixed origin, or parse the address and check its host against an allow list before the request.",
+          "mark_ids": ["AIK_js_ssrf"]
+        },
+        "severity": "ERROR",
+        "fingerprint": "d034379a20db184cfbc27c37af0a5d695342e4b342452caeb3b8705f6c60d607f57b9c4ca4ac1880c73902d8b439ee92fefa18b7a049003ee37e502bbac61499_0",
+        "lines": "  const page = await axios.get(link);",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "dataflow_trace": [
+          {
+            "kind": "source",
+            "location": {
+              "path": "src/ssrf.ts",
+              "start": { "line": 12, "col": 26, "offset": 443 },
+              "end": { "line": 12, "col": 36, "offset": 453 }
+            },
+            "content": "req.json()",
+            "children": []
+          },
+          {
+            "kind": "through",
+            "location": {
+              "path": "src/ssrf.ts",
+              "start": { "line": 12, "col": 11, "offset": 428 },
+              "end": { "line": 12, "col": 15, "offset": 432 }
+            },
+            "content": "link",
+            "children": []
+          },
+          {
+            "kind": "sink",
+            "location": {
+              "path": "src/ssrf.ts",
+              "start": { "line": 14, "col": 32, "offset": 513 },
+              "end": { "line": 14, "col": 36, "offset": 517 }
+            },
+            "content": "link",
+            "children": []
+          }
+        ],
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-ts-ssrf",
+      "path": "src/ssrf.ts",
+      "start": { "line": 21, "col": 15, "offset": 660 },
+      "end": { "line": 21, "col": 23, "offset": 668 },
+      "extra": {
+        "metavars": {
+          "$1": {
+            "start": { "line": 1, "col": 1, "offset": 0 },
+            "end": { "line": 1, "col": 6, "offset": 5 },
+            "abstract_content": "c.req"
+          },
+          "$REQ": {
+            "start": { "line": 19, "col": 20, "offset": 594 },
+            "end": { "line": 19, "col": 25, "offset": 599 },
+            "abstract_content": "c.req"
+          },
+          "$U": {
+            "start": { "line": 21, "col": 15, "offset": 660 },
+            "end": { "line": 21, "col": 23, "offset": 668 },
+            "abstract_content": "callback",
+            "propagated_value": {
+              "svalue_start": { "line": 19, "col": 20, "offset": 594 },
+              "svalue_end": { "line": 19, "col": 43, "offset": 617 },
+              "svalue_abstract_content": "c.req.query('callback')"
+            }
+          }
+        },
+        "message": "A server-side request goes to an address taken from the request. A caller can make the server fetch an internal address, the cloud metadata service or another site, with the server's network position and credentials.",
+        "metadata": {
+          "cwe": "CWE-918",
+          "remediation": "Fetch only addresses the code builds from a fixed origin, or parse the address and check its host against an allow list before the request.",
+          "mark_ids": ["AIK_js_ssrf"]
+        },
+        "severity": "ERROR",
+        "fingerprint": "dfcd2305e700cd192d3a8c33317d7821a532d7c63a532f9e1434bee48b93e741c1280fd83189007a8959ca135c62fb421897e02c5c85be422a35c320f132060a_0",
+        "lines": "  await fetch(callback, { method: 'POST' });",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "dataflow_trace": [
+          {
+            "kind": "source",
+            "location": {
+              "path": "src/ssrf.ts",
+              "start": { "line": 19, "col": 20, "offset": 594 },
+              "end": { "line": 19, "col": 31, "offset": 605 }
+            },
+            "content": "c.req.query",
+            "children": []
+          },
+          {
+            "kind": "through",
+            "location": {
+              "path": "src/ssrf.ts",
+              "start": { "line": 19, "col": 9, "offset": 583 },
+              "end": { "line": 19, "col": 17, "offset": 591 }
+            },
+            "content": "callback",
+            "children": []
+          },
+          {
+            "kind": "sink",
+            "location": {
+              "path": "src/ssrf.ts",
+              "start": { "line": 21, "col": 15, "offset": 660 },
+              "end": { "line": 21, "col": 23, "offset": 668 }
+            },
+            "content": "callback",
+            "children": []
+          }
+        ],
+        "engine_kind": "Opengrep"
+      }
+    }
+  ],
+  "errors": [],
+  "paths": {
+    "scanned": [
+      ".github/workflows/release.yml",
+      "src/compare.ts",
+      "src/ffi.rs",
+      "src/html.tsx",
+      "src/jobs.py",
+      "src/location.ts",
+      "src/net.ts",
+      "src/paths.ts",
+      "src/ssrf.ts"
+    ]
+  },
+  "interfile_languages_used": [],
+  "skipped_rules": []
+}

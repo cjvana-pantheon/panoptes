@@ -1,0 +1,128 @@
+<p align="center">
+  <img src="brand/panoptes-wordmark.svg" alt="Panoptes" width="280" height="64">
+</p>
+
+<p align="center">
+  <strong>All-seeing security operations, self-hosted on your terms.</strong>
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0a0a0b" alt="MIT License"></a>
+  <a href="https://github.com/eventools-io/panoptes/actions/workflows/verify.yml"><img src="https://github.com/eventools-io/panoptes/actions/workflows/verify.yml/badge.svg" alt="Verify CI"></a>
+  <a href="https://github.com/eventools-io/panoptes/actions/workflows/codeql.yml"><img src="https://github.com/eventools-io/panoptes/actions/workflows/codeql.yml/badge.svg" alt="CodeQL"></a>
+  <a href="https://scorecard.dev/viewer/?uri=github.com/eventools-io/panoptes"><img src="https://api.scorecard.dev/projects/github.com/eventools-io/panoptes/badge" alt="OpenSSF Scorecard"></a>
+  <a href="https://github.com/eventools-io/panoptes/pkgs/container/panoptes%2Fdesk"><img src="https://img.shields.io/badge/ghcr.io-amd64%20%7C%20arm64-ff6b35" alt="GHCR Multi-Arch Images"></a>
+</p>
+
+---
+
+**Every scanner reports. Few tell you what connects.**
+
+Panoptes is an MIT-licensed, self-hosted, strictly defensive security operations platform built on PostgreSQL 17 and Docker Compose. It runs deterministic multi-engine code, secret, SBOM, IaC, cloud/Kubernetes/host posture, and post-quantum cryptography (PQC) checks on your own infrastructure, connects findings to services, attack paths, compliance controls, and incidents, and offers optional spend-capped AI drafts that humans review and decide.
+
+[Operator handbook](docs/README.md) | [Auto-updates](docs/auto-updates.md) | [Agent guide](docs/agents.md) | [Agent engineering handbook](docs/agents/README.md) | [Brand guide](docs/BRAND_GUIDE.md) | [Design guide](docs/DESIGN_GUIDE.md) | [Change instructions](AGENTS.md)
+
+![The Trends tab shows open work, opening and closing trends, overdue items and severity. All data is fictional.](docs/overview.png)
+
+## Capabilities at a glance
+
+Every scanner engine, cloud collector, alert sink, and LLM provider starts **off** by default. Core triage, correlation, compliance scoring, attack-path graphs, and search work 100% deterministically with zero external calls.
+
+| Domain                               | What Panoptes includes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **10 Pinned & Native Scanners**      | Dual-arch SHA-256 pinned **OpenGrep** (86 rules across 12 packs), **Gitleaks**, **Kingfisher**, **Trivy** (IaC + CVE), **Syft** (CycloneDX 1.7 / SPDX 2.3 SBOMs), **OSV-Scanner**, **Zizmor**, **Actionlint**, opt-in strictly passive **Nuclei** (exploit tags stripped, SSRF socket-pinned), plus native **PQC CBOM & TLS 1.3 `X25519MLKEM768`**, **CSPM / KSPM / Host CIS**, CIEM/DSPM, and Postgres `security_monitor` checks. See [scanning](docs/scanning.md).                                                                   |
+| **16 Read-Only Providers & 6 Sinks** | Read-only collectors for **GitHub**, **Netlify**, **Supabase**, **Cloudflare**, **Stripe**, **Dependabot**, **AWS**, **GCP**, **Azure / Entra ID**, **GitLab**, **Vercel**, **Okta**, **Auth0**, **Google Workspace**, **Sentry**, and **Datadog** (plus [OpenTelemetry](docs/telemetry.md) and the optional [Mac reader](docs/provider-sync.md)); alert/ticketing fanout to **Discord**, **Slack**, **PagerDuty**, **Linear**, **Jira**, and **HMAC-SHA256 Webhooks**. See [providers](docs/providers.md) and [inbox](docs/inbox.md). |
+| **7 Compliance Frameworks & SLAs**   | Declarative catalogs and audit evidence exports (`JSON`, `CSV`, `Markdown`, `OSCAL`) for **SOC 2**, **ISO 27001**, **NIST CSF 2.0**, **CIS v8.1**, **OWASP ASVS**, **OWASP LLM Top 10 / MCP Guardrails**, and **NSA CNSA 2.0 / NIST PQC** with configurable severity SLAs. See [controls](docs/controls.md) and [governance](docs/governance.md).                                                                                                                                                                                      |
+| **CTEM, MITRE, STRIDE & PTaaS**      | Multi-hop attack-path blast-radius and crown-jewel scoring, **MITRE ATT&CK** detection coverage matrix across 17 detection rules with explicit blind spots, defensive **STRIDE** and purple-team tabletop briefs, and **PTaaS** pentest report intake (SARIF, Burp, ZAP, Nuclei, Trivy, CycloneDX, CSV, Markdown) with safe proof-of-fix retests. See [report intake](docs/report-intake.md).                                                                                                                                          |
+| **5 Optional Multi-LLM Providers**   | **OpenRouter**, **Anthropic**, **OpenAI**, **Google Gemini**, and local **Ollama** behind an AES-256-GCM encrypted vault, Zero Data Retention (ZDR) routing guards, hard daily/monthly spend caps, source redaction, and draft-only human approvals. Also supports optional [ChatGPT case drafts](docs/investigations.md). See [models](docs/models.md).                                                                                                                                                                               |
+| **Security & Operations Built In**   | Least-privilege PostgreSQL roles (`panoptes_app`, `panoptes_worker`, `panoptes_scanner`), read-only non-root containers (`cap_drop: [ALL]`), loopback listener separation for [Cloudflare Access](docs/shared-access.md), verified logical [backup and recovery](docs/recovery.md), Streamable HTTP **MCP** and REST API ([docs/api.md](docs/api.md)), and atomic GHCR [auto-updates](docs/auto-updates.md).                                                                                                                           |
+
+## 5-minute GHCR self-host quickstart
+
+Run signed multi-arch (`linux/amd64`, `linux/arm64`) containers straight from GitHub Container Registry using [docker-compose.yml](docker-compose.yml):
+
+1. Create a private `.env` file (`mode 0600`) with generated PostgreSQL passwords:
+
+```sh
+umask 077
+cat > .env <<EOF
+COMPOSE_PROJECT_NAME=panoptes
+PANOPTES_PORT=58080
+PANOPTES_DB_PORT=55432
+PANOPTES_DB_NAME=panoptes
+POSTGRES_PASSWORD=$(openssl rand -hex 32)
+PANOPTES_APP_DB_PASSWORD=$(openssl rand -hex 32)
+PANOPTES_PUBLIC_URL=http://127.0.0.1:58080
+EOF
+```
+
+2. Verify image SLSA build provenance (optional, requires `gh` CLI) and launch Panoptes:
+
+```sh
+gh attestation verify oci://ghcr.io/eventools-io/panoptes/desk:latest --owner eventools-io
+docker compose -f docker-compose.yml up -d --wait
+```
+
+3. Include the optional read-only scanner container whenever you are ready (every engine remains off until explicitly enabled):
+
+```sh
+docker compose -f docker-compose.yml --profile scanner up -d --wait
+```
+
+4. Check readiness at `http://127.0.0.1:58080/healthz`, then create your first administrator account and sign in with the one-time link (valid for 15 minutes; no default password). See [setup and upgrades](docs/setup.md) and [shared access](docs/shared-access.md) for production deployment behind Cloudflare Access.
+
+## Automatic GHCR updates
+
+Keep self-hosted servers on signed releases with verified pre-update backups, forward migrations, `/healthz` gating, and automatic rollback on any failure. Host-local overlays (`compose.local.yaml`, `compose.access.yaml`, `compose.models.yaml`, `compose.scanner.yaml`, `.env`, and secret files) are never overwritten:
+
+```sh
+node scripts/autoupdate.mjs --dry-run --channel latest
+```
+
+For unattended 15-minute update checks using the hardened systemd service and timer (`infra/systemd/panoptes-autoupdate.service` and `infra/systemd/panoptes-autoupdate.timer`), see [docs/auto-updates.md](docs/auto-updates.md).
+
+## Local development quickstart
+
+Use Node.js 24, pnpm 12.3.4, and Docker Compose v2. From a fresh checkout with ports 58080 and 55432 free:
+
+```sh
+pnpm install --frozen-lockfile
+pnpm run setup
+pnpm start
+pnpm admin:create --email owner@example.test --name "Desk owner" --out "$HOME/first.signin"
+```
+
+Open the one-time sign-in link from `first.signin` in a browser within 15 minutes and discard the file afterward.
+
+Preview [the checkout example](examples/checkout.issues.json) without starting services or configuring credentials:
+
+```sh
+pnpm report --file examples/checkout.issues.json --repo demo/shop --workspace apps/checkout \
+  --branch main --commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --dry-run
+```
+
+## Trace findings from code to release
+
+1. **Import or scan evidence.** Bring [SARIF, OpenGrep JSON, CycloneDX, or pentest reports](docs/report-intake.md) from CI, or enable opt-in [repository and posture scanners](docs/scanning.md).
+2. **Map ownership.** Connect [services](docs/services.md) and [workspaces](docs/workspaces.md) to trace shared packages across apps.
+3. **Coordinate work and incidents.** Assign [owners, SLAs, and exceptions](docs/workflow.md), share [developer handoffs](docs/sharing.md), follow [alerts and cases](docs/incidents.md) across [timelines](docs/timeline.md), [playbooks](docs/playbooks.md), [manual responses](docs/responses.md), [event questions](docs/event-questions.md), and [saved views](docs/views.md), and verify [release checks](docs/releases.md).
+4. **Export evidence.** Generate [reports](docs/reports.md) and [compliance bundles](docs/controls.md) with explicit timestamps, scope, and gaps.
+
+![A selected component leads to four workspaces, three services and the latest supporting inventories. Example data only.](docs/component-map.png)
+
+## Strictly defensive scope
+
+Panoptes is a single-team, authorized, non-destructive security operations desk. It ships zero offensive exploit payloads, zero automated active pentest attacks, and zero autonomous code pushes. A check that did not run is never presented as a pass, and every AI draft requires a signed-in human decision. All screenshots and examples use synthetic data.
+
+## Documentation and community
+
+- [Operator handbook](docs/README.md) and [setup and upgrades](docs/setup.md)
+- [Automatic GHCR updates and systemd rollback](docs/auto-updates.md)
+- [REST, MCP, and integration permissions](docs/api.md)
+- [Backup and recovery](docs/recovery.md)
+- [Agent operating guide](docs/agents.md), [agent engineering handbook](docs/agents/README.md), and [AGENTS.md](AGENTS.md)
+- [Brand guide](docs/BRAND_GUIDE.md) and [design guide](docs/DESIGN_GUIDE.md)
+- [Security policy and private vulnerability reporting](SECURITY.md)
+- [Contributing guide](CONTRIBUTING.md) and [Code of Conduct](CODE_OF_CONDUCT.md)
+
+Panoptes is released under the [MIT License](LICENSE). Source repository: `https://github.com/eventools-io/panoptes`. The built application serves verbatim third-party notices at `/NOTICE.txt`.

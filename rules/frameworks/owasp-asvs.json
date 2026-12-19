@@ -1,0 +1,255 @@
+{
+  "id": "owasp_asvs",
+  "name": "OWASP ASVS",
+  "version": "4.0.3 / 5.0",
+  "url": "https://owasp.org/www-project-application-security-verification-standard/",
+  "description": "OWASP Application Security Verification Standard controls (V1-V14) mapped to Panoptes SAST, secret scanning, cryptography/PQC, access control, passive surface, and pentest telemetry.",
+  "controls": [
+    {
+      "id": "V1.2",
+      "title": "Authentication architecture",
+      "category": "V1 Architecture, Design and Threat Modeling",
+      "description": "Consistent authentication checks protect edge functions, gateways, and application endpoints.",
+      "desk_control_id": "DE.CM-09",
+      "evidence_types": ["findings"],
+      "mappings": [
+        { "rule_prefix": "probe:", "finding_source": "posture" },
+        { "rule_prefix": "hosted_drift:supabase_auth", "finding_source": "posture" },
+        { "rule_prefix": "hosted_drift:cloudflare_access", "finding_source": "posture" }
+      ]
+    },
+    {
+      "id": "V1.4",
+      "title": "Access control architectural requirements",
+      "category": "V1 Architecture, Design and Threat Modeling",
+      "description": "Centralized authorization and database row-level security enforce least-privilege access.",
+      "desk_control_id": "DE.CM-09",
+      "evidence_types": ["findings"],
+      "mappings": [{ "rule_prefix": "panoptes:supabase-", "finding_source": "scanner" }]
+    },
+    {
+      "id": "V2.1",
+      "title": "Password and secret security",
+      "category": "V2 Authentication",
+      "description": "Credentials, API tokens, and signing secrets are excluded from source trees and plaintext tables.",
+      "desk_control_id": "ID.RA-06",
+      "evidence_types": ["findings"],
+      "mappings": [
+        { "rule_prefix": "gitleaks:", "finding_source": null },
+        { "rule_prefix": "kingfisher:", "finding_source": null },
+        { "rule_prefix": "trivy_secret:", "finding_source": null },
+        { "rule_prefix": "dspm:plaintext_credentials", "finding_source": "posture" },
+        { "rule_prefix": "dspm:exposed_credentials", "finding_source": "posture" }
+      ]
+    },
+    {
+      "id": "V2.8",
+      "title": "Single or multi-factor one-time verifier and session hygiene",
+      "category": "V2 Authentication",
+      "description": "Authentication anomalies and session/API key abuse are detected continuously.",
+      "desk_control_id": "DE.CM-09",
+      "evidence_types": ["detections", "findings"],
+      "detection_keys": ["unfamiliar_region", "agent_key_anomaly_burst"],
+      "mappings": [
+        { "rule_prefix": "detection:agent_key_anomaly_burst", "finding_source": "detection" }
+      ]
+    },
+    {
+      "id": "V3.5",
+      "title": "Token-based session management",
+      "category": "V3 Session Management",
+      "description": "JWT signing, share tokens, and bearer verification prevent forging and token probing.",
+      "desk_control_id": null,
+      "evidence_types": ["findings", "detections"],
+      "detection_keys": ["share_token_probing"],
+      "mappings": [
+        { "rule_prefix": "opengrep:jwt", "finding_source": null },
+        { "rule_prefix": "panoptes:supabase-verify-jwt", "finding_source": "scanner" }
+      ]
+    },
+    {
+      "id": "V4.1",
+      "title": "General access control design",
+      "category": "V4 Access Control",
+      "description": "Role-based and row-level policies enforce fail-closed authorization checks.",
+      "desk_control_id": "DE.CM-09",
+      "evidence_types": ["findings"],
+      "mappings": [
+        { "rule_prefix": "ciem:", "finding_source": "posture" },
+        { "rule_prefix": "pentest:access", "finding_source": "pentest" }
+      ]
+    },
+    {
+      "id": "V5.1",
+      "title": "Input validation and sanitization",
+      "category": "V5 Validation, Sanitization and Encoding",
+      "description": "Untrusted inputs are schema-validated and bounded against injection and prototype pollution.",
+      "desk_control_id": "ID.RA-06",
+      "evidence_types": ["findings"],
+      "mappings": [
+        { "rule_prefix": "opengrep:", "finding_source": "scanner" },
+        { "rule_prefix": "deep_audit:", "finding_source": null }
+      ]
+    },
+    {
+      "id": "V5.3",
+      "title": "Output encoding and injection prevention",
+      "category": "V5 Validation, Sanitization and Encoding",
+      "description": "Parameterized queries, safe DOM APIs, and strict encoding prevent SQLi, XSS, and command injection.",
+      "desk_control_id": "ID.RA-06",
+      "evidence_types": ["findings"],
+      "mappings": [
+        { "rule_prefix": "pentest:burp:", "finding_source": "pentest" },
+        { "rule_prefix": "pentest:zap:", "finding_source": "pentest" }
+      ]
+    },
+    {
+      "id": "V6.1",
+      "title": "Data classification",
+      "category": "V6 Stored Cryptography",
+      "description": "Regulated PII, financial, and credential fields are classified and protected.",
+      "desk_control_id": "ID.AM-02",
+      "evidence_types": ["findings"],
+      "mappings": [{ "rule_prefix": "dspm:", "finding_source": "posture" }]
+    },
+    {
+      "id": "V6.2",
+      "title": "Algorithms and cryptographic agility",
+      "category": "V6 Stored Cryptography",
+      "description": "Weak algorithms (MD5, SHA-1, RC4, ECB, RSA<2048) are eliminated and quantum-vulnerable primitives inventoried.",
+      "desk_control_id": null,
+      "evidence_types": ["pqc_assets", "findings"],
+      "mappings": [{ "rule_prefix": "pqc:", "finding_source": "pqc" }]
+    },
+    {
+      "id": "V7.1",
+      "title": "Log content and security event monitoring",
+      "category": "V7 Error Handling and Logging",
+      "description": "Security-relevant events are logged without secrets and monitored for anomalous activity.",
+      "desk_control_id": "PR.PS-04",
+      "evidence_types": ["detections", "desk_control"],
+      "detection_keys": [
+        "repeated_exports",
+        "large_reads",
+        "rapid_deletions",
+        "webhook_failure_burst"
+      ],
+      "mappings": [{ "rule_prefix": "detection:", "finding_source": "detection" }]
+    },
+    {
+      "id": "V8.3",
+      "title": "Sensitive private data protection",
+      "category": "V8 Data Protection",
+      "description": "Public buckets, shares, and data exports enforce strict boundaries.",
+      "desk_control_id": "ID.AM-02",
+      "evidence_types": ["findings", "detections"],
+      "detection_keys": ["sharing_volume"],
+      "mappings": [
+        { "rule_prefix": "ciem:public_storage_bucket", "finding_source": "posture" },
+        { "rule_prefix": "ciem:unbounded_public_share", "finding_source": "posture" }
+      ]
+    },
+    {
+      "id": "V9.1",
+      "title": "Client and server TLS communication security",
+      "category": "V9 Communication",
+      "description": "All public endpoints enforce TLS 1.2/1.3 with strong ciphers and progress toward hybrid PQC key exchange.",
+      "desk_control_id": null,
+      "evidence_types": ["pqc_tls", "findings"],
+      "mappings": [
+        { "rule_prefix": "pqc_tls:", "finding_source": "pqc" },
+        { "rule_prefix": "surface:", "finding_source": null }
+      ]
+    },
+    {
+      "id": "V10.3",
+      "title": "Application integrity and webhook verification",
+      "category": "V10 Malicious Code",
+      "description": "Webhook signatures, supply-chain pins, and artifact integrity protect application trust.",
+      "desk_control_id": "CM-8",
+      "evidence_types": ["findings"],
+      "mappings": [
+        { "rule_prefix": "hosted_drift:stripe_webhooks", "finding_source": "posture" },
+        { "rule_prefix": "supply:", "finding_source": null },
+        { "rule_prefix": "zizmor:", "finding_source": null }
+      ]
+    },
+    {
+      "id": "V12.3",
+      "title": "File execution and SSRF protection",
+      "category": "V12 Files and Resources",
+      "description": "Outbound URL fetching and path resolution block SSRF, private IPs, and path traversal.",
+      "desk_control_id": null,
+      "evidence_types": ["findings"],
+      "mappings": [
+        { "rule_prefix": "panoptes:ssrf", "finding_source": "scanner" },
+        { "rule_prefix": "pentest:nuclei:", "finding_source": "pentest" }
+      ]
+    },
+    {
+      "id": "V13.1",
+      "title": "Generic web service and API security",
+      "category": "V13 API and Web Service",
+      "description": "APIs and AI/MCP tool interfaces enforce strict schema validation and authorization.",
+      "desk_control_id": null,
+      "evidence_types": ["findings", "posture_checks"],
+      "posture_engines": ["owasp_llm_mcp"],
+      "mappings": [
+        { "rule_prefix": "owasp_llm:", "finding_source": "posture" },
+        { "rule_prefix": "mcp_guard:", "finding_source": "posture" }
+      ]
+    },
+    {
+      "id": "V14.1",
+      "title": "Build and deploy configuration security",
+      "category": "V14 Configuration",
+      "description": "Build workflows, Dockerfiles, Terraform, and Kubernetes manifests are verified against IaC policies.",
+      "desk_control_id": "CM-8",
+      "evidence_types": ["findings", "posture_checks"],
+      "posture_engines": ["trivy_config", "kspm"],
+      "mappings": [
+        { "rule_prefix": "trivy_config:", "finding_source": null },
+        { "rule_prefix": "actionlint:", "finding_source": null },
+        { "rule_prefix": "kspm:", "finding_source": "cloud_posture" }
+      ]
+    },
+    {
+      "id": "V14.2",
+      "title": "Dependency management",
+      "category": "V14 Configuration",
+      "description": "Third-party libraries and container packages are tracked in SBOMs and scanned for advisories.",
+      "desk_control_id": "CM-8",
+      "evidence_types": ["sbom", "findings"],
+      "mappings": [
+        { "rule_prefix": "dependabot:", "finding_source": null },
+        { "rule_prefix": "inventory:", "finding_source": "posture" },
+        { "rule_prefix": "intel:", "finding_source": null },
+        { "rule_prefix": "osv:", "finding_source": null },
+        { "rule_prefix": "trivy_vuln:", "finding_source": null }
+      ]
+    },
+    {
+      "id": "V14.4",
+      "title": "HTTP security headers and CSP",
+      "category": "V14 Configuration",
+      "description": "Browser-facing responses enforce CSP, HSTS, X-Content-Type-Options, and frame protections.",
+      "desk_control_id": "SI-2",
+      "evidence_types": ["findings"],
+      "mappings": [
+        { "rule_prefix": "hosted_drift:missing_csp", "finding_source": "posture" },
+        { "rule_prefix": "hosted_drift:header_drift", "finding_source": "posture" },
+        { "rule_prefix": "crawl:", "finding_source": "posture" },
+        { "rule_prefix": "nuclei_passive:", "finding_source": null }
+      ]
+    },
+    {
+      "id": "V14.5",
+      "title": "External verification and pentest remediation",
+      "category": "V14 Configuration",
+      "description": "Independent penetration test findings are tracked and verified fixed through safe retests.",
+      "desk_control_id": "SI-2",
+      "evidence_types": ["findings"],
+      "mappings": [{ "rule_prefix": "pentest:", "finding_source": "pentest" }]
+    }
+  ]
+}

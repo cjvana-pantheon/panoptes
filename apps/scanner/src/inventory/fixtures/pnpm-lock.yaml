@@ -1,0 +1,56 @@
+---
+lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    packageManagerDependencies:
+      pnpm:
+        specifier: 12.3.4
+        version: 12.3.4
+
+packages:
+
+  '@pnpm/exe@12.3.4':
+    resolution: {integrity: sha512-AAAA}
+
+---
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+
+overrides:
+  glob@>=10.2.0 <14.0.7: 14.0.7
+
+patchedDependencies:
+  node-gyp@12.4.0:
+    hash: abc123
+    path: patches/node-gyp@12.4.0.patch
+
+importers:
+
+  .:
+    dependencies:
+      lodash:
+        specifier: ^4.17.20
+        version: 4.17.20
+
+packages:
+
+  '@babel/code-frame@7.29.17':
+    resolution: {integrity: sha512-BBBB}
+
+  lodash@4.17.20:
+    resolution: {integrity: sha512-CCCC}
+
+  glob@14.0.7:
+    resolution: {integrity: sha512-DDDD}
+
+snapshots:
+
+  '@babel/code-frame@7.29.17':
+    dependencies:
+      js-tokens: 4.0.0
+
+  lodash@4.17.20: {}

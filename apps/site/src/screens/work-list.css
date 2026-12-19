@@ -1,0 +1,753 @@
+/* Work and Findings share the same rows in the full view and in a group. */
+.work-surface {
+  container: work / inline-size;
+  overflow-wrap: anywhere;
+}
+.work-surface :is(.press, .option-track button) {
+  flex: none;
+  white-space: nowrap;
+}
+.work-surface :is(code, pre, time) {
+  font-size: 13px;
+}
+.work-surface pre {
+  border-radius: var(--control-radius);
+}
+.work-surface :is(summary, label:has(input[type='checkbox'])) {
+  min-height: var(--control-height);
+}
+.work-surface label:has(input[type='checkbox']:disabled),
+.work-owner button:disabled {
+  cursor: not-allowed;
+}
+.work-surface summary {
+  cursor: pointer;
+  line-height: var(--control-height);
+}
+.work-views {
+  display: flex;
+  align-items: stretch;
+  gap: var(--space-4);
+  border-bottom: 1px solid var(--line);
+}
+.work-views button {
+  min-height: var(--row-height);
+  padding-inline: 4px;
+  cursor: pointer;
+  color: var(--ink-muted);
+  font: 500 13px/1.4 var(--face-body);
+  white-space: nowrap;
+  border-bottom: 2px solid transparent;
+}
+.work-views button:hover,
+.work-views button[aria-pressed='true'] {
+  color: var(--ink);
+}
+.work-views button[aria-pressed='true'] {
+  border-bottom-color: var(--signal);
+}
+.work-rule-grid,
+.work-days {
+  align-items: end;
+}
+.work-filter,
+.finding-fields,
+.finding-tools,
+.finding-search,
+.work-rule-grid,
+.work-days {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.work-filter {
+  grid-template-columns: minmax(248px, 2fr) repeat(3, minmax(0, 1fr));
+}
+.work-filter,
+.finding-fields,
+.finding-tools,
+.finding-search {
+  align-items: center;
+}
+.finding-result {
+  margin-bottom: -4px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font: 400 13px/1.5 var(--face-body);
+  color: var(--ink-muted);
+}
+.finding-result strong {
+  color: var(--ink);
+  font: 500 13px/1.5 var(--face-data);
+}
+.finding-tools .overdue-toggle {
+  gap: 8px;
+  cursor: pointer;
+}
+.overdue-toggle input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--signal);
+}
+.overdue-toggle:has(input:checked) {
+  color: var(--ink);
+}
+.finding-tools .press[type='submit'] {
+  min-height: max(36px, var(--control-height));
+}
+.finding-fields
+  :is(input, select):enabled:is(
+    :has(option[value='']:not(:checked)),
+    input:not(:placeholder-shown)
+  ) {
+  border-color: var(--label);
+}
+.finding-filters {
+  display: grid;
+  gap: var(--space-3);
+}
+.finding-fields {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.finding-fields:has([name='status']) {
+  grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(188px, 1fr);
+}
+.finding-tools {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: var(--space-4);
+}
+.finding-search {
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-2);
+}
+.work-export > p,
+.finding-tools label:has(input),
+.work-filter label {
+  font-size: 13px;
+}
+.work-export {
+  display: grid;
+  grid-template-areas: 'feedback reset download';
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: start;
+  gap: var(--space-2);
+}
+.work-export .work-reset {
+  grid-area: reset;
+  justify-self: start;
+}
+.work-export .work-download {
+  grid-area: download;
+}
+.work-export > p,
+.work-export-note {
+  grid-area: feedback;
+  align-self: center;
+  min-width: 0;
+}
+.work-export-progress {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.work-export-meter {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+  width: min(100%, 220px);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.work-export-meter progress {
+  width: 100%;
+  min-width: 0;
+  height: 5px;
+  accent-color: var(--signal);
+}
+.work-list {
+  border-radius: var(--panel-radius);
+}
+.work-entry,
+.finding-entry {
+  display: grid;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-4) var(--space-6);
+  font: 400 13px/1.45 var(--face-body);
+}
+.work-entry {
+  grid-template-columns: minmax(100px, 0.4fr) minmax(0, 1.6fr) minmax(194px, 0.7fr) minmax(
+      128px,
+      0.65fr
+    );
+}
+.finding-entry {
+  grid-template-columns: minmax(100px, 0.3fr) minmax(0, 1.6fr) 202px;
+}
+.finding-group {
+  width: 100%;
+  grid-template-columns: 92px minmax(0, 1fr) 104px 202px 16px;
+  text-align: left;
+  cursor: pointer;
+}
+.finding-group > svg {
+  color: var(--ink-muted);
+  transition:
+    transform var(--hover) var(--ease),
+    color var(--hover) var(--ease);
+}
+.finding-group:hover > svg,
+.finding-group:focus-visible > svg {
+  color: var(--desk-opened);
+  transform: translateX(2px);
+}
+.finding-group > .severity {
+  justify-self: start;
+}
+[data-density='compact'] :is(.work-entry, .finding-entry) {
+  padding-block: var(--space-3);
+}
+.work-surface .work-list :is(code, time) {
+  font-size: 12px;
+}
+.work-list .work-meta {
+  font-size: 12px;
+  column-gap: 10px;
+}
+.work-list .finding-source {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.work-list .finding-source::after {
+  content: '';
+  flex: none;
+  background: var(--label);
+  border-radius: 50%;
+  height: 3px;
+  width: 3px;
+  margin-left: 3px;
+}
+.work-list .finding-rule {
+  color: var(--label);
+}
+.work-list .finding-asset {
+  font-family: var(--face-body);
+  font-weight: 450;
+  font-size: 13px;
+}
+.work-entry .work-level > span:last-child,
+.finding-entry .work-level > span:last-child {
+  font: 500 12px/1.45 var(--face-body);
+  color: var(--ink-muted);
+}
+.work-entry .work-deadline:has(.text-danger) > svg,
+.work-list .work-due.text-danger time {
+  color: var(--danger);
+}
+.work-list > li:first-child,
+.work-list > li:first-child > .finding-group {
+  border-top-left-radius: var(--panel-radius);
+  border-top-right-radius: var(--panel-radius);
+}
+.work-list > li:last-child,
+.work-list > li:last-child > .finding-group {
+  border-bottom-left-radius: var(--panel-radius);
+  border-bottom-right-radius: var(--panel-radius);
+}
+:is(.work-entry, .finding-entry):is(:focus-within, :hover) {
+  background-color: var(--surface-sunken);
+}
+.work-level,
+.work-title,
+.finding-count,
+.work-person {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+  gap: 4px;
+}
+.work-person {
+  align-items: flex-end;
+  text-align: right;
+  color: var(--ink-muted);
+}
+.work-person > span,
+.work-meta,
+.work-notes,
+.work-source,
+.work-deadline,
+.work-due {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: var(--space-2);
+}
+.work-person > span {
+  max-width: 100%;
+}
+.work-person svg,
+.work-source svg,
+.work-deadline svg {
+  flex: none;
+}
+.work-meta,
+.work-deadline {
+  color: var(--ink-muted);
+}
+.work-meta {
+  flex-wrap: wrap;
+  gap: 4px var(--space-3);
+}
+.work-surface .work-name {
+  color: var(--ink);
+  font: 590 14px/1.5 var(--face-body);
+  letter-spacing: -0.008em;
+  max-width: 100%;
+}
+.work-surface a.work-name {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--label);
+}
+.work-surface a.work-name:hover,
+.finding-group:hover .work-name {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: currentColor;
+}
+.work-due {
+  flex-wrap: wrap;
+  gap: 2px var(--space-2);
+  font-size: 13px;
+}
+.work-list .work-due {
+  flex-direction: column;
+  align-items: flex-start;
+}
+.work-due time {
+  color: var(--ink);
+}
+.finding-entry > .work-due,
+.finding-entry > .text-muted {
+  justify-self: end;
+  align-items: flex-end;
+}
+.finding-count {
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Match the selected group and its exact action scope. */
+.finding-selection,
+.finding-return,
+.work-request-heading,
+.work-request-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+.finding-selection-grid,
+.finding-body {
+  display: grid;
+  align-items: start;
+  gap: var(--space-4);
+  grid-template-columns: minmax(0, 1fr) minmax(300px, 31%);
+}
+.work-group-action h3 {
+  font: 600 18px/1.3 var(--face-body);
+}
+.finding-heading {
+  display: grid;
+  gap: var(--space-3);
+}
+.finding-heading > div {
+  column-gap: var(--space-4);
+}
+.finding-review {
+  grid-area: 1/2/3;
+  padding: clamp(16px, 1.7vw, 24px);
+  border-radius: var(--panel-radius);
+}
+.finding-comments {
+  grid-column: 1;
+}
+.finding-body .finding-report {
+  padding: clamp(16px, 1.7vw, 24px);
+}
+.finding-report dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-2) var(--space-4);
+  padding-bottom: var(--space-4);
+  border-bottom: 1px solid var(--line);
+}
+.finding-report details {
+  border-top: 1px solid var(--line);
+  padding-top: var(--space-2);
+}
+.finding-report details + details {
+  margin-top: -8px;
+}
+.finding-report details[open] {
+  padding-bottom: var(--space-2);
+}
+.work-rule-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.work-days {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.work-request-heading > div:first-child {
+  flex: 1 1 340px;
+}
+.work-request,
+.work-rules > li {
+  padding: var(--space-4) var(--space-6);
+}
+.work-request {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-2) var(--space-4);
+}
+.work-request-title {
+  grid-column: 1/-1;
+}
+.work-request-copy {
+  display: grid;
+  gap: var(--space-2);
+}
+.work-review {
+  max-width: 260px;
+  align-self: end;
+  justify-content: flex-end;
+}
+.work-rules .text-accent {
+  color: var(--ink);
+}
+.work-rule-form :is(h3 + p) {
+  margin-top: -8px;
+  max-width: 74ch;
+}
+
+@container work (max-width:970px) {
+  .work-entry,
+  .finding-entry {
+    padding-inline: var(--space-4);
+    gap: var(--space-2) var(--space-3);
+  }
+  .work-entry {
+    grid-template-columns: minmax(0, 1fr) minmax(194px, auto) 132px;
+  }
+  .work-level {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
+  }
+  .work-title {
+    grid-column: 1;
+  }
+  .work-entry .work-deadline {
+    grid-area: 1/2/3;
+  }
+  .work-entry .work-person {
+    grid-area: 1/3/3;
+  }
+  .finding-entry {
+    grid-template-columns: minmax(0, 1fr) 192px;
+  }
+  .finding-entry:not(.finding-group) > :last-child {
+    grid-area: 1/2/3;
+  }
+  .finding-group {
+    grid-template-columns: minmax(0, 1fr) 192px 16px;
+  }
+  .finding-count {
+    grid-area: 1/2;
+    flex-direction: row;
+    justify-content: end;
+    gap: var(--space-2);
+  }
+  .finding-group > svg {
+    grid-area: 1/3/3;
+  }
+  .finding-fields:has([name='status']) {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@container work (min-width:971px) {
+  .finding-selection-grid .finding-entry {
+    grid-template-columns: minmax(90px, 0.3fr) minmax(0, 1.1fr) 192px;
+    padding-inline: var(--space-4);
+  }
+}
+@container work (max-width:860px) {
+  .finding-selection-grid,
+  .finding-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .finding-review {
+    grid-area: auto;
+  }
+  .work-group-action fieldset {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .work-group-action fieldset > div:has(textarea) {
+    grid-column: 1/-1;
+  }
+}
+@container work (max-width:760px) {
+  .work-filter {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .work-filter > div:first-child {
+    grid-column: 1/-1;
+  }
+  .work-entry {
+    grid-template-columns: minmax(0, 1fr) 214px;
+  }
+  .work-entry .work-deadline {
+    grid-area: 1/2;
+    align-self: start;
+    justify-self: end;
+  }
+  .work-entry .work-person {
+    grid-area: 2/2;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: end;
+    gap: var(--space-2);
+  }
+  .work-person > span {
+    text-align: right;
+  }
+  .work-level {
+    align-self: start;
+  }
+  .work-request {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .work-review {
+    justify-content: start;
+  }
+}
+@container work (max-width:630px) {
+  .workflow-screen .screen-header > div,
+  .work-views {
+    width: 100%;
+  }
+  .work-views {
+    justify-content: space-between;
+    gap: 4px;
+  }
+  .work-views button {
+    padding-inline: 0;
+  }
+  .finding-fields,
+  .finding-fields:has([name='status']),
+  .work-days {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .finding-fields > div:last-child:nth-child(odd) {
+    grid-column: 1/-1;
+  }
+  .finding-tools {
+    grid-template-columns: 1fr auto;
+    gap: var(--space-2);
+  }
+  .finding-search {
+    grid-column: 1/-1;
+  }
+  .work-requests > li,
+  .work-rules > li {
+    padding: var(--space-4);
+  }
+  .work-entry,
+  .finding-entry,
+  .finding-group {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+  }
+  .work-entry .work-person,
+  .work-entry .work-deadline,
+  .finding-entry:not(.finding-group) > :last-child,
+  .finding-count,
+  .finding-group > svg {
+    grid-area: auto;
+    justify-self: start;
+  }
+  .work-entry .work-person {
+    justify-content: start;
+  }
+  .work-entry .work-deadline,
+  .work-entry .work-person {
+    width: 100%;
+  }
+  .work-entry .work-person {
+    justify-content: space-between;
+    min-height: var(--control-height);
+  }
+  .finding-group .work-title,
+  .finding-group > :nth-child(4) {
+    grid-column: 1/-1;
+    justify-self: start;
+  }
+  .work-list .work-due {
+    flex-direction: row;
+    align-items: center;
+  }
+  .work-list .work-due time {
+    color: inherit;
+  }
+  .work-rule-grid,
+  .work-group-action fieldset {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .finding-fields,
+  .finding-filters,
+  .work-filter {
+    gap: var(--space-2);
+  }
+  .finding-result {
+    font-size: 12px;
+  }
+  .finding-group {
+    grid-template-columns: minmax(0, 1fr) auto 16px;
+  }
+  .finding-group .finding-count {
+    grid-area: 1/2;
+    justify-self: end;
+    align-self: center;
+    flex-wrap: wrap;
+    font-size: 12px;
+  }
+  .finding-group > svg {
+    align-self: center;
+    grid-area: 1/3;
+  }
+  .work-filter {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .work-filter > div:first-child {
+    grid-column: auto;
+  }
+  .work-entry .work-person:not(:has(button)) {
+    min-height: auto;
+  }
+  .work-entry .work-deadline,
+  .work-person,
+  .work-due {
+    font-size: 12px;
+  }
+  .work-list .work-meta {
+    gap: 4px 8px;
+  }
+  .work-export > p {
+    display: none;
+  }
+  .work-export {
+    grid-template-areas:
+      'reset download'
+      'feedback feedback';
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 0;
+  }
+  .work-export-note {
+    margin-top: var(--space-2);
+  }
+  .work-export-progress {
+    justify-content: space-between;
+  }
+}
+@container work (max-width: 495px) {
+  .work-filter .relative svg {
+    display: none;
+  }
+  .work-surface .work-filter.queue-filters input[type='search'].desk-field {
+    padding-left: var(--queue-inset);
+  }
+  .work-filter input::placeholder {
+    font-size: 13px;
+  }
+}
+@container work (max-width: 380px) {
+  .work-owner button {
+    padding-inline: 9px;
+  }
+  .work-refresh span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .work-surface .work-refresh {
+    padding-inline: 8px;
+  }
+  .work-surface select.desk-field {
+    padding-inline: 6px;
+  }
+}
+@container work (max-width: 350px) {
+  .finding-group {
+    grid-template-columns: minmax(0, 1fr) 16px;
+  }
+  .finding-group .finding-count {
+    grid-area: auto / 1 / auto / -1;
+    justify-self: start;
+  }
+  .finding-group > svg {
+    grid-column: 2;
+  }
+}
+@container work (max-width: 314px) {
+  .finding-report dl {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 4px;
+  }
+  .finding-report dd:not(:last-child) {
+    margin-bottom: var(--space-2);
+  }
+}
+@container work (max-width: 288px) {
+  .work-surface .work-filter.queue-filters > div:has(> label[for]) {
+    --queue-inset: 6px;
+  }
+  .finding-fields > div:has(> select) {
+    grid-column: 1/-1;
+  }
+  .finding-search .relative svg {
+    display: none;
+  }
+  .work-surface .finding-search.queue-filters input[type='search'].desk-field {
+    padding-left: var(--queue-inset);
+  }
+}
+@media (max-width: 640px), (pointer: coarse) {
+  .work-surface :is(a, label:has(input[type='checkbox'])) {
+    display: inline-flex;
+    min-height: 44px;
+    align-items: center;
+  }
+  .work-surface :is(a, summary, .work-views button) {
+    min-width: 44px;
+  }
+  .work-surface summary {
+    min-height: 44px;
+    line-height: 44px;
+  }
+  .work-surface a.work-name {
+    padding-block: 4px;
+    margin-block: -7px;
+  }
+}

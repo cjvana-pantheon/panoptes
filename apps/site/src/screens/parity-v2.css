@@ -1,0 +1,283 @@
+/* Wave 2 Enterprise Defensive Parity console layouts.
+   Consumes only canonical CSS custom properties from brand.css and parts.css. */
+
+/* Responsive metric & provider readiness card grid */
+.v2-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 12px;
+}
+.v2-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--panel-radius);
+  background: var(--surface);
+}
+.v2-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+}
+.v2-card-title {
+  color: var(--ink);
+  font: 600 14px/1.35 var(--face-body);
+  overflow-wrap: anywhere;
+}
+.v2-card-meta {
+  color: var(--ink-muted);
+  font: 500 12px/1.4 var(--face-data);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.v2-card-body {
+  color: var(--ink-muted);
+  font: 400 13px/1.45 var(--face-body);
+  overflow-wrap: anywhere;
+}
+.v2-card-interactive {
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color var(--hover) var(--ease),
+    background-color var(--hover) var(--ease);
+}
+.v2-card-interactive:hover {
+  border-color: var(--ink-4);
+  background: var(--ink-2);
+}
+.v2-card-interactive[aria-pressed='true'] {
+  border-color: var(--signal);
+  background: var(--ink-2);
+}
+
+/* Defensive-only / honest boundary callout */
+.v2-callout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-left: 2px solid var(--ink-4);
+  border-radius: var(--control-radius);
+  background: var(--surface);
+  color: var(--ink-muted);
+  font: 400 13px/1.5 var(--face-body);
+}
+.v2-callout[data-tone='warn'] {
+  border-left-color: var(--status-warn);
+}
+.v2-callout[data-tone='stop'] {
+  border-left-color: var(--status-stop);
+}
+.v2-callout[data-tone='go'] {
+  border-left-color: var(--status-go);
+}
+.v2-callout[data-tone='signal'] {
+  border-left-color: var(--signal);
+}
+
+/* CNSA 2.0 / NIST FIPS 203-205 milestone strip */
+.pqc-timeline {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px;
+}
+.pqc-milestone {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-top: 2px solid var(--ink-4);
+  border-radius: var(--control-radius);
+  background: var(--ink-0);
+}
+.pqc-milestone[data-tone='go'] {
+  border-top-color: var(--status-go);
+}
+.pqc-milestone[data-tone='warn'] {
+  border-top-color: var(--status-warn);
+}
+.pqc-milestone[data-tone='stop'] {
+  border-top-color: var(--status-stop);
+}
+.pqc-milestone-year {
+  color: var(--ink);
+  font: 500 15px/1.2 var(--face-data);
+  font-variant-numeric: tabular-nums;
+}
+
+/* MITRE ATT&CK interactive detection coverage matrix */
+.mitre-scroll {
+  overflow-x: auto;
+  padding-bottom: 4px;
+  scrollbar-width: thin;
+}
+.mitre-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 12px;
+  min-width: 0;
+}
+.mitre-tactic {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--control-radius);
+  background: var(--ink-0);
+}
+.mitre-tactic-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+}
+.mitre-tactic-name {
+  color: var(--ink);
+  font: 600 13px/1.3 var(--face-body);
+}
+.mitre-technique-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mitre-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid var(--ink-3);
+  border-left: 3px solid var(--ink-4);
+  border-radius: var(--control-radius);
+  background: var(--surface);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color var(--hover) var(--ease),
+    border-color var(--hover) var(--ease);
+}
+.mitre-cell:hover {
+  background: var(--ink-2);
+  border-color: var(--ink-4);
+}
+.mitre-cell[data-coverage='covered'] {
+  border-left-color: var(--status-go);
+}
+.mitre-cell[data-coverage='partial'] {
+  border-left-color: var(--status-warn);
+}
+.mitre-cell[data-coverage='blind_spot'] {
+  border-left-color: var(--status-stop);
+}
+.mitre-cell[aria-pressed='true'] {
+  background: var(--ink-2);
+  border-color: var(--signal);
+  box-shadow: inset 0 0 0 1px var(--signal);
+}
+.mitre-cell-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.mitre-cell-id {
+  color: var(--ink-muted);
+  font: 500 11px/1.2 var(--face-data);
+}
+.mitre-cell-title {
+  color: var(--ink);
+  font: 500 12px/1.35 var(--face-body);
+  overflow-wrap: anywhere;
+}
+
+/* STRIDE 6-category defensive matrix */
+.stride-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+}
+.stride-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--control-radius);
+  background: var(--ink-0);
+}
+
+/* SLA & readiness progress bar */
+.sla-bar {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--ink-3);
+  overflow: hidden;
+}
+.sla-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--status-go);
+}
+.sla-fill[data-tone='warn'] {
+  background: var(--status-warn);
+}
+.sla-fill[data-tone='stop'] {
+  background: var(--status-stop);
+}
+.sla-fill[data-tone='neutral'] {
+  background: var(--ink-fg-3);
+}
+
+/* Multi-LLM provider selector cards */
+.llm-provider-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 10px;
+}
+
+/* Right-hand SBOM / CBOM drawer layout */
+.drawer-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+  padding: 16px;
+  overflow-y: auto;
+}
+
+@media (forced-colors: active) {
+  .mitre-cell[aria-pressed='true'],
+  .v2-card-interactive[aria-pressed='true'] {
+    outline: 2px solid Highlight;
+  }
+  .sla-fill {
+    background: Highlight;
+  }
+}
+
+@media (max-width: 639.98px) {
+  .v2-card,
+  .stride-card,
+  .mitre-tactic {
+    padding: 12px;
+  }
+}

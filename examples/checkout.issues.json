@@ -1,0 +1,20 @@
+{
+  "format": "issues-v1",
+  "tool": "Checkout review",
+  "issues": [
+    {
+      "rule": "order-retention",
+      "path": "src/orders.ts",
+      "line": 23,
+      "severity": "high",
+      "fingerprint": "order-retention"
+    },
+    {
+      "rule": "receipt-owner",
+      "path": "src/receipts.ts",
+      "line": 51,
+      "severity": "medium",
+      "fingerprint": "receipt-owner"
+    }
+  ]
+}

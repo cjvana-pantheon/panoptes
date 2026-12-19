@@ -1,0 +1,371 @@
+{
+  "id": "soc2",
+  "name": "SOC 2 Trust Services Criteria",
+  "version": "2017 (with 2022 Points of Focus)",
+  "url": "https://www.aicpa-cima.com/resources/download/2017-trust-services-criteria-with-revised-points-of-focus-2022",
+  "description": "AICPA Trust Services Criteria covering Security (CC1-CC9), Availability (A1), and Confidentiality (C1) mapped to Panoptes defensive posture, code, cloud, and detection telemetry.",
+  "controls": [
+    {
+      "id": "CC1.1",
+      "title": "Commitment to integrity, ethical values, and defensive governance",
+      "category": "CC1 Control Environment",
+      "description": "Organizational governance policies, access boundaries, and security accountability are defined and enforced.",
+      "desk_control_id": "ID.AM-02",
+      "evidence_types": ["desk_control", "findings"],
+      "mappings": [{ "rule_prefix": "governance:", "finding_source": "posture" }]
+    },
+    {
+      "id": "CC1.2",
+      "title": "Board and security leadership oversight of control effectiveness",
+      "category": "CC1 Control Environment",
+      "description": "Periodic security posture reviews and audit attestation workflows maintain oversight.",
+      "desk_control_id": "CA-7",
+      "evidence_types": ["desk_control", "findings"],
+      "mappings": [{ "rule_prefix": "pentest:audit", "finding_source": "pentest" }]
+    },
+    {
+      "id": "CC1.3",
+      "title": "Organizational structure, reporting lines, and least-privilege roles",
+      "category": "CC1 Control Environment",
+      "description": "Administrative and cloud IAM roles enforce separation of duties and bounded privileges.",
+      "desk_control_id": null,
+      "evidence_types": ["findings", "posture_checks"],
+      "posture_engines": ["cspm", "kspm"],
+      "mappings": [
+        { "rule_prefix": "cspm:aws:iam_admin", "finding_source": "cloud_posture" },
+        { "rule_prefix": "cspm:gcp:iam_admin", "finding_source": "cloud_posture" },
+        { "rule_prefix": "cspm:azure:rbac_owner", "finding_source": "cloud_posture" },
+        { "rule_prefix": "kspm:rbac_wildcard", "finding_source": "cloud_posture" }
+      ]
+    },
+    {
+      "id": "CC2.1",
+      "title": "Quality security information and asset inventory accuracy",
+      "category": "CC2 Communication and Information",
+      "description": "Repositories, software bills of materials, and cloud resources are continuously inventoried.",
+      "desk_control_id": "ID.AM-02",
+      "evidence_types": ["sbom", "desk_control", "findings"],
+      "mappings": [{ "rule_prefix": "discovery:", "finding_source": "posture" }]
+    },
+    {
+      "id": "CC2.2",
+      "title": "Internal communication of security findings and remediation SLAs",
+      "category": "CC2 Communication and Information",
+      "description": "Security issues, pentest findings, and overdue SLA alerts are communicated to responsible owners.",
+      "desk_control_id": "ID.RA-06",
+      "evidence_types": ["desk_control", "findings"],
+      "mappings": [{ "rule_prefix": "pentest:", "finding_source": "pentest" }]
+    },
+    {
+      "id": "CC3.1",
+      "title": "Risk assessment objectives and threat identification",
+      "category": "CC3 Risk Assessment",
+      "description": "Systemic software, supply-chain, and architectural threats are evaluated continuously.",
+      "desk_control_id": "ID.RA-06",
+      "evidence_types": ["findings", "desk_control"],
+      "mappings": [
+        { "rule_prefix": "supply:", "finding_source": "scanner" },
+        { "rule_prefix": "eol:", "finding_source": "scanner" }
+      ]
+    },
+    {
+      "id": "CC3.2",
+      "title": "Identification and analysis of vulnerabilities and attack paths",
+      "category": "CC3 Risk Assessment",
+      "description": "Known exploited vulnerabilities, static analysis findings, and pentest results are triaged by impact.",
+      "desk_control_id": "ID.RA-06",
+      "evidence_types": ["findings"],
+      "mappings": [
+        { "rule_prefix": "osv:", "finding_source": "intel" },
+        { "rule_prefix": "trivy_vuln:", "finding_source": null }
+      ]
+    },
+    {
+      "id": "CC3.3",
+      "title": "Fraud and insider misuse monitoring",
+      "category": "CC3 Risk Assessment",
+      "description": "Anomalous privilege escalations, bulk data exports, and rapid deletions are detected.",
+      "desk_control_id": "DE.CM-09",
+      "evidence_types": ["detections", "findings"],
+      "detection_keys": ["role_then_export", "rapid_deletions", "repeated_exports"],
+      "mappings": [
+        { "rule_prefix": "detection:role_then_export", "finding_source": "detection" },
+        { "rule_prefix": "detection:rapid_deletions", "finding_source": "detection" }
+      ]
+    },
+    {
+      "id": "CC3.4",
+      "title": "Identification of significant infrastructure and integration changes",
+      "category": "CC3 Risk Assessment",
+      "description": "Scheduled database jobs, provider integrations, and live posture drift are monitored.",
+      "desk_control_id": "CM-8",
+      "evidence_types": ["detections", "findings"],
+      "detection_keys": ["cron_job_modified", "integration_change", "live_catalog_posture_drift"],
+      "mappings": [
+        { "rule_prefix": "detection:cron_job_modified", "finding_source": "detection" },
+        { "rule_prefix": "detection:integration_change", "finding_source": "detection" }
+      ]
+    },
+    {
+      "id": "CC4.1",
+      "title": "Ongoing and separate control evaluations",
+      "category": "CC4 Monitoring Activities",
+      "description": "Automated posture checks and periodic pentests verify control operation.",
+      "desk_control_id": "CA-7",
+      "evidence_types": ["posture_checks", "findings", "desk_control"],
+      "posture_engines": ["cspm", "kspm", "host_cis", "trivy_config"],
+      "mappings": [
+        { "rule_prefix": "trivy_config:", "finding_source": null },
+        { "rule_prefix": "host_cis:", "finding_source": "cloud_posture" }
+      ]
+    },
+    {
+      "id": "CC4.2",
+      "title": "Remediation of identified control deficiencies",
+      "category": "CC4 Monitoring Activities",
+      "description": "Deficiencies found by audits and continuous scanning are tracked to verified closure.",
+      "desk_control_id": "SI-2",
+      "evidence_types": ["findings", "desk_control"],
+      "mappings": [{ "rule_prefix": "pentest:retest", "finding_source": "pentest" }]
+    },
+    {
+      "id": "CC5.1",
+      "title": "Selection and development of automated control activities",
+      "category": "CC5 Control Activities",
+      "description": "Security policies are codified across CI/CD workflows, containers, and IaC templates.",
+      "desk_control_id": null,
+      "evidence_types": ["findings", "posture_checks"],
+      "posture_engines": ["trivy_config", "kspm"],
+      "mappings": [
+        { "rule_prefix": "zizmor:", "finding_source": null },
+        { "rule_prefix": "actionlint:", "finding_source": null },
+        { "rule_prefix": "kspm:", "finding_source": "cloud_posture" }
+      ]
+    },
+    {
+      "id": "CC5.2",
+      "title": "General technology controls over infrastructure and AI guardrails",
+      "category": "CC5 Control Activities",
+      "description": "Runtime hosts, cloud services, and AI/MCP endpoints enforce hardened security controls.",
+      "desk_control_id": null,
+      "evidence_types": ["posture_checks", "findings"],
+      "posture_engines": ["owasp_llm_mcp", "host_cis"],
+      "mappings": [
+        { "rule_prefix": "owasp_llm:", "finding_source": "posture" },
+        { "rule_prefix": "mcp_guard:", "finding_source": "posture" }
+      ]
+    },
+    {
+      "id": "CC6.1",
+      "title": "Logical access security and least privilege",
+      "category": "CC6 Logical and Physical Access Controls",
+      "description": "Database row-level security, cloud IAM, edge function auth, and access gateways restrict logical access.",
+      "desk_control_id": "DE.CM-09",
+      "evidence_types": ["findings", "posture_checks", "desk_control"],
+      "posture_engines": ["cspm", "kspm"],
+      "mappings": [
+        { "rule_prefix": "ciem:", "finding_source": "posture" },
+        { "rule_prefix": "probe:", "finding_source": "posture" },
+        { "rule_prefix": "hosted_drift:cloudflare_access", "finding_source": "posture" },
+        { "rule_prefix": "hosted_drift:supabase_auth", "finding_source": "posture" },
+        { "rule_prefix": "cspm:aws:iam", "finding_source": "cloud_posture" },
+        { "rule_prefix": "cspm:gcp:iam", "finding_source": "cloud_posture" },
+        { "rule_prefix": "cspm:azure:iam", "finding_source": "cloud_posture" }
+      ]
+    },
+    {
+      "id": "CC6.2",
+      "title": "Credential hygiene and secret protection",
+      "category": "CC6 Logical and Physical Access Controls",
+      "description": "Secrets, API keys, and credentials are prevented from entering code repositories or plaintext storage.",
+      "desk_control_id": "ID.RA-06",
+      "evidence_types": ["findings", "desk_control"],
+      "mappings": [
+        { "rule_prefix": "gitleaks:", "finding_source": null },
+        { "rule_prefix": "kingfisher:", "finding_source": null },
+        { "rule_prefix": "trivy_secret:", "finding_source": null },
+        { "rule_prefix": "history:", "finding_source": "scanner" },
+        { "rule_prefix": "dspm:exposed_credentials", "finding_source": "posture" },
+        { "rule_prefix": "dspm:plaintext_credentials", "finding_source": "posture" }
+      ]
+    },
+    {
+      "id": "CC6.3",
+      "title": "Role provisioning, modification, and revocation",
+      "category": "CC6 Logical and Physical Access Controls",
+      "description": "Account invitations, membership changes, and access removals are continuously monitored.",
+      "desk_control_id": "DE.CM-09",
+      "evidence_types": ["detections", "findings"],
+      "detection_keys": ["member_changes", "membership_loss", "invitation_volume"],
+      "mappings": [
+        { "rule_prefix": "detection:member_changes", "finding_source": "detection" },
+        { "rule_prefix": "detection:membership_loss", "finding_source": "detection" },
+        { "rule_prefix": "detection:invitation_volume", "finding_source": "detection" }
+      ]
+    },
+    {
+      "id": "CC6.6",
+      "title": "Boundary protection and browser security headers",
+      "category": "CC6 Logical and Physical Access Controls",
+      "description": "External network boundaries, security groups, TLS endpoints, and HTTP security headers are enforced.",
+      "desk_control_id": "SI-2",
+      "evidence_types": ["findings", "posture_checks", "pqc_tls"],
+      "posture_engines": ["cspm", "host_cis"],
+      "mappings": [
+        { "rule_prefix": "hosted_drift:missing_csp", "finding_source": "posture" },
+        { "rule_prefix": "hosted_drift:header_drift", "finding_source": "posture" },
+        { "rule_prefix": "crawl:", "finding_source": "posture" },
+        { "rule_prefix": "surface:", "finding_source": null },
+        { "rule_prefix": "nuclei_passive:", "finding_source": null },
+        { "rule_prefix": "cspm:aws:sg", "finding_source": "cloud_posture" },
+        { "rule_prefix": "cspm:gcp:firewall", "finding_source": "cloud_posture" },
+        { "rule_prefix": "cspm:azure:nsg", "finding_source": "cloud_posture" }
+      ]
+    },
+    {
+      "id": "CC6.7",
+      "title": "Sensitive data classification and transmission integrity",
+      "category": "CC6 Logical and Physical Access Controls",
+      "description": "Sensitive data stores, webhook signatures, and modern cryptography protect data in transit and at rest.",
+      "desk_control_id": "ID.AM-02",
+      "evidence_types": ["findings", "pqc_assets", "pqc_tls", "desk_control"],
+      "mappings": [
+        { "rule_prefix": "dspm:", "finding_source": "posture" },
+        { "rule_prefix": "hosted_drift:stripe_webhooks", "finding_source": "posture" },
+        { "rule_prefix": "pqc:", "finding_source": "pqc" },
+        { "rule_prefix": "pqc_tls:", "finding_source": "pqc" }
+      ]
+    },
+    {
+      "id": "CC6.8",
+      "title": "Prevention and detection of malicious packages and unauthorized code",
+      "category": "CC6 Logical and Physical Access Controls",
+      "description": "Third-party dependencies, container workloads, and build actions are checked for malicious or tampered software.",
+      "desk_control_id": "SI-2",
+      "evidence_types": ["findings", "sbom"],
+      "mappings": [
+        { "rule_prefix": "panoptes:", "finding_source": "scanner" },
+        { "rule_prefix": "supply:", "finding_source": null }
+      ]
+    },
+    {
+      "id": "CC7.1",
+      "title": "Continuous vulnerability and drift monitoring",
+      "category": "CC7 System Operations",
+      "description": "Static code analysis, dependency advisories, deep audits, and configuration drift checks run continuously.",
+      "desk_control_id": "CA-7",
+      "evidence_types": ["findings", "posture_checks"],
+      "posture_engines": ["cspm", "kspm", "host_cis", "trivy_config"],
+      "mappings": [
+        { "rule_prefix": "opengrep:", "finding_source": null },
+        { "rule_prefix": "dependabot:", "finding_source": null },
+        { "rule_prefix": "intel:", "finding_source": null },
+        { "rule_prefix": "deep_audit:", "finding_source": null },
+        { "rule_prefix": "drift:", "finding_source": null },
+        { "rule_prefix": "osv:", "finding_source": null },
+        { "rule_prefix": "trivy_vuln:", "finding_source": null }
+      ]
+    },
+    {
+      "id": "CC7.2",
+      "title": "Anomaly detection and security event monitoring",
+      "category": "CC7 System Operations",
+      "description": "Active detection rules monitor authentication anomalies, share probing, API key abuse, and data exfiltration.",
+      "desk_control_id": "DE.CM-09",
+      "evidence_types": ["detections", "findings"],
+      "detection_keys": [
+        "agent_key_anomaly_burst",
+        "share_token_probing",
+        "unfamiliar_region",
+        "webhook_failure_burst",
+        "large_reads",
+        "sharing_volume"
+      ],
+      "mappings": [{ "rule_prefix": "detection:", "finding_source": "detection" }]
+    },
+    {
+      "id": "CC7.3",
+      "title": "Evaluation of security events to determine incidents",
+      "category": "CC7 System Operations",
+      "description": "High-priority alerts and correlated signals are triaged into structured cases.",
+      "desk_control_id": "RS.MA-02",
+      "evidence_types": ["detections", "desk_control"],
+      "detection_keys": ["review_priority"],
+      "mappings": [{ "rule_prefix": "detection:review_priority", "finding_source": "detection" }]
+    },
+    {
+      "id": "CC7.4",
+      "title": "Incident response execution and containment review",
+      "category": "CC7 System Operations",
+      "description": "Approved response playbooks and documented incident timelines guide containment and recovery.",
+      "desk_control_id": "IR-4",
+      "evidence_types": ["desk_control"],
+      "mappings": []
+    },
+    {
+      "id": "CC8.1",
+      "title": "Change management and branch protection",
+      "category": "CC8 Change Management",
+      "description": "Repository branch protections, CI workflow hygiene, and deployment velocity controls govern software changes.",
+      "desk_control_id": "CM-8",
+      "evidence_types": ["findings", "desk_control", "detections"],
+      "detection_keys": ["deployment_frequency"],
+      "mappings": [
+        { "rule_prefix": "github:", "finding_source": "posture" },
+        { "rule_prefix": "hosted_drift:github_branch_protection", "finding_source": "posture" },
+        { "rule_prefix": "inventory:", "finding_source": "posture" },
+        { "rule_prefix": "zizmor:", "finding_source": null },
+        { "rule_prefix": "actionlint:", "finding_source": null }
+      ]
+    },
+    {
+      "id": "CC9.1",
+      "title": "Risk mitigation for business disruption and operational dependencies",
+      "category": "CC9 Risk Mitigation",
+      "description": "End-of-life runtimes, container images, and cloud workload availability risks are identified.",
+      "desk_control_id": "CP-9",
+      "evidence_types": ["findings", "desk_control"],
+      "mappings": [
+        { "rule_prefix": "eol:", "finding_source": null },
+        { "rule_prefix": "cspm:aws:backup", "finding_source": "cloud_posture" }
+      ]
+    },
+    {
+      "id": "CC9.2",
+      "title": "Vendor, third-party package, and external integration risk management",
+      "category": "CC9 Risk Mitigation",
+      "description": "Third-party libraries, SBOMs, SaaS provider integrations, and external pentest findings are assessed.",
+      "desk_control_id": "CM-8",
+      "evidence_types": ["sbom", "findings", "desk_control"],
+      "mappings": [
+        { "rule_prefix": "supply:", "finding_source": null },
+        { "rule_prefix": "desktop_feeds:", "finding_source": null }
+      ]
+    },
+    {
+      "id": "A1.2",
+      "title": "Backup verification, recovery readiness, and retention hygiene",
+      "category": "A1 Availability",
+      "description": "Backups and activity retention policies are verified to support recovery objectives.",
+      "desk_control_id": "RC.RP-03",
+      "evidence_types": ["desk_control"],
+      "mappings": []
+    },
+    {
+      "id": "C1.1",
+      "title": "Identification and protection of confidential information",
+      "category": "C1 Confidentiality",
+      "description": "Confidential, PII, and financial data stores are classified, encrypted, and restricted from public exposure.",
+      "desk_control_id": "ID.AM-02",
+      "evidence_types": ["findings", "posture_checks"],
+      "posture_engines": ["cspm"],
+      "mappings": [
+        { "rule_prefix": "cspm:aws:s3_public", "finding_source": "cloud_posture" },
+        { "rule_prefix": "cspm:gcp:gcs_public", "finding_source": "cloud_posture" },
+        { "rule_prefix": "cspm:azure:blob_public", "finding_source": "cloud_posture" },
+        { "rule_prefix": "ciem:public_storage_bucket", "finding_source": "posture" },
+        { "rule_prefix": "ciem:unbounded_public_share", "finding_source": "posture" }
+      ]
+    }
+  ]
+}

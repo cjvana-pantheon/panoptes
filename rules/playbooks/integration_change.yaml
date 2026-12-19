@@ -1,0 +1,11 @@
+key: integration_change
+version: 1
+title: Integration changes review
+trigger: alert
+steps:
+  - kind: gather
+  - kind: checklist
+    tasks:
+      - Compare the recorded change with the release notes.
+      - Confirm the integration owner reviewed the change.
+  - kind: analysis

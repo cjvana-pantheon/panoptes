@@ -1,0 +1,54 @@
+# Panoptes handbook
+
+Use this desk to trace a CI report to a service owner, coordinate an incident and document a release decision. Start with a fictional report in a local installation. Keep work records inside approved systems.
+
+## Start here
+
+| You need to                     | Start with                                                                                                                                 | Verify                                                               |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------- |
+| Open a new workspace            | [Setup](setup.md) and [access](access.md)                                                                                                  | Sign in with a new link and confirm the role in your account menu.   |
+| Read what to do next            | [Rundown, trends and reports](reports.md) and [work queues](workflow.md)                                                                   | Check the selected UTC day against the daily totals.                 |
+| Try a report                    | [First report](first-report.md)                                                                                                            | Match the receipt to the workspace, branch and commit.               |
+| Read team notices               | [Inbox](inbox.md)                                                                                                                          | Check the unread count on this page before marking the page read.    |
+| Review an incident              | [Incident guide](incidents.md)                                                                                                             | Confirm the case, owner, evidence window and current status.         |
+| Follow a shared package         | [Workspace inventory](workspaces.md) and [services](services.md)                                                                           | Check the latest inventory for each workspace.                       |
+| Run or support the installation | [Operator runbook](operations-runbook.md)                                                                                                  | Check the API, worker, backups and required feeds.                   |
+| Connect a client                | [Integration guide](api.md) and [agent guide](agents.md)                                                                                   | Read the operations available to the caller before making a request. |
+| Change this product             | [Development](../CONTRIBUTING.md), [AGENTS.md](../AGENTS.md), [CLAUDE.md](../CLAUDE.md) and [agent engineering handbook](agents/README.md) | Update both human and agent references and exercise the change.      |
+
+## Work by responsibility
+
+### Review changes
+
+1. Preview [CI reports](report-intake.md) and check the source coordinates before import.
+2. Review affected packages in [Workspaces](workspaces.md). Use [Services](services.md) to check team ownership.
+3. Assign [work, deadlines and exceptions](workflow.md). Make a [handoff](sharing.md) when another team owns the change.
+4. Check the [release decision](releases.md) for the exact commit. Review the evidence if the check is incomplete.
+
+### Handle incidents
+
+- Start with [Alerts and Cases](incidents.md). Verify the source and the state of the [timeline](timeline.md).
+- Inspect [activity](activity.md), ask [event questions](event-questions.md) and reuse [saved views](views.md).
+- Coordinate [playbooks](playbooks.md), [response approvals](responses.md) and [notifications](inbox.md).
+- Set personal [Codex limits](investigations.md) before requesting a draft. If a settings reply goes missing, [check the saved values](investigations.md#check-a-draft-that-is-still-running) before editing again. A reviewer owns the conclusion.
+
+### Operate the service
+
+- [Sign in to the shared desk](shared-access.md) with Cloudflare Access, check both accounts, connect private clients and recover a service.
+
+- [Check a request in the API log](operations-runbook.md#inspect-a-failure-privately) to distinguish a canceled read from a failed service call.
+- [Recreate both Compose services](operations-runbook.md#change-usage-sharing) after changing analytics settings. Open **Usage sharing** in the account menu to read the browser status. When an API request carries several measurements, count each one. Review [usage sharing](usage.md), the installation settings, [delivery limits](usage.md#delivery-limits-and-verification) and [internal dashboards](usage.md#read-the-dashboards).
+- Manage [access and permissions](access.md), [configuration](configuration.md), [upgrades](setup.md), [automatic GHCR updates](auto-updates.md), [routine checks](operations-runbook.md) and [recovery](recovery.md).
+- [Read Netlify publications and saved Dependabot alerts](provider-sync.md) with the Mac reader. Check the account, repository, status and timestamp before acting.
+- Read [Model provider](models.md) and **Settings -> Models & budget** before letting the installation call a language model with its own key. It is off by default, capped per day and month up to 100 dollars, shown in the top-bar spend meter, and can be turned off in one click.
+- [Add the optional repository scanner](scanning.md) and review **Inventory** (Assets, Repositories & scans, Domains & hosts, Images, Attack paths) and **Code** (Pull requests, Advisories & supply, Deep audit) to inspect scanned codebases, graph paths, SBOMs and advisories. Every scanner engine starts off.
+- Read [Deep security audit](deep-audit.md) before enabling budgeted model-assisted code and PR diff reviews powered by the vendored `cloudflare/security-audit-skill`. It stays off until both `PANOPTES_SCANNER_DEEP_AUDIT_ENABLED` and `model_settings.enabled` are turned on.
+- Connect [read-only providers](providers.md) or [OpenTelemetry](telemetry.md). Check optional destinations and [data handling](../SECURITY.md).
+- Review [governance](governance.md), [control evidence](controls.md) (including SOC 2, ISO 27001, OWASP ASVS and CIS framework coverage), **AI posture**, **Access & data** (CIEM and DSPM), **Hosted drift & sources**, plain-language **Search**, and [reports](reports.md). Record the scope and limitations of evidence before circulating it.
+
+### Build and automate
+
+- See [private Actions runners](runners.md) for image builds, verification, Dependabot, rotation and recovery. The [development guide](../CONTRIBUTING.md) explains browser test setup and how to repeat a phone check.
+- Read the [agent operating guide](agents.md) and [REST and MCP contracts](api.md). The [operation index](operations.md) summarizes scope and access. The [machine reference](operations.json) describes inputs and outputs.
+- Use the [brand and copy guide](BRAND_GUIDE.md) for wording and identity and the [design guide](DESIGN_GUIDE.md) for the console and accessibility.
+- See the [repository overview](../README.md) for setup commands and the [MIT License](../LICENSE) for licensing terms.

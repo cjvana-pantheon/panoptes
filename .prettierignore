@@ -1,0 +1,5 @@
+pnpm-lock.yaml
+# Parser fixtures keep the layout of the real files they stand for.
+apps/scanner/src/inventory/fixtures/
+# Vendored upstream prompts and scripts are pinned byte-for-byte by SHA-256.
+vendor/cloudflare-security-audit-skill/

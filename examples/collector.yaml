@@ -1,0 +1,28 @@
+# Use a dedicated pipeline for structured activity only.
+# Keep credentials in the collector's environment or a secret manager.
+receivers:
+  otlp/activity:
+    protocols:
+      http:
+        endpoint: 127.0.0.1:4318
+
+processors:
+  batch/activity:
+    send_batch_size: 100
+    send_batch_max_size: 100
+    timeout: 2s
+
+exporters:
+  otlp_http/desk:
+    logs_endpoint: ${env:DESK_LOGS_URL}
+    headers:
+      Authorization: 'Bearer ${env:DESK_LOGS_TOKEN}'
+    encoding: json
+    compression: gzip
+
+service:
+  pipelines:
+    logs/activity:
+      receivers: [otlp/activity]
+      processors: [batch/activity]
+      exporters: [otlp_http/desk]

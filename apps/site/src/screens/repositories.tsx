@@ -1,0 +1,1336 @@
+// Repositories & scans (repos.list/add/remove/pause/status/discovered, scans.list/launch/get).
+// Manage watched git repositories, inspect per-branch sync coverage, review discovered GitHub
+// repositories, and launch or inspect scanner jobs.
+import {
+  ArrowClockwise,
+  DownloadSimple,
+  Eye,
+  Pause,
+  Play,
+  Plus,
+  Trash,
+  X,
+} from '@phosphor-icons/react';
+import { type FormEvent, type ReactNode, useId, useState } from 'react';
+import { z } from 'zod';
+import { pageOf } from '../api.js';
+import { label } from '../enums.js';
+import { countsShown, duration, formatTime, prettyJson } from '../format.js';
+import { useLoad } from '../load.js';
+import {
+  Button,
+  DataCell,
+  Dialog,
+  ErrorNotice,
+  Field,
+  INPUT,
+  Mark,
+  Pager,
+  ScreenHeader,
+  TD,
+  TH,
+  TableFrame,
+  TableState,
+  Text,
+  useApp,
+} from '../ui.js';
+import { outside, useAction } from './workflow-ui.js';
+import {
+  KpiStrip,
+  StatusPill,
+  type Tone,
+  downloadTextFile,
+  loadAllRepos,
+  onSelectableRowKeyDown,
+} from './parity-ui.js';
+import {
+  PARITY_V2_CAPABILITIES,
+  type SbomSnapshotSummary,
+  type ScannerEngineStatusItem,
+  isCapabilityNotWired,
+  launchedScanJobsSchema,
+  sbomSnapshotDetailSchema,
+  sbomSnapshotsListSchema,
+  scannerEnginesStatusSchema,
+} from './parity-v2-api.js';
+import './parity.css';
+import './parity-v2.css';
+
+export interface ScannerEngineCatalogEntry {
+  engine: string;
+  label: string;
+  version: string;
+  license: string;
+  role: string;
+  envFlag: string;
+  optInNote?: string;
+}
+
+/** Canonical 10-engine Panoptes defensive scanner suite (9 pinned OSS binaries + Native PQC). */
+export const TEN_SCANNER_ENGINES: readonly ScannerEngineCatalogEntry[] = [
+  {
+    engine: 'opengrep',
+    label: 'OpenGrep',
+    version: '2.2.0',
+    license: 'LGPL-2.1',
+    role: 'SAST across 86 rules (12 rulepacks)',
+    envFlag: 'PANOPTES_SCANNER_CODE_ENABLED',
+  },
+  {
+    engine: 'gitleaks',
+    label: 'Gitleaks',
+    version: '8.30.1',
+    license: 'MIT',
+    role: 'Repository and history secret detection',
+    envFlag: 'PANOPTES_SCANNER_CODE_ENABLED',
+  },
+  {
+    engine: 'kingfisher',
+    label: 'Kingfisher',
+    version: '2.23.0',
+    license: 'Apache-2.0',
+    role: 'Offline secret detection (--no-validate default)',
+    envFlag: 'PANOPTES_SCANNER_KINGFISHER_ENABLED',
+  },
+  {
+    engine: 'trivy',
+    label: 'Trivy',
+    version: '0.77.0',
+    license: 'Apache-2.0',
+    role: 'IaC config (Terraform/K8s/Docker) & lockfile CVEs',
+    envFlag: 'PANOPTES_SCANNER_TRIVY_ENABLED',
+  },
+  {
+    engine: 'syft',
+    label: 'Syft',
+    version: '1.58.0',
+    license: 'Apache-2.0',
+    role: 'CycloneDX 1.7 and SPDX 2.3 SBOM generation',
+    envFlag: 'PANOPTES_SCANNER_SYFT_ENABLED',
+  },
+  {
+    engine: 'osv',
+    label: 'OSV-Scanner',
+    version: '2.8.0',
+    license: 'Apache-2.0',
+    role: 'Lockfile and SBOM vulnerability matching',
+    envFlag: 'PANOPTES_SCANNER_OSV_ENABLED',
+  },
+  {
+    engine: 'zizmor',
+    label: 'Zizmor',
+    version: '1.33.1',
+    license: 'MIT',
+    role: 'Offline GitHub Actions workflow security audit',
+    envFlag: 'PANOPTES_SCANNER_ZIZMOR_ENABLED',
+  },
+  {
+    engine: 'actionlint',
+    label: 'Actionlint',
+    version: '1.7.12',
+    license: 'MIT',
+    role: 'GitHub Actions workflow syntax and shell checks',
+    envFlag: 'PANOPTES_SCANNER_ACTIONLINT_ENABLED',
+  },
+  {
+    engine: 'nuclei_passive',
+    label: 'Nuclei (Passive opt-in)',
+    version: '3.11.1',
+    license: 'MIT',
+    role: 'Strictly passive TLS/DNS/headers checks (off by default)',
+    envFlag: 'PANOPTES_SCANNER_NUCLEI_PASSIVE_ENABLED',
+    optInNote: 'Requires explicit host allowlist; exploit/intrusive tags stripped.',
+  },
+  {
+    engine: 'pqc',
+    label: 'Native PQC Engine',
+    version: '1.0.0',
+    license: 'MIT',
+    role: 'CBOM crypto inventory & TLS 1.3 X25519MLKEM768 probes',
+    envFlag: 'PANOPTES_SCANNER_PQC_ENABLED',
+  },
+];
+
+/** Merges server-reported scanner statuses with the canonical 10-engine catalog, never showing disabled engines as pass. */
+export function mergeScannerEngines(
+  reported: readonly ScannerEngineStatusItem[] | null | undefined
+): (ScannerEngineCatalogEntry & {
+  enabled: boolean;
+  status: 'pass' | 'warn' | 'fail' | 'not_run';
+  lastRunAt: string | null;
+})[] {
+  const byKey = new Map((reported ?? []).map((item) => [item.engine, item]));
+  return TEN_SCANNER_ENGINES.map((spec) => {
+    const live = byKey.get(spec.engine);
+    const enabled = live?.enabled ?? false;
+    const status = !enabled ? 'not_run' : (live?.status ?? 'not_run');
+    return {
+      ...spec,
+      version: live?.version ?? spec.version,
+      license: live?.license ?? spec.license,
+      enabled,
+      status,
+      lastRunAt: live?.last_run_at ?? null,
+    };
+  });
+}
+
+function engineTone(status: 'pass' | 'warn' | 'fail' | 'not_run'): Tone {
+  if (status === 'pass') return 'go';
+  if (status === 'warn') return 'warn';
+  if (status === 'fail') return 'stop';
+  return 'neutral';
+}
+
+function sbomFormatLabel(format: SbomSnapshotSummary['format']): string {
+  if (format === 'cyclonedx_1_7') return 'CycloneDX 1.7';
+  if (format === 'spdx_2_3') return 'SPDX 2.3';
+  return 'CBOM CycloneDX 1.7';
+}
+
+export const LAUNCH_KINDS = [
+  'all',
+  'inventory',
+  'code',
+  'intel',
+  'dependabot',
+  'supply',
+  'images',
+  'addresses',
+  'pulls',
+  'history',
+  'ciem',
+  'dspm',
+  'surface',
+  'hosts',
+  'hosted_drift',
+  'probe',
+  'crawl',
+  'liveness',
+  'discovery',
+  'activity',
+  'catalog',
+] as const;
+
+export const DESK_WIDE_SCAN_KINDS: ReadonlySet<string> = new Set([
+  'surface',
+  'hosts',
+  'hosted_drift',
+  'crawl',
+  'discovery',
+  'activity',
+  'catalog',
+  'addresses',
+  'liveness',
+]);
+
+export function isDeskWideScanKind(kind: string): boolean {
+  return DESK_WIDE_SCAN_KINDS.has(kind);
+}
+
+export const repoSchema = z.object({
+  id: z.guid(),
+  name: z.string(),
+  url: z.string(),
+  branches: z.array(z.string()),
+  enabled: z.boolean(),
+  sync_state: outside,
+  scan_state: outside,
+  created_at: z.string(),
+  updated_at: z.string(),
+});
+
+const repoStatusSchema = z.object({
+  items: z.array(
+    z.object({
+      name: z.string(),
+      enabled: z.boolean(),
+      branches: z.array(
+        z.object({
+          branch: z.string(),
+          sync: z.record(z.string(), z.unknown()).nullable().optional(),
+          coverage: z.record(z.string(), z.unknown()).nullable().optional(),
+        })
+      ),
+    })
+  ),
+});
+
+const discoveredSchema = z.object({
+  owners: z.array(
+    z.object({
+      owner: outside,
+      checked_at: z.string(),
+      outcome: z.string(),
+      not_run_class: z.string().nullable(),
+      seen: z.int().nullable(),
+    })
+  ),
+  items: z.array(
+    z.object({
+      full_name: outside,
+      owner: outside,
+      name: outside,
+      visibility: z.string().nullable(),
+      archived: z.boolean(),
+      default_branch: outside.nullable(),
+      pushed_at: z.string().nullable(),
+      url: outside.nullable(),
+      seen_at: z.string(),
+      gone: z.boolean(),
+      watched_as: z.string().nullable(),
+      suggested_name: z.string().nullable(),
+    })
+  ),
+});
+
+const scanJobSchema = z.object({
+  id: z.guid(),
+  kind: z.string(),
+  state: z.string(),
+  repo: z.string().nullable(),
+  branch: z.string().nullable(),
+  domain: z.string().nullable(),
+  attempts: z.int(),
+  created_at: z.string(),
+  started_at: z.string().nullable(),
+  finished_at: z.string().nullable(),
+  counts: z.record(z.string(), z.unknown()),
+  error: outside.nullable(),
+});
+
+const scanDetailSchema = scanJobSchema.extend({
+  result: outside.nullable(),
+});
+
+const launchResultSchema = z.object({
+  repos: z.int(),
+  jobs: z.array(
+    z.object({ id: z.guid(), kind: z.string(), state: z.string(), deduplicated: z.boolean() })
+  ),
+});
+
+type View = 'repos' | 'scans' | 'engines' | 'sbom' | 'discovered';
+
+export function RepositoriesScreen(): ReactNode {
+  const { api, account, analytics } = useApp();
+  const isAdmin = account.role === 'admin';
+  const [view, setView] = useState<View>('repos');
+  const [drawerSbomId, setDrawerSbomId] = useState<string | null>(null);
+  const [sbomFormatFilter, setSbomFormatFilter] = useState('');
+  const sbomFormatFilterId = useId();
+
+  // Add repo form state
+  const [addOpen, setAddOpen] = useState(false);
+  const [repoName, setRepoName] = useState('');
+  const [repoUrl, setRepoUrl] = useState('');
+  const [repoBranches, setRepoBranches] = useState('main');
+  const [removeTarget, setRemoveTarget] = useState<string | null>(null);
+
+  // Launch scan form state
+  const [launchRepo, setLaunchRepo] = useState('');
+  const [launchKind, setLaunchKind] = useState<(typeof LAUNCH_KINDS)[number]>('all');
+  const [scanStateFilter, setScanStateFilter] = useState('');
+  const [scanCursors, setScanCursors] = useState<string[]>([]);
+  const [selectedScanId, setSelectedScanId] = useState<string | null>(null);
+
+  const nameId = useId();
+  const urlId = useId();
+  const branchesId = useId();
+  const launchRepoId = useId();
+  const launchKindId = useId();
+  const scanStateId = useId();
+
+  const action = useAction();
+  const addAction = useAction();
+  const removeAction = useAction();
+
+  const repos = useLoad(async () => {
+    const items = await loadAllRepos(api, repoSchema);
+    const names = items.map((r) => r.name);
+    const statusItems: z.output<typeof repoStatusSchema>['items'] = [];
+    for (let i = 0; i < names.length; i += 100) {
+      const chunk = names.slice(i, i + 100);
+      const res = await api
+        .call('repos.status', { names: chunk }, repoStatusSchema)
+        .catch(() => null);
+      if (res) statusItems.push(...res.items);
+    }
+    return { items, status: statusItems.length > 0 ? { items: statusItems } : null };
+  }, account.id);
+
+  const scanCursor = scanCursors.at(-1);
+  const scanQuery = {
+    ...(scanStateFilter ? { state: scanStateFilter } : {}),
+    ...(scanCursor ? { cursor: scanCursor } : {}),
+    limit: 25,
+  };
+  const scans = useLoad(
+    () => api.call('scans.list', scanQuery, pageOf(scanJobSchema)),
+    JSON.stringify(scanQuery),
+    { enabled: view === 'scans' }
+  );
+
+  const scanDetail = useLoad(
+    () =>
+      selectedScanId
+        ? api.call('scans.get', { id: selectedScanId }, scanDetailSchema)
+        : Promise.resolve(null),
+    selectedScanId ?? '',
+    { enabled: view === 'scans' && selectedScanId !== null }
+  );
+
+  const discovered = useLoad(() => api.call('repos.discovered', {}, discoveredSchema), account.id);
+  const enginesLoad = useLoad(
+    () => api.call(PARITY_V2_CAPABILITIES.scannerEnginesStatus, {}, scannerEnginesStatusSchema),
+    account.id
+  );
+  const sbomsLoad = useLoad(
+    () =>
+      api.call(
+        PARITY_V2_CAPABILITIES.sbomSnapshotsList,
+        { limit: 100, ...(sbomFormatFilter ? { format: sbomFormatFilter } : {}) },
+        sbomSnapshotsListSchema
+      ),
+    `${account.id}:${sbomFormatFilter}`,
+    { enabled: view === 'sbom' }
+  );
+  const sbomDetailLoad = useLoad(
+    () =>
+      drawerSbomId
+        ? api.call(
+            PARITY_V2_CAPABILITIES.sbomSnapshotGet,
+            { id: drawerSbomId },
+            sbomSnapshotDetailSchema
+          )
+        : Promise.resolve(null),
+    drawerSbomId ?? '',
+    { enabled: drawerSbomId !== null }
+  );
+
+  const mergedEngines = mergeScannerEngines(enginesLoad.data?.engines);
+  const enabledEnginesCount = mergedEngines.filter((e) => e.enabled).length;
+  const sboms = sbomsLoad.data?.items ?? [];
+  const sbomsNotWired = isCapabilityNotWired(sbomsLoad.error);
+  const enginesNotWired = isCapabilityNotWired(enginesLoad.error);
+
+  const repoList = repos.data?.items ?? [];
+  const activeRepos = repoList.filter((r) => r.enabled);
+  const statusMap = new Map(repos.data?.status?.items.map((s) => [s.name, s]) ?? []);
+  const activeCount = activeRepos.length;
+  const pausedCount = repoList.length - activeCount;
+  const deskWideLaunch = isDeskWideScanKind(launchKind);
+  const effectiveLaunchRepo =
+    !deskWideLaunch && activeRepos.some((r) => r.name === launchRepo) ? launchRepo : '';
+
+  function openAddDialog(): void {
+    addAction.reset();
+    setAddOpen(true);
+  }
+
+  function closeAddDialog(): void {
+    if (addAction.busy) return;
+    addAction.reset();
+    setAddOpen(false);
+  }
+
+  function openRemoveDialog(name: string): void {
+    removeAction.reset();
+    setRemoveTarget(name);
+  }
+
+  function closeRemoveDialog(): void {
+    if (removeAction.busy) return;
+    removeAction.reset();
+    setRemoveTarget(null);
+  }
+
+  function addRepo(event: FormEvent): void {
+    event.preventDefault();
+    const name = repoName.trim();
+    const url = repoUrl.trim();
+    const branches = repoBranches
+      .split(',')
+      .map((b) => b.trim())
+      .filter(Boolean);
+    if (!name || !url) return;
+    addAction.run(async () => {
+      await api.call(
+        'repos.add',
+        { name, url, ...(branches.length > 0 ? { branches } : {}) },
+        repoSchema.extend({ created: z.boolean() })
+      );
+      setAddOpen(false);
+      setRepoName('');
+      setRepoUrl('');
+      setRepoBranches('main');
+      repos.reload();
+      action.announce(`Watching ${name}.`);
+    });
+  }
+
+  function togglePause(name: string, currentlyEnabled: boolean): void {
+    action.run(async () => {
+      await api.call('repos.pause', { name, paused: currentlyEnabled }, repoSchema);
+      repos.reload();
+      return currentlyEnabled ? `Paused ${name}.` : `Resumed ${name}.`;
+    });
+  }
+
+  function confirmRemove(name: string): void {
+    removeAction.run(async () => {
+      await api.call(
+        'repos.remove',
+        { name },
+        z.object({ name: z.string(), inventory_items: z.int() })
+      );
+      setRemoveTarget(null);
+      repos.reload();
+      action.announce(`Removed ${name}.`);
+    });
+  }
+
+  function launchScan(event: FormEvent): void {
+    event.preventDefault();
+    action.run(async () => {
+      const res = await api.call(
+        'scans.launch',
+        {
+          kind: launchKind,
+          ...(!deskWideLaunch && effectiveLaunchRepo ? { repo: effectiveLaunchRepo } : {}),
+        },
+        launchResultSchema
+      );
+      scans.reload();
+      return `Queued ${res.jobs.length} scan ${res.jobs.length === 1 ? 'job' : 'jobs'}.`;
+    });
+  }
+
+  return (
+    <div className="parity-page">
+      <ScreenHeader title="Repositories & scans">
+        <Button
+          onClick={() => {
+            repos.reload();
+            enginesLoad.reload();
+            if (view === 'scans') scans.reload();
+            if (view === 'sbom') sbomsLoad.reload();
+            if (view === 'discovered') discovered.reload();
+          }}
+          busy={repos.loading}
+        >
+          <ArrowClockwise size={16} aria-hidden="true" />
+          Refresh
+        </Button>
+        {isAdmin ? (
+          <Button variant="primary" onClick={openAddDialog}>
+            <Plus size={16} aria-hidden="true" />
+            Add repository
+          </Button>
+        ) : null}
+      </ScreenHeader>
+
+      {action.feedback}
+
+      <KpiStrip
+        label="Repository summary"
+        items={[
+          { term: 'Watched', value: repoList.length },
+          { term: 'Active', value: activeCount, tone: activeCount > 0 ? 'go' : 'neutral' },
+          { term: 'Paused', value: pausedCount, tone: pausedCount > 0 ? 'warn' : 'neutral' },
+          {
+            term: 'Scanner engines',
+            value: enginesNotWired
+              ? `0 / ${TEN_SCANNER_ENGINES.length}`
+              : `${enabledEnginesCount} / ${TEN_SCANNER_ENGINES.length}`,
+            tone: enabledEnginesCount > 0 ? 'go' : 'neutral',
+          },
+          { term: 'Discovered', value: discovered.data?.items.length ?? '-' },
+        ]}
+      />
+
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="parity-segments" role="group" aria-label="Repositories views">
+          <button type="button" aria-pressed={view === 'repos'} onClick={() => setView('repos')}>
+            Watched repositories
+          </button>
+          <button type="button" aria-pressed={view === 'scans'} onClick={() => setView('scans')}>
+            Scans queue
+          </button>
+          <button
+            type="button"
+            aria-pressed={view === 'engines'}
+            onClick={() => setView('engines')}
+          >
+            Scanner engines (10)
+          </button>
+          <button type="button" aria-pressed={view === 'sbom'} onClick={() => setView('sbom')}>
+            SBOM &amp; CBOM
+          </button>
+          <button
+            type="button"
+            aria-pressed={view === 'discovered'}
+            onClick={() => setView('discovered')}
+          >
+            Discovered on GitHub
+          </button>
+        </div>
+      </div>
+
+      {view === 'repos' ? (
+        <section className="parity-panel" aria-label="Watched repositories">
+          <TableFrame label="Watched repositories">
+            <thead>
+              <tr>
+                <th scope="col" className={TH}>
+                  Repository
+                </th>
+                <th scope="col" className={TH}>
+                  Branches
+                </th>
+                <th scope="col" className={TH}>
+                  State
+                </th>
+                <th scope="col" className={TH}>
+                  Updated
+                </th>
+                {isAdmin ? (
+                  <th scope="col" className={TH}>
+                    Actions
+                  </th>
+                ) : null}
+              </tr>
+            </thead>
+            <tbody className="ph-no-capture">
+              <TableState
+                columns={isAdmin ? 5 : 4}
+                loading={repos.loading && repos.data === null}
+                error={
+                  repos.error ? (
+                    <ErrorNotice
+                      code={repos.error}
+                      surface="page"
+                      capability="repos.list"
+                      analytics={analytics}
+                    />
+                  ) : null
+                }
+                empty={!repos.loading && repoList.length === 0}
+                emptyText="No repositories are watched yet. Add a repository to enable scanner engines."
+              />
+              {repoList.map((repo) => {
+                const st = statusMap.get(repo.name);
+                return (
+                  <tr key={repo.id}>
+                    <DataCell label="Repository" className={TD}>
+                      <div className="font-mono text-xs font-medium text-ink">{repo.name}</div>
+                      <div className="text-xs text-muted">{repo.url}</div>
+                    </DataCell>
+                    <DataCell label="Branches" className={TD + ' font-mono text-xs'}>
+                      {repo.branches.join(', ')}
+                      {st && st.branches.length > 0 ? (
+                        <div className="mt-1 text-muted">
+                          {st.branches.length} {st.branches.length === 1 ? 'branch' : 'branches'}{' '}
+                          tracked
+                        </div>
+                      ) : null}
+                    </DataCell>
+                    <DataCell label="State" className={TD}>
+                      <StatusPill tone={repo.enabled ? 'go' : 'neutral'} dot>
+                        {repo.enabled ? 'Active' : 'Paused'}
+                      </StatusPill>
+                    </DataCell>
+                    <DataCell label="Updated" className={TD + ' whitespace-nowrap text-xs'}>
+                      {formatTime(repo.updated_at)}
+                    </DataCell>
+                    {isAdmin ? (
+                      <DataCell label="Actions" className={TD}>
+                        <div className="flex flex-wrap gap-1.5">
+                          <Button
+                            busy={action.busy}
+                            onClick={() => togglePause(repo.name, repo.enabled)}
+                          >
+                            {repo.enabled ? (
+                              <>
+                                <Pause size={14} aria-hidden="true" />
+                                Pause
+                              </>
+                            ) : (
+                              <>
+                                <Play size={14} aria-hidden="true" />
+                                Resume
+                              </>
+                            )}
+                          </Button>
+                          <Button
+                            variant="danger"
+                            onClick={() => openRemoveDialog(repo.name)}
+                            aria-label={'Remove ' + repo.name}
+                          >
+                            <Trash size={14} aria-hidden="true" />
+                            Remove
+                          </Button>
+                        </div>
+                      </DataCell>
+                    ) : null}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </TableFrame>
+        </section>
+      ) : null}
+
+      {view === 'scans' ? (
+        <div className="flex flex-col gap-4">
+          {isAdmin ? (
+            <section className="parity-panel" aria-label="Launch a scan">
+              <h2>Launch scan job</h2>
+              <form className="parity-filters" onSubmit={launchScan}>
+                <div className="parity-field">
+                  <Field label="Scan kind" htmlFor={launchKindId}>
+                    <select
+                      id={launchKindId}
+                      className={INPUT}
+                      value={launchKind}
+                      onChange={(e) => {
+                        const next = e.target.value as (typeof LAUNCH_KINDS)[number];
+                        setLaunchKind(next);
+                        if (isDeskWideScanKind(next)) setLaunchRepo('');
+                      }}
+                    >
+                      {LAUNCH_KINDS.map((k) => (
+                        <option key={k} value={k}>
+                          {label(k)}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                </div>
+                <div className="parity-field-wide">
+                  <Field
+                    label="Repository (optional)"
+                    htmlFor={launchRepoId}
+                    {...(deskWideLaunch
+                      ? { hint: 'Desk-wide scan kinds run across the whole installation.' }
+                      : {})}
+                  >
+                    <select
+                      id={launchRepoId}
+                      className={INPUT}
+                      disabled={deskWideLaunch}
+                      value={effectiveLaunchRepo}
+                      onChange={(e) => setLaunchRepo(e.target.value)}
+                    >
+                      <option value="">
+                        {deskWideLaunch
+                          ? 'Desk-wide (not repo-scoped)'
+                          : 'All enabled repositories'}
+                      </option>
+                      {activeRepos.map((r) => (
+                        <option key={r.id} value={r.name}>
+                          {r.name}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                </div>
+                <Button type="submit" variant="primary" busy={action.busy} busyLabel="Queueing...">
+                  <Play size={16} aria-hidden="true" />
+                  Launch scan
+                </Button>
+              </form>
+            </section>
+          ) : null}
+
+          <div className="parity-split">
+            <section className="parity-panel" aria-label="Scanner jobs">
+              <div className="parity-panel-head">
+                <h2>Recent scan jobs</h2>
+                <div className="parity-field" style={{ maxWidth: 180 }}>
+                  <Field label="State" htmlFor={scanStateId}>
+                    <select
+                      id={scanStateId}
+                      className={INPUT}
+                      value={scanStateFilter}
+                      onChange={(e) => {
+                        setScanStateFilter(e.target.value);
+                        setScanCursors([]);
+                      }}
+                    >
+                      <option value="">All states</option>
+                      {['queued', 'claimed', 'done', 'failed'].map((s) => (
+                        <option key={s} value={s}>
+                          {label(s)}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                </div>
+              </div>
+
+              <TableFrame label="Scan jobs">
+                <thead>
+                  <tr>
+                    <th scope="col" className={TH}>
+                      Job
+                    </th>
+                    <th scope="col" className={TH}>
+                      Target
+                    </th>
+                    <th scope="col" className={TH}>
+                      State
+                    </th>
+                    <th scope="col" className={TH}>
+                      Created
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="ph-no-capture">
+                  <TableState
+                    columns={4}
+                    loading={scans.loading && scans.data === null}
+                    error={
+                      scans.error ? (
+                        <ErrorNotice
+                          code={scans.error}
+                          surface="page"
+                          capability="scans.list"
+                          analytics={analytics}
+                        />
+                      ) : null
+                    }
+                    empty={!scans.loading && (scans.data?.items.length ?? 0) === 0}
+                    emptyText="No scan jobs recorded yet."
+                  />
+                  {(scans.data?.items ?? []).map((job) => (
+                    <tr
+                      key={job.id}
+                      className="parity-row-clickable"
+                      tabIndex={0}
+                      aria-selected={selectedScanId === job.id}
+                      onClick={() => setSelectedScanId(job.id)}
+                      onKeyDown={(e) => onSelectableRowKeyDown(e, () => setSelectedScanId(job.id))}
+                    >
+                      <DataCell label="Job" className={TD + ' font-mono text-xs'}>
+                        {job.kind}
+                      </DataCell>
+                      <DataCell label="Target" className={TD + ' font-mono text-xs text-muted'}>
+                        {job.repo ?? job.domain ?? 'All'}
+                        {job.branch ? '@' + job.branch : ''}
+                      </DataCell>
+                      <DataCell label="State" className={TD}>
+                        <Mark value={job.state} />
+                      </DataCell>
+                      <DataCell label="Created" className={TD + ' whitespace-nowrap text-xs'}>
+                        {formatTime(job.created_at)}
+                      </DataCell>
+                    </tr>
+                  ))}
+                </tbody>
+              </TableFrame>
+              <Pager
+                canPrevious={scanCursors.length > 0}
+                canNext={scans.data?.next_cursor !== null && scans.data?.next_cursor !== undefined}
+                busy={scans.loading}
+                onPrevious={() => setScanCursors((prev) => prev.slice(0, -1))}
+                onNext={() => {
+                  const next = scans.data?.next_cursor;
+                  if (next) setScanCursors((prev) => [...prev, next]);
+                }}
+              />
+            </section>
+
+            <aside className="parity-panel" aria-label="Scan job details">
+              <h2>Scan details</h2>
+              {selectedScanId === null ? (
+                <p className="text-sm text-muted">
+                  Select a scan job to inspect its timing, counts, error or output summary.
+                </p>
+              ) : scanDetail.loading && !scanDetail.data ? (
+                <p className="text-sm text-muted" role="status">
+                  Loading job...
+                </p>
+              ) : scanDetail.error ? (
+                <ErrorNotice
+                  code={scanDetail.error}
+                  surface="page"
+                  capability="scans.get"
+                  analytics={analytics}
+                />
+              ) : scanDetail.data ? (
+                <div className="flex flex-col gap-3 text-sm ph-no-capture">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-xs">{scanDetail.data.kind}</span>
+                    <Mark value={scanDetail.data.state} />
+                    {scanDetail.data.started_at && scanDetail.data.finished_at ? (
+                      <span className="font-mono text-xs text-muted">
+                        {duration(scanDetail.data.started_at, scanDetail.data.finished_at)}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {countsShown(
+                      Object.fromEntries(
+                        Object.entries(scanDetail.data.counts).filter(
+                          (entry): entry is [string, number] => typeof entry[1] === 'number'
+                        )
+                      )
+                    ).map(([k, v]) => (
+                      <StatusPill key={k}>
+                        {k}: {v}
+                      </StatusPill>
+                    ))}
+                  </div>
+                  {scanDetail.data.error ? (
+                    <p role="alert" className="text-danger">
+                      <Text value={scanDetail.data.error} />
+                    </p>
+                  ) : null}
+                  {scanDetail.data.result ? (
+                    <pre className="parity-pre">{prettyJson(scanDetail.data.result.text)}</pre>
+                  ) : null}
+                </div>
+              ) : null}
+            </aside>
+          </div>
+        </div>
+      ) : null}
+
+      {view === 'engines' ? (
+        <section className="parity-panel" aria-label="Ten deterministic scanner engines">
+          <div className="parity-panel-head">
+            <div>
+              <h2>Ten-engine scanner pipeline</h2>
+              <p className="text-xs text-muted">
+                All engines are strictly read-only and disabled by default until opted in on the
+                scanner container. Disabled or unexecuted engines always display Not run.
+              </p>
+            </div>
+            <StatusPill tone={enabledEnginesCount > 0 ? 'go' : 'neutral'} dot>
+              {enabledEnginesCount} of {TEN_SCANNER_ENGINES.length} enabled
+            </StatusPill>
+          </div>
+          {enginesNotWired ? (
+            <div className="v2-callout" data-tone="warn" role="status">
+              <span>
+                Engine telemetry capability is not wired on this API instance yet. All 10 pinned
+                engines are listed below with honest <strong>Not run</strong> status.
+              </span>
+            </div>
+          ) : null}
+          <div className="v2-card-grid">
+            {mergedEngines.map((eng) => (
+              <article key={eng.engine} className="v2-card">
+                <div className="v2-card-head">
+                  <h3 className="v2-card-title">
+                    {eng.label}{' '}
+                    <span className="font-mono text-xs font-normal text-muted">v{eng.version}</span>
+                  </h3>
+                  <StatusPill tone={engineTone(eng.status)} dot>
+                    {eng.status === 'not_run' ? 'Not run' : label(eng.status)}
+                  </StatusPill>
+                </div>
+                <p className="v2-card-body">{eng.role}</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <StatusPill tone={eng.enabled ? 'go' : 'neutral'}>
+                    {eng.enabled ? 'Enabled' : 'Disabled'}
+                  </StatusPill>
+                  <StatusPill>{eng.license}</StatusPill>
+                </div>
+                <p className="font-mono text-xs text-muted">{eng.envFlag}</p>
+                {eng.optInNote ? <p className="text-xs text-muted">{eng.optInNote}</p> : null}
+                <p className="font-mono text-xs text-muted">
+                  {eng.lastRunAt ? `Last run ${formatTime(eng.lastRunAt)}` : 'No completed run yet'}
+                </p>
+              </article>
+            ))}
+          </div>
+        </section>
+      ) : null}
+
+      {view === 'sbom' ? (
+        <section className="parity-panel" aria-label="CycloneDX and SPDX SBOM snapshots">
+          <div className="parity-panel-head">
+            <div>
+              <h2>CycloneDX / SPDX SBOM &amp; CBOM snapshots</h2>
+              <p className="text-xs text-muted">
+                Inspect component counts, SHA-256 digests, and download CycloneDX 1.7, SPDX 2.3, or
+                CBOM snapshots generated by Syft and Panoptes PQC.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-end gap-2">
+              <div className="parity-field" style={{ maxWidth: 200 }}>
+                <Field label="Format" htmlFor={sbomFormatFilterId}>
+                  <select
+                    id={sbomFormatFilterId}
+                    className={INPUT}
+                    value={sbomFormatFilter}
+                    onChange={(e) => setSbomFormatFilter(e.target.value)}
+                  >
+                    <option value="">All formats</option>
+                    <option value="cyclonedx_1_7">CycloneDX 1.7</option>
+                    <option value="spdx_2_3">SPDX 2.3</option>
+                    <option value="cbom_cyclonedx_1_7">CBOM CycloneDX 1.7</option>
+                  </select>
+                </Field>
+              </div>
+              {isAdmin ? (
+                <Button
+                  variant="primary"
+                  busy={action.busy}
+                  onClick={() =>
+                    action.run(async () => {
+                      const res = await api.call(
+                        PARITY_V2_CAPABILITIES.sbomGenerateRun,
+                        {},
+                        launchedScanJobsSchema
+                      );
+                      sbomsLoad.reload();
+                      const count = res.jobs.length;
+                      return `Queued ${count} Syft SBOM generation ${count === 1 ? 'job' : 'jobs'}.`;
+                    })
+                  }
+                >
+                  <Play size={15} aria-hidden="true" />
+                  Generate SBOM
+                </Button>
+              ) : null}
+            </div>
+          </div>
+
+          {sbomsNotWired ? (
+            <div className="v2-callout" data-tone="warn" role="status">
+              <span>
+                SBOM snapshot capabilities are not enabled on this API instance yet. Enable Syft to
+                list and download snapshots.
+              </span>
+              <StatusPill tone="neutral">Not run</StatusPill>
+            </div>
+          ) : null}
+
+          <TableFrame label="SBOM and CBOM snapshots">
+            <thead>
+              <tr>
+                <th scope="col" className={TH}>
+                  Target &amp; format
+                </th>
+                <th scope="col" className={TH}>
+                  Generator
+                </th>
+                <th scope="col" className={TH}>
+                  Components
+                </th>
+                <th scope="col" className={TH}>
+                  SHA-256 digest
+                </th>
+                <th scope="col" className={TH}>
+                  Created
+                </th>
+                <th scope="col" className={TH}>
+                  Action
+                </th>
+              </tr>
+            </thead>
+            <tbody className="ph-no-capture">
+              <TableState
+                columns={6}
+                loading={sbomsLoad.loading && sbomsLoad.data === null}
+                error={
+                  sbomsLoad.error && !sbomsNotWired ? (
+                    <ErrorNotice
+                      code={sbomsLoad.error}
+                      surface="page"
+                      capability={PARITY_V2_CAPABILITIES.sbomSnapshotsList}
+                      analytics={analytics}
+                    />
+                  ) : null
+                }
+                empty={!sbomsLoad.loading && sboms.length === 0}
+                emptyText="No CycloneDX, SPDX, or CBOM snapshots stored yet. Enable PANOPTES_SCANNER_SYFT_ENABLED and generate a snapshot."
+              />
+              {sboms.map((snap) => (
+                <tr key={snap.id}>
+                  <DataCell label="Target" className={TD}>
+                    <div className="font-mono text-xs font-medium text-ink">
+                      {snap.image_ref ? (
+                        <Text value={snap.image_ref} />
+                      ) : (
+                        `${snap.repo ?? 'workspace'}${snap.branch ? '@' + snap.branch : ''}`
+                      )}
+                    </div>
+                    <div className="mt-1">
+                      <StatusPill>{sbomFormatLabel(snap.format)}</StatusPill>
+                    </div>
+                  </DataCell>
+                  <DataCell label="Generator" className={TD + ' font-mono text-xs'}>
+                    {snap.generator} v{snap.generator_version}
+                  </DataCell>
+                  <DataCell label="Components" className={TD + ' font-mono text-xs'}>
+                    {snap.component_count}
+                  </DataCell>
+                  <DataCell label="Digest" className={TD + ' font-mono text-xs text-muted'}>
+                    {snap.digest_sha256.slice(0, 16)}...
+                  </DataCell>
+                  <DataCell label="Created" className={TD + ' whitespace-nowrap text-xs'}>
+                    {formatTime(snap.created_at)}
+                  </DataCell>
+                  <DataCell label="Action" className={TD}>
+                    <Button onClick={() => setDrawerSbomId(snap.id)}>
+                      <Eye size={14} aria-hidden="true" />
+                      Inspect &amp; download
+                    </Button>
+                  </DataCell>
+                </tr>
+              ))}
+            </tbody>
+          </TableFrame>
+        </section>
+      ) : null}
+
+      {view === 'discovered' ? (
+        <section className="parity-panel" aria-label="Discovered GitHub repositories">
+          <h2>Discovered repositories</h2>
+          <TableFrame label="Discovered repositories">
+            <thead>
+              <tr>
+                <th scope="col" className={TH}>
+                  Repository
+                </th>
+                <th scope="col" className={TH}>
+                  Visibility
+                </th>
+                <th scope="col" className={TH}>
+                  Status
+                </th>
+                <th scope="col" className={TH}>
+                  Last seen
+                </th>
+                {isAdmin ? (
+                  <th scope="col" className={TH}>
+                    Action
+                  </th>
+                ) : null}
+              </tr>
+            </thead>
+            <tbody className="ph-no-capture">
+              <TableState
+                columns={isAdmin ? 5 : 4}
+                loading={discovered.loading && discovered.data === null}
+                error={
+                  discovered.error ? (
+                    <ErrorNotice
+                      code={discovered.error}
+                      surface="page"
+                      capability="repos.discovered"
+                      analytics={analytics}
+                    />
+                  ) : null
+                }
+                empty={!discovered.loading && (discovered.data?.items.length ?? 0) === 0}
+                emptyText="No GitHub repositories have been discovered yet. Enable the discovery engine in the scanner to list organization repositories."
+              />
+              {(discovered.data?.items ?? []).map((item) => (
+                <tr key={item.full_name.text}>
+                  <DataCell label="Repository" className={TD + ' font-mono text-xs'}>
+                    <Text value={item.full_name} />
+                  </DataCell>
+                  <DataCell label="Visibility" className={TD}>
+                    {item.visibility ? label(item.visibility) : 'Unknown'}
+                    {item.archived ? <> &middot; Archived</> : null}
+                  </DataCell>
+                  <DataCell label="Status" className={TD}>
+                    {item.watched_as ? (
+                      <StatusPill tone="go" dot>
+                        Watched
+                      </StatusPill>
+                    ) : item.gone ? (
+                      <StatusPill>Gone</StatusPill>
+                    ) : (
+                      <StatusPill tone="warn">Unwatched</StatusPill>
+                    )}
+                  </DataCell>
+                  <DataCell label="Last seen" className={TD + ' whitespace-nowrap text-xs'}>
+                    {formatTime(item.seen_at)}
+                  </DataCell>
+                  {isAdmin ? (
+                    <DataCell label="Action" className={TD}>
+                      {!item.watched_as && !item.gone && item.url && item.suggested_name ? (
+                        <Button
+                          busy={action.busy}
+                          onClick={() =>
+                            action.run(async () => {
+                              await api.call(
+                                'repos.add',
+                                {
+                                  name: item.suggested_name ?? item.full_name.text,
+                                  url: item.url?.text ?? '',
+                                  branches: [item.default_branch?.text ?? 'main'],
+                                },
+                                repoSchema.extend({ created: z.boolean() })
+                              );
+                              repos.reload();
+                              discovered.reload();
+                              return 'Added repository to watch list.';
+                            })
+                          }
+                        >
+                          <Plus size={14} aria-hidden="true" />
+                          Watch
+                        </Button>
+                      ) : null}
+                    </DataCell>
+                  ) : null}
+                </tr>
+              ))}
+            </tbody>
+          </TableFrame>
+        </section>
+      ) : null}
+
+      <Dialog
+        open={drawerSbomId !== null}
+        side="right"
+        title="SBOM snapshot viewer"
+        dismissOnBackdrop
+        onClose={() => setDrawerSbomId(null)}
+      >
+        <div className="sheet-bar">
+          <p className="tag-type">SBOM / CBOM viewer</p>
+          <button
+            type="button"
+            className="mast-button"
+            aria-label="Close SBOM drawer"
+            onClick={() => setDrawerSbomId(null)}
+          >
+            <X size={18} aria-hidden="true" />
+          </button>
+        </div>
+        <div className="drawer-body ph-no-capture">
+          {sbomDetailLoad.loading && !sbomDetailLoad.data ? (
+            <p role="status" className="text-sm text-muted">
+              Loading SBOM document...
+            </p>
+          ) : sbomDetailLoad.error ? (
+            <ErrorNotice
+              code={sbomDetailLoad.error}
+              surface="page"
+              capability={PARITY_V2_CAPABILITIES.sbomSnapshotGet}
+              analytics={analytics}
+            />
+          ) : sbomDetailLoad.data ? (
+            <>
+              <div className="flex flex-wrap items-center gap-2">
+                <StatusPill tone="go" dot>
+                  {sbomFormatLabel(sbomDetailLoad.data.format)}
+                </StatusPill>
+                <StatusPill>{sbomDetailLoad.data.component_count} components</StatusPill>
+              </div>
+              <p className="font-mono text-xs text-muted [overflow-wrap:anywhere]">
+                SHA-256: {sbomDetailLoad.data.digest_sha256}
+              </p>
+              <Button
+                variant="primary"
+                onClick={() => {
+                  const detail = sbomDetailLoad.data;
+                  if (!detail) return;
+                  downloadTextFile(
+                    `panoptes-${detail.format}-${detail.id.slice(0, 8)}.json`,
+                    prettyJson(detail.document.text)
+                  );
+                  action.announce(`Downloaded ${sbomFormatLabel(detail.format)} JSON file.`);
+                }}
+              >
+                <DownloadSimple size={16} aria-hidden="true" />
+                Download {sbomFormatLabel(sbomDetailLoad.data.format)} JSON
+              </Button>
+              {sbomDetailLoad.data.license_summary ? (
+                <div>
+                  <p className="tag-type mb-1 text-muted">License summary</p>
+                  <pre className="parity-pre">
+                    {prettyJson(sbomDetailLoad.data.license_summary.text)}
+                  </pre>
+                </div>
+              ) : null}
+              <div>
+                <p className="tag-type mb-1 text-muted">Document preview</p>
+                <pre className="parity-pre">
+                  {prettyJson(sbomDetailLoad.data.document.text).slice(0, 20_000)}
+                </pre>
+              </div>
+            </>
+          ) : null}
+        </div>
+      </Dialog>
+
+      <Dialog open={addOpen} title="Add watched repository" onClose={closeAddDialog}>
+        <form className="flex flex-col gap-3" onSubmit={addRepo}>
+          <Field label="Repository name" htmlFor={nameId} hint="Short slug, e.g. owner/repo">
+            <input
+              id={nameId}
+              className={INPUT + ' ph-no-capture'}
+              required
+              placeholder="acme/app"
+              value={repoName}
+              onChange={(e) => setRepoName(e.target.value)}
+            />
+          </Field>
+          <Field label="Clone URL" htmlFor={urlId} hint="HTTPS URL without credentials">
+            <input
+              id={urlId}
+              className={INPUT + ' ph-no-capture'}
+              required
+              placeholder="https://github.com/acme/app.git"
+              value={repoUrl}
+              onChange={(e) => setRepoUrl(e.target.value)}
+            />
+          </Field>
+          <Field label="Branches" htmlFor={branchesId} hint="Comma-separated branch names">
+            <input
+              id={branchesId}
+              className={INPUT + ' ph-no-capture'}
+              value={repoBranches}
+              onChange={(e) => setRepoBranches(e.target.value)}
+            />
+          </Field>
+          {addAction.feedback}
+          <div className="flex justify-end gap-2 pt-2">
+            <Button disabled={addAction.busy} onClick={closeAddDialog}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" busy={addAction.busy} busyLabel="Adding...">
+              Add repository
+            </Button>
+          </div>
+        </form>
+      </Dialog>
+
+      <Dialog
+        open={removeTarget !== null}
+        title="Remove watched repository"
+        onClose={closeRemoveDialog}
+      >
+        <p className="text-sm text-muted">
+          Stop watching <code className="ph-no-capture text-ink">{removeTarget}</code>? Its cached
+          inventory rows will be removed while existing findings stay on record.
+        </p>
+        {removeAction.feedback}
+        <div className="flex justify-end gap-2">
+          <Button disabled={removeAction.busy} onClick={closeRemoveDialog}>
+            Cancel
+          </Button>
+          <Button
+            variant="danger"
+            busy={removeAction.busy}
+            busyLabel="Removing..."
+            onClick={() => {
+              if (removeTarget) confirmRemove(removeTarget);
+            }}
+          >
+            Remove repository
+          </Button>
+        </div>
+      </Dialog>
+    </div>
+  );
+}

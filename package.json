@@ -1,0 +1,75 @@
+{
+  "name": "panoptes",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "description": "Self-hosted open-source security operations platform: multi-engine code, secret, SBOM, IaC, cloud posture, PQC, attack-path, and AI-assisted investigation desk",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/eventools-io/panoptes.git"
+  },
+  "homepage": "https://github.com/eventools-io/panoptes",
+  "packageManager": "pnpm@12.3.4",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "prepare": "husky",
+    "setup": "node scripts/setup.mjs",
+    "start": "docker compose up -d --build --wait",
+    "stop": "docker compose down",
+    "lint:source": "node --max-old-space-size=4608 node_modules/eslint/bin/eslint.js --max-warnings=0",
+    "lint": "pnpm run lint:source . && prettier --check .",
+    "format": "prettier --write .",
+    "typecheck": "tsc --noEmit && pnpm -r run typecheck",
+    "test": "pnpm -r --workspace-concurrency=2 run test && vitest run",
+    "check": "pnpm lint && pnpm typecheck && pnpm test",
+    "build": "pnpm -r --if-present run build",
+    "e2e": "playwright test -c e2e/operations.config.ts",
+    "test:operations": "pnpm e2e",
+    "admin:create": "tsx --env-file-if-exists=.env scripts/admin-create.ts",
+    "report": "tsx scripts/import-report.ts",
+    "inventory": "tsx scripts/inventory.ts",
+    "providers:build": "esbuild scripts/provider-sync.ts --bundle --platform=node --target=node24 --format=esm --outfile=dist/provider-sync.mjs",
+    "providers:relay:build": "esbuild scripts/provider-relay.ts --bundle --platform=node --target=node24 --format=esm --outfile=dist/provider-relay.mjs",
+    "brand": "node scripts/brand.mjs",
+    "docs:generate": "tsx scripts/reference.ts",
+    "docs:check": "tsx scripts/reference.ts --check && vitest run scripts/documentation.test.ts scripts/reference.test.ts",
+    "guides:print": "node scripts/print-guides.mjs",
+    "investigator": "tsx scripts/investigator.ts",
+    "backup": "node scripts/backup.mjs",
+    "restore": "node scripts/restore.mjs",
+    "autoupdate": "node scripts/autoupdate.mjs",
+    "release:check": "tsx scripts/release-check.ts"
+  },
+  "lint-staged": {
+    "*.{js,mjs,ts,tsx}": [
+      "prettier --write",
+      "pnpm run lint:source"
+    ],
+    "*.{json,css,html,md,yaml,yml}": "prettier --write"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "@commitlint/cli": "^21.3.0",
+    "@commitlint/config-conventional": "^21.3.0",
+    "@eslint/js": "^10.0.1",
+    "@panoptes/capabilities": "workspace:*",
+    "@panoptes/core": "workspace:*",
+    "@panoptes/db": "workspace:*",
+    "@playwright/test": "1.65.2",
+    "@types/node": "catalog:",
+    "esbuild": "^0.28.2",
+    "eslint": "^10.16.0",
+    "husky": "^9.1.7",
+    "lint-staged": "^17.6.3",
+    "marked": "18.4.1",
+    "prettier": "^3.10.2",
+    "tsx": "^4.23.15",
+    "typescript": "catalog:",
+    "typescript-eslint": "^8.74.0",
+    "vitest": "catalog:",
+    "yaml": "2.9.1",
+    "zod": "^4.6.7"
+  }
+}

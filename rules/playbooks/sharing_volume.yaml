@@ -1,0 +1,11 @@
+key: sharing_volume
+version: 1
+title: New shared items review
+trigger: alert
+steps:
+  - kind: gather
+  - kind: checklist
+    tasks:
+      - Check the intended viewers with the data owner.
+      - Record the agreed timing of the next review.
+  - kind: analysis

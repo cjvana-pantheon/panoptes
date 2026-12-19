@@ -1,0 +1,27 @@
+{
+  "name": "@panoptes/capabilities",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./bootstrap": "./src/bootstrap.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@panoptes/analytics": "workspace:*",
+    "@panoptes/core": "workspace:*",
+    "@panoptes/db": "workspace:*",
+    "@panoptes/models": "workspace:*",
+    "zod": "^4.6.7",
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

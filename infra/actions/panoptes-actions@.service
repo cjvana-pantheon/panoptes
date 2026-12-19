@@ -1,0 +1,32 @@
+[Unit]
+Description=Panoptes ephemeral Actions slot %i
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/dev/kvm
+ConditionPathExists=/var/lib/panoptes-actions/current
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 -ESB /usr/local/lib/panoptes-actions/pool.py serve --slot %i
+ExecStopPost=/usr/bin/python3 -ESB /usr/local/lib/panoptes-actions/cleanup.py %i
+# Recreate the entire environment after every job. Slow down repeated failures.
+Restart=always
+RestartSec=500ms
+RestartPreventExitStatus=2
+KillMode=mixed
+TimeoutStopSec=65min
+LimitCORE=0
+UMask=0077
+ProtectSystem=strict
+ReadWritePaths=/var/lib/panoptes-actions/leases
+ProtectHome=read-only
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

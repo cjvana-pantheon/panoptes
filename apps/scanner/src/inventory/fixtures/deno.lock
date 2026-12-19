@@ -1,0 +1,19 @@
+{
+  "version": "5",
+  "specifiers": { "npm:chalk@5": "5.3.0" },
+  "npm": {
+    "chalk@5.3.0": { "integrity": "sha512-x" },
+    "react-dom@18.2.0_react@18.2.0": { "integrity": "sha512-y" }
+  },
+  "jsr": { "@std/path@1.0.8": { "integrity": "abc" } },
+  "redirects": {
+    "https://esm.sh/@supabase/supabase-js@2": "https://esm.sh/@supabase/supabase-js@2.101.1"
+  },
+  "remote": {
+    "https://esm.sh/@supabase/supabase-js@2.101.1": "aaa",
+    "https://esm.sh/@supabase/supabase-js@2.101.1/es2022/supabase-js.mjs": "bbb",
+    "https://esm.sh/@supabase/functions-js@^2.1.5?target=denonext": "ccc",
+    "https://cdn.jsdelivr.net/npm/zod@3.24.1/lib/index.mjs": "ddd",
+    "https://deno.land/std@0.168.0/async/abortable.ts": "eee"
+  }
+}

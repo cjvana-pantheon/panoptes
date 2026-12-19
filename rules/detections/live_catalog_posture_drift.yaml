@@ -1,0 +1,32 @@
+key: 'live_catalog_posture_drift'
+title: 'Live database posture drift'
+description: 'A public table lost row-level security or a security-definer function lacks a pinned search_path live.'
+severity: 'high'
+events:
+  {
+    'actions': ['catalog_rls_disabled', 'catalog_definer_unpinned'],
+    'where': [{ 'field': 'target_id', 'exists': true }],
+  }
+match: { 'single': {} }
+alert: { 'title': 'Live database posture drift ({count} records)', 'subject': ['target'] }
+tests:
+  [
+    {
+      'name': 'Review needed',
+      'expect': 'fire',
+      'events':
+        [
+          {
+            'at': '0s',
+            'action': 'catalog_rls_disabled',
+            'actor': { 'kind': 'system' },
+            'target': { 'kind': 'db_table', 'id': 'public.invoices' },
+          },
+        ],
+    },
+    {
+      'name': 'Ordinary activity',
+      'expect': 'no_fire',
+      'events': [{ 'at': '0s', 'action': 'catalog_rls_disabled', 'actor': { 'kind': 'system' } }],
+    },
+  ]

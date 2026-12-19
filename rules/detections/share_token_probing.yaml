@@ -1,0 +1,46 @@
+key: 'share_token_probing'
+title: 'Share token probing'
+description: 'At least ten missing or rejected share token lookups for one share family in 10 minutes, calibrated to the 10-second miss cap.'
+severity: 'medium'
+events:
+  {
+    'actions': ['share_not_found', 'share_verify_failed'],
+    'where': [{ 'field': 'outcome', 'in': ['failure', 'denied'] }],
+  }
+match: { 'threshold': { 'window': '10m', 'group_by': ['target_kind', 'target_id'], 'count': 10 } }
+alert: { 'title': 'Share token probing ({count} records)', 'subject': ['target'] }
+tests:
+  [
+    {
+      'name': 'Review needed',
+      'expect': 'fire',
+      'events':
+        [
+          {
+            'at': '0s',
+            'action': 'share_not_found',
+            'outcome': 'failure',
+            'actor': { 'kind': 'anonymous' },
+            'target': { 'kind': 'share_family', 'id': 'budget' },
+            'repeat': 10,
+            'every': '15s',
+          },
+        ],
+    },
+    {
+      'name': 'Ordinary activity',
+      'expect': 'no_fire',
+      'events':
+        [
+          {
+            'at': '0s',
+            'action': 'share_not_found',
+            'outcome': 'failure',
+            'actor': { 'kind': 'anonymous' },
+            'target': { 'kind': 'share_family', 'id': 'budget' },
+            'repeat': 9,
+            'every': '15s',
+          },
+        ],
+    },
+  ]

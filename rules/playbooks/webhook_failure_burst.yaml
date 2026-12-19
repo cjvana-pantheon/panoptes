@@ -1,0 +1,15 @@
+key: webhook_failure_burst
+version: 1
+title: Webhook failure burst review
+trigger: alert
+steps:
+  - kind: gather
+  - kind: checklist
+    tasks:
+      - Verify the webhook signing secret and endpoint health for the affected provider.
+      - Separate genuine provider delivery retries from forged requests.
+      - Confirm billing or email event processing caught up cleanly.
+  - kind: analysis
+  - kind: due
+    days: 2
+  - kind: notify

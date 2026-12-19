@@ -1,0 +1,92 @@
+# Panoptes OpenGrep rules for Dockerfiles: piping remote downloads to a shell, running the final
+# image as root, unverified remote ADD URLs, hardcoded secrets in ENV/ARG, and world-writable
+# chmod 777 permissions.
+rules:
+  - id: panoptes-docker-pipe-to-shell
+    languages: [dockerfile]
+    severity: ERROR
+    message: >-
+      A Dockerfile RUN step downloads a remote script with curl or wget and pipes it straight into
+      a shell interpreter without cryptographic integrity verification. A compromised upstream host
+      or MitM can execute arbitrary code during image build.
+    pattern-regex: (?im)^\s*RUN\b[^\n]*(?:\\\n[^\n]*)*\b(curl|wget)\b[^;&\n]*\|\s*(?:sudo\s+)?(?:(?:/usr)?/bin/)?(?:sh|bash|dash|ash|zsh|python3?)\b
+    metadata:
+      cwe: 'CWE-829'
+      owasp: 'A08:2021 - Software and Data Integrity Failures'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Download the release artifact to a file, verify its pinned SHA-256 checksum (or use
+        Dockerfile ADD --checksum=sha256:...), and then run or extract the verified file.
+
+  - id: panoptes-docker-final-user-root
+    languages: [dockerfile]
+    severity: WARNING
+    message: >-
+      The final container stage sets USER root (or UID 0) without dropping back to an unprivileged
+      user. A compromised container process runs as root, increasing container-escape risk.
+    pattern-regex: (?im)^\s*USER\s+(?:root|0)(?::\S+)?[ \t]*(?:#.*)?$(?![\s\S]*^\s*(?:USER|FROM)\s+)
+    metadata:
+      cwe: 'CWE-250'
+      owasp: 'A05:2021 - Security Misconfiguration'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Switch to a dedicated non-root user (for example USER node or USER 65532:65532) at the end
+        of the final runtime stage.
+
+  - id: panoptes-docker-add-remote-url
+    languages: [dockerfile]
+    severity: ERROR
+    message: >-
+      Dockerfile ADD fetches a remote HTTP/HTTPS URL without --checksum verification (or over
+      plaintext http://). Unverified remote fetches break build reproducibility and allow
+      supply-chain tampering.
+    pattern-either:
+      - patterns:
+          - pattern-regex: (?im)^\s*ADD\s+(?:--\S+\s+)*http://\S+
+      - patterns:
+          - pattern-regex: (?im)^\s*ADD\s+(?:(?!.*--checksum=sha256:[0-9a-f]{64})(?:--\S+\s+)*)https://\S+
+    metadata:
+      cwe: 'CWE-494'
+      owasp: 'A08:2021 - Software and Data Integrity Failures'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Use HTTPS with BuildKit ADD --checksum=sha256:<64-hex-digest> https://..., or copy local
+        artifacts with COPY.
+
+  - id: panoptes-docker-secret-in-env-arg
+    languages: [dockerfile]
+    severity: ERROR
+    message: >-
+      A Dockerfile ENV or ARG instruction embeds a hardcoded value for a secret-like variable
+      (SECRET, KEY, PASSWORD, or TOKEN). Values in ENV and ARG persist in image layers and
+      docker history metadata.
+    patterns:
+      - pattern-regex: (?im)^\s*(?:ENV|ARG)\s+[A-Z0-9_]*(?:SECRET|API_KEY|PRIVATE_KEY|ACCESS_KEY|PASSWORD|PASSWD|AUTH_TOKEN|ACCESS_TOKEN|_TOKEN)\s*(=|\s+)\s*["']?[^\s"'$]{4,}["']?
+      - pattern-not-regex: (?im)^\s*(?:ENV|ARG)\s+\S+\s*(=|\s+)\s*["']?(<[^>]+>|changeme|example|placeholder|dummy|none|null|false|true)["']?\s*$
+    metadata:
+      cwe: 'CWE-798'
+      owasp: 'A07:2021 - Identification and Authentication Failures'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Never bake secrets into ENV or ARG defaults. Use BuildKit --mount=type=secret during build
+        and inject runtime secrets via orchestrator secret mounts or runtime environment variables.
+
+  - id: panoptes-docker-chmod-777
+    languages: [dockerfile]
+    severity: WARNING
+    message: >-
+      A Dockerfile RUN step grants world-writable permissions (chmod 777 or a+w/o+w), allowing any
+      user inside the container to tamper with files or executables.
+    pattern-regex: (?im)^\s*RUN\b[^\n]*(?:\\\n[^\n]*)*\bchmod\b[^;&\n]*\s(?:0?777|a\+rwx|a\+w|o\+w)\b
+    metadata:
+      cwe: 'CWE-732'
+      owasp: 'A05:2021 - Security Misconfiguration'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Assign explicit ownership (--chown) and least-privilege modes such as 0755 for binaries,
+        0644 for read-only assets, or 0700 for private writable directories.

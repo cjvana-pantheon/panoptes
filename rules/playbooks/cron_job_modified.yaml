@@ -1,0 +1,14 @@
+key: cron_job_modified
+version: 1
+title: Scheduled database job review
+trigger: alert
+steps:
+  - kind: gather
+  - kind: checklist
+    tasks:
+      - Compare the changed pg_cron job against recent migrations and deployment logs.
+      - Verify the schedule, active state and role match an approved change.
+      - Remove or disable any unapproved scheduled job.
+  - kind: analysis
+  - kind: due
+    days: 2

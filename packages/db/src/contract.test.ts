@@ -1,0 +1,1843 @@
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  DEEP_AUDIT_SKILL_COMMIT,
+  DEEP_AUDIT_SKILL_VERSION,
+  MODEL_HOLD_ERRORS,
+  accountFromRow,
+  sessionFromRow,
+  TABLE_RECORDS,
+} from '@panoptes/core';
+import { describe, expect, it, vi } from 'vitest';
+import { createDb } from './client.js';
+import { migrate, MIGRATIONS_DIR } from './migrate.js';
+import { prepareDatabase } from './runtime.js';
+import {
+  withEmptyTestDb,
+  withRuntimeTestDb,
+  withScannerTestDb,
+  testDatabaseUrl,
+} from './testing.js';
+
+async function temporaryDirectory(run: (directory: string) => Promise<void>) {
+  const directory = await mkdtemp(join(tmpdir(), 'desk-migrations-'));
+  try {
+    await run(directory);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+describe('database contract', () => {
+  it('replays once across concurrent owners and matches every declared table, column and nullability', () =>
+    withEmptyTestDb(async (owner, url) => {
+      const other = createDb(url);
+      try {
+        const plans = await Promise.all([migrate(owner), migrate(other)]);
+        const files = (await readdir(MIGRATIONS_DIR))
+          .filter((name) => name.endsWith('.sql'))
+          .sort();
+        expect(plans).toContainEqual(files);
+        expect(plans).toContainEqual([]);
+        expect(await migrate(owner)).toEqual([]);
+        const rows = await owner<{ table_name: string; column_name: string; nullable: boolean }[]>`
+          select table_name,column_name,is_nullable='YES' as nullable
+          from information_schema.columns join information_schema.tables
+            using(table_catalog,table_schema,table_name)
+          where table_schema='public' and table_type='BASE TABLE'
+            and table_name<>'schema_migrations' order by table_name,column_name`;
+        expect([...new Set(rows.map((r) => r.table_name))].sort()).toEqual(
+          Object.keys(TABLE_RECORDS).sort()
+        );
+        for (const [table, record] of Object.entries(TABLE_RECORDS)) {
+          const fields = rows.filter((r) => r.table_name === table);
+          expect(fields.map((r) => r.column_name).sort(), table).toEqual(
+            Object.keys(record.row.shape).sort()
+          );
+          const shape: Record<string, { safeParse(input: unknown): { success: boolean } }> =
+            record.row.shape;
+          const nullable = Object.entries(shape)
+            .filter(([, s]) => s.safeParse(null).success)
+            .map(([name]) => name)
+            .sort();
+          expect(
+            fields
+              .filter((r) => r.nullable)
+              .map((r) => r.column_name)
+              .sort(),
+            table
+          ).toEqual(nullable);
+        }
+      } finally {
+        await other.end({ timeout: 5 });
+      }
+    }));
+
+  it('rolls back an entire broken release and rejects missing, reordered and modified history', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        await expect(migrate(owner, dir)).rejects.toThrow('No database migrations');
+        const file = (s: string) => join(dir, s + '.sql');
+        const initial = 'create table sample(id integer);';
+        await writeFile(file('0001_sample'), initial);
+        await writeFile(file('0003_data'), 'insert into no_table values(1);');
+        await expect(migrate(owner, dir)).rejects.toThrow('Failed to apply 0003_data.sql');
+        expect(
+          await owner`select to_regclass('sample') as sample,to_regclass('schema_migrations') as ledger`
+        ).toEqual([{ sample: null, ledger: null }]);
+        await writeFile(file('0003_data'), 'insert into sample values(7);');
+        expect(await migrate(owner, dir)).toEqual(['0001_sample.sql', '0003_data.sql']);
+        await writeFile(file('0001_sample'), initial + ' ');
+        await expect(migrate(owner, dir)).rejects.toThrow('installed migration changed');
+        await writeFile(file('0001_sample'), initial);
+        await writeFile(file('0002_late'), 'select 1;');
+        await expect(migrate(owner, dir)).rejects.toThrow('migration order differs');
+        await rm(file('0002_late'));
+        await rm(file('0003_data'));
+        await expect(migrate(owner, dir)).rejects.toThrow('migration order differs');
+        expect(await owner`select id from sample`).toEqual([{ id: 7 }]);
+      });
+    }));
+
+  it('upgrades only original, unambiguous false-positive decisions without reusing a later severity', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        for (const file of await readdir(MIGRATIONS_DIR)) {
+          if (file.endsWith('.sql') && file < '0051_')
+            await writeFile(join(dir, file), await readFile(join(MIGRATIONS_DIR, file)));
+        }
+        await migrate(owner, dir);
+        await owner`insert into assets(kind,key,name) values ('repo','sample','Example')`;
+        await owner`insert into findings(asset_id,fingerprint,source,rule_id,severity,title,status,resolved_at,suppressed_reason)
+       select id, tag,'scanner','example','low','Example','false_positive',now(),'Reviewed'
+        from assets cross join unnest(array['known','rebuilt','missing','ambiguous']) as input(tag)`;
+        await owner`update findings set severity='critical'`;
+        await owner`update report_finding_history h set reconstructed=true from findings f
+       where f.id=h.finding_id and f.fingerprint='rebuilt' and h.transition='false_positive'`;
+        await owner`update findings set resolved_at=resolved_at+interval '1 minute' where fingerprint='missing'`;
+        await owner`insert into report_finding_history(finding_id,transition,at,source,severity,first_seen_at)
+      select id,status,resolved_at,source,severity,first_seen_at from findings where fingerprint='ambiguous'`;
+        const before = await owner`select * from report_finding_history order by id`;
+        await migrate(owner);
+        expect(await owner`select * from report_finding_history order by id`).toEqual(before);
+        expect(
+          await owner`select fingerprint,false_positive_severity from findings
+       where severity='critical' and status='false_positive' order by fingerprint`
+        ).toEqual([
+          { fingerprint: 'ambiguous', false_positive_severity: null },
+          { fingerprint: 'known', false_positive_severity: 'low' },
+          { fingerprint: 'missing', false_positive_severity: null },
+          { fingerprint: 'rebuilt', false_positive_severity: null },
+        ]);
+        await expect(
+          owner`update findings set false_positive_severity='unknown'`
+        ).rejects.toMatchObject({ code: '23514' });
+      });
+    }));
+  it('replaces the ticket projection in place without changing values or privileges', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        const step = '0052_ticket_deadlines.sql';
+        for (const file of await readdir(MIGRATIONS_DIR)) {
+          if (file.endsWith('.sql') && file < '0052_') {
+            await writeFile(join(dir, file), await readFile(join(MIGRATIONS_DIR, file)));
+          }
+        }
+        await migrate(owner, dir);
+        await owner`insert into cases(title,severity,opened_at,written_by_kind)
+          values ('Undated','info',now(),'system'),('Active','medium',now(),'system'),
+            ('Historical','low',now(),'system')`;
+        await owner`insert into assets(kind,key,name) values ('repo','sample','Sample')`;
+        await owner`insert into findings(asset_id,fingerprint,source,rule_id,title,severity,first_seen_at)
+          select id,'item','posture','example','Example','critical',now() from assets`;
+        await owner`insert into workflow_ticket_meta(kind,id,labels,due_days)
+          select kind,id,array['label'],14 from workflow_tickets where title in ('Active','Example')`;
+        await owner`update cases set status='closed',closed_at=now() where title='Historical'`;
+        await owner`update findings set status='fixed',resolved_at=now()`;
+        await owner`update workflow_policy set critical=3,low=1`;
+        // Simulate a legacy resolution with no observed target.
+        await owner`update workflow_ticket_meta set closed_target_at=null where kind='case'`;
+        await owner`create temporary table original_tickets as select * from workflow_tickets`;
+        const relation = () => owner`select oid,relowner,relacl,reloptions from pg_class
+          where oid='workflow_tickets'::regclass`;
+        const definition = () => owner`select pg_get_viewdef('workflow_tickets'::regclass)`;
+        const identity = await relation();
+        const original = await definition();
+        await writeFile(join(dir, step), await readFile(join(MIGRATIONS_DIR, step)));
+        const bad = join(dir, '0053_rollback_test.sql');
+        await writeFile(bad, 'select 1/0');
+        await expect(migrate(owner, dir)).rejects.toThrow('Failed to apply 0053_rollback_test.sql');
+        expect(await definition()).toEqual(original);
+        await rm(bad);
+        expect(await migrate(owner, dir)).toEqual([step]);
+        expect(await migrate(owner, dir)).toEqual([]);
+        expect(await relation()).toEqual(identity);
+        expect(
+          await owner`(select * from original_tickets except all select * from workflow_tickets)
+          union all (select * from workflow_tickets except all select * from original_tickets)`
+        ).toHaveLength(0);
+      });
+    }));
+
+  it('upgrades 0052 with the Dependabot ledger and nullable observation clock atomically', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        const steps = ['0053_dependabot_alerts.sql', '0054_provider_observations.sql'];
+        for (const file of await readdir(MIGRATIONS_DIR)) {
+          if (file.endsWith('.sql') && file < '0053_')
+            await writeFile(join(dir, file), await readFile(join(MIGRATIONS_DIR, file)));
+        }
+        await migrate(owner, dir);
+        await owner`insert into provider_feeds(source,provider,label,configured,created_at,next_attempt_at,
+            collected_through,last_ok_at,commit_sha)
+          values ('provider-netlify-aaaaaaaaaaaaaaaa','netlify','Website',true,now(),now(),now(),now(),repeat('b',40))`;
+        const before = await owner`select * from provider_feeds`;
+        const enable =
+          () => owner`insert into provider_feeds(source,provider,label,created_at,next_attempt_at)
+          values ('provider-dependabot','dependabot','Dependabot',now(),now())`;
+        await expect(enable()).rejects.toMatchObject({ code: '23514' });
+        for (const step of steps)
+          await writeFile(join(dir, step), await readFile(join(MIGRATIONS_DIR, step)));
+        const bad = join(dir, '0055_rollback_test.sql');
+        await writeFile(bad, 'select 1/0');
+        await expect(migrate(owner, dir)).rejects.toThrow('Failed to apply 0055_rollback_test.sql');
+        await expect(enable()).rejects.toMatchObject({ code: '23514' });
+        expect(await owner`select to_regclass('dependabot_alerts') as name`).toEqual([
+          { name: null },
+        ]);
+        expect(await owner`select * from provider_feeds`).toEqual(before);
+        await rm(bad);
+        expect(await migrate(owner, dir)).toEqual(steps);
+        expect(await migrate(owner, dir)).toEqual([]);
+        expect(await owner`select * from provider_feeds`).toEqual(
+          before.map((row) => ({ ...row, last_snapshot_at: null }))
+        );
+        await enable();
+        await expect(owner`insert into provider_feeds(source,provider,label,created_at,next_attempt_at)
+          values ('provider-other','other','Other',now(),now())`).rejects.toMatchObject({
+          code: '23514',
+        });
+      });
+    }));
+
+  it('upgrades 0054 local sessions without exposing the Access binding or revocation clock', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        const step = '0055_access_sessions.sql';
+        for (const name of await readdir(MIGRATIONS_DIR)) {
+          if (name.endsWith('.sql') && name < '0055_')
+            await writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+        }
+        await migrate(owner, dir);
+        await owner`insert into accounts(role,email,display_name)
+          values ('member','operator@example.test','Example')`;
+        await owner`insert into sessions(account_id,token_hash,expires_at)
+          select id,repeat('a',64),now()+interval '1 hour' from accounts`;
+        const [account] = await owner`select * from accounts`;
+        const [session] = await owner`select * from sessions`;
+        await writeFile(join(dir, step), await readFile(join(MIGRATIONS_DIR, step)));
+        const bad = join(dir, '0056_rollback_test.sql');
+        await writeFile(bad, 'select 1/0');
+        await expect(migrate(owner, dir)).rejects.toThrow('Failed to apply 0056_rollback_test.sql');
+        expect(await owner`select * from accounts`).toEqual([account]);
+        expect(await owner`select * from sessions`).toEqual([session]);
+        await rm(bad);
+        expect(await migrate(owner, dir)).toEqual([step]);
+        expect(await migrate(owner, dir)).toEqual([]);
+        expect(await owner`select * from accounts`).toEqual([
+          { ...account, access_valid_after: null },
+        ]);
+        expect(await owner`select * from sessions`).toEqual([
+          { ...session, access_subject_hash: null },
+        ]);
+        await expect(
+          owner`update sessions set access_subject_hash='plain-subject'`
+        ).rejects.toMatchObject({ code: '23514' });
+        const [changed] = await owner`update accounts set access_valid_after=now() returning *`;
+        const [bound] =
+          await owner`update sessions set access_subject_hash=repeat('b',64) returning *`;
+        expect(accountFromRow(changed)).toEqual(account);
+        expect(sessionFromRow(bound)).toEqual(session);
+      });
+    }));
+
+  it('restricts Dependabot alert updates to observation fields on a concrete managed feed', () =>
+    withRuntimeTestDb(async (app) => {
+      const source = 'provider-dependabot-aaaaaaaaaaaaaaaa';
+      await app`insert into provider_feeds(source,provider,label,created_at,next_attempt_at)
+        values (${source},'dependabot','Sample',now(),now()),
+          ('provider-github-aaaaaaaaaaaaaaaa','github','Other',now(),now()),
+          ('provider-dependabot','dependabot','Disabled',now(),now())`;
+      const observation = new Date('2026-02-03T10:00:00Z');
+      await app`update provider_feeds set last_snapshot_at=${observation} where source=${source}`;
+      expect(
+        await app`select last_snapshot_at,collected_through from provider_feeds where source=${source}`
+      ).toEqual([{ last_snapshot_at: observation, collected_through: null }]);
+      const insert = (key: string, state = 'fixed') =>
+        app`insert into dependabot_alerts(source,number,state,package_name,ecosystem,manifest_path,
+            severity,created_at,updated_at,last_seen_at)
+          values (${key},1,${state},'demo','npm','package.json','low',now(),now(),now())`;
+      await expect(insert('provider-dependabot')).rejects.toMatchObject({ code: '23514' });
+      await expect(insert('provider-github-aaaaaaaaaaaaaaaa')).rejects.toMatchObject({
+        code: '23514',
+      });
+      await expect(insert('provider-dependabot-bbbbbbbbbbbbbbbb')).rejects.toMatchObject({
+        code: '23503',
+      });
+      await expect(insert(source, 'open')).rejects.toMatchObject({ code: '23514' });
+      await insert(source);
+      await expect(insert(source)).rejects.toMatchObject({ code: '23505' });
+      await app`update dependabot_alerts set missing=true`;
+      expect(await app`select missing from dependabot_alerts`).toEqual([{ missing: true }]);
+      for (const column of ['source', 'number', 'created_at']) {
+        await expect(
+          app`update dependabot_alerts set ${app(column)}=${app(column)}`
+        ).rejects.toMatchObject({ code: '42501' });
+      }
+      await expect(app`truncate dependabot_alerts`).rejects.toMatchObject({ code: '42501' });
+      await expect(app`delete from dependabot_alerts`).rejects.toMatchObject({ code: '42501' });
+    }));
+
+  it('preserves a dated resolution and pre-existing case evidence through the policy upgrade', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        for (const file of await readdir(MIGRATIONS_DIR)) {
+          if (file.endsWith('.sql') && file < '0032_') {
+            await writeFile(join(dir, file), await readFile(join(MIGRATIONS_DIR, file)));
+          }
+        }
+        await migrate(owner, dir);
+        await owner`insert into assets(kind,key,name) values('repo','demo','Demo')`;
+        await owner`insert into findings(asset_id,fingerprint,source,rule_id,severity,title,status,resolved_at)
+          select id,'item','scanner','example','high','Sample','fixed',now() from assets`;
+        await owner`insert into events(ingest_key,source,actor_kind,at,action,outcome)
+          values('example','app','user',now()-interval '16 months','export','success')`;
+        await owner`insert into cases(title,severity,written_by_kind,evidence)
+          values('Old case','high','system','[{"event_id":1}]')`;
+        await owner`insert into events(ingest_key,source,actor_kind,at,action,outcome)
+          values('linked','app','user',now()-interval '16 months','export','success')`;
+        await owner`insert into hunts(state,started_by_kind,since,until,document,finished_at)
+          values('done','system',now()-interval '17 months',now()-interval '15 months','{}',now()-interval '15 months')`;
+        await owner`insert into hunt_matches(hunt_id,case_id,severity,first_at,last_at,event_count,sample_event_ids)
+          select h.id,c.id,'low',h.since,h.until,1,array[2]::bigint[] from hunts h cross join cases c`;
+        await migrate(owner);
+        expect(
+          await owner`select transition,target_at,reconstructed from report_finding_history order by id`
+        ).toEqual(
+          ['opened', 'fixed'].map((transition) => ({
+            transition,
+            target_at: null,
+            reconstructed: true,
+          }))
+        );
+        expect(await owner`select public.prune_hunts_batch() as removed`).toEqual([{ removed: 1 }]);
+        await owner`select prune_activity_batch()`;
+        expect(await owner`select event_id from report_case_events order by event_id`).toEqual([
+          { event_id: '1' },
+          { event_id: '2' },
+        ]);
+        expect(await owner`select id from events order by id`).toEqual([{ id: '1' }, { id: '2' }]);
+      });
+    }));
+
+  it('allows operational writes but reserves DDL, the ledger, evidence holds and history for the owner', () =>
+    withRuntimeTestDb(async (app, owner) => {
+      expect(await app`select current_user as role`).toEqual([{ role: 'panoptes_app' }]);
+      await app`insert into audit_log(actor_kind,capability,outcome) values('system','example','ok')`;
+      await app`insert into assets(kind,key,name) values('repo','workspace','Workspace')`;
+      await app`update assets set retired_at=now() where key='workspace'`;
+      expect(await app`select count(*)::int as n from assets where retired_at is not null`).toEqual(
+        [{ n: 1 }]
+      );
+      await expect(app`create table additional_data(id int)`).rejects.toMatchObject({
+        code: '42501',
+      });
+      await expect(app`create temporary table scratch(id int)`).rejects.toMatchObject({
+        code: '42501',
+      });
+      await expect(app`update events set ip=null where false`).rejects.toMatchObject({
+        code: '42501',
+      });
+      for (const table of [
+        'accounts',
+        'api_tokens',
+        'assets',
+        'identities',
+        'analysis_items',
+        'jobs',
+        'detections',
+        'case_notes',
+        'finding_comments',
+        'detection_versions',
+        'cases',
+        'alerts',
+        'response_actions',
+        'events',
+        'hunts',
+        'hunt_matches',
+        'findings',
+        'audit_log',
+        'schema_migrations',
+        'report_case_events',
+        'report_retention_runs',
+        'report_finding_history',
+      ]) {
+        await expect(app`delete from ${app(table)} where false`, table).rejects.toMatchObject({
+          code: '42501',
+        });
+      }
+      await expect(app`update report_retention_runs set complete=false`).rejects.toMatchObject({
+        code: '42501',
+      });
+      await expect(
+        app`insert into schema_migrations(name,sha256) values('unknown','unknown')`
+      ).rejects.toMatchObject({ code: '42501' });
+      await expect(app`update audit_log set args='{}'`).rejects.toMatchObject({ code: '42501' });
+      await expect(owner`update audit_log set args='{}'`).rejects.toThrow('append-only');
+      await expect(owner`delete from audit_log`).rejects.toThrow('append-only');
+      await expect(owner`truncate audit_log`).rejects.toThrow('append-only');
+      expect(await app`select capability from audit_log`).toEqual([{ capability: 'example' }]);
+    }));
+
+  it('allows only scoped roles and typed application records', () =>
+    withRuntimeTestDb(async (app) => {
+      await expect(
+        app`insert into assets(kind,key,name) values('invalid','example','Example')`
+      ).rejects.toMatchObject({ code: '23514' });
+      await expect(
+        app`insert into analysis_items(kind,subject_id) values('invalid',gen_random_uuid())`
+      ).rejects.toMatchObject({ code: '23514' });
+      await expect(app`insert into events(ingest_key,source,actor_kind,at,action,outcome)
+        values('sample','example','system',now(),'export','invalid')`).rejects.toMatchObject({
+        code: '23514',
+      });
+      expect(
+        await app`select unique_scopes(array['read','read']) as duplicate,
+        unique_scopes(array['investigate','read']) as valid,unique_scopes(array[null,'read']) as missing`
+      ).toEqual([{ duplicate: false, valid: true, missing: false }]);
+    }));
+
+  it('returns only local reference data when an address matches a documented example range', () =>
+    withRuntimeTestDb(async (app, owner) => {
+      await owner`insert into address_ranges(first_ip,last_ip,country,asn,asn_name)
+        values('192.0.2.0','192.0.2.255','US',64512,'Example')`;
+      await owner`insert into address_sources(source,last_run_at,last_outcome,last_ok_at)
+        values('iptoasn',now(),'ok',now())`;
+      await owner`insert into address_list_entries(source,network,list)
+        values('tor_exit','192.0.2.0/24','tor_exit')`;
+      expect(await app`select * from address_intel('192.0.2.254')`).toEqual([
+        { country: 'US', asn: 64512, asn_name: 'Example', lists: ['tor_exit'], looked: true },
+      ]);
+      expect(await app`select * from address_intel('198.51.100.1')`).toEqual([
+        { country: null, asn: null, asn_name: null, lists: [], looked: true },
+      ]);
+    }));
+
+  it('rejects missing initialization input before changing the database', () =>
+    withEmptyTestDb(async (db) => {
+      await expect(prepareDatabase(db, '')).rejects.toThrow('application password');
+      expect(await db`select to_regclass('schema_migrations') as ledger`).toEqual([
+        { ledger: null },
+      ]);
+    }));
+
+  it('grants direct deletion only to expiring, removable or derived records', () =>
+    withRuntimeTestDb(async (app) => {
+      const rows = await app<{ name: string }[]>`select c.relname as name
+        from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid=c.relnamespace
+        where n.nspname='public' and c.relkind='r' and has_table_privilege(c.oid,'DELETE')
+        order by c.relname`;
+      expect(rows.map((r) => r.name)).toEqual([
+        'activity_state',
+        'address_list_entries',
+        'address_ranges',
+        'alert_sink_secrets',
+        'baselines',
+        'ciem_access_entries',
+        'data_classifications',
+        'domains',
+        'eol_cycles',
+        'graph_target_marks',
+        'identity_risk',
+        'image_refs',
+        'inbox_health',
+        'intel_matches',
+        'inventory_items',
+        'model_provider_secrets',
+        'pqc_crypto_assets',
+        'reference_list_entries',
+        'repos',
+        'saved_event_views',
+        'sessions',
+        'signin_links',
+      ]);
+    }));
+
+  it('upgrades 0055 with model use off, capped and atomic', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        const step = '0056_model_spend.sql';
+        for (const name of await readdir(MIGRATIONS_DIR)) {
+          if (name.endsWith('.sql') && name < '0056_')
+            await writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+        }
+        await migrate(owner, dir);
+        await owner`insert into accounts(role,email,display_name)
+          values ('admin','operator@example.test','Example')`;
+        const accounts = await owner`select * from accounts`;
+        const tables = () => owner`select to_regclass('model_settings') as settings,
+          to_regclass('model_calls') as calls`;
+        await writeFile(join(dir, step), await readFile(join(MIGRATIONS_DIR, step)));
+        const bad = join(dir, '0057_rollback_test.sql');
+        await writeFile(bad, 'select 1/0');
+        await expect(migrate(owner, dir)).rejects.toThrow('Failed to apply 0057_rollback_test.sql');
+        expect(await tables()).toEqual([{ settings: null, calls: null }]);
+        await rm(bad);
+        expect(await migrate(owner, dir)).toEqual([step]);
+        expect(await migrate(owner, dir)).toEqual([]);
+        expect(await owner`select * from accounts`).toEqual(accounts);
+        expect(await owner`select * from model_settings`).toEqual([
+          {
+            singleton: true,
+            revision: 1,
+            enabled: false,
+            monthly_cap_micros: 100_000_000,
+            daily_cap_micros: 10_000_000,
+            profiles: {},
+            hold_releases: {},
+            key_present: false,
+            key_seen_at: null,
+            key_check: null,
+            key_checked_at: null,
+            key_limit_micros: null,
+            key_limit_reset: null,
+            key_usage_month_micros: null,
+            key_usage_day_micros: null,
+            changed_by: null,
+            changed_at: null,
+          },
+        ]);
+        expect(await owner`select count(*)::int as n from model_calls`).toEqual([{ n: 0 }]);
+        await expect(
+          owner`insert into model_settings(singleton) values (true)`
+        ).rejects.toMatchObject({ code: '23505' });
+        for (const change of [
+          owner`update model_settings set daily_cap_micros=monthly_cap_micros+1`,
+          // One hundred dollars a month is the ceiling. Raising it is a deliberate migration.
+          owner`update model_settings set monthly_cap_micros=100000001`,
+          owner`update model_settings set daily_cap_micros=-1`,
+          owner`update model_settings set profiles='[]'`,
+          owner`update model_settings set hold_releases='[]'`,
+          owner`update model_settings set key_check='unknown'`,
+        ])
+          await expect(change).rejects.toMatchObject({ code: '23514' });
+        await owner`update model_settings set monthly_cap_micros=100000000,
+          daily_cap_micros=100000000`;
+        // The hold check and the spend sum each read a partial index, so refusals and
+        // released calls do not grow either scan.
+        const indexes = await owner<{ indexname: string; indexdef: string }[]>`
+          select indexname,indexdef from pg_indexes where tablename='model_calls'`;
+        const definition = (name: string) =>
+          indexes.find((index) => index.indexname === name)?.indexdef ?? '';
+        expect(definition('model_calls_held')).toMatch(
+          /\(profile, finished_at\) WHERE .*state = 'settled'.*error_class = ANY/
+        );
+        // The index covers exactly the classes that hold a profile, no more and no fewer.
+        const held = definition('model_calls_held').split('error_class')[1] ?? '';
+        expect([...held.matchAll(/'([a-z_]+)'::text/g)].map((match) => match[1]).sort()).toEqual(
+          [...MODEL_HOLD_ERRORS].sort()
+        );
+        expect(definition('model_calls_spend')).toMatch(
+          /\(reserved_at\) WHERE .*state = ANY .*reserved.*settled/
+        );
+      });
+    }));
+
+  it('lets the runtime role reserve and settle model calls without rewriting or erasing them', () =>
+    withRuntimeTestDb(async (app) => {
+      expect(await app`select enabled from model_settings`).toEqual([{ enabled: false }]);
+      await app`update model_settings set monthly_cap_micros=5000000,daily_cap_micros=1000000`;
+      await expect(app`insert into model_settings(singleton) values (true)`).rejects.toMatchObject({
+        code: '42501',
+      });
+      await expect(app`delete from model_settings`).rejects.toMatchObject({ code: '42501' });
+      const reserve = (state: string, extra: Record<string, unknown> = {}) => {
+        const row = {
+          profile: 'triage',
+          purpose: 'job:sample',
+          router: 'auto',
+          requested_models: ['vendor/model'],
+          state,
+          reserved_micros: 500,
+          actor_kind: 'system',
+          reserved_at: new Date('2026-12-05T12:00:00Z'),
+          ...extra,
+        };
+        return app<{ id: string }[]>`insert into model_calls ${app(row)} returning id`;
+      };
+      const [call] = await reserve('reserved');
+      if (!call) throw new Error('Expected a reservation');
+      await app`update model_calls set state='settled',cost_micros=120,cost_source='reported',
+        model_used='vendor/model',tokens_in=10,tokens_out=2,tokens_cached=0,
+        provider_request_id='gen-sample',error_class=null,finished_at=now() where id=${call.id}`;
+      expect(await app`select state,cost_micros from model_calls`).toEqual([
+        { state: 'settled', cost_micros: 120 },
+      ]);
+      for (const column of [
+        'id',
+        'profile',
+        'purpose',
+        'router',
+        'requested_models',
+        'reserved_micros',
+        'actor_kind',
+        'actor_id',
+        'reserved_at',
+      ]) {
+        await expect(
+          app`update model_calls set ${app(column)}=${app(column)}`,
+          column
+        ).rejects.toMatchObject({ code: '42501' });
+      }
+      await expect(app`delete from model_calls`).rejects.toMatchObject({ code: '42501' });
+      await expect(app`truncate model_calls`).rejects.toMatchObject({ code: '42501' });
+      for (const invalid of [
+        reserve('settled'),
+        reserve('reserved', { finished_at: new Date() }),
+        reserve('failed'),
+        reserve('reserved', { purpose: 'two words' }),
+        reserve('reserved', { requested_models: [] }),
+        reserve('reserved', { reserved_micros: -1 }),
+        reserve('reserved', { profile: 'other' }),
+        reserve('reserved', { cost_micros: 1 }),
+      ])
+        await expect(invalid).rejects.toMatchObject({ code: '23514' });
+    }));
+
+  it('lets the runtime role record a model call outcome once, and lower an abandoned one', () =>
+    withRuntimeTestDb(async (app) => {
+      const reserve = async () => {
+        const [row] = await app<{ id: string }[]>`insert into model_calls
+          (profile,purpose,router,requested_models,state,reserved_micros,actor_kind,reserved_at)
+          values ('triage','job:sample','auto',array['vendor/model'],'reserved',500,'system',now())
+          returning id`;
+        if (!row) throw new Error('Expected a reservation');
+        return row.id;
+      };
+      const refusedOnce = (change: Promise<unknown>, label: string) =>
+        expect(change, label).rejects.toMatchObject({
+          message: 'a model call records its outcome once',
+        });
+      const abandon = (id: string) =>
+        app`update model_calls set state='settled',cost_micros=reserved_micros,cost_source='bound',
+          error_class='abandoned',finished_at=now() where id=${id}`;
+      const late = (id: string, cost: number, error: string | null = null) =>
+        app`update model_calls set cost_micros=${cost},cost_source='reported',
+          error_class=${error},model_used='vendor/model' where id=${id} returning id`;
+
+      // A reservation stays untouched until its outcome is written.
+      const open = await reserve();
+      await refusedOnce(
+        app`update model_calls set model_used='vendor/model' where id=${open}`,
+        'open'
+      );
+
+      // A reported outcome is final: it cannot be failed, zeroed, lowered or reopened.
+      const settled = await reserve();
+      await app`update model_calls set state='settled',cost_micros=120,cost_source='reported',
+        finished_at=now() where id=${settled}`;
+      for (const [label, change] of [
+        [
+          'fail',
+          app`update model_calls set state='failed',cost_micros=null,cost_source=null,
+          error_class='timeout' where id=${settled}`,
+        ],
+        ['zero', app`update model_calls set cost_micros=0 where id=${settled}`],
+        ['lower', app`update model_calls set cost_micros=119 where id=${settled}`],
+        [
+          'reopen',
+          app`update model_calls set state='reserved',cost_micros=null,cost_source=null,
+          finished_at=null where id=${settled}`,
+        ],
+      ] as const)
+        await refusedOnce(change, label);
+
+      // Failed, released and bound-settled outcomes are final as well.
+      for (const state of ['failed', 'released']) {
+        const id = await reserve();
+        await app`update model_calls set state=${state},error_class='timeout',finished_at=now()
+          where id=${id}`;
+        await refusedOnce(
+          app`update model_calls set state='settled',cost_micros=1,cost_source='reported'
+            where id=${id}`,
+          state
+        );
+      }
+      const lost = await reserve();
+      await app`update model_calls set state='settled',cost_micros=reserved_micros,
+        cost_source='bound',error_class='timeout',finished_at=now() where id=${lost}`;
+      await refusedOnce(late(lost, 1), 'bound');
+
+      // An abandoned call may take the cost of an answer that arrives late, once.
+      const lowered = await reserve();
+      await abandon(lowered);
+      await refusedOnce(app`update model_calls set cost_micros=0 where id=${lowered}`, 'zeroed');
+      await refusedOnce(
+        app`update model_calls set state='failed',cost_micros=null,cost_source=null where id=${lowered}`,
+        'abandoned to failed'
+      );
+      expect(await late(lowered, 120)).toHaveLength(1);
+      await refusedOnce(late(lowered, 1), 'second late answer');
+      // A late cost above the bound is accepted only as the anomaly that holds the profile.
+      const raised = await reserve();
+      await abandon(raised);
+      await refusedOnce(late(raised, 501), 'raised');
+      expect(await late(raised, 501, 'cost_over_bound')).toHaveLength(1);
+      // S1: a late answer naming an off-list model without a reported cost keeps the bound
+      // and records the hold anomaly once, refusing any lower cost or second write.
+      const offList = await reserve();
+      await abandon(offList);
+      await refusedOnce(
+        app`update model_calls set cost_micros=499,cost_source='bound',
+          error_class='unexpected_model',model_used='vendor/other' where id=${offList}`,
+        'bound anomaly lowered'
+      );
+      await refusedOnce(
+        app`update model_calls set cost_source='bound',error_class='timeout',
+          model_used='vendor/other' where id=${offList}`,
+        'bound non-anomaly'
+      );
+      expect(
+        await app`update model_calls set cost_source='bound',error_class='unexpected_model',
+          model_used='vendor/other' where id=${offList} returning id`
+      ).toHaveLength(1);
+      await refusedOnce(
+        app`update model_calls set cost_source='reported',cost_micros=100,error_class=null
+          where id=${offList}`,
+        'second write after bound anomaly'
+      );
+      expect(
+        await app`select cost_micros,cost_source,error_class from model_calls
+          where id in (${lowered},${raised},${offList}) order by cost_micros`
+      ).toEqual([
+        { cost_micros: 120, cost_source: 'reported', error_class: null },
+        { cost_micros: 500, cost_source: 'bound', error_class: 'unexpected_model' },
+        { cost_micros: 501, cost_source: 'reported', error_class: 'cost_over_bound' },
+      ]);
+    }));
+
+  it('upgrades 0056 with server investigator runs and security searches atomically', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        const step = '0058_server_investigator.sql';
+        for (const name of await readdir(MIGRATIONS_DIR)) {
+          if (name.endsWith('.sql') && name < '0058_')
+            await writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+        }
+        await migrate(owner, dir);
+        const [account] = await owner<{ id: string }[]>`
+          insert into accounts(role,email,display_name)
+          values ('member','operator@example.test','Operator') returning id`;
+        const [token] = await owner<{ id: string }[]>`
+          insert into api_tokens(owner_account_id,name,prefix,token_hash,scopes,expires_at)
+          values (${account!.id},'Runner','abcd1234',repeat('a',64),array['investigate'],now()+interval '1 day')
+          returning id`;
+        const [caseRow] = await owner<{ id: string }[]>`
+          insert into cases(title,severity,written_by_kind)
+          values ('Open case','high','system') returning id`;
+        const [item] = await owner<{ id: string }[]>`
+          insert into analysis_items(kind,subject_id) values ('case',${caseRow!.id}) returning id`;
+        await owner`insert into investigator_runs(item_id,case_id,runner_id,evidence_hash,started_at,outcome)
+          values (${item!.id},${caseRow!.id},${token!.id},'hash-1',now(),'draft')`;
+
+        await writeFile(join(dir, step), await readFile(join(MIGRATIONS_DIR, step)));
+        const bad = join(dir, '0059_rollback_test.sql');
+        await writeFile(bad, 'select 1/0');
+        await expect(migrate(owner, dir)).rejects.toThrow('Failed to apply 0059_rollback_test.sql');
+        expect(await owner`select to_regclass('security_searches') as searches`).toEqual([
+          { searches: null },
+        ]);
+        await rm(bad);
+        expect(await migrate(owner, dir)).toEqual([step]);
+        expect(await migrate(owner, dir)).toEqual([]);
+
+        // Existing Codex run is preserved with runner_kind = 'codex' and model_call_id = null.
+        expect(
+          await owner`select runner_kind,runner_id,model_call_id from investigator_runs`
+        ).toEqual([{ runner_kind: 'codex', runner_id: token!.id, model_call_id: null }]);
+
+        const [call] = await owner<{ id: string }[]>`
+          insert into model_calls(profile,purpose,router,requested_models,state,reserved_micros,actor_kind,reserved_at)
+          values ('investigation','case:sample','pinned',array['vendor/model'],'reserved',100,'system',now())
+          returning id`;
+        // Server model_provider runs accept null runner_id and optional model_call_id.
+        await owner`insert into investigator_runs
+          (item_id,case_id,runner_id,runner_kind,model_call_id,evidence_hash,started_at,outcome)
+          values (${item!.id},${caseRow!.id},null,'model_provider',${call!.id},'hash-2',now(),'draft')`;
+
+        // Check constraints reject inconsistent runner_kind / runner_id / model_call_id combinations.
+        for (const badRun of [
+          owner`insert into investigator_runs(item_id,case_id,runner_id,runner_kind,evidence_hash,started_at,outcome)
+            values (${item!.id},${caseRow!.id},null,'codex','h',now(),'draft')`,
+          owner`insert into investigator_runs(item_id,case_id,runner_id,runner_kind,model_call_id,evidence_hash,started_at,outcome)
+            values (${item!.id},${caseRow!.id},${token!.id},'codex',${call!.id},'h',now(),'draft')`,
+          owner`insert into investigator_runs(item_id,case_id,runner_id,runner_kind,evidence_hash,started_at,outcome)
+            values (${item!.id},${caseRow!.id},${token!.id},'model_provider','h',now(),'draft')`,
+          owner`insert into security_searches(account_id,question,state,created_at)
+            values (${account!.id},'   ','queued',now())`,
+          owner`insert into security_searches(account_id,question,state,mode,plan,created_at,finished_at)
+            values (${account!.id},'open findings','done','fallback','{}',now(),now())`,
+          owner`insert into security_searches(account_id,question,state,mode,fallback_reason,plan,created_at,finished_at)
+            values (${account!.id},'open findings','done','model','switched_off','{}',now(),now())`,
+        ])
+          await expect(badRun).rejects.toMatchObject({ code: '23514' });
+      });
+    }));
+
+  it('prevents runtime role from deleting or truncating security_searches', () =>
+    withRuntimeTestDb(async (app) => {
+      await expect(app`delete from security_searches`).rejects.toMatchObject({ code: '42501' });
+      await expect(app`truncate security_searches`).rejects.toMatchObject({ code: '42501' });
+    }));
+
+  it('upgrades to 0062_deep_audit atomically and preserves deep audit history from deletion', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        const step = '0062_deep_audit.sql';
+        for (const name of await readdir(MIGRATIONS_DIR)) {
+          if (name.endsWith('.sql') && name < '0062_')
+            await writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+        }
+        await migrate(owner, dir);
+        const tables = () =>
+          owner`select to_regclass('deep_audit_runs') as runs,
+            to_regclass('deep_audit_units') as units,
+            to_regclass('deep_audit_findings') as findings`;
+        await writeFile(join(dir, step), await readFile(join(MIGRATIONS_DIR, step)));
+        const bad = join(dir, '0063_rollback_test.sql');
+        await writeFile(bad, 'select 1/0');
+        await expect(migrate(owner, dir)).rejects.toThrow('Failed to apply 0063_rollback_test.sql');
+        expect(await tables()).toEqual([{ runs: null, units: null, findings: null }]);
+        await rm(bad);
+        expect(await migrate(owner, dir)).toEqual([step]);
+        expect(await migrate(owner, dir)).toEqual([]);
+      });
+    }));
+
+  it('enforces deep audit constraints and keeps deep audit tables non-deletable for panoptes_app', () =>
+    withRuntimeTestDb(async (app) => {
+      const [run] = await app<{ id: string }[]>`
+        insert into deep_audit_runs (repo, branch, commit, mode, budget_micros, skill_commit, skill_version)
+        values ('demo/app', 'staging', ${'a'.repeat(40)}, 'unit', 5000000,
+                ${DEEP_AUDIT_SKILL_COMMIT}, ${DEEP_AUDIT_SKILL_VERSION})
+        returning id`;
+      if (!run) throw new Error('Expected run row');
+      const [call] = await app<{ id: string }[]>`
+        insert into model_calls (profile, purpose, router, requested_models, state, reserved_micros, actor_kind, reserved_at)
+        values ('audit_review', 'audit:unit', 'pinned', array['anthropic/claude-opus-5.5'], 'reserved', 350000, 'system', now())
+        returning id`;
+      if (!call) throw new Error('Expected model call row');
+      await app`
+        insert into deep_audit_units (run_id, unit_id, files, risk_score, risk_reasons, blob_hash, status, model_call_id)
+        values (${run.id}, 'u001', ${app.json(['src/auth.ts'])}, 85, ${app.json(['auth_code'])},
+                ${'b'.repeat(64)}, 'reviewed', ${call.id})`;
+      await app`
+        insert into deep_audit_findings (run_id, unit_id, finding_id, verdict, severity, confidence,
+          title, file_path, evidence, model_call_id)
+        values (${run.id}, 'u001', null, 'refuted', 'medium', 'high',
+                'Check verified safe', 'src/auth.ts', ${app.json({ reason: 'Guard present' })}, ${call.id})`;
+
+      for (const table of ['deep_audit_runs', 'deep_audit_units', 'deep_audit_findings']) {
+        await expect(app`delete from ${app(table)}`, table).rejects.toMatchObject({
+          code: '42501',
+        });
+        await expect(app`truncate ${app(table)}`, table).rejects.toMatchObject({ code: '42501' });
+      }
+      await expect(
+        app`insert into deep_audit_runs (repo, branch, mode, budget_micros, skill_commit, skill_version)
+            values ('demo/app', 'main', 'unit', 100000001, ${DEEP_AUDIT_SKILL_COMMIT}, ${DEEP_AUDIT_SKILL_VERSION})`
+      ).rejects.toMatchObject({ code: '23514' });
+      await expect(
+        app`insert into deep_audit_findings (run_id, unit_id, verdict, severity, confidence,
+              title, file_path, model_call_id)
+            values (${run.id}, 'u999', 'confirmed', 'high', 'high', 'Missing unit', 'src/a.ts', ${call.id})`
+      ).rejects.toMatchObject({ code: '23503' });
+    }));
+
+  it('upgrades to 0064 atomically with model_provider_secrets, panoptes_scanner and scan_jobs index', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        const step = '0064_scanner_hardening_and_model_keys.sql';
+        for (const name of await readdir(MIGRATIONS_DIR)) {
+          if (name.endsWith('.sql') && name < '0064_')
+            await writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+        }
+        await migrate(owner, dir);
+        await writeFile(join(dir, step), await readFile(join(MIGRATIONS_DIR, step)));
+        const bad = join(dir, '0065_rollback_test.sql');
+        await writeFile(bad, 'select 1/0');
+        await expect(migrate(owner, dir)).rejects.toThrow('Failed to apply 0065_rollback_test.sql');
+        expect(await owner`select to_regclass('model_provider_secrets') as secrets`).toEqual([
+          { secrets: null },
+        ]);
+        await rm(bad);
+        expect(await migrate(owner, dir)).toEqual([step]);
+        expect(await migrate(owner, dir)).toEqual([]);
+
+        const indexes = await owner<{ indexname: string; indexdef: string }[]>`
+          select indexname, indexdef from pg_indexes where tablename = 'scan_jobs'`;
+        const repoIdx = indexes.find((idx) => idx.indexname === 'scan_jobs_kind_repo_created_idx');
+        expect(repoIdx?.indexdef).toMatch(
+          /\(kind, \(\(payload ->> 'repo'::text\)\), created_at DESC\)/
+        );
+
+        // model_provider_secrets checks enforce exact IV/tag/fingerprint lengths and provider name.
+        const iv = Buffer.alloc(12, 1);
+        const ct = Buffer.alloc(32, 2);
+        const tag = Buffer.alloc(16, 3);
+        const fp = 'a'.repeat(64);
+        await owner`
+          insert into model_provider_secrets
+            (provider, key_version, iv, ciphertext, auth_tag, key_masked, key_fingerprint, updated_at)
+          values ('openrouter', 1, ${iv}, ${ct}, ${tag}, 'sk-or-v1-...1234', ${fp}, now())`;
+        for (const badRow of [
+          owner`insert into model_provider_secrets
+            (provider, key_version, iv, ciphertext, auth_tag, key_masked, key_fingerprint, updated_at)
+            values ('other', 1, ${iv}, ${ct}, ${tag}, 'sk-or-v1-...1234', ${fp}, now())`,
+          owner`update model_provider_secrets set iv = ${Buffer.alloc(8, 1)}`,
+          owner`update model_provider_secrets set auth_tag = ${Buffer.alloc(8, 1)}`,
+          owner`update model_provider_secrets set key_fingerprint = 'short'`,
+        ]) {
+          await expect(badRow).rejects.toMatchObject({ code: '23514' });
+        }
+      });
+    }));
+
+  it('enforces least-privilege panoptes_scanner grants with zero access to identity tables', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      expect(await scanner`select current_user as role`).toEqual([{ role: 'panoptes_scanner' }]);
+
+      // Seed identity rows as owner so permission checks prove table denial (not empty tables).
+      const [acct] = await owner<{ id: string }[]>`
+        insert into accounts (role, email, display_name)
+        values ('admin', 'scanner-role-check@example.test', 'Admin')
+        returning id`;
+      if (!acct) throw new Error('Expected account fixture');
+
+      // Zero privileges on accounts, sessions, signin_links, api_tokens.
+      for (const table of ['accounts', 'sessions', 'signin_links', 'api_tokens']) {
+        await expect(
+          scanner`select * from ${scanner(table)} limit 1`,
+          `${table} select`
+        ).rejects.toMatchObject({
+          code: '42501',
+        });
+        await expect(
+          scanner`delete from ${scanner(table)} where false`,
+          `${table} delete`
+        ).rejects.toMatchObject({
+          code: '42501',
+        });
+      }
+
+      // No DDL or temporary table creation.
+      await expect(scanner`create table scanner_bad(id int)`).rejects.toMatchObject({
+        code: '42501',
+      });
+      await expect(scanner`create temporary table scanner_tmp(id int)`).rejects.toMatchObject({
+        code: '42501',
+      });
+
+      // model_provider_secrets is SELECT-only; model_settings is SELECT-only; audit_log is INSERT-only.
+      const iv = Buffer.alloc(12, 1);
+      const ct = Buffer.alloc(32, 2);
+      const tag = Buffer.alloc(16, 3);
+      const fp = 'b'.repeat(64);
+      await owner`
+        insert into model_provider_secrets
+          (provider, key_version, iv, ciphertext, auth_tag, key_masked, key_fingerprint, updated_at)
+        values ('openrouter', 1, ${iv}, ${ct}, ${tag}, 'sk-or-v1-...9999', ${fp}, now())`;
+      expect(await scanner`select provider, key_masked from model_provider_secrets`).toEqual([
+        { provider: 'openrouter', key_masked: 'sk-or-v1-...9999' },
+      ]);
+      await expect(
+        scanner`delete from model_provider_secrets where provider = 'openrouter'`
+      ).rejects.toMatchObject({ code: '42501' });
+      await expect(
+        scanner`update model_provider_secrets set key_masked = 'sk-or-v1-...0000'`
+      ).rejects.toMatchObject({ code: '42501' });
+      await expect(scanner`update model_settings set enabled = true`).rejects.toMatchObject({
+        code: '42501',
+      });
+      await expect(scanner`select * from audit_log limit 1`).rejects.toMatchObject({
+        code: '42501',
+      });
+      await scanner`
+        insert into audit_log (actor_kind, capability, outcome)
+        values ('system', 'scanner.check', 'ok')`;
+
+      // Real scanner operations succeed as panoptes_scanner, including high-severity findings
+      // (which fire inbox_on_write, workflow_track and zz_report_transition triggers).
+      const [repo] = await owner<{ id: string }[]>`
+        insert into repos (name, url, branches)
+        values ('demo/app', 'https://github.com/demo/app.git', array['main'])
+        returning id`;
+      if (!repo) throw new Error('Expected repo fixture');
+      await scanner`update repos set sync_state = '{"main":{"complete":true}}'::jsonb where id = ${repo.id}`;
+      await scanner`
+        insert into inventory_items (repo_id, branch, commit_sha, ecosystem, kind, package, version, source_path)
+        values (${repo.id}, 'main', ${'a'.repeat(40)}, 'npm', 'dependency', 'zod', '4.6.7', 'package.json')`;
+      await scanner`delete from inventory_items where repo_id = ${repo.id}`;
+
+      const [asset] = await scanner<{ id: string }[]>`
+        insert into assets (kind, key, name)
+        values ('repo', 'repo:demo/app', 'demo/app')
+        returning id`;
+      if (!asset) throw new Error('Expected asset fixture');
+      const [finding] = await scanner<{ id: string }[]>`
+        insert into findings (asset_id, fingerprint, source, rule_id, severity, title)
+        values (${asset.id}, 'fp-scanner-role-1', 'scanner', 'panoptes:test', 'critical', 'Critical scanner finding')
+        returning id`;
+      if (!finding) throw new Error('Expected finding fixture');
+      await scanner`update findings set status = 'fixed', resolved_at = now() where id = ${finding.id}`;
+      await scanner`
+        insert into finding_comments (finding_id, author_kind, body)
+        values (${finding.id}, 'system', 'Closed by scanner')`;
+
+      // Inbox notification was still created via SECURITY DEFINER trigger without accounts grant,
+      // and inbox_publish/inbox_notify/inbox_on_write pin search_path = pg_catalog while direct
+      // inbox_publish remains denied to panoptes_scanner.
+      expect(
+        await owner<{ n: number }[]>`
+          select count(*)::int as n from inbox_recipients where account_id = ${acct.id}`
+      ).toEqual([{ n: 1 }]);
+      const inboxFns = await owner<
+        { proname: string; prosecdef: boolean; proconfig: string[] | null }[]
+      >`
+        select proname, prosecdef, proconfig
+        from pg_catalog.pg_proc
+        where pronamespace = 'public'::regnamespace
+          and proname in ('inbox_publish', 'inbox_notify', 'inbox_on_write')
+        order by proname`;
+      expect(inboxFns).toEqual([
+        { proname: 'inbox_notify', prosecdef: false, proconfig: ['search_path=pg_catalog'] },
+        { proname: 'inbox_on_write', prosecdef: true, proconfig: ['search_path=pg_catalog'] },
+        { proname: 'inbox_publish', prosecdef: false, proconfig: ['search_path=pg_catalog'] },
+      ]);
+      await expect(
+        scanner`select public.inbox_publish('finding', gen_random_uuid(), 'finding', ${finding.id}::uuid, 'high', now())`
+      ).rejects.toMatchObject({ code: '42501' });
+
+      // Identity upsert + risk recomputation privileges work for monitor.collect, while alerts
+      // and detections remain read-only for panoptes_scanner.
+      const [det] = await owner<{ id: string }[]>`
+        insert into detections (key, title, severity, definition, created_by)
+        values ('scanner_risk_test', 'Scanner risk test', 'critical', '{"threshold":1}'::jsonb, 'system')
+        returning id`;
+      if (!det) throw new Error('Expected detection fixture');
+      await owner`
+        insert into alerts (detection_id, severity, actor_kind, actor_id, event_count, first_event_at, last_event_at)
+        values (${det.id}, 'critical', 'user', 'usr-risk-1', 1, now(), now())`;
+      await scanner`
+        insert into identities (kind, external_id, display_name, team_admin)
+        values ('user', 'usr-risk-1', 'Risk User', true)`;
+      expect(
+        await scanner<{ key: string }[]>`
+          select a.actor_kind || ':' || a.actor_id as key
+          from alerts a
+          join detections d on d.id = a.detection_id
+          left join identities i on i.kind = a.actor_kind and i.external_id = a.actor_id
+          where d.key = 'scanner_risk_test'`
+      ).toEqual([{ key: 'user:usr-risk-1' }]);
+      await scanner`
+        insert into identity_risk (identity_key, score, contributions, computed_at, above_threshold)
+        values ('user:usr-risk-1', 50, '[]'::jsonb, now(), true)
+        on conflict (identity_key) do update set score = excluded.score`;
+      await scanner`delete from identity_risk where identity_key = 'user:usr-risk-1'`;
+      await expect(scanner`delete from alerts where false`).rejects.toMatchObject({
+        code: '42501',
+      });
+      await expect(scanner`delete from detections where false`).rejects.toMatchObject({
+        code: '42501',
+      });
+
+      // Model call reservation & settlement work for deep audit, while deleting fails.
+      const [call] = await scanner<{ id: string }[]>`
+        insert into model_calls (profile, purpose, router, requested_models, state, reserved_micros, actor_kind, reserved_at)
+        values ('audit_review', 'audit:unit', 'pinned', array['anthropic/claude-opus-5.5'], 'reserved', 1000, 'system', now())
+        returning id`;
+      if (!call) throw new Error('Expected model call');
+      await scanner`
+        update model_calls set state = 'settled', cost_micros = 250, cost_source = 'reported',
+          model_used = 'anthropic/claude-opus-5.5', finished_at = now()
+        where id = ${call.id}`;
+      await expect(scanner`delete from model_calls`).rejects.toMatchObject({ code: '42501' });
+
+      // panoptes_scanner cannot delete scan_jobs directly OR execute prune_scan_jobs_batch.
+      await expect(scanner`delete from scan_jobs`).rejects.toMatchObject({ code: '42501' });
+      await expect(
+        scanner`select prune_scan_jobs_batch(now() - interval '30 days', 10)`
+      ).rejects.toMatchObject({ code: '42501' });
+
+      // panoptes_scanner has zero access to security_searches or prune_security_searches_batch,
+      // and can still execute enrich_event_addresses (returning 0 on null/non-positive limits).
+      await expect(scanner`select * from security_searches limit 1`).rejects.toMatchObject({
+        code: '42501',
+      });
+      await expect(
+        scanner`select prune_security_searches_batch(now() - interval '30 days', 10)`
+      ).rejects.toMatchObject({ code: '42501' });
+      expect(await scanner`select * from enrich_event_addresses(null)`).toEqual([
+        { enriched: 0, not_enrichable: 0 },
+      ]);
+      expect(await scanner`select * from enrich_event_addresses(0)`).toEqual([
+        { enriched: 0, not_enrichable: 0 },
+      ]);
+
+      // Round 3 least-privilege panoptes_scanner grants:
+      // - finding_remediation_briefs: zero access (alongside identity/credential tables).
+      await expect(scanner`select * from finding_remediation_briefs limit 1`).rejects.toMatchObject(
+        { code: '42501' }
+      );
+      await expect(
+        scanner`
+          insert into finding_remediation_briefs
+            (finding_id, evidence_hash, brief, created_by_kind)
+          values (${finding.id}, ${'a'.repeat(64)}, '{}'::jsonb, 'system')`
+      ).rejects.toMatchObject({ code: '42501' });
+
+      // - finding_suppressions: SELECT + UPDATE (hit_count, last_hit_at) ONLY.
+      const [supp] = await owner<{ id: string }[]>`
+        insert into finding_suppressions
+          (name, repo_name, source, rule_pattern, path_glob, action, reason, expires_at, created_by)
+        values (
+          'Fixture noise', 'panoptes', 'scanner', 'gitleaks:*', 'fixtures/**',
+          'suppress_at_scan', 'Parser test fixture data', now() + interval '30 days', ${acct.id}
+        )
+        returning id`;
+      if (!supp) throw new Error('Expected suppression fixture');
+      expect(
+        await scanner<{ id: string }[]>`
+          select id from finding_suppressions where id = ${supp.id}`
+      ).toEqual([{ id: supp.id }]);
+      await scanner`
+        update finding_suppressions set hit_count = hit_count + 1, last_hit_at = now()
+        where id = ${supp.id}`;
+      await expect(
+        scanner`update finding_suppressions set allow_critical = true where id = ${supp.id}`
+      ).rejects.toMatchObject({ code: '42501' });
+      await expect(
+        scanner`update finding_suppressions set revoked_at = now() where id = ${supp.id}`
+      ).rejects.toMatchObject({ code: '42501' });
+      await expect(
+        scanner`delete from finding_suppressions where id = ${supp.id}`
+      ).rejects.toMatchObject({ code: '42501' });
+
+      // - deployed_commits: SELECT only.
+      await owner`
+        insert into deployed_commits (repo_name, environment, commit_sha, provider, deployed_at)
+        values ('acme/app', 'production', ${'a'.repeat(40)}, 'netlify', now())`;
+      expect(
+        await scanner<{ environment: string }[]>`
+          select environment from deployed_commits where repo_name = 'acme/app'`
+      ).toEqual([{ environment: 'production' }]);
+      await expect(
+        scanner`
+          insert into deployed_commits (repo_name, environment, commit_sha, provider, deployed_at)
+          values ('acme/app', 'staging', ${'b'.repeat(40)}, 'github', now())`
+      ).rejects.toMatchObject({ code: '42501' });
+      await expect(
+        scanner`update deployed_commits set commit_sha = ${'c'.repeat(40)}`
+      ).rejects.toMatchObject({ code: '42501' });
+
+      // - desktop_release_feeds: SELECT + UPDATE status/snapshot columns ONLY;
+      //   desktop_release_checks: SELECT + INSERT only (append-only).
+      const [feed] = await owner<{ id: string }[]>`
+        insert into desktop_release_feeds (app_key, repo_name, tag_prefix, feed_base_url, manifest_files)
+        values (
+          'acme-desktop', 'acme/app', 'acme-desktop-v',
+          'https://downloads.example.com/acme-desktop/latest',
+          array['latest-mac.yml', 'latest.yml']
+        )
+        returning id`;
+      if (!feed) throw new Error('Expected inserted desktop feed');
+      expect(
+        await scanner<{ id: string }[]>`
+          select id from desktop_release_feeds where app_key = 'acme-desktop'`
+      ).toEqual([{ id: feed.id }]);
+      await scanner`
+        update desktop_release_feeds
+        set last_checked_at = now(), last_version = '1.2.3', last_status = 'ok',
+            last_snapshot = '{"version":"1.2.3"}'::jsonb, updated_at = now()
+        where id = ${feed.id}`;
+      await expect(
+        scanner`update desktop_release_feeds set feed_base_url = 'https://evil.example' where id = ${feed.id}`
+      ).rejects.toMatchObject({ code: '42501' });
+      await expect(
+        scanner`update desktop_release_feeds set enabled = false where id = ${feed.id}`
+      ).rejects.toMatchObject({ code: '42501' });
+      await expect(
+        scanner`delete from desktop_release_feeds where id = ${feed.id}`
+      ).rejects.toMatchObject({ code: '42501' });
+      const [checkRow] = await scanner<{ id: string }[]>`
+        insert into desktop_release_checks (feed_id, status, live_version, github_release_tag)
+        values (${feed.id}, 'ok', '1.2.3', 'acme-desktop-v1.2.3')
+        returning id`;
+      if (!checkRow) throw new Error('Expected desktop check row');
+      expect(
+        await scanner<{ status: string }[]>`
+          select status from desktop_release_checks where id = ${checkRow.id}`
+      ).toEqual([{ status: 'ok' }]);
+      await expect(
+        scanner`update desktop_release_checks set status = 'drifted' where id = ${checkRow.id}`
+      ).rejects.toMatchObject({ code: '42501' });
+      await expect(
+        scanner`delete from desktop_release_checks where id = ${checkRow.id}`
+      ).rejects.toMatchObject({ code: '42501' });
+    }));
+
+  it('upgrades to 0065 atomically with indexes, file_key_present backfill, enrich guard, bound anomalies and search pruning', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        const step = '0065_audit_hardening_and_indexes.sql';
+        for (const name of await readdir(MIGRATIONS_DIR)) {
+          if (name.endsWith('.sql') && name < '0065_')
+            await writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+        }
+        await migrate(owner, dir);
+        // Existing installation with a mounted secret file (key_present = true, no UI key row).
+        await owner`update model_settings set key_present = true`;
+        await writeFile(join(dir, step), await readFile(join(MIGRATIONS_DIR, step)));
+        const bad = join(dir, '0066_rollback_test.sql');
+        await writeFile(bad, 'select 1/0');
+        await expect(migrate(owner, dir)).rejects.toThrow('Failed to apply 0066_rollback_test.sql');
+        expect(
+          await owner`
+            select column_name from information_schema.columns
+            where table_schema = 'public' and table_name = 'model_settings'
+              and column_name = 'file_key_present'`
+        ).toEqual([]);
+        await rm(bad);
+        expect(await migrate(owner, dir)).toEqual([step]);
+        expect(await migrate(owner, dir)).toEqual([]);
+
+        // Mounted file key was backfilled without needing a worker tick first.
+        expect(await owner`select key_present, file_key_present from model_settings`).toEqual([
+          { key_present: true, file_key_present: true },
+        ]);
+
+        // All Round 2 performance and retention indexes are installed.
+        const indexes = await owner<{ indexname: string }[]>`
+          select indexname from pg_catalog.pg_indexes
+          where schemaname = 'public'
+            and indexname in (
+              'intel_matches_open_finding_idx',
+              'ciem_access_overly_repo_idx',
+              'data_classifications_exposed_idx',
+              'chains_open_steps_gin_idx',
+              'events_intel_truncated_pending_idx',
+              'security_searches_finished_prune_idx'
+            )
+          order by indexname`;
+        expect(indexes.map((r) => r.indexname)).toEqual([
+          'chains_open_steps_gin_idx',
+          'ciem_access_overly_repo_idx',
+          'data_classifications_exposed_idx',
+          'events_intel_truncated_pending_idx',
+          'intel_matches_open_finding_idx',
+          'security_searches_finished_prune_idx',
+        ]);
+      });
+    }));
+
+  it('guards enrich_event_addresses, permits bound->bound late anomalies once, and prunes old security_searches', () =>
+    withRuntimeTestDb(async (app, owner) => {
+      // enrich_event_addresses pins search_path=pg_catalog and does zero work on null or <= 0.
+      await owner`insert into address_sources(source,last_run_at,last_outcome,last_ok_at)
+        values('iptoasn',now(),'ok',now())`;
+      await owner`insert into address_ranges(first_ip,last_ip,country,asn,asn_name)
+        values('192.0.2.0','192.0.2.255','US',64512,'Example')`;
+      await owner`insert into events(ingest_key,source,actor_kind,at,action,outcome,ip)
+        values('enrich-guard-1','app','user',now(),'sign_in','success','192.0.2.10')`;
+      for (const badLimit of [null, 0, -5]) {
+        expect(await app`select * from enrich_event_addresses(${badLimit})`).toEqual([
+          { enriched: 0, not_enrichable: 0 },
+        ]);
+      }
+      expect(await app`select intel_at from events where ingest_key = 'enrich-guard-1'`).toEqual([
+        { intel_at: null },
+      ]);
+      expect(await app`select * from enrich_event_addresses(5)`).toEqual([
+        { enriched: 1, not_enrichable: 0 },
+      ]);
+      const [enrichFn] = await owner<{ prosecdef: boolean; proconfig: string[] | null }[]>`
+        select prosecdef, proconfig from pg_catalog.pg_proc
+        where pronamespace = 'public'::regnamespace and proname = 'enrich_event_addresses'`;
+      expect(enrichFn).toEqual({ prosecdef: true, proconfig: ['search_path=pg_catalog'] });
+
+      // guard_model_call permits bound -> bound anomaly recording when old.error_class is null
+      // without lowering cost or mutating bound fields, and refuses a second write.
+      const [boundNull] = await app<{ id: string }[]>`
+        insert into model_calls
+          (profile,purpose,router,requested_models,state,reserved_micros,actor_kind,reserved_at)
+        values ('triage','job:bound-null','auto',array['vendor/model'],'reserved',500,'system',now())
+        returning id`;
+      await app`
+        update model_calls set state='settled',cost_micros=500,cost_source='bound',
+          error_class=null,finished_at=now()
+        where id=${boundNull!.id}`;
+      await expect(
+        app`update model_calls set cost_micros=499,cost_source='bound',error_class='unexpected_model'
+            where id=${boundNull!.id}`
+      ).rejects.toMatchObject({ message: 'a model call records its outcome once' });
+      await expect(
+        app`update model_calls set cost_micros=500,cost_source='bound',error_class='timeout'
+            where id=${boundNull!.id}`
+      ).rejects.toMatchObject({ message: 'a model call records its outcome once' });
+      await expect(
+        owner`update model_calls set cost_micros=500,cost_source='bound',
+              error_class='unexpected_model',reserved_micros=1 where id=${boundNull!.id}`
+      ).rejects.toMatchObject({ message: 'a model call records its outcome once' });
+      expect(
+        await app`update model_calls set cost_micros=600,cost_source='bound',
+            error_class='cost_over_bound',finished_at=clock_timestamp()
+          where id=${boundNull!.id} returning id`
+      ).toHaveLength(1);
+      await expect(
+        app`update model_calls set cost_micros=600,cost_source='bound',error_class='unexpected_model'
+            where id=${boundNull!.id}`
+      ).rejects.toMatchObject({ message: 'a model call records its outcome once' });
+
+      // prune_security_searches_batch enforces the 30-day floor and keeps queued/recent searches.
+      const [acct] = await owner<{ id: string }[]>`
+        insert into accounts(role,email,display_name)
+        values('member','search-prune@example.test','Prune User') returning id`;
+      await app`
+        insert into security_searches
+          (account_id,question,state,mode,fallback_reason,plan,explanation,created_at,started_at,finished_at)
+        values
+          (${acct!.id},'old done 1','done','fallback','switched_off','{}','ok',
+            now() - interval '45 days',now() - interval '45 days',now() - interval '45 days'),
+          (${acct!.id},'old done 2','done','fallback','switched_off','{}','ok',
+            now() - interval '40 days',now() - interval '40 days',now() - interval '40 days'),
+          (${acct!.id},'recent done','done','fallback','switched_off','{}','ok',
+            now() - interval '5 days',now() - interval '5 days',now() - interval '5 days')`;
+      await app`
+        insert into security_searches (account_id,question,state,created_at)
+        values (${acct!.id},'queued old','queued',now() - interval '45 days')`;
+      expect(
+        await app`select prune_security_searches_batch(now() - interval '30 days', 1) as n`
+      ).toEqual([{ n: 1 }]);
+      expect(
+        await app`select prune_security_searches_batch(now() - interval '30 days', 10) as n`
+      ).toEqual([{ n: 1 }]);
+      // Future cutoff cannot bypass the 30-day DB-clock minimum retention floor.
+      expect(
+        await app`select prune_security_searches_batch(now() + interval '90 days', 10) as n`
+      ).toEqual([{ n: 0 }]);
+      expect(await app`select question from security_searches order by question`).toEqual([
+        { question: 'queued old' },
+        { question: 'recent done' },
+      ]);
+    }));
+
+  it('prunes finished scan_jobs as panoptes_app with a 30-day DB-clock floor and matching partial index', () =>
+    withRuntimeTestDb(async (app, owner) => {
+      const [idx] = await owner<{ indexdef: string }[]>`
+        select indexdef from pg_catalog.pg_indexes
+        where schemaname = 'public' and indexname = 'scan_jobs_finished_prune_idx'`;
+      expect(idx?.indexdef).toContain("'done'");
+      expect(idx?.indexdef).toContain("'failed'");
+
+      await app`
+        insert into scan_jobs (kind, payload, state, created_at, finished_at)
+        values
+          ('inventory.sync', '{"repo":"demo/app"}'::jsonb, 'done', now() - interval '45 days', now() - interval '45 days'),
+          ('code.scan', '{"repo":"demo/app"}'::jsonb, 'failed', now() - interval '45 days', now() - interval '45 days'),
+          ('inventory.sync', '{"repo":"demo/app"}'::jsonb, 'queued', now() - interval '45 days', null),
+          ('inventory.sync', '{"repo":"demo/app"}'::jsonb, 'claimed', now() - interval '45 days', null),
+          ('inventory.sync', '{"repo":"demo/app"}'::jsonb, 'done', now() - interval '10 days', now() - interval '10 days')`;
+      await expect(app`delete from scan_jobs`).rejects.toMatchObject({ code: '42501' });
+
+      const [first] = await app<{ n: number }[]>`
+        select prune_scan_jobs_batch(now() - interval '30 days', 1) as n`;
+      expect(first?.n).toBe(1);
+      const [second] = await app<{ n: number }[]>`
+        select prune_scan_jobs_batch(now() - interval '30 days', 10) as n`;
+      expect(second?.n).toBe(1);
+
+      // Passing a future cutoff cannot bypass the DB-clock 30-day minimum retention floor.
+      const [futureAttempt] = await app<{ n: number }[]>`
+        select prune_scan_jobs_batch(now() + interval '90 days', 10) as n`;
+      expect(futureAttempt?.n).toBe(0);
+
+      const remaining = await app<{ state: string }[]>`
+        select state from scan_jobs order by state`;
+      expect(remaining.map((r) => r.state)).toEqual(['claimed', 'done', 'queued']);
+    }));
+
+  it('upgrades 0065 to 0066 atomically with monitor view identifiers, alert subject_key, tables, indexes and empty default desktop feeds', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        const step = '0066_round3_security_features.sql';
+        for (const name of await readdir(MIGRATIONS_DIR)) {
+          if (name.endsWith('.sql') && name < '0066_')
+            await writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+        }
+        await migrate(owner, dir);
+        await owner`
+          insert into activity_sources (source, label, configured, tls)
+          values ('monitor-staging', 'staging', true, 'verify-full')`;
+        await expect(
+          owner`insert into activity_views (source, view) values ('monitor-staging', 'Bad-View!')`
+        ).rejects.toMatchObject({ code: '23514' });
+
+        await writeFile(join(dir, step), await readFile(join(MIGRATIONS_DIR, step)));
+        const bad = join(dir, '0067_rollback_test.sql');
+        await writeFile(bad, 'select 1/0');
+        await expect(migrate(owner, dir)).rejects.toThrow('Failed to apply 0067_rollback_test.sql');
+        expect(
+          await owner`
+            select to_regclass('finding_suppressions') as supp,
+                   to_regclass('deployed_commits') as dep,
+                   to_regclass('desktop_release_feeds') as feeds,
+                   to_regclass('desktop_release_checks') as checks,
+                   to_regclass('finding_remediation_briefs') as briefs`
+        ).toEqual([{ supp: null, dep: null, feeds: null, checks: null, briefs: null }]);
+        expect(
+          await owner`
+            select column_name from information_schema.columns
+            where table_schema = 'public' and table_name = 'alerts'
+              and column_name = 'subject_key'`
+        ).toEqual([]);
+
+        await rm(bad);
+        expect(await migrate(owner, dir)).toEqual([step]);
+        expect(await migrate(owner, dir)).toEqual([]);
+
+        // Core security_monitor views and custom config-driven views are accepted by activity_views.
+        for (const view of [
+          'catalog_rls_status',
+          'catalog_definer_functions',
+          'webhook_receipts',
+          'cron_jobs',
+          'share_lookup_events',
+          'custom_share_attempts',
+        ]) {
+          await owner`insert into activity_views (source, view) values ('monitor-staging', ${view})`;
+        }
+        await expect(
+          owner`insert into activity_views (source, view) values ('monitor-staging', 'Invalid View')`
+        ).rejects.toMatchObject({ code: '23514' });
+
+        // desktop_release_feeds starts empty by default so no organisation-specific apps are hardcoded.
+        expect(await owner`select app_key from desktop_release_feeds`).toEqual([]);
+
+        // Round 3 indexes are installed.
+        const indexes = await owner<{ indexname: string }[]>`
+          select indexname from pg_catalog.pg_indexes
+          where schemaname = 'public'
+            and indexname in (
+              'alerts_detection_subject_idx',
+              'finding_suppressions_active_idx',
+              'finding_suppressions_active_name_idx',
+              'desktop_release_checks_feed_checked_idx',
+              'finding_remediation_briefs_finding_idx'
+            )
+          order by indexname`;
+        expect(indexes.map((r) => r.indexname)).toEqual([
+          'alerts_detection_subject_idx',
+          'desktop_release_checks_feed_checked_idx',
+          'finding_remediation_briefs_finding_idx',
+          'finding_suppressions_active_idx',
+          'finding_suppressions_active_name_idx',
+        ]);
+      });
+    }));
+
+  it('enforces Round 3 constraints and append-only runtime privileges for panoptes_app', () =>
+    withRuntimeTestDb(async (app, owner) => {
+      const [acct] = await owner<{ id: string }[]>`
+        insert into accounts (role, email, display_name)
+        values ('admin', 'r3-contract@example.test', 'R3 Admin')
+        returning id`;
+      const [det] = await owner<{ id: string }[]>`
+        insert into detections (key, title, severity, definition, created_by)
+        values ('r3_target_det', 'Target alert test', 'high', '{"threshold":1}'::jsonb, 'system')
+        returning id`;
+      const [asset] = await app<{ id: string }[]>`
+        insert into assets (kind, key, name) values ('repo', 'repo:acme/app', 'acme/app')
+        returning id`;
+      const [finding] = await app<{ id: string }[]>`
+        insert into findings (asset_id, fingerprint, source, rule_id, severity, title)
+        values (${asset!.id}, 'fp-r3-1', 'scanner', 'panoptes:r3', 'high', 'R3 finding')
+        returning id`;
+
+      // alerts.subject_key accepts bounded non-blank keys and rejects blank or oversized values.
+      await app`
+        insert into alerts (detection_id, severity, subject_key, event_count, first_event_at, last_event_at)
+        values (${det!.id}, 'high', 'share_family:budget', 1, now(), now())`;
+      for (const badSubject of ['   ', 'x'.repeat(301)]) {
+        await expect(
+          app`
+            insert into alerts (detection_id, severity, subject_key, event_count, first_event_at, last_event_at)
+            values (${det!.id}, 'high', ${badSubject}, 1, now(), now())`
+        ).rejects.toMatchObject({ code: '23514' });
+      }
+
+      // finding_suppressions enforces action/target_severity coupling, active name uniqueness,
+      // strict length/trim checks, column-scoped UPDATE, and prohibits DELETE.
+      const [sup] = await app<{ id: string }[]>`
+        insert into finding_suppressions
+          (name, rule_pattern, action, target_severity, reason, expires_at, created_by)
+        values (
+          'Lower noise', 'gitleaks:generic-api-key', 'lower_severity', 'low',
+          'Catalog hardware specs', now() + interval '30 days', ${acct!.id}
+        )
+        returning id`;
+      // Duplicate active name (case- and whitespace-insensitive) rejected by partial unique index.
+      await expect(
+        app`
+          insert into finding_suppressions
+            (name, rule_pattern, action, reason, expires_at, created_by)
+          values (
+            '  lower noise  ', 'gitleaks:other', 'auto_false_positive',
+            'Duplicate name', now() + interval '30 days', ${acct!.id}
+          )`
+      ).rejects.toMatchObject({ code: '23505' });
+      // panoptes_app may update only soft-revoke and hit tracking columns, never immutable rule fields.
+      await expect(
+        app`update finding_suppressions set reason = 'tampered' where id = ${sup!.id}`
+      ).rejects.toMatchObject({ code: '42501' });
+      await expect(
+        app`update finding_suppressions set allow_critical = true where id = ${sup!.id}`
+      ).rejects.toMatchObject({ code: '42501' });
+      await app`
+        update finding_suppressions
+        set hit_count = hit_count + 1, last_hit_at = now(), revoked_at = now(), revoked_by = ${acct!.id}
+        where id = ${sup!.id}`;
+      // After revocation, the same name may be created again.
+      await app`
+        insert into finding_suppressions
+          (name, rule_pattern, action, reason, expires_at, created_by)
+        values (
+          'Lower noise', 'gitleaks:generic-api-key', 'auto_false_positive',
+          'Re-created after revoke', now() + interval '30 days', ${acct!.id}
+        )`;
+      for (const badSuppression of [
+        app`
+          insert into finding_suppressions (name, rule_pattern, action, target_severity, reason, expires_at)
+          values ('Missing target', 'panoptes:*', 'lower_severity', null, 'Valid reason', now() + interval '1 day')`,
+        app`
+          insert into finding_suppressions (name, rule_pattern, action, target_severity, reason, expires_at)
+          values ('Unexpected target', 'panoptes:*', 'suppress_at_scan', 'low', 'Valid reason', now() + interval '1 day')`,
+        app`
+          insert into finding_suppressions (name, rule_pattern, action, target_severity, reason, expires_at)
+          values ('Too high', 'panoptes:*', 'lower_severity', 'high', 'Valid reason', now() + interval '1 day')`,
+        app`
+          insert into finding_suppressions (name, rule_pattern, action, reason, expires_at)
+          values ('Short reason', 'panoptes:*', 'auto_false_positive', 'abc', now() + interval '1 day')`,
+        app`
+          insert into finding_suppressions (name, rule_pattern, action, reason, expires_at)
+          values (${' '.repeat(120) + 'x'}, 'panoptes:*', 'auto_false_positive', 'Valid reason', now() + interval '1 day')`,
+        app`
+          insert into finding_suppressions (name, repo_name, rule_pattern, action, reason, expires_at)
+          values ('Blank repo', '', 'panoptes:*', 'auto_false_positive', 'Valid reason', now() + interval '1 day')`,
+        app`
+          insert into finding_suppressions (name, source, rule_pattern, action, reason, expires_at)
+          values ('Blank source', '   ', 'panoptes:*', 'auto_false_positive', 'Valid reason', now() + interval '1 day')`,
+        app`
+          insert into finding_suppressions (name, path_glob, rule_pattern, action, reason, expires_at)
+          values ('Blank glob', '', 'panoptes:*', 'auto_false_positive', 'Valid reason', now() + interval '1 day')`,
+      ]) {
+        await expect(badSuppression).rejects.toMatchObject({ code: '23514' });
+      }
+      await expect(app`delete from finding_suppressions`).rejects.toMatchObject({ code: '42501' });
+
+      // deployed_commits enforces environment, provider and commit SHA format, no DELETE.
+      await app`
+        insert into deployed_commits (repo_name, environment, commit_sha, provider, deployed_at)
+        values ('acme/app', 'staging', ${'d'.repeat(40)}, 'netlify', now())`;
+      await expect(
+        app`
+          insert into deployed_commits (repo_name, environment, commit_sha, provider, deployed_at)
+          values ('acme/app', 'dev', ${'d'.repeat(40)}, 'netlify', now())`
+      ).rejects.toMatchObject({ code: '23514' });
+      await expect(
+        app`
+          insert into deployed_commits (repo_name, environment, commit_sha, provider, deployed_at)
+          values ('acme/app', 'production', 'not-hex', 'github', now())`
+      ).rejects.toMatchObject({ code: '23514' });
+      await expect(
+        app`
+          insert into deployed_commits (repo_name, environment, commit_sha, provider, deployment_url, deployed_at)
+          values ('acme/app', 'production', ${'d'.repeat(40)}, 'github', '   ', now())`
+      ).rejects.toMatchObject({ code: '23514' });
+      await expect(app`delete from deployed_commits`).rejects.toMatchObject({ code: '42501' });
+
+      // desktop_release_feeds allows select/insert/update (no delete); checks are append-only.
+      const [feed] = await app<{ id: string }[]>`
+        insert into desktop_release_feeds (app_key, repo_name, tag_prefix, feed_base_url, manifest_files)
+        values (
+          'acme-studio', 'acme/app', 'acme-studio-v',
+          'https://downloads.example.com/acme-studio/latest',
+          array['latest-mac.yml', 'latest.yml']
+        )
+        returning id`;
+      for (const badFeed of [
+        app`
+          insert into desktop_release_feeds (app_key, repo_name, tag_prefix, feed_base_url, manifest_files)
+          values ('bad-scheme', 'acme/app', 'v', 'http://insecure.example', array['latest.yml'])`,
+        app`
+          insert into desktop_release_feeds (app_key, repo_name, tag_prefix, feed_base_url, manifest_files)
+          values ('bare-https', 'acme/app', 'v', 'https://', array['latest.yml'])`,
+        app`
+          insert into desktop_release_feeds (app_key, repo_name, tag_prefix, feed_base_url, manifest_files)
+          values ('long-url', 'acme/app', 'v', ${'https://downloads.example.com/' + 'a'.repeat(500)}, array['latest.yml'])`,
+        app`
+          insert into desktop_release_feeds (app_key, repo_name, tag_prefix, feed_base_url, manifest_files)
+          values ('null-manifest', 'acme/app', 'v', 'https://downloads.example.com/app', array[null::text])`,
+        app`
+          insert into desktop_release_feeds (app_key, repo_name, tag_prefix, feed_base_url, manifest_files)
+          values ('empty-manifest', 'acme/app', 'v', 'https://downloads.example.com/app', array[''])`,
+      ]) {
+        await expect(badFeed).rejects.toMatchObject({ code: '23514' });
+      }
+      await expect(app`delete from desktop_release_feeds`).rejects.toMatchObject({ code: '42501' });
+      const [check] = await app<{ id: string }[]>`
+        insert into desktop_release_checks (feed_id, status, live_version)
+        values (${feed!.id}, 'ok', '2.0.0')
+        returning id`;
+      await expect(
+        app`update desktop_release_checks set status = 'error' where id = ${check!.id}`
+      ).rejects.toMatchObject({ code: '42501' });
+      await expect(app`delete from desktop_release_checks`).rejects.toMatchObject({
+        code: '42501',
+      });
+      await expect(app`truncate desktop_release_checks`).rejects.toMatchObject({ code: '42501' });
+
+      // finding_remediation_briefs is append-only for panoptes_app with unique (finding_id, evidence_hash).
+      const hash = 'f'.repeat(64);
+      await app`
+        insert into finding_remediation_briefs (finding_id, evidence_hash, brief, created_by_kind, created_by_id)
+        values (${finding!.id}, ${hash}, '{"root_cause":"test"}'::jsonb, 'account', ${acct!.id})`;
+      await expect(
+        app`
+          insert into finding_remediation_briefs (finding_id, evidence_hash, brief, created_by_kind)
+          values (${finding!.id}, ${hash}, '{"root_cause":"dup"}'::jsonb, 'system')`
+      ).rejects.toMatchObject({ code: '23505' });
+      await expect(
+        app`
+          insert into finding_remediation_briefs (finding_id, evidence_hash, brief, created_by_kind)
+          values (${finding!.id}, 'short-hash', '{"root_cause":"bad"}'::jsonb, 'system')`
+      ).rejects.toMatchObject({ code: '23514' });
+      await expect(
+        app`update finding_remediation_briefs set brief = '{}'::jsonb`
+      ).rejects.toMatchObject({ code: '42501' });
+      await expect(app`delete from finding_remediation_briefs`).rejects.toMatchObject({
+        code: '42501',
+      });
+      await expect(app`truncate finding_remediation_briefs`).rejects.toMatchObject({
+        code: '42501',
+      });
+    }));
+
+  it('upgrades 0066 to 0067 atomically with Wave 2 tables, seeded SLAs, multi-LLM columns and extended constraints', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        const step = '0067_panoptes_enterprise_parity.sql';
+        for (const name of await readdir(MIGRATIONS_DIR)) {
+          if (name.endsWith('.sql') && name < '0067_')
+            await writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+        }
+        await migrate(owner, dir);
+        expect(await owner`select to_regclass('cloud_accounts') as t`).toEqual([{ t: null }]);
+
+        await writeFile(join(dir, step), await readFile(join(MIGRATIONS_DIR, step)));
+        const bad = join(dir, '0068_rollback_test.sql');
+        await writeFile(bad, 'select 1/0');
+        await expect(migrate(owner, dir)).rejects.toThrow('Failed to apply 0068_rollback_test.sql');
+        expect(
+          await owner`
+            select to_regclass('cloud_accounts') as ca,
+                   to_regclass('alert_sink_secrets') as ass,
+                   to_regclass('pentest_engagements') as pe`
+        ).toEqual([{ ca: null, ass: null, pe: null }]);
+
+        await rm(bad);
+        expect(await migrate(owner, dir)).toEqual([step]);
+        expect(await migrate(owner, dir)).toEqual([]);
+
+        // Global compliance SLA defaults were seeded once for all 5 severities.
+        const slaDefaults = await owner<{ severity: string; remediate_within_hours: number }[]>`
+          select severity, remediate_within_hours
+          from compliance_sla_rules
+          where framework is null
+          order by remediate_within_hours`;
+        expect(slaDefaults).toEqual([
+          { severity: 'critical', remediate_within_hours: 72 },
+          { severity: 'high', remediate_within_hours: 336 },
+          { severity: 'medium', remediate_within_hours: 720 },
+          { severity: 'low', remediate_within_hours: 2160 },
+          { severity: 'info', remediate_within_hours: 4320 },
+        ]);
+
+        // Multi-LLM defaults on model_settings and extended constraints on model_provider_secrets.
+        expect(await owner`select active_provider, provider_status from model_settings`).toEqual([
+          { active_provider: 'openrouter', provider_status: {} },
+        ]);
+        const iv = Buffer.alloc(12, 1);
+        const ct = Buffer.alloc(32, 2);
+        const tag = Buffer.alloc(16, 3);
+        const fp = 'a'.repeat(64);
+        await owner`
+          insert into model_provider_secrets
+            (provider, key_version, iv, ciphertext, auth_tag, key_masked, key_fingerprint, endpoint_url, default_model)
+          values
+            ('ollama', 1, ${iv}, ${ct}, ${tag}, 'local-no-auth', ${fp}, 'http://127.0.0.1:11434', 'llama3.3:70b')`;
+        await expect(
+          owner`
+            insert into model_provider_secrets
+              (provider, key_version, iv, ciphertext, auth_tag, key_masked, key_fingerprint, endpoint_url)
+            values ('anthropic', 1, ${iv}, ${ct}, ${tag}, 'sk-ant-...1234', ${fp}, 'ftp://bad.example')`
+        ).rejects.toMatchObject({ code: '23514' });
+      });
+    }));
+
+  it('enforces Wave 2 least-privilege grants for panoptes_app and panoptes_scanner and keeps model_calls.provider immutable', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      const [acct] = await owner<{ id: string }[]>`
+        insert into accounts (role, email, display_name)
+        values ('admin', 'wave2-grants@example.test', 'Wave 2 Admin')
+        returning id`;
+      if (!acct) throw new Error('Expected admin account');
+
+      // panoptes_scanner has zero privileges on alert sinks, secrets, deliveries, exports, engagements,
+      // threat models, and MITRE snapshots.
+      for (const table of [
+        'alert_sinks',
+        'alert_sink_secrets',
+        'alert_sink_deliveries',
+        'compliance_evidence_exports',
+        'pentest_engagements',
+        'threat_model_snapshots',
+        'mitre_coverage_snapshots',
+      ]) {
+        await expect(
+          scanner`select * from ${scanner(table)} limit 1`,
+          `scanner select ${table}`
+        ).rejects.toMatchObject({ code: '42501' });
+      }
+
+      // Scanner can insert Wave 2 findings (including pqc/cloud_posture/pentest) and fire
+      // report_finding_history trigger without error.
+      const [asset] = await scanner<{ id: string }[]>`
+        insert into assets (kind, key, name)
+        values ('cloud_account', 'cloud:aws:123456789012', 'Acme AWS Prod')
+        returning id`;
+      if (!asset) throw new Error('Expected cloud asset');
+      const [finding] = await scanner<{ id: string }[]>`
+        insert into findings (asset_id, fingerprint, source, rule_id, severity, title)
+        values (${asset.id}, 'fp-wave2-pqc-1', 'pqc', 'pqc:rsa-2048', 'medium', 'RSA-2048 key')
+        returning id`;
+      if (!finding) throw new Error('Expected finding');
+
+      // Scanner can update cloud_accounts scan status columns only, never display_name/enabled,
+      // and can write append-only posture_checks/sbom_snapshots/pqc_tls_probes but never UPDATE/DELETE them.
+      const [cloudAcct] = await owner<{ id: string }[]>`
+        insert into cloud_accounts (provider, account_key, display_name, created_by)
+        values ('aws', 'aws:prod', 'Acme Cloud Prod', ${acct.id})
+        returning id`;
+      if (!cloudAcct) throw new Error('Expected cloud account');
+      await scanner`
+        update cloud_accounts set last_scanned_at = now(), last_status = 'ok', updated_at = now()
+        where id = ${cloudAcct.id}`;
+      await expect(
+        scanner`update cloud_accounts set enabled = false where id = ${cloudAcct.id}`
+      ).rejects.toMatchObject({ code: '42501' });
+      const [check] = await scanner<{ id: string }[]>`
+        insert into posture_checks (cloud_account_id, engine, check_id, title, severity, status, finding_id)
+        values (${cloudAcct.id}, 'cspm', 'cspm:s3-public', 'Public bucket', 'high', 'fail', ${finding.id})
+        returning id`;
+      if (!check) throw new Error('Expected posture check');
+      await expect(
+        scanner`update posture_checks set status = 'pass' where id = ${check.id}`
+      ).rejects.toMatchObject({ code: '42501' });
+      await expect(
+        scanner`delete from posture_checks where id = ${check.id}`
+      ).rejects.toMatchObject({ code: '42501' });
+
+      // Scanner can update status/evidence columns on pentest_retests, never verification_mode.
+      const [retest] = await owner<{ id: string }[]>`
+        insert into pentest_retests (finding_id, verification_mode, requested_by)
+        values (${finding.id}, 'static_scan', ${acct.id})
+        returning id`;
+      if (!retest) throw new Error('Expected pentest retest');
+      await scanner`
+        update pentest_retests
+        set status = 'verified_fixed', evidence_summary = 'Clean rescan', completed_at = now()
+        where id = ${retest.id}`;
+      await expect(
+        scanner`update pentest_retests set verification_mode = 'manual_attestation' where id = ${retest.id}`
+      ).rejects.toMatchObject({ code: '42501' });
+
+      // model_calls.provider is immutable for owner and runtime roles via guard_model_call.
+      const [call] = await owner<{ id: string }[]>`
+        insert into model_calls
+          (provider, profile, purpose, router, requested_models, state, reserved_micros, actor_kind, reserved_at)
+        values ('anthropic', 'triage', 'job:wave2', 'pinned', array['anthropic/claude-haiku-5.5'], 'reserved', 500, 'system', now())
+        returning id`;
+      if (!call) throw new Error('Expected model call');
+      await owner`
+        update model_calls
+        set state = 'settled', cost_micros = 500, cost_source = 'bound', error_class = 'abandoned', finished_at = now()
+        where id = ${call.id}`;
+      await expect(
+        owner`
+          update model_calls
+          set provider = 'openai', cost_micros = 100, cost_source = 'reported', error_class = null
+          where id = ${call.id}`
+      ).rejects.toMatchObject({ message: 'a model call records its outcome once' });
+    }));
+
+  it('removes a failed isolated database and preserves the original callback error', async () => {
+    let name = '';
+    await expect(
+      withEmptyTestDb(async (db) => {
+        const [row] = await db<{ name: string }[]>`select current_database() as name`;
+        name = row?.name ?? '';
+        throw new Error('Fixture failed');
+      })
+    ).rejects.toThrow('Fixture failed');
+    expect(name).toMatch(/^desk_test_[0-9a-f]{32}$/);
+    const owner = createDb(testDatabaseUrl());
+    try {
+      expect(await owner`select datname from pg_database where datname=${name}`).toHaveLength(0);
+    } finally {
+      await owner.end({ timeout: 5 });
+    }
+  });
+
+  it('limits test connections to explicit loopback PostgreSQL URLs', () => {
+    try {
+      for (const value of [
+        'postgres://example.test/db',
+        'https://localhost/db',
+        'postgres://localhost/db?host=example.test',
+        'postgres://127.0.0.1/db?database=other',
+        'postgres://localhost/db?options=other',
+        'invalid',
+      ]) {
+        vi.stubEnv('DATABASE_URL', value);
+        expect(() => testDatabaseUrl()).toThrow('local PostgreSQL');
+      }
+      for (const host of ['localhost', '127.0.0.1', '[::1]']) {
+        vi.stubEnv('DATABASE_URL', 'postgresql://' + host + '/test');
+        expect(new URL(testDatabaseUrl()).hostname).toBe(host);
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});

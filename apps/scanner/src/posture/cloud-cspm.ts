@@ -1,0 +1,681 @@
+// Agentless Read-Only Cloud CSPM Posture Scanner (`posture.cloud`).
+// Evaluates AWS, GCP, Azure, and Cloudflare posture attributes from `cloud_accounts`,
+// `cloud_resources`, and optional read-only collector snapshots without ever mutating cloud state.
+// Persists `cloud_resources`, appends `posture_checks` (`engine: 'cspm'`), files/closes
+// `cloud_posture` findings (`cspm:<provider>:<check>`), and updates `cloud_accounts.last_status`.
+
+import { fileFinding } from '@panoptes/capabilities';
+import type {
+  CloudExposure,
+  CloudResourceKind,
+  PostureCheckStatus,
+  Severity,
+} from '@panoptes/core';
+import { z } from 'zod';
+import { closeFinding, cutText } from '../close.js';
+import type { JobHandler } from '../loop.js';
+import { readPayload } from '../payload.js';
+
+export const SENSITIVE_INGRESS_PORTS = new Set([22, 3389, 5432, 3306, 6379, 27017, 9200, 1433]);
+const PUBLIC_CIDRS = new Set(['0.0.0.0/0', '::/0', '*', 'internet', 'any']);
+
+export const cloudResourceSnapshotSchema = z.object({
+  resource_kind: z.enum([
+    'vm_instance',
+    'storage_bucket',
+    'iam_role',
+    'iam_user',
+    'iam_policy',
+    'security_group',
+    'database_instance',
+  ]),
+  resource_uid: z.string().min(1).max(400),
+  name: z.string().min(1).max(300),
+  region: z.string().min(1).max(80).nullable().optional(),
+  exposure: z.enum(['public', 'authenticated', 'private', 'unknown']).default('unknown'),
+  crown_jewel: z.boolean().default(false),
+  tags: z.record(z.string(), z.unknown()).default({}),
+  posture_attrs: z.record(z.string(), z.unknown()).default({}),
+});
+export type CloudResourceSnapshot = z.output<typeof cloudResourceSnapshotSchema>;
+
+export interface CspmCheckOutcome {
+  checkId: string;
+  ruleId: string;
+  title: string;
+  severity: Severity;
+  status: PostureCheckStatus;
+  description: string;
+  remediation: string;
+  evidence: Record<string, string | number | boolean | null>;
+}
+
+interface IngressRule {
+  cidr?: string;
+  port?: number;
+  fromPort?: number;
+  toPort?: number;
+  protocol?: string;
+}
+
+function readIngressRules(raw: unknown): IngressRule[] {
+  if (!Array.isArray(raw)) return [];
+  const rules: IngressRule[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'object' || item === null) continue;
+    const obj = item as Record<string, unknown>;
+    const cidr =
+      typeof obj.cidr === 'string'
+        ? obj.cidr
+        : typeof obj.source === 'string'
+          ? obj.source
+          : typeof obj.source_range === 'string'
+            ? obj.source_range
+            : undefined;
+    const port = typeof obj.port === 'number' ? obj.port : undefined;
+    const fromPort =
+      typeof obj.from_port === 'number'
+        ? obj.from_port
+        : typeof obj.fromPort === 'number'
+          ? obj.fromPort
+          : undefined;
+    const toPort =
+      typeof obj.to_port === 'number'
+        ? obj.to_port
+        : typeof obj.toPort === 'number'
+          ? obj.toPort
+          : undefined;
+    const protocol = typeof obj.protocol === 'string' ? obj.protocol : undefined;
+    rules.push({
+      ...(cidr === undefined ? {} : { cidr }),
+      ...(port === undefined ? {} : { port }),
+      ...(fromPort === undefined ? {} : { fromPort }),
+      ...(toPort === undefined ? {} : { toPort }),
+      ...(protocol === undefined ? {} : { protocol }),
+    });
+  }
+  return rules;
+}
+
+function openSensitivePorts(attrs: Record<string, unknown>): number[] {
+  const rules = readIngressRules(attrs.ingress_rules ?? attrs.rules ?? attrs.firewall_rules);
+  const exposed = new Set<number>();
+  for (const rule of rules) {
+    const cidr = (rule.cidr ?? '').trim().toLowerCase();
+    if (!PUBLIC_CIDRS.has(cidr)) continue;
+    if (rule.port !== undefined && SENSITIVE_INGRESS_PORTS.has(rule.port)) {
+      exposed.add(rule.port);
+    }
+    if (rule.fromPort !== undefined && rule.toPort !== undefined) {
+      for (const sensitive of SENSITIVE_INGRESS_PORTS) {
+        if (sensitive >= rule.fromPort && sensitive <= rule.toPort) exposed.add(sensitive);
+      }
+    }
+    if (rule.protocol === '-1' || rule.protocol === '*' || rule.protocol === 'all') {
+      exposed.add(22);
+      exposed.add(3389);
+    }
+  }
+  return [...exposed].sort((a, b) => a - b);
+}
+
+/** Deterministically evaluates one cloud resource's posture attributes into pass/fail checks. */
+export function evaluateCloudResource(
+  provider: 'aws' | 'gcp' | 'azure',
+  resource: {
+    resource_kind: CloudResourceKind;
+    resource_uid: string;
+    name: string;
+    region?: string | null;
+    exposure: CloudExposure;
+    tags?: Record<string, unknown>;
+    posture_attrs: Record<string, unknown>;
+  }
+): CspmCheckOutcome[] {
+  const attrs = resource.posture_attrs;
+  const outcomes: CspmCheckOutcome[] = [];
+  const baseEvidence = {
+    provider,
+    resource_kind: resource.resource_kind,
+    resource_uid: cutText(resource.resource_uid, 200),
+    region: resource.region ?? null,
+  };
+
+  // ---- AWS Checks ----
+  if (provider === 'aws') {
+    if (resource.resource_kind === 'vm_instance') {
+      const imdsv2 = attrs.imdsv2_required === true || attrs.http_tokens === 'required';
+      outcomes.push({
+        checkId: 'cspm_aws_ec2_imdsv2',
+        ruleId: 'cspm:aws:ec2_imdsv2',
+        title: `EC2 instance ${resource.name} requires IMDSv2`,
+        severity: 'high',
+        status: imdsv2 ? 'pass' : 'fail',
+        description: imdsv2
+          ? 'EC2 instance metadata enforces IMDSv2 session tokens.'
+          : `EC2 instance ${resource.name} allows IMDSv1 (http_tokens != required), increasing SSRF credential-theft impact.`,
+        remediation:
+          'Set MetadataOptions.HttpTokens = required and HttpPutResponseHopLimit = 1 on the EC2 instance.',
+        evidence: { ...baseEvidence, imdsv2_required: imdsv2 },
+      });
+
+      if (typeof attrs.encrypted === 'boolean') {
+        outcomes.push({
+          checkId: 'cspm_aws_ebs_encrypted',
+          ruleId: 'cspm:aws:ebs_encrypted',
+          title: `EC2 volumes on ${resource.name} encrypted at rest`,
+          severity: 'high',
+          status: attrs.encrypted ? 'pass' : 'fail',
+          description: attrs.encrypted
+            ? 'Attached EBS volumes are encrypted at rest.'
+            : `EC2 instance ${resource.name} has unencrypted EBS storage volumes.`,
+          remediation: 'Enable EBS default encryption per region and migrate unencrypted volumes.',
+          evidence: { ...baseEvidence, encrypted: attrs.encrypted },
+        });
+      }
+    }
+
+    if (resource.resource_kind === 'storage_bucket') {
+      const isPublic =
+        resource.exposure === 'public' ||
+        attrs.public_access_blocked === false ||
+        attrs.public_acl === true;
+      outcomes.push({
+        checkId: 'cspm_aws_s3_public',
+        ruleId: 'cspm:aws:s3_public',
+        title: `S3 bucket ${resource.name} blocks public access`,
+        severity: 'critical',
+        status: isPublic ? 'fail' : 'pass',
+        description: isPublic
+          ? `S3 bucket ${resource.name} is publicly accessible or lacks Block Public Access.`
+          : 'S3 bucket blocks public ACLs and policies.',
+        remediation:
+          'Enable all four S3 Block Public Access settings and remove public bucket policies/ACLs.',
+        evidence: { ...baseEvidence, exposure: resource.exposure, public: isPublic },
+      });
+
+      if (typeof attrs.encrypted === 'boolean') {
+        outcomes.push({
+          checkId: 'cspm_aws_s3_encrypted',
+          ruleId: 'cspm:aws:s3_encrypted',
+          title: `S3 bucket ${resource.name} default encryption enabled`,
+          severity: 'medium',
+          status: attrs.encrypted ? 'pass' : 'fail',
+          description: attrs.encrypted
+            ? 'S3 bucket enforces server-side encryption.'
+            : `S3 bucket ${resource.name} does not enforce default encryption.`,
+          remediation: 'Configure SSE-KMS or SSE-S3 default bucket encryption.',
+          evidence: { ...baseEvidence, encrypted: attrs.encrypted },
+        });
+      }
+    }
+
+    if (resource.resource_kind === 'security_group') {
+      const exposed = openSensitivePorts(attrs);
+      outcomes.push({
+        checkId: 'cspm_aws_sg_open_sensitive',
+        ruleId: 'cspm:aws:sg_open_sensitive',
+        title: `Security Group ${resource.name} restricts sensitive admin/DB ports`,
+        severity: exposed.includes(22) || exposed.includes(3389) ? 'critical' : 'high',
+        status: exposed.length === 0 ? 'pass' : 'fail',
+        description:
+          exposed.length === 0
+            ? 'Security Group does not expose SSH, RDP, or database ports to 0.0.0.0/0 or ::/0.'
+            : `Security Group ${resource.name} exposes sensitive ports (${exposed.join(', ')}) to the public internet.`,
+        remediation:
+          'Restrict ingress CIDRs to private VPN/bastion ranges and use SSM Session Manager instead of public SSH/RDP.',
+        evidence: { ...baseEvidence, exposed_ports: exposed.join(',') },
+      });
+    }
+
+    if (resource.resource_kind === 'database_instance' && typeof attrs.encrypted === 'boolean') {
+      outcomes.push({
+        checkId: 'cspm_aws_rds_encrypted',
+        ruleId: 'cspm:aws:rds_encrypted',
+        title: `RDS database ${resource.name} encrypted at rest`,
+        severity: 'high',
+        status: attrs.encrypted ? 'pass' : 'fail',
+        description: attrs.encrypted
+          ? 'RDS instance storage is encrypted.'
+          : `RDS database ${resource.name} is not encrypted at rest.`,
+        remediation:
+          'Snapshot, copy with KMS encryption enabled, and cut over to the encrypted RDS instance.',
+        evidence: { ...baseEvidence, encrypted: attrs.encrypted },
+      });
+    }
+
+    if (resource.resource_kind === 'iam_policy' || resource.resource_kind === 'iam_role') {
+      const wildcard = attrs.wildcard_admin === true || attrs.allows_star_action === true;
+      outcomes.push({
+        checkId: 'cspm_aws_iam_wildcard',
+        ruleId: 'cspm:aws:iam_wildcard',
+        title: `IAM principal/policy ${resource.name} avoids Action:* Resource:*`,
+        severity: 'critical',
+        status: wildcard ? 'fail' : 'pass',
+        description: wildcard
+          ? `IAM entity ${resource.name} grants wildcard administrative privileges (*:*).`
+          : 'IAM entity avoids unrestricted wildcard privileges.',
+        remediation: 'Scope IAM policies to explicit least-privilege actions and resource ARNs.',
+        evidence: { ...baseEvidence, wildcard_admin: wildcard },
+      });
+    }
+
+    if (resource.resource_kind === 'iam_user') {
+      const isRoot = attrs.is_root === true || resource.name.toLowerCase() === 'root';
+      const mfaEnabled = attrs.mfa_enabled === true;
+      outcomes.push({
+        checkId: isRoot ? 'cspm_aws_root_mfa' : 'cspm_aws_iam_mfa',
+        ruleId: isRoot ? 'cspm:aws:root_mfa' : 'cspm:aws:iam_mfa',
+        title: `IAM ${isRoot ? 'root ' : ''}account ${resource.name} has MFA enabled`,
+        severity: isRoot ? 'critical' : 'high',
+        status: mfaEnabled ? 'pass' : 'fail',
+        description: mfaEnabled
+          ? 'MFA is enabled for this IAM user.'
+          : `IAM user ${resource.name} lacks multi-factor authentication.`,
+        remediation:
+          'Require hardware FIDO2/WebAuthn or TOTP MFA on every console and root account.',
+        evidence: { ...baseEvidence, is_root: isRoot, mfa_enabled: mfaEnabled },
+      });
+
+      const keyAge =
+        typeof attrs.access_key_age_days === 'number' ? attrs.access_key_age_days : null;
+      if (keyAge !== null) {
+        const stale = keyAge > 90;
+        outcomes.push({
+          checkId: 'cspm_aws_iam_stale_key',
+          ruleId: 'cspm:aws:iam_stale_key',
+          title: `IAM access keys for ${resource.name} rotated within 90 days`,
+          severity: 'medium',
+          status: stale ? 'fail' : 'pass',
+          description: stale
+            ? `IAM user ${resource.name} has an active access key aged ${keyAge} days (> 90 days).`
+            : 'IAM access keys are within the 90-day rotation policy.',
+          remediation:
+            'Rotate or deactivate stale long-lived IAM access keys and prefer short-lived OIDC/STS roles.',
+          evidence: { ...baseEvidence, access_key_age_days: keyAge },
+        });
+      }
+    }
+  }
+
+  // ---- GCP Checks ----
+  if (provider === 'gcp') {
+    if (resource.resource_kind === 'storage_bucket') {
+      const isPublic =
+        resource.exposure === 'public' ||
+        attrs.all_users === true ||
+        attrs.all_authenticated_users === true;
+      outcomes.push({
+        checkId: 'cspm_gcp_gcs_public',
+        ruleId: 'cspm:gcp:gcs_public',
+        title: `GCS bucket ${resource.name} denies allUsers/allAuthenticatedUsers`,
+        severity: 'critical',
+        status: isPublic ? 'fail' : 'pass',
+        description: isPublic
+          ? `GCS bucket ${resource.name} permits anonymous or allAuthenticatedUsers access.`
+          : 'GCS bucket enforces private uniform access.',
+        remediation: 'Enable Public Access Prevention (enforced) and Uniform Bucket-Level Access.',
+        evidence: { ...baseEvidence, public: isPublic },
+      });
+    }
+    if (resource.resource_kind === 'vm_instance') {
+      const defaultSa =
+        attrs.uses_default_service_account === true && attrs.full_cloud_platform_scope !== false;
+      outcomes.push({
+        checkId: 'cspm_gcp_default_sa',
+        ruleId: 'cspm:gcp:default_sa',
+        title: `Compute VM ${resource.name} avoids default service account with broad scopes`,
+        severity: 'high',
+        status: defaultSa ? 'fail' : 'pass',
+        description: defaultSa
+          ? `GCE VM ${resource.name} uses the default Compute Engine service account with broad API scopes.`
+          : 'GCE VM uses a dedicated least-privilege service account.',
+        remediation: 'Attach a dedicated IAM service account with minimal required roles.',
+        evidence: { ...baseEvidence, uses_default_service_account: defaultSa },
+      });
+    }
+    if (resource.resource_kind === 'security_group') {
+      const exposed = openSensitivePorts(attrs);
+      outcomes.push({
+        checkId: 'cspm_gcp_firewall_open',
+        ruleId: 'cspm:gcp:firewall_open',
+        title: `VPC firewall ${resource.name} blocks 0.0.0.0/0 on sensitive ports`,
+        severity: 'critical',
+        status: exposed.length === 0 ? 'pass' : 'fail',
+        description:
+          exposed.length === 0
+            ? 'GCP VPC firewall rule does not expose admin/database ports globally.'
+            : `GCP VPC firewall ${resource.name} exposes ports ${exposed.join(', ')} to 0.0.0.0/0.`,
+        remediation: 'Use Identity-Aware Proxy (IAP) TCP forwarding and restrict source ranges.',
+        evidence: { ...baseEvidence, exposed_ports: exposed.join(',') },
+      });
+    }
+  }
+
+  // ---- Azure Checks ----
+  if (provider === 'azure') {
+    if (resource.resource_kind === 'storage_bucket') {
+      const isPublic = resource.exposure === 'public' || attrs.allow_blob_public_access === true;
+      outcomes.push({
+        checkId: 'cspm_azure_blob_public',
+        ruleId: 'cspm:azure:blob_public',
+        title: `Azure storage container ${resource.name} disables public blob access`,
+        severity: 'critical',
+        status: isPublic ? 'fail' : 'pass',
+        description: isPublic
+          ? `Azure storage account/container ${resource.name} allows anonymous public blob access.`
+          : 'Azure storage disables anonymous blob access.',
+        remediation: 'Set allowBlobPublicAccess = false on the Azure Storage account.',
+        evidence: { ...baseEvidence, public: isPublic },
+      });
+    }
+    if (resource.resource_kind === 'security_group') {
+      const exposed = openSensitivePorts(attrs);
+      outcomes.push({
+        checkId: 'cspm_azure_nsg_open',
+        ruleId: 'cspm:azure:nsg_open',
+        title: `Azure NSG ${resource.name} blocks public SSH/RDP/DB ingress`,
+        severity: 'critical',
+        status: exposed.length === 0 ? 'pass' : 'fail',
+        description:
+          exposed.length === 0
+            ? 'Azure NSG restricts sensitive ingress ports.'
+            : `Azure NSG ${resource.name} exposes ports ${exposed.join(', ')} to the internet.`,
+        remediation:
+          'Restrict NSG source address prefixes and adopt Azure Bastion / JIT VM access.',
+        evidence: { ...baseEvidence, exposed_ports: exposed.join(',') },
+      });
+    }
+    if (resource.resource_kind === 'iam_role' || resource.resource_kind === 'iam_policy') {
+      const ownerCount = typeof attrs.owner_count === 'number' ? attrs.owner_count : 0;
+      const sprawl = attrs.rbac_owner_sprawl === true || ownerCount > 3;
+      outcomes.push({
+        checkId: 'cspm_azure_rbac_owner_sprawl',
+        ruleId: 'cspm:azure:rbac_owner_sprawl',
+        title: `Azure subscription RBAC limits Owner assignments (${resource.name})`,
+        severity: 'high',
+        status: sprawl ? 'fail' : 'pass',
+        description: sprawl
+          ? `Azure RBAC scope ${resource.name} has excessive permanent Owner assignments (${ownerCount}).`
+          : 'Azure RBAC Owner assignments are bounded.',
+        remediation:
+          'Keep permanent subscription Owners <= 3 and enforce PIM just-in-time elevation.',
+        evidence: { ...baseEvidence, owner_count: ownerCount },
+      });
+    }
+  }
+
+  // ---- Cloudflare WAF / SSL / TLS Posture (when present on resource attrs) ----
+  if (attrs.cloudflare_waf_enabled === false || attrs.waf_enabled === false) {
+    outcomes.push({
+      checkId: 'cspm_cloudflare_waf_disabled',
+      ruleId: 'cspm:cloudflare:waf_disabled',
+      title: `Cloudflare WAF managed rules enabled for ${resource.name}`,
+      severity: 'high',
+      status: 'fail',
+      description: `Cloudflare zone ${resource.name} has managed WAF protection disabled.`,
+      remediation: 'Enable Cloudflare Managed Ruleset and OWASP Core Ruleset on the zone.',
+      evidence: { ...baseEvidence, waf_enabled: false },
+    });
+  } else if (attrs.cloudflare_waf_enabled === true || attrs.waf_enabled === true) {
+    outcomes.push({
+      checkId: 'cspm_cloudflare_waf_disabled',
+      ruleId: 'cspm:cloudflare:waf_disabled',
+      title: `Cloudflare WAF managed rules enabled for ${resource.name}`,
+      severity: 'high',
+      status: 'pass',
+      description: 'Cloudflare managed WAF protection is enabled.',
+      remediation: 'Keep Cloudflare WAF managed rulesets enabled.',
+      evidence: { ...baseEvidence, waf_enabled: true },
+    });
+  }
+
+  if (
+    typeof attrs.cloudflare_ssl_mode === 'string' ||
+    typeof attrs.cloudflare_min_tls === 'string'
+  ) {
+    const sslMode = (
+      typeof attrs.cloudflare_ssl_mode === 'string' ? attrs.cloudflare_ssl_mode : 'full_strict'
+    ).toLowerCase();
+    const minTls = typeof attrs.cloudflare_min_tls === 'string' ? attrs.cloudflare_min_tls : '1.2';
+    const weak =
+      (sslMode !== 'strict' && sslMode !== 'full_strict') || minTls === '1.0' || minTls === '1.1';
+    outcomes.push({
+      checkId: 'cspm_cloudflare_tls_posture',
+      ruleId: 'cspm:cloudflare:tls_posture',
+      title: `Cloudflare SSL/TLS Full (Strict) and TLS >= 1.2 enforced on ${resource.name}`,
+      severity: 'high',
+      status: weak ? 'fail' : 'pass',
+      description: weak
+        ? `Cloudflare zone ${resource.name} uses ssl_mode=${sslMode} and min_tls=${minTls}.`
+        : 'Cloudflare zone enforces Full (Strict) TLS and modern minimum TLS version.',
+      remediation:
+        'Set Cloudflare SSL/TLS encryption mode to Full (Strict) and Minimum TLS Version to 1.2 or 1.3.',
+      evidence: { ...baseEvidence, ssl_mode: sslMode, min_tls: minTls },
+    });
+  }
+
+  return outcomes;
+}
+
+const payloadSchema = z.object({
+  cloud_account_id: z.guid().optional(),
+  provider: z.enum(['aws', 'gcp', 'azure']).optional(),
+});
+
+const accountRowSchema = z.object({
+  id: z.guid(),
+  provider: z.enum(['aws', 'gcp', 'azure']),
+  account_key: z.string(),
+  display_name: z.string(),
+  scope_config: z.record(z.string(), z.unknown()),
+  enabled: z.boolean(),
+});
+
+export interface CloudCspmConfig {
+  enabled: boolean;
+  /** Optional read-only collector hook supplying fresh cloud resources for an account. */
+  collectResources?: (
+    account: {
+      id: string;
+      provider: 'aws' | 'gcp' | 'azure';
+      accountKey: string;
+      scopeConfig: Record<string, unknown>;
+    },
+    signal: AbortSignal
+  ) => Promise<CloudResourceSnapshot[]>;
+  now?: () => Date;
+}
+
+/** `posture.cloud` job handler: evaluates read-only AWS/GCP/Azure/Cloudflare posture checks. */
+export function cloudCspmScan(config: CloudCspmConfig): JobHandler {
+  const now = config.now ?? ((): Date => new Date());
+  return async (job, ctx) => {
+    if (!config.enabled) {
+      return { not_run: 1, checks_passed: 0, checks_failed: 0, findings_created: 0 };
+    }
+    const payload = readPayload(job.payload.text, payloadSchema);
+    const rawAccounts = await ctx.db`
+      select id, provider, account_key, display_name, scope_config, enabled
+      from cloud_accounts
+      where enabled = true
+        and provider in ('aws', 'gcp', 'azure')
+        ${payload.cloud_account_id === undefined ? ctx.db`` : ctx.db`and id = ${payload.cloud_account_id}`}
+        ${payload.provider === undefined ? ctx.db`` : ctx.db`and provider = ${payload.provider}`}
+      order by provider, account_key`;
+
+    const accounts = rawAccounts.map((r) => accountRowSchema.parse(r));
+    if (accounts.length === 0) {
+      return {
+        accounts: 0,
+        checks_passed: 0,
+        checks_failed: 0,
+        findings_created: 0,
+        findings_closed: 0,
+      };
+    }
+
+    const at = now();
+    let checksPassed = 0;
+    let checksFailed = 0;
+    let findingsCreated = 0;
+    let findingsClosed = 0;
+    let resourcesEvaluated = 0;
+
+    for (const account of accounts) {
+      const snapshotList: CloudResourceSnapshot[] = [];
+      if (config.collectResources !== undefined) {
+        snapshotList.push(
+          ...(await config.collectResources(
+            {
+              id: account.id,
+              provider: account.provider,
+              accountKey: account.account_key,
+              scopeConfig: account.scope_config,
+            },
+            ctx.signal
+          ))
+        );
+      } else if (Array.isArray(account.scope_config.resources)) {
+        for (const rawRes of account.scope_config.resources) {
+          const parsedRes = cloudResourceSnapshotSchema.safeParse(rawRes);
+          if (parsedRes.success) snapshotList.push(parsedRes.data);
+        }
+      }
+
+      await ctx.db.begin(async (tx) => {
+        await tx`select pg_advisory_xact_lock(hashtextextended(${`panoptes:posture.cloud:${account.id}`}::text, 0))`;
+        const assetKey = `cloud_account:${account.provider}:${account.account_key}`;
+        const [accountAsset] = await tx<{ id: string }[]>`
+          insert into assets as a (kind, key, name, first_seen_at, last_seen_at)
+          values ('cloud_account', ${assetKey}, ${cutText(account.display_name, 200)}, ${at}, ${at})
+          on conflict (key) do update set last_seen_at = excluded.last_seen_at, retired_at = null
+          returning id`;
+
+        for (const item of snapshotList) {
+          await tx`
+            insert into cloud_resources
+              (cloud_account_id, asset_id, provider, resource_kind, resource_uid, name, region,
+               exposure, crown_jewel, tags, posture_attrs, first_seen_at, last_seen_at)
+            values
+              (${account.id}, ${accountAsset?.id ?? null}, ${account.provider},
+               ${item.resource_kind}, ${cutText(item.resource_uid, 400)},
+               ${cutText(item.name, 300)}, ${item.region ?? null},
+               ${item.exposure}, ${item.crown_jewel},
+               ${tx.json(item.tags)}, ${tx.json(item.posture_attrs)},
+               ${at}, ${at})
+            on conflict (cloud_account_id, resource_kind, resource_uid) do update set
+              name = excluded.name,
+              region = excluded.region,
+              exposure = excluded.exposure,
+              crown_jewel = excluded.crown_jewel,
+              tags = excluded.tags,
+              posture_attrs = excluded.posture_attrs,
+              last_seen_at = excluded.last_seen_at`;
+        }
+
+        const storedResources = await tx<
+          {
+            id: string;
+            resource_kind: CloudResourceKind;
+            resource_uid: string;
+            name: string;
+            region: string | null;
+            exposure: CloudExposure;
+            tags: Record<string, unknown>;
+            posture_attrs: Record<string, unknown>;
+          }[]
+        >`
+          select id, resource_kind, resource_uid, name, region, exposure, tags, posture_attrs
+          from cloud_resources
+          where cloud_account_id = ${account.id}
+          order by resource_kind, resource_uid`;
+
+        const reportedFindings = new Set<string>();
+
+        for (const res of storedResources) {
+          resourcesEvaluated += 1;
+          const outcomes = evaluateCloudResource(account.provider, res);
+          for (const outcome of outcomes) {
+            let findingId: string | null = null;
+            if (outcome.status === 'fail') {
+              checksFailed += 1;
+              const filed = await fileFinding(
+                tx,
+                at,
+                {
+                  source: 'cloud_posture',
+                  rule_id: outcome.ruleId,
+                  asset_key: assetKey,
+                  title: cutText(outcome.title, 500),
+                  severity: outcome.severity,
+                  anchor: cutText(
+                    `${account.account_key}#${res.resource_uid}#${outcome.checkId}`,
+                    2_000
+                  ),
+                  location: {
+                    provider: account.provider,
+                    account: account.account_key,
+                    resource: cutText(res.resource_uid, 300),
+                  },
+                  evidence: outcome.evidence,
+                  description: cutText(outcome.description, 10_000),
+                  remediation: cutText(outcome.remediation, 10_000),
+                },
+                true
+              );
+              findingId = filed.filed.id;
+              reportedFindings.add(findingId);
+              if (filed.filed.created) findingsCreated += 1;
+            } else if (outcome.status === 'pass') {
+              checksPassed += 1;
+            }
+
+            await tx`
+              insert into posture_checks
+                (cloud_account_id, cloud_resource_id, engine, check_id, title, severity, status,
+                 finding_id, evidence, checked_at)
+              values
+                (${account.id}, ${res.id}, 'cspm', ${outcome.checkId},
+                 ${cutText(outcome.title, 300)}, ${outcome.severity}, ${outcome.status},
+                 ${findingId}, ${tx.json(outcome.evidence)}, ${at})`;
+          }
+        }
+
+        const openFindings = await tx<{ id: string }[]>`
+          select f.id from findings f join assets a on a.id = f.asset_id
+          where a.key = ${assetKey} and f.source = 'cloud_posture'
+            and f.rule_id like 'cspm:%'
+            and f.status in ('open', 'awaiting_promotion')`;
+        for (const row of openFindings) {
+          if (reportedFindings.has(row.id)) continue;
+          if (
+            await closeFinding(
+              tx,
+              row.id,
+              at,
+              'Closed as fixed by the scanner: cloud CSPM posture check now passes.'
+            )
+          ) {
+            findingsClosed += 1;
+          }
+        }
+
+        await tx`
+          update cloud_accounts
+          set last_scanned_at = ${at}, last_status = 'ok', updated_at = ${at}
+          where id = ${account.id}`;
+      });
+      await ctx.heartbeat();
+    }
+
+    return {
+      accounts: accounts.length,
+      resources: resourcesEvaluated,
+      checks_passed: checksPassed,
+      checks_failed: checksFailed,
+      findings_created: findingsCreated,
+      findings_closed: findingsClosed,
+    };
+  };
+}

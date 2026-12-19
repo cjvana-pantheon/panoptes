@@ -1,0 +1,11 @@
+key: case_review
+version: 1
+title: Case review
+trigger: manual
+steps:
+  - kind: gather
+  - kind: checklist
+    tasks:
+      - Check the sequence of events and the affected people.
+      - Write a case note describing the impact and owner.
+      - Record the decision and follow-up date before closing.

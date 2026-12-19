@@ -1,0 +1,20 @@
+# Use together with compose.yaml. Only the browser origin belongs in the tunnel.
+# The second loopback listener accepts desk bearer grants, never a web session.
+services:
+  api:
+    environment:
+      PANOPTES_PUBLIC_URL: ${PANOPTES_ACCESS_ORIGIN:?Set the shared HTTPS origin}
+      PANOPTES_ACCESS_ISSUER: ${PANOPTES_ACCESS_ISSUER:?Set the team issuer}
+      PANOPTES_ACCESS_AUDIENCE: ${PANOPTES_ACCESS_AUDIENCE:?Set the application audience}
+      PANOPTES_ACCESS_EMAILS: ${PANOPTES_ACCESS_EMAILS:?Set the approved individual email addresses}
+      PANOPTES_PORT: '${PANOPTES_PORT:-58080}'
+      PANOPTES_CLIENT_ADDRESS_HEADER: cf-connecting-ip
+      PANOPTES_CHATGPT_LOCAL_DIR: ''
+      PANOPTES_ACCESS_CLIENT_PORT: '${PANOPTES_CLIENT_PORT:-58081}'
+    ports: !override
+      - '127.0.0.1:${PANOPTES_PORT:-58080}:${PANOPTES_PORT:-58080}'
+      - '127.0.0.1:${PANOPTES_CLIENT_PORT:-58081}:${PANOPTES_CLIENT_PORT:-58081}'
+    volumes: !reset []
+  worker:
+    environment:
+      PANOPTES_PUBLIC_URL: ${PANOPTES_ACCESS_ORIGIN:?Set the shared HTTPS origin}

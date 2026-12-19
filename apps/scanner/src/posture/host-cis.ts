@@ -1,0 +1,499 @@
+// Authorized Read-Only Host CIS Posture Scanner (`posture.host_cis`).
+// OFF by default (`PANOPTES_SCANNER_HOST_CIS_ENABLED=true`). Evaluates structured read-only host
+// posture snapshots (sshd hardening & PQC KEX, Docker daemon CIS hardening, host firewall,
+// unattended security updates, exposed listening ports, OS/kernel EOL and sysctls) without ever
+// mutating host configuration.
+
+import { fileFinding } from '@panoptes/capabilities';
+import type { PostureCheckStatus, Severity } from '@panoptes/core';
+import { z } from 'zod';
+import { closeFinding, cutText } from '../close.js';
+import type { JobHandler } from '../loop.js';
+import { hostMatchesAllowlist } from '../parity/net.js';
+import { readPayload } from '../payload.js';
+
+export const SENSITIVE_HOST_PORTS = new Set([2375, 3306, 5432, 6379, 9200, 11211, 27017]);
+
+const PQC_SSH_KEX_PATTERNS = [/mlkem768x25519/i, /sntrup761x25519/i];
+const WEAK_SSH_KEX_PATTERNS = [
+  /diffie-hellman-group1-sha1/i,
+  /diffie-hellman-group14-sha1/i,
+  /sha1/i,
+];
+
+export const hostCisSnapshotSchema = z.object({
+  hostname: z.string().min(1).max(255),
+  os_name: z.string().max(120).optional(),
+  os_eol: z.boolean().optional(),
+  kernel_version: z.string().max(120).optional(),
+  sshd: z
+    .object({
+      permit_root_login: z.string().optional(),
+      password_authentication: z.boolean().optional(),
+      kex_algorithms: z.array(z.string()).optional(),
+    })
+    .optional(),
+  docker: z
+    .object({
+      installed: z.boolean().optional(),
+      rootless: z.boolean().optional(),
+      userns_remap: z.boolean().optional(),
+      socket_mode: z.string().optional(),
+      icc: z.boolean().optional(),
+      no_new_privileges: z.boolean().optional(),
+      live_restore: z.boolean().optional(),
+    })
+    .optional(),
+  firewall: z
+    .object({
+      enabled: z.boolean(),
+      default_inbound_policy: z.string().optional(),
+    })
+    .optional(),
+  updates: z
+    .object({
+      unattended_enabled: z.boolean(),
+      pending_security_updates: z.number().int().min(0).default(0),
+    })
+    .optional(),
+  listening_ports: z
+    .array(
+      z.object({
+        address: z.string(),
+        port: z.number().int().min(1).max(65535),
+        process: z.string().optional(),
+      })
+    )
+    .optional(),
+  sysctl: z
+    .object({
+      randomize_va_space: z.number().int().optional(),
+      rp_filter: z.number().int().optional(),
+    })
+    .optional(),
+});
+export type HostCisSnapshot = z.output<typeof hostCisSnapshotSchema>;
+
+export interface HostCisCheckOutcome {
+  checkId: string;
+  ruleId: string;
+  title: string;
+  severity: Severity;
+  status: PostureCheckStatus;
+  resourceKind: 'host_os' | 'docker_daemon';
+  description: string;
+  remediation: string;
+  evidence: Record<string, string | number | boolean | null>;
+}
+
+/** Deterministically evaluates one read-only host CIS posture snapshot. */
+export function evaluateHostCisSnapshot(snapshot: HostCisSnapshot): HostCisCheckOutcome[] {
+  const outcomes: HostCisCheckOutcome[] = [];
+  const host = snapshot.hostname;
+
+  if (snapshot.sshd !== undefined) {
+    if (snapshot.sshd.permit_root_login !== undefined) {
+      const val = snapshot.sshd.permit_root_login.trim().toLowerCase();
+      const pass = val === 'no';
+      outcomes.push({
+        checkId: 'host_cis_sshd_root_login',
+        ruleId: 'host_cis:sshd_root_login',
+        title: `SSH daemon on ${host} disables root login`,
+        severity: 'critical',
+        status: pass ? 'pass' : 'fail',
+        resourceKind: 'host_os',
+        description: pass
+          ? 'PermitRootLogin is set to no.'
+          : `sshd PermitRootLogin is "${snapshot.sshd.permit_root_login}" on ${host}.`,
+        remediation: 'Set PermitRootLogin no in /etc/ssh/sshd_config and reload sshd.',
+        evidence: { hostname: host, permit_root_login: val },
+      });
+    }
+
+    if (snapshot.sshd.password_authentication !== undefined) {
+      const pass = snapshot.sshd.password_authentication === false;
+      outcomes.push({
+        checkId: 'host_cis_sshd_password_auth',
+        ruleId: 'host_cis:sshd_password_auth',
+        title: `SSH daemon on ${host} disables password authentication`,
+        severity: 'high',
+        status: pass ? 'pass' : 'fail',
+        resourceKind: 'host_os',
+        description: pass
+          ? 'PasswordAuthentication is disabled.'
+          : `sshd PasswordAuthentication is enabled on ${host}.`,
+        remediation:
+          'Set PasswordAuthentication no and require SSH key/certificate authentication.',
+        evidence: {
+          hostname: host,
+          password_authentication: snapshot.sshd.password_authentication,
+        },
+      });
+    }
+
+    if (snapshot.sshd.kex_algorithms !== undefined && snapshot.sshd.kex_algorithms.length > 0) {
+      const kex = snapshot.sshd.kex_algorithms;
+      const hasPqc = kex.some((alg) => PQC_SSH_KEX_PATTERNS.some((re) => re.test(alg)));
+      const hasWeak = kex.some((alg) => WEAK_SSH_KEX_PATTERNS.some((re) => re.test(alg)));
+      outcomes.push({
+        checkId: 'host_cis_sshd_pqc_kex',
+        ruleId: 'host_cis:sshd_pqc_kex',
+        title: `SSH daemon on ${host} enables hybrid PQC key exchange and disables SHA-1 KEX`,
+        severity: hasWeak ? 'high' : 'medium',
+        status: hasPqc && !hasWeak ? 'pass' : 'fail',
+        resourceKind: 'host_os',
+        description:
+          hasPqc && !hasWeak
+            ? 'sshd advertises modern post-quantum hybrid KEX without weak SHA-1 algorithms.'
+            : `sshd KexAlgorithms on ${host} ${hasWeak ? 'includes weak SHA-1 KEX' : 'lacks hybrid PQC KEX (mlkem768x25519 / sntrup761x25519)'}.`,
+        remediation:
+          'Configure KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256 in sshd_config.',
+        evidence: { hostname: host, has_pqc_kex: hasPqc, has_weak_kex: hasWeak },
+      });
+    }
+  }
+
+  if (snapshot.docker !== undefined && snapshot.docker.installed !== false) {
+    const isolated = snapshot.docker.rootless === true || snapshot.docker.userns_remap === true;
+    outcomes.push({
+      checkId: 'host_cis_docker_rootless_userns',
+      ruleId: 'host_cis:docker_rootless_userns',
+      title: `Docker daemon on ${host} enables rootless mode or userns-remap`,
+      severity: 'high',
+      status: isolated ? 'pass' : 'fail',
+      resourceKind: 'docker_daemon',
+      description: isolated
+        ? 'Docker daemon isolates container UIDs via rootless mode or userns-remap.'
+        : `Docker daemon on ${host} runs without rootless mode or userns-remap.`,
+      remediation:
+        'Enable rootless Docker or configure "userns-remap": "default" in /etc/docker/daemon.json.',
+      evidence: {
+        hostname: host,
+        rootless: snapshot.docker.rootless === true,
+        userns_remap: snapshot.docker.userns_remap === true,
+      },
+    });
+
+    if (snapshot.docker.socket_mode !== undefined) {
+      const normalized = snapshot.docker.socket_mode.trim().replace(/^0+/, '') || '0';
+      const parsedMode = Number.parseInt(normalized, 8);
+      const safe = Number.isFinite(parsedMode) && (parsedMode & 0o007) === 0;
+      outcomes.push({
+        checkId: 'host_cis_docker_socket_perms',
+        ruleId: 'host_cis:docker_socket_perms',
+        title: `Docker socket permissions on ${host} deny world access`,
+        severity: 'critical',
+        status: safe ? 'pass' : 'fail',
+        resourceKind: 'docker_daemon',
+        description: safe
+          ? `/var/run/docker.sock mode (${snapshot.docker.socket_mode}) denies world access.`
+          : `/var/run/docker.sock on ${host} has overly permissive mode ${snapshot.docker.socket_mode}.`,
+        remediation: 'Set /var/run/docker.sock ownership to root:docker and mode 0660.',
+        evidence: { hostname: host, socket_mode: snapshot.docker.socket_mode },
+      });
+    }
+
+    const daemonHardened =
+      snapshot.docker.icc === false &&
+      snapshot.docker.no_new_privileges === true &&
+      snapshot.docker.live_restore === true;
+    outcomes.push({
+      checkId: 'host_cis_docker_daemon_hardening',
+      ruleId: 'host_cis:docker_daemon_hardening',
+      title: `Docker daemon on ${host} enforces icc=false, no-new-privileges, and live-restore`,
+      severity: 'medium',
+      status: daemonHardened ? 'pass' : 'fail',
+      resourceKind: 'docker_daemon',
+      description: daemonHardened
+        ? 'Docker daemon CIS hardening flags are enabled.'
+        : `Docker daemon on ${host} is missing one or more CIS flags (icc=false, no-new-privileges=true, live-restore=true).`,
+      remediation:
+        'Set "icc": false, "no-new-privileges": true, and "live-restore": true in /etc/docker/daemon.json.',
+      evidence: {
+        hostname: host,
+        icc: snapshot.docker.icc ?? null,
+        no_new_privileges: snapshot.docker.no_new_privileges ?? null,
+        live_restore: snapshot.docker.live_restore ?? null,
+      },
+    });
+  }
+
+  if (snapshot.firewall !== undefined) {
+    const policy = (snapshot.firewall.default_inbound_policy ?? 'deny').toLowerCase();
+    const pass =
+      snapshot.firewall.enabled && (policy === 'deny' || policy === 'drop' || policy === 'reject');
+    outcomes.push({
+      checkId: 'host_cis_firewall_enabled',
+      ruleId: 'host_cis:firewall_enabled',
+      title: `Host firewall on ${host} active with default-deny inbound`,
+      severity: 'high',
+      status: pass ? 'pass' : 'fail',
+      resourceKind: 'host_os',
+      description: pass
+        ? 'Host firewall is enabled with default-deny inbound policy.'
+        : `Host firewall on ${host} is disabled or permits default inbound traffic (${policy}).`,
+      remediation: 'Enable ufw/nftables/firewalld with a default-deny inbound policy.',
+      evidence: {
+        hostname: host,
+        enabled: snapshot.firewall.enabled,
+        default_inbound_policy: policy,
+      },
+    });
+  }
+
+  if (snapshot.updates !== undefined) {
+    const pass =
+      snapshot.updates.unattended_enabled && snapshot.updates.pending_security_updates === 0;
+    outcomes.push({
+      checkId: 'host_cis_unattended_updates',
+      ruleId: 'host_cis:unattended_updates',
+      title: `Unattended security updates enabled and current on ${host}`,
+      severity: snapshot.updates.pending_security_updates > 0 ? 'medium' : 'low',
+      status: pass ? 'pass' : 'fail',
+      resourceKind: 'host_os',
+      description: pass
+        ? 'Unattended security updates are active with zero pending security patches.'
+        : `Host ${host} has unattended_enabled=${String(snapshot.updates.unattended_enabled)} and ${snapshot.updates.pending_security_updates} pending security updates.`,
+      remediation: 'Enable unattended-upgrades and apply pending security patches.',
+      evidence: {
+        hostname: host,
+        unattended_enabled: snapshot.updates.unattended_enabled,
+        pending_security_updates: snapshot.updates.pending_security_updates,
+      },
+    });
+  }
+
+  if (snapshot.listening_ports !== undefined) {
+    const exposed = snapshot.listening_ports
+      .filter((entry) => {
+        const addr = entry.address.trim();
+        const wildcard = addr === '0.0.0.0' || addr === '::' || addr === '*';
+        return wildcard && SENSITIVE_HOST_PORTS.has(entry.port);
+      })
+      .map((entry) => entry.port);
+    const uniqueExposed = [...new Set(exposed)].sort((a, b) => a - b);
+    outcomes.push({
+      checkId: 'host_cis_exposed_ports',
+      ruleId: 'host_cis:exposed_ports',
+      title: `Host ${host} binds sensitive services to loopback only`,
+      severity: uniqueExposed.includes(2375) ? 'critical' : 'high',
+      status: uniqueExposed.length === 0 ? 'pass' : 'fail',
+      resourceKind: 'host_os',
+      description:
+        uniqueExposed.length === 0
+          ? 'No sensitive database or Docker TCP ports are bound to wildcard interfaces.'
+          : `Host ${host} exposes sensitive ports (${uniqueExposed.join(', ')}) on 0.0.0.0/::.`,
+      remediation:
+        'Bind databases, caches, and Docker APIs strictly to 127.0.0.1 or a private Unix socket.',
+      evidence: { hostname: host, exposed_ports: uniqueExposed.join(',') },
+    });
+  }
+
+  if (snapshot.os_eol !== undefined || snapshot.sysctl !== undefined) {
+    const eol = snapshot.os_eol === true;
+    const aslrOk =
+      snapshot.sysctl?.randomize_va_space === undefined || snapshot.sysctl.randomize_va_space === 2;
+    const rpOk = snapshot.sysctl?.rp_filter === undefined || snapshot.sysctl.rp_filter >= 1;
+    const pass = !eol && aslrOk && rpOk;
+    outcomes.push({
+      checkId: 'host_cis_os_kernel_hardening',
+      ruleId: 'host_cis:os_kernel_hardening',
+      title: `Host ${host} runs supported OS with kernel ASLR and rp_filter enabled`,
+      severity: eol ? 'critical' : 'medium',
+      status: pass ? 'pass' : 'fail',
+      resourceKind: 'host_os',
+      description: pass
+        ? 'Host OS is within support lifecycle with hardened kernel sysctls.'
+        : `Host ${host} failed OS/kernel hardening (os_eol=${String(eol)}, aslr_ok=${String(aslrOk)}, rp_filter_ok=${String(rpOk)}).`,
+      remediation:
+        'Upgrade end-of-life operating systems and set kernel.randomize_va_space=2 and net.ipv4.conf.all.rp_filter=1.',
+      evidence: {
+        hostname: host,
+        os_name: snapshot.os_name ?? null,
+        os_eol: eol,
+        kernel_version: snapshot.kernel_version ?? null,
+        randomize_va_space: snapshot.sysctl?.randomize_va_space ?? null,
+        rp_filter: snapshot.sysctl?.rp_filter ?? null,
+      },
+    });
+  }
+
+  return outcomes;
+}
+
+const payloadSchema = z.object({
+  cloud_account_id: z.guid().optional(),
+});
+
+export interface HostCisConfig {
+  enabled: boolean;
+  allowlist: readonly string[];
+  collectSnapshot?: (
+    account: { id: string; accountKey: string; scopeConfig: Record<string, unknown> },
+    signal: AbortSignal
+  ) => Promise<HostCisSnapshot | null>;
+  now?: () => Date;
+}
+
+/** `posture.host_cis` job handler: read-only authorized host CIS posture evaluation. */
+export function hostCisScan(config: HostCisConfig): JobHandler {
+  const now = config.now ?? ((): Date => new Date());
+  return async (job, ctx) => {
+    if (!config.enabled) {
+      return { not_run: 1, checks_passed: 0, checks_failed: 0, findings_created: 0 };
+    }
+    const payload = readPayload(job.payload.text, payloadSchema);
+    const accounts = await ctx.db<
+      {
+        id: string;
+        account_key: string;
+        display_name: string;
+        scope_config: Record<string, unknown>;
+      }[]
+    >`
+      select id, account_key, display_name, scope_config
+      from cloud_accounts
+      where enabled = true and provider = 'ssh_host'
+        ${payload.cloud_account_id === undefined ? ctx.db`` : ctx.db`and id = ${payload.cloud_account_id}`}
+      order by account_key`;
+
+    const at = now();
+    let checksPassed = 0;
+    let checksFailed = 0;
+    let findingsCreated = 0;
+    let findingsClosed = 0;
+    let skipped = 0;
+
+    for (const account of accounts) {
+      let snapshot: HostCisSnapshot | null = null;
+      if (config.collectSnapshot !== undefined) {
+        const targetHost =
+          typeof account.scope_config.hostname === 'string'
+            ? account.scope_config.hostname
+            : account.account_key;
+        if (config.allowlist.length === 0 || !hostMatchesAllowlist(targetHost, config.allowlist)) {
+          skipped += 1;
+          continue;
+        }
+        snapshot = await config.collectSnapshot(
+          { id: account.id, accountKey: account.account_key, scopeConfig: account.scope_config },
+          ctx.signal
+        );
+      } else if (account.scope_config.snapshot !== undefined) {
+        const parsed = hostCisSnapshotSchema.safeParse(account.scope_config.snapshot);
+        if (parsed.success) snapshot = parsed.data;
+      }
+      if (snapshot === null) {
+        skipped += 1;
+        continue;
+      }
+
+      const outcomes = evaluateHostCisSnapshot(snapshot);
+      const assetKey = `host:${account.account_key}`;
+
+      await ctx.db.begin(async (tx) => {
+        await tx`select pg_advisory_xact_lock(hashtextextended(${`panoptes:posture.host_cis:${account.id}`}::text, 0))`;
+        const [hostAsset] = await tx<{ id: string }[]>`
+          insert into assets as a (kind, key, name, first_seen_at, last_seen_at)
+          values ('host', ${assetKey}, ${cutText(account.display_name, 200)}, ${at}, ${at})
+          on conflict (key) do update set last_seen_at = excluded.last_seen_at, retired_at = null
+          returning id`;
+
+        const resourceByKind = new Map<'host_os' | 'docker_daemon', string>();
+        const reported = new Set<string>();
+
+        for (const outcome of outcomes) {
+          let resourceId = resourceByKind.get(outcome.resourceKind);
+          if (resourceId === undefined) {
+            const uid = `${snapshot.hostname}:${outcome.resourceKind}`;
+            const [resRow] = await tx<{ id: string }[]>`
+              insert into cloud_resources
+                (cloud_account_id, asset_id, provider, resource_kind, resource_uid, name,
+                 exposure, posture_attrs, first_seen_at, last_seen_at)
+              values
+                (${account.id}, ${hostAsset?.id ?? null}, 'ssh_host', ${outcome.resourceKind},
+                 ${cutText(uid, 400)}, ${cutText(snapshot.hostname, 300)}, 'private',
+                 ${tx.json({ os_name: snapshot.os_name ?? null, kernel_version: snapshot.kernel_version ?? null })},
+                 ${at}, ${at})
+              on conflict (cloud_account_id, resource_kind, resource_uid) do update set
+                posture_attrs = excluded.posture_attrs,
+                last_seen_at = excluded.last_seen_at
+              returning id`;
+            resourceId = resRow?.id;
+            if (resourceId !== undefined) resourceByKind.set(outcome.resourceKind, resourceId);
+          }
+
+          let findingId: string | null = null;
+          if (outcome.status === 'fail') {
+            checksFailed += 1;
+            const filed = await fileFinding(
+              tx,
+              at,
+              {
+                source: 'cloud_posture',
+                rule_id: outcome.ruleId,
+                asset_key: assetKey,
+                title: cutText(outcome.title, 500),
+                severity: outcome.severity,
+                anchor: cutText(`${account.account_key}#${outcome.checkId}`, 2_000),
+                location: { host: cutText(snapshot.hostname, 255) },
+                evidence: outcome.evidence,
+                description: cutText(outcome.description, 10_000),
+                remediation: cutText(outcome.remediation, 10_000),
+              },
+              true
+            );
+            findingId = filed.filed.id;
+            reported.add(findingId);
+            if (filed.filed.created) findingsCreated += 1;
+          } else if (outcome.status === 'pass') {
+            checksPassed += 1;
+          }
+
+          await tx`
+            insert into posture_checks
+              (cloud_account_id, cloud_resource_id, engine, check_id, title, severity, status,
+               finding_id, evidence, checked_at)
+            values
+              (${account.id}, ${resourceId ?? null}, 'host_cis', ${outcome.checkId},
+               ${cutText(outcome.title, 300)}, ${outcome.severity}, ${outcome.status},
+               ${findingId}, ${tx.json(outcome.evidence)}, ${at})`;
+        }
+
+        const open = await tx<{ id: string }[]>`
+          select f.id from findings f join assets a on a.id = f.asset_id
+          where a.key = ${assetKey} and f.source = 'cloud_posture'
+            and f.rule_id like 'host_cis:%'
+            and f.status in ('open', 'awaiting_promotion')`;
+        for (const row of open) {
+          if (reported.has(row.id)) continue;
+          if (
+            await closeFinding(
+              tx,
+              row.id,
+              at,
+              'Closed as fixed by the scanner: host CIS posture check now passes.'
+            )
+          ) {
+            findingsClosed += 1;
+          }
+        }
+
+        await tx`
+          update cloud_accounts
+          set last_scanned_at = ${at}, last_status = 'ok', updated_at = ${at}
+          where id = ${account.id}`;
+      });
+      await ctx.heartbeat();
+    }
+
+    return {
+      accounts: accounts.length,
+      skipped,
+      checks_passed: checksPassed,
+      checks_failed: checksFailed,
+      findings_created: findingsCreated,
+      findings_closed: findingsClosed,
+    };
+  };
+}

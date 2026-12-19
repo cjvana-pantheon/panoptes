@@ -1,0 +1,21 @@
+export function run(input: string, source: string): unknown[] {
+  eval(input);
+  eval('1 + 1');
+  eval(`1 + 1`);
+  eval(`return ${input}`);
+  const a = new Function('a', input);
+  const b = new Function('a', 'return a + 1');
+  const c = Function('return this')();
+  const d = new Function(source + ' return x');
+  const e = new Function(`return ${input}`);
+  const f = new Function(`return 1`);
+  setTimeout('tick()', 10);
+  const CODE = 'return 2';
+  const g = new Function(CODE);
+  const h = new Function();
+  const i = new Function('a', 'b', `return a + b`);
+  const j = new Function(input, 'return 1');
+  const k = Function(input, 'b', 'return b');
+  const l = new Function('a', 'b', 'c', 'return a');
+  return [a, b, c, d, e, f, g, h, i, j, k, l];
+}

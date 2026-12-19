@@ -1,0 +1,75 @@
+// Rule cases (scanned as src/compare.ts): a secret, token, signature or password from a request
+// compared with === or == against a stored or configured one, which stops at the first character
+// that differs and so tells the caller how much matched.
+import { createHash, timingSafeEqual } from 'node:crypto';
+
+export function checkWebhook(req, expectedSignature) {
+  const signature = req.headers['x-signature'];
+  // ruleid: panoptes-ts-secret-compare
+  if (signature !== expectedSignature) throw new Error('bad signature');
+}
+
+export function checkKey(req, config) {
+  const provided = req.headers['x-api-key'];
+  // ruleid: panoptes-ts-secret-compare
+  return provided === config.apiKey;
+}
+
+export async function checkPassword(req, user) {
+  const { password } = await req.json();
+  // ruleid: panoptes-ts-secret-compare
+  return user.password == password;
+}
+
+export function checkShareToken(request, row) {
+  const token = new URL(request.url).searchParams.get('token');
+  // ruleid: panoptes-ts-secret-compare
+  if (row.share_token === token) return row;
+}
+
+export function constantTime(req, expected) {
+  const given = Buffer.from(req.headers['x-signature']);
+  // ok: panoptes-ts-secret-compare
+  return timingSafeEqual(given, Buffer.from(expected));
+}
+
+export function hashed(req, row) {
+  const digest = createHash('sha256').update(req.query.token).digest('hex');
+  // ok: panoptes-ts-secret-compare
+  return digest === row.token_hash;
+}
+
+export function presence(req) {
+  const token = req.query.token;
+  // ok: panoptes-ts-secret-compare
+  if (token === undefined || token === null) return false;
+  // ok: panoptes-ts-secret-compare
+  if (token === '') return false;
+  // ok: panoptes-ts-secret-compare
+  if (typeof token === 'string') return true;
+  // ok: panoptes-ts-secret-compare
+  return token.length === 32;
+}
+
+export function flags(payload) {
+  // ok: panoptes-ts-secret-compare
+  return payload.requires_password === true;
+}
+
+export function stored(state, next) {
+  // ok: panoptes-ts-secret-compare
+  return state.active?.apiKey !== next.apiKey;
+}
+
+export function magic(header, offset) {
+  // ok: panoptes-ts-secret-compare
+  return header.readUInt32LE(offset) !== ZIP_LOCAL_HEADER_SIGNATURE;
+}
+
+export async function dispatch(req) {
+  const body = await req.json();
+  // ok: panoptes-ts-secret-compare
+  if (body.action === 'get_token') return 'token';
+  // ok: panoptes-ts-secret-compare
+  return body.kind == "refresh_token";
+}

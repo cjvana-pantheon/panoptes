@@ -1,0 +1,35 @@
+.jobs-screen {
+  container: jobs / inline-size;
+}
+.job-states {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.job-states .press[data-variant] {
+  font-size: 0.8125rem;
+}
+@container jobs (width < 32rem) {
+  .job-states {
+    gap: 4px;
+  }
+  .job-states .press[data-variant] {
+    flex: auto;
+    padding-inline: 6px;
+  }
+}
+@container jobs (width < 21rem) {
+  .job-states {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .job-states > :first-child {
+    grid-column: 1 / -1;
+  }
+}
+@container jobs (width < 12rem) {
+  .job-states {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

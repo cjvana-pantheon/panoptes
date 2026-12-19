@@ -1,0 +1,574 @@
+# Panoptes OpenGrep rules for cross-cutting OWASP web security across TypeScript, JavaScript,
+# and Python. Complements core language packs with SSRF, path traversal, prototype pollution,
+# weak randomness, insecure cookies, server-side open redirects, TLS bypasses, and JWT flaws.
+rules:
+  - id: panoptes-web-py-ssrf
+    mode: taint
+    languages: [python]
+    severity: ERROR
+    message: >-
+      An outbound HTTP request uses a URL derived from incoming request input without host or
+      scheme validation. A caller can reach internal services or cloud metadata endpoints using the
+      server's network position.
+    pattern-sources:
+      - pattern-either:
+          - pattern: request.args
+          - pattern: request.form
+          - pattern: request.values
+          - pattern: request.headers
+          - pattern: request.json
+          - pattern: request.get_json(...)
+          - pattern: request.GET
+          - pattern: request.POST
+          - pattern: request.query_params
+          - pattern: request.path_params
+    pattern-sanitizers:
+      - by-side-effect: true
+        patterns:
+          - pattern-either:
+              - pattern: $U.hostname
+              - pattern: $U.netloc
+              - pattern: $U.scheme
+              - pattern: $X.startswith(...)
+              - pattern: re.match($RE, $X)
+              - pattern: re.fullmatch($RE, $X)
+          - focus-metavariable: $X
+      - by-side-effect: true
+        patterns:
+          - pattern: $F($X, ...)
+          - metavariable-regex:
+              metavariable: $F
+              regex: (?i)^(.*\.)?(is|assert|ensure|check|validate|verify|allow)_?\w*$
+          - focus-metavariable: $X
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: requests.$M($U, ...)
+              - pattern: $SESS.$M($U, ...)
+              - pattern: httpx.$M($U, ...)
+              - pattern: urllib.request.urlopen($U, ...)
+              - pattern: urlopen($U, ...)
+          - metavariable-regex:
+              metavariable: $M
+              regex: ^(get|post|put|patch|delete|head|options|request)$
+          - pattern-not: requests.$M("..." + $Y, ...)
+          - pattern-not: requests.$M(f"https://$H/...", ...)
+          - pattern-not: requests.$M(f"http://$H/...", ...)
+          - pattern-not: httpx.$M("..." + $Y, ...)
+          - pattern-not: httpx.$M(f"https://$H/...", ...)
+          - pattern-not: httpx.$M(f"http://$H/...", ...)
+          - focus-metavariable: $U
+    metadata:
+      cwe: 'CWE-918'
+      owasp: 'A10:2021 - Server-Side Request Forgery (SSRF)'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Build outbound URLs from a fixed trusted origin or parse with urllib.parse.urlparse,
+        enforce https, resolve DNS, and reject private, loopback, and link-local IP ranges.
+
+  - id: panoptes-web-js-ssrf-config-url
+    mode: taint
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      An outbound HTTP client receives a request-controlled URL inside an options object or
+      wrapper call without validating the destination origin. A caller can probe internal services
+      or cloud metadata endpoints.
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: $REQ.query
+              - pattern: $REQ.params
+              - pattern: $REQ.body
+              - pattern: $REQ.headers
+              - pattern: $REQ.param(...)
+              - pattern: $REQ.json()
+              - pattern: $REQ.formData()
+              - pattern: $REQ.text()
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(req|request|c\.req|ctx\.req|ctx\.request|event)$
+    pattern-sanitizers:
+      - by-side-effect: true
+        patterns:
+          - pattern-either:
+              - pattern: $X.host
+              - pattern: $X.hostname
+              - pattern: $X.origin
+              - pattern: $X.startsWith(...)
+              - pattern: $RE.test($X)
+          - focus-metavariable: $X
+      - by-side-effect: true
+        patterns:
+          - pattern: $F($X, ...)
+          - metavariable-regex:
+              metavariable: $F
+              regex: (?i)^(.*\.)?(is|assert|ensure|check|validate|verify)\w*$
+          - focus-metavariable: $X
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: 'axios({..., url: $U, ...})'
+              - pattern: 'axios.request({..., url: $U, ...})'
+              - pattern: 'undici.request($U, ...)'
+              - pattern: 'superagent.$M($U, ...)'
+          - metavariable-regex:
+              metavariable: $M
+              regex: ^(get|post|put|patch|delete|head)$
+          - focus-metavariable: $U
+      - patterns:
+          - pattern-either:
+              - pattern: 'axios({..., url: $U, ...})'
+              - pattern: 'axios.request({..., url: $U, ...})'
+              - pattern: 'undici.request($U, ...)'
+          - focus-metavariable: $U
+    metadata:
+      cwe: 'CWE-918'
+      owasp: 'A10:2021 - Server-Side Request Forgery (SSRF)'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Parse the URL with new URL(), enforce https, verify the hostname against an explicit
+        allowlist, and block private or link-local IP addresses before connecting.
+
+  - id: panoptes-web-js-path-join-traversal
+    mode: taint
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      A filesystem path is assembled with path.join or path.resolve from request input and passed
+      to a file operation without checking containment. Segments such as ../ or absolute paths can
+      escape the intended directory.
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: $REQ.query
+              - pattern: $REQ.params
+              - pattern: $REQ.body
+              - pattern: $REQ.headers
+              - pattern: $REQ.param(...)
+              - pattern: $REQ.json()
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(req|request|c\.req|ctx\.req|ctx\.request|event)$
+    pattern-sanitizers:
+      - pattern: path.basename(...)
+      - pattern: basename(...)
+      - pattern: Number(...)
+      - pattern: parseInt(...)
+      - by-side-effect: true
+        patterns:
+          - pattern-either:
+              - pattern: $X.startsWith(...)
+              - pattern: $RE.test($X)
+          - focus-metavariable: $X
+      - by-side-effect: true
+        patterns:
+          - pattern: $F($X, ...)
+          - metavariable-regex:
+              metavariable: $F
+              regex: (?i)^(.*\.)?(is|assert|ensure|check|validate|verify)\w*$
+          - focus-metavariable: $X
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: path.join($BASE, ..., $P, ...)
+              - pattern: path.resolve($BASE, ..., $P, ...)
+          - focus-metavariable: $P
+    metadata:
+      cwe: 'CWE-22'
+      owasp: 'A01:2021 - Broken Access Control'
+      category: security
+      confidence: MEDIUM
+      remediation: >-
+        Extract only a filename with path.basename() or verify that path.resolve(base, input)
+        starts with path.resolve(base) + path.sep before accessing the filesystem.
+
+  - id: panoptes-web-py-path-traversal
+    mode: taint
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A file is opened or served from a path constructed from request input without containment
+      checks. A caller supplying ../ segments or an absolute path can read or overwrite arbitrary
+      files.
+    pattern-sources:
+      - pattern-either:
+          - pattern: request.args
+          - pattern: request.form
+          - pattern: request.values
+          - pattern: request.json
+          - pattern: request.get_json(...)
+          - pattern: request.GET
+          - pattern: request.POST
+          - pattern: request.query_params
+          - pattern: request.path_params
+    pattern-sanitizers:
+      - pattern: os.path.basename(...)
+      - pattern: secure_filename(...)
+      - pattern: int(...)
+      - by-side-effect: true
+        patterns:
+          - pattern-either:
+              - pattern: $X.startswith(...)
+              - pattern: $X.is_relative_to(...)
+              - pattern: os.path.commonpath(...)
+          - focus-metavariable: $X
+      - by-side-effect: true
+        patterns:
+          - pattern: $F($X, ...)
+          - metavariable-regex:
+              metavariable: $F
+              regex: (?i)^(.*\.)?(is|assert|ensure|check|validate|verify)\w*$
+          - focus-metavariable: $X
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: open($P, ...)
+              - pattern: pathlib.Path($P).read_text(...)
+              - pattern: pathlib.Path($P).read_bytes(...)
+              - pattern: pathlib.Path($P).write_text(...)
+              - pattern: pathlib.Path($P).write_bytes(...)
+              - pattern: pathlib.Path($P).open(...)
+              - pattern: Path($P).read_text(...)
+              - pattern: Path($P).read_bytes(...)
+              - pattern: Path($P).open(...)
+              - pattern: send_file($P, ...)
+          - focus-metavariable: $P
+    metadata:
+      cwe: 'CWE-22'
+      owasp: 'A01:2021 - Broken Access Control'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Use werkzeug.utils.secure_filename or os.path.basename, or resolve with Path.resolve()
+        and assert target.is_relative_to(base_dir) before opening the file.
+
+  - id: panoptes-web-js-prototype-pollution
+    mode: taint
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      Untrusted request input is merged deeply into an object or used as a dynamic property key
+      without blocking __proto__, constructor, or prototype. Attackers can pollute Object.prototype
+      and alter application logic or bypass checks.
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: $REQ.body
+              - pattern: $REQ.query
+              - pattern: $REQ.params
+              - pattern: $REQ.json()
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(req|request|c\.req|ctx\.req|ctx\.request|event)$
+    pattern-sanitizers:
+      - pattern: Object.create(null)
+      - by-side-effect: true
+        patterns:
+          - pattern: $F($X, ...)
+          - metavariable-regex:
+              metavariable: $F
+              regex: (?i)^(.*\.)?(is|assert|ensure|check|validate|verify|sanitize|strip)\w*$
+          - focus-metavariable: $X
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: _.merge($DST, $SRC, ...)
+              - pattern: _.defaultsDeep($DST, $SRC, ...)
+              - pattern: lodash.merge($DST, $SRC, ...)
+              - pattern: lodash.defaultsDeep($DST, $SRC, ...)
+              - pattern: deepmerge($DST, $SRC, ...)
+              - pattern: extend(true, $DST, $SRC, ...)
+          - focus-metavariable: $SRC
+      - patterns:
+          - pattern: $OBJ[$K1][$K2] = $VAL
+          - focus-metavariable: $K1
+    metadata:
+      cwe: 'CWE-1321'
+      owasp: 'A08:2021 - Software and Data Integrity Failures'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Validate input schemas explicitly with Zod or JSON Schema, use Map instead of plain
+        objects for dynamic keys, or reject __proto__, constructor, and prototype keys.
+
+  - id: panoptes-web-js-weak-random-security
+    languages: [typescript, javascript]
+    severity: WARNING
+    message: >-
+      Math.random() is not cryptographically secure and can be predicted from observed outputs.
+      Using it to generate tokens, secrets, nonces, salts, or reset codes enables credential
+      prediction attacks.
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern: const $VAR = <... Math.random() ...>
+              - pattern: let $VAR = <... Math.random() ...>
+              - pattern: $VAR = <... Math.random() ...>
+          - metavariable-regex:
+              metavariable: $VAR
+              regex: (?i).*(token|secret|nonce|csrf|session|salt|api_?key|otp|reset|invite|password|passwd|auth|code).*
+      - patterns:
+          - pattern: |
+              function $FN(...) {
+                ...
+                Math.random()
+                ...
+              }
+          - metavariable-regex:
+              metavariable: $FN
+              regex: (?i).*(token|secret|nonce|csrf|session|salt|key|otp|reset|invite|password|auth).*
+    metadata:
+      cwe: 'CWE-338'
+      owasp: 'A02:2021 - Cryptographic Failures'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Use crypto.randomBytes(), crypto.randomUUID(), or Web Crypto crypto.getRandomValues() for
+        any security-sensitive identifier or secret.
+
+  - id: panoptes-web-js-insecure-cookie
+    languages: [typescript, javascript]
+    severity: WARNING
+    message: >-
+      A cookie is configured with httpOnly: false or secure: false, exposing session or auth
+      cookies to client-side script theft (XSS) or plaintext network interception.
+    pattern-either:
+      - pattern: '$RES.cookie($NAME, $VAL, {..., httpOnly: false, ...})'
+      - pattern: '$RES.cookie($NAME, $VAL, {..., secure: false, ...})'
+      - pattern: 'setCookie($C, $NAME, $VAL, {..., httpOnly: false, ...})'
+      - pattern: 'setCookie($C, $NAME, $VAL, {..., secure: false, ...})'
+      - pattern: '$COOKIES.set($NAME, $VAL, {..., httpOnly: false, ...})'
+      - pattern: '$COOKIES.set($NAME, $VAL, {..., secure: false, ...})'
+      - pattern: 'cookie.serialize($NAME, $VAL, {..., httpOnly: false, ...})'
+      - pattern: 'cookie.serialize($NAME, $VAL, {..., secure: false, ...})'
+    metadata:
+      cwe: 'CWE-614'
+      owasp: 'A05:2021 - Security Misconfiguration'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Set httpOnly: true, secure: true, and sameSite: "lax" (or "strict") on session and
+        authentication cookies.
+
+  - id: panoptes-web-py-insecure-cookie
+    languages: [python]
+    severity: WARNING
+    message: >-
+      A cookie is explicitly configured with httponly=False or secure=False, exposing it to
+      JavaScript theft or plaintext interception over HTTP.
+    pattern-either:
+      - pattern: $RESP.set_cookie(..., httponly=False, ...)
+      - pattern: $RESP.set_cookie(..., secure=False, ...)
+    metadata:
+      cwe: 'CWE-614'
+      owasp: 'A05:2021 - Security Misconfiguration'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Set httponly=True, secure=True, and samesite="Lax" (or "Strict") when issuing cookies.
+
+  - id: panoptes-web-js-server-open-redirect
+    mode: taint
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      A server HTTP redirect uses an unvalidated destination from the incoming request. An
+      attacker can craft links on your domain that redirect users to phishing or malicious sites.
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: $REQ.query
+              - pattern: $REQ.params
+              - pattern: $REQ.body
+              - pattern: $REQ.param(...)
+              - pattern: $REQ.json()
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(req|request|c\.req|ctx\.req|ctx\.request|event)$
+    pattern-sanitizers:
+      - by-side-effect: true
+        patterns:
+          - pattern-either:
+              - pattern: $X.startsWith(...)
+              - pattern: $X.origin
+              - pattern: $X.hostname
+              - pattern: $RE.test($X)
+          - focus-metavariable: $X
+      - by-side-effect: true
+        patterns:
+          - pattern: $F($X, ...)
+          - metavariable-regex:
+              metavariable: $F
+              regex: (?i)^(.*\.)?(is|assert|ensure|check|validate|verify|safe|allow)\w*$
+          - focus-metavariable: $X
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $RES.redirect($U)
+              - pattern: $RES.redirect($STATUS, $U)
+              - pattern: NextResponse.redirect($U, ...)
+              - pattern: Response.redirect($U, ...)
+          - focus-metavariable: $U
+    metadata:
+      cwe: 'CWE-601'
+      owasp: 'A01:2021 - Broken Access Control'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Restrict redirects to relative paths starting with a single "/" (not "//") or validate the
+        parsed URL origin against an explicit allowlist.
+
+  - id: panoptes-web-py-open-redirect
+    mode: taint
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A server redirect sends the browser to a URL derived from incoming request input without
+      validating the destination host or restricting it to a relative path.
+    pattern-sources:
+      - pattern-either:
+          - pattern: request.args
+          - pattern: request.form
+          - pattern: request.values
+          - pattern: request.GET
+          - pattern: request.POST
+          - pattern: request.query_params
+    pattern-sanitizers:
+      - by-side-effect: true
+        patterns:
+          - pattern-either:
+              - pattern: $X.startswith(...)
+              - pattern: $U.netloc
+              - pattern: $U.scheme
+          - focus-metavariable: $X
+      - by-side-effect: true
+        patterns:
+          - pattern: $F($X, ...)
+          - metavariable-regex:
+              metavariable: $F
+              regex: (?i)^(.*\.)?(is|assert|ensure|check|validate|verify|url_has_allowed_host)\w*$
+          - focus-metavariable: $X
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: redirect($U, ...)
+              - pattern: HttpResponseRedirect($U, ...)
+              - pattern: RedirectResponse($U, ...)
+          - focus-metavariable: $U
+    metadata:
+      cwe: 'CWE-601'
+      owasp: 'A01:2021 - Broken Access Control'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Validate redirect targets against an allowlist of origins or restrict them to safe relative
+        paths (such as Django url_has_allowed_host_and_scheme).
+
+  - id: panoptes-web-js-tls-connect-insecure
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      A TLS connection or HTTPS agent disables certificate or hostname verification, allowing
+      man-in-the-middle attackers to intercept or tamper with traffic.
+    pattern-either:
+      - pattern: 'tls.connect({..., rejectUnauthorized: false, ...}, ...)'
+      - pattern: 'tls.connect($PORT, ..., {..., rejectUnauthorized: false, ...}, ...)'
+      - pattern: 'new https.Agent({..., rejectUnauthorized: false, ...})'
+      - pattern: 'new tls.TLSSocket($S, {..., rejectUnauthorized: false, ...})'
+      - pattern: '{..., checkServerIdentity: (...) => undefined, ...}'
+      - pattern: '{..., checkServerIdentity: (...) => null, ...}'
+      - pattern: '{..., checkServerIdentity: function(...) { return undefined; }, ...}'
+    metadata:
+      cwe: 'CWE-295'
+      owasp: 'A07:2021 - Identification and Authentication Failures'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Keep rejectUnauthorized: true and default hostname verification enabled; configure a
+        custom ca bundle if connecting to an internal PKI.
+
+  - id: panoptes-web-py-tls-verify-false
+    languages: [python]
+    severity: ERROR
+    message: >-
+      TLS certificate verification is disabled on an outbound Python HTTP or SSL client, allowing
+      man-in-the-middle interception of requests and credentials.
+    pattern-either:
+      - pattern: requests.$M(..., verify=False, ...)
+      - pattern: httpx.$M(..., verify=False, ...)
+      - pattern: httpx.Client(..., verify=False, ...)
+      - pattern: httpx.AsyncClient(..., verify=False, ...)
+      - pattern: ssl._create_unverified_context(...)
+      - pattern: $CTX.verify_mode = ssl.CERT_NONE
+    metadata:
+      cwe: 'CWE-295'
+      owasp: 'A07:2021 - Identification and Authentication Failures'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Remove verify=False and pass a CA bundle path via verify="/path/to/ca.pem" or use
+        ssl.create_default_context().
+
+  - id: panoptes-web-js-jwt-none-or-unverified
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      A JWT is accepted with the insecure "none" algorithm or decoded without signature
+      verification. An attacker can forge arbitrary claims and impersonate any user.
+    pattern-either:
+      - patterns:
+          - pattern: 'jwt.verify($T, $K, {..., algorithms: [..., $ALG, ...], ...}, ...)'
+          - metavariable-regex:
+              metavariable: $ALG
+              regex: (?i)^['"]none['"]$
+      - patterns:
+          - pattern: 'jwtVerify($T, $K, {..., algorithms: [..., $ALG, ...], ...})'
+          - metavariable-regex:
+              metavariable: $ALG
+              regex: (?i)^['"]none['"]$
+      - pattern: 'jwt.sign($P, $K, {..., algorithm: "none", ...})'
+      - patterns:
+          - pattern-either:
+              - pattern: jwt.decode($T, ...)
+              - pattern: decodeJwt($T, ...)
+          - pattern-not-inside: |
+              jwt.verify($T, ...)
+              ...
+          - pattern-not-inside: |
+              jwtVerify($T, ...)
+              ...
+    metadata:
+      cwe: 'CWE-347'
+      owasp: 'A07:2021 - Identification and Authentication Failures'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Always verify JWT signatures with jwt.verify() or jose jwtVerify() using an explicit
+        allowlist of strong signing algorithms and never allow "none".
+
+  - id: panoptes-web-py-jwt-unverified
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A JWT is decoded with signature verification disabled or with the "none" algorithm enabled,
+      allowing attackers to forge arbitrary token claims.
+    pattern-either:
+      - pattern: 'jwt.decode(..., options={..., "verify_signature": False, ...}, ...)'
+      - pattern: jwt.decode(..., verify=False, ...)
+      - patterns:
+          - pattern: jwt.decode(..., algorithms=[..., $ALG, ...], ...)
+          - metavariable-regex:
+              metavariable: $ALG
+              regex: (?i)^['"]none['"]$
+      - pattern: jwt.get_unverified_claims(...)
+    metadata:
+      cwe: 'CWE-347'
+      owasp: 'A07:2021 - Identification and Authentication Failures'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Verify signatures with jwt.decode(token, key, algorithms=[...]) using an explicit strong
+        algorithm list and keep verify_signature enabled.

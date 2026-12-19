@@ -1,0 +1,14 @@
+key: role_then_export
+version: 1
+title: Role change followed by export review
+trigger: alert
+steps:
+  - kind: gather
+  - kind: checklist
+    tasks:
+      - Compare the change and export with their authorisations.
+      - Record whether the same user needed both actions.
+  - kind: analysis
+  - kind: due
+    days: 2
+  - kind: notify

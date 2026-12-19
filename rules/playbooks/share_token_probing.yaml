@@ -1,0 +1,14 @@
+key: share_token_probing
+version: 1
+title: Share token probing review
+trigger: alert
+steps:
+  - kind: gather
+  - kind: checklist
+    tasks:
+      - Inspect the probed share family and recorded token prefixes.
+      - Check Cloudflare and share rate-limit telemetry for automated scanners.
+      - Confirm no sensitive share links were exposed or need rotation.
+  - kind: analysis
+  - kind: due
+    days: 2

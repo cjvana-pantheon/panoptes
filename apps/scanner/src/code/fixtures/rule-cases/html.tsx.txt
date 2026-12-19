@@ -1,0 +1,26 @@
+// Rule cases (scanned as src/html.tsx): HTML from a value that is not a constant put into the page,
+// and a comparison in browser code, which no remote caller can time.
+import DOMPurify from 'dompurify';
+
+const BADGE = '<svg viewBox="0 0 8 8"><circle cx="4" cy="4" r="4" /></svg>';
+
+export function Note({ note }) {
+  // ruleid: panoptes-ts-inner-html-variable
+  return <div dangerouslySetInnerHTML={{ __html: note.body }} />;
+}
+
+export function Badge() {
+  // ok: panoptes-ts-inner-html-variable
+  return <span dangerouslySetInnerHTML={{ __html: BADGE }} />;
+}
+
+export function Clean({ note }) {
+  // ok: panoptes-ts-inner-html-variable
+  return <div dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(note.body) }} />;
+}
+
+export function useLatest(requestToken, latestToken) {
+  // ok: panoptes-ts-secret-compare
+  if (requestToken === latestToken.current) return true;
+  return false;
+}

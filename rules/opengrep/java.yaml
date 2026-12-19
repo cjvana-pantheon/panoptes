@@ -1,0 +1,192 @@
+# Panoptes OpenGrep rules for Java applications: XXE in XML parsers, unsafe ObjectInputStream
+# deserialization, SQL injection via Statement concatenation, Runtime.exec command injection,
+# disabled TLS trust/hostname checks, and weak MessageDigest algorithms.
+rules:
+  - id: panoptes-java-xxe-document-builder
+    languages: [java]
+    severity: ERROR
+    message: >-
+      DocumentBuilderFactory is created without disabling DOCTYPE declarations or external
+      entities. Parsing untrusted XML enables XML External Entity (XXE) file disclosure and SSRF.
+    patterns:
+      - pattern: $F = DocumentBuilderFactory.newInstance(...);
+      - pattern-not-inside: |
+          $F = DocumentBuilderFactory.newInstance(...);
+          ...
+          $F.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+      - pattern-not-inside: |
+          $F = DocumentBuilderFactory.newInstance(...);
+          ...
+          $F.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+    metadata:
+      cwe: 'CWE-611'
+      owasp: 'A05:2021 - Security Misconfiguration'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Call setFeature("http://apache.org/xml/features/disallow-doctype-decl", true), disable
+        external general and parameter entities, and set setXIncludeAware(false) and
+        setExpandEntityReferences(false).
+
+  - id: panoptes-java-xxe-sax-parser
+    languages: [java]
+    severity: ERROR
+    message: >-
+      SAXParserFactory or XMLInputFactory is created without disabling DOCTYPE declarations and
+      external entities, exposing XML parsing to XXE attacks.
+    pattern-either:
+      - patterns:
+          - pattern: $F = SAXParserFactory.newInstance(...);
+          - pattern-not-inside: |
+              $F = SAXParserFactory.newInstance(...);
+              ...
+              $F.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+      - patterns:
+          - pattern: $F = XMLInputFactory.newInstance(...);
+          - pattern-not-inside: |
+              $F = XMLInputFactory.newInstance(...);
+              ...
+              $F.setProperty(XMLInputFactory.SUPPORT_DTD, false);
+    metadata:
+      cwe: 'CWE-611'
+      owasp: 'A05:2021 - Security Misconfiguration'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Disable DOCTYPE declarations (disallow-doctype-decl=true for SAXParserFactory;
+        SUPPORT_DTD=false and IS_SUPPORTING_EXTERNAL_ENTITIES=false for XMLInputFactory).
+
+  - id: panoptes-java-unsafe-deserialization
+    languages: [java]
+    severity: ERROR
+    message: >-
+      ObjectInputStream.readObject() deserializes arbitrary Java object graphs without an
+      ObjectInputFilter. Untrusted serialized streams can trigger gadget-chain remote code
+      execution.
+    patterns:
+      - pattern-either:
+          - pattern: $OIS.readObject()
+          - pattern: $OIS.readUnshared()
+      - pattern-inside: |
+          ObjectInputStream $OIS = new ObjectInputStream(...);
+          ...
+      - pattern-not-inside: |
+          ObjectInputStream $OIS = new ObjectInputStream(...);
+          ...
+          $OIS.setObjectInputFilter(...);
+          ...
+    metadata:
+      cwe: 'CWE-502'
+      owasp: 'A08:2021 - Software and Data Integrity Failures'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Replace Java native serialization with JSON or protobuf, or configure a strict allowlist
+        ObjectInputFilter via setObjectInputFilter() before calling readObject().
+
+  - id: panoptes-java-sql-statement-concat
+    languages: [java]
+    severity: ERROR
+    message: >-
+      A JDBC Statement executes SQL constructed with string concatenation or String.format.
+      Untrusted data concatenated into SQL text leads to SQL injection.
+    patterns:
+      - pattern-either:
+          - pattern: $STMT.$M($A + $B, ...)
+          - pattern: $STMT.$M(String.format($FMT, ...), ...)
+          - patterns:
+              - pattern-either:
+                  - pattern-inside: |
+                      String $Q = $A + $B;
+                      ...
+                  - pattern-inside: |
+                      String $Q = String.format($FMT, ...);
+                      ...
+              - pattern: $STMT.$M($Q, ...)
+      - metavariable-regex:
+          metavariable: $M
+          regex: ^(executeQuery|executeUpdate|execute|executeLargeUpdate|addBatch)$
+    metadata:
+      cwe: 'CWE-89'
+      owasp: 'A03:2021 - Injection'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Use Connection.prepareStatement() with ? parameter placeholders and bind values with
+        PreparedStatement.setString / setLong / setObject.
+
+  - id: panoptes-java-runtime-exec
+    languages: [java]
+    severity: ERROR
+    message: >-
+      Runtime.getRuntime().exec() or a shell-wrapped ProcessBuilder runs an external command with
+      a non-constant argument. Untrusted input reaching the command enables OS command injection.
+    patterns:
+      - pattern-either:
+          - pattern: Runtime.getRuntime().exec($CMD, ...)
+          - pattern: new ProcessBuilder("sh", "-c", $CMD)
+          - pattern: new ProcessBuilder("bash", "-c", $CMD)
+          - pattern: new ProcessBuilder("cmd", "/c", $CMD)
+          - pattern: new ProcessBuilder("cmd.exe", "/c", $CMD)
+      - pattern-not: Runtime.getRuntime().exec("...")
+      - pattern-not: new ProcessBuilder("sh", "-c", "...")
+      - pattern-not: new ProcessBuilder("bash", "-c", "...")
+      - pattern-not: new ProcessBuilder("cmd", "/c", "...")
+      - pattern-not: new ProcessBuilder("cmd.exe", "/c", "...")
+    metadata:
+      cwe: 'CWE-78'
+      owasp: 'A03:2021 - Injection'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Avoid invoking a shell; use ProcessBuilder with a fixed executable and separate argument
+        elements, and strictly validate any dynamic arguments against an allowlist.
+
+  - id: panoptes-java-tls-trust-all
+    languages: [java]
+    severity: ERROR
+    message: >-
+      Custom X509TrustManager or HostnameVerifier disables TLS certificate chain or hostname
+      verification, exposing encrypted connections to man-in-the-middle attacks.
+    pattern-either:
+      - pattern: |
+          public void checkServerTrusted(X509Certificate[] $CERTS, String $AUTH) {}
+      - pattern: |
+          public void checkServerTrusted(java.security.cert.X509Certificate[] $CERTS, String $AUTH) {}
+      - pattern: |
+          public boolean verify(String $HOST, SSLSession $SESSION) {
+            return true;
+          }
+      - pattern: NoopHostnameVerifier.INSTANCE
+      - pattern: new NoopHostnameVerifier()
+      - pattern: new AllowAllHostnameVerifier()
+      - pattern: $CONN.setHostnameVerifier(($H, $S) -> true)
+      - pattern: HttpsURLConnection.setDefaultHostnameVerifier(($H, $S) -> true)
+    metadata:
+      cwe: 'CWE-295'
+      owasp: 'A07:2021 - Identification and Authentication Failures'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Use the default JVM TrustManager and standard hostname verification, or load a custom
+        TrustStore containing only the expected private CA certificates.
+
+  - id: panoptes-java-weak-message-digest
+    languages: [java]
+    severity: WARNING
+    message: >-
+      MessageDigest uses a broken hash algorithm (MD2, MD4, MD5, or SHA-1) that is vulnerable to
+      collision attacks and unsuitable for security-sensitive integrity or authentication checks.
+    patterns:
+      - pattern: MessageDigest.getInstance($ALG, ...)
+      - metavariable-regex:
+          metavariable: $ALG
+          regex: (?i)^"(MD2|MD4|MD5|SHA-?1)"$
+    metadata:
+      cwe: 'CWE-328'
+      owasp: 'A02:2021 - Cryptographic Failures'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Replace MD5/SHA-1 with MessageDigest.getInstance("SHA-256") or SHA-512, and use Argon2id
+        or PBKDF2WithHmacSHA256 for password derivation.

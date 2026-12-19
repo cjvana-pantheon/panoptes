@@ -1,0 +1,123 @@
+# Automatic GHCR updates
+
+Self-hosted Panoptes installations can track signed multi-arch images published to GitHub Container Registry (`ghcr.io/eventools-io/panoptes/desk` and `ghcr.io/eventools-io/panoptes/scanner`) using `scripts/autoupdate.mjs` and the hardened systemd timer under `infra/systemd/`.
+
+Auto-updates are opt-in and off by default. Every run is single-flight locked, verifies a pre-update backup before mutating the installation, preserves all host-local configuration overlays, and rolls back automatically if post-update healthchecks fail.
+
+## Channels and immutable digests
+
+Panoptes publishes multi-arch (`linux/amd64` and `linux/arm64`) OCI images from [the GHCR release workflow](../.github/workflows/release-ghcr.yml):
+
+| Channel or tag | Published on        | Intended audience                                              |
+| -------------- | ------------------- | -------------------------------------------------------------- |
+| `latest`       | Stable `vX.Y.Z` tag | Production self-hosted servers tracking reviewed releases.     |
+| `vX.Y`         | Stable `vX.Y.Z` tag | Installations pinning a minor release line.                    |
+| `vX.Y.Z`       | Stable `vX.Y.Z` tag | Installations pinned to one exact release with `--pin vX.Y.Z`. |
+| `main`         | Push to `main`      | Staging or QA hosts tracking verified `main` builds.           |
+
+`scripts/autoupdate.mjs` never relies on mutable tag comparisons alone. It resolves the remote manifest `@sha256:...` digest for the chosen channel and compares it against the running containers' immutable `RepoDigests`. When digests already match, it exits `0` immediately without restarting any service.
+
+## Atomic update and rollback flow
+
+When a newer immutable digest exists on GHCR, `scripts/autoupdate.mjs` executes seven bounded phases:
+
+1. **Exclusive lock:** Acquires an atomic `O_EXCL` lockfile (`mode 0600`) recording the active PID and unique token. Concurrent runs exit `0` cleanly without colliding. Stale lockfiles left by a dead PID are reclaimed safely.
+2. **Digest comparison:** Inspects running `api`, `worker`, and (when active) `scanner` containers against the remote channel digest. Exits `0` with no restart when already current.
+3. **Pre-pull and optional provenance gate:** Pulls `<image>@sha256:...` first. If `docker pull` fails, the script aborts with zero service disruption. When `--require-attestation` (or `PANOPTES_AUTOUPDATE_REQUIRE_ATTESTATION=true`) is enabled, it verifies SLSA build provenance with `gh attestation verify` before touching the database or containers.
+4. **Verified pre-update backup:** Invokes [the recovery backup tool](recovery.md) (`scripts/backup.mjs`), verifies gzip integrity, `desk-data-v1` header/trailer markers, and writes a `mode 0600` `.sha256` sidecar. Records previous image digests, active services, and backup checksum in `rollback-state.json`. If backup or verification fails, the run aborts before migrations.
+5. **Forward database migrations:** Writes a managed `compose.autoupdate.override.yaml` pinning only the `image:` fields and runs `docker compose ... run --rm --no-deps migrate`. If migrations fail, the prior override is restored, running containers stay untouched, and the command exits `1`.
+6. **Clean service swap and health verification:** Runs `docker compose ... up -d --no-build --wait` for `api`, `worker`, and active `scanner`, then polls `/healthz` (`ok === true` with non-empty `migrations`) and verifies Docker container health within `--health-timeout` seconds.
+7. **Automatic rollback on failure:** If swap or health verification fails, the updater pins `compose.autoupdate.override.yaml` back to the recorded previous digests. If forward migrations advanced `public.schema_migrations`, it stops the app services, restores the verified pre-update backup via `scripts/restore.mjs` (preserving the failed database copy under `<db>_failed_<timestamp>` for inspection), brings back the previous containers, re-verifies `/healthz`, logs a structured failure event, and exits `1` so systemd flags the failed run.
+
+## Host-local configuration preservation
+
+`scripts/autoupdate.mjs` writes image pins exclusively to `compose.autoupdate.override.yaml` and refuses to overwrite or delete any host-local configuration file:
+
+- `compose.local.yaml`, `compose.access.yaml`, `compose.models.yaml`, `compose.scanner.yaml`
+- `.env`, `scanner.env`, `worker.env`
+- `monitor-config.json`, `model-key-encryption.private`, `scanner-github-token.private`
+
+All present overlays are automatically discovered and passed in order ahead of `compose.autoupdate.override.yaml` (or explicitly specified via `--compose-files`).
+
+## Manual usage and dry runs
+
+Preview whether a newer digest is available without making any changes:
+
+```sh
+node scripts/autoupdate.mjs --check --channel latest --json
+node scripts/autoupdate.mjs --dry-run --channel latest
+```
+
+Run an immediate update with explicit overlays, backup directory, and SLSA provenance verification:
+
+```sh
+node scripts/autoupdate.mjs \
+  --channel latest \
+  --compose-dir /opt/panoptes \
+  --compose-files docker-compose.yml,compose.access.yaml,compose.scanner.yaml \
+  --backup-dir /var/lib/panoptes/autoupdate/backups \
+  --health-url http://127.0.0.1:58080/healthz \
+  --require-attestation \
+  --json
+```
+
+### CLI flags reference
+
+| Flag                     | Default                                | Description                                                     |
+| ------------------------ | -------------------------------------- | --------------------------------------------------------------- |
+| `--dry-run`              | `false`                                | Inspect remote digests and log planned actions only.            |
+| `--check`                | `false`                                | Report whether an update is available without mutating state.   |
+| `--channel <tag>`        | `latest`                               | GHCR channel tag (`latest`, `main`, or release line `v1.0`).    |
+| `--pin <tag>`            | _(unset)_                              | Pin one explicit tag (overrides `--channel`).                   |
+| `--compose-dir <path>`   | Repository root                        | Host directory containing Compose files and `.env`.             |
+| `--compose-files <list>` | Auto-discovered base plus host overlay | Comma- or colon-separated Compose files list.                   |
+| `--backup-dir <path>`    | `<compose-dir>/backups/autoupdate`     | Destination for verified `pre-update-*.desk.gz` archives.       |
+| `--state-dir <path>`     | Same as `--backup-dir`                 | Destination for `rollback-state.json`.                          |
+| `--lock-file <path>`     | `<state-dir>/panoptes-autoupdate.lock` | Exclusive single-flight lockfile path.                          |
+| `--health-url <url>`     | `http://127.0.0.1:58080/healthz`       | Loopback health endpoint verified after swap and rollback.      |
+| `--health-timeout <sec>` | `90`                                   | Seconds to wait for `/healthz` and healthy containers.          |
+| `--require-attestation`  | `false`                                | Enforce `gh attestation verify` against `--owner eventools-io`. |
+| `--retain-backups <n>`   | `5`                                    | Minimum recent backups kept when pruning archives over 14 days. |
+| `--json`                 | `false`                                | Emit structured JSON event lines for journald or log shippers.  |
+
+## Install the hardened systemd timer
+
+Panoptes includes hardened systemd unit templates in [panoptes-autoupdate.service](../infra/systemd/panoptes-autoupdate.service) and [panoptes-autoupdate.timer](../infra/systemd/panoptes-autoupdate.timer). The service enforces `UMask=0077`, `NoNewPrivileges=yes`, `LockPersonality=yes`, `RestrictRealtime=yes`, `ProtectSystem=strict`, `PrivateTmp=yes`, and `ProtectHome=yes`. The timer checks GHCR every 15 minutes with up to 120 seconds of randomized jitter.
+
+1. Copy the unit templates into `/etc/systemd/system/` and adjust `User=`, `Group=`, and `/opt/panoptes` paths to match your host:
+
+```sh
+sudo install -m 0644 infra/systemd/panoptes-autoupdate.service /etc/systemd/system/
+sudo install -m 0644 infra/systemd/panoptes-autoupdate.timer /etc/systemd/system/
+```
+
+2. Optional: create `/opt/panoptes/autoupdate.env` (`mode 0600`) to customize the channel or require SLSA provenance checks:
+
+```sh
+PANOPTES_AUTOUPDATE_CHANNEL=latest
+PANOPTES_AUTOUPDATE_REQUIRE_ATTESTATION=true
+```
+
+3. Enable and start the timer, then verify status and logs:
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now panoptes-autoupdate.timer
+systemctl list-timers panoptes-autoupdate.timer
+journalctl -u panoptes-autoupdate.service -n 50 --no-pager
+```
+
+For rootless Docker installations, place both unit files under `~/.config/systemd/user/`, remove `User=`/`Group=`, point `WorkingDirectory` and `ReadWritePaths` to your installation directory, and enable with `systemctl --user enable --now panoptes-autoupdate.timer`.
+
+## Verify image provenance and CycloneDX SBOMs
+
+Every published `ghcr.io/eventools-io/panoptes/desk` and `ghcr.io/eventools-io/panoptes/scanner` digest carries SLSA Build Provenance and CycloneDX SBOM attestations verifiable with the GitHub CLI:
+
+```sh
+gh attestation verify oci://ghcr.io/eventools-io/panoptes/desk:latest --owner eventools-io
+gh attestation verify oci://ghcr.io/eventools-io/panoptes/scanner:latest --owner eventools-io
+```
+
+## Manual rollback and forensics
+
+If an automatic rollback occurred, inspect `rollback-state.json` inside `--state-dir` for the recorded `previousDigests`, `backupPath`, `backupSha256`, and `failureReason`. To restore any verified pre-update backup into a fresh side-by-side database for inspection, follow [the backup and recovery guide](recovery.md) with `pnpm restore <backup-file> <new-database>`.

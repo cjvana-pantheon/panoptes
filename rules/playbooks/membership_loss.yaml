@@ -1,0 +1,14 @@
+key: membership_loss
+version: 1
+title: Membership removals review
+trigger: alert
+steps:
+  - kind: gather
+  - kind: checklist
+    tasks:
+      - Compare removals with the offboarding request.
+      - Record the person responsible for restoring any mistaken removal.
+  - kind: analysis
+  - kind: due
+    days: 2
+  - kind: notify

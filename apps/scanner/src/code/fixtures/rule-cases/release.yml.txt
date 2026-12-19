@@ -1,0 +1,28 @@
+# Rule cases (scanned as .github/workflows/release.yml): a workflow started by another workflow's run.
+name: release
+on:
+  # ruleid: panoptes-gha-workflow-run
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      # ok: panoptes-gha-workflow-run
+      - run: echo "the run ended ${{ github.event.workflow_run.conclusion }}"
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      # ruleid: panoptes-gha-event-text-in-expression
+      - run: echo "${{ github.event.pull_request.title }}"
+      - env:
+          # ok: panoptes-gha-event-text-in-expression
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          # ok: panoptes-gha-event-text-in-expression
+          HEAD_REF: "${{ github.head_ref }}"
+        run: echo "$PR_TITLE $HEAD_REF"
+      - uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea
+        with:
+          # ruleid: panoptes-gha-event-text-in-expression
+          script: console.log('${{ github.event.issue.title }}')

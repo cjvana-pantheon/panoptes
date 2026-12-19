@@ -1,0 +1,147 @@
+// A session is local to this desk. Only its hash is persisted, and the role comes from
+// the active account on each request. Login, rotation and auditing commit together.
+import { createHash, randomBytes } from 'node:crypto';
+import { SIGNIN_TOKEN_FORMAT, auditSessionEvent, scopesForRole } from '@panoptes/capabilities';
+import { ACCOUNT_ROLES } from '@panoptes/core';
+import type { Sql, TransactionSql } from '@panoptes/db';
+import { z } from 'zod';
+import type { AccessIdentity } from './cloudflare-access.js';
+
+export const cookieName = 'panoptes_session';
+export const lifetimeSeconds = 12 * 60 * 60;
+const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+const cookieValue = z.string().regex(/^[a-zA-Z0-9_-]{43}$/);
+const profile = z.object({
+  id: z.guid(),
+  display_name: z.string(),
+  email: z.string(),
+  role: z.enum(ACCOUNT_ROLES),
+});
+const active = profile.extend({ session_id: z.guid(), last_seen_at: z.date() });
+
+export async function signIn(
+  db: Sql,
+  now: () => Date,
+  input: string,
+  previous: string | undefined,
+  peer: string
+) {
+  if (!SIGNIN_TOKEN_FORMAT.test(input)) return null;
+  const hash = digest(input);
+  return db.begin(async (tx) => {
+    // Link issuance and access changes lock the account first. After a wait, a second
+    // statement rechecks the link with a fresh snapshot and the current clock.
+    await tx`set local lock_timeout='5s'`;
+    const [owner] = await tx`select a.id,a.display_name,a.email::text,a.role
+      from signin_links l join accounts a on a.id=l.account_id
+      where l.token_hash=${hash} and l.used_at is null and a.disabled_at is null
+      for update of a`;
+    if (!owner) return null;
+    const account = profile.parse(owner);
+    const time = now();
+    const [claimed] = await tx`update signin_links set used_at=${time}
+      where token_hash=${hash} and account_id=${account.id} and used_at is null
+        and expires_at>${time} returning id`;
+    if (!claimed) return null;
+    const expires = new Date(time.getTime() + lifetimeSeconds * 1000);
+    const value = await issue(tx, account.id, previous, peer, time, expires);
+    return { value, account };
+  });
+}
+
+async function issue(
+  tx: TransactionSql,
+  accountId: string,
+  previous: string | undefined,
+  peer: string,
+  time: Date,
+  expires: Date,
+  subjectHash: string | null = null
+) {
+  if (previous && cookieValue.safeParse(previous).success)
+    await tx`delete from sessions where token_hash=${digest(previous)}`;
+  const value = randomBytes(32).toString('base64url');
+  await tx`insert into sessions(account_id,token_hash,created_at,last_seen_at,expires_at,access_subject_hash)
+    values(${accountId},${digest(value)},${time},${time},${expires},${subjectHash})`;
+  await auditSessionEvent(tx, 'signin', accountId, peer);
+  return value;
+}
+
+// Only a verified identity and an already provisioned desk account can start a
+// session. The upstream assertion stays in memory for the current request only.
+export async function signInWithAccess(
+  db: Sql,
+  now: () => Date,
+  identity: AccessIdentity,
+  previous: string | undefined,
+  peer: string
+) {
+  const subjectHash = digest(identity.subject);
+  return db.begin(async (tx) => {
+    await tx`set local lock_timeout='5s'`;
+    const [owner] = await tx`select id,display_name,email::text,role from accounts
+      where email=${identity.email}::citext and disabled_at is null
+        and (access_valid_after is null or access_valid_after<${identity.issuedAt})
+      for update`;
+    if (!owner) return null;
+    const account = profile.parse(owner);
+    const [existing] =
+      previous && cookieValue.safeParse(previous).success
+        ? await tx<{ expires_at: Date }[]>`select expires_at from sessions
+            where token_hash=${digest(previous)} and account_id=${account.id}
+              and access_subject_hash=${subjectHash} for update`
+        : [];
+    // Sample time after both locks. Reloads cannot extend a session or produce
+    // another sign-in event. A shorter assertion also shortens the stored grant.
+    const time = now();
+    if (!(identity.issuedAt <= time && identity.expiresAt > time)) return null;
+    const reuse = existing && existing.expires_at > time;
+    const expires = new Date(
+      Math.min(
+        identity.expiresAt.getTime(),
+        reuse ? existing.expires_at.getTime() : time.getTime() + lifetimeSeconds * 1000
+      )
+    );
+    const maxAge = Math.floor((expires.getTime() - time.getTime()) / 1000);
+    if (maxAge < 1) return null;
+    if (reuse && previous) {
+      if (expires < existing.expires_at)
+        await tx`update sessions set expires_at=${expires} where token_hash=${digest(previous)}`;
+      return { value: previous, account, maxAge };
+    }
+    const value = await issue(tx, account.id, previous, peer, time, expires, subjectHash);
+    return { value, account, maxAge };
+  });
+}
+
+export async function accountFor(db: Sql, time: Date, value: string, identity?: AccessIdentity) {
+  if (!cookieValue.safeParse(value).success) return null;
+  if (identity && !(identity.issuedAt <= time && identity.expiresAt > time)) return null;
+  const binding = identity
+    ? db`s.access_subject_hash=${digest(identity.subject)} and a.email=${identity.email}::citext
+          and (a.access_valid_after is null or a.access_valid_after<${identity.issuedAt})`
+    : db`s.access_subject_hash is null`;
+  const [record] =
+    await db`select a.id,a.display_name,a.email::text,a.role,s.id as session_id,s.last_seen_at
+    from sessions s join accounts a on s.account_id=a.id where s.token_hash=${digest(value)}
+    and a.disabled_at is null and s.expires_at>${time} and ${binding}`;
+  if (!record) return null;
+  const { session_id, last_seen_at, ...account } = active.parse(record);
+  const threshold = new Date(time.getTime() - 60_000);
+  if (last_seen_at <= threshold)
+    await db`update sessions set last_seen_at=${time} where id=${session_id} and last_seen_at<=${threshold}`;
+  const actor = { kind: 'account' as const, id: account.id, scopes: scopesForRole(account.role) };
+  return { account, actor, session_id };
+}
+
+export async function signOut(
+  db: Sql,
+  session: NonNullable<Awaited<ReturnType<typeof accountFor>>>,
+  peer: string
+) {
+  await db.begin(async (tx) => {
+    const removed =
+      await tx`delete from sessions where id=${session.session_id} and account_id=${session.account.id} returning id`;
+    if (removed.length) await auditSessionEvent(tx, 'signout', session.account.id, peer);
+  });
+}

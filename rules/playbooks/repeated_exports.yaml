@@ -1,0 +1,14 @@
+key: repeated_exports
+version: 1
+title: Export volume review
+trigger: alert
+steps:
+  - kind: gather
+  - kind: checklist
+    tasks:
+      - Check who requested this export and why.
+      - Record the approved audience and retention period.
+  - kind: analysis
+  - kind: due
+    days: 2
+  - kind: notify

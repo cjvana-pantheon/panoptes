@@ -1,0 +1,274 @@
+# Panoptes OpenGrep rules for Go services: SQL injection, shell command injection, disabled TLS
+# verification, weak hashes, non-cryptographic randomness in security contexts, untimeouted HTTP
+# servers, path traversal, and SSRF.
+rules:
+  - id: panoptes-go-sql-sprintf
+    languages: [go]
+    severity: ERROR
+    message: >-
+      A SQL query is formatted with fmt.Sprintf or string concatenation and passed directly to a
+      database Query or Exec call. Untrusted values interpolated into SQL can alter the statement.
+    patterns:
+      - pattern-either:
+          - pattern: $DB.$M(fmt.Sprintf($FMT, ...), ...)
+          - pattern: $DB.$M($CTX, fmt.Sprintf($FMT, ...), ...)
+          - patterns:
+              - pattern-either:
+                  - pattern-inside: |
+                      $Q := fmt.Sprintf($FMT, ...)
+                      ...
+                  - pattern-inside: |
+                      $Q = fmt.Sprintf($FMT, ...)
+                      ...
+              - pattern-either:
+                  - pattern: $DB.$M($Q, ...)
+                  - pattern: $DB.$M($CTX, $Q, ...)
+      - metavariable-regex:
+          metavariable: $M
+          regex: ^(Query|QueryContext|QueryRow|QueryRowContext|Exec|ExecContext|Prepare|PrepareContext)$
+      - metavariable-regex:
+          metavariable: $FMT
+          regex: (?is)^["`].*\b(select\b.*\bfrom|insert\s+into|update\b.*\bset|delete\s+from|create\s+table|drop\s+table|alter\s+table)\b
+    metadata:
+      cwe: 'CWE-89'
+      owasp: 'A03:2021 - Injection'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Use parameterized queries with placeholders ($1, ?) and pass dynamic values as separate
+        arguments to Query/Exec instead of formatting SQL with fmt.Sprintf.
+
+  - id: panoptes-go-exec-shell-injection
+    languages: [go]
+    severity: ERROR
+    message: >-
+      exec.Command invokes a shell interpreter (sh, bash, or cmd) with a non-constant command
+      string. Untrusted input reaching the command string can execute arbitrary shell commands.
+    patterns:
+      - pattern-either:
+          - pattern: exec.Command($SH, $FLAG, $CMD)
+          - pattern: exec.CommandContext($CTX, $SH, $FLAG, $CMD)
+      - metavariable-regex:
+          metavariable: $SH
+          regex: ^"((/usr)?/bin/)?(sh|bash|dash|zsh|ash|cmd(\.exe)?)"$
+      - metavariable-regex:
+          metavariable: $FLAG
+          regex: ^"(-c|/c|/C)"$
+      - pattern-not: exec.Command($SH, $FLAG, "...")
+      - pattern-not: exec.CommandContext($CTX, $SH, $FLAG, "...")
+    metadata:
+      cwe: 'CWE-78'
+      owasp: 'A03:2021 - Injection'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Invoke the target executable directly with exec.Command(binary, arg1, arg2) and pass
+        arguments separately without wrapping in a shell.
+
+  - id: panoptes-go-tls-insecure-skip-verify
+    languages: [go]
+    severity: ERROR
+    message: >-
+      TLS certificate verification is disabled via InsecureSkipVerify: true, permitting
+      man-in-the-middle interception of traffic and credentials.
+    pattern-either:
+      - pattern: 'tls.Config{..., InsecureSkipVerify: true, ...}'
+      - pattern: '$CFG.InsecureSkipVerify = true'
+    metadata:
+      cwe: 'CWE-295'
+      owasp: 'A07:2021 - Identification and Authentication Failures'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Keep InsecureSkipVerify false and configure RootCAs with your private CA certificate pool
+        if communicating with internal services.
+
+  - id: panoptes-go-weak-hash
+    languages: [go]
+    severity: WARNING
+    message: >-
+      MD5 or SHA-1 is cryptographically broken and vulnerable to collision attacks. Avoid using
+      crypto/md5 or crypto/sha1 for integrity, signatures, or password hashing.
+    pattern-either:
+      - pattern: md5.New()
+      - pattern: md5.Sum(...)
+      - pattern: sha1.New()
+      - pattern: sha1.Sum(...)
+    metadata:
+      cwe: 'CWE-328'
+      owasp: 'A02:2021 - Cryptographic Failures'
+      category: security
+      confidence: MEDIUM
+      remediation: >-
+        Use crypto/sha256, crypto/sha512, or crypto/sha3 for cryptographic digests, and argon2id
+        or bcrypt for password hashing.
+
+  - id: panoptes-go-math-rand-security
+    languages: [go]
+    severity: WARNING
+    message: >-
+      math/rand generates predictable pseudorandom output and must not be used for tokens, keys,
+      nonces, or cryptographic byte generation.
+    pattern-either:
+      - patterns:
+          - pattern-inside: |
+              import (
+                ...
+                "math/rand"
+                ...
+              )
+              ...
+          - pattern: rand.Read(...)
+      - patterns:
+          - pattern-inside: |
+              import "math/rand"
+              ...
+          - pattern: rand.Read(...)
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  import (
+                    ...
+                    "math/rand"
+                    ...
+                  )
+                  ...
+              - pattern-inside: |
+                  import (
+                    ...
+                    "math/rand/v2"
+                    ...
+                  )
+                  ...
+          - pattern-either:
+              - pattern: $VAR := rand.$F(...)
+              - pattern: $VAR = rand.$F(...)
+          - metavariable-regex:
+              metavariable: $VAR
+              regex: (?i).*(token|secret|nonce|csrf|session|salt|key|otp|reset|password|auth).*
+    metadata:
+      cwe: 'CWE-338'
+      owasp: 'A02:2021 - Cryptographic Failures'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Import crypto/rand and use crypto/rand.Read or crypto/rand.Int for security-sensitive
+        values.
+
+  - id: panoptes-go-http-listen-no-timeout
+    languages: [go]
+    severity: WARNING
+    message: >-
+      http.ListenAndServe and http.ListenAndServeTLS start an HTTP server without read, write, or
+      idle timeouts, leaving the service exposed to Slowloris and resource exhaustion attacks.
+    pattern-either:
+      - pattern: http.ListenAndServe(...)
+      - pattern: http.ListenAndServeTLS(...)
+    metadata:
+      cwe: 'CWE-400'
+      owasp: 'A05:2021 - Security Misconfiguration'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Construct an explicit &http.Server with ReadHeaderTimeout, ReadTimeout, WriteTimeout, and
+        IdleTimeout configured, then call srv.ListenAndServe() or srv.ListenAndServeTLS().
+
+  - id: panoptes-go-path-traversal
+    mode: taint
+    languages: [go]
+    severity: ERROR
+    message: >-
+      A file path built with filepath.Join from HTTP request input flows into a file operation
+      without verifying directory containment. Crafted ../ path segments can read or overwrite
+      arbitrary files.
+    pattern-sources:
+      - pattern-either:
+          - pattern: $R.URL.Path
+          - pattern: $R.URL.RawPath
+          - pattern: $R.URL.Query()
+          - pattern: $R.FormValue(...)
+          - pattern: $R.PathValue(...)
+          - pattern: $R.Header.Get(...)
+    pattern-sanitizers:
+      - pattern: filepath.Base(...)
+      - pattern: path.Base(...)
+      - by-side-effect: true
+        patterns:
+          - pattern-either:
+              - pattern: strings.HasPrefix($X, ...)
+              - pattern: filepath.Rel($BASE, $X)
+          - focus-metavariable: $X
+      - by-side-effect: true
+        patterns:
+          - pattern: $F($X, ...)
+          - metavariable-regex:
+              metavariable: $F
+              regex: (?i)^(.*\.)?(is|assert|ensure|check|validate|verify)\w*$
+          - focus-metavariable: $X
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: os.Open($P)
+              - pattern: os.OpenFile($P, ...)
+              - pattern: os.ReadFile($P)
+              - pattern: os.WriteFile($P, ...)
+              - pattern: os.Create($P)
+              - pattern: os.Remove($P)
+              - pattern: os.RemoveAll($P)
+              - pattern: http.ServeFile($W, $REQ, $P)
+          - focus-metavariable: $P
+    metadata:
+      cwe: 'CWE-22'
+      owasp: 'A01:2021 - Broken Access Control'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Use os.Root (Go 1.24+) for rooted filesystem access, extract filepath.Base(), or verify
+        filepath.Rel(baseDir, resolved) does not start with "..".
+
+  - id: panoptes-go-ssrf
+    mode: taint
+    languages: [go]
+    severity: ERROR
+    message: >-
+      An outbound HTTP request targets a URL taken from incoming request input without validating
+      the destination host or scheme, enabling server-side request forgery against internal
+      services.
+    pattern-sources:
+      - pattern-either:
+          - pattern: $R.URL.Query()
+          - pattern: $R.FormValue(...)
+          - pattern: $R.Header.Get(...)
+          - pattern: $R.PathValue(...)
+    pattern-sanitizers:
+      - by-side-effect: true
+        patterns:
+          - pattern-either:
+              - pattern: $U.Hostname()
+              - pattern: $U.Host
+              - pattern: strings.HasPrefix($X, ...)
+          - focus-metavariable: $X
+      - by-side-effect: true
+        patterns:
+          - pattern: $F($X, ...)
+          - metavariable-regex:
+              metavariable: $F
+              regex: (?i)^(.*\.)?(is|assert|ensure|check|validate|verify|allow)\w*$
+          - focus-metavariable: $X
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: http.Get($U)
+              - pattern: http.Post($U, ...)
+              - pattern: http.Head($U)
+              - pattern: http.NewRequest($M, $U, ...)
+              - pattern: http.NewRequestWithContext($C, $M, $U, ...)
+          - focus-metavariable: $U
+    metadata:
+      cwe: 'CWE-918'
+      owasp: 'A10:2021 - Server-Side Request Forgery (SSRF)'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Parse the URL with url.Parse, allowlist permitted schemes and hosts, and enforce an IP
+        filter inside a custom net.Dialer Control callback to block private/metadata addresses.

@@ -1,0 +1,586 @@
+import { useFilterReset } from './filter-reset.js';
+import { CaretRight, MagnifyingGlass } from '@phosphor-icons/react';
+import { type FormEvent, type ReactNode, useEffect, useRef, useState } from 'react';
+import './work-list.css';
+import { z } from 'zod';
+import { pageOf } from '../api.js';
+import { FINDING_SOURCES, FINDING_STATUSES, SEVERITIES, label } from '../enums.js';
+import { shortId } from '../format.js';
+import { useLoad } from '../load.js';
+import { navigate } from '../navigation.js';
+import { Button, Field, INPUT, Link, Mark, ScreenHeader, Text, useApp } from '../ui.js';
+import { DEPLOYMENT_STATUSES, deploymentPill } from './desktop-feeds-api.js';
+import { FindingDetail, decisions } from './findings-detail.js';
+import { StatusPill } from './parity-ui.js';
+import {
+  Deadline,
+  Select,
+  TextArea,
+  actionLink,
+  card,
+  check,
+  column,
+  field,
+  form,
+  hint,
+  outside,
+  rows,
+  useAction,
+  useListState,
+  useRows,
+} from './workflow-ui.js';
+
+const common = {
+  title: outside,
+  severity: z.enum(SEVERITIES),
+  rule_id: z.string(),
+  source: z.enum(FINDING_SOURCES),
+  asset_key: z.string(),
+  due_at: z.string().nullable(),
+};
+const finding = z.object({
+  ...common,
+  id: z.guid(),
+  status: z.enum(FINDING_STATUSES),
+  overdue: z.boolean(),
+  deployment_status: z.enum(DEPLOYMENT_STATUSES).optional(),
+});
+const group = z.object({
+  ...common,
+  key: z.string(),
+  revision: z.string(),
+  count: z.int(),
+  overdue: z.int(),
+  can_apply: z.boolean(),
+});
+type Group = z.output<typeof group>;
+const initial = {
+  q: '',
+  severity: '',
+  source: '',
+  repo: '',
+  workspace: '',
+  status: '',
+  overdue: false,
+};
+type Filters = typeof initial;
+const active = ['open', 'triaged', 'awaiting_promotion'];
+
+export function FindingsScreen({ findingId }: { findingId: string | null }): ReactNode {
+  return findingId ? <FindingDetail key={findingId} id={findingId} /> : <List />;
+}
+
+function List(): ReactNode {
+  const { api } = useApp();
+  const route = useListState();
+  const history = z
+    .object({
+      mode: z.enum(['all', 'groups']).optional(),
+      q: z.string().max(200).optional(),
+      severity: z.enum(SEVERITIES).optional(),
+      source: z.enum(FINDING_SOURCES).optional(),
+      status: z.enum(FINDING_STATUSES).optional(),
+      repo: z.string().max(295).optional(),
+      workspace: z.string().max(300).optional(),
+      overdue: z.literal('true').optional(),
+    })
+    .safeParse(route);
+  const { mode, overdue, ...saved } = history.data ?? {};
+  const all = mode ? mode === 'all' : !!(overdue || saved.workspace);
+  const filters: Filters = {
+    q: saved.q ?? '',
+    severity: saved.severity ?? '',
+    source: saved.source ?? '',
+    repo: saved.repo ?? '',
+    workspace: saved.workspace ?? '',
+    status: saved.status ?? '',
+    overdue: overdue === 'true',
+  };
+  const [search, setSearch] = useState(filters.q);
+  const draft = search.trim() !== filters.q;
+  const write = useAction();
+  const resetFocus = useFilterReset();
+  const returnTo = useRef<string | null>(null);
+  const groups = useRef<HTMLUListElement>(null);
+  const result = useRef<HTMLParagraphElement>(null);
+  const [selected, select] = useState<Group | null>(null);
+  const [notice, setNotice] = useState('');
+  const assets = useLoad(
+    () =>
+      api.call('assets.list', { kind: 'repo', limit: 200 }, pageOf(z.object({ key: z.string() }))),
+    'repo-options'
+  );
+  function apply(patch: Partial<Filters>, showAll = all): void {
+    const next = { ...filters, ...patch };
+    const state: Record<string, string> = { mode: showAll ? 'all' : 'groups' };
+    for (const [key, value] of Object.entries(next)) if (value) state[key] = String(value);
+    navigate('/findings', { state, replace: true });
+    select(null);
+    setNotice('');
+  }
+  const params = Object.fromEntries(
+    Object.entries(filters).filter(
+      ([key, value]) => value !== '' && value !== false && (all || key !== 'status')
+    )
+  );
+  const grouped = useRows('findings.groups', all ? null : params, group, route);
+  const individual = useRows('findings.search', all ? params : null, finding, route);
+  useEffect(() => {
+    if (notice) result.current?.focus();
+  }, [notice]);
+  useEffect(() => {
+    if (!returnTo.current || selected || grouped.busy) return;
+    const button = Array.from(groups.current?.querySelectorAll('button') ?? []).find(
+      (node) => node.value === returnTo.current
+    );
+    button?.focus();
+    returnTo.current = null;
+  }, [selected, grouped.busy]);
+  return (
+    <section className={column + ' findings-screen work-surface'} aria-label="Reported findings">
+      <ScreenHeader title="Findings">
+        <div role="group" aria-label="Finding view" className="option-track">
+          <button
+            type="button"
+            disabled={write.busy}
+            aria-pressed={!all}
+            onClick={() => apply({}, false)}
+          >
+            Active groups
+          </button>
+          <button
+            type="button"
+            disabled={write.busy}
+            aria-pressed={all}
+            onClick={() => apply({}, true)}
+          >
+            All findings
+          </button>
+        </div>
+      </ScreenHeader>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (draft) {
+            apply({ q: search.trim() });
+          } else {
+            select(null);
+            setNotice('');
+            (all ? individual : grouped).reload();
+          }
+        }}
+        aria-label="Filter findings"
+      >
+        <fieldset className="finding-filters" disabled={write.busy}>
+          <div className="finding-tools">
+            <div className="finding-search queue-filters">
+              <Field label="Title or rule" htmlFor="finding-query">
+                <div className="relative">
+                  <MagnifyingGlass
+                    size={16}
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted"
+                  />
+                  <input
+                    id="finding-query"
+                    ref={resetFocus.field}
+                    type="search"
+                    placeholder="Name or rule ID"
+                    maxLength={200}
+                    className={INPUT}
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                  />
+                </div>
+              </Field>
+              <Button type="submit" variant={selected ? 'secondary' : 'primary'}>
+                Search
+              </Button>
+            </div>
+            <label className={check + ' overdue-toggle'}>
+              <input
+                type="checkbox"
+                checked={filters.overdue}
+                onChange={(e) => apply({ overdue: e.target.checked })}
+              />
+              Overdue only
+            </label>
+            <Button
+              variant="quiet"
+              onClick={resetFocus.clear(() => {
+                apply(initial);
+                setSearch('');
+              })}
+            >
+              Reset
+            </Button>
+          </div>
+          <div className="finding-fields queue-filters">
+            <Select
+              title="Severity"
+              name="severity"
+              choices={SEVERITIES.toReversed()}
+              first="Any severity"
+              value={filters.severity}
+              set={(severity) => apply({ severity })}
+            />
+            <Select
+              title="Source"
+              name="source"
+              choices={FINDING_SOURCES}
+              first="Any source"
+              value={filters.source}
+              set={(source) => apply({ source })}
+            />
+            <Field label="Repository" htmlFor="finding-repo">
+              <input
+                id="finding-repo"
+                list="finding-options"
+                className={INPUT}
+                placeholder="Any repo"
+                maxLength={295}
+                value={filters.repo}
+                onChange={(e) => apply({ repo: e.target.value.trim() })}
+              />
+              <datalist id="finding-options">
+                {assets.data?.items
+                  .filter((a) => a.key.startsWith('repo:'))
+                  .map((a) => (
+                    <option value={a.key.slice(5)} key={a.key} />
+                  ))}
+              </datalist>
+            </Field>
+            <Field label="Workspace" htmlFor="finding-workspace">
+              <input
+                id="finding-workspace"
+                className={INPUT}
+                placeholder="Any path"
+                maxLength={300}
+                value={filters.workspace}
+                onChange={(event) => apply({ workspace: event.target.value })}
+              />
+            </Field>
+            {all ? (
+              <Select
+                title="Status"
+                name="status"
+                choices={FINDING_STATUSES}
+                first="Any status"
+                value={filters.status}
+                set={(status) => apply({ status })}
+              />
+            ) : null}
+          </div>
+          {draft ? (
+            <p className={hint} role="status">
+              Choose Search to apply the edited text. Results still use the last search.
+            </p>
+          ) : null}
+          {assets.error ? (
+            <p className={hint}>Suggestions unavailable. Enter a repository name to filter.</p>
+          ) : null}
+        </fieldset>
+      </form>
+      {notice ? (
+        <p role="status" ref={result} tabIndex={-1} className="text-sm text-success">
+          {notice}
+        </p>
+      ) : null}
+      {all ? (
+        <FindingRows page={individual} filtered={Object.keys(params).length > 0} />
+      ) : selected ? (
+        <Selected
+          key={selected.key + selected.revision}
+          item={selected}
+          draft={draft}
+          write={write}
+          filters={params}
+          close={() => {
+            returnTo.current = selected.key;
+            select(null);
+          }}
+          changed={(message) => {
+            setNotice(message);
+            select(null);
+            grouped.reload();
+          }}
+        />
+      ) : (
+        <>
+          {grouped.state ??
+            (grouped.empty ? (
+              <Empty filtered={!!Object.keys(params).length} />
+            ) : (
+              <>
+                <ResultLine size={grouped.items.length} grouped />
+                <ul
+                  className={rows + ' work-list'}
+                  ref={(node) => {
+                    groups.current = node;
+                    grouped.pageStart(node);
+                  }}
+                  aria-label="Active groups"
+                >
+                  {grouped.items.map((item) => (
+                    <li key={item.key}>
+                      <button
+                        type="button"
+                        value={item.key}
+                        onClick={() => {
+                          write.reset();
+                          setNotice('');
+                          select(item);
+                        }}
+                        className="finding-entry finding-group"
+                      >
+                        <Mark value={item.severity} />
+                        <span className="work-title">
+                          <span className="work-name">
+                            <Text value={item.title} />
+                          </span>
+                          <span className="work-meta">
+                            <span className="finding-source">{label(item.source)}</span>
+                            <code className="finding-asset">{item.asset_key}</code>
+                            <code className="finding-rule">{item.rule_id}</code>
+                          </span>
+                        </span>
+                        <span className="finding-count">
+                          <span>{item.count} active</span>
+                          {item.overdue ? (
+                            <span className="text-danger">{item.overdue} overdue</span>
+                          ) : null}
+                        </span>
+                        <Deadline date={item.due_at} late={item.overdue > 0} />
+                        <CaretRight size={16} aria-hidden="true" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            ))}
+          {grouped.pager}
+        </>
+      )}
+    </section>
+  );
+}
+
+function ResultLine({ size, grouped = false }: { size: number; grouped?: boolean }) {
+  const name = grouped ? 'group' : 'finding';
+  return (
+    <div className="finding-result">
+      <span>
+        <strong>{size.toLocaleString()}</strong> {name}
+        {size === 1 ? '' : 's'} on this page
+      </span>
+      <span>Highest severity first</span>
+    </div>
+  );
+}
+
+function Empty({ filtered }: { filtered: boolean }): ReactNode {
+  return (
+    <div className={card + ' text-sm text-muted'}>
+      {filtered ? 'No findings match the selected filters.' : 'No matching reports yet.'}
+      <Link to="/intake" className={actionLink}>
+        Open report intake
+      </Link>
+    </div>
+  );
+}
+function FindingRows({
+  page,
+  filtered,
+}: {
+  page: ReturnType<typeof useRows<typeof finding>>;
+  filtered: boolean;
+}): ReactNode {
+  const returnState = useListState();
+  return (
+    <>
+      {page.state ??
+        (page.empty ? (
+          <Empty filtered={filtered} />
+        ) : (
+          <>
+            <ResultLine size={page.items.length} />
+            <ul ref={page.pageStart} className={rows + ' work-list'} aria-label="Findings">
+              {page.items.map((item) => {
+                const deploy = deploymentPill(item.deployment_status);
+                return (
+                  <li key={item.id} className="finding-entry">
+                    <div className="work-level">
+                      <Mark value={item.severity} />
+                      <span>{label(item.status)}</span>
+                    </div>
+                    <div className="work-title">
+                      <Link
+                        to={`/findings/${item.id}`}
+                        state={{ ...returnState, origin: 'findings' }}
+                        className="work-name"
+                      >
+                        <Text value={item.title} />
+                      </Link>
+                      <div className="work-meta">
+                        {deploy ? (
+                          <span title={deploy.title}>
+                            <StatusPill tone={deploy.tone} dot>
+                              {deploy.label}
+                            </StatusPill>
+                          </span>
+                        ) : null}
+                        <span className="finding-source">{label(item.source)}</span>
+                        <code className="finding-asset">{item.asset_key}</code>
+                        <code className="finding-rule">{item.rule_id}</code>
+                        <code title={item.id}>ID {shortId(item.id)}</code>
+                      </div>
+                    </div>
+                    <Deadline date={item.due_at} late={item.overdue} />
+                  </li>
+                );
+              })}
+            </ul>
+          </>
+        ))}
+      {page.pager}
+    </>
+  );
+}
+
+function Selected({
+  item,
+  draft,
+  write,
+  filters,
+  close,
+  changed,
+}: {
+  item: Group;
+  draft: boolean;
+  write: ReturnType<typeof useAction>;
+  filters: object;
+  close: () => void;
+  changed: (message: string) => void;
+}): ReactNode {
+  const { api } = useApp();
+  const members = useRows(
+    'findings.search',
+    { ...filters, group: item.key, status: active },
+    finding
+  );
+  const stale = write.error === 'conflict';
+  const ready = !draft && !members.state && !members.empty && !stale;
+  const [action, setAction] = useState('assign');
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    heading.current?.focus();
+  }, []);
+  const [problem, setProblem] = useState('');
+  function submit(e: FormEvent<HTMLFormElement>): void {
+    const data = form(e);
+    if (!ready) return;
+    const body = field(data, 'body');
+    if ((action === 'comment' || action === 'status') && !body) {
+      setProblem('Enter a note before saving.');
+      e.currentTarget.querySelector('textarea')?.focus();
+      return;
+    }
+    const change =
+      action === 'status'
+        ? { action, status: field(data, 'status'), reason: body }
+        : action === 'comment'
+          ? { action, body }
+          : { action };
+    void write.run(async () => {
+      const { count } = await api.call(
+        'findings.group_action',
+        { filters, key: item.key, revision: item.revision, change },
+        z.object({ count: z.int() })
+      );
+      changed(`Updated ${count} matching ${count === 1 ? 'finding' : 'findings'}.`);
+    });
+  }
+  return (
+    <div className={column}>
+      <div className="finding-selection">
+        <h2 ref={heading} tabIndex={-1}>
+          {item.rule_id}
+        </h2>
+        <Button onClick={close} disabled={write.busy}>
+          Back to groups
+        </Button>
+      </div>
+      <div className="finding-selection-grid">
+        <div className={column}>
+          <FindingRows page={members} filtered />
+        </div>
+        {item.can_apply ? (
+          <form
+            className={card + ' work-group-action'}
+            onSubmit={submit}
+            onChange={() => {
+              setProblem('');
+              if (!stale) write.reset();
+            }}
+          >
+            <h3 className="font-semibold">
+              Change {item.count} matching {item.count === 1 ? 'finding' : 'findings'}
+            </h3>
+            <p className={hint}>This changes matching findings on every page.</p>
+            <fieldset disabled={write.busy} className={column}>
+              <Field label="Group action" htmlFor="group-action">
+                <select
+                  id="group-action"
+                  className={INPUT}
+                  value={action}
+                  onChange={(e) => setAction(e.target.value)}
+                >
+                  <option value="assign">Assign to me</option>
+                  <option value="clear">Clear owner</option>
+                  <option value="status">Change status</option>
+                  <option value="comment">Add comment</option>
+                </select>
+              </Field>
+              {action === 'status' ? (
+                <Select title="Group status" name="status" choices={decisions} />
+              ) : null}
+              {action === 'status' || action === 'comment' ? (
+                <TextArea
+                  problem={problem}
+                  title={action === 'status' ? 'Reason' : 'Comment'}
+                  name="body"
+                />
+              ) : null}
+            </fieldset>
+            {write.feedback}
+            {draft ? (
+              <p className={hint}>
+                Apply the edited search or restore the previous text before changing this group.
+              </p>
+            ) : null}
+            {stale || members.empty ? (
+              <Button
+                className="self-start"
+                onClick={() => changed('Group refreshed. Review its members before trying again.')}
+              >
+                Refresh group
+              </Button>
+            ) : null}
+            <Button
+              className="self-start"
+              type="submit"
+              variant="primary"
+              busy={write.busy}
+              disabled={!ready}
+              busyLabel="Applying..."
+            >
+              Apply to matching findings
+            </Button>
+          </form>
+        ) : (
+          <p className={hint}>Narrow the filters to 500 or fewer to change a group.</p>
+        )}
+      </div>
+    </div>
+  );
+}

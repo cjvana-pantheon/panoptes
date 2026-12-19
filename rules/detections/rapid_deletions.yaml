@@ -1,0 +1,20 @@
+key: 'rapid_deletions'
+title: 'Content removal'
+description: 'At least eight deletions by one account in 10 minutes.'
+severity: 'high'
+events: { 'actions': ['delete'], 'where': [{ 'field': 'outcome', 'equals': 'success' }] }
+match: { 'threshold': { 'window': '10m', 'group_by': ['identity'], 'count': 8 } }
+alert: { 'title': 'Content removal ({count} records)', 'subject': ['identity'] }
+tests:
+  [
+    {
+      'name': 'Review needed',
+      'expect': 'fire',
+      'events': [{ 'at': '0s', 'action': 'delete', 'repeat': 8, 'every': '1m' }],
+    },
+    {
+      'name': 'Ordinary activity',
+      'expect': 'no_fire',
+      'events': [{ 'at': '0s', 'action': 'delete', 'repeat': 7, 'every': '1m' }],
+    },
+  ]

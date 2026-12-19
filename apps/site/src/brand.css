@@ -1,0 +1,150 @@
+/* Shared by the console and the offline identity guide. */
+@font-face {
+  font-family: 'Bricolage Grotesque Variable';
+  src: url('@fontsource-variable/bricolage-grotesque/files/bricolage-grotesque-latin-opsz-normal.woff2')
+    format('woff2');
+  font-weight: 200 800;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Inter Variable';
+  src: url('@fontsource-variable/inter/files/inter-latin-wght-normal.woff2') format('woff2');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: optional;
+}
+@font-face {
+  font-family: 'JetBrains Mono Variable';
+  src: url('@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2')
+    format('woff2');
+  font-weight: 100 800;
+  font-style: normal;
+  font-display: swap;
+}
+:root {
+  color-scheme: dark;
+  --ink-0: #0a0a0b;
+  --ink-1: #111113;
+  --ink-2: #1a1a1d;
+  --ink-3: #2a2a2e;
+  --ink-4: #3d3d43;
+  --ink-fg: #f5f4f0;
+  --ink-fg-2: #a7a6a1;
+  --ink-fg-3: #8b8a85;
+  --paper-0: #f5f4f0;
+  --paper-1: #eceae3;
+  --paper-2: #dcdad1;
+  --paper-fg: #0a0a0b;
+  --paper-fg-2: #4a4944;
+  --paper-fg-3: #6c6a64;
+  /* The frame is ink-1 and the work area ink-0, as in the Panoptes guide for app screens.
+     The desk names repeat the ink values as literals: the guide build reads them as swatches. */
+  --desk-canvas: #0a0a0b;
+  --active-fill: var(--ink-2);
+  --active-icon: var(--ink-fg);
+  --avatar-ink: var(--ink-fg);
+  --avatar-fill: var(--ink-3);
+  --chart-guide: #66676b;
+  --desk-panel: #111113;
+  --desk-hover: #1a1a1d;
+  --desk-rail: #111113;
+  --desk-line: #2a2a2e;
+  --desk-body: #a7a6a1;
+  --desk-label: #8b8a85;
+  /* Only critical and high carry a status colour. The other levels are a word and bars. */
+  --desk-medium: var(--ink-fg-2);
+  --desk-low: var(--ink-fg-2);
+  --desk-info: var(--ink-fg-3);
+  --desk-opened: #ff8752;
+  --desk-closed: #9cbfc9;
+  --signal: #ff6b35;
+  --signal-hover: #ff7b4a;
+  --signal-ink: var(--ink-0);
+  --status-go: #74e0b5;
+  --status-warn: #ffd166;
+  --status-stop: #ff4d5e;
+  --face-display: 'Bricolage Grotesque Variable', system-ui, sans-serif;
+  --face-body: 'Inter Variable', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --face-data:
+    'JetBrains Mono Variable', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+  --unit: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --table-standard: 40px;
+  --table-compact: 32px;
+  --table-touch: 48px;
+  --action-standard: 32px;
+  --action-compact: 28px;
+  --action-touch: 44px;
+  --mast-height: 48px;
+  --nav-expanded: 240px;
+  --nav-collapsed: 56px;
+  --inspector-width: 320px;
+  --type-title: 28px;
+  --type-section: 16px;
+  --type-body: 14px;
+  --type-label: 13px;
+  --type-tag: 11px;
+  --mark-radius: 4px;
+  --control-radius: 8px;
+  --panel-radius: 14px;
+  --feature-radius: 14px;
+  --press: 80ms;
+  --hover: 140ms;
+  --move: 220ms;
+  --enter: 340ms;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --press: 0s;
+    --hover: 0s;
+    --move: 0s;
+    --enter: 0s;
+  }
+}
+.wordmark {
+  font: 500 1em / 1 var(--face-data);
+  letter-spacing: -0.01em;
+}
+.console-signature {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5625em;
+  white-space: nowrap;
+  font-size: 16px;
+  color: var(--ink-fg);
+}
+.console-signature .product-name {
+  font: 600 1em/0.94 var(--face-body);
+  letter-spacing: -0.025em;
+  padding-left: 0.5625em;
+  border-left: 1px solid var(--ink-4);
+}
+@media (forced-colors: active) {
+  .console-signature .wordmark {
+    color: inherit;
+  }
+  .console-signature .product-name {
+    border-color: currentColor;
+  }
+}
+.display-type {
+  font: 700 28px/1.02 var(--face-display);
+  letter-spacing: -0.035em;
+  text-wrap: balance;
+}
+.data-type {
+  font: 500 13px/1.4 var(--face-data);
+  font-variant-numeric: tabular-nums;
+  font-variant-ligatures: none;
+}
+.tag-type {
+  font: 500 11px/1.5 var(--face-data);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}

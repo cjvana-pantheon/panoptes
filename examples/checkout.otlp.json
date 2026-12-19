@@ -1,0 +1,54 @@
+{
+  "resourceLogs": [
+    {
+      "resource": {
+        "attributes": [
+          {
+            "key": "service.name",
+            "value": {
+              "stringValue": "shop.checkout"
+            }
+          }
+        ]
+      },
+      "scopeLogs": [
+        {
+          "scope": {
+            "name": "checkout.activity"
+          },
+          "logRecords": [
+            {
+              "timeUnixNano": "1788170412000000000",
+              "attributes": [
+                {
+                  "key": "log.record.uid",
+                  "value": {
+                    "stringValue": "local-example-001"
+                  }
+                },
+                {
+                  "key": "activity.actor.kind",
+                  "value": {
+                    "stringValue": "user"
+                  }
+                },
+                {
+                  "key": "activity.action",
+                  "value": {
+                    "stringValue": "export"
+                  }
+                },
+                {
+                  "key": "activity.outcome",
+                  "value": {
+                    "stringValue": "success"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

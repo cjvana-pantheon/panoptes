@@ -1,0 +1,51 @@
+key: 'webhook_failure_burst'
+title: 'Webhook failure or replay burst'
+description: 'At least five failed, rejected or replayed webhook deliveries for one provider in 10 minutes.'
+severity: 'high'
+events: { 'actions': ['webhook_failed', 'webhook_replayed'] }
+match: { 'threshold': { 'window': '10m', 'group_by': ['target_kind', 'target_id'], 'count': 5 } }
+alert: { 'title': 'Webhook failure or replay burst ({count} records)', 'subject': ['target'] }
+tests:
+  [
+    {
+      'name': 'Review needed',
+      'expect': 'fire',
+      'events':
+        [
+          {
+            'at': '0s',
+            'action': 'webhook_failed',
+            'outcome': 'failure',
+            'actor': { 'kind': 'system' },
+            'target': { 'kind': 'webhook_provider', 'id': 'stripe' },
+            'repeat': 3,
+            'every': '1m',
+          },
+          {
+            'at': '3m',
+            'action': 'webhook_replayed',
+            'outcome': 'failure',
+            'actor': { 'kind': 'system' },
+            'target': { 'kind': 'webhook_provider', 'id': 'stripe' },
+            'repeat': 2,
+            'every': '1m',
+          },
+        ],
+    },
+    {
+      'name': 'Ordinary activity',
+      'expect': 'no_fire',
+      'events':
+        [
+          {
+            'at': '0s',
+            'action': 'webhook_failed',
+            'outcome': 'failure',
+            'actor': { 'kind': 'system' },
+            'target': { 'kind': 'webhook_provider', 'id': 'stripe' },
+            'repeat': 4,
+            'every': '1m',
+          },
+        ],
+    },
+  ]

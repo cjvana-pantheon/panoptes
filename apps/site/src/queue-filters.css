@@ -1,0 +1,83 @@
+/* Keep each filter's name visible beside its value. The whole field,
+   including the caption, activates its native control. */
+.desk-shell .queue-filters > div:has(> label[for]) {
+  position: relative;
+  min-width: 0;
+  --queue-inset: 12px;
+}
+.desk-shell .queue-filters > div > label[for] {
+  position: absolute;
+  z-index: 1;
+  inset: 6px auto auto var(--queue-inset);
+  font: 500 12px/16px var(--face-body);
+  color: var(--ink-muted);
+  max-width: calc(100% - var(--queue-inset) - 4px);
+  pointer-events: none;
+}
+.desk-shell .queue-filters .desk-field {
+  --queue-height: max(50px, calc(var(--control-height) + 14px));
+  padding: 21px var(--queue-inset) 5px;
+  min-height: var(--queue-height);
+  line-height: 1.4;
+  font-weight: 500;
+  background-color: var(--rail);
+  border-color: var(--line-strong);
+  transition:
+    border-color var(--hover) var(--ease),
+    background-color var(--hover) var(--ease);
+}
+.desk-shell .queue-filters select.desk-field {
+  /* WebKit's native face ignores the top padding reserved for the caption.
+     Keep the select and its picker, and draw the closed arrow separately. */
+  appearance: none;
+  padding-inline: calc(var(--queue-inset) - 1px) calc(var(--queue-inset) + 14px);
+}
+.desk-shell .queue-filters > div:has(> select.desk-field)::after {
+  content: '';
+  position: absolute;
+  inset-inline-end: var(--queue-inset);
+  top: calc(50% + 4px);
+  width: 7px;
+  height: 7px;
+  border: solid var(--ink-muted);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+.desk-shell .queue-filters > div:has(> label[for]) > div:has(input[type='search']) svg {
+  left: var(--queue-inset);
+  top: calc(50% + 8px);
+}
+.desk-shell .queue-filters div:has(> svg) > input[type='search'].desk-field {
+  padding-left: calc(var(--queue-inset) + 23px);
+}
+.desk-shell .queue-filters .desk-field:enabled:hover {
+  border-color: var(--label);
+}
+.desk-shell .queue-filters > div:has(.desk-field:focus) > label[for] {
+  color: var(--desk-opened);
+}
+.desk-shell .queue-filters .desk-field:focus {
+  background-color: var(--page);
+  border-color: var(--focus);
+}
+.desk-shell .queue-filters .desk-field:disabled {
+  cursor: not-allowed;
+}
+.desk-shell .queue-filters > div:has(.desk-field:disabled) > label[for],
+.desk-shell .queue-filters > div:has(> select.desk-field:disabled)::after {
+  opacity: 0.65;
+}
+@media (max-width: 480px) {
+  .desk-shell .queue-filters > div:has(> label[for]) {
+    --queue-inset: 9px;
+  }
+}
+@media (forced-colors: active) {
+  .desk-shell .queue-filters > div:has(> select.desk-field)::after {
+    border-color: ButtonText;
+  }
+  .desk-shell .queue-filters > div > label[for] {
+    color: FieldText;
+  }
+}

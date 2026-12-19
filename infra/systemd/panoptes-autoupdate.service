@@ -1,0 +1,49 @@
+[Unit]
+Description=Panoptes atomic GHCR container auto-updater
+Documentation=https://github.com/eventools-io/panoptes/blob/main/docs/auto-updates.md
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+# Replace User/Group with the non-root service account authorized for Docker Compose on this host.
+User=panoptes
+Group=docker
+WorkingDirectory=/opt/panoptes
+
+# Default channel and isolated state directories; override any setting in /opt/panoptes/autoupdate.env.
+Environment=PANOPTES_AUTOUPDATE_CHANNEL=latest
+Environment=PANOPTES_AUTOUPDATE_STATE_DIR=/var/lib/panoptes/autoupdate
+Environment=PANOPTES_AUTOUPDATE_BACKUP_DIR=/var/lib/panoptes/autoupdate/backups
+Environment=PANOPTES_AUTOUPDATE_LOCK_FILE=/run/panoptes-autoupdate/autoupdate.lock
+EnvironmentFile=-/opt/panoptes/.env
+EnvironmentFile=-/opt/panoptes/autoupdate.env
+
+ExecStart=/usr/bin/node /opt/panoptes/scripts/autoupdate.mjs --compose-dir /opt/panoptes --channel ${PANOPTES_AUTOUPDATE_CHANNEL} --json
+TimeoutStartSec=600
+
+# Filesystem, privilege and kernel hardening.
+UMask=0077
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+ProtectSystem=strict
+PrivateTmp=yes
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+# Node.js V8 JIT requires writable+executable memory pages; keep MemoryDenyWriteExecute disabled.
+MemoryDenyWriteExecute=no
+
+RuntimeDirectory=panoptes-autoupdate
+RuntimeDirectoryMode=0700
+StateDirectory=panoptes/autoupdate
+StateDirectoryMode=0700
+ReadWritePaths=/opt/panoptes /var/lib/panoptes /run/panoptes-autoupdate
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=panoptes-autoupdate

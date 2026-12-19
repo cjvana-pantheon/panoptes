@@ -1,0 +1,44 @@
+{
+  "name": "@panoptes/core",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./investigator": "./src/investigator.ts",
+    "./reports": "./src/reports.ts",
+    "./corpus": "./src/corpus.ts",
+    "./errors": "./src/errors.ts",
+    "./enums": "./src/enums.ts",
+    "./untrusted": "./src/untrusted.ts",
+    "./playbooks": "./src/playbooks.ts",
+    "./providers": "./src/providers.ts",
+    "./workflow": "./src/workflow.ts",
+    "./inbox": "./src/inbox.ts",
+    "./activity": "./src/activity.ts",
+    "./intake": "./src/intake.ts",
+    "./governance": "./src/governance.ts",
+    "./rules": "./src/rules.ts",
+    "./chatgpt": "./src/chatgpt.ts",
+    "./releases": "./src/releases.ts",
+    "./services": "./src/services.ts",
+    "./timeline": "./src/timeline.ts",
+    "./sharing": "./src/sharing.ts",
+    "./views": "./src/views.ts",
+    "./controls": "./src/controls.ts",
+    "./search": "./src/search.ts",
+    "./parity-v2": "./src/parity-v2.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

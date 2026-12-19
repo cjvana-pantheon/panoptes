@@ -1,0 +1,15 @@
+key: agent_key_anomaly_burst
+version: 1
+title: Agent API key anomaly review
+trigger: alert
+steps:
+  - kind: gather
+  - kind: checklist
+    tasks:
+      - Review denied operations and error kinds for the affected agent credential.
+      - Confirm with the credential owner whether automation is misconfigured or compromised.
+      - Revoke and rotate the agent credential if unauthorised use is suspected.
+  - kind: analysis
+  - kind: due
+    days: 2
+  - kind: notify

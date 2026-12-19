@@ -1,0 +1,107 @@
+/* Screen tables can scroll. The printed version must wrap in the printable area,
+   repeat column headings and keep each small row together, including in dark mode. */
+@page operations-report {
+  margin: 12mm;
+}
+
+@media print {
+  body:has(.posture-report) {
+    page: operations-report;
+  }
+
+  :root:has(.posture-report) {
+    color-scheme: light;
+    --page: #fff;
+    --surface: #fff;
+    --line: #d1d5db;
+    --ink: #111827;
+    --ink-muted: #374151;
+    --accent: #9a3300;
+    --success-ink: #065f46;
+    --danger: #991b1b;
+  }
+
+  body:has(.posture-report) header,
+  body:has(.posture-report) .desk-shell > aside,
+  body:has(.posture-report) dialog,
+  body:has(.posture-report) nav,
+  body:has(.posture-report) a[href='#main'],
+  .posture-report .report-actions {
+    display: none;
+  }
+
+  body:has(.posture-report) #root > div,
+  body:has(.posture-report) div:has(> main),
+  body:has(.posture-report) main,
+  .posture-report,
+  .posture-report .report-data,
+  .posture-report .report-pair,
+  .posture-report .overflow-x-auto {
+    display: block;
+    overflow: visible;
+    max-width: none;
+    min-height: 0;
+    padding: 0;
+  }
+
+  .posture-report .report-data,
+  .posture-report section {
+    margin-top: 12pt;
+  }
+
+  .posture-report section,
+  .posture-report table,
+  .posture-report h2,
+  .posture-report p {
+    line-height: 1.25;
+  }
+
+  .posture-report h2,
+  .posture-report h1,
+  .posture-report h2 + p {
+    break-after: avoid;
+  }
+
+  .posture-report dl {
+    grid-template-columns: repeat(4, 1fr);
+  }
+
+  .posture-report thead {
+    display: table-header-group;
+  }
+
+  .posture-report tr,
+  .posture-report p,
+  .posture-report dl {
+    break-inside: avoid;
+  }
+
+  .posture-report th,
+  .posture-report td {
+    padding: 3pt;
+  }
+
+  .posture-report td,
+  .posture-report td *,
+  .posture-report th,
+  .posture-report p {
+    min-width: 0;
+    font-size: 9pt;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .posture-report th,
+  .posture-report td .whitespace-nowrap {
+    overflow-wrap: normal;
+    word-break: normal;
+  }
+
+  .posture-report td .whitespace-nowrap {
+    white-space: nowrap;
+  }
+
+  .posture-report td:has(a) {
+    width: 40%;
+  }
+}

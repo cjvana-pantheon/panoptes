@@ -1,0 +1,28 @@
+key: 'cron_job_modified'
+title: 'Scheduled database job changed'
+description: 'A pg_cron job was added, modified, toggled or removed in the live database.'
+severity: 'medium'
+events: { 'actions': ['cron_job_changed'], 'where': [{ 'field': 'target_id', 'exists': true }] }
+match: { 'single': {} }
+alert: { 'title': 'Scheduled database job changed ({count} records)', 'subject': ['target'] }
+tests:
+  [
+    {
+      'name': 'Review needed',
+      'expect': 'fire',
+      'events':
+        [
+          {
+            'at': '0s',
+            'action': 'cron_job_changed',
+            'actor': { 'kind': 'system' },
+            'target': { 'kind': 'cron_job', 'id': 'nightly_cleanup' },
+          },
+        ],
+    },
+    {
+      'name': 'Ordinary activity',
+      'expect': 'no_fire',
+      'events': [{ 'at': '0s', 'action': 'cron_job_changed', 'actor': { 'kind': 'system' } }],
+    },
+  ]

@@ -1,0 +1,11 @@
+key: unfamiliar_region
+version: 1
+title: New sign-in region review
+trigger: alert
+steps:
+  - kind: gather
+  - kind: checklist
+    tasks:
+      - Check the age and completeness of the region history.
+      - Confirm whether the change was expected.
+  - kind: analysis

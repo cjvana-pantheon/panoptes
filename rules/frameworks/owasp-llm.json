@@ -1,0 +1,200 @@
+{
+  "id": "owasp_llm",
+  "name": "OWASP Top 10 for LLM Applications & MCP Guardrails",
+  "version": "2025 (LLM v2 + MCP Guardrails)",
+  "url": "https://genai.owasp.org/llm-top-10/",
+  "description": "OWASP Top 10 for Large Language Model Applications (LLM01-LLM10) paired with defensive Model Context Protocol (MCP01-MCP06) security guardrails.",
+  "controls": [
+    {
+      "id": "LLM01",
+      "title": "Prompt injection boundary enforcement",
+      "category": "OWASP LLM Top 10",
+      "description": "Untrusted repository, log, and external strings are explicitly delimited and never treated as executable instructions.",
+      "desk_control_id": "ID.RA-06",
+      "evidence_types": ["posture_checks", "findings"],
+      "posture_engines": ["owasp_llm_mcp"],
+      "mappings": [
+        { "rule_prefix": "owasp_llm:llm01", "finding_source": "posture" },
+        { "rule_prefix": "owasp_llm:", "finding_source": "posture" },
+        { "rule_prefix": "panoptes:ai-prompt", "finding_source": "scanner" }
+      ]
+    },
+    {
+      "id": "LLM02",
+      "title": "Sensitive information disclosure and ZDR enforcement",
+      "category": "OWASP LLM Top 10",
+      "description": "Zero-data-retention (ZDR) routing, secret redaction prior to serialization, and DSPM controls prevent sensitive data leakage to models.",
+      "desk_control_id": "ID.AM-02",
+      "evidence_types": ["posture_checks", "findings"],
+      "posture_engines": ["owasp_llm_mcp"],
+      "mappings": [
+        { "rule_prefix": "owasp_llm:llm02", "finding_source": "posture" },
+        { "rule_prefix": "panoptes:ai-secret", "finding_source": "scanner" },
+        { "rule_prefix": "dspm:exposed_credentials", "finding_source": "posture" }
+      ]
+    },
+    {
+      "id": "LLM03",
+      "title": "Supply chain integrity for models, SDKs, and AI dependencies",
+      "category": "OWASP LLM Top 10",
+      "description": "AI SDKs, model identifiers, and third-party packages are pinned, inventoried in SBOMs, and checked for advisories.",
+      "desk_control_id": "CM-8",
+      "evidence_types": ["sbom", "findings"],
+      "mappings": [
+        { "rule_prefix": "owasp_llm:llm03", "finding_source": "posture" },
+        { "rule_prefix": "supply:", "finding_source": null }
+      ]
+    },
+    {
+      "id": "LLM04",
+      "title": "Data and context poisoning prevention",
+      "category": "OWASP LLM Top 10",
+      "description": "Context fed into LLM investigations and threat models is bounded, cited, and sanitized.",
+      "desk_control_id": null,
+      "evidence_types": ["posture_checks", "findings"],
+      "posture_engines": ["owasp_llm_mcp"],
+      "mappings": [{ "rule_prefix": "owasp_llm:llm04", "finding_source": "posture" }]
+    },
+    {
+      "id": "LLM05",
+      "title": "Improper output handling and strict schema validation",
+      "category": "OWASP LLM Top 10",
+      "description": "All model outputs pass strict Zod JSON schema validation, prose redaction, and untrusted rendering without raw HTML/SQL execution.",
+      "desk_control_id": "ID.RA-06",
+      "evidence_types": ["posture_checks", "findings"],
+      "posture_engines": ["owasp_llm_mcp"],
+      "mappings": [
+        { "rule_prefix": "owasp_llm:llm05", "finding_source": "posture" },
+        { "rule_prefix": "panoptes:ai-output", "finding_source": "scanner" }
+      ]
+    },
+    {
+      "id": "LLM06",
+      "title": "Excessive agency and human-approval write boundaries",
+      "category": "OWASP LLM Top 10",
+      "description": "Write-capable tools require explicit human approval, scoped permissions, and kill-switch governance.",
+      "desk_control_id": "DE.CM-09",
+      "evidence_types": ["posture_checks", "findings"],
+      "posture_engines": ["owasp_llm_mcp"],
+      "mappings": [
+        { "rule_prefix": "owasp_llm:llm06", "finding_source": "posture" },
+        { "rule_prefix": "panoptes:ai-", "finding_source": "scanner" }
+      ]
+    },
+    {
+      "id": "LLM07",
+      "title": "System prompt and provider credential hygiene",
+      "category": "OWASP LLM Top 10",
+      "description": "Provider API keys are sealed in AES-256-GCM vaults or server-side secret files and never embedded in prompts or code.",
+      "desk_control_id": "ID.RA-06",
+      "evidence_types": ["posture_checks", "findings"],
+      "posture_engines": ["owasp_llm_mcp"],
+      "mappings": [
+        { "rule_prefix": "owasp_llm:llm07", "finding_source": "posture" },
+        { "rule_prefix": "gitleaks:", "finding_source": null },
+        { "rule_prefix": "kingfisher:", "finding_source": null }
+      ]
+    },
+    {
+      "id": "LLM08",
+      "title": "Vector, embedding, and retrieval access boundaries",
+      "category": "OWASP LLM Top 10",
+      "description": "Retrieval queries enforce tenant/workspace authorization and row-level security before assembling model context.",
+      "desk_control_id": "DE.CM-09",
+      "evidence_types": ["posture_checks", "findings"],
+      "posture_engines": ["owasp_llm_mcp"],
+      "mappings": [
+        { "rule_prefix": "owasp_llm:llm08", "finding_source": "posture" },
+        { "rule_prefix": "ciem:", "finding_source": "posture" }
+      ]
+    },
+    {
+      "id": "LLM09",
+      "title": "Misinformation and deterministic-first draft labeling",
+      "category": "OWASP LLM Top 10",
+      "description": "Deterministic scanners run first; optional LLM outputs are labeled draft with bounded citations requiring operator review.",
+      "desk_control_id": "CA-7",
+      "evidence_types": ["posture_checks", "findings"],
+      "posture_engines": ["owasp_llm_mcp"],
+      "mappings": [{ "rule_prefix": "owasp_llm:llm09", "finding_source": "posture" }]
+    },
+    {
+      "id": "LLM10",
+      "title": "Unbounded consumption and hard spend ledger caps",
+      "category": "OWASP LLM Top 10",
+      "description": "Transactional daily and monthly micro-dollar spend caps and per-call token bounds prevent runaway LLM consumption.",
+      "desk_control_id": "CA-7",
+      "evidence_types": ["posture_checks", "findings"],
+      "posture_engines": ["owasp_llm_mcp"],
+      "mappings": [{ "rule_prefix": "owasp_llm:llm10", "finding_source": "posture" }]
+    },
+    {
+      "id": "MCP01",
+      "title": "MCP server token hygiene and tool scope boundaries",
+      "category": "OWASP MCP Guardrails",
+      "description": "MCP bearer tokens hold minimal scopes, expire cleanly, and never expose secret-bearing or account-only admin capabilities.",
+      "desk_control_id": "DE.CM-09",
+      "evidence_types": ["posture_checks", "findings", "detections"],
+      "posture_engines": ["owasp_llm_mcp"],
+      "detection_keys": ["agent_key_anomaly_burst"],
+      "mappings": [
+        { "rule_prefix": "mcp_guard:mcp01", "finding_source": "posture" },
+        { "rule_prefix": "mcp_guard:", "finding_source": "posture" },
+        { "rule_prefix": "panoptes:cli-", "finding_source": "scanner" }
+      ]
+    },
+    {
+      "id": "MCP02",
+      "title": "MCP untrusted input and path validation",
+      "category": "OWASP MCP Guardrails",
+      "description": "All MCP tool arguments enforce strict schemas, reject path escapes, and preserve untrusted framing.",
+      "desk_control_id": "ID.RA-06",
+      "evidence_types": ["posture_checks", "findings"],
+      "posture_engines": ["owasp_llm_mcp"],
+      "mappings": [
+        { "rule_prefix": "mcp_guard:mcp02", "finding_source": "posture" },
+        { "rule_prefix": "panoptes:mcp-", "finding_source": "scanner" }
+      ]
+    },
+    {
+      "id": "MCP03",
+      "title": "MCP tool description pinning and least-privilege tool exposure",
+      "category": "OWASP MCP Guardrails",
+      "description": "MCP tool definitions are static source literals free of dynamic poisoning and unguarded shell/exec execution.",
+      "desk_control_id": "DE.CM-09",
+      "evidence_types": ["posture_checks", "findings"],
+      "posture_engines": ["owasp_llm_mcp"],
+      "mappings": [{ "rule_prefix": "mcp_guard:mcp03", "finding_source": "posture" }]
+    },
+    {
+      "id": "MCP04",
+      "title": "MCP transport origin, loopback, and SSRF binding",
+      "category": "OWASP MCP Guardrails",
+      "description": "MCP HTTP listeners validate allowed origins, separate browser cookies from bearer tokens, and guard outbound calls against SSRF.",
+      "desk_control_id": null,
+      "evidence_types": ["posture_checks", "findings"],
+      "posture_engines": ["owasp_llm_mcp"],
+      "mappings": [{ "rule_prefix": "mcp_guard:mcp04", "finding_source": "posture" }]
+    },
+    {
+      "id": "MCP05",
+      "title": "MCP output schema validation and secret redaction",
+      "category": "OWASP MCP Guardrails",
+      "description": "MCP responses wrap data in randomized untrusted delimiters and never return plaintext secrets or session hashes.",
+      "desk_control_id": null,
+      "evidence_types": ["posture_checks", "findings"],
+      "posture_engines": ["owasp_llm_mcp"],
+      "mappings": [{ "rule_prefix": "mcp_guard:mcp05", "finding_source": "posture" }]
+    },
+    {
+      "id": "MCP06",
+      "title": "MCP spend, timeout, and rate bounds",
+      "category": "OWASP MCP Guardrails",
+      "description": "MCP tool invocations enforce statement timeouts, request deadlines, rate limits, and audit logging.",
+      "desk_control_id": "PR.PS-04",
+      "evidence_types": ["posture_checks", "findings"],
+      "posture_engines": ["owasp_llm_mcp"],
+      "mappings": [{ "rule_prefix": "mcp_guard:mcp06", "finding_source": "posture" }]
+    }
+  ]
+}

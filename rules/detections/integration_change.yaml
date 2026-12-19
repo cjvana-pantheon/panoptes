@@ -1,0 +1,20 @@
+key: 'integration_change'
+title: 'Integration changes'
+description: 'Review a recorded integration change.'
+severity: 'medium'
+events: { 'actions': ['provider_change'], 'where': [{ 'field': 'outcome', 'equals': 'success' }] }
+match: { 'single': {} }
+alert: { 'title': 'Integration changes ({count} records)', 'subject': ['identity'] }
+tests:
+  [
+    {
+      'name': 'Review needed',
+      'expect': 'fire',
+      'events': [{ 'at': '0s', 'action': 'provider_change' }],
+    },
+    {
+      'name': 'Ordinary activity',
+      'expect': 'no_fire',
+      'events': [{ 'at': '0s', 'action': 'provider_change', 'outcome': 'denied' }],
+    },
+  ]

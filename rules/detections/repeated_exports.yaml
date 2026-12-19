@@ -1,0 +1,20 @@
+key: 'repeated_exports'
+title: 'Export volume'
+description: 'At least five exports by one account in 30 minutes.'
+severity: 'high'
+events: { 'actions': ['export'], 'where': [{ 'field': 'outcome', 'equals': 'success' }] }
+match: { 'threshold': { 'window': '30m', 'group_by': ['identity'], 'count': 5 } }
+alert: { 'title': 'Export volume ({count} records)', 'subject': ['identity'] }
+tests:
+  [
+    {
+      'name': 'Review needed',
+      'expect': 'fire',
+      'events': [{ 'at': '0s', 'action': 'export', 'repeat': 5, 'every': '1m' }],
+    },
+    {
+      'name': 'Ordinary activity',
+      'expect': 'no_fire',
+      'events': [{ 'at': '0s', 'action': 'export', 'repeat': 4, 'every': '1m' }],
+    },
+  ]

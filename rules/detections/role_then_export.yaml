@@ -1,0 +1,33 @@
+key: 'role_then_export'
+title: 'Role change followed by export'
+description: 'The same actor changed a role, then exported data within an hour.'
+severity: 'high'
+events:
+  { 'actions': ['role_change', 'export'], 'where': [{ 'field': 'outcome', 'equals': 'success' }] }
+match:
+  {
+    'sequence':
+      {
+        'by': 'identity',
+        'window': '1h',
+        'steps':
+          [
+            { 'name': 'change', 'actions': ['role_change'] },
+            { 'name': 'release', 'actions': ['export'] },
+          ],
+      },
+  }
+alert: { 'title': 'Role change followed by export ({count} records)', 'subject': ['identity'] }
+tests:
+  [
+    {
+      'name': 'Review needed',
+      'expect': 'fire',
+      'events': [{ 'at': '0s', 'action': 'role_change' }, { 'at': '5m', 'action': 'export' }],
+    },
+    {
+      'name': 'Ordinary activity',
+      'expect': 'no_fire',
+      'events': [{ 'at': '0s', 'action': 'role_change' }],
+    },
+  ]

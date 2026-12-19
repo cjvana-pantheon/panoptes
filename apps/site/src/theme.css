@@ -1,0 +1,1007 @@
+@import 'tailwindcss';
+@import './brand.css';
+@import './parts.css';
+@import './queue-filters.css';
+
+:root {
+  --page: var(--desk-canvas);
+  --surface: var(--desk-panel);
+  --surface-sunken: var(--desk-hover);
+  --rail: var(--desk-rail);
+  --line: var(--desk-line);
+  --line-strong: var(--ink-4);
+  --ink: var(--ink-fg);
+  --ink-muted: var(--desk-body);
+  --label: var(--desk-label);
+  --accent: var(--ink);
+  --accent-ink: var(--signal-ink);
+  --accent-soft: var(--ink-2);
+  --danger: var(--status-stop);
+  --danger-ink: var(--ink-0);
+  --success-ink: var(--status-go);
+  --focus: var(--signal);
+  --backdrop: rgb(10 10 11 / 0.75);
+  --mark-critical: var(--status-stop);
+  --mark-high: var(--status-warn);
+  --mark-medium: var(--desk-medium);
+  --mark-low: var(--desk-low);
+  --mark-info: var(--desk-info);
+  --mark-queued: var(--ink-fg-3);
+  --mark-claimed: var(--status-go);
+  --mark-done: var(--status-go);
+  --mark-failed: var(--status-stop);
+  --panel-shadow: none;
+  --float-shadow: 0 6px 16px rgb(0 0 0 / 0.22);
+  --row-height: var(--table-standard);
+  --control-height: var(--action-standard);
+  --bar-height: var(--mast-height);
+  --rail-width: var(--nav-expanded);
+}
+:root[data-density='compact'] {
+  --row-height: var(--table-compact);
+  --control-height: var(--action-compact);
+}
+@media (pointer: coarse), (max-width: 640px) {
+  :root,
+  :root[data-density='compact'] {
+    --row-height: var(--table-touch);
+    --control-height: var(--action-touch);
+  }
+}
+@theme inline {
+  --color-page: var(--page);
+  --color-surface: var(--surface);
+  --color-sunken: var(--surface-sunken);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-ink: var(--ink);
+  --color-muted: var(--ink-muted);
+  --color-accent: var(--ink);
+  --color-accent-ink: var(--accent-ink);
+  --color-accent-soft: var(--accent-soft);
+  --color-danger: var(--danger);
+  --color-danger-ink: var(--danger-ink);
+  --color-success: var(--success-ink);
+  --color-mark-critical: var(--mark-critical);
+  --color-mark-high: var(--mark-high);
+  --color-mark-medium: var(--mark-medium);
+  --color-mark-low: var(--mark-low);
+  --color-mark-info: var(--mark-info);
+  --color-mark-queued: var(--mark-queued);
+  --color-mark-claimed: var(--mark-claimed);
+  --color-mark-done: var(--mark-done);
+  --color-mark-failed: var(--mark-failed);
+  --font-sans: var(--face-body);
+  --font-mono: var(--face-data);
+  --radius-control: var(--control-radius);
+  --radius-sm: var(--mark-radius);
+  --radius-md: var(--mark-radius);
+  --radius-lg: var(--control-radius);
+  --radius-xl: var(--panel-radius);
+  --radius-2xl: var(--panel-radius);
+}
+html {
+  scroll-padding-block: 4.75rem 2rem;
+  scrollbar-color: var(--line-strong) var(--page);
+}
+html,
+body {
+  background: var(--page);
+  color: var(--ink);
+  font-family: var(--face-body);
+  -webkit-font-smoothing: antialiased;
+  font-weight: 400;
+  letter-spacing: -0.008em;
+}
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+:where(button, select, a, summary, input, textarea) {
+  -webkit-tap-highlight-color: transparent;
+}
+:where(button, select):not(:disabled),
+summary {
+  cursor: pointer;
+}
+:where(input:not([type='checkbox'], [type='radio'], [type='range']), select, textarea):not(
+    :disabled
+  ):focus {
+  border-color: var(--focus);
+}
+:where(input, textarea)::placeholder {
+  color: var(--label);
+  opacity: 1;
+}
+input[type='checkbox'],
+input[type='radio'] {
+  accent-color: var(--ink-fg);
+}
+:where(dialog, .theme-picker, .nav-hint) {
+  box-shadow: var(--float-shadow);
+}
+dialog,
+.theme-picker {
+  border-radius: var(--panel-radius);
+}
+dialog::backdrop {
+  background: var(--backdrop);
+}
+main:focus-visible {
+  outline: none;
+}
+/* The frame: a 48 px top bar, a 240 or 56 px sidebar, the area's tabs and the work area.
+   The frame is ink-1 and the work area ink-0, so the document sits in the quietest part. */
+.desk-shell {
+  min-height: 100dvh;
+}
+.desk-body,
+.mast {
+  max-width: 2000px;
+  display: flex;
+  margin: auto;
+}
+.desk-header,
+.desk-side {
+  background: var(--rail);
+  position: sticky;
+  z-index: 20;
+}
+.desk-header {
+  top: 0;
+  border-bottom: 1px solid var(--line);
+}
+.mast {
+  min-height: calc(var(--bar-height) - 1px);
+  align-items: center;
+  gap: 12px;
+  padding: 0 12px;
+}
+.mast-space {
+  flex: 1;
+  min-width: 0;
+}
+.mast-button {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--control-radius);
+  color: var(--ink-muted);
+}
+.mast-button:hover {
+  background: var(--surface-sunken);
+  color: var(--ink);
+}
+.brand.console-signature {
+  flex: none;
+  min-height: 32px;
+  padding: 0 4px;
+  border-radius: var(--control-radius);
+}
+.panoptes-brand-link {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  min-height: 32px;
+  padding: 0 6px 0 4px;
+  border-radius: var(--control-radius);
+  color: var(--ink-fg);
+  white-space: nowrap;
+}
+.panoptes-brand-link:hover {
+  background: var(--surface-sunken);
+}
+.panoptes-brand-name {
+  font: 600 16px/1 var(--face-body);
+  letter-spacing: -0.025em;
+  color: var(--ink-fg);
+}
+.panoptes-instance-tag {
+  font: 500 12px/1 var(--face-data);
+  color: var(--ink-fg-2);
+  padding-left: 8px;
+  border-left: 1px solid var(--ink-4);
+  max-width: 12rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.desk-finder {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 1 280px;
+  min-width: 0;
+  height: 32px;
+  padding: 0 6px 0 10px;
+  border: 1px solid var(--ink-4);
+  border-radius: var(--control-radius);
+  background: var(--ink-2);
+  color: var(--ink-muted);
+  font: 400 13px/1 var(--face-body);
+  text-align: left;
+}
+.desk-finder:hover {
+  color: var(--ink);
+  border-color: var(--ink-fg-3);
+}
+.desk-finder svg {
+  flex: none;
+}
+.desk-finder-label {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+}
+.desk-finder kbd {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid var(--ink-4);
+  border-radius: var(--mark-radius);
+  font: 500 11px/1 var(--face-data);
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+.mast-tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+.mast-tools button,
+.mast-tools .press {
+  justify-content: center;
+}
+.profile-trigger {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 0 6px 0 3px;
+  border-radius: var(--control-radius);
+}
+.profile-trigger:hover {
+  background: var(--surface-sunken);
+}
+.profile-name {
+  max-width: 10rem;
+  overflow: hidden;
+  font: 500 13px/1.4 var(--face-body);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.profile-caret {
+  flex: none;
+  color: var(--label);
+}
+.desk-avatar {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  font: 500 11px/1 var(--face-data);
+  color: var(--avatar-ink);
+  background: var(--avatar-fill);
+}
+.desk-avatar::before {
+  content: attr(data-initials);
+}
+.desk-side {
+  display: flex;
+  flex: none;
+  top: var(--bar-height);
+  height: calc(100dvh - var(--bar-height));
+  width: var(--rail-width);
+  border-right: 1px solid var(--line);
+  z-index: 10;
+}
+.desk-side nav {
+  width: 100%;
+  padding: 12px 8px;
+  overflow-y: auto;
+}
+.desk-side nav,
+.desk-shell dialog nav {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+  overscroll-behavior: contain;
+  scroll-padding: 8px;
+}
+.desk-side nav:is(:hover, :focus-within),
+.desk-shell dialog nav:is(:hover, :focus-within) {
+  scrollbar-color: var(--line-strong) transparent;
+}
+.area-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.area-link {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  padding: 0 10px;
+  border-radius: var(--control-radius);
+  color: var(--ink-muted);
+  font: 500 13px/1.4 var(--face-body);
+  transition:
+    background-color var(--hover) var(--ease),
+    color var(--hover) var(--ease);
+}
+.area-link:hover,
+.area-link:focus-visible {
+  background: var(--surface-sunken);
+  color: var(--ink);
+}
+.area-link[aria-current] {
+  background: var(--active-fill);
+  color: var(--ink);
+  box-shadow: inset 2px 0 0 var(--signal);
+}
+.area-link:focus-visible,
+.page-link:focus-visible {
+  outline-offset: -2px;
+}
+.nav-label {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+}
+.nav-count {
+  font: 500 11px/1 var(--face-data);
+  font-variant-numeric: tabular-nums;
+  color: var(--label);
+}
+.nav-category {
+  color: var(--label);
+  margin: 0 8px 4px 10px;
+}
+.page-link {
+  display: flex;
+  align-items: center;
+  min-height: max(32px, var(--control-height));
+  padding: 4px 10px;
+  border-radius: var(--control-radius);
+  color: var(--ink-muted);
+  font: 500 13px/1.5 var(--face-body);
+}
+.page-link:hover,
+.page-link:focus-visible {
+  background: var(--surface-sunken);
+  color: var(--ink);
+}
+.page-link[aria-current='page'] {
+  background: var(--active-fill);
+  color: var(--ink);
+}
+.nav-hint {
+  position: fixed;
+  z-index: 40;
+  pointer-events: none;
+  transform: translateY(-50%);
+  font: 500 13px/1.5 var(--face-body);
+  padding: 6px 8px;
+  background: var(--ink-2);
+  border-radius: var(--control-radius);
+  border: 1px solid var(--ink-3);
+}
+.network-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: center;
+  color: var(--status-warn);
+  padding: 8px 16px;
+  background: var(--ink-2);
+  font-size: 13px;
+}
+.desk-shell:has(.network-status) .desk-side {
+  top: calc(var(--bar-height) + 36px);
+  height: calc(100dvh - var(--bar-height) - 36px);
+}
+.desk-work {
+  flex: 1;
+  min-width: 0;
+  background: var(--page);
+}
+.desk-main {
+  width: 100%;
+  min-width: 0;
+  max-width: 1520px;
+  margin-inline: auto;
+  padding: 20px 16px 24px;
+}
+.desk-main[data-bleed] {
+  max-width: none;
+  padding: 0;
+}
+.area-tabs {
+  border-bottom: 1px solid var(--line);
+}
+/* A scrolled anchor lands 28 px under the bar (scroll-padding-block). Keep the page that far
+   below the tabs, so no strip of a tab shows under the bar after such a scroll. */
+.area-tabs + .desk-main:not([data-bleed]) {
+  padding-top: 28px;
+}
+.area-tabs [role='tablist'] {
+  display: flex;
+  gap: 4px;
+  max-width: 1520px;
+  margin-inline: auto;
+  padding-inline: 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.desk-work:has(.desk-main[data-bleed]) .area-tabs [role='tablist'] {
+  max-width: none;
+}
+.area-tab {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  height: 36px;
+  padding: 0 8px;
+  color: var(--ink-muted);
+  font: 500 13px/1 var(--face-body);
+  white-space: nowrap;
+  box-shadow: inset 0 -2px 0 transparent;
+  transition:
+    color var(--hover) var(--ease),
+    box-shadow var(--hover) var(--ease);
+}
+.area-tab:hover {
+  color: var(--ink);
+}
+.area-tab:focus-visible {
+  outline-offset: -2px;
+}
+.area-tab[aria-selected='true'] {
+  color: var(--ink);
+  box-shadow: inset 0 -2px 0 var(--ink-fg);
+}
+/* The page header: the area as a tag, the title, state chips and the actions at top right. */
+.screen-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 16px;
+}
+.screen-header > hgroup {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+.page-tag {
+  color: var(--label);
+  line-height: 16px;
+}
+.page-tag + h1 {
+  margin-top: 4px;
+}
+.screen-header > .page-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.page-chips {
+  display: flex;
+  flex-wrap: wrap;
+  flex-basis: 100%;
+  gap: 6px;
+}
+.page-chips > li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--ink-3);
+  border-radius: 999px;
+  color: var(--ink-fg-2);
+  font: 500 11px/1 var(--face-data);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+/* A sheet: the areas on a phone, the rundown inspector below 1280 px. */
+dialog.desk-sheet {
+  position: fixed;
+  inset-block: 0;
+  flex-direction: column;
+  height: 100dvh;
+  max-height: 100dvh;
+  max-width: 100vw;
+  margin: 0;
+  border: 0 solid var(--line);
+  border-radius: 0;
+  overflow: hidden;
+}
+dialog.desk-sheet[open] {
+  display: flex;
+}
+dialog.desk-sheet[data-side='left'] {
+  inset-inline: 0 auto;
+  width: min(264px, 86vw);
+  border-right-width: 1px;
+}
+dialog.desk-sheet[data-side='right'] {
+  inset-inline: auto 0;
+  width: min(360px, 100vw);
+  border-left-width: 1px;
+}
+.sheet-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 48px;
+  padding: 0 8px 0 16px;
+  border-bottom: 1px solid var(--line);
+  color: var(--label);
+}
+.sheet-nav {
+  flex: 1;
+  min-height: 0;
+  padding: 8px;
+  overflow-y: auto;
+}
+.sheet-foot {
+  flex: none;
+  padding: 12px;
+  border-top: 1px solid var(--line);
+}
+@media (min-width: 640px) {
+  .desk-main {
+    padding-inline: 24px;
+  }
+  .area-tabs [role='tablist'] {
+    padding-inline: 16px;
+  }
+}
+@media (min-width: 1024px) {
+  .desk-main {
+    padding: 20px 32px 32px;
+  }
+  .area-tabs [role='tablist'] {
+    padding-inline: 24px;
+  }
+}
+/* The 56 px rail: icons only. Each link keeps its name, and a label follows hover and focus.
+   `data-sidebar` is the person's choice. Below 1024 px the rail is the only form, and the
+   media query says so by itself: the frame fits a new window width in the same style pass,
+   with no script in between. Keep the two rule sets identical. */
+[data-sidebar='compact'] .desk-side {
+  width: var(--nav-collapsed);
+}
+[data-sidebar='compact'] .desk-side .area-link {
+  justify-content: center;
+  padding-inline: 0;
+}
+[data-sidebar='compact'] .desk-side :is(.nav-label, .nav-count) {
+  width: 1px;
+  height: 1px;
+  position: absolute;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  margin: 0;
+}
+@media (max-width: 1023.98px) {
+  .desk-side {
+    width: var(--nav-collapsed);
+  }
+  .desk-side .area-link {
+    justify-content: center;
+    padding-inline: 0;
+  }
+  .desk-side :is(.nav-label, .nav-count) {
+    width: 1px;
+    height: 1px;
+    position: absolute;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    margin: 0;
+  }
+}
+@media (max-width: 1279.98px) {
+  .profile-name {
+    width: 1px;
+    height: 1px;
+    position: absolute;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .profile-caret {
+    display: none;
+  }
+  .profile-trigger {
+    padding: 0 3px;
+  }
+}
+@media (max-width: 899.98px) {
+  .desk-finder {
+    flex: none;
+    justify-content: center;
+    width: 32px;
+    padding: 0;
+    border-color: transparent;
+    background: transparent;
+  }
+  .desk-finder-label {
+    width: 1px;
+    height: 1px;
+    position: absolute;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .desk-finder kbd {
+    display: none;
+  }
+}
+/* Below 768 px the menu sheet replaces the sidebar, so a screen keeps the whole width. */
+@media (max-width: 767.98px) {
+  .desk-side {
+    display: none;
+  }
+}
+@media (max-width: 640px) {
+  .brand.console-signature {
+    font-size: 14px;
+    min-height: 44px;
+  }
+  .panoptes-brand-link {
+    min-height: 44px;
+    gap: 6px;
+  }
+  .panoptes-sentinel-mark {
+    width: 18px;
+    height: 18px;
+  }
+  .panoptes-brand-name {
+    font-size: 14px;
+  }
+  .mast {
+    gap: 4px;
+    padding: 0 4px;
+  }
+  .mast-tools {
+    gap: 0;
+  }
+  .mast-button,
+  .desk-finder,
+  .mast-tools .relative > button,
+  .mast .profile-trigger {
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    justify-content: center;
+  }
+  .mast-tools a.press {
+    padding: 0 5px;
+    gap: 3px;
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .mast .theme-picker {
+    position: fixed;
+    top: var(--bar-height);
+    right: 8px;
+    width: min(14rem, calc(100vw - 16px));
+    max-height: calc(100dvh - var(--bar-height) - 16px);
+    overflow: auto;
+    overflow-wrap: anywhere;
+  }
+}
+@media (max-width: 383.98px) {
+  .brand.console-signature {
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    gap: 2px;
+  }
+  .brand.console-signature .product-name {
+    font-size: 13px;
+    padding-left: 0;
+    border-left: 0;
+  }
+  .panoptes-instance-tag {
+    display: none;
+  }
+}
+/* The bar has no room for Find a page beside an unread count. The menu sheet offers it. */
+@media (max-width: 479.98px) {
+  .desk-finder {
+    display: none;
+  }
+  /* On a phone the state chips follow the title and the actions close the header. */
+  .screen-header > .page-actions {
+    order: 1;
+  }
+}
+
+.desk-shell :is(main, dialog) :where(.font-bold, .font-extrabold) {
+  font-weight: 600;
+}
+.desk-shell :is(main, dialog) :where(.font-semibold) {
+  font-weight: 500;
+}
+/* The display face names the page. It is never used for a sentence someone operates. */
+.desk-shell main h1 {
+  padding-bottom: 2px;
+  font: 700 var(--type-title) / 1.02 var(--face-display);
+  letter-spacing: -0.035em;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.desk-shell :is(main, dialog) h2 {
+  font: 565 var(--type-section)/1.35 var(--face-body);
+  letter-spacing: -0.024em;
+}
+.desk-shell :is(main, dialog) h3 {
+  letter-spacing: -0.014em;
+}
+.desk-shell
+  main
+  :where(section, form, article, div).bg-surface.border.rounded-\[var\(--radius-control\)\] {
+  border-radius: var(--panel-radius);
+}
+.desk-shell main :where(form, section).bg-surface.border.p-4 {
+  padding: clamp(16px, 1.7vw, 24px);
+}
+.desk-shell main a.text-accent,
+.desk-shell dialog a.text-accent {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--ink-fg-3);
+}
+.desk-shell :is(main, dialog) a.text-accent:hover {
+  text-decoration-color: var(--ink);
+  color: var(--ink);
+}
+.desk-shell
+  :where(
+    input:not([type='checkbox'], [type='range'], [type='radio'], [type='file']),
+    select,
+    textarea
+  ).border-line-strong {
+  background: var(--ink-2);
+  border-color: var(--ink-4);
+}
+.desk-shell :where(input, select, textarea).border-line-strong:focus {
+  border-color: var(--focus);
+}
+.desk-shell :where(code, kbd, .font-mono, time, .tabular-nums) {
+  font-variant-ligatures: none;
+  font-variant-numeric: tabular-nums;
+  font-family: var(--face-data);
+  font-weight: 500;
+  letter-spacing: 0;
+}
+.desk-table {
+  border-radius: var(--panel-radius);
+  scrollbar-width: thin;
+}
+.desk-table thead {
+  background: var(--ink-2);
+}
+.desk-table thead th,
+.desk-table .mobile-cell-label {
+  font: 500 11px/1.5 var(--face-data);
+  color: var(--ink-muted);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.desk-table thead th {
+  padding-block: 6px;
+  height: var(--row-height);
+}
+.desk-table tbody td {
+  font: 500 13px/1.45 var(--face-body);
+  padding-block: calc((var(--row-height) - 20px) / 2);
+  vertical-align: middle;
+}
+.desk-table tbody td:has(> .press) {
+  padding-block: 3px;
+}
+.desk-table tbody td.font-mono {
+  font-family: var(--face-data);
+}
+.desk-table tbody tr:last-child td {
+  border-bottom: none;
+}
+.desk-table tbody tr:is(:hover, :focus-within) {
+  background: var(--surface-sunken);
+}
+.desk-table td:has(> a:focus-visible) {
+  overflow: visible;
+}
+.desk-shell .severity {
+  font: 530 12px/1.45 var(--face-body);
+  padding: 1px 5px;
+  border-radius: var(--mark-radius);
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  gap: 6px;
+  vertical-align: middle;
+}
+.severity[data-level='critical'] {
+  color: var(--mark-critical);
+}
+.severity[data-level='high'] {
+  color: var(--mark-high);
+}
+.severity[data-level='medium'] {
+  color: var(--mark-medium);
+}
+.severity[data-level='low'] {
+  color: var(--mark-low);
+}
+.severity[data-level='info'] {
+  color: var(--mark-info);
+}
+.event-outcome {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+}
+.event-outcome::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  flex-shrink: 0;
+  background: var(--outcome);
+  border-radius: 2px;
+}
+.event-outcome[data-outcome='success'] {
+  --outcome: var(--success-ink);
+}
+.event-outcome[data-outcome='failure'] {
+  --outcome: var(--danger);
+}
+.event-outcome[data-outcome='denied'] {
+  --outcome: var(--status-warn);
+}
+progress {
+  border: none;
+  appearance: none;
+  background: var(--line);
+  border-radius: 1px;
+  overflow: hidden;
+}
+progress::-webkit-progress-bar {
+  background-color: var(--line);
+}
+progress::-webkit-progress-value {
+  background-color: var(--ink-fg-2);
+  border-radius: 1px;
+}
+progress::-moz-progress-bar {
+  background-color: var(--ink-fg-2);
+  border-radius: 1px;
+}
+.loading-shape {
+  display: grid;
+  gap: 20px;
+  padding: 24px 0;
+  max-width: 1200px;
+  margin: auto;
+}
+.loading-shape span[aria-hidden],
+.row-loader {
+  display: block;
+  height: var(--row-height);
+  border: 1px solid var(--ink-3);
+  border-radius: var(--control-radius);
+}
+.loading-shape span[aria-hidden]:nth-child(2) {
+  width: 40%;
+  max-width: 300px;
+}
+.loading-shape span[aria-hidden]:nth-child(3) {
+  height: 160px;
+  border-radius: var(--panel-radius);
+}
+.row-loader {
+  width: min(240px, 72%);
+  height: 16px;
+}
+@media (pointer: coarse), (max-width: 640px) {
+  .desk-shell
+    :where(
+      button:not([hidden]),
+      select,
+      input:not([type='checkbox'], [type='radio'], [type='range']),
+      nav a,
+      [role='tab'],
+      summary
+    ) {
+    min-height: 44px;
+  }
+  .desk-shell
+    :where(input:not([type='checkbox'], [type='radio'], [type='file']), select, textarea) {
+    font-size: 16px;
+  }
+}
+@media (prefers-reduced-motion: no-preference) and (min-width: 1024px) {
+  /* Only a person's own collapse or expand eases the sidebar. See Shell in App.tsx. */
+  .desk-side[data-easing] {
+    transition: width var(--move) var(--ease);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .desk-header button,
+  .desk-shell :where(input, select, textarea) {
+    transition:
+      background-color var(--hover) var(--ease),
+      color var(--hover) var(--ease),
+      border-color var(--hover) var(--ease);
+  }
+  dialog[open],
+  .theme-picker {
+    animation: reveal var(--hover) var(--ease);
+  }
+  dialog.desk-sheet[open][data-side='left'] {
+    animation: sheet-left var(--move) var(--ease);
+  }
+  dialog.desk-sheet[open][data-side='right'] {
+    animation: sheet-right var(--move) var(--ease);
+  }
+  @keyframes sheet-left {
+    from {
+      transform: translateX(-16px);
+    }
+  }
+  @keyframes sheet-right {
+    from {
+      transform: translateX(16px);
+    }
+  }
+  /* Keep labels and focus rings at full contrast throughout the entrance. */
+  @keyframes reveal {
+    from {
+      transform: translateY(4px);
+    }
+    to {
+      transform: translateY(0);
+    }
+  }
+}
+@media (forced-colors: active) {
+  .area-link[aria-current],
+  .page-link[aria-current='page'],
+  .area-tab[aria-selected='true'] {
+    outline: 1px solid Highlight;
+    outline-offset: -2px;
+  }
+  .severity {
+    border: 1px solid CanvasText;
+  }
+  .panoptes-sentinel-mark .panoptes-pupil {
+    fill: currentColor;
+  }
+  .panoptes-instance-tag {
+    border-color: currentColor;
+  }
+}
+@media print {
+  .desk-header,
+  .area-tabs,
+  .desk-side {
+    display: none !important;
+  }
+  .panoptes-sentinel-mark .panoptes-pupil {
+    fill: currentColor;
+  }
+  .desk-shell main {
+    padding: 0;
+    max-width: none;
+  }
+}

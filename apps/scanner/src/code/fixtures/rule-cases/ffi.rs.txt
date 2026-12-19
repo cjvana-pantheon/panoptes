@@ -1,0 +1,20 @@
+// Rule cases (scanned as src/ffi.rs): unsafe blocks, counted per file and never filed.
+use std::ffi::CStr;
+
+pub fn name(ptr: *const i8) -> String {
+    // ruleid: panoptes-rust-unsafe-block
+    let text = unsafe { CStr::from_ptr(ptr) };
+    text.to_string_lossy().into_owned()
+}
+
+pub fn read(ptr: *const u32) -> u32 {
+    // ruleid: panoptes-rust-unsafe-block
+    unsafe {
+        *ptr
+    }
+}
+
+pub fn safe(values: &[u32]) -> u32 {
+    // ok: panoptes-rust-unsafe-block
+    values.iter().sum()
+}

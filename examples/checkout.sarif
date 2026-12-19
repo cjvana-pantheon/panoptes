@@ -1,0 +1,33 @@
+{
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "Accessibility review"
+        }
+      },
+      "results": [
+        {
+          "ruleId": "field-labels",
+          "level": "warning",
+          "message": {
+            "text": "Review label placement."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "src/cart.tsx"
+                },
+                "region": {
+                  "startLine": 27
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

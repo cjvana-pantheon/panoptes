@@ -1,0 +1,74 @@
+// Rule cases (scanned as src/location.ts): the page is sent to a URL that came from the address bar,
+// browser storage or a network answer, with no check of its scheme or origin, so a link can carry
+// javascript: or send the user to another site.
+
+export function afterSignIn() {
+  const next = new URLSearchParams(window.location.search).get('next');
+  // ruleid: panoptes-ts-location-from-untrusted
+  window.location.href = next;
+}
+
+export function restore() {
+  const saved = localStorage.getItem('returnTo');
+  // ruleid: panoptes-ts-location-from-untrusted
+  window.location.assign(saved);
+}
+
+export async function checkout() {
+  const answer = await fetch('/api/checkout', { method: 'POST' });
+  const body = await answer.json();
+  // ruleid: panoptes-ts-location-from-untrusted
+  window.open(body.url, '_blank');
+}
+
+export function fromHash() {
+  // ruleid: panoptes-ts-location-from-untrusted
+  location.replace(location.hash.slice(1));
+}
+
+export function fromHref() {
+  const next = new URL(window.location.href).searchParams.get('next');
+  // ruleid: panoptes-ts-location-from-untrusted
+  window.location.assign(next);
+}
+
+export async function redirectHeader(response) {
+  // ok: panoptes-ts-location-from-untrusted
+  const location = response.headers.get('location');
+  return location;
+}
+
+export function fromMap(routes) {
+  const next = routes.get('home');
+  // ok: panoptes-ts-location-from-untrusted
+  window.location.href = next;
+}
+
+export function checkedScheme() {
+  const next = new URLSearchParams(window.location.search).get('next');
+  if (!next.startsWith('/') || next.startsWith('//')) return;
+  // ok: panoptes-ts-location-from-untrusted
+  window.location.href = next;
+}
+
+export async function checkedOrigin() {
+  const answer = await fetch('/api/portal');
+  const body = await answer.json();
+  const target = new URL(body.url);
+  if (target.protocol !== 'https:') throw new Error('not https');
+  // ok: panoptes-ts-location-from-untrusted
+  window.location.href = target.toString();
+}
+
+export function safeHelper() {
+  const saved = sessionStorage.getItem('returnTo');
+  // ok: panoptes-ts-location-from-untrusted
+  window.location.href = safeRedirect(saved);
+}
+
+export function constantTarget(projectId) {
+  // ok: panoptes-ts-location-from-untrusted
+  window.location.href = `/projects/${projectId}`;
+  // ok: panoptes-ts-location-from-untrusted
+  window.open('https://example.com/help', '_blank');
+}

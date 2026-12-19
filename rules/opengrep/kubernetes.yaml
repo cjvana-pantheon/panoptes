@@ -1,0 +1,222 @@
+# Panoptes OpenGrep rules for Kubernetes manifests: privileged containers, host namespace sharing,
+# root execution, privilege escalation, wildcard RBAC roles, and default ServiceAccount token
+# automounting. Every rule scopes to Kubernetes manifests (apiVersion + kind) to avoid false
+# positives in unrelated YAML files.
+rules:
+  - id: panoptes-k8s-privileged-container
+    languages: [yaml]
+    severity: ERROR
+    message: >-
+      A Kubernetes container sets securityContext.privileged: true, granting unrestricted host
+      kernel capabilities and full device access equivalent to root on the node.
+    patterns:
+      - pattern-inside: |
+          apiVersion: $API
+          ...
+          kind: $KIND
+          ...
+      - metavariable-regex:
+          metavariable: $KIND
+          regex: ^(Pod|Deployment|DaemonSet|StatefulSet|ReplicaSet|Job|CronJob|ReplicationController)$
+      - pattern-inside: |
+          securityContext:
+            ...
+      - pattern: 'privileged: true'
+    metadata:
+      cwe: 'CWE-250'
+      owasp: 'A05:2021 - Security Misconfiguration'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Set privileged: false, drop ALL Linux capabilities, and add back only the minimal
+        capabilities strictly needed by the workload.
+
+  - id: panoptes-k8s-host-network
+    languages: [yaml]
+    severity: ERROR
+    message: >-
+      A Kubernetes workload enables hostNetwork: true, sharing the node's network namespace and
+      bypassing Kubernetes NetworkPolicies while exposing node-local loopback services.
+    patterns:
+      - pattern-inside: |
+          apiVersion: $API
+          ...
+          kind: $KIND
+          ...
+      - metavariable-regex:
+          metavariable: $KIND
+          regex: ^(Pod|Deployment|DaemonSet|StatefulSet|ReplicaSet|Job|CronJob|ReplicationController)$
+      - pattern: 'hostNetwork: true'
+    metadata:
+      cwe: 'CWE-668'
+      owasp: 'A05:2021 - Security Misconfiguration'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Remove hostNetwork: true (or set it to false) and expose services via Kubernetes Service
+        and Ingress resources with explicit NetworkPolicies.
+
+  - id: panoptes-k8s-host-pid-ipc
+    languages: [yaml]
+    severity: ERROR
+    message: >-
+      A Kubernetes workload enables hostPID: true or hostIPC: true, letting the container inspect
+      host processes, read /proc credentials, or access shared host IPC memory segments.
+    patterns:
+      - pattern-inside: |
+          apiVersion: $API
+          ...
+          kind: $KIND
+          ...
+      - metavariable-regex:
+          metavariable: $KIND
+          regex: ^(Pod|Deployment|DaemonSet|StatefulSet|ReplicaSet|Job|CronJob|ReplicationController)$
+      - pattern-either:
+          - pattern: 'hostPID: true'
+          - pattern: 'hostIPC: true'
+    metadata:
+      cwe: 'CWE-250'
+      owasp: 'A05:2021 - Security Misconfiguration'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Remove hostPID: true and hostIPC: true so containers remain isolated in their own PID and
+        IPC namespaces.
+
+  - id: panoptes-k8s-run-as-root
+    languages: [yaml]
+    severity: WARNING
+    message: >-
+      A Kubernetes pod or container securityContext explicitly allows running as UID 0 (root),
+      increasing blast radius if the application process is compromised.
+    patterns:
+      - pattern-inside: |
+          apiVersion: $API
+          ...
+          kind: $KIND
+          ...
+      - metavariable-regex:
+          metavariable: $KIND
+          regex: ^(Pod|Deployment|DaemonSet|StatefulSet|ReplicaSet|Job|CronJob|ReplicationController)$
+      - pattern-inside: |
+          securityContext:
+            ...
+      - pattern-either:
+          - pattern: 'runAsUser: 0'
+          - pattern: 'runAsNonRoot: false'
+    metadata:
+      cwe: 'CWE-250'
+      owasp: 'A05:2021 - Security Misconfiguration'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Set runAsNonRoot: true and a non-zero runAsUser (for example 10001 or 65532) in the pod
+        and container securityContext.
+
+  - id: panoptes-k8s-allow-privilege-escalation
+    languages: [yaml]
+    severity: WARNING
+    message: >-
+      A Kubernetes container sets allowPrivilegeEscalation: true, permitting child processes to
+      gain additional privileges through setuid binaries or ambient capabilities.
+    patterns:
+      - pattern-inside: |
+          apiVersion: $API
+          ...
+          kind: $KIND
+          ...
+      - metavariable-regex:
+          metavariable: $KIND
+          regex: ^(Pod|Deployment|DaemonSet|StatefulSet|ReplicaSet|Job|CronJob|ReplicationController)$
+      - pattern-inside: |
+          securityContext:
+            ...
+      - pattern: 'allowPrivilegeEscalation: true'
+    metadata:
+      cwe: 'CWE-269'
+      owasp: 'A05:2021 - Security Misconfiguration'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Set allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, and
+        capabilities.drop: ["ALL"] on every container.
+
+  - id: panoptes-k8s-rbac-wildcard
+    languages: [yaml]
+    severity: ERROR
+    message: >-
+      A Kubernetes Role or ClusterRole grants wildcard ("*") verbs or resources, allowing broad
+      access to secrets, workloads, or cluster-wide RBAC escalation.
+    patterns:
+      - pattern-inside: |
+          apiVersion: $API
+          ...
+          kind: $KIND
+          ...
+      - metavariable-regex:
+          metavariable: $API
+          regex: ^rbac\.authorization\.k8s\.io/
+      - metavariable-regex:
+          metavariable: $KIND
+          regex: ^(Role|ClusterRole)$
+      - pattern-either:
+          - pattern: |
+              verbs:
+                - ...
+                - "*"
+                - ...
+          - pattern: |
+              resources:
+                - ...
+                - "*"
+                - ...
+    metadata:
+      cwe: 'CWE-269'
+      owasp: 'A01:2021 - Broken Access Control'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Replace wildcard "*" verbs and resources with the exact resource types and minimal verbs
+        (such as get, list, watch) required by the controller or workload.
+
+  - id: panoptes-k8s-default-sa-automount
+    languages: [yaml]
+    severity: WARNING
+    message: >-
+      A Kubernetes default ServiceAccount or workload using the default ServiceAccount enables
+      automountServiceAccountToken: true, exposing API bearer tokens to pods that may not need
+      Kubernetes API access.
+    pattern-either:
+      - patterns:
+          - pattern-inside: |
+              apiVersion: $API
+              ...
+              kind: ServiceAccount
+              ...
+              metadata:
+                ...
+                name: default
+                ...
+              ...
+          - pattern: 'automountServiceAccountToken: true'
+      - patterns:
+          - pattern-inside: |
+              apiVersion: $API
+              ...
+              kind: $KIND
+              ...
+          - metavariable-regex:
+              metavariable: $KIND
+              regex: ^(Pod|Deployment|DaemonSet|StatefulSet|ReplicaSet|Job|CronJob)$
+          - pattern-inside: |
+              serviceAccountName: default
+              ...
+          - pattern: 'automountServiceAccountToken: true'
+    metadata:
+      cwe: 'CWE-269'
+      owasp: 'A01:2021 - Broken Access Control'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Set automountServiceAccountToken: false on the default ServiceAccount and assign dedicated
+        least-privilege ServiceAccounts only to pods that call the Kubernetes API.

@@ -1,0 +1,52 @@
+# The platform's opengrep rules for Python: a shell command line or SQL text built from values.
+rules:
+  - id: panoptes-py-subprocess-shell-true
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A subprocess runs through a shell (shell=True) with a command line that is not a constant.
+      A value with shell syntax in it runs commands of its own.
+    patterns:
+      - pattern-either:
+          - pattern: subprocess.$F($CMD, ..., shell=True, ...)
+          - pattern: $F($CMD, ..., shell=True, ...)
+      - metavariable-regex:
+          metavariable: $F
+          regex: ^(run|call|check_call|check_output|Popen|getoutput|getstatusoutput)$
+      - pattern-not: subprocess.$F("...", ..., shell=True, ...)
+      - pattern-not: $F("...", ..., shell=True, ...)
+    metadata:
+      cwe: 'CWE-78'
+      remediation: Pass the program and its arguments as a list, without shell=True.
+
+  - id: panoptes-py-sql-formatted
+    languages: [python]
+    severity: ERROR
+    message: >-
+      SQL text is built with an f-string, % formatting, str.format or concatenation and then run.
+      A value with SQL in it changes the statement.
+    patterns:
+      - pattern-either:
+          - pattern: $CUR.$M($SQL, ...)
+          - patterns:
+              - pattern-inside: |
+                  $Q = $SQL
+                  ...
+              - pattern: $CUR.$M($Q, ...)
+      - metavariable-regex:
+          metavariable: $M
+          regex: ^(execute|executemany|executescript|raw|mogrify)$
+      - metavariable-pattern:
+          metavariable: $SQL
+          patterns:
+            - pattern-either:
+                - pattern: f"..."
+                - pattern: '"..." % $V'
+                - pattern: '"...".format(...)'
+                - pattern: $A + $B
+      - metavariable-regex:
+          metavariable: $SQL
+          regex: (?is)^.*\b(select\b.*\bfrom|insert\s+into|update\b.*\bset|delete\s+from|create\s+table|drop\s+table|alter\s+table|pragma)\b
+    metadata:
+      cwe: 'CWE-89'
+      remediation: Pass values as query parameters (cursor.execute(sql, params)), never in the text.

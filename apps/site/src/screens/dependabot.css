@@ -1,0 +1,65 @@
+.saved-alerts {
+  container: saved-alerts / inline-size;
+  overflow-wrap: anywhere;
+}
+.saved-alerts .option-track {
+  align-self: flex-start;
+  max-width: 100%;
+}
+.saved-alerts .option-track button {
+  flex: auto;
+  font-size: 0.8125rem;
+}
+.saved-alerts .option-track button span {
+  margin-inline-start: 4px;
+}
+.saved-alert-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 6.5rem 14rem 8rem;
+  gap: var(--space-2) var(--space-4);
+  align-items: center;
+  padding: var(--space-3) var(--space-4);
+  font-size: 0.8125rem;
+}
+.saved-alert-row code {
+  font-size: inherit;
+}
+@container saved-alerts (width < 48rem) {
+  .saved-alert-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+}
+@container saved-alerts (width < 42rem) {
+  .saved-alerts .option-track {
+    display: grid;
+    align-self: stretch;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1px;
+    background: var(--desk-line);
+  }
+  .saved-alerts .option-track button {
+    border: none;
+    height: 100%;
+    padding-inline: 6px;
+  }
+  .saved-alerts .option-track button:not([aria-pressed='true'], :hover) {
+    background: var(--desk-panel);
+  }
+  .saved-alerts .option-track button:first-child {
+    grid-column: 1 / -1;
+  }
+}
+@container saved-alerts (width < 26rem) {
+  .saved-alert-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .saved-alerts nav {
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+}
+@container saved-alerts (width < 15rem) {
+  .saved-alerts .option-track {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

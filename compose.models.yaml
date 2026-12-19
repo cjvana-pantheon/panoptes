@@ -1,0 +1,20 @@
+# Optional. Use together with compose.yaml to let the worker read an OpenRouter key.
+# Model use still stays off until an administrator turns it on. See docs/models.md.
+#
+# PANOPTES_OPENROUTER_KEY_FILE is the absolute path of the key file on this host. The file is
+# mounted read-only into the worker alone, and the worker is told its path inside the container.
+# The key never becomes an environment value, and the API service never receives it.
+#
+# To manage an encrypted OpenRouter key from Settings -> Models & budget instead (or alongside a
+# mounted secret file), mount a 32-byte host encryption key file into api, worker and optional
+# scanner and point PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE to that container path. See docs/models.md.
+services:
+  worker:
+    environment:
+      PANOPTES_OPENROUTER_KEY_FILE: /run/secrets/openrouter_key
+    secrets:
+      - source: openrouter_key
+        target: /run/secrets/openrouter_key
+secrets:
+  openrouter_key:
+    file: ${PANOPTES_OPENROUTER_KEY_FILE:?Set the host path of the OpenRouter key file}

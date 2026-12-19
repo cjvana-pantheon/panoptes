@@ -1,0 +1,18 @@
+[Unit]
+Description=One ephemeral GitHub Actions assignment
+After=network-online.target docker.service
+Wants=network-online.target docker.service
+ConditionPathExists=/etc/cloud/cloud-init.disabled
+StartLimitIntervalSec=0
+SuccessAction=poweroff
+FailureAction=poweroff
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/desk-job
+TimeoutStartSec=infinity
+StandardOutput=null
+StandardError=null
+
+[Install]
+WantedBy=multi-user.target

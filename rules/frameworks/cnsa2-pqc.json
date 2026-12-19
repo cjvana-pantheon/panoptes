@@ -1,0 +1,130 @@
+{
+  "id": "cnsa2_pqc",
+  "name": "NSA CNSA 2.0 & NIST FIPS 203/204/205 PQC Readiness",
+  "version": "CNSA 2.0 / NIST IR 8547",
+  "url": "https://media.defense.gov/2022/Sep/07/2003071834/-1/-1/0/CSA_CNSA_2.0_ALGORITHMS_.PDF",
+  "description": "Post-Quantum Cryptography (PQC) transition readiness controls aligning NSA CNSA 2.0 and NIST IR 8547 / FIPS 203 (ML-KEM), FIPS 204 (ML-DSA), and FIPS 205 (SLH-DSA) across codebase CBOM inventories and live TLS 1.3 probes.",
+  "milestones": [
+    {
+      "date": "2027-01-01",
+      "label": "NSS Acquisition Gate",
+      "description": "New NSS software, firmware, and web/cloud services expected to support CNSA 2.0 algorithms."
+    },
+    {
+      "date": "2030-12-31",
+      "label": "NIST Classical Deprecation",
+      "description": "NIST IR 8547 target to deprecate 112-bit classical asymmetric schemes (RSA-2048, ECDSA P-256) in favor of PQC."
+    },
+    {
+      "date": "2031-12-31",
+      "label": "CNSA 2.0 Full Enforcement",
+      "description": "NSA CNSA 2.0 target for exclusive post-quantum cryptography in web browsers, servers, and cloud services."
+    },
+    {
+      "date": "2035-12-31",
+      "label": "Federal PQC Disallowance Target",
+      "description": "NIST IR 8547 target for full disallowance of quantum-vulnerable public-key algorithms across federal systems."
+    }
+  ],
+  "controls": [
+    {
+      "id": "CNSA-KEM",
+      "title": "Post-quantum key establishment (FIPS 203 ML-KEM / Hybrid TLS 1.3)",
+      "category": "Key Establishment",
+      "description": "Public TLS endpoints and key exchange implementations adopt hybrid X25519MLKEM768 or ML-KEM-1024 to defend against harvest-now-decrypt-later threats.",
+      "desk_control_id": "SC-12",
+      "evidence_types": ["pqc_tls", "pqc_assets", "findings"],
+      "mappings": [
+        { "rule_prefix": "pqc_tls:", "finding_source": "pqc" },
+        { "rule_prefix": "pqc:kem", "finding_source": "pqc" },
+        { "rule_prefix": "pqc:dh", "finding_source": "pqc" }
+      ]
+    },
+    {
+      "id": "CNSA-SIG",
+      "title": "Post-quantum digital signatures (FIPS 204 ML-DSA & FIPS 205 SLH-DSA)",
+      "category": "Digital Signatures",
+      "description": "Code signing, JWT verification, and software authenticity pipelines inventory RSA/ECDSA/Ed25519 usage and prepare ML-DSA/SLH-DSA migration.",
+      "desk_control_id": null,
+      "evidence_types": ["pqc_assets", "findings"],
+      "mappings": [
+        { "rule_prefix": "pqc:rsa", "finding_source": "pqc" },
+        { "rule_prefix": "pqc:ecdsa", "finding_source": "pqc" },
+        { "rule_prefix": "pqc:jwt", "finding_source": "pqc" },
+        { "rule_prefix": "pqc:sig", "finding_source": "pqc" }
+      ]
+    },
+    {
+      "id": "CNSA-SYM",
+      "title": "Quantum-resistant symmetric encryption (AES-256 / ChaCha20-Poly1305)",
+      "category": "Symmetric Cryptography",
+      "description": "Symmetric ciphers use 256-bit authenticated modes (AES-256-GCM); 3DES, RC4, ECB, and 128-bit legacy modes are eliminated.",
+      "desk_control_id": "SC-28",
+      "evidence_types": ["pqc_assets", "findings"],
+      "mappings": [
+        { "rule_prefix": "pqc:sym", "finding_source": "pqc" },
+        { "rule_prefix": "pqc:aes", "finding_source": "pqc" },
+        { "rule_prefix": "pqc:cipher", "finding_source": "pqc" }
+      ]
+    },
+    {
+      "id": "CNSA-HASH",
+      "title": "Quantum-resistant cryptographic hashing (SHA-384 / SHA-512)",
+      "category": "Hashing and KDF",
+      "description": "Cryptographic digests avoid MD5 and SHA-1 and migrate long-lived integrity checks toward SHA-384/SHA-512.",
+      "desk_control_id": null,
+      "evidence_types": ["pqc_assets", "findings"],
+      "mappings": [
+        { "rule_prefix": "pqc:hash", "finding_source": "pqc" },
+        { "rule_prefix": "pqc:sha1", "finding_source": "pqc" },
+        { "rule_prefix": "pqc:md5", "finding_source": "pqc" }
+      ]
+    },
+    {
+      "id": "CNSA-TLS",
+      "title": "TLS 1.3 minimum protocol baseline and legacy cipher removal",
+      "category": "Transport Security",
+      "description": "External domains reject TLS 1.0/1.1 and weak ciphers, preferring TLS 1.3 with forward-secret hybrid key exchange.",
+      "desk_control_id": null,
+      "evidence_types": ["pqc_tls", "findings"],
+      "mappings": [
+        { "rule_prefix": "pqc_tls:legacy", "finding_source": "pqc" },
+        { "rule_prefix": "pqc:tls", "finding_source": "pqc" },
+        { "rule_prefix": "surface:tls", "finding_source": null }
+      ]
+    },
+    {
+      "id": "CNSA-CBOM",
+      "title": "Cryptographic Bill of Materials (CBOM) and algorithm inventory",
+      "category": "Crypto-Agility Governance",
+      "description": "Automated CycloneDX 1.7 CBOM snapshots and repository scans continuously catalog algorithms, keys, certificates, and libraries.",
+      "desk_control_id": "CM-8",
+      "evidence_types": ["sbom", "pqc_assets", "findings"],
+      "mappings": [{ "rule_prefix": "pqc:", "finding_source": "pqc" }]
+    },
+    {
+      "id": "CNSA-CERT",
+      "title": "Certificate authority, key size, and signature algorithm hygiene",
+      "category": "PKI and Certificates",
+      "description": "Server certificates avoid SHA-1 and RSA keys under 2048 bits, tracking issuer readiness for post-quantum certificate chains.",
+      "desk_control_id": null,
+      "evidence_types": ["pqc_tls", "pqc_assets", "findings"],
+      "mappings": [
+        { "rule_prefix": "pqc_tls:cert", "finding_source": "pqc" },
+        { "rule_prefix": "pqc:cert", "finding_source": "pqc" }
+      ]
+    },
+    {
+      "id": "CNSA-AGILITY",
+      "title": "Cryptographic agility and prioritized harvest-now-decrypt-later mitigation",
+      "category": "Crypto-Agility Governance",
+      "description": "Hardcoded algorithm choices and legacy crypto libraries in crown-jewel services are prioritized for modular replacement.",
+      "desk_control_id": "ID.RA-06",
+      "evidence_types": ["pqc_assets", "desk_control", "findings"],
+      "mappings": [
+        { "rule_prefix": "pqc:library", "finding_source": "pqc" },
+        { "rule_prefix": "pqc:agility", "finding_source": "pqc" }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,351 @@
+import type { InternalUsage } from '@panoptes/analytics/posthog';
+import {
+  permitsOperation,
+  invoke,
+  invokeRemediationBrief,
+  isAbandonedCall,
+  registry,
+  writeAudit,
+} from '@panoptes/capabilities';
+import { ERROR_STATUS, PanoptesError, type ModelProvider } from '@panoptes/core';
+import type { Sql } from '@panoptes/db';
+import { type Context, Hono } from 'hono';
+import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
+import { z } from 'zod';
+import { Access } from './auth.js';
+import { accessPage } from './access-page.js';
+import {
+  AccessKeysUnavailable,
+  type AccessRefusal,
+  type CloudflareAccess,
+} from './cloudflare-access.js';
+import { serveMcp, type McpSettings } from './mcp.js';
+import { publicError, inputJsonSchema, jsonObject } from './request.js';
+import { cookieName, lifetimeSeconds, signOut, signIn, signInWithAccess } from './session.js';
+import { planRoutes } from './plan/routes.js';
+import type { LocalPlan } from './plan/service.js';
+import { receiveLogs } from './otlp.js';
+import { siteResponse } from './static.js';
+import { usageRoutes, type UsageDestination } from './usage.js';
+
+export interface RequestLogLine {
+  at: string;
+  surface: 'api' | 'mcp' | 'health' | 'site';
+  status: number;
+  duration_ms: number;
+  // Present only when the shared desk refused this request's Access assertion.
+  reason?: AccessRefusal;
+}
+export interface AppDeps {
+  cloudflare?: CloudflareAccess;
+  clientsOnly?: { browserOrigin: string } | undefined;
+  clientPort?: number | undefined;
+  usage?: (UsageDestination & Partial<Pick<InternalUsage, 'http'>>) | undefined;
+  plan?: LocalPlan | undefined;
+  db: Sql;
+  now?: () => Date;
+  log?: (record: RequestLogLine) => void;
+  mcp: McpSettings;
+  siteDir?: string | undefined;
+  clientAddressHeader?: string | undefined;
+  env?: Readonly<Record<string, string | undefined>> | undefined;
+  modelProvider?: ModelProvider | undefined;
+}
+// Match only fixed routes, and turn any unknown operation into one label.
+const names = new Set(registry.map((entry) => entry.name));
+function operation(path: string, method: string) {
+  if (method === 'GET' && path === '/api/v1/capabilities') return 'capabilities.list';
+  if (method !== 'POST') return;
+  if (path === '/mcp') return 'mcp.request';
+  if (path === '/v1/logs') return 'logs.ingest';
+  const route = '/api/v1/capabilities/';
+  if (!path.startsWith(route)) return;
+  const name = path.slice(route.length);
+  return names.has(name) ? name : 'unknown';
+}
+
+export function createApp(deps: AppDeps) {
+  const app = new Hono();
+  const { db, mcp } = deps;
+  const now = deps.now ?? (() => new Date());
+  const access = new Access({
+    db,
+    now,
+    publicOrigin: mcp.publicUrl.origin,
+    cloudflare: deps.cloudflare,
+    trustedAddressHeader: deps.clientAddressHeader,
+    env: deps.env,
+  });
+  const log =
+    deps.log ?? ((line: RequestLogLine) => process.stdout.write(JSON.stringify(line) + '\n'));
+
+  app.onError((error, c) => {
+    const problem = publicError(error);
+    const unavailable = error instanceof AccessKeysUnavailable;
+    if (
+      deps.cloudflare &&
+      c.req.method === 'GET' &&
+      (unavailable || problem.code === 'unauthenticated' || problem.code === 'rate_limited') &&
+      c.req
+        .header('accept')
+        ?.split(',')
+        .some((type) => type.trim().split(';')[0]?.toLowerCase() === 'text/html') &&
+      !/^\/(?:api|mcp|healthz|v1|assets)(?:\/|$)/.test(c.req.path) &&
+      (c.req.path === '/index.html' || /^\/[a-zA-Z0-9_/-]*$/.test(c.req.path))
+    )
+      return accessPage(unavailable ? 503 : problem.code === 'rate_limited' ? 429 : 401);
+    if (unavailable) return c.json({ error: problem }, 503);
+    if (problem.code === 'unauthenticated') c.header('www-authenticate', 'Bearer');
+    return c.json({ error: problem }, ERROR_STATUS[problem.code]);
+  });
+  app.notFound((c) =>
+    c.json({ error: publicError(new PanoptesError('not_found', 'Not found.')) }, 404)
+  );
+  app.use('*', async (c: Context, next) => {
+    const started = performance.now();
+    const path = c.req.path;
+    const surface =
+      path.startsWith('/api/') || path === '/v1/logs'
+        ? 'api'
+        : path === '/healthz'
+          ? 'health'
+          : path === '/mcp'
+            ? 'mcp'
+            : 'site';
+    const port = mcp.port();
+    const host = (c.req.header('host') ?? new URL(c.req.url).host).toLowerCase();
+    if (
+      ![mcp.publicUrl.host, 'localhost:' + port, '127.0.0.1:' + port, '[::1]:' + port].includes(
+        host
+      )
+    ) {
+      c.res = c.json(
+        { error: publicError(new PanoptesError('forbidden', 'Unknown server.')) },
+        403
+      );
+    } else {
+      await next();
+    }
+    c.header('x-content-type-options', 'nosniff');
+    c.header('referrer-policy', 'no-referrer');
+    c.header('x-frame-options', 'DENY');
+    if (surface !== 'site' || c.res.status >= 400) c.header('cache-control', 'no-store');
+    const elapsed = performance.now() - started;
+    // A disconnected client has no response to receive. Only classify a confirmed
+    // pre-commit abort, leaving the API response and the failure audit intact.
+    const status =
+      c.res.status === 500 &&
+      path.startsWith('/api/v1/capabilities/') &&
+      isAbandonedCall(c.error) &&
+      c.req.raw.signal.aborted
+        ? 499
+        : c.res.status;
+    // The reason stays in the operator's log. The response and its headers never carry it.
+    const reason = access.refusal(c);
+    log({
+      at: now().toISOString(),
+      surface,
+      status,
+      duration_ms: Math.round(elapsed),
+      ...(reason && { reason }),
+    });
+    const report = deps.usage?.http;
+    if (!report) return;
+    const name = operation(path, c.req.method);
+    if (
+      !name ||
+      ['sec-gpc', 'dnt'].some((header) =>
+        c.req
+          .header(header)
+          ?.split(',')
+          .some((value) => value.trim() === '1')
+      )
+    )
+      return;
+    try {
+      report({ operation: name, status, durationMs: elapsed });
+    } catch {
+      // Optional measurements never change the response.
+    }
+  });
+
+  // The browser listener never accepts service grants. The optional private
+  // listener is a separate socket and serves no site, links or session routes.
+  if (deps.cloudflare || deps.clientsOnly)
+    app.use('*', async (c: Context, next) => {
+      const path = c.req.path;
+      const host = (c.req.header('host') ?? new URL(c.req.url).host).toLowerCase();
+      const local = ['localhost:', '127.0.0.1:', '[::1]:'].some(
+        (name) => host === name + mcp.port()
+      );
+      if (local && path === '/healthz' && c.req.method === 'GET') return next();
+      if (deps.clientsOnly) {
+        const serviceRoute =
+          path === '/mcp' ||
+          path === '/v1/logs' ||
+          path === '/api/v1/capabilities' ||
+          path.startsWith('/api/v1/capabilities/');
+        if (
+          !serviceRoute ||
+          !local ||
+          c.req.header('cookie') !== undefined ||
+          c.req.header('cf-access-jwt-assertion') !== undefined ||
+          c.req.header('authorization') === undefined
+        )
+          throw new PanoptesError('forbidden', 'A private service grant is required.');
+      } else {
+        if (
+          host !== mcp.publicUrl.host ||
+          path === '/healthz' ||
+          c.req.header('authorization') !== undefined ||
+          path === '/mcp' ||
+          path === '/v1/logs'
+        )
+          throw new PanoptesError('forbidden', 'Use the browser origin.');
+        await access.checkAssertion(c);
+      }
+      return next();
+    });
+
+  planRoutes(app, access, () => mcp.publicUrl, deps.plan);
+  usageRoutes(app, access, deps.usage);
+  app.get('/healthz', async (c) => {
+    const rows = await db<{ name: string }[]>`select name from schema_migrations order by name`;
+    return c.json({
+      ok: true,
+      migrations: rows.map((row) => row.name),
+      // A private client must confirm it is connected to the desired desk
+      // before prompting a person to replace their existing pairing.
+      ...(deps.clientsOnly && { client_for: deps.clientsOnly.browserOrigin }),
+    });
+  });
+
+  app.post('/v1/logs', (c) => receiveLogs(c, access, db, now));
+  app.all('/v1/logs', (c) => c.json({ message: 'Use POST to export logs.' }, 405));
+  const prefix = '/api/v1';
+  app.get(prefix + '/site-config', (c) => c.json({ analytics: null }));
+  if (deps.cloudflare)
+    app.post(prefix + '/session/access', async (c) => {
+      access.assertNotLimited(c);
+      access.assertBrowserWrite(c);
+      if (Object.keys(await jsonObject(c, 1024)).length)
+        throw new PanoptesError('invalid_input', 'No login details are accepted.');
+      const current = await signInWithAccess(
+        db,
+        now,
+        access.identity(c),
+        getCookie(c, cookieName),
+        access.peer(c)
+      );
+      if (!current) {
+        deleteCookie(c, cookieName, access.cookieOptions(c));
+        return access.denied(c, 'session', 'forbidden');
+      }
+      setCookie(c, cookieName, current.value, {
+        ...access.cookieOptions(c),
+        maxAge: current.maxAge,
+      });
+      return c.json({ account: current.account, app_version: '1.0.0' });
+    });
+
+  app.post(prefix + '/session', async (c) => {
+    access.assertNotLimited(c);
+    access.assertBrowserWrite(c);
+    if (deps.cloudflare) return access.denied(c, 'signin_link', 'forbidden');
+    if (c.req.header('authorization') !== undefined)
+      throw new PanoptesError('invalid_input', 'Sign in using one method.');
+    const parsed = z
+      .strictObject({ signin_token: z.string().min(1).max(200) })
+      .safeParse(await jsonObject(c, 16_384));
+    if (!parsed.success) throw new PanoptesError('invalid_input', 'A sign-in link is required.');
+    const current = await signIn(
+      db,
+      now,
+      parsed.data.signin_token,
+      getCookie(c, cookieName),
+      access.peer(c)
+    );
+    if (!current) return access.denied(c, 'signin_link');
+    setCookie(c, cookieName, current.value, {
+      ...access.cookieOptions(c),
+      maxAge: lifetimeSeconds,
+    });
+    return c.json({ account: current.account });
+  });
+  app.get(prefix + '/session', async (c) => {
+    const session = await access.session(c);
+    return c.json({ account: session.account, app_version: '1.0.0' });
+  });
+  app.delete(prefix + '/session', async (c) => {
+    await signOut(db, await access.session(c), access.peer(c));
+    deleteCookie(c, cookieName, access.cookieOptions(c));
+    return c.json({ ok: true });
+  });
+
+  app.get(prefix + '/capabilities', async (c) => {
+    const actor = await access.actor(c);
+    const capabilities = registry
+      .filter(
+        (entry) =>
+          !(deps.cloudflare && entry.name === 'accounts.create_signin_link') &&
+          (!entry.accountOnly || actor.kind === 'account') &&
+          permitsOperation(actor, entry)
+      )
+      .map((entry) => ({
+        name: entry.name,
+        title: entry.title,
+        description: entry.description,
+        scope: entry.scope,
+        write: entry.write,
+        mcp:
+          !entry.accountOnly &&
+          entry.mcp !== false &&
+          !(actor.kind === 'token' && (actor.ci || actor.collector)),
+        input_schema: inputJsonSchema(entry),
+      }));
+    return c.json({ capabilities });
+  });
+  app.post('/api/v1/capabilities/:name', async (c) => {
+    const actor = await access.actor(c);
+    if (deps.cloudflare && c.req.param('name') === 'accounts.create_signin_link') {
+      await writeAudit(db, {
+        actor,
+        capability: 'accounts.create_signin_link',
+        args: {},
+        outcome: 'denied',
+        errorCode: 'forbidden',
+      });
+      throw new PanoptesError('forbidden', 'Sign-in links are disabled.');
+    }
+    const args = await jsonObject(c);
+    if (c.req.param('name') === 'findings.remediation_brief') {
+      const result = await invokeRemediationBrief(
+        {
+          db,
+          actor,
+          now,
+          signal: c.req.raw.signal,
+          ...(deps.env !== undefined && { env: deps.env }),
+          ...(deps.modelProvider !== undefined && { provider: deps.modelProvider }),
+        },
+        args
+      );
+      return c.json({ result });
+    }
+    const result = await invoke(
+      {
+        db,
+        actor,
+        now,
+        signal: c.req.raw.signal,
+        ...(deps.env !== undefined && { env: deps.env }),
+      },
+      c.req.param('name'),
+      args
+    );
+    return c.json({ result });
+  });
+  app.all('/mcp', (c) => serveMcp(c, access, mcp));
+  app.get('*', (c) => siteResponse(deps.siteDir, c.req.path, !!deps.cloudflare, deps.clientPort));
+  return app;
+}

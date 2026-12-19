@@ -1,0 +1,11 @@
+packages:
+  - 'apps/*'
+
+overrides:
+  '@modelcontextprotocol/sdk>raw-body': '4.0.0'
+  'glob@>=10.2.0 <14.0.7': '14.0.7'
+  'protobufjs': '7.6.3'
+
+patchedDependencies:
+  'app-builder-lib@26.15.3': 'patches/app-builder-lib@26.15.3.patch'
+  node-gyp@12.4.0: patches/node-gyp@12.4.0.patch

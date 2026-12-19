@@ -1,0 +1,341 @@
+{
+  "id": "iso27001",
+  "name": "ISO/IEC 27001:2022 Annex A",
+  "version": "2022",
+  "url": "https://www.iso.org/standard/27001",
+  "description": "ISO/IEC 27001:2022 Annex A Organizational (A.5) and Technological (A.8) controls mapped to Panoptes continuous security controls, cryptography inventory, and defensive telemetry.",
+  "controls": [
+    {
+      "id": "A.5.7",
+      "title": "Threat intelligence",
+      "category": "A.5 Organizational",
+      "description": "Vulnerability advisories, KEV/EPSS feeds, and threat indicators are continuously matched against inventory.",
+      "desk_control_id": "CA-7",
+      "evidence_types": ["findings"],
+      "mappings": [
+        { "rule_prefix": "intel:", "finding_source": "intel" },
+        { "rule_prefix": "osv:", "finding_source": "intel" }
+      ]
+    },
+    {
+      "id": "A.5.9",
+      "title": "Inventory of information and other associated assets",
+      "category": "A.5 Organizational",
+      "description": "Repositories, packages, SBOMs, cloud resources, and AI endpoints are maintained in an active inventory.",
+      "desk_control_id": "ID.AM-02",
+      "evidence_types": ["sbom", "desk_control", "findings"],
+      "mappings": [
+        { "rule_prefix": "inventory:", "finding_source": "posture" },
+        { "rule_prefix": "discovery:", "finding_source": "posture" }
+      ]
+    },
+    {
+      "id": "A.5.12",
+      "title": "Classification of information",
+      "category": "A.5 Organizational",
+      "description": "Sensitive data stores holding PII, financial records, and credentials are classified and tracked.",
+      "desk_control_id": "ID.AM-02",
+      "evidence_types": ["findings", "desk_control"],
+      "mappings": [{ "rule_prefix": "dspm:", "finding_source": "posture" }]
+    },
+    {
+      "id": "A.5.15",
+      "title": "Access control",
+      "category": "A.5 Organizational",
+      "description": "Logical access to databases, edge functions, cloud IAM, and Kubernetes RBAC enforces least privilege.",
+      "desk_control_id": "DE.CM-09",
+      "evidence_types": ["findings", "posture_checks"],
+      "posture_engines": ["cspm", "kspm"],
+      "mappings": [
+        { "rule_prefix": "ciem:", "finding_source": "posture" },
+        { "rule_prefix": "probe:", "finding_source": "posture" },
+        { "rule_prefix": "cspm:aws:iam", "finding_source": "cloud_posture" },
+        { "rule_prefix": "cspm:gcp:iam", "finding_source": "cloud_posture" },
+        { "rule_prefix": "cspm:azure:rbac", "finding_source": "cloud_posture" },
+        { "rule_prefix": "kspm:rbac", "finding_source": "cloud_posture" }
+      ]
+    },
+    {
+      "id": "A.5.17",
+      "title": "Authentication information",
+      "category": "A.5 Organizational",
+      "description": "Secret management prevents hardcoded keys, leaked tokens, and unrotated credentials.",
+      "desk_control_id": "ID.RA-06",
+      "evidence_types": ["findings"],
+      "mappings": [
+        { "rule_prefix": "kingfisher:", "finding_source": null },
+        { "rule_prefix": "trivy_secret:", "finding_source": null },
+        { "rule_prefix": "history:", "finding_source": "scanner" }
+      ]
+    },
+    {
+      "id": "A.5.18",
+      "title": "Access rights",
+      "category": "A.5 Organizational",
+      "description": "Provisioning, role changes, invitations, and membership revocations are monitored for abuse.",
+      "desk_control_id": "DE.CM-09",
+      "evidence_types": ["detections", "findings"],
+      "detection_keys": ["member_changes", "membership_loss", "invitation_volume"],
+      "mappings": [
+        { "rule_prefix": "detection:member_changes", "finding_source": "detection" },
+        { "rule_prefix": "detection:membership_loss", "finding_source": "detection" }
+      ]
+    },
+    {
+      "id": "A.5.19",
+      "title": "Information security in supplier relationships",
+      "category": "A.5 Organizational",
+      "description": "External providers, third-party dependencies, and release feeds are verified for supply-chain integrity.",
+      "desk_control_id": "CM-8",
+      "evidence_types": ["sbom", "findings", "detections"],
+      "detection_keys": ["integration_change"],
+      "mappings": [
+        { "rule_prefix": "supply:", "finding_source": null },
+        { "rule_prefix": "desktop_feeds:", "finding_source": null }
+      ]
+    },
+    {
+      "id": "A.5.23",
+      "title": "Information security for use of cloud services",
+      "category": "A.5 Organizational",
+      "description": "Cloud accounts, storage buckets, VMs, and Kubernetes clusters are continuously assessed via read-only posture checks.",
+      "desk_control_id": "CA-7",
+      "evidence_types": ["posture_checks", "findings"],
+      "posture_engines": ["cspm", "kspm"],
+      "mappings": [
+        { "rule_prefix": "cspm:", "finding_source": "cloud_posture" },
+        { "rule_prefix": "kspm:", "finding_source": "cloud_posture" }
+      ]
+    },
+    {
+      "id": "A.5.24",
+      "title": "Information security incident management planning and preparation",
+      "category": "A.5 Organizational",
+      "description": "Structured incident handling workflows and response playbooks are maintained.",
+      "desk_control_id": "IR-4",
+      "evidence_types": ["desk_control"],
+      "mappings": []
+    },
+    {
+      "id": "A.5.25",
+      "title": "Assessment and decision on information security events",
+      "category": "A.5 Organizational",
+      "description": "Security alerts are triaged into cases with documented verdicts.",
+      "desk_control_id": "RS.MA-02",
+      "evidence_types": ["detections", "desk_control"],
+      "detection_keys": ["review_priority"],
+      "mappings": [{ "rule_prefix": "detection:review_priority", "finding_source": "detection" }]
+    },
+    {
+      "id": "A.5.30",
+      "title": "ICT readiness for business continuity",
+      "category": "A.5 Organizational",
+      "description": "Backup verification and recovery tests validate continuity readiness.",
+      "desk_control_id": "RC.RP-03",
+      "evidence_types": ["desk_control"],
+      "mappings": []
+    },
+    {
+      "id": "A.5.33",
+      "title": "Protection of records",
+      "category": "A.5 Organizational",
+      "description": "Audit logs and activity retention schedules protect operational evidence.",
+      "desk_control_id": "AU-11",
+      "evidence_types": ["desk_control"],
+      "mappings": []
+    },
+    {
+      "id": "A.8.2",
+      "title": "Privileged access rights",
+      "category": "A.8 Technological",
+      "description": "Privileged database definers, service roles, and root workloads are restricted and monitored.",
+      "desk_control_id": "DE.CM-09",
+      "evidence_types": ["findings", "posture_checks", "detections"],
+      "posture_engines": ["kspm", "host_cis"],
+      "detection_keys": ["role_then_export"],
+      "mappings": [
+        { "rule_prefix": "panoptes:supabase-definer", "finding_source": "scanner" },
+        { "rule_prefix": "kspm:privileged", "finding_source": "cloud_posture" },
+        { "rule_prefix": "host_cis:sshd_root", "finding_source": "cloud_posture" }
+      ]
+    },
+    {
+      "id": "A.8.5",
+      "title": "Secure authentication",
+      "category": "A.8 Technological",
+      "description": "Authentication gateways, MFA enforcement, and credential hygiene protect user and service access.",
+      "desk_control_id": "ID.RA-06",
+      "evidence_types": ["findings", "detections"],
+      "detection_keys": ["unfamiliar_region", "agent_key_anomaly_burst"],
+      "mappings": [
+        { "rule_prefix": "gitleaks:", "finding_source": null },
+        { "rule_prefix": "hosted_drift:supabase_auth", "finding_source": "posture" },
+        { "rule_prefix": "hosted_drift:cloudflare_access", "finding_source": "posture" }
+      ]
+    },
+    {
+      "id": "A.8.8",
+      "title": "Management of technical vulnerabilities",
+      "category": "A.8 Technological",
+      "description": "Code, dependency, container, and pentest vulnerabilities are identified and remediated within SLA.",
+      "desk_control_id": "SI-2",
+      "evidence_types": ["findings"],
+      "mappings": [
+        { "rule_prefix": "opengrep:", "finding_source": null },
+        { "rule_prefix": "dependabot:", "finding_source": null },
+        { "rule_prefix": "intel:", "finding_source": null },
+        { "rule_prefix": "deep_audit:", "finding_source": null },
+        { "rule_prefix": "trivy_vuln:", "finding_source": null },
+        { "rule_prefix": "osv:", "finding_source": null },
+        { "rule_prefix": "pentest:", "finding_source": "pentest" }
+      ]
+    },
+    {
+      "id": "A.8.9",
+      "title": "Configuration management",
+      "category": "A.8 Technological",
+      "description": "Repository settings, hosted headers, IaC templates, and Linux/Docker hosts adhere to secure baselines.",
+      "desk_control_id": "CM-8",
+      "evidence_types": ["findings", "posture_checks"],
+      "posture_engines": ["trivy_config", "host_cis"],
+      "mappings": [
+        { "rule_prefix": "github:", "finding_source": "posture" },
+        { "rule_prefix": "hosted_drift:", "finding_source": "posture" },
+        { "rule_prefix": "drift:", "finding_source": null },
+        { "rule_prefix": "inventory:", "finding_source": "posture" },
+        { "rule_prefix": "trivy_config:", "finding_source": null },
+        { "rule_prefix": "host_cis:", "finding_source": "cloud_posture" }
+      ]
+    },
+    {
+      "id": "A.8.12",
+      "title": "Data leakage prevention",
+      "category": "A.8 Technological",
+      "description": "Public shares, bulk reads, repeated exports, and exposed storage buckets are detected and mitigated.",
+      "desk_control_id": "DE.CM-09",
+      "evidence_types": ["detections", "findings"],
+      "detection_keys": [
+        "large_reads",
+        "repeated_exports",
+        "sharing_volume",
+        "share_token_probing"
+      ],
+      "mappings": [
+        { "rule_prefix": "ciem:public_storage_bucket", "finding_source": "posture" },
+        { "rule_prefix": "ciem:unbounded_public_share", "finding_source": "posture" }
+      ]
+    },
+    {
+      "id": "A.8.13",
+      "title": "Information backup",
+      "category": "A.8 Technological",
+      "description": "Regular backups and restoration tests safeguard operational data.",
+      "desk_control_id": "CP-9",
+      "evidence_types": ["desk_control"],
+      "mappings": []
+    },
+    {
+      "id": "A.8.15",
+      "title": "Logging",
+      "category": "A.8 Technological",
+      "description": "Application, cloud, and webhook telemetry streams are retained and checked for delivery gaps.",
+      "desk_control_id": "PR.PS-04",
+      "evidence_types": ["detections", "desk_control"],
+      "detection_keys": ["webhook_failure_burst"],
+      "mappings": [
+        { "rule_prefix": "detection:webhook_failure_burst", "finding_source": "detection" }
+      ]
+    },
+    {
+      "id": "A.8.16",
+      "title": "Monitoring activities",
+      "category": "A.8 Technological",
+      "description": "Continuous behavioral detection rules monitor systems for anomalous activity.",
+      "desk_control_id": "DE.CM-09",
+      "evidence_types": ["detections", "findings"],
+      "detection_keys": [
+        "agent_key_anomaly_burst",
+        "cron_job_modified",
+        "live_catalog_posture_drift",
+        "rapid_deletions",
+        "role_then_export"
+      ],
+      "mappings": [{ "rule_prefix": "detection:", "finding_source": "detection" }]
+    },
+    {
+      "id": "A.8.20",
+      "title": "Network and web application boundary security",
+      "category": "A.8 Technological",
+      "description": "Public web surfaces, passive endpoint checks, and network firewalls enforce boundary controls.",
+      "desk_control_id": "CA-7",
+      "evidence_types": ["findings", "posture_checks"],
+      "posture_engines": ["cspm", "kspm"],
+      "mappings": [
+        { "rule_prefix": "crawl:", "finding_source": "posture" },
+        { "rule_prefix": "surface:", "finding_source": null },
+        { "rule_prefix": "nuclei_passive:", "finding_source": null }
+      ]
+    },
+    {
+      "id": "A.8.24",
+      "title": "Use of cryptography",
+      "category": "A.8 Technological",
+      "description": "Cryptographic algorithms, TLS 1.3 configurations, and post-quantum readiness are inventoried and verified.",
+      "desk_control_id": null,
+      "evidence_types": ["pqc_assets", "pqc_tls", "findings"],
+      "mappings": [
+        { "rule_prefix": "pqc:", "finding_source": "pqc" },
+        { "rule_prefix": "pqc_tls:", "finding_source": "pqc" }
+      ]
+    },
+    {
+      "id": "A.8.25",
+      "title": "Secure development life cycle",
+      "category": "A.8 Technological",
+      "description": "CI/CD workflows, GitHub Actions, and AI/MCP integrations follow secure development guardrails.",
+      "desk_control_id": "CM-8",
+      "evidence_types": ["findings", "posture_checks"],
+      "posture_engines": ["owasp_llm_mcp"],
+      "mappings": [
+        { "rule_prefix": "zizmor:", "finding_source": null },
+        { "rule_prefix": "actionlint:", "finding_source": null },
+        { "rule_prefix": "owasp_llm:", "finding_source": "posture" },
+        { "rule_prefix": "mcp_guard:", "finding_source": "posture" }
+      ]
+    },
+    {
+      "id": "A.8.28",
+      "title": "Secure coding",
+      "category": "A.8 Technological",
+      "description": "Static analysis and platform security checks prevent injection, auth bypass, and unsafe coding patterns.",
+      "desk_control_id": "ID.RA-06",
+      "evidence_types": ["findings"],
+      "mappings": [
+        { "rule_prefix": "opengrep:", "finding_source": "scanner" },
+        { "rule_prefix": "panoptes:", "finding_source": "scanner" }
+      ]
+    },
+    {
+      "id": "A.8.29",
+      "title": "Security testing in development and acceptance",
+      "category": "A.8 Technological",
+      "description": "Authorized pentest findings and proof-of-fix retests verify remediation prior to acceptance.",
+      "desk_control_id": "SI-2",
+      "evidence_types": ["findings"],
+      "mappings": [{ "rule_prefix": "pentest:", "finding_source": "pentest" }]
+    },
+    {
+      "id": "A.8.32",
+      "title": "Change management",
+      "category": "A.8 Technological",
+      "description": "Branch protections and deployment frequency monitoring control production changes.",
+      "desk_control_id": "CM-8",
+      "evidence_types": ["findings", "detections"],
+      "detection_keys": ["deployment_frequency"],
+      "mappings": [
+        { "rule_prefix": "hosted_drift:github_branch_protection", "finding_source": "posture" },
+        { "rule_prefix": "github:main_protected", "finding_source": "posture" }
+      ]
+    }
+  ]
+}

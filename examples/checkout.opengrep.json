@@ -1,0 +1,19 @@
+{
+  "version": "2.1.0",
+  "results": [
+    {
+      "check_id": "checkout.require-order-label",
+      "path": "src/order.tsx",
+      "start": {
+        "line": 19,
+        "col": 9
+      },
+      "extra": {
+        "severity": "WARNING",
+        "is_ignored": false
+      }
+    }
+  ],
+  "errors": [],
+  "skipped_rules": []
+}

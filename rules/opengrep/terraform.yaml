@@ -1,0 +1,263 @@
+# Panoptes OpenGrep rules for Terraform / HCL Infrastructure as Code: public S3 buckets,
+# wildcard IAM admin policies, internet-exposed sensitive ports, unencrypted RDS/EBS storage,
+# and EC2 IMDSv1 exposure.
+rules:
+  - id: panoptes-tf-aws-s3-public-acl
+    languages: [terraform]
+    severity: ERROR
+    message: >-
+      An S3 bucket or bucket ACL grants public read or write access via a canned ACL. Publicly
+      readable or writable buckets frequently leak customer data or allow unauthorized tampering.
+    patterns:
+      - pattern-either:
+          - pattern-inside: |
+              resource "aws_s3_bucket_acl" $NAME {
+                ...
+              }
+          - pattern-inside: |
+              resource "aws_s3_bucket" $NAME {
+                ...
+              }
+      - pattern: acl = $ACL
+      - metavariable-regex:
+          metavariable: $ACL
+          regex: ^"(public-read|public-read-write|authenticated-read|website)"$
+    metadata:
+      cwe: 'CWE-732'
+      owasp: 'A01:2021 - Broken Access Control'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Set acl = "private" (or disable ACLs with BucketOwnerEnforced) and attach an
+        aws_s3_bucket_public_access_block with all four public-block flags set to true.
+
+  - id: panoptes-tf-aws-iam-wildcard-admin
+    languages: [terraform]
+    severity: ERROR
+    message: >-
+      An IAM policy statement grants wildcard Action ("*") on wildcard Resource ("*"), effectively
+      providing unrestricted administrator privileges and violating least privilege.
+    pattern-either:
+      - patterns:
+          - pattern-inside: |
+              data "aws_iam_policy_document" $NAME {
+                ...
+              }
+          - pattern: |
+              statement {
+                ...
+                actions = [..., "*", ...]
+                ...
+                resources = [..., "*", ...]
+                ...
+              }
+          - pattern-not: |
+              statement {
+                ...
+                effect = "Deny"
+                ...
+              }
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  resource "aws_iam_policy" $NAME {
+                    ...
+                  }
+              - pattern-inside: |
+                  resource "aws_iam_role_policy" $NAME {
+                    ...
+                  }
+              - pattern-inside: |
+                  resource "aws_iam_user_policy" $NAME {
+                    ...
+                  }
+              - pattern-inside: |
+                  resource "aws_iam_group_policy" $NAME {
+                    ...
+                  }
+          - pattern: policy = $POLICY
+          - metavariable-regex:
+              metavariable: $POLICY
+              regex: (?s)(?=.*"?Effect"?\s*[:=]\s*"Allow")(?=.*"?Action"?\s*[:=]\s*(\[\s*)?"\*")(?=.*"?Resource"?\s*[:=]\s*(\[\s*)?"\*")
+    metadata:
+      cwe: 'CWE-269'
+      owasp: 'A01:2021 - Broken Access Control'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Scope IAM actions to the specific service operations needed and restrict resources to
+        explicit ARNs rather than "*".
+
+  - id: panoptes-tf-aws-sg-open-sensitive-port
+    languages: [terraform]
+    severity: ERROR
+    message: >-
+      An AWS security group ingress rule exposes a sensitive administrative or database port
+      (SSH 22, RDP 3389, PostgreSQL 5432, MySQL 3306, or Redis 6379) to the entire internet
+      (0.0.0.0/0 or ::/0).
+    pattern-either:
+      - patterns:
+          - pattern-inside: |
+              resource "aws_security_group" $NAME {
+                ...
+              }
+          - pattern: |
+              ingress {
+                ...
+                from_port = $FROM
+                ...
+                to_port = $TO
+                ...
+                $CIDR_KEY = [..., $CIDR, ...]
+                ...
+              }
+          - metavariable-regex:
+              metavariable: $CIDR_KEY
+              regex: ^(cidr_blocks|ipv6_cidr_blocks)$
+          - metavariable-regex:
+              metavariable: $CIDR
+              regex: ^"(0\.0\.0\.0/0|::/0)"$
+          - metavariable-comparison:
+              metavariable: $FROM
+              comparison: $FROM <= 22 or $FROM <= 3306 or $FROM <= 3389 or $FROM <= 5432 or $FROM <= 6379
+          - metavariable-comparison:
+              metavariable: $TO
+              comparison: ($FROM <= 22 and $TO >= 22) or ($FROM <= 3306 and $TO >= 3306) or ($FROM <= 3389 and $TO >= 3389) or ($FROM <= 5432 and $TO >= 5432) or ($FROM <= 6379 and $TO >= 6379) or ($FROM == 0 and $TO == 0)
+      - patterns:
+          - pattern: |
+              resource "aws_security_group_rule" $NAME {
+                ...
+                type = "ingress"
+                ...
+                from_port = $FROM
+                ...
+                to_port = $TO
+                ...
+                $CIDR_KEY = [..., $CIDR, ...]
+                ...
+              }
+          - metavariable-regex:
+              metavariable: $CIDR_KEY
+              regex: ^(cidr_blocks|ipv6_cidr_blocks)$
+          - metavariable-regex:
+              metavariable: $CIDR
+              regex: ^"(0\.0\.0\.0/0|::/0)"$
+          - metavariable-comparison:
+              metavariable: $TO
+              comparison: ($FROM <= 22 and $TO >= 22) or ($FROM <= 3306 and $TO >= 3306) or ($FROM <= 3389 and $TO >= 3389) or ($FROM <= 5432 and $TO >= 5432) or ($FROM <= 6379 and $TO >= 6379) or ($FROM == 0 and $TO == 0)
+      - patterns:
+          - pattern: |
+              resource "aws_vpc_security_group_ingress_rule" $NAME {
+                ...
+                $CIDR_KEY = $CIDR
+                ...
+                from_port = $FROM
+                ...
+                to_port = $TO
+                ...
+              }
+          - metavariable-regex:
+              metavariable: $CIDR_KEY
+              regex: ^(cidr_ipv4|cidr_ipv6)$
+          - metavariable-regex:
+              metavariable: $CIDR
+              regex: ^"(0\.0\.0\.0/0|::/0)"$
+          - metavariable-comparison:
+              metavariable: $TO
+              comparison: ($FROM <= 22 and $TO >= 22) or ($FROM <= 3306 and $TO >= 3306) or ($FROM <= 3389 and $TO >= 3389) or ($FROM <= 5432 and $TO >= 5432) or ($FROM <= 6379 and $TO >= 6379) or ($FROM == 0 and $TO == 0)
+    metadata:
+      cwe: 'CWE-284'
+      owasp: 'A05:2021 - Security Misconfiguration'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Restrict ingress CIDRs to private VPC subnets, VPN gateways, or referenced security group
+        IDs, and use SSM Session Manager or bastion access instead of public SSH/RDP/DB ports.
+
+  - id: panoptes-tf-aws-rds-ebs-unencrypted
+    languages: [terraform]
+    severity: ERROR
+    message: >-
+      An RDS instance/cluster or EBS volume explicitly disables encryption at rest. Unencrypted
+      databases and volumes expose snapshots and underlying storage to unauthorized access.
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  resource "aws_db_instance" $NAME {
+                    ...
+                  }
+              - pattern-inside: |
+                  resource "aws_rds_cluster" $NAME {
+                    ...
+                  }
+          - pattern: storage_encrypted = false
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  resource "aws_ebs_volume" $NAME {
+                    ...
+                  }
+              - pattern-inside: |
+                  ebs_block_device {
+                    ...
+                  }
+              - pattern-inside: |
+                  root_block_device {
+                    ...
+                  }
+          - pattern: encrypted = false
+    metadata:
+      cwe: 'CWE-311'
+      owasp: 'A02:2021 - Cryptographic Failures'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Set storage_encrypted = true on RDS resources and encrypted = true on EBS volumes and
+        block devices, optionally specifying a customer-managed KMS key.
+
+  - id: panoptes-tf-aws-ec2-imdsv1
+    languages: [terraform]
+    severity: WARNING
+    message: >-
+      EC2 metadata_options sets http_tokens = "optional", keeping IMDSv1 enabled. Applications
+      vulnerable to SSRF can steal instance IAM credentials without a session token.
+    patterns:
+      - pattern-inside: |
+          metadata_options {
+            ...
+          }
+      - pattern: http_tokens = "optional"
+    metadata:
+      cwe: 'CWE-918'
+      owasp: 'A05:2021 - Security Misconfiguration'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Enforce IMDSv2 by setting http_tokens = "required" and http_put_response_hop_limit = 1
+        inside metadata_options.
+
+  - id: panoptes-tf-aws-s3-public-access-block-off
+    languages: [terraform]
+    severity: WARNING
+    message: >-
+      An aws_s3_bucket_public_access_block disables one or more public-access safeguards, leaving
+      the bucket exposed if a public policy or ACL is later attached.
+    patterns:
+      - pattern-inside: |
+          resource "aws_s3_bucket_public_access_block" $NAME {
+            ...
+          }
+      - pattern-either:
+          - pattern: block_public_acls = false
+          - pattern: block_public_policy = false
+          - pattern: ignore_public_acls = false
+          - pattern: restrict_public_buckets = false
+    metadata:
+      cwe: 'CWE-732'
+      owasp: 'A01:2021 - Broken Access Control'
+      category: security
+      confidence: HIGH
+      remediation: >-
+        Set block_public_acls, block_public_policy, ignore_public_acls, and
+        restrict_public_buckets to true unless public static delivery is explicitly required.

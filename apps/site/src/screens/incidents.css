@@ -1,0 +1,721 @@
+/* Incident queues share one filter band and a table that reflows inside its own frame. */
+.incident-page,
+.case-detail {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: var(--space-6);
+  container: incidents / inline-size;
+}
+.incident-panel,
+.case-overview,
+.case-subjects,
+.case-alerts,
+.case-findings,
+.case-notes {
+  --incident-inset: var(--space-6);
+  --incident-pad: var(--space-4);
+  min-width: 0;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--panel-radius);
+}
+[data-density='compact']
+  :is(.incident-panel, .case-overview, .case-subjects, .case-alerts, .case-findings, .case-notes) {
+  --incident-pad: var(--space-3);
+}
+
+.incident-bar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) repeat(2, 9rem) auto;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--incident-pad) var(--incident-inset);
+}
+.incident-search {
+  position: relative;
+}
+.incident-search svg {
+  position: absolute;
+  top: 50%;
+  left: var(--space-3);
+  transform: translateY(-50%);
+  color: var(--ink-muted);
+  pointer-events: none;
+}
+
+.incident-actions,
+.incident-mine,
+.incident-info,
+.incident-meta,
+.incident-assigned,
+.incident-vacant,
+.case-alert-title,
+.case-actions,
+.case-status,
+.case-note-actions,
+.case-load-error {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.incident-actions {
+  justify-content: flex-end;
+}
+.incident-actions > button {
+  flex-shrink: 0;
+}
+.incident-mine {
+  margin-inline-end: auto;
+  font-size: var(--type-label);
+  min-height: var(--control-height);
+  cursor: pointer;
+}
+.incident-mine input {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  accent-color: var(--signal);
+}
+.incident-info {
+  color: var(--ink-muted);
+  font-size: var(--type-label);
+  gap: var(--unit) var(--space-4);
+  flex-wrap: wrap;
+  justify-content: space-between;
+  padding: 0 var(--incident-inset) var(--space-3);
+}
+.incident-info strong {
+  color: var(--ink);
+  font: 500 var(--type-label)/1.5 var(--face-data);
+}
+.incident-panel nav {
+  border-top: 1px solid var(--line);
+  padding: var(--space-3) var(--incident-inset);
+  flex-wrap: wrap;
+}
+.incident-page .incident-panel .desk-table[data-layout].bg-surface {
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+}
+.incident-page .incident-panel .desk-table[data-layout].bg-surface:last-child {
+  border-radius: 0 0 var(--panel-radius) var(--panel-radius);
+}
+.incident-panel .desk-table :is(th, td) {
+  padding-inline: var(--space-3);
+}
+.incident-panel .desk-table :is(th, td):first-child {
+  padding-left: var(--incident-inset);
+}
+.incident-panel .desk-table :is(th, td):last-child {
+  padding-right: var(--incident-inset);
+}
+.incident-panel .desk-table td {
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.incident-panel .desk-table tr:last-child td {
+  border-bottom: none;
+}
+.incident-main {
+  width: 38%;
+}
+[data-layout='alerts'] .incident-main {
+  width: 31%;
+}
+.incident-title,
+.incident-case-link,
+.case-back,
+.incident-state {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  gap: var(--space-2);
+}
+.incident-title,
+.incident-case-link,
+.case-back {
+  min-height: var(--control-height);
+  font-size: var(--type-label);
+  font-weight: 500;
+  color: var(--ink);
+}
+.incident-rule,
+.incident-title,
+.case-alert-title strong {
+  color: var(--ink);
+  font: 600 var(--type-body)/1.45 var(--face-body);
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+.incident-rule {
+  display: block;
+}
+.incident-title svg,
+.incident-case-link svg,
+.incident-state svg,
+.incident-assigned svg,
+.incident-vacant svg,
+.case-back svg {
+  flex-shrink: 0;
+  color: var(--ink-muted);
+}
+.incident-title:hover,
+.incident-case-link:hover,
+.case-back:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.incident-case-link {
+  white-space: nowrap;
+}
+.incident-meta,
+.incident-key,
+.incident-summary,
+.incident-date small,
+.incident-panel .desk-table .incident-about,
+.case-window {
+  color: var(--ink-muted);
+  font: 400 var(--type-label)/1.5 var(--face-body);
+}
+.incident-date time,
+.case-facts time,
+.incident-meta bdi,
+.incident-about bdi {
+  font-size: 12px;
+}
+.incident-key,
+.incident-summary,
+.incident-date small {
+  display: block;
+  margin-top: var(--unit);
+}
+.incident-key {
+  font: 500 var(--type-tag)/1.5 var(--face-data);
+}
+.incident-meta {
+  gap: var(--unit) var(--space-3);
+  flex-wrap: wrap;
+}
+.incident-meta button,
+.incident-about button,
+.case-subject button,
+.case-detail .desk-table[data-layout='activity'] button,
+.case-findings a {
+  min-height: var(--control-height);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.incident-meta button,
+.incident-about button,
+.case-subject button {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--label);
+}
+:is(.incident-meta, .incident-about, .case-subject) button:hover {
+  text-decoration-color: currentColor;
+}
+.incident-date small {
+  text-wrap: pretty;
+}
+.incident-date,
+.incident-about,
+.incident-owner {
+  max-width: 20rem;
+}
+.incident-vacant {
+  color: var(--ink-muted);
+}
+.incident-owner bdi {
+  min-width: 0;
+}
+.incident-state {
+  font: 500 var(--type-label)/1.45 var(--face-body);
+}
+.incident-state svg {
+  width: 16px;
+  height: 16px;
+}
+
+.incident-state[data-state='investigating'] svg {
+  color: var(--desk-medium);
+}
+.incident-state[data-state='new'] svg {
+  color: var(--desk-opened);
+}
+.incident-state[data-state='closed'] svg,
+.incident-state[data-state='resolved'] svg {
+  color: var(--status-go);
+}
+.incident-assigned svg {
+  color: var(--desk-medium);
+}
+.incident-panel tr:focus-within .incident-title svg,
+.incident-panel tr:hover .incident-title svg {
+  color: var(--desk-opened);
+}
+.incident-panel .incident-title {
+  gap: 6px;
+}
+.incident-panel .incident-actions .press[type='submit'] {
+  min-height: max(36px, var(--control-height));
+}
+@container incidents (max-width: 940px) {
+  .incident-bar {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+  }
+  .incident-bar > :first-child {
+    grid-column: 1/-1;
+  }
+}
+@container incidents (max-width: 630px) {
+  .incident-panel,
+  .case-overview,
+  .case-subjects,
+  .case-alerts,
+  .case-findings,
+  .case-notes {
+    --incident-inset: var(--space-4);
+  }
+  .incident-bar {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: var(--space-2);
+  }
+  .incident-actions {
+    grid-column: 1/-1;
+    flex-wrap: wrap;
+  }
+  .incident-info {
+    font-size: 12px;
+  }
+}
+@container incidents (max-width: 345px) {
+  .incident-bar {
+    /* The longest state is "Investigating". Severity values need less room. */
+    grid-template-columns: minmax(138px, 1fr) minmax(0, 1fr);
+  }
+  .incident-panel .incident-bar button {
+    padding-inline: var(--space-2);
+  }
+  .incident-actions > button svg {
+    display: none;
+  }
+  .incident-mine {
+    gap: var(--unit);
+  }
+}
+@container incidents (max-width: 285px) {
+  .incident-bar > :not(.incident-actions) {
+    grid-column: 1/-1;
+  }
+  .incident-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .incident-mine {
+    grid-column: 1/-1;
+  }
+}
+@container desk-rows (max-width: 970px) {
+  .incident-panel .desk-table tr:has(.incident-main) {
+    display: grid;
+    grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) auto;
+    gap: var(--space-2) var(--space-4);
+    padding: var(--incident-pad) var(--incident-inset);
+    align-items: start;
+  }
+  .incident-panel [data-layout='cases'] tr:has(.incident-main) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .incident-panel .desk-table tr:has(.incident-main) td {
+    padding: 0;
+    border: none;
+    width: auto;
+    max-width: none;
+    min-width: 0;
+  }
+  .incident-main {
+    grid-column: 1/-1;
+  }
+  .incident-owner,
+  .incident-about {
+    grid-column: 1;
+  }
+  .incident-date {
+    grid-column: 2;
+  }
+  .incident-open {
+    grid-column: 3;
+    grid-row: 2 / span 2;
+    align-self: end;
+  }
+  .incident-panel .desk-table .mobile-cell-label {
+    margin-bottom: 3px;
+    color: var(--label);
+  }
+  .incident-panel .incident-main {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    column-gap: var(--space-3);
+  }
+  .incident-panel [data-layout='alerts'] .incident-main {
+    display: block;
+  }
+  .incident-meta {
+    font-size: 12px;
+  }
+}
+@container desk-rows (min-width: 580px) and (max-width: 970px) {
+  .incident-panel [data-layout='cases'] tr:has(.incident-main) {
+    grid-template-columns: minmax(0, 1fr) minmax(110px, 0.4fr) minmax(166px, 0.68fr);
+    align-items: start;
+  }
+  .incident-panel [data-layout='cases'] .incident-main {
+    flex-direction: column;
+    align-items: flex-start;
+    grid-area: 1/1/3;
+    align-self: center;
+  }
+  .incident-panel [data-layout='cases'] .incident-date {
+    grid-area: 2/3;
+  }
+  .incident-panel [data-layout='cases'] .incident-owner {
+    grid-area: 1/3;
+  }
+}
+@container desk-rows (max-width: 550px) {
+  .incident-panel .desk-table tr:has(.incident-main) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: var(--space-2);
+  }
+  .incident-open {
+    grid-column: 1/-1;
+    grid-row: auto;
+  }
+  .incident-case-link {
+    justify-content: space-between;
+    width: 100%;
+    border-top: 1px solid var(--line);
+  }
+}
+@container desk-rows (max-width: 310px) {
+  .incident-owner,
+  .incident-about,
+  .incident-date {
+    grid-column: 1/-1;
+  }
+}
+
+/* Keep case details local. EventTable also appears on the activity screens. */
+.case-detail {
+  overflow-wrap: anywhere;
+  gap: clamp(16px, 1.55vw, 22px);
+}
+.case-detail .case-back {
+  align-self: flex-start;
+  color: var(--ink-muted);
+}
+.case-heading,
+.case-section,
+.case-changes,
+.case-notes li {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.case-heading {
+  gap: var(--space-2);
+  flex-direction: row;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+}
+.case-heading p,
+.case-facts dt,
+.case-status p,
+.case-note-actions p {
+  color: var(--ink-muted);
+  font-size: var(--type-label);
+}
+.case-heading p {
+  font: 450 11px/1.6 var(--face-data);
+}
+.case-heading h1 {
+  min-width: 0;
+}
+.case-heading code {
+  font-size: var(--type-tag);
+  user-select: all;
+}
+.case-subjects code,
+.case-findings code {
+  font-size: 12px;
+}
+.case-facts {
+  display: grid;
+  grid-template-columns: 1.2fr 0.8fr 0.85fr 1fr 1.2fr 1.2fr;
+  gap: var(--space-4);
+  padding: var(--incident-pad) var(--incident-inset);
+}
+.case-facts > div {
+  min-width: 0;
+}
+.case-facts dt {
+  font: 500 10.5px/1.45 var(--face-data);
+  text-transform: uppercase;
+  letter-spacing: 0.055em;
+  margin-bottom: 5px;
+}
+.case-facts dd {
+  font-size: var(--type-body);
+  font-weight: 500;
+}
+.case-changes {
+  border-top: 1px solid var(--line);
+  padding: 12px var(--incident-inset);
+}
+.case-actions {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-3) var(--space-6);
+}
+.case-severity {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.case-severity > div {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--space-2);
+}
+.case-severity label {
+  flex-shrink: 0;
+}
+.case-severity .desk-field {
+  width: 7rem;
+}
+.case-status {
+  margin-left: auto;
+  gap: var(--space-3);
+}
+.case-status p {
+  max-width: 14rem;
+  text-align: end;
+}
+.case-actions button {
+  flex-shrink: 0;
+}
+.case-context {
+  display: grid;
+  align-items: start;
+  gap: var(--space-4);
+  grid-template-columns: minmax(0, 1.7fr) minmax(230px, 1fr);
+}
+.case-subjects,
+.case-findings,
+.case-alerts,
+.case-notes {
+  font-size: var(--type-label);
+  line-height: 1.5;
+}
+.case-subjects > *,
+.case-findings li,
+.case-alerts li,
+.case-notes li {
+  padding: var(--incident-pad) var(--incident-inset);
+}
+.case-subjects > * + *,
+.case-findings li + li,
+.case-alerts li + li,
+.case-notes li + li {
+  border-top: 1px solid var(--line);
+}
+.case-context h2 {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.case-context h2 svg {
+  color: var(--ink-muted);
+  flex: none;
+}
+.case-context .case-section {
+  gap: 10px;
+}
+.case-subject button {
+  font-size: var(--type-body);
+  font-weight: 500;
+}
+.case-alert-title,
+.case-note-actions,
+.case-load-error {
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+}
+.case-alerts li {
+  position: relative;
+  padding-block: 14px 10px;
+}
+.case-alerts li::before {
+  content: '';
+  position: absolute;
+  inset: 16px auto auto -1px;
+  width: 2px;
+  height: 18px;
+  background: var(--mark-info);
+}
+.case-alerts li[data-severity='critical']::before {
+  background: var(--mark-critical);
+}
+.case-alerts li[data-severity='high']::before {
+  background: var(--mark-high);
+}
+.case-alerts li[data-severity='medium']::before {
+  background: var(--mark-medium);
+}
+.case-alerts li[data-severity='low']::before {
+  background: var(--mark-low);
+}
+.case-alert-title strong {
+  font: 560 14px/1.5 var(--face-body);
+  margin-right: auto;
+}
+.case-alerts .incident-summary {
+  font-size: var(--type-body);
+  color: var(--ink);
+  margin-top: var(--space-3);
+}
+.case-window {
+  margin-top: var(--space-2);
+}
+.case-alerts summary {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  list-style: none;
+  width: fit-content;
+  min-width: var(--action-touch);
+  cursor: pointer;
+  margin-top: var(--space-2);
+  line-height: var(--control-height);
+  font-weight: 500;
+}
+.case-alerts summary::-webkit-details-marker {
+  display: none;
+}
+.case-alerts summary svg {
+  flex: none;
+  color: var(--ink-muted);
+}
+.case-alerts details[open] summary svg {
+  transform: rotate(90deg);
+}
+.case-alerts summary:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.case-alerts pre {
+  background: var(--surface-sunken);
+  border-radius: var(--control-radius);
+  margin-top: var(--space-2);
+  padding: var(--space-3);
+  max-height: 20rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  font: 500 12px/1.6 var(--face-data);
+}
+.case-findings li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+}
+.case-detail #case-analysis + div a,
+.case-findings a {
+  display: inline-flex;
+  min-height: var(--control-height);
+  align-items: center;
+  min-width: min(100%, var(--action-touch));
+}
+.case-findings code {
+  color: var(--ink-muted);
+}
+.case-notes li {
+  gap: var(--unit);
+}
+.case-note-actions {
+  justify-content: flex-end;
+}
+.case-note-actions p:first-child {
+  margin-right: auto;
+}
+@container incidents (max-width: 965px) {
+  .case-facts {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .case-actions {
+    justify-content: flex-start;
+    gap: var(--space-4);
+  }
+  .case-status {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .case-status p {
+    max-width: none;
+    text-align: start;
+  }
+}
+@container incidents (max-width: 800px) {
+  .case-context :is(.case-subjects, .case-alerts),
+  .case-overview {
+    --incident-inset: var(--space-4);
+  }
+  .case-facts {
+    gap: 12px 16px;
+  }
+  .case-actions {
+    gap: 12px;
+  }
+}
+@container incidents (max-width: 600px) {
+  .case-context {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@container incidents (max-width: 550px) {
+  .case-facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: var(--space-2);
+  }
+  .case-severity {
+    width: 100%;
+    align-items: end;
+  }
+  .case-severity > div {
+    flex: 1;
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .case-severity .desk-field {
+    width: 100%;
+  }
+  .case-actions > button {
+    width: 100%;
+  }
+  .case-status {
+    border-top: 1px solid var(--line);
+    padding-top: var(--space-4);
+  }
+  .case-alert-title strong {
+    width: 100%;
+  }
+}

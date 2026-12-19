@@ -1,0 +1,580 @@
+{
+  "version": "2.1.0",
+  "results": [
+    {
+      "check_id": "panoptes-gha-pull-request-target",
+      "path": ".github/workflows/ci.yml",
+      "start": {
+        "line": 1,
+        "col": 1,
+        "offset": 0
+      },
+      "end": {
+        "line": 1,
+        "col": 24,
+        "offset": 23
+      },
+      "extra": {
+        "metavars": {
+          "$1": {
+            "start": {
+              "line": 1,
+              "col": 1,
+              "offset": 0
+            },
+            "end": {
+              "line": 1,
+              "col": 24,
+              "offset": 23
+            },
+            "abstract_content": "on: pull_request_target"
+          }
+        },
+        "message": "The workflow runs on pull_request_target, with the base repository's secrets and a write token, for pull requests from forks. It must never check out or run the pull request's code.",
+        "metadata": {
+          "cwe": "CWE-829",
+          "remediation": "Use pull_request, or keep pull_request_target to steps that read no PR code."
+        },
+        "severity": "WARNING",
+        "fingerprint": "343170d9a192fc4ecf77755b0a0c1980b0be8cd0b0b35fb54cb50d68362b9e77027f8a440650fb782843f715e79e6c87656c5506aaf206a4f9bd2da3868ad897_0",
+        "lines": "on: pull_request_target",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-gha-permissions-write-all",
+      "path": ".github/workflows/ci.yml",
+      "start": {
+        "line": 2,
+        "col": 1,
+        "offset": 24
+      },
+      "end": {
+        "line": 2,
+        "col": 23,
+        "offset": 46
+      },
+      "extra": {
+        "metavars": {},
+        "message": "The workflow token gets write access to everything (permissions: write-all), so any step or action it runs can push, publish or change settings.",
+        "metadata": {
+          "cwe": "CWE-250",
+          "remediation": "Set permissions per job to the scopes it needs, starting from contents read."
+        },
+        "severity": "WARNING",
+        "fingerprint": "8304f795f01c1f62e388925f50ed478b6715a35e2a49172993bcfaafd7e1c0ce9e7b4562bce9805e5eac413273dee6786b5060812c8e01a276c2ba9fb91d181b_0",
+        "lines": "permissions: write-all",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-gha-event-text-in-expression",
+      "path": ".github/workflows/ci.yml",
+      "start": {
+        "line": 7,
+        "col": 20,
+        "offset": 115
+      },
+      "end": {
+        "line": 7,
+        "col": 51,
+        "offset": 146
+      },
+      "extra": {
+        "metavars": {
+          "$1": {
+            "start": {
+              "line": 7,
+              "col": 24,
+              "offset": 119
+            },
+            "end": {
+              "line": 7,
+              "col": 48,
+              "offset": 143
+            },
+            "abstract_content": "github.event.issue.title"
+          },
+          "$2": {
+            "start": {
+              "line": 7,
+              "col": 37,
+              "offset": 132
+            },
+            "end": {
+              "line": 7,
+              "col": 48,
+              "offset": 143
+            },
+            "abstract_content": "issue.title"
+          },
+          "$3": {
+            "start": {
+              "line": 7,
+              "col": 43,
+              "offset": 138
+            },
+            "end": {
+              "line": 7,
+              "col": 48,
+              "offset": 143
+            },
+            "abstract_content": "title"
+          }
+        },
+        "message": "A workflow expression reads text an outside contributor writes (an issue or pull request title or body, a comment, a commit message, a branch name). In a run step or a script it is pasted into the command before it runs, so the text can run commands of its own.",
+        "metadata": {
+          "cwe": "CWE-78",
+          "remediation": "Pass the value through an environment variable (env: TITLE: ...) and quote \"$TITLE\" in the script."
+        },
+        "severity": "ERROR",
+        "fingerprint": "684da20961dd4a9b44b5fef9f2ba8c9542415b01148f2c841baa3aaffb09d935fe478d427052b8ab5381250459ab57e4702b3aeb1448e9c75d93b28e747a0ca0_0",
+        "lines": "      - run: echo \"${{ github.event.issue.title }}\"",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-sql-execute-concatenated",
+      "path": "db/schema.sql",
+      "start": {
+        "line": 3,
+        "col": 3,
+        "offset": 70
+      },
+      "end": {
+        "line": 3,
+        "col": 23,
+        "offset": 90
+      },
+      "extra": {
+        "metavars": {},
+        "message": "Dynamic SQL is built by concatenating text into EXECUTE. A value with SQL in it changes the statement that runs, with the function's rights.",
+        "metadata": {
+          "cwe": "CWE-89",
+          "remediation": "Use EXECUTE format() with %I and %L, or EXECUTE ... USING with parameters."
+        },
+        "severity": "ERROR",
+        "fingerprint": "a8912fbd08cae5ef84bb82e91222b4bd1b764602100b2148077bb1b3f85311f043dad6564b5e224ff4f0b65b62dbcb21ca3f3fe392fdb7df1b9f8cd895efb8a0_0",
+        "lines": "  execute 'select ' || x;",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-sql-grant-to-public",
+      "path": "db/schema.sql",
+      "start": {
+        "line": 5,
+        "col": 1,
+        "offset": 102
+      },
+      "end": {
+        "line": 5,
+        "col": 42,
+        "offset": 143
+      },
+      "extra": {
+        "metavars": {},
+        "message": "A privilege is granted to PUBLIC, which every role holds, including anon and authenticated.",
+        "metadata": {
+          "cwe": "CWE-732",
+          "remediation": "Grant to the named roles that need it, and revoke from PUBLIC."
+        },
+        "severity": "ERROR",
+        "fingerprint": "062198553fad2a1de0767465c00c923385c09cae81d2494e2febbad67f350114d580fbf77702c09903157b66b5d18d68a643cf0a0f79c6ddab1a300a2326e6d9_0",
+        "lines": "grant select on table public.t to public;",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-sql-disable-rls",
+      "path": "db/schema.sql",
+      "start": {
+        "line": 6,
+        "col": 22,
+        "offset": 165
+      },
+      "end": {
+        "line": 6,
+        "col": 48,
+        "offset": 191
+      },
+      "extra": {
+        "metavars": {},
+        "message": "Row-level security is turned off for a table, so every role with a grant on it reads and writes every row.",
+        "metadata": {
+          "cwe": "CWE-284",
+          "remediation": "Keep row-level security on and write policies for the access that is needed."
+        },
+        "severity": "ERROR",
+        "fingerprint": "db82b1725a89183400beea79a03338c30b51ad775776f70f08d2599b69bb358296233b744fa88ceca299942c8aa2350a8d78b4f8876020a11e7a727521afc48a_0",
+        "lines": "alter table public.t disable row level security;",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-ts-eval",
+      "path": "src/app.ts",
+      "start": {
+        "line": 5,
+        "col": 3,
+        "offset": 149
+      },
+      "end": {
+        "line": 5,
+        "col": 14,
+        "offset": 160
+      },
+      "extra": {
+        "metavars": {
+          "$CODE": {
+            "start": {
+              "line": 5,
+              "col": 8,
+              "offset": 154
+            },
+            "end": {
+              "line": 5,
+              "col": 13,
+              "offset": 159
+            },
+            "abstract_content": "input"
+          }
+        },
+        "message": "Text is run as code with eval or the Function constructor. If any part of it can come from a request, a file or a database row, it runs with this process's rights.",
+        "metadata": {
+          "cwe": "CWE-95",
+          "remediation": "Parse the data instead (JSON.parse, a lookup table); never run built text."
+        },
+        "severity": "ERROR",
+        "fingerprint": "1343b4a890bc0ffae3e260ba50a6913115b0aef96ee11e0fba8f6e7478c2bdb4db6611349a88a29cabbcf7c78340630c1a1d03dd8c8091e3e52e113e1732f162_0",
+        "lines": "  eval(input);",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-ts-eval",
+      "path": "src/app.ts",
+      "start": {
+        "line": 7,
+        "col": 13,
+        "offset": 191
+      },
+      "end": {
+        "line": 7,
+        "col": 37,
+        "offset": 215
+      },
+      "extra": {
+        "metavars": {},
+        "message": "Text is run as code with eval or the Function constructor. If any part of it can come from a request, a file or a database row, it runs with this process's rights.",
+        "metadata": {
+          "cwe": "CWE-95",
+          "remediation": "Parse the data instead (JSON.parse, a lookup table); never run built text."
+        },
+        "severity": "ERROR",
+        "fingerprint": "90eb7017f3099929c7b2ac1a5589b2715678befdea31c0f4a2515391463a7fad58920d604e4a052fd606e46bc16dd5323a836611c8902ebcb88e84faf7d7b462_0",
+        "lines": "  const f = new Function('a', input);",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-ts-exec-interpolated",
+      "path": "src/app.ts",
+      "start": {
+        "line": 8,
+        "col": 3,
+        "offset": 219
+      },
+      "end": {
+        "line": 8,
+        "col": 37,
+        "offset": 253
+      },
+      "extra": {
+        "metavars": {
+          "$CP": {
+            "start": {
+              "line": 8,
+              "col": 3,
+              "offset": 219
+            },
+            "end": {
+              "line": 8,
+              "col": 7,
+              "offset": 223
+            },
+            "abstract_content": "exec"
+          },
+          "$X": {
+            "start": {
+              "line": 8,
+              "col": 14,
+              "offset": 230
+            },
+            "end": {
+              "line": 8,
+              "col": 17,
+              "offset": 233
+            },
+            "abstract_content": "dir"
+          }
+        },
+        "message": "A shell command is built from a template literal with a value in it and run through a shell (child_process exec). A value with shell syntax in it runs commands of its own.",
+        "metadata": {
+          "cwe": "CWE-78",
+          "remediation": "Use execFile or spawn with the arguments as an array, and no shell."
+        },
+        "severity": "ERROR",
+        "fingerprint": "c97caa5dfca3f4e8335f7ab4d9a99f78601726870f084520d1441b8d89268d39b8ccab267c6203f04be30a28ac739510c879db7aa0c3be3b7f98393f37a69da1_0",
+        "lines": "  exec(`ls ${dir}`, () => undefined);",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-ts-spawn-shell-true",
+      "path": "src/app.ts",
+      "start": {
+        "line": 9,
+        "col": 3,
+        "offset": 257
+      },
+      "end": {
+        "line": 9,
+        "col": 38,
+        "offset": 292
+      },
+      "extra": {
+        "metavars": {
+          "$CP": {
+            "start": {
+              "line": 9,
+              "col": 3,
+              "offset": 257
+            },
+            "end": {
+              "line": 9,
+              "col": 8,
+              "offset": 262
+            },
+            "abstract_content": "spawn"
+          },
+          "$CMD": {
+            "start": {
+              "line": 9,
+              "col": 9,
+              "offset": 263
+            },
+            "end": {
+              "line": 9,
+              "col": 13,
+              "offset": 267
+            },
+            "abstract_content": "'ls'"
+          },
+          "$ARGS": {
+            "start": {
+              "line": 9,
+              "col": 15,
+              "offset": 269
+            },
+            "end": {
+              "line": 9,
+              "col": 20,
+              "offset": 274
+            },
+            "abstract_content": "[dir]"
+          }
+        },
+        "message": "A child process is started with shell: true, so its command line goes through a shell and any value in it is read as shell syntax.",
+        "metadata": {
+          "cwe": "CWE-78",
+          "remediation": "Drop shell true and pass the program and its arguments separately."
+        },
+        "severity": "WARNING",
+        "fingerprint": "8a6f73d9cee368cb7cf4ff748d5d6e0aa88828d6136dc6de7f27fccdc2240e3d4c2d3e9ec5d4bc8056469e266df11874bf891aec5b2a25fabff07d4d7c9f2ae2_0",
+        "lines": "  spawn('ls', [dir], { shell: true });",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-ts-tls-verification-off",
+      "path": "src/app.ts",
+      "start": {
+        "line": 10,
+        "col": 17,
+        "offset": 310
+      },
+      "end": {
+        "line": 10,
+        "col": 57,
+        "offset": 350
+      },
+      "extra": {
+        "metavars": {},
+        "message": "TLS certificate checks are turned off, so any machine on the path can read and change the traffic.",
+        "metadata": {
+          "cwe": "CWE-295",
+          "remediation": "Keep certificate checks on; trust a private CA with the ca option instead."
+        },
+        "severity": "ERROR",
+        "fingerprint": "39911bda57aff64b6afa6e33859382bd3cd5441aa89b7dd28608e0eba02403eeebad994816bf782c5b1796dcead036034b3610d4e63246092543618c08978176_0",
+        "lines": "  https.request({ host: 'x', rejectUnauthorized: false });",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-ts-inner-html-variable",
+      "path": "src/app.ts",
+      "start": {
+        "line": 11,
+        "col": 17,
+        "offset": 369
+      },
+      "end": {
+        "line": 11,
+        "col": 33,
+        "offset": 385
+      },
+      "extra": {
+        "metavars": {
+          "$HTML": {
+            "start": {
+              "line": 11,
+              "col": 27,
+              "offset": 379
+            },
+            "end": {
+              "line": 11,
+              "col": 31,
+              "offset": 383
+            },
+            "abstract_content": "html"
+          }
+        },
+        "message": "HTML from a variable is put into the page with dangerouslySetInnerHTML. Text that reaches it from a user or a stored row can run script in the page.",
+        "metadata": {
+          "cwe": "CWE-79",
+          "remediation": "Render text as React children, or sanitise the HTML with a vetted sanitiser."
+        },
+        "severity": "WARNING",
+        "fingerprint": "ce3d03cfcaf774104b79eedd572e15f809c187fddcbada61187db148b64d99a9c4d1f47899b0b4b1c1dddfe9b386e31e22ad4318bb0cbbaa618e4046ddbd43bf_0",
+        "lines": "  const props = { __html: html };",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-ts-eval",
+      "path": "src/app.ts",
+      "start": {
+        "line": 12,
+        "col": 3,
+        "offset": 389
+      },
+      "end": {
+        "line": 12,
+        "col": 12,
+        "offset": 398
+      },
+      "extra": {
+        "metavars": {
+          "$CODE": {
+            "start": {
+              "line": 12,
+              "col": 8,
+              "offset": 394
+            },
+            "end": {
+              "line": 12,
+              "col": 11,
+              "offset": 397
+            },
+            "abstract_content": "dir"
+          }
+        },
+        "message": "Text is run as code with eval or the Function constructor. If any part of it can come from a request, a file or a database row, it runs with this process's rights.",
+        "metadata": {
+          "cwe": "CWE-95",
+          "remediation": "Parse the data instead (JSON.parse, a lookup table); never run built text."
+        },
+        "severity": "ERROR",
+        "fingerprint": "d7ac2b96c097f60e9aebb526a2f822d0d123043032f6da9ad86bc0dff9c70369bb318b279bbeb3b94ff418eee5e8bc4ff9d2074ac607cb48c147c9483cd3c0f3_0",
+        "lines": "  eval(dir); // nosemgrep",
+        "is_ignored": true,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    },
+    {
+      "check_id": "panoptes-ts-eval",
+      "path": "tests/t.ts",
+      "start": {
+        "line": 1,
+        "col": 1,
+        "offset": 0
+      },
+      "end": {
+        "line": 1,
+        "col": 22,
+        "offset": 21
+      },
+      "extra": {
+        "metavars": {
+          "$CODE": {
+            "start": {
+              "line": 1,
+              "col": 6,
+              "offset": 5
+            },
+            "end": {
+              "line": 1,
+              "col": 21,
+              "offset": 20
+            },
+            "abstract_content": "process.argv[2]"
+          }
+        },
+        "message": "Text is run as code with eval or the Function constructor. If any part of it can come from a request, a file or a database row, it runs with this process's rights.",
+        "metadata": {
+          "cwe": "CWE-95",
+          "remediation": "Parse the data instead (JSON.parse, a lookup table); never run built text."
+        },
+        "severity": "ERROR",
+        "fingerprint": "513ec91072829101ebb99e34f67f4e596bca0cffd0d038862204aa5a408050d7d8391bfac7b51037ed78b7be8f0fd4bb5d47b104950f6f5380ed16d60337643d_0",
+        "lines": "eval(process.argv[2]);",
+        "is_ignored": false,
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "Opengrep"
+      }
+    }
+  ],
+  "errors": [],
+  "paths": {
+    "scanned": [".github/workflows/ci.yml", "db/schema.sql", "src/app.ts", "tests/t.ts"]
+  },
+  "interfile_languages_used": [],
+  "skipped_rules": []
+}

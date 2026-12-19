@@ -1,0 +1,193 @@
+# Turnkey 5-minute self-hosted Panoptes deployment pulling signed multi-arch
+# images from GitHub Container Registry (linux/amd64 and linux/arm64).
+#
+# Quickstart:
+#   1. Create a private .env (mode 0600) with POSTGRES_PASSWORD and
+#      PANOPTES_APP_DB_PASSWORD (or run: pnpm run setup).
+#   2. Start core services (PostgreSQL 17, migrations, API/UI, worker):
+#      docker compose -f docker-compose.yml up -d --wait
+#   3. Optional: include the read-only multi-engine scanner (all engines off by default):
+#      docker compose -f docker-compose.yml --profile scanner up -d --wait
+#   4. Layer host-local overlays without editing this file:
+#      COMPOSE_FILE=docker-compose.yml:compose.access.yaml:compose.models.yaml:compose.local.yaml
+#
+# Automated updates with verified pre-update backups and automatic rollback:
+#   See docs/auto-updates.md and infra/systemd/panoptes-autoupdate.{service,timer}.
+name: ${COMPOSE_PROJECT_NAME:-panoptes}
+
+x-desk-image: &desk-image
+  image: ghcr.io/eventools-io/panoptes/desk:${PANOPTES_IMAGE_TAG:-latest}
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ['no-new-privileges:true']
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,nodev,size=16m,mode=0700,uid=1000,gid=1000
+  stop_grace_period: 20s
+
+x-runtime: &runtime
+  <<: *desk-image
+  restart: unless-stopped
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+    db:
+      condition: service_healthy
+
+x-common-settings: &common-settings
+  PANOPTES_APP_DATABASE_URL: postgresql://panoptes_app:${PANOPTES_APP_DB_PASSWORD:?Set PANOPTES_APP_DB_PASSWORD in .env}@db:5432/${PANOPTES_DB_NAME:-panoptes}
+  PANOPTES_PUBLIC_URL: ${PANOPTES_PUBLIC_URL:-http://127.0.0.1:58080}
+  PANOPTES_USAGE_ENABLED: ${PANOPTES_USAGE_ENABLED:-false}
+  PANOPTES_POSTHOG_HOST: ${PANOPTES_POSTHOG_HOST:-}
+  PANOPTES_POSTHOG_KEY: ${PANOPTES_POSTHOG_KEY:-}
+  PANOPTES_POSTHOG_FINGERPRINT: ${PANOPTES_POSTHOG_FINGERPRINT:-}
+  PANOPTES_USAGE_SECRET: ${PANOPTES_USAGE_SECRET:-}
+  PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE: ${PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE:-}
+
+services:
+  db:
+    image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+    user: postgres
+    restart: unless-stopped
+    ports:
+      - '127.0.0.1:${PANOPTES_DB_PORT:-55432}:5432'
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: ${PANOPTES_DB_NAME:-panoptes}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+
+  migrate:
+    <<: *desk-image
+    depends_on:
+      db:
+        condition: service_healthy
+    command: ['node', '/opt/desk/api/bin/migrate-main.js']
+    environment:
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${PANOPTES_DB_NAME:-panoptes}
+      PANOPTES_APP_DB_PASSWORD: ${PANOPTES_APP_DB_PASSWORD:?Set PANOPTES_APP_DB_PASSWORD in .env}
+
+  api:
+    <<: *runtime
+    environment:
+      <<: *common-settings
+      PANOPTES_BIND: 0.0.0.0
+      PANOPTES_PORT: '58080'
+      PANOPTES_SITE_DIR: /opt/desk/site
+      PANOPTES_CHATGPT_LOCAL_DIR: /var/lib/panoptes/plan
+    ports:
+      - '127.0.0.1:${PANOPTES_PORT:-58080}:58080'
+    volumes:
+      - plan:/var/lib/panoptes/plan
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          fetch('http://127.0.0.1:' + process.env.PANOPTES_PORT + '/healthz', { signal: AbortSignal.timeout(3000) })
+          .then(r => r.json()).then(r => process.exit(r.ok === true && r.migrations.length ? 0 : 1))
+          .catch(() => process.exit(1))
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  worker:
+    <<: *runtime
+    command: ['node', '/opt/desk/worker/bin/main.js']
+    environment:
+      <<: *common-settings
+      PANOPTES_WORKER_HEALTHCHECK: '1'
+      PANOPTES_DISCORD_WEBHOOK_URL: ${PANOPTES_DISCORD_WEBHOOK_URL:-}
+      PANOPTES_PROVIDER_GITHUB_REPOS: ${PANOPTES_PROVIDER_GITHUB_REPOS:-}
+      PANOPTES_PROVIDER_GITHUB_TOKEN: ${PANOPTES_PROVIDER_GITHUB_TOKEN:-}
+      PANOPTES_PROVIDER_NETLIFY_SITES: ${PANOPTES_PROVIDER_NETLIFY_SITES:-}
+      PANOPTES_PROVIDER_NETLIFY_TOKEN: ${PANOPTES_PROVIDER_NETLIFY_TOKEN:-}
+      PANOPTES_PROVIDER_SUPABASE_REFS: ${PANOPTES_PROVIDER_SUPABASE_REFS:-}
+      PANOPTES_PROVIDER_SUPABASE_TOKEN: ${PANOPTES_PROVIDER_SUPABASE_TOKEN:-}
+      PANOPTES_PROVIDER_CLOUDFLARE_ACCOUNT: ${PANOPTES_PROVIDER_CLOUDFLARE_ACCOUNT:-}
+      PANOPTES_PROVIDER_CLOUDFLARE_TOKEN: ${PANOPTES_PROVIDER_CLOUDFLARE_TOKEN:-}
+      PANOPTES_PROVIDER_STRIPE_KEY: ${PANOPTES_PROVIDER_STRIPE_KEY:-}
+      PANOPTES_PROVIDER_STRIPE_SCOPE: ${PANOPTES_PROVIDER_STRIPE_SCOPE:-}
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          const state = require('node:fs').statSync('/tmp/desk-worker-ready', { throwIfNoEntry: false });
+          process.exit(state && Date.now() - state.mtimeMs < 150000 ? 0 : 1)
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  scanner:
+    profiles: ['scanner']
+    image: ghcr.io/eventools-io/panoptes/scanner:${PANOPTES_IMAGE_TAG:-latest}
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=0700,uid=1000,gid=1000
+    stop_grace_period: 20s
+    restart: unless-stopped
+    cpus: 2
+    mem_limit: 2g
+    pids_limit: 256
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      db:
+        condition: service_healthy
+    environment:
+      PANOPTES_APP_DATABASE_URL: postgresql://panoptes_app:${PANOPTES_APP_DB_PASSWORD:?Set PANOPTES_APP_DB_PASSWORD in .env}@db:5432/${PANOPTES_DB_NAME:-panoptes}
+      PANOPTES_SCANNER_DATABASE_URL: ${PANOPTES_SCANNER_DATABASE_URL:-}
+      PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE: ${PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE:-}
+      PANOPTES_SCANNER_HEALTHCHECK: '1'
+      PANOPTES_SCANNER_SCRATCH_DIR: /var/lib/panoptes/scratch
+      # Every scanner engine starts off until explicitly enabled in .env or a host overlay.
+      PANOPTES_SCANNER_INVENTORY_ENABLED: ${PANOPTES_SCANNER_INVENTORY_ENABLED:-false}
+      PANOPTES_SCANNER_POSTURE_ENABLED: ${PANOPTES_SCANNER_POSTURE_ENABLED:-false}
+      PANOPTES_SCANNER_INTEL_ENABLED: ${PANOPTES_SCANNER_INTEL_ENABLED:-false}
+      PANOPTES_SCANNER_SUPPLY_ENABLED: ${PANOPTES_SCANNER_SUPPLY_ENABLED:-false}
+      PANOPTES_SCANNER_IMAGES_ENABLED: ${PANOPTES_SCANNER_IMAGES_ENABLED:-false}
+      PANOPTES_SCANNER_ADDRESSES_ENABLED: ${PANOPTES_SCANNER_ADDRESSES_ENABLED:-false}
+      PANOPTES_SCANNER_CODE_ENABLED: ${PANOPTES_SCANNER_CODE_ENABLED:-false}
+      PANOPTES_SCANNER_PULLS_ENABLED: ${PANOPTES_SCANNER_PULLS_ENABLED:-false}
+      PANOPTES_SCANNER_SURFACE_ENABLED: ${PANOPTES_SCANNER_SURFACE_ENABLED:-false}
+      PANOPTES_SCANNER_HOSTS_ENABLED: ${PANOPTES_SCANNER_HOSTS_ENABLED:-false}
+      PANOPTES_SCANNER_DISCOVERY_ENABLED: ${PANOPTES_SCANNER_DISCOVERY_ENABLED:-false}
+      PANOPTES_SCANNER_MONITOR_ENABLED: ${PANOPTES_SCANNER_MONITOR_ENABLED:-false}
+      PANOPTES_SCANNER_DEEP_AUDIT_ENABLED: ${PANOPTES_SCANNER_DEEP_AUDIT_ENABLED:-false}
+      PANOPTES_SCANNER_CIEM_ENABLED: ${PANOPTES_SCANNER_CIEM_ENABLED:-false}
+      PANOPTES_SCANNER_DSPM_ENABLED: ${PANOPTES_SCANNER_DSPM_ENABLED:-false}
+    volumes:
+      - scratch:/var/lib/panoptes/scratch
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          const state = require('node:fs').statSync('/tmp/desk-scanner-ready', { throwIfNoEntry: false });
+          process.exit(state && Date.now() - state.mtimeMs < 150000 ? 0 : 1)
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  database:
+  plan:
+    name: ${COMPOSE_PROJECT_NAME:-panoptes}-plan-${PANOPTES_DB_NAME:-panoptes}
+  scratch:

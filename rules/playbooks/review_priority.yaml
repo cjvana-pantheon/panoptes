@@ -1,0 +1,14 @@
+key: review_priority
+version: 1
+title: Accumulated open alerts review
+trigger: alert
+steps:
+  - kind: gather
+  - kind: checklist
+    tasks:
+      - Review the open alerts contributing to the score.
+      - Record whether multiple alerts refer to a single incident.
+  - kind: analysis
+  - kind: due
+    days: 2
+  - kind: notify

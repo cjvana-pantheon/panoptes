@@ -1,0 +1,20 @@
+key: 'large_reads'
+title: 'Bulk reading'
+description: 'At least six bulk reads by one account in 10 minutes.'
+severity: 'medium'
+events: { 'actions': ['bulk_read'], 'where': [{ 'field': 'outcome', 'equals': 'success' }] }
+match: { 'threshold': { 'window': '10m', 'group_by': ['identity'], 'count': 6 } }
+alert: { 'title': 'Bulk reading ({count} records)', 'subject': ['identity'] }
+tests:
+  [
+    {
+      'name': 'Review needed',
+      'expect': 'fire',
+      'events': [{ 'at': '0s', 'action': 'bulk_read', 'repeat': 6, 'every': '1m' }],
+    },
+    {
+      'name': 'Ordinary activity',
+      'expect': 'no_fire',
+      'events': [{ 'at': '0s', 'action': 'bulk_read', 'repeat': 5, 'every': '1m' }],
+    },
+  ]

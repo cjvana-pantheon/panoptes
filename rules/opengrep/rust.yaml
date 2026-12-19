@@ -1,0 +1,12 @@
+# The platform's opengrep rules for Rust. An unsafe block is not a fault in itself: the code scan
+# counts them per file in its result (COUNT_ONLY_RULES in apps/worker/src/code/scan.ts) and files
+# nothing, so a change in the count shows where to look.
+rules:
+  - id: panoptes-rust-unsafe-block
+    languages: [rust]
+    severity: INFO
+    message: An unsafe block, where the compiler no longer checks memory safety.
+    pattern: unsafe { ... }
+    metadata:
+      cwe: 'CWE-119'
+      remediation: Keep unsafe blocks small, with a comment saying why each is sound.

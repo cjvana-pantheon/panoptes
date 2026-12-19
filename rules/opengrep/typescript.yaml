@@ -1,0 +1,529 @@
+# The platform's opengrep rules for TypeScript and JavaScript. Each rule id is the finding's rule
+# (as `opengrep:<id>`), so an id never changes once a finding uses it. Kept small and high-signal:
+# each pattern names a call that is unsafe on its own, not a style.
+rules:
+  - id: panoptes-ts-eval
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      Text that is not a constant is run as code with eval or the Function constructor. If any
+      part of it can come from a request, a file or a database row, it runs with this process's
+      rights.
+    # Only code built from something other than constants: eval of a string literal, a template
+    # literal without a value in it or a constant does not match, and neither does a Function
+    # constructor whose every argument (the parameter names as well as the body, which can both
+    # carry code) is one, up to six arguments. Timers given a string are not judged. Hits in test,
+    # fixture, example and docs trees are counted, not filed (SHIPPED_ONLY_RULES in
+    # apps/worker/src/code/scan.ts).
+    patterns:
+      - pattern-either:
+          - pattern: eval($CODE)
+          - pattern: new Function(...)
+          - pattern: Function(...)
+      - pattern-not: eval("...")
+      - pattern-not: new Function()
+      - pattern-not: Function()
+      - pattern-not: new Function("...")
+      - pattern-not: Function("...")
+      - pattern-not: new Function("...", "...")
+      - pattern-not: Function("...", "...")
+      - pattern-not: new Function("...", "...", "...")
+      - pattern-not: Function("...", "...", "...")
+      - pattern-not: new Function("...", "...", "...", "...")
+      - pattern-not: Function("...", "...", "...", "...")
+      - pattern-not: new Function("...", "...", "...", "...", "...")
+      - pattern-not: Function("...", "...", "...", "...", "...")
+      - pattern-not: new Function("...", "...", "...", "...", "...", "...")
+      - pattern-not: Function("...", "...", "...", "...", "...", "...")
+    metadata:
+      cwe: 'CWE-95'
+      remediation: Parse the data instead (JSON.parse, a lookup table); never run built text.
+
+  - id: panoptes-ts-exec-interpolated
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      A shell command is built from a template literal with a value in it and run through a shell
+      (child_process exec). A value with shell syntax in it runs commands of its own.
+    patterns:
+      - pattern-either:
+          - pattern: exec(`...${$X}...`, ...)
+          - pattern: execSync(`...${$X}...`, ...)
+          - pattern: $CP.exec(`...${$X}...`, ...)
+          - pattern: $CP.execSync(`...${$X}...`, ...)
+    metadata:
+      cwe: 'CWE-78'
+      remediation: Use execFile or spawn with the arguments as an array, and no shell.
+
+  - id: panoptes-ts-spawn-shell-true
+    languages: [typescript, javascript]
+    severity: WARNING
+    message: >-
+      A child process is started with shell: true, so its command line goes through a shell and
+      any value in it is read as shell syntax.
+    pattern-either:
+      - pattern: 'spawn($CMD, $ARGS, {..., shell: true, ...})'
+      - pattern: 'spawnSync($CMD, $ARGS, {..., shell: true, ...})'
+      - pattern: 'execFile($CMD, $ARGS, {..., shell: true, ...}, ...)'
+      - pattern: '$CP.spawn($CMD, $ARGS, {..., shell: true, ...})'
+      - pattern: '$CP.spawnSync($CMD, $ARGS, {..., shell: true, ...})'
+      - pattern: '$CP.execFile($CMD, $ARGS, {..., shell: true, ...}, ...)'
+    metadata:
+      cwe: 'CWE-78'
+      remediation: Drop shell true and pass the program and its arguments separately.
+
+  - id: panoptes-ts-tls-verification-off
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      TLS certificate checks are turned off, so any machine on the path can read and change the
+      traffic.
+    pattern-either:
+      - pattern: '{..., rejectUnauthorized: false, ...}'
+      - pattern: process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0"
+      - pattern: process.env["NODE_TLS_REJECT_UNAUTHORIZED"] = "0"
+    metadata:
+      cwe: 'CWE-295'
+      remediation: Keep certificate checks on; trust a private CA with the ca option instead.
+
+  - id: panoptes-ts-inner-html-variable
+    languages: [typescript, javascript]
+    severity: WARNING
+    message: >-
+      HTML from a variable is put into the page with dangerouslySetInnerHTML. Text that reaches it
+      from a user or a stored row can run script in the page.
+    patterns:
+      - pattern: '{__html: $HTML}'
+      - pattern-not: '{__html: "..."}'
+      - pattern-not: '{__html: DOMPurify.sanitize(...)}'
+      - pattern-not: '{__html: $PURIFY.sanitize(...)}'
+      - pattern-not: '{__html: sanitizeHtml(...)}'
+    metadata:
+      cwe: 'CWE-79'
+      remediation: Render text as React children, or sanitise the HTML with a vetted sanitiser.
+      # Marks in the code naming these ids apply to this rule (apps/worker/src/code/marks.ts).
+      mark_ids: [AIK_react-dangerouslysetinnerhtml, react-dangerouslysetinnerhtml]
+
+  # The rules below follow outside input to a sink (opengrep taint mode, within one function). A
+  # source is a request (req, request, c.req, ctx.request, event: its query, params, body, headers,
+  # url and JSON or form body), an Electron main-process IPC handler's arguments, or, in browser
+  # code, the address bar, browser storage or a network answer.
+
+  - id: panoptes-ts-path-from-request
+    mode: taint
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      A file is read, written or removed at a path built from request or IPC input. A value with
+      ../ in it, or an absolute path, reaches files outside the folder the code means.
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: $REQ.query
+              - pattern: $REQ.params
+              - pattern: $REQ.body
+              - pattern: $REQ.headers
+              - pattern: $REQ.url
+              - pattern: $REQ.param(...)
+              - pattern: $REQ.json()
+              - pattern: $REQ.formData()
+              - pattern: $REQ.text()
+              - pattern: $REQ.queryStringParameters
+              - pattern: $REQ.pathParameters
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(req|request|c\.req|ctx\.req|ctx\.request|event)$
+      - patterns:
+          - pattern-either:
+              - pattern-inside: 'ipcMain.handle($CH, ($E, ..., $ARG, ...) => { ... })'
+              - pattern-inside: 'ipcMain.handle($CH, async ($E, ..., $ARG, ...) => { ... })'
+              - pattern-inside: 'ipcMain.on($CH, ($E, ..., $ARG, ...) => { ... })'
+              - pattern-inside: 'ipcMain.on($CH, async ($E, ..., $ARG, ...) => { ... })'
+          - pattern: $ARG
+    pattern-sanitizers:
+      - pattern: path.basename(...)
+      - pattern: basename(...)
+      - pattern: Number(...)
+      - pattern: parseInt(...)
+      - pattern: encodeURIComponent(...)
+      - patterns:
+          - pattern: $X.replace($RE, ...)
+          - metavariable-regex:
+              metavariable: $RE
+              regex: ^/\[\^
+      - by-side-effect: true
+        patterns:
+          - pattern: $F($X, ...)
+          - metavariable-regex:
+              metavariable: $F
+              regex: (?i)^(.*\.)?(is|assert|ensure|check|validate|verify)\w*$
+          - focus-metavariable: $X
+      - by-side-effect: true
+        patterns:
+          - pattern-either:
+              - pattern: $X.startsWith(...)
+              - pattern: $X.includes(...)
+              - pattern: $RE.test($X)
+          - focus-metavariable: $X
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: fs.$F($P, ...)
+              - pattern: fs.promises.$F($P, ...)
+              - pattern: fsp.$F($P, ...)
+              - pattern: $F($P, ...)
+          - metavariable-regex:
+              metavariable: $F
+              regex: ^(readFile|readFileSync|writeFile|writeFileSync|appendFile|appendFileSync|createReadStream|createWriteStream|open|openSync|unlink|unlinkSync|rm|rmSync|rmdir|readdir|readdirSync|mkdir|mkdirSync|copyFile|copyFileSync|rename|renameSync|cp|cpSync|symlink|truncate)$
+          - focus-metavariable: $P
+      - patterns:
+          - pattern: Deno.$F($P, ...)
+          - metavariable-regex:
+              metavariable: $F
+              regex: ^(readFile|readFileSync|readTextFile|readTextFileSync|writeFile|writeFileSync|writeTextFile|writeTextFileSync|open|openSync|remove|removeSync|readDir|readDirSync|mkdir|mkdirSync|copyFile|rename|create)$
+          - focus-metavariable: $P
+      - patterns:
+          - pattern-either:
+              - pattern: $RES.sendFile($P, ...)
+              - pattern: $RES.download($P, ...)
+          - focus-metavariable: $P
+    metadata:
+      cwe: 'CWE-22'
+      remediation: >-
+        Take only a file name (path.basename) or an id the code maps to a path, or resolve the path
+        and check that it is still under the intended folder before using it.
+      mark_ids: [AIK_ts_generic_path_traversal, path-join-resolve-traversal]
+
+  - id: panoptes-ts-storage-path-from-request
+    mode: taint
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      A Supabase Storage object path comes from request input. A caller can name another user's
+      object, or a path outside the folder the code means, and read, replace or remove it with the
+      function's rights.
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: $REQ.query
+              - pattern: $REQ.params
+              - pattern: $REQ.body
+              - pattern: $REQ.headers
+              - pattern: $REQ.url
+              - pattern: $REQ.param(...)
+              - pattern: $REQ.json()
+              - pattern: $REQ.formData()
+              - pattern: $REQ.text()
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(req|request|c\.req|ctx\.req|ctx\.request|event)$
+    pattern-sanitizers:
+      - pattern: Number(...)
+      - pattern: parseInt(...)
+      - patterns:
+          - pattern: $X.replace($RE, ...)
+          - metavariable-regex:
+              metavariable: $RE
+              regex: ^/\[\^
+      - by-side-effect: true
+        patterns:
+          - pattern: $F($X, ...)
+          - metavariable-regex:
+              metavariable: $F
+              regex: (?i)^(.*\.)?(is|assert|ensure|check|validate|verify)\w*$
+          - focus-metavariable: $X
+      - by-side-effect: true
+        patterns:
+          - pattern-either:
+              - pattern: $X.startsWith(...)
+              - pattern: $RE.test($X)
+          - focus-metavariable: $X
+    pattern-sinks:
+      - patterns:
+          - pattern: $SB.storage.from($B).$M($P, ...)
+          - metavariable-regex:
+              metavariable: $M
+              regex: ^(upload|update|download|remove|move|copy|list|createSignedUrl|createSignedUrls|createSignedUploadUrl|uploadToSignedUrl|getPublicUrl)$
+          - focus-metavariable: $P
+    metadata:
+      cwe: 'CWE-22'
+      remediation: >-
+        Build the object path from values the function checked (the caller's own id, a UUID it
+        validated, a slug with an allowed character set), never from the request as it came.
+      mark_ids: [AIK_supabase_sdk_storage_path_traversal]
+
+  # A value from a request compared with ===, == or their negations to a value named as a secret,
+  # token, signature, password, HMAC or API key: a check a remote caller can time. A comparison of
+  # two stored values, a flag, a length, a constant or a digest is not followed. (The first version
+  # judged every comparison by name and produced high noise on browser code, nearly all browser
+  # state guards, flags and stored keys.)
+  - id: panoptes-ts-secret-compare
+    mode: taint
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      A secret, token, signature or password from a request is compared with === or ==, which stops
+      at the first character that differs. A caller who can time the answer can learn the value a
+      character at a time.
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: $REQ.query
+              - pattern: $REQ.params
+              - pattern: $REQ.body
+              - pattern: $REQ.headers
+              - pattern: $REQ.cookies
+              - pattern: $REQ.url
+              - pattern: $REQ.param(...)
+              - pattern: $REQ.header(...)
+              - pattern: $REQ.json()
+              - pattern: $REQ.formData()
+              - pattern: $REQ.text()
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(req|request|c\.req|ctx\.req|ctx\.request|event)$
+    pattern-sanitizers:
+      - pattern: $H.digest(...)
+      - pattern: crypto.subtle.digest(...)
+      - patterns:
+          - pattern: $F(...)
+          - metavariable-regex:
+              metavariable: $F
+              regex: (?i)^(.*\.)?\w*(hash|digest|hmac|sha256|sha1|sha512)\w*$
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $A === $B
+              - pattern: $A == $B
+              - pattern: $A !== $B
+              - pattern: $A != $B
+          # The other side is named for a secret; a string literal (an action name such as
+          # 'get_token') is a value, not a stored secret.
+          - metavariable-regex:
+              metavariable: $B
+              regex: (?i)^(?!['"`]).*(secret|token|signature|password|passwd|hmac|api_?key)['"]?\]?$
+          - focus-metavariable: $A
+      - patterns:
+          - pattern-either:
+              - pattern: $A === $B
+              - pattern: $A == $B
+              - pattern: $A !== $B
+              - pattern: $A != $B
+          - metavariable-regex:
+              metavariable: $A
+              regex: (?i)^(?!['"`]).*(secret|token|signature|password|passwd|hmac|api_?key)['"]?\]?$
+          - focus-metavariable: $B
+    metadata:
+      cwe: 'CWE-208'
+      remediation: >-
+        Compare with crypto.timingSafeEqual on equal-length buffers (or compare digests of both
+        values), never with === on the values themselves.
+      mark_ids: [AIK_ts_node_timing_attack]
+
+  - id: panoptes-ts-location-from-untrusted
+    mode: taint
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      The page is sent to an address that came from the address bar, browser storage or a network
+      answer, with no check of its scheme or origin. A link can carry javascript: (which runs in
+      the page) or send the user to another site.
+    pattern-sources:
+      - pattern: location.search
+      - pattern: location.hash
+      - pattern: window.location.search
+      - pattern: window.location.hash
+      - pattern: document.location.search
+      - pattern: document.location.hash
+      - pattern: document.referrer
+      - pattern: localStorage.getItem(...)
+      - pattern: sessionStorage.getItem(...)
+      - pattern: window.localStorage.getItem(...)
+      - pattern: window.sessionStorage.getItem(...)
+      # The whole address: a search parameter read from it (new URL(...).searchParams) follows.
+      - pattern: window.location.href
+      - pattern: document.location.href
+      - pattern: document.URL
+      - pattern: useSearchParams()
+      - pattern: $RESPONSE.json()
+    pattern-sanitizers:
+      - by-side-effect: true
+        patterns:
+          - pattern-either:
+              - pattern: $X.startsWith(...)
+              - pattern: $RE.test($X)
+              - pattern: $X.protocol
+              - pattern: $X.origin
+              - pattern: $X.host
+              - pattern: $X.hostname
+          - focus-metavariable: $X
+      - patterns:
+          - pattern: $F(...)
+          - metavariable-regex:
+              metavariable: $F
+              regex: (?i)^(.*\.)?\w*(safe|sanitiz|valid|allow|internal|relative)\w*$
+      - by-side-effect: true
+        patterns:
+          - pattern: $F($X, ...)
+          - metavariable-regex:
+              metavariable: $F
+              regex: (?i)^(.*\.)?(is|assert|ensure|check|validate|verify)\w*$
+          - focus-metavariable: $X
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              # Not a bare `location = ...`: in a module that is a local variable as often as not.
+              - pattern: window.location = $U
+              - pattern: document.location = $U
+              - pattern: window.location.href = $U
+              - pattern: location.href = $U
+              - pattern: document.location.href = $U
+              - pattern: window.location.assign($U)
+              - pattern: location.assign($U)
+              - pattern: window.location.replace($U)
+              - pattern: location.replace($U)
+              - pattern: window.open($U, ...)
+          - focus-metavariable: $U
+    metadata:
+      cwe: 'CWE-601'
+      remediation: >-
+        Accept only a path on this site (starts with one / and not //) or parse it with new URL and
+        check its protocol and origin before navigating.
+      mark_ids: [AIK_js_xss_location, js-open-redirect-from-function]
+
+  - id: panoptes-ts-ssrf
+    mode: taint
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      A server-side request goes to an address taken from the request. A caller can make the
+      server fetch an internal address, the cloud metadata service or another site, with the
+      server's network position and credentials.
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: $REQ.query
+              - pattern: $REQ.params
+              - pattern: $REQ.body
+              - pattern: $REQ.headers
+              - pattern: $REQ.url
+              - pattern: $REQ.param(...)
+              - pattern: $REQ.json()
+              - pattern: $REQ.formData()
+              - pattern: $REQ.text()
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(req|request|c\.req|ctx\.req|ctx\.request|event)$
+    pattern-sanitizers:
+      - by-side-effect: true
+        patterns:
+          - pattern-either:
+              - pattern: $X.host
+              - pattern: $X.hostname
+              - pattern: $X.origin
+              - pattern: $X.startsWith(...)
+              - pattern: $RE.test($X)
+          - focus-metavariable: $X
+      - by-side-effect: true
+        patterns:
+          - pattern: $F($X, ...)
+          - metavariable-regex:
+              metavariable: $F
+              regex: (?i)^(.*\.)?(is|assert|ensure|check|validate|verify)\w*$
+          - focus-metavariable: $X
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: fetch($U, ...)
+              - pattern: axios($U, ...)
+              - pattern: axios.$M($U, ...)
+              - pattern: got($U, ...)
+              - pattern: got.$M($U, ...)
+              - pattern: ky($U, ...)
+              - pattern: http.get($U, ...)
+              - pattern: http.request($U, ...)
+              - pattern: https.get($U, ...)
+              - pattern: https.request($U, ...)
+          # A template or a concatenation that starts with text of its own fixes the scheme and
+          # host; only an address the input can begin is followed.
+          - pattern-not: fetch(`...`, ...)
+          - pattern-not: fetch("..." + $Y, ...)
+          # A request's own address is where it is going, not where it came from.
+          - pattern-not: fetch($X.url, ...)
+          - pattern-not: axios.$M(`...`, ...)
+          - pattern-not: axios.$M("..." + $Y, ...)
+          - focus-metavariable: $U
+    metadata:
+      cwe: 'CWE-918'
+      remediation: >-
+        Fetch only addresses the code builds from a fixed origin, or parse the address and check
+        its host against an allow list before the request.
+      mark_ids: [AIK_js_ssrf]
+
+  - id: panoptes-ts-insecure-websocket
+    languages: [typescript, javascript]
+    severity: WARNING
+    message: >-
+      A WebSocket is opened over plain ws://, so the traffic (session tokens included) can be read
+      and changed on the way. Only loopback addresses are left out.
+    # opengrep's metavariable-regex is anchored at the start of the text, like a match.
+    pattern-either:
+      - patterns:
+          - pattern: new WebSocket("$URL", ...)
+          - metavariable-regex:
+              metavariable: $URL
+              regex: ^ws://(?!(localhost|127\.0\.0\.1|\[::1\])([:/]|$))
+      - patterns:
+          - pattern: new WebSocket($ARG, ...)
+          - metavariable-regex:
+              metavariable: $ARG
+              regex: ^`ws://(?!(localhost|127\.0\.0\.1|\[::1\])([:/]|$))
+    metadata:
+      cwe: 'CWE-319'
+      remediation: Use wss:// for every socket that leaves the machine.
+      mark_ids: [detect-insecure-websocket]
+
+  - id: panoptes-ts-sql-built
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      SQL text is built with a template literal or concatenation and then run. A value with SQL in
+      it changes the statement.
+    patterns:
+      - pattern-either:
+          - pattern: $DB.$M($SQL, ...)
+          - patterns:
+              - pattern-either:
+                  - pattern-inside: |
+                      const $Q = $SQL;
+                      ...
+                  - pattern-inside: |
+                      let $Q = $SQL;
+                      ...
+                  - pattern-inside: |
+                      $Q = $SQL;
+                      ...
+              - pattern: $DB.$M($Q, ...)
+      - metavariable-regex:
+          metavariable: $M
+          regex: ^(query|execute|exec|raw|unsafe|\$queryRawUnsafe|\$executeRawUnsafe)$
+      - metavariable-pattern:
+          metavariable: $SQL
+          patterns:
+            - pattern-either:
+                - pattern: '`...${$X}...`'
+                - pattern: $A + $B
+      - metavariable-regex:
+          metavariable: $SQL
+          regex: (?is)^.*\b(select\b.*\bfrom|insert\s+into|update\b.*\bset|delete\s+from|create\s+table|drop\s+table|alter\s+table|pragma)\b
+      # Not a template whose every value is a CONSTANT_CASE name (a schema version, a table name
+      # constant): nothing outside the code reaches it.
+      - metavariable-regex:
+          metavariable: $SQL
+          regex: (?s)^(?!`(?:[^`$]|\$(?!\{)|\$\{\s*[A-Z][A-Z0-9_]*\s*\})*`$)
+    metadata:
+      cwe: 'CWE-89'
+      remediation: >-
+        Pass values as bound parameters ($1, ?) or use a tagged sql template that binds them; never
+        put a value into the SQL text.
+      mark_ids: [AIK_ts_sql_injection_template_literal, AIK_node_sqli_injection]

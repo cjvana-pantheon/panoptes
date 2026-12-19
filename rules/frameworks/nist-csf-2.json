@@ -1,0 +1,309 @@
+{
+  "id": "nist_csf_2",
+  "name": "NIST Cybersecurity Framework 2.0",
+  "version": "2.0",
+  "url": "https://nvlpubs.nist.gov/nistpubs/CSWP/NIST.CSWP.29.pdf",
+  "description": "NIST CSF 2.0 six-function taxonomy (Govern, Identify, Protect, Detect, Respond, Recover) aligned with existing Panoptes desk controls and cloud, PQC, AI/MCP, and PTaaS telemetry.",
+  "controls": [
+    {
+      "id": "GV.OC-03",
+      "title": "Legal, regulatory, and contractual cybersecurity requirements",
+      "category": "GV Govern",
+      "description": "Compliance controls, SLAs, and audit evidence packages are tracked continuously.",
+      "desk_control_id": "ID.RA-06",
+      "evidence_types": ["desk_control"],
+      "mappings": []
+    },
+    {
+      "id": "GV.RM-01",
+      "title": "Risk management objectives and tolerance thresholds",
+      "category": "GV Govern",
+      "description": "Severity SLAs and CTEM risk prioritization align remediation effort with business impact.",
+      "desk_control_id": "ID.RA-06",
+      "evidence_types": ["desk_control", "findings"],
+      "mappings": [{ "rule_prefix": "pentest:", "finding_source": "pentest" }]
+    },
+    {
+      "id": "GV.RR-02",
+      "title": "Roles, responsibilities, and authorities established and enforced",
+      "category": "GV Govern",
+      "description": "Control owners, finding assignees, and cloud/Kubernetes RBAC permissions are explicitly managed.",
+      "desk_control_id": "DE.CM-09",
+      "evidence_types": ["findings", "posture_checks"],
+      "posture_engines": ["cspm", "kspm"],
+      "mappings": [
+        { "rule_prefix": "kspm:rbac", "finding_source": "cloud_posture" },
+        { "rule_prefix": "cspm:aws:iam", "finding_source": "cloud_posture" }
+      ]
+    },
+    {
+      "id": "GV.SC-07",
+      "title": "Supplier and third-party software supply chain risks assessed",
+      "category": "GV Govern",
+      "description": "SBOM snapshots, lockfile advisories, GitHub Actions pins, and release feeds track supply-chain risk.",
+      "desk_control_id": "CM-8",
+      "evidence_types": ["sbom", "findings"],
+      "mappings": [
+        { "rule_prefix": "supply:", "finding_source": null },
+        { "rule_prefix": "zizmor:", "finding_source": null },
+        { "rule_prefix": "desktop_feeds:", "finding_source": null }
+      ]
+    },
+    {
+      "id": "ID.AM-01",
+      "title": "Inventories of hardware, cloud instances, and hosts managed",
+      "category": "ID Identify",
+      "description": "Cloud VMs, Kubernetes clusters, and authorized Linux hosts are continuously discovered and inventoried.",
+      "desk_control_id": "ID.AM-02",
+      "evidence_types": ["posture_checks", "findings"],
+      "posture_engines": ["cspm", "kspm", "host_cis"],
+      "mappings": [
+        { "rule_prefix": "cspm:", "finding_source": "cloud_posture" },
+        { "rule_prefix": "host_cis:", "finding_source": "cloud_posture" }
+      ]
+    },
+    {
+      "id": "ID.AM-02",
+      "title": "Inventories of software, services, and components maintained",
+      "category": "ID Identify",
+      "description": "Application repositories, CycloneDX/SPDX SBOMs, CBOMs, and AI/MCP inventories are kept current.",
+      "desk_control_id": "ID.AM-02",
+      "evidence_types": ["sbom", "pqc_assets", "desk_control", "findings"],
+      "mappings": [
+        { "rule_prefix": "inventory:", "finding_source": "posture" },
+        { "rule_prefix": "discovery:", "finding_source": "posture" }
+      ]
+    },
+    {
+      "id": "ID.AM-07",
+      "title": "Inventories of sensitive data and corresponding metadata maintained",
+      "category": "ID Identify",
+      "description": "PII, financial, and credential data stores are classified and tracked for exposure.",
+      "desk_control_id": "ID.AM-02",
+      "evidence_types": ["findings"],
+      "mappings": [{ "rule_prefix": "dspm:", "finding_source": "posture" }]
+    },
+    {
+      "id": "ID.RA-01",
+      "title": "Vulnerabilities in assets identified, validated, and recorded",
+      "category": "ID Identify",
+      "description": "Multi-engine SAST, SCA, container, IaC, passive surface, and pentest findings are consolidated.",
+      "desk_control_id": "SI-2",
+      "evidence_types": ["findings"],
+      "mappings": [
+        { "rule_prefix": "opengrep:", "finding_source": null },
+        { "rule_prefix": "intel:", "finding_source": null },
+        { "rule_prefix": "osv:", "finding_source": null },
+        { "rule_prefix": "trivy_vuln:", "finding_source": null },
+        { "rule_prefix": "dependabot:", "finding_source": null }
+      ]
+    },
+    {
+      "id": "ID.RA-03",
+      "title": "Internal and external threats identified and documented",
+      "category": "ID Identify",
+      "description": "Defensive STRIDE threat models and attack-path analyses identify threats to crown-jewel assets.",
+      "desk_control_id": "ID.RA-06",
+      "evidence_types": ["findings", "posture_checks"],
+      "posture_engines": ["owasp_llm_mcp"],
+      "mappings": [
+        { "rule_prefix": "deep_audit:", "finding_source": null },
+        { "rule_prefix": "owasp_llm:", "finding_source": "posture" }
+      ]
+    },
+    {
+      "id": "ID.RA-06",
+      "title": "Risk responses chosen, prioritized, planned, tracked, and communicated",
+      "category": "ID Identify",
+      "description": "Remediation decisions, SLAs, and proof-of-fix retests track risk responses to completion.",
+      "desk_control_id": "ID.RA-06",
+      "evidence_types": ["findings", "desk_control"],
+      "mappings": [{ "rule_prefix": "pentest:", "finding_source": "pentest" }]
+    },
+    {
+      "id": "PR.AA-01",
+      "title": "Identities and credentials for authorized users and services managed",
+      "category": "PR Protect",
+      "description": "Secret scanning, auth drift checks, and credential hygiene protect accounts and API keys.",
+      "desk_control_id": "ID.RA-06",
+      "evidence_types": ["findings", "detections"],
+      "detection_keys": ["agent_key_anomaly_burst", "member_changes"],
+      "mappings": [
+        { "rule_prefix": "gitleaks:", "finding_source": null },
+        { "rule_prefix": "kingfisher:", "finding_source": null },
+        { "rule_prefix": "trivy_secret:", "finding_source": null },
+        { "rule_prefix": "hosted_drift:supabase_auth", "finding_source": "posture" },
+        { "rule_prefix": "hosted_drift:cloudflare_access", "finding_source": "posture" }
+      ]
+    },
+    {
+      "id": "PR.AA-05",
+      "title": "Access permissions, entitlements, and authorizations managed by least privilege",
+      "category": "PR Protect",
+      "description": "CIEM database/function permissions, MCP tool scopes, and cloud IAM policies enforce least privilege.",
+      "desk_control_id": "DE.CM-09",
+      "evidence_types": ["findings", "posture_checks"],
+      "posture_engines": ["cspm", "kspm", "owasp_llm_mcp"],
+      "mappings": [
+        { "rule_prefix": "ciem:", "finding_source": "posture" },
+        { "rule_prefix": "probe:", "finding_source": "posture" },
+        { "rule_prefix": "mcp_guard:", "finding_source": "posture" }
+      ]
+    },
+    {
+      "id": "PR.DS-01",
+      "title": "Data-at-rest confidentiality, integrity, and cryptographic protection",
+      "category": "PR Protect",
+      "description": "Sensitive storage buckets, databases, and codebase cryptography enforce encryption and PQC migration.",
+      "desk_control_id": "SC-28",
+      "evidence_types": ["findings", "pqc_assets", "posture_checks"],
+      "posture_engines": ["cspm"],
+      "mappings": [
+        { "rule_prefix": "dspm:", "finding_source": "posture" },
+        { "rule_prefix": "pqc:", "finding_source": "pqc" }
+      ]
+    },
+    {
+      "id": "PR.DS-02",
+      "title": "Data-in-transit confidentiality, integrity, and hybrid PQC TLS readiness",
+      "category": "PR Protect",
+      "description": "Public endpoints enforce TLS 1.3, modern certificates, webhook verification, and hybrid ML-KEM readiness.",
+      "desk_control_id": null,
+      "evidence_types": ["pqc_tls", "findings"],
+      "mappings": [
+        { "rule_prefix": "pqc_tls:", "finding_source": "pqc" },
+        { "rule_prefix": "hosted_drift:stripe_webhooks", "finding_source": "posture" },
+        { "rule_prefix": "surface:", "finding_source": null }
+      ]
+    },
+    {
+      "id": "PR.PS-01",
+      "title": "Configuration management practices established and applied",
+      "category": "PR Protect",
+      "description": "IaC templates, container configs, host CIS baselines, and repository branch protections are enforced.",
+      "desk_control_id": "CM-8",
+      "evidence_types": ["findings", "posture_checks"],
+      "posture_engines": ["trivy_config", "kspm", "host_cis"],
+      "mappings": [
+        { "rule_prefix": "trivy_config:", "finding_source": null },
+        { "rule_prefix": "github:", "finding_source": "posture" },
+        { "rule_prefix": "hosted_drift:", "finding_source": "posture" },
+        { "rule_prefix": "drift:", "finding_source": null }
+      ]
+    },
+    {
+      "id": "PR.PS-02",
+      "title": "Software maintained, replaced, and removed commensurate with risk",
+      "category": "PR Protect",
+      "description": "Outdated dependencies and end-of-life runtimes are tracked and replaced.",
+      "desk_control_id": "SI-2",
+      "evidence_types": ["findings"],
+      "mappings": [
+        { "rule_prefix": "eol:", "finding_source": null },
+        { "rule_prefix": "dependabot:", "finding_source": null }
+      ]
+    },
+    {
+      "id": "PR.PS-04",
+      "title": "Log records generated and made available for continuous monitoring",
+      "category": "PR Protect",
+      "description": "Activity logs, retention windows, and webhook delivery telemetry are kept available.",
+      "desk_control_id": "PR.PS-04",
+      "evidence_types": ["desk_control", "detections"],
+      "detection_keys": ["webhook_failure_burst"],
+      "mappings": [
+        { "rule_prefix": "detection:webhook_failure_burst", "finding_source": "detection" }
+      ]
+    },
+    {
+      "id": "PR.PS-06",
+      "title": "Secure software development practices integrated into lifecycle",
+      "category": "PR Protect",
+      "description": "SAST, CI workflow security linting, and AI guardrail audits run across code changes.",
+      "desk_control_id": "ID.RA-06",
+      "evidence_types": ["findings", "posture_checks"],
+      "posture_engines": ["owasp_llm_mcp"],
+      "mappings": [
+        { "rule_prefix": "opengrep:", "finding_source": "scanner" },
+        { "rule_prefix": "panoptes:", "finding_source": "scanner" },
+        { "rule_prefix": "actionlint:", "finding_source": null }
+      ]
+    },
+    {
+      "id": "DE.CM-01",
+      "title": "Networks and network services monitored for adverse events",
+      "category": "DE Detect",
+      "description": "Public domains, passive surface checks, and cloud network boundaries are continuously observed.",
+      "desk_control_id": "CA-7",
+      "evidence_types": ["findings", "posture_checks"],
+      "posture_engines": ["cspm"],
+      "mappings": [
+        { "rule_prefix": "crawl:", "finding_source": "posture" },
+        { "rule_prefix": "nuclei_passive:", "finding_source": null }
+      ]
+    },
+    {
+      "id": "DE.CM-09",
+      "title": "Computing hardware and software runtime monitoring",
+      "category": "DE Detect",
+      "description": "Application detection rules and cloud/K8s posture checks monitor runtime activity and drift.",
+      "desk_control_id": "DE.CM-09",
+      "evidence_types": ["detections", "findings", "posture_checks"],
+      "posture_engines": ["cspm", "kspm", "host_cis"],
+      "detection_keys": [
+        "repeated_exports",
+        "role_then_export",
+        "deployment_frequency",
+        "membership_loss",
+        "large_reads",
+        "live_catalog_posture_drift",
+        "rapid_deletions",
+        "share_token_probing",
+        "sharing_volume",
+        "unfamiliar_region"
+      ],
+      "mappings": [
+        { "rule_prefix": "cspm:", "finding_source": "cloud_posture" },
+        { "rule_prefix": "kspm:", "finding_source": "cloud_posture" },
+        { "rule_prefix": "detection:", "finding_source": "detection" }
+      ]
+    },
+    {
+      "id": "DE.AE-02",
+      "title": "Potentially adverse events analyzed to better understand associated activities",
+      "category": "DE Detect",
+      "description": "Correlated behavioral alerts and review priorities surface multi-step attack patterns.",
+      "desk_control_id": "CA-7",
+      "evidence_types": ["detections"],
+      "detection_keys": ["review_priority", "role_then_export", "cron_job_modified"],
+      "mappings": [{ "rule_prefix": "detection:review_priority", "finding_source": "detection" }]
+    },
+    {
+      "id": "RS.MA-02",
+      "title": "Incident reports triaged and validated",
+      "category": "RS Respond",
+      "description": "Incoming alerts and cases are triaged with structured verdicts and timelines.",
+      "desk_control_id": "RS.MA-02",
+      "evidence_types": ["desk_control"],
+      "mappings": []
+    },
+    {
+      "id": "RS.MI-01",
+      "title": "Incidents contained through approved defensive actions",
+      "category": "RS Respond",
+      "description": "Human-approved containment playbooks and finding remediation workflows limit incident impact.",
+      "desk_control_id": "IR-4",
+      "evidence_types": ["desk_control"],
+      "mappings": []
+    },
+    {
+      "id": "RC.RP-03",
+      "title": "Integrity of backups and restoration assets verified before recovery",
+      "category": "RC Recover",
+      "description": "Verified backup archives and restoration drills validate recovery readiness.",
+      "desk_control_id": "RC.RP-03",
+      "evidence_types": ["desk_control"],
+      "mappings": []
+    }
+  ]
+}

@@ -1,0 +1,252 @@
+{
+  "id": "cis",
+  "name": "CIS Critical Security Controls v8.1",
+  "version": "8.1",
+  "url": "https://www.cisecurity.org/controls/v8-1",
+  "description": "CIS Critical Security Controls v8.1 (Controls 1-18) plus Cloud, Kubernetes, and Host CIS posture benchmarks mapped to Panoptes inventory, scanning, posture, and detection telemetry.",
+  "controls": [
+    {
+      "id": "CIS-1",
+      "title": "Inventory and control of enterprise assets",
+      "category": "Inventory and Control",
+      "description": "Active inventory of cloud instances, Kubernetes clusters, hosts, and domains.",
+      "desk_control_id": "ID.AM-02",
+      "evidence_types": ["posture_checks", "findings", "desk_control"],
+      "posture_engines": ["cspm", "kspm", "host_cis"],
+      "mappings": [{ "rule_prefix": "discovery:", "finding_source": "posture" }]
+    },
+    {
+      "id": "CIS-2",
+      "title": "Inventory and control of software assets",
+      "category": "Inventory and Control",
+      "description": "Repositories, packages, container images, SBOMs, and AI/MCP tools are tracked.",
+      "desk_control_id": "CM-8",
+      "evidence_types": ["sbom", "findings", "desk_control"],
+      "mappings": [
+        { "rule_prefix": "eol:", "finding_source": null },
+        { "rule_prefix": "supply:", "finding_source": null }
+      ]
+    },
+    {
+      "id": "CIS-3",
+      "title": "Data protection",
+      "category": "Data Protection",
+      "description": "Data classification, encryption, PQC readiness, and public storage/share restrictions protect sensitive data.",
+      "desk_control_id": "ID.AM-02",
+      "evidence_types": ["findings", "pqc_assets", "pqc_tls", "posture_checks"],
+      "posture_engines": ["cspm"],
+      "mappings": [
+        { "rule_prefix": "dspm:", "finding_source": "posture" },
+        { "rule_prefix": "ciem:public_storage_bucket", "finding_source": "posture" },
+        { "rule_prefix": "ciem:unbounded_public_share", "finding_source": "posture" },
+        { "rule_prefix": "cspm:aws:s3", "finding_source": "cloud_posture" },
+        { "rule_prefix": "cspm:gcp:gcs", "finding_source": "cloud_posture" },
+        { "rule_prefix": "cspm:azure:blob", "finding_source": "cloud_posture" },
+        { "rule_prefix": "pqc:", "finding_source": "pqc" }
+      ]
+    },
+    {
+      "id": "CIS-4",
+      "title": "Secure configuration of enterprise assets and software",
+      "category": "Configuration Management",
+      "description": "Hosted headers, repository settings, IaC templates, Kubernetes pods, and host CIS settings follow hardened baselines.",
+      "desk_control_id": "CM-8",
+      "evidence_types": ["findings", "posture_checks"],
+      "posture_engines": ["trivy_config", "kspm", "host_cis", "cspm"],
+      "mappings": [
+        { "rule_prefix": "hosted_drift:", "finding_source": "posture" },
+        { "rule_prefix": "github:", "finding_source": "posture" },
+        { "rule_prefix": "drift:", "finding_source": null },
+        { "rule_prefix": "surface:", "finding_source": null },
+        { "rule_prefix": "crawl:", "finding_source": "posture" },
+        { "rule_prefix": "trivy_config:", "finding_source": null },
+        { "rule_prefix": "host_cis:", "finding_source": "cloud_posture" },
+        { "rule_prefix": "kspm:", "finding_source": "cloud_posture" }
+      ]
+    },
+    {
+      "id": "CIS-5",
+      "title": "Account management",
+      "category": "Identity and Access",
+      "description": "Account lifecycle, secret hygiene, and database/cloud role permissions are controlled.",
+      "desk_control_id": "DE.CM-09",
+      "evidence_types": ["findings", "detections"],
+      "detection_keys": ["member_changes", "membership_loss", "invitation_volume"],
+      "mappings": [
+        { "rule_prefix": "ciem:", "finding_source": "posture" },
+        { "rule_prefix": "gitleaks:", "finding_source": null },
+        { "rule_prefix": "kingfisher:", "finding_source": null },
+        { "rule_prefix": "trivy_secret:", "finding_source": null }
+      ]
+    },
+    {
+      "id": "CIS-6",
+      "title": "Access control management",
+      "category": "Identity and Access",
+      "description": "MFA, least-privilege IAM, Kubernetes RBAC, and MCP tool scopes restrict access.",
+      "desk_control_id": "DE.CM-09",
+      "evidence_types": ["findings", "posture_checks", "detections"],
+      "posture_engines": ["cspm", "kspm", "owasp_llm_mcp"],
+      "detection_keys": ["role_then_export", "unfamiliar_region"],
+      "mappings": [
+        { "rule_prefix": "cspm:aws:iam", "finding_source": "cloud_posture" },
+        { "rule_prefix": "cspm:gcp:iam", "finding_source": "cloud_posture" },
+        { "rule_prefix": "cspm:azure:rbac", "finding_source": "cloud_posture" },
+        { "rule_prefix": "kspm:rbac", "finding_source": "cloud_posture" },
+        { "rule_prefix": "mcp_guard:", "finding_source": "posture" }
+      ]
+    },
+    {
+      "id": "CIS-7",
+      "title": "Continuous vulnerability management",
+      "category": "Vulnerability Management",
+      "description": "Dependency advisories, OSV/Trivy scans, and lockfile inventories drive continuous remediation.",
+      "desk_control_id": "SI-2",
+      "evidence_types": ["findings"],
+      "mappings": [
+        { "rule_prefix": "dependabot:", "finding_source": null },
+        { "rule_prefix": "intel:", "finding_source": null },
+        { "rule_prefix": "inventory:", "finding_source": "posture" },
+        { "rule_prefix": "osv:", "finding_source": null },
+        { "rule_prefix": "trivy_vuln:", "finding_source": null }
+      ]
+    },
+    {
+      "id": "CIS-8",
+      "title": "Audit log management",
+      "category": "Monitoring and Logging",
+      "description": "Activity telemetry, audit trails, and retention windows are maintained and verified.",
+      "desk_control_id": "AU-11",
+      "evidence_types": ["desk_control", "detections"],
+      "detection_keys": ["webhook_failure_burst"],
+      "mappings": [
+        { "rule_prefix": "detection:webhook_failure_burst", "finding_source": "detection" }
+      ]
+    },
+    {
+      "id": "CIS-9",
+      "title": "Email and web browser protections",
+      "category": "Boundary Defense",
+      "description": "Web security headers, CSP policies, and DNS/TLS protections guard browser-facing surfaces.",
+      "desk_control_id": null,
+      "evidence_types": ["findings", "pqc_tls"],
+      "mappings": [
+        { "rule_prefix": "hosted_drift:missing_csp", "finding_source": "posture" },
+        { "rule_prefix": "hosted_drift:header_drift", "finding_source": "posture" },
+        { "rule_prefix": "pqc_tls:", "finding_source": "pqc" }
+      ]
+    },
+    {
+      "id": "CIS-10",
+      "title": "Malware and malicious package defenses",
+      "category": "Malware Defenses",
+      "description": "Malicious dependency advisories and compromised release feeds are blocked.",
+      "desk_control_id": "SI-2",
+      "evidence_types": ["findings"],
+      "mappings": [
+        { "rule_prefix": "desktop_feeds:", "finding_source": null },
+        { "rule_prefix": "supply:", "finding_source": null }
+      ]
+    },
+    {
+      "id": "CIS-11",
+      "title": "Data recovery",
+      "category": "Recovery",
+      "description": "Backup verification and restoration testing ensure recoverability.",
+      "desk_control_id": "RC.RP-03",
+      "evidence_types": ["desk_control"],
+      "mappings": []
+    },
+    {
+      "id": "CIS-12",
+      "title": "Network infrastructure management",
+      "category": "Network Defense",
+      "description": "Cloud security groups, firewalls, Kubernetes NetworkPolicies, and host ports enforce segmentation.",
+      "desk_control_id": null,
+      "evidence_types": ["posture_checks", "findings"],
+      "posture_engines": ["cspm", "kspm", "host_cis"],
+      "mappings": [
+        { "rule_prefix": "cspm:aws:sg", "finding_source": "cloud_posture" },
+        { "rule_prefix": "cspm:gcp:firewall", "finding_source": "cloud_posture" },
+        { "rule_prefix": "cspm:azure:nsg", "finding_source": "cloud_posture" },
+        { "rule_prefix": "kspm:network_policy", "finding_source": "cloud_posture" }
+      ]
+    },
+    {
+      "id": "CIS-13",
+      "title": "Network monitoring and defense",
+      "category": "Monitoring and Logging",
+      "description": "Behavioral detection rules and passive surface checks detect anomalous traffic and probing.",
+      "desk_control_id": "DE.CM-09",
+      "evidence_types": ["detections", "findings"],
+      "detection_keys": [
+        "agent_key_anomaly_burst",
+        "share_token_probing",
+        "large_reads",
+        "repeated_exports",
+        "sharing_volume"
+      ],
+      "mappings": [
+        { "rule_prefix": "nuclei_passive:", "finding_source": null },
+        { "rule_prefix": "detection:", "finding_source": "detection" }
+      ]
+    },
+    {
+      "id": "CIS-14",
+      "title": "Security awareness and skills training",
+      "category": "Governance",
+      "description": "Defensive tabletop exercises and review workflows reinforce security skills.",
+      "desk_control_id": "CA-7",
+      "evidence_types": ["desk_control"],
+      "mappings": []
+    },
+    {
+      "id": "CIS-15",
+      "title": "Service provider management",
+      "category": "Governance",
+      "description": "External cloud, SCM, identity, and AI provider integrations are tracked and governed.",
+      "desk_control_id": "CM-8",
+      "evidence_types": ["detections", "posture_checks"],
+      "posture_engines": ["owasp_llm_mcp"],
+      "detection_keys": ["integration_change"],
+      "mappings": [{ "rule_prefix": "detection:integration_change", "finding_source": "detection" }]
+    },
+    {
+      "id": "CIS-16",
+      "title": "Application software security",
+      "category": "Application Security",
+      "description": "SAST, CI workflow analysis, deep code audits, and AI application guardrails harden custom software.",
+      "desk_control_id": "ID.RA-06",
+      "evidence_types": ["findings", "posture_checks"],
+      "posture_engines": ["owasp_llm_mcp"],
+      "mappings": [
+        { "rule_prefix": "opengrep:", "finding_source": null },
+        { "rule_prefix": "deep_audit:", "finding_source": null },
+        { "rule_prefix": "probe:", "finding_source": "posture" },
+        { "rule_prefix": "panoptes:", "finding_source": "scanner" },
+        { "rule_prefix": "zizmor:", "finding_source": null },
+        { "rule_prefix": "actionlint:", "finding_source": null },
+        { "rule_prefix": "owasp_llm:", "finding_source": "posture" }
+      ]
+    },
+    {
+      "id": "CIS-17",
+      "title": "Incident response management",
+      "category": "Incident Response",
+      "description": "Case triage, response playbooks, and incident timelines support structured response.",
+      "desk_control_id": "IR-4",
+      "evidence_types": ["desk_control", "detections"],
+      "detection_keys": ["review_priority", "rapid_deletions"],
+      "mappings": []
+    },
+    {
+      "id": "CIS-18",
+      "title": "Penetration testing",
+      "category": "Assurance",
+      "description": "Authorized pentest engagements, finding imports, SLA tracking, and proof-of-fix retests validate defenses.",
+      "desk_control_id": "SI-2",
+      "evidence_types": ["findings"],
+      "mappings": [{ "rule_prefix": "pentest:", "finding_source": "pentest" }]
+    }
+  ]
+}

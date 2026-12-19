@@ -1,0 +1,22 @@
+[
+  {
+    "RuleID": "generic-api-key",
+    "Description": "Detected a Generic API Key, potentially exposing access to various services and sensitive operations.",
+    "StartLine": 2,
+    "EndLine": 2,
+    "StartColumn": 2,
+    "EndColumn": 50,
+    "Match": "client_secret = \"q7Vd9Kx2Lm4Np8Rs6Tw1Yz3Bc5Fh0Gj\"",
+    "Secret": "q7Vd9Kx2Lm4Np8Rs6Tw1Yz3Bc5Fh0Gj",
+    "File": "/fixture/config/settings.py",
+    "SymlinkFile": "",
+    "Commit": "",
+    "Entropy": 4.9541965,
+    "Author": "",
+    "Email": "",
+    "Date": "",
+    "Message": "",
+    "Tags": [],
+    "Fingerprint": "/fixture/config/settings.py:generic-api-key:2"
+  }
+]

@@ -1,0 +1,14 @@
+# Only the browser job uses this override. Each test still has its own database.
+services:
+  db:
+    restart: 'no'
+    environment:
+      PGDATA: /var/lib/postgresql/data/browser
+    volumes:
+      - type: tmpfs
+        target: /var/lib/postgresql/data
+        tmpfs:
+          size: 3221225472
+          mode: 0o1777
+    healthcheck:
+      start_interval: 500ms

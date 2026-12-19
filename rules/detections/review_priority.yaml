@@ -1,0 +1,26 @@
+key: 'review_priority'
+title: 'Accumulated open alerts'
+description: 'Review a recorded priority threshold crossing.'
+severity: 'high'
+events:
+  {
+    'actions': ['risk_score_crossed'],
+    'where':
+      [{ 'field': 'outcome', 'equals': 'success' }, { 'field': 'source', 'equals': 'review' }],
+  }
+match: { 'single': {} }
+alert: { 'title': 'Accumulated open alerts ({count} records)', 'subject': ['identity'] }
+tests:
+  [
+    {
+      'name': 'Review needed',
+      'expect': 'fire',
+      'events': [{ 'at': '0s', 'source': 'review', 'action': 'risk_score_crossed' }],
+    },
+    {
+      'name': 'Ordinary activity',
+      'expect': 'no_fire',
+      'events':
+        [{ 'at': '0s', 'source': 'review', 'action': 'risk_score_crossed', 'outcome': 'denied' }],
+    },
+  ]

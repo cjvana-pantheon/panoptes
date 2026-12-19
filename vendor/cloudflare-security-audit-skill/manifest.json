@@ -1,0 +1,134 @@
+{
+  "repository": "https://github.com/cloudflare/security-audit-skill",
+  "commit": "ff8913ca900023b4b50b7d0db54fb9c321d7d29f",
+  "shortCommit": "ff8913c",
+  "license": "MIT",
+  "copyright": "Copyright (c) 2025-2026 Cloudflare, Inc.",
+  "skillVersion": "095116d14429",
+  "files": {
+    "LICENSE": {
+      "sha256": "e598e694aa506650c7192d5ea3be0e50aca0d356ea00551c53429f0b01eb6391",
+      "bytes": 1078
+    },
+    "skills/security-audit/AI-AND-LLM.md": {
+      "sha256": "0e70f2a50c43e995def852bec686f101104599644d8f9930743eecebfed31545",
+      "bytes": 15520
+    },
+    "skills/security-audit/ATTACK-CLASSES.md": {
+      "sha256": "b0f5c101d3ed4e62809c4f83d6621b2bb484dcc83e308587ccc894b60b445e2e",
+      "bytes": 51286
+    },
+    "skills/security-audit/CLIENT-SIDE.md": {
+      "sha256": "7b53a42545a59b3a956a1d62ea93d511e7a893a8545d91343208710203a9325a",
+      "bytes": 11765
+    },
+    "skills/security-audit/CLOUD-AND-DEPLOYMENT.md": {
+      "sha256": "31a451fda67223aa246357dfa9d956095e9d996e0533cad33332a3db213ec4cb",
+      "bytes": 20075
+    },
+    "skills/security-audit/DATA-ISOLATION-AND-LIFECYCLE.md": {
+      "sha256": "b738277d8e6916ef29f01fec895639c8e77e3357c2d03d4a739c30bba20fe3cc",
+      "bytes": 13973
+    },
+    "skills/security-audit/DESKTOP-MOBILE-AND-LOCAL-IPC.md": {
+      "sha256": "2b2c2e34d4030b8029878c09745a204ced38f25dbc38037626ec5fad77d5fcc8",
+      "bytes": 15618
+    },
+    "skills/security-audit/FRAMEWORK-DEFAULTS.md": {
+      "sha256": "f06078c701b67ac345e48033e026fa3b1d25ad4e5b42f4b706a5b54dac1bc667",
+      "bytes": 24605
+    },
+    "skills/security-audit/MEMORY-SAFETY-AND-BINARY.md": {
+      "sha256": "152ebc802fb7b8cf907a924e57e9d4eca71523a1c9ae920fab51137113e6f2a1",
+      "bytes": 15941
+    },
+    "skills/security-audit/PROTOCOLS-RPC-AND-MESSAGING.md": {
+      "sha256": "58473f98f70b6de1ae09d4b5f720bccd4ee96b5a0ffe795818d90cf335cdb961",
+      "bytes": 13922
+    },
+    "skills/security-audit/RESOURCE-EXHAUSTION-AND-AVAILABILITY.md": {
+      "sha256": "70eecfd82e8226d63405c6e69bff9aaba2b37069761caf0b9d94027858c89095",
+      "bytes": 13491
+    },
+    "skills/security-audit/SUPPLY-CHAIN-AND-RELEASE.md": {
+      "sha256": "81a9548ba685b0393ecb3aadfb9a50160c6e17ed39eefb1098d252f42a99d0a7",
+      "bytes": 14117
+    },
+    "skills/security-audit/WEB-PROTOCOL-AND-AUTH.md": {
+      "sha256": "59d6af76ff6055f8cd25f915f6cf8058a9b31aa2c6d3c4d5402188dac0e2345a",
+      "bytes": 27359
+    },
+    "skills/security-audit/attack-classes.cjs": {
+      "sha256": "554f5222b43f1bbb61dea86839977980f07cf08408cd8963eab6d80b7c9e311a",
+      "bytes": 23695
+    },
+    "skills/security-audit/diff-review/build-packet.cjs": {
+      "sha256": "9745989e535194a0bfcd0c3d4d92db37d46b92f29bfa12384f1337b2d7f1f1d6",
+      "bytes": 54589
+    },
+    "skills/security-audit/diff-review/gate.cjs": {
+      "sha256": "6ca9707fcf5697306c42d745af07df9b4d3622ca35e177119624b6b414251283",
+      "bytes": 65410
+    },
+    "skills/security-audit/diff-review/instructions.host.md": {
+      "sha256": "78533ee9927fd2c8322f8cd4e9f68100e976d7c58184ba2116eac0a51f13a46e",
+      "bytes": 12596
+    },
+    "skills/security-audit/diff-review/instructions.md": {
+      "sha256": "8d9ead7b0f567ab43fe884403373b25ef6bbc102e21fc8598b6106a853c0ee5e",
+      "bytes": 8124
+    },
+    "skills/security-audit/diff-review/review-schema.json": {
+      "sha256": "b150090710035ffd5783b436ef6b8555bc06fa1e5563e9be1cfccdb7298b6975",
+      "bytes": 1627
+    },
+    "skills/security-audit/diff-review/verify.md": {
+      "sha256": "b58c748055c701ef046e7be920f2ca615d66b2e001c8a9e4b33f11d03ad809b9",
+      "bytes": 2521
+    },
+    "skills/security-audit/framework-defaults.cjs": {
+      "sha256": "ddcf71422005095c78761b6c0cecf99d1817856775db467760d79d4189de35af",
+      "bytes": 5482
+    },
+    "skills/security-audit/org-context.cjs": {
+      "sha256": "f5d7e9a6d574ab8cfa25c38dbbfbb514f5b0fde1175842644e361e12b6f23e90",
+      "bytes": 5227
+    },
+    "skills/security-audit/prompt-parts.md": {
+      "sha256": "662ef53ca93fc540c87404a5cb7b622529195cd58a25dc58141e43de7c83a8b8",
+      "bytes": 9726
+    },
+    "skills/security-audit/safe-git.cjs": {
+      "sha256": "4ce6fc80548450a47278d2d2b10ac796894830566e29754fee2a50b4b06e6953",
+      "bytes": 12020
+    },
+    "skills/security-audit/safe-open.cjs": {
+      "sha256": "96b5efcd4e8335f9662a086b494c895f21dcc00b2570e79042abae7fdb4e57f7",
+      "bytes": 7227
+    },
+    "skills/security-audit/target-files.cjs": {
+      "sha256": "0dc8f4b12379546389524e9404b201d0426fe44ed6e85dca563b84885af323f3",
+      "bytes": 10421
+    },
+    "skills/security-audit/unit-review/candidate-rules.md": {
+      "sha256": "581ee6fe6c12d8a638ae218b290f97b7cab6a46b47c0b868d2cc6b1ea12f816e",
+      "bytes": 2824
+    },
+    "skills/security-audit/unit-review/instructions.md": {
+      "sha256": "394f9c4828d6c7f1b074663b58ec6bb1c9d05df274c9efa5f78dc116aaadfa7c",
+      "bytes": 5587
+    },
+    "skills/security-audit/unit-review/merge-units.cjs": {
+      "sha256": "89c7427e581bea1172b0d2cbe3d5c50145c3880457b7ff40c08405d40feda3be",
+      "bytes": 47237
+    },
+    "skills/security-audit/unit-review/plan-units.cjs": {
+      "sha256": "0d9a123bd663868516a1fff27f804f16b4e1fc670592c58097c9641f647781dc",
+      "bytes": 39569
+    },
+    "skills/security-audit/unit-review/verify.md": {
+      "sha256": "fb91b12e88b35866f1b6d55fb25f3c30a2e178f1599d2187776515798d5f1897",
+      "bytes": 6713
+    }
+  }
+}

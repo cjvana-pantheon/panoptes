@@ -1,0 +1,14 @@
+key: rapid_deletions
+version: 1
+title: Content removal review
+trigger: alert
+steps:
+  - kind: gather
+  - kind: checklist
+    tasks:
+      - Check whether this was planned housekeeping.
+      - Document the affected records and recovery owner.
+  - kind: analysis
+  - kind: due
+    days: 2
+  - kind: notify

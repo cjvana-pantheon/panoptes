@@ -1,0 +1,67 @@
+// Rule cases (scanned as src/net.ts): a plain ws:// socket opened to another machine, and SQL text
+// built by a template literal or concatenation and then run.
+
+export function live() {
+  // ruleid: panoptes-ts-insecure-websocket
+  return new WebSocket('ws://live.example.com/feed');
+}
+
+export function liveTemplate(host) {
+  // ruleid: panoptes-ts-insecure-websocket
+  return new WebSocket(`ws://${host}/feed`);
+}
+
+const FEED = 'ws://feed.example.com/socket';
+export function liveConstant() {
+  // ruleid: panoptes-ts-insecure-websocket
+  return new WebSocket(FEED);
+}
+
+export function secure(host) {
+  // ok: panoptes-ts-insecure-websocket
+  return new WebSocket(`wss://${host}/feed`);
+}
+
+export function loopback() {
+  // ok: panoptes-ts-insecure-websocket
+  return new WebSocket('ws://127.0.0.1:8080/dev');
+}
+
+export const docs = 'connect to ws://example.com for the feed';
+
+export async function findUser(db, email) {
+  // ruleid: panoptes-ts-sql-built
+  return await db.query(`select * from users where email = '${email}'`);
+}
+
+export async function byName(pool, name) {
+  const statement = 'SELECT id FROM projects WHERE name = ' + name;
+  // ruleid: panoptes-ts-sql-built
+  return await pool.query(statement);
+}
+
+export async function raw(prisma, id) {
+  // ruleid: panoptes-ts-sql-built
+  return await prisma.$queryRawUnsafe(`DELETE FROM sessions WHERE id = ${id}`);
+}
+
+export async function bound(db, email) {
+  // ok: panoptes-ts-sql-built
+  return await db.query('select * from users where email = $1', [email]);
+}
+
+export async function tagged(sql, email) {
+  // ok: panoptes-ts-sql-built
+  return await sql`select * from users where email = ${email}`;
+}
+
+const SCHEMA_VERSION = 4;
+export function migrate(database) {
+  // ok: panoptes-ts-sql-built
+  database.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+}
+
+export async function label(dialog, count) {
+  // ok: panoptes-ts-sql-built
+  return await dialog.query(`Delete ${count} rows?`);
+}

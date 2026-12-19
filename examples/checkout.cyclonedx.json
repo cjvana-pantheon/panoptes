@@ -1,0 +1,17 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "version": 1,
+  "components": [
+    {
+      "type": "library",
+      "name": "store-navigation",
+      "version": "2.5.1"
+    },
+    {
+      "type": "library",
+      "name": "checkout-form",
+      "version": "4.1.0"
+    }
+  ]
+}

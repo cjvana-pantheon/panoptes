@@ -1,0 +1,119 @@
+# Operations runbook
+
+[Documentation](./README.md) / [Install](./setup.md) / [Configuration](./configuration.md) / [Recovery](./recovery.md)
+
+Use this guide to run the internal Panoptes desk. Run commands from the trusted checkout for the intended installation. Everyone on the desk shares its data. Limit host and Docker access to operators trusted with the entire installation.
+
+Use [Team access](./access.md) for individual accounts. For a job or agent, issue the [narrowest token](./api.md#choose-the-narrowest-token) that covers its task. A person who needs a case draft can [connect their own account](./investigations.md). Keep host settings and sign-in links out of agent instructions.
+
+For a [shared installation](shared-access.md), keep every active Compose file and environment file selected throughout maintenance. Run service checks on the host. Use the Access hostname to verify browser sign-in and a private forward to verify service grants. Local sign-in links apply only to local installations.
+
+## Check the installation
+
+Before taking action, confirm the checkout, Compose project, database name and published ports. Shell overrides can select a different installation. If these disagree with your change record, stop and resolve the mismatch.
+
+```sh
+docker compose config --quiet
+docker compose ps -a
+docker compose port api 58080
+docker compose port db 5432
+```
+
+A valid configuration passes the first command without printing settings. With the defaults, the last two commands show `127.0.0.1:58080` and `127.0.0.1:55432`. On a local desk with a custom host port, substitute it in the next check. On a shared desk, use the actual browser port in both the `docker compose port api` and health commands. Check the private client port separately if enabled.
+
+```sh
+curl --fail --silent --show-error http://127.0.0.1:58080/healthz
+```
+
+| Service   | Expected after `pnpm start` | What to check next                                                                                                                  |
+| --------- | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `db`      | Healthy                     | PostgreSQL accepts connections. Confirm the selected database by checking a known record after sign-in.                             |
+| `migrate` | Exited with code 0          | A one-time task prepares the schema and application role. Zero new migrations is normal on a repeated launch.                       |
+| `api`     | Healthy                     | `/healthz` returns `ok` set to `true` and an array of applied migration names. Open the site and sign in to verify the application. |
+| `worker`  | Healthy                     | The scheduler has recently reached the database. Check **Jobs**, **Integrations** and **Inbox** separately for delayed work.        |
+
+A new desk can have no jobs, no reports and five disabled feeds. For an established desk, compare a known receipt, case and latest expected activity with your last successful check. An empty dashboard after an upgrade is a reason to verify the selected volumes before importing anything.
+
+## Inspect a failure privately
+
+Start with the first unhealthy service. Read a short interval on the operator's machine.
+
+```sh
+docker compose logs --since 15m --tail 60 migrate api worker
+```
+
+The [API request log](../apps/api/src/app.ts) records time, surface, status and duration. On a shared desk, the line for a refused Access assertion also has a `reason` with one fixed [code](shared-access.md#find-why-access-was-refused). The worker identifies failed cycles without printing upstream responses. Database and container diagnostics can contain sensitive details. Keep raw logs, full Compose output, environment files, browser traces, sign-in links and archives private.
+
+A status of `499` in the API request log means a client disconnected and the desk canceled a REST operation before commit. [Usage sharing](usage.md) counts it as `cancelled`. Reloading a page can interrupt a read. Look for a successful retry. Before repeating a write, refresh the record and check the audit history. An interrupted connection by itself cannot tell you whether a write committed. A database, handler or audit failure still counts as a server error.
+
+For a handoff, record the affected service, UTC time, release, expected outcome, observed status or error category and the last successful check. Share only reviewed excerpts with authorized recipients. Use the [private reporting procedure](../SECURITY.md) for sensitive issues.
+
+## Resolve common symptoms
+
+| Symptom                                 | Action and confirmation                                                                                                                                                                                                                                                                           |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Setup leaves an existing file unchanged | This preserves the original credentials. Check ownership and mode locally. On POSIX the file must be a regular file with mode `0600`. For new setup, use a local filesystem with hard links.                                                                                                      |
+| A port is occupied                      | Check the intended project first. Choose unused host ports for a second installation and follow [Apply a change](./configuration.md#apply-a-change). Confirm both loopback mappings.                                                                                                              |
+| Database is healthy but migration fails | Verify the matching owner settings, selected database and release. Review [migration failures](#if-the-upgrade-stops) before retrying. Keep the volume intact.                                                                                                                                    |
+| API fails after migration               | Check that the runtime URL uses the application role. On local desks, confirm the API can write its private plan volume. On shared desks, verify the Access settings and distinct listener ports. Review the [runtime settings](./configuration.md#runtime-settings) before changing permissions. |
+| Sign-in or a write fails                | Use the configured origin. Check the [Access policy and active role](shared-access.md#change-access) on a shared desk. On a local desk use a fresh link. Check token purpose for jobs. For a concurrent change, reload the record and compare revisions before deciding whether to retry.         |
+| A feed is stale or shows an error       | Check worker health, the scope label, last success, checkpoint and next attempt under **Integrations**. Follow [feed recovery](./providers.md#interpret-the-results). Refresh reads stored results.                                                                                               |
+| A delivery is unconfirmed               | Review the destination and [delivery receipt](./inbox.md) before sending anything again. A missing acknowledgement leaves the outcome uncertain.                                                                                                                                                  |
+| Drafts are waiting                      | Open **My Codex usage**. Check whether drafts are enabled, which account or computer is connected and whether its limit was reached. For local CLI mode, verify that the paired terminal is running. Follow [Investigations](./investigations.md).                                                |
+
+If the API logs **Local profile cleanup deferred**, a busy or unreadable account can delay cleanup while other accounts stay available. Leave private profile files in place. Cleanup retries about every 15 minutes. If the warning persists, check the volume mount, ownership and available space with the installation operator. The API still requires a private, accessible profile directory when local sign-in is enabled.
+
+## Change usage sharing
+
+1. Review [what leaves the desk](./usage.md) and confirm the approved destination. Keep the [five settings](./configuration.md#optional-usage-sharing) private. If the capture token changes, verify the replacement fingerprint independently. Changing the token or installation secret changes the aliases used for reporting.
+2. To enable sharing, supply the approved host, token, fingerprint and installation secret before setting `PANOPTES_USAGE_ENABLED=true`. To turn it off, set `PANOPTES_USAGE_ENABLED=false` on **every** API and worker instance. Check for shell overrides. Apply the change on the current release when the database is healthy and work can pause briefly.
+
+```sh
+docker compose config --quiet
+docker compose up -d --no-deps --force-recreate --wait api worker
+```
+
+3. [Check service health](#check-the-installation). If the switch is off or settings are invalid, the affected process reports that usage reporting is off at startup. Inspect only the [local diagnostics](#inspect-a-failure-privately). A healthy service can have reporting disabled.
+4. Reload and open **Usage sharing** while signed in. A privacy signal can turn off browser sharing while the worker continues reporting. If the browser pauses after a settings change, choose **Retry**. The dialog cannot verify worker settings or delivery to PostHog.
+
+Stopping a process discards any unfinished HTTP measurement group and cancels outstanding sends. There is no retry queue. For a difference between the request log and a dashboard, compare the eligible routes and [delivery limits](usage.md#delivery-limits-and-verification) first. Include the separate `cancelled` class. Follow the destination's retention procedure for data already received. Changing usage sharing leaves Codex access and draft limits unchanged.
+
+## When jobs stop moving
+
+Compare **Oldest due jobs** with the eligible time and attempt count. A future retry is expected to wait. A claimed job can keep running while its worker renews the claim. Another worker can recover expired claims on a later [scheduling pass](../apps/worker/src/schedule.ts). Eligible retries start after 30 seconds and back off. Tasks that have exhausted their attempts stay failed.
+
+An activity job has 30 minutes to run after the worker claims it. A timeout stops lease renewal. If the task still has not stopped after 15 seconds, the worker exits. Compose restarts it unless an operator stopped it. For a standalone worker, confirm its supervisor restarted it. Check **Jobs** after the lease expires and the scheduler runs again. Repeated baseline refresh failures can indicate database contention. Baseline refreshes limit lock waits to 5 seconds and each SQL statement to 30 seconds. An interrupted refresh rolls back the pending changes.
+
+A [saved hunt](./activity.md) has one attempt. Its completed results, matches and job status are saved together. After an interruption, check **Recent hunts** and **Jobs** before submitting a replacement.
+
+The worker checks recurring services independently about once per minute. A working scheduler can coexist with a failed feed, delivery or cleanup cycle. Check the named cycle and its own last success. After correcting a worker-only setting, [recreate the worker](./configuration.md#apply-a-change) and confirm progress on the next eligible pass.
+
+Keep workers on the same release and settings. The scheduler serializes its decisions and each [queue claim](../apps/worker/src/loop-queue.ts) belongs to one attempt. Avoid clearing leases, moving cursors or editing queue rows. Before repeating a write, look for the existing receipt or decision. A detection replay can open cases. Use a saved activity query for a read-only historical review.
+
+## Upgrade an installation
+
+A [release check](./releases.md) evaluates a candidate application commit against submitted CI reports. Upgrading the desk itself needs a separate operator decision. Use a reviewed release and confirm its [verification checks](../.github/workflows/verify.yml) for that revision.
+
+1. Preserve the current revision, lockfile and private settings separately. Rehearse the upgrade on a separate installation with fresh ports and volumes. Restore a protected test archive using the matching old release before trying the new release. Keep usage sharing off and leave external delivery, feeds and drafting disconnected there.
+2. Schedule a write pause. Stop incoming CI and activity jobs, pause drafts and stop investigator terminals. Let in-flight work settle. From the **old release**, leave the database running and take a final [backup](./recovery.md#save-a-snapshot).
+
+```sh
+docker compose stop api worker
+pnpm backup
+```
+
+3. Confirm the archive was saved and protected. From the **new release**, keep the same project, database, ports and credentials for an in-place upgrade. Compare the [settings reference](./configuration.md) with any changed defaults. Setup preserves existing files and will not add new keys.
+
+```sh
+pnpm install --frozen-lockfile
+docker compose config --quiet
+pnpm start
+```
+
+4. Repeat [the installation checks](#check-the-installation). Confirm a known case and report, worker progress and expected feed state. Check enabled rules after an update. A changed built-in rule can require fresh validation and activation. Resume inputs and optional delivery in stages.
+
+### If the upgrade stops
+
+The [migration runner](../packages/db/src/migrate.ts) verifies that installed names and file digests match the beginning of the release history. It applies remaining SQL in one transaction. The [application login](../packages/db/src/runtime.ts) is initialized afterward. A failed startup can therefore leave an upgraded schema even if the API never starts.
+
+Keep writes paused. Preserve the previous release, archive and existing volumes. Resolve the first failure before retrying the same reviewed release. Never edit applied migrations or their ledger to force a match. For rollback, restore the previous release's matching archive into a fresh database and follow [Switch over deliberately](./recovery.md#switch-over-deliberately). Record any writes made after the snapshot for reconciliation. Restored integrations and sign-in links need separate review.

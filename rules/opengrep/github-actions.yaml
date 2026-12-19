@@ -1,0 +1,62 @@
+# The platform's opengrep rules for GitHub Actions workflows: regex rules limited to the files under
+# .github/workflows, for the patterns that give an outside contributor a way into a workflow. The
+# checks that read a workflow's structure (unpinned actions, checkout credentials, permissions,
+# unverified downloads) are the platform's own (apps/worker/src/code/checks/workflows.ts); the
+# write-all rule that was here is one of them now (workflow-permissions).
+rules:
+  - id: panoptes-gha-event-text-in-expression
+    languages: [regex]
+    severity: ERROR
+    message: >-
+      A workflow expression reads text an outside contributor writes (an issue or pull request
+      title or body, a comment, a commit message, a branch name). In a run step or a script it is
+      pasted into the command before it runs, so the text can run commands of its own.
+    paths:
+      include:
+        - '/.github/workflows/*.yml'
+        - '/.github/workflows/*.yaml'
+    patterns:
+      - pattern-regex: (?i)\$\{\{\s*(github\.head_ref|github\.event\.(issue\.(title|body)|pull_request\.(title|body|head\.ref|head\.label)|comment\.body|review\.body|review_comment\.body|discussion\.(title|body)|head_commit\.(message|author\.(name|email))|commits[^}]*\.(message|author\.(name|email))))\s*\}\}
+      # A line that is only `NAME: ${{ ... }}` hands the text over as a value (an environment
+      # variable or an action input), the remediation itself; only run and script paste it into
+      # code. Anything else on the line still counts.
+      - pattern-not-regex: (?m)^[ \t]*(-[ \t]+)?(?!(run|script)[ \t]*:)[A-Za-z_][A-Za-z0-9_-]*[ \t]*:[ \t]*['"]?\$\{\{[^}\n]*\}\}['"]?[ \t]*$
+    metadata:
+      cwe: 'CWE-78'
+      remediation: >-
+        Pass the value through an environment variable (env: TITLE: ...) and quote "$TITLE" in the
+        script.
+
+  - id: panoptes-gha-pull-request-target
+    languages: [regex]
+    severity: WARNING
+    message: >-
+      The workflow runs on pull_request_target, with the base repository's secrets and a write
+      token, for pull requests from forks. It must never check out or run the pull request's code.
+    paths:
+      include:
+        - '/.github/workflows/*.yml'
+        - '/.github/workflows/*.yaml'
+    pattern-regex: (?m)^\s*(on:\s*\[?[^\n]*\bpull_request_target\b|-?\s*pull_request_target\s*:?\s*$)
+    metadata:
+      cwe: 'CWE-829'
+      remediation: Use pull_request, or keep pull_request_target to steps that read no PR code.
+      mark_ids: [AIK_yaml_github-workflow-pull-request-target, pull-request-target-code-checkout]
+
+  - id: panoptes-gha-workflow-run
+    languages: [regex]
+    severity: WARNING
+    message: >-
+      The workflow runs on workflow_run, after another workflow, with the base repository's secrets
+      and a write token, also when that workflow ran for a pull request from a fork. Artifacts or
+      code it reads from that run are the fork's.
+    paths:
+      include:
+        - '/.github/workflows/*.yml'
+        - '/.github/workflows/*.yaml'
+    pattern-regex: (?m)^\s*(on:\s*\[?[^\n]*\bworkflow_run\b|-?\s*workflow_run\s*:?\s*$)
+    metadata:
+      cwe: 'CWE-829'
+      remediation: >-
+        Treat everything the triggering run left (artifacts, its head branch) as untrusted: never
+        run it, and pass it to steps only as data.

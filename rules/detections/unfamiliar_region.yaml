@@ -1,0 +1,29 @@
+key: 'unfamiliar_region'
+title: 'New sign-in region'
+description: 'A successful sign-in has a region absent from earlier recorded sign-ins for that source and actor.'
+severity: 'low'
+events: { 'actions': ['sign_in'], 'where': [{ 'field': 'outcome', 'equals': 'success' }] }
+match:
+  { 'first_seen': { 'by': 'identity', 'fields': [{ 'field': 'country' }], 'needs_history': true } }
+alert: { 'title': 'New sign-in region ({count} records)', 'subject': ['identity'] }
+tests:
+  [
+    {
+      'name': 'Review needed',
+      'expect': 'fire',
+      'events':
+        [
+          { 'at': '0s', 'action': 'sign_in', 'country': 'CA' },
+          { 'at': '2d', 'action': 'sign_in', 'country': 'DE' },
+        ],
+    },
+    {
+      'name': 'Ordinary activity',
+      'expect': 'no_fire',
+      'events':
+        [
+          { 'at': '0s', 'action': 'sign_in', 'country': 'CA' },
+          { 'at': '2d', 'action': 'sign_in', 'country': 'CA' },
+        ],
+    },
+  ]

@@ -1,0 +1,11 @@
+key: deployment_frequency
+version: 1
+title: Release frequency review
+trigger: alert
+steps:
+  - kind: gather
+  - kind: checklist
+    tasks:
+      - Review release and rollback notes for the time window.
+      - Record the release lead and expected service impact.
+  - kind: analysis

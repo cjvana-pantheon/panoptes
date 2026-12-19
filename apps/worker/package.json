@@ -1,0 +1,25 @@
+{
+  "name": "@panoptes/worker",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build": "esbuild src/main.ts --bundle --platform=node --target=node24 --format=esm --outdir=dist/bin --banner:js=\"import {createRequire as __panoptesCreateRequire} from 'node:module'; const require=__panoptesCreateRequire(import.meta.url);\""
+  },
+  "dependencies": {
+    "@panoptes/analytics": "workspace:*",
+    "@panoptes/capabilities": "workspace:*",
+    "@panoptes/core": "workspace:*",
+    "@panoptes/db": "workspace:*",
+    "@panoptes/models": "workspace:*",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:",
+    "esbuild": "^0.28.2"
+  }
+}

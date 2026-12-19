@@ -1,0 +1,56 @@
+key: 'agent_key_anomaly_burst'
+title: 'Agent API key anomaly burst'
+description: 'At least fifteen denied or failed agent API key requests or throttled attempts in 10 minutes for one key.'
+severity: 'high'
+events:
+  {
+    'actions': ['key_used', 'rate_limit_counted'],
+    'where':
+      [
+        { 'field': 'actor_kind', 'equals': 'api_key' },
+        { 'field': 'outcome', 'in': ['denied', 'failure'] },
+      ],
+  }
+match: { 'threshold': { 'window': '10m', 'group_by': ['identity'], 'count': 15 } }
+alert: { 'title': 'Agent API key anomaly burst ({count} records)', 'subject': ['identity'] }
+tests:
+  [
+    {
+      'name': 'Review needed',
+      'expect': 'fire',
+      'events':
+        [
+          {
+            'at': '0s',
+            'action': 'key_used',
+            'outcome': 'denied',
+            'actor': { 'kind': 'api_key', 'id': 'agent-key-1' },
+            'repeat': 15,
+            'every': '30s',
+          },
+        ],
+    },
+    {
+      'name': 'Ordinary activity',
+      'expect': 'no_fire',
+      'events':
+        [
+          {
+            'at': '0s',
+            'action': 'key_used',
+            'outcome': 'denied',
+            'actor': { 'kind': 'api_key', 'id': 'agent-key-1' },
+            'repeat': 14,
+            'every': '30s',
+          },
+          {
+            'at': '7m',
+            'action': 'key_used',
+            'outcome': 'success',
+            'actor': { 'kind': 'api_key', 'id': 'agent-key-1' },
+            'repeat': 5,
+            'every': '10s',
+          },
+        ],
+    },
+  ]

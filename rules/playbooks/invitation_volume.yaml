@@ -1,0 +1,11 @@
+key: invitation_volume
+version: 1
+title: Invitation volume review
+trigger: alert
+steps:
+  - kind: gather
+  - kind: checklist
+    tasks:
+      - Compare invitations with the expected team roster.
+      - Confirm the person coordinating the invitations.
+  - kind: analysis

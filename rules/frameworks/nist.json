@@ -1,0 +1,96 @@
+{
+  "frameworks": [
+    {
+      "name": "NIST CSF 2.0",
+      "url": "https://nvlpubs.nist.gov/nistpubs/CSWP/NIST.CSWP.29.pdf",
+      "controls": [
+        {
+          "id": "ID.AM-02",
+          "title": "Keep a record of application components"
+        },
+        {
+          "id": "ID.RA-06",
+          "title": "Track remediation decisions"
+        },
+        {
+          "id": "PR.PS-04",
+          "title": "Keep activity records available"
+        },
+        {
+          "id": "DE.CM-09",
+          "title": "Monitor application activity"
+        },
+        {
+          "id": "RS.MA-02",
+          "title": "Review incoming incidents"
+        },
+        {
+          "id": "RC.RP-03",
+          "title": "Verify restoration media before recovery"
+        }
+      ]
+    },
+    {
+      "name": "NIST SP 800-53 Rev. 5",
+      "url": "https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-53r5.pdf",
+      "controls": [
+        {
+          "id": "CM-8",
+          "title": "Maintain the component list"
+        },
+        {
+          "id": "SI-2",
+          "title": "Track fixes to completion"
+        },
+        {
+          "id": "AU-11",
+          "title": "Manage how long activity records are kept"
+        },
+        {
+          "id": "CA-7",
+          "title": "Review monitoring coverage"
+        },
+        {
+          "id": "IR-4",
+          "title": "Track incident handling"
+        },
+        {
+          "id": "CP-9",
+          "title": "Test the availability of backups"
+        }
+      ]
+    }
+  ],
+  "mappings": [
+    {
+      "ids": ["ID.AM-02", "CM-8"],
+      "family": "inventory",
+      "sources": [],
+      "rules": []
+    },
+    {
+      "ids": ["ID.RA-06", "SI-2"],
+      "family": "remediation",
+      "sources": ["intel", "scanner", "posture", "deep_analysis"],
+      "rules": []
+    },
+    {
+      "ids": ["PR.PS-04", "AU-11"],
+      "family": "retention",
+      "sources": [],
+      "rules": []
+    },
+    {
+      "ids": ["DE.CM-09", "CA-7"],
+      "family": "monitoring",
+      "sources": ["detection"],
+      "rules": ["repeated_exports", "role_then_export", "deployment_frequency", "membership_loss"]
+    },
+    {
+      "ids": ["RS.MA-02", "IR-4"],
+      "family": "cases",
+      "sources": [],
+      "rules": []
+    }
+  ]
+}

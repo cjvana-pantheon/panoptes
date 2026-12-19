@@ -1,0 +1,20 @@
+key: 'invitation_volume'
+title: 'Invitation volume'
+description: 'One account created at least ten invitations in an hour.'
+severity: 'medium'
+events: { 'actions': ['invite_created'], 'where': [{ 'field': 'outcome', 'equals': 'success' }] }
+match: { 'threshold': { 'window': '1h', 'group_by': ['identity'], 'count': 10 } }
+alert: { 'title': 'Invitation volume ({count} records)', 'subject': ['identity'] }
+tests:
+  [
+    {
+      'name': 'Review needed',
+      'expect': 'fire',
+      'events': [{ 'at': '0s', 'action': 'invite_created', 'repeat': 10, 'every': '1m' }],
+    },
+    {
+      'name': 'Ordinary activity',
+      'expect': 'no_fire',
+      'events': [{ 'at': '0s', 'action': 'invite_created', 'repeat': 9, 'every': '1m' }],
+    },
+  ]

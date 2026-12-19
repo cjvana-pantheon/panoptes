@@ -1,0 +1,227 @@
+// Restore data into a new staging database. A validated, committed import
+// can be renamed to the requested name. Existing targets are never overwritten.
+import { randomUUID } from 'node:crypto';
+import { open } from 'node:fs/promises';
+import { createGunzip } from 'node:zlib';
+import { database, maxLine, release, sequences, tables } from './backup.mjs';
+
+const accepted = new Set([...tables, ...sequences.map((t) => 'sequence_' + t)]);
+const triggered = [
+  'alerts',
+  'findings',
+  'cases',
+  'response_actions',
+  'workflow_applications',
+  'jobs',
+  'hunt_matches',
+  'investigator_runs',
+  'case_notes',
+  'playbook_runs',
+  'playbook_tasks',
+  'case_conclusions',
+];
+const usage = 'pnpm restore <input-file> <new-database>';
+
+function start({ steps, ledger }) {
+  // Apply only installed, trusted SQL. Do not run functions, SQL or client
+  // commands from an archive. Keep foreign keys and data checks enabled.
+  return `begin;
+    do $$ begin if current_setting('server_version_num')::int/10000<>17
+      then raise exception 'Expected PostgreSQL 17'; end if; end $$;
+    create table public.schema_migrations(
+      name text primary key,sha256 text not null,applied_at timestamptz not null default now());
+    ${steps.map((s) => s.sql).join('\n')}
+    insert into public.schema_migrations(name,sha256) values ${ledger};
+    delete from public.workflow_policy;
+    delete from public.inbox_topics;
+    delete from public.inbox_runtime;
+    delete from public.desktop_release_feeds;
+    delete from public.compliance_sla_rules;
+    ${triggered.map((t) => `alter table public.${t} disable trigger user;`).join('\n')}
+    create temporary table recovery_data(kind text not null,payload text not null) on commit drop;
+    copy recovery_data from stdin;
+`;
+}
+
+function load(table) {
+  if (table === 'api_tokens')
+    return `insert into public.api_tokens
+    (id,owner_account_id,created_at,name,token_hash,prefix,scopes,expires_at,revoked_at)
+    select r.id,r.owner_account_id,r.created_at,'Archived grant','disabled:'||r.id::text,
+      'archived',array['investigate'],r.created_at,r.created_at
+    from recovery_data t cross join lateral json_to_record(convert_from(decode(t.payload,'hex'),'UTF8')::json)
+      as r(id uuid,owner_account_id uuid,created_at timestamptz)
+    where t.kind='api_tokens';`;
+  return `insert into public.${table}
+    select r.* from recovery_data t cross join lateral json_populate_record(null::public.${table},
+      convert_from(decode(t.payload,'hex'),'UTF8')::json) as r
+    where t.kind='${table}';`;
+}
+
+function finish() {
+  return `\\.
+    create index recovery_kind on recovery_data(kind);
+    analyze recovery_data;
+    ${tables.map(load).join('\n')}
+    set constraints all immediate;
+    ${triggered.map((t) => `alter table public.${t} enable trigger user;`).join('\n')}
+    -- Older events may already be pruned. Never move an event sequence behind
+    -- a saved cursor, even on an otherwise empty table.
+    ${sequences
+      .map(
+        (t) => `with high as (
+      select greatest((select max(id) from public.${t}),
+        (select convert_from(decode(payload,'hex'),'UTF8')::bigint from recovery_data
+          where kind='sequence_${t}')) as value
+    ) select setval('public.${t}_id_seq',coalesce(value,1),value is not null) from high;`
+      )
+      .join('\n')}
+    update public.investigator_runs set outcome='failed',failure='interrupted',finished_at=now()
+      where outcome='running';
+    update public.analysis_items set state='queued',claimed_by=null,claimed_at=null,
+      heartbeat_at=null,lease_expires_at=null where state='claimed';
+    update public.jobs set state='queued',claimed_by=null,claimed_at=null,heartbeat_at=null,
+      run_after=now() where state='claimed';
+    update public.scan_jobs set state='queued',claimed_by=null,claimed_at=null,heartbeat_at=null,
+      run_after=now() where state='claimed';
+    update public.deep_audit_runs set state='failed',finished_at=coalesce(finished_at,now())
+      where state='running';
+    update public.deep_audit_units set status='failed' where status='reviewing';
+    update public.provider_feeds set lease_id=null,configured=false;
+    update public.activity_sources set configured=false;
+    update public.inbox_topics set discord=false;
+    update public.inbox_runtime set channel='off',checked_at=null,paused_until=null;
+    -- A relay in flight could have delivered before the snapshot. Preserve the
+    -- uncertainty and never retry either class of old notices on this host.
+    update public.inbox_attempts set result='unknown' where result='posting';
+    update public.inbox_notices set delivery=case when delivery='posting' then 'unknown' else 'skipped' end,
+      retry_at=null where delivery in ('queued','posting');
+    update public.alert_sinks set enabled=false;
+    update public.alert_sink_deliveries set status='skipped' where status='queued';
+    do $$ begin
+      if exists(select * from public.sessions) or exists(select * from public.signin_links)
+        or exists(select * from public.api_tokens where revoked_at is null)
+        or exists(select * from public.investigator_preferences)
+        or exists(select * from public.model_provider_secrets)
+        or exists(select * from public.alert_sink_secrets)
+        or (select count(*) from public.workflow_policy)<>1
+        or (select count(*) from public.inbox_runtime)<>1 then
+        raise exception 'Invalid restored configuration';
+      end if;
+    end $$;
+    commit;
+  `;
+}
+
+// The archive holds one tab-separated, hex-encoded JSON row per line. Checking
+// the alphabet before forwarding bytes also prevents psql metacommands.
+async function* restoreRows(source, version) {
+  let parts = [];
+  let size = 0;
+  let first = true;
+  let done = false;
+  for await (const chunk of source) {
+    const rows = [];
+    let offset = 0;
+    while (offset < chunk.length) {
+      const end = chunk.indexOf(10, offset);
+      const piece = chunk.subarray(offset, end < 0 ? chunk.length : end);
+      size += piece.length;
+      if (size > maxLine) throw new Error('Record too large');
+      // Join a split record once, even for a large note or evidence document.
+      if (end < 0) {
+        parts.push(piece);
+        break;
+      }
+      const line = (parts.length ? Buffer.concat([...parts, piece], size) : piece).toString(
+        'latin1'
+      );
+      offset = end + 1;
+      parts = [];
+      size = 0;
+      if (first) {
+        if (line !== version.header) throw new Error('Release mismatch');
+        first = false;
+        yield start(version);
+      } else if (done) throw new Error('Extra data');
+      else if (line === 'end-desk-data-v1') done = true;
+      else {
+        const tab = line.indexOf('\t');
+        const value = line.slice(tab + 1);
+        if (
+          tab < 1 ||
+          !accepted.has(line.slice(0, tab)) ||
+          value.length % 2 !== 0 ||
+          !/^[0-9a-f]+$/.test(value)
+        ) {
+          throw new Error('Invalid row');
+        }
+        rows.push(line);
+      }
+    }
+    if (rows.length) yield rows.join('\n') + '\n';
+  }
+  if (!done || size) throw new Error('Incomplete archive');
+  // End COPY and commit only after the complete gzip stream passes its checksum.
+  yield finish();
+}
+
+async function restore(file, name) {
+  const version = await release();
+  const handle = await open(file, 'r');
+  const stage = 'desk_stage_' + randomUUID().replaceAll('-', '');
+  let created = false;
+  try {
+    if (!(await handle.stat()).isFile()) throw new Error('Expected a file');
+    await database(
+      'postgres',
+      `do $$ begin
+      if exists(select 1 from pg_database where datname='${name}') then
+        raise exception 'Destination exists'; end if; end $$;
+      create database "${stage}" template template0;`
+    );
+    created = true;
+    await database(stage, [
+      handle.createReadStream(),
+      createGunzip(),
+      (source) => restoreRows(source, version),
+    ]);
+    await database('postgres', `alter database "${stage}" rename to "${name}";`);
+    created = false;
+    console.log('Restored to ' + name + '. Sign in again and reconnect any personal integrations.');
+  } finally {
+    await handle.close();
+    if (created) {
+      // This exact generated staging name was created successfully by this run.
+      // Never remove a caller-supplied database or terminate active connections.
+      try {
+        await database('postgres', `drop database "${stage}";`);
+      } catch {
+        console.error('Check the temporary database ' + stage + '.');
+      }
+    }
+  }
+}
+
+const [file, name, ...extra] = process.argv.slice(2);
+if (file === '--help' && !name) console.log(usage);
+else if (
+  !file ||
+  file.startsWith('-') ||
+  !name ||
+  extra.length ||
+  !/^[a-z][a-z0-9_]{0,62}$/.test(name) ||
+  /^(pg_|template[01]$|postgres$|desk_stage_)/.test(name)
+) {
+  console.error('Usage is ' + usage + '. Use a new lowercase database name.');
+  process.exitCode = 2;
+} else {
+  try {
+    await restore(file, name);
+  } catch {
+    console.error(
+      'Restore failed. Use a new database name, a complete backup and the matching release.'
+    );
+    process.exitCode = 1;
+  }
+}

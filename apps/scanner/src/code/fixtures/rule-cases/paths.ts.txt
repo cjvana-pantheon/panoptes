@@ -1,0 +1,100 @@
+// Rule cases (scanned as src/paths.ts): a file read, write or storage path built from request or
+// user input. A `ruleid:` comment names the rules that must report the next line; an `ok:`
+// comment names the rules that must not.
+import fs from 'node:fs';
+import { readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { ipcMain } from 'electron';
+
+const ROOT = '/srv/files';
+
+export function download(req, res) {
+  const name = req.query.name;
+  // ruleid: panoptes-ts-path-from-request
+  const body = fs.readFileSync(path.join(ROOT, name));
+  res.send(body);
+}
+
+export async function upload(req) {
+  const { file, data } = await req.json();
+  // ruleid: panoptes-ts-path-from-request
+  await writeFile(`${ROOT}/${file}`, data);
+  // ok: panoptes-ts-path-from-request
+  await writeFile(`${ROOT}/latest.bin`, data);
+}
+
+export async function denoRead(request) {
+  const wanted = new URL(request.url).searchParams.get('path');
+  // ruleid: panoptes-ts-path-from-request
+  return await Deno.readTextFile(wanted);
+}
+
+export async function guarded(req) {
+  const name = req.params.name;
+  const resolved = path.resolve(ROOT, name);
+  if (!resolved.startsWith(ROOT + path.sep)) throw new Error('outside the root');
+  // ok: panoptes-ts-path-from-request
+  return await readFile(resolved);
+}
+
+export async function baseNamed(req) {
+  const name = path.basename(req.query.name);
+  // ok: panoptes-ts-path-from-request
+  return await readFile(path.join(ROOT, name));
+}
+
+export async function slugged(req) {
+  const { name } = await req.json();
+  if (!/^[a-z0-9-]+$/.test(name)) throw new Error('bad name');
+  // ok: panoptes-ts-path-from-request
+  return await readFile(path.join(ROOT, `${name}.json`));
+}
+
+export async function fixedPath() {
+  const config = process.env.CONFIG_PATH ?? '/etc/app.json';
+  // ok: panoptes-ts-path-from-request
+  return await readFile(config, 'utf8');
+}
+
+ipcMain.handle('open-file', async (event, wanted) => {
+  // ruleid: panoptes-ts-path-from-request
+  return await readFile(wanted, 'utf8');
+});
+
+ipcMain.handle('open-recent', async (event, index) => {
+  const recent = ['/a.txt', '/b.txt'];
+  // ok: panoptes-ts-path-from-request
+  return await readFile(recent[0], 'utf8');
+});
+
+export async function storeAvatar(req, supabase) {
+  const { path: objectPath, bytes } = await req.json();
+  // ruleid: panoptes-ts-storage-path-from-request
+  await supabase.storage.from('avatars').upload(objectPath, bytes);
+}
+
+export async function removeObject(req, supabase) {
+  const target = new URL(req.url).searchParams.get('object');
+  // ruleid: panoptes-ts-storage-path-from-request
+  await supabase.storage.from('files').remove([target]);
+}
+
+export async function storeCover(req, supabase) {
+  const { name, bytes } = await req.json();
+  const slug = name.toLowerCase().replace(/[^a-z0-9-]/g, '');
+  // ok: panoptes-ts-storage-path-from-request
+  await supabase.storage.from('covers').upload(`covers/${slug}.png`, bytes);
+}
+
+export async function storeOwn(req, supabase, user) {
+  const { bytes } = await req.json();
+  // ok: panoptes-ts-storage-path-from-request
+  await supabase.storage.from('avatars').upload(`${user.id}/avatar.png`, bytes);
+}
+
+export async function storeChecked(req, supabase) {
+  const { assetId, bytes } = await req.json();
+  if (!isUuid(assetId)) throw new Error('bad id');
+  // ok: panoptes-ts-storage-path-from-request
+  await supabase.storage.from('assets').upload(`assets/${assetId}`, bytes);
+}

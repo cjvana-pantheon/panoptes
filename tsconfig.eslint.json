@@ -1,0 +1,18 @@
+{
+  "extends": "./tsconfig.base.json",
+  "include": [
+    "apps/api/src",
+    "apps/api/vitest.config.ts",
+    "apps/api/vitest.preset.ts",
+    "apps/scanner/src",
+    "apps/scanner/vitest.config.ts",
+    "apps/scanner/vitest.preset.ts",
+    "apps/worker/src",
+    "apps/worker/vitest.config.ts",
+    "apps/worker/vitest.preset.ts",
+    "packages/*/src",
+    "packages/*/vitest.config.ts",
+    "packages/*/vitest.preset.ts"
+  ],
+  "files": []
+}

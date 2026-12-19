@@ -1,0 +1,3 @@
+# Public workflows run on GitHub-hosted ubuntu-latest runners.
+self-hosted-runner:
+  labels: []

@@ -1,0 +1,1043 @@
+// Shared Zod schemas, defensive defaults, and capability contracts for Wave 2 Enterprise Parity UI.
+// Typed directly against @panoptes/core/parity-v2, @panoptes/core/models, @panoptes/core/providers,
+// @panoptes/core/parity, and @panoptes/core/intake.
+import {
+  ALERT_SINK_DELIVERY_STATUSES,
+  ALERT_SINK_KINDS,
+  ALERT_SINK_SUBJECT_KINDS,
+  CLOUD_ENVIRONMENTS,
+  CLOUD_EXPOSURES,
+  CLOUD_POSTURE_PROVIDERS,
+  CLOUD_RESOURCE_KINDS,
+  CLOUD_SCAN_STATUSES,
+  COMPLIANCE_EXPORT_FORMATS,
+  COMPLIANCE_EXPORT_FRAMEWORKS,
+  PENTEST_ENGAGEMENT_STATUSES,
+  PENTEST_METHODOLOGIES,
+  PENTEST_RETEST_STATUSES,
+  PENTEST_VERIFICATION_MODES,
+  POSTURE_CHECK_ENGINES,
+  POSTURE_CHECK_STATUSES,
+  PQC_ASSET_TYPES,
+  PQC_PRIMITIVES,
+  PQC_STATUSES,
+  PQC_TLS_VERDICTS,
+  SBOM_FORMATS,
+  SBOM_GENERATORS,
+  SCANNER_ENGINES,
+  THREAT_MODEL_GENERATORS,
+  THREAT_MODEL_SCOPES,
+} from '@panoptes/core/parity-v2';
+import {
+  COMPLIANCE_FRAMEWORKS,
+  MODEL_KEY_SOURCES,
+  MODEL_PROVIDERS,
+  SEVERITIES,
+  type ComplianceFramework,
+  type ModelProviderName,
+} from '@panoptes/core';
+import { INTAKE_FORMATS } from '@panoptes/core/intake';
+import { z } from 'zod';
+
+const outside = z.object({ untrusted: z.literal(true), text: z.string() }).readonly();
+
+export {
+  ALERT_SINK_DELIVERY_STATUSES,
+  ALERT_SINK_KINDS,
+  ALERT_SINK_SUBJECT_KINDS,
+  CLOUD_ENVIRONMENTS,
+  CLOUD_EXPOSURES,
+  CLOUD_POSTURE_PROVIDERS,
+  CLOUD_RESOURCE_KINDS,
+  CLOUD_SCAN_STATUSES,
+  COMPLIANCE_EXPORT_FORMATS,
+  COMPLIANCE_EXPORT_FRAMEWORKS,
+  COMPLIANCE_FRAMEWORKS,
+  INTAKE_FORMATS,
+  MODEL_KEY_SOURCES,
+  MODEL_PROVIDERS,
+  PENTEST_ENGAGEMENT_STATUSES,
+  PENTEST_METHODOLOGIES,
+  PENTEST_RETEST_STATUSES,
+  PENTEST_VERIFICATION_MODES,
+  POSTURE_CHECK_ENGINES,
+  POSTURE_CHECK_STATUSES,
+  PQC_ASSET_TYPES,
+  PQC_PRIMITIVES,
+  PQC_STATUSES,
+  PQC_TLS_VERDICTS,
+  SBOM_FORMATS,
+  SBOM_GENERATORS,
+  SCANNER_ENGINES,
+  THREAT_MODEL_GENERATORS,
+  THREAT_MODEL_SCOPES,
+};
+
+/**
+ * Authoritative capability names aligned with PARITY_BLUEPRINT.md (`area.verb` format).
+ * Centralized here so Stage 2 integration can adjust any verb in one place if needed.
+ */
+export const PARITY_V2_CAPABILITIES = {
+  // Cloud / K8s / Host posture (Worker 2A)
+  cloudSummaryGet: 'cloudposture.summary_get',
+  cloudAccountsList: 'cloudposture.accounts_list',
+  cloudAccountUpsert: 'cloudposture.account_upsert',
+  cloudResourcesList: 'cloudposture.resources_list',
+  cloudChecksList: 'cloudposture.checks_list',
+  cloudScanRun: 'cloudposture.scan_run',
+
+  // Scanner engines & SBOM/CBOM (Worker 2A)
+  scannerEnginesStatus: 'scans.engines_status',
+  sbomSnapshotsList: 'sbom.snapshots_list',
+  sbomSnapshotGet: 'sbom.snapshot_get',
+  sbomGenerateRun: 'sbom.generate_run',
+
+  // PQC Crypto-Agility & TLS 1.3 probes (Worker 2A)
+  pqcSummaryGet: 'pqc.summary_get',
+  pqcInventoryList: 'pqc.inventory_list',
+  pqcTlsProbesList: 'pqc.tls_probes_list',
+  pqcScanRun: 'pqc.scan_run',
+
+  // Multi-LLM & Alert Sinks (Worker 2B)
+  modelsProvidersList: 'models.providers_list',
+  modelsProviderSelect: 'models.provider_select',
+  modelsProviderKeySet: 'models.provider_key_set',
+  modelsProviderKeyClear: 'models.provider_key_clear',
+  modelsProviderTest: 'models.provider_test',
+  sinksList: 'sinks.list',
+  sinksUpsert: 'sinks.upsert',
+  sinksDelete: 'sinks.delete',
+  sinksTest: 'sinks.test',
+  sinksDeliveriesList: 'sinks.deliveries',
+
+  // Compliance v2 (Worker 2C)
+  complianceFrameworksList: 'compliance.frameworks_list',
+  complianceScorecardGet: 'compliance.scorecard_get',
+  complianceSlaList: 'compliance.sla_list',
+  complianceSlaSet: 'compliance.sla_set',
+  complianceEvidenceExport: 'compliance.evidence_export',
+  complianceEvidenceList: 'compliance.evidence_list',
+
+  // CTEM, MITRE ATT&CK, STRIDE & LLM/MCP guardrails (Worker 2C)
+  ctemPrioritiesList: 'ctem.priorities_list',
+  ctemRecompute: 'ctem.recompute',
+  ctemCrownJewelsSummary: 'ctem.crown_jewels_summary',
+  mitreCoverageGet: 'mitre.coverage_get',
+  mitreCoverageRefresh: 'mitre.coverage_refresh',
+  threatModelList: 'threatmodel.list',
+  threatModelGet: 'threatmodel.get',
+  threatModelGenerate: 'threatmodel.generate',
+  guardrailsLlmMcpAudit: 'guardrails.llm_mcp_audit',
+
+  // PTaaS Pentest & Retests (Worker 2C)
+  ptaasEngagementsList: 'ptaas.engagements_list',
+  ptaasEngagementCreate: 'ptaas.engagement_create',
+  ptaasEngagementUpdate: 'ptaas.engagement_update',
+  ptaasEngagementGet: 'ptaas.engagement_get',
+  ptaasReportImport: 'ptaas.report_import',
+  ptaasRetestRequest: 'ptaas.retest_request',
+  ptaasRetestRecord: 'ptaas.retest_record',
+  ptaasRetestsList: 'ptaas.retests_list',
+  ptaasAttestationExport: 'ptaas.attestation_export',
+} as const;
+
+/** True when the server does not yet expose a Wave 2 capability (distinct from runtime failure). */
+export function isCapabilityNotWired(errorCode: string | null): boolean {
+  return errorCode === 'not_found';
+}
+
+/** Untrusted or plain string normalized to UntrustedText so screens always render safely via <Text>. */
+export const safeOutside = z
+  .union([outside, z.string().transform((text) => ({ untrusted: true as const, text }))])
+  .readonly();
+export const safeOutsideNullable = safeOutside.nullable();
+
+// ---------------------------------------------------------------------------
+// 1. Cloud / K8s / Host CIS Posture Schemas
+// ---------------------------------------------------------------------------
+export const cloudAccountItemSchema = z.object({
+  id: z.string(),
+  provider: z.enum(CLOUD_POSTURE_PROVIDERS),
+  account_key: z.string(),
+  display_name: safeOutside,
+  environment: z.enum(CLOUD_ENVIRONMENTS),
+  scope_config: safeOutside.optional(),
+  enabled: z.boolean(),
+  last_scanned_at: z.string().nullable(),
+  last_status: z.enum(CLOUD_SCAN_STATUSES),
+  updated_at: z.string().optional(),
+});
+export type CloudAccountItem = z.output<typeof cloudAccountItemSchema>;
+
+export const cloudResourceItemSchema = z.object({
+  id: z.string(),
+  cloud_account_id: z.string(),
+  provider: z.enum(CLOUD_POSTURE_PROVIDERS),
+  resource_kind: z.enum(CLOUD_RESOURCE_KINDS),
+  resource_uid: safeOutside,
+  name: safeOutside,
+  region: safeOutsideNullable.optional().default(null),
+  exposure: z.enum(CLOUD_EXPOSURES),
+  crown_jewel: z.boolean(),
+  tags: safeOutside.optional(),
+  posture_attrs: safeOutside.optional(),
+  last_seen_at: z.string(),
+});
+export type CloudResourceItem = z.output<typeof cloudResourceItemSchema>;
+
+export const postureCheckItemSchema = z.object({
+  id: z.string(),
+  cloud_account_id: z.string().nullable().optional().default(null),
+  cloud_resource_id: z.string().nullable().optional().default(null),
+  repo_id: z.string().nullable().optional().default(null),
+  engine: z.enum(POSTURE_CHECK_ENGINES),
+  check_id: z.string(),
+  title: safeOutside,
+  severity: z.enum(SEVERITIES),
+  status: z.enum(POSTURE_CHECK_STATUSES),
+  finding_id: z.string().nullable().optional().default(null),
+  evidence: safeOutside.optional(),
+  remediation: safeOutsideNullable.optional().default(null),
+  checked_at: z.string(),
+});
+export type PostureCheckItem = z.output<typeof postureCheckItemSchema>;
+
+export const cloudAccountsListSchema = z.object({
+  items: z.array(cloudAccountItemSchema),
+  as_of: z.string().optional(),
+});
+
+export const cloudResourcesListSchema = z.object({
+  items: z.array(cloudResourceItemSchema),
+  next_cursor: z.string().nullable().optional().default(null),
+});
+
+export const postureChecksListSchema = z.object({
+  items: z.array(postureCheckItemSchema),
+  next_cursor: z.string().nullable().optional().default(null),
+});
+
+export const launchedScanJobsSchema = z.object({
+  jobs: z.array(
+    z.object({
+      id: z.string(),
+      kind: z.string(),
+      state: z.string(),
+      deduplicated: z.boolean(),
+    })
+  ),
+});
+
+// ---------------------------------------------------------------------------
+// 2. Scanner Engines & SBOM / CBOM Schemas
+// ---------------------------------------------------------------------------
+export const scannerEngineStatusItemSchema = z
+  .object({
+    engine: z.string(),
+    label: z.string().optional(),
+    version: z.string().nullable().optional(),
+    pinned_version: z.string().nullable().optional(),
+    license: z.string().nullable().optional().default(null),
+    enabled: z.boolean().optional(),
+    status: z.enum(['pass', 'warn', 'fail', 'not_run', 'ok', 'failing']).default('not_run'),
+    last_run_at: z.string().nullable().optional().default(null),
+    last_success_at: z.string().nullable().optional().default(null),
+    last_job_state: z.string().nullable().optional().default(null),
+    job_kind: z.string().optional(),
+    env_flag: z.string().optional(),
+    note: z.string().nullable().optional().default(null),
+  })
+  .transform((raw) => {
+    const normalizedStatus: 'pass' | 'warn' | 'fail' | 'not_run' =
+      raw.status === 'ok' ? 'pass' : raw.status === 'failing' ? 'fail' : raw.status;
+    const enabled = raw.enabled ?? (normalizedStatus !== 'not_run' || raw.last_run_at !== null);
+    return {
+      engine: raw.engine,
+      ...(raw.label !== undefined ? { label: raw.label } : {}),
+      version: raw.version ?? raw.pinned_version ?? null,
+      license: raw.license ?? null,
+      enabled,
+      status: normalizedStatus,
+      last_run_at: raw.last_run_at ?? null,
+      ...(raw.env_flag !== undefined ? { env_flag: raw.env_flag } : {}),
+      note: raw.note ?? null,
+    };
+  });
+export type ScannerEngineStatusItem = z.output<typeof scannerEngineStatusItemSchema>;
+
+export const scannerEnginesStatusSchema = z.object({
+  as_of: z.string().optional(),
+  engines: z.array(scannerEngineStatusItemSchema),
+});
+
+export const sbomSnapshotSummarySchema = z.object({
+  id: z.string(),
+  repo_id: z.string().nullable().optional().default(null),
+  repo: z.string().nullable().optional().default(null),
+  branch: z.string().nullable().optional().default(null),
+  commit_sha: z.string().nullable().optional().default(null),
+  image_ref: safeOutsideNullable.optional().default(null),
+  format: z.enum(SBOM_FORMATS),
+  generator: z.enum(SBOM_GENERATORS),
+  generator_version: z.string(),
+  digest_sha256: z.string(),
+  component_count: z.int().min(0),
+  license_summary: safeOutside.optional(),
+  vuln_summary: safeOutside.optional(),
+  created_at: z.string(),
+});
+export type SbomSnapshotSummary = z.output<typeof sbomSnapshotSummarySchema>;
+
+export const sbomSnapshotDetailSchema = sbomSnapshotSummarySchema.extend({
+  document: safeOutside,
+});
+export type SbomSnapshotDetail = z.output<typeof sbomSnapshotDetailSchema>;
+
+export const sbomSnapshotsListSchema = z.object({
+  items: z.array(sbomSnapshotSummarySchema),
+  next_cursor: z.string().nullable().optional().default(null),
+});
+
+// ---------------------------------------------------------------------------
+// 3. Post-Quantum Cryptography (PQC) Schemas
+// ---------------------------------------------------------------------------
+export const pqcAssetItemSchema = z.object({
+  id: z.string(),
+  repo_id: z.string().nullable().optional().default(null),
+  repo: z.string().nullable().optional().default(null),
+  branch: z.string().nullable().optional().default(null),
+  source_path: safeOutside,
+  line_number: z.int().nullable().optional().default(null),
+  asset_type: z.enum(PQC_ASSET_TYPES),
+  algorithm: safeOutside,
+  key_size_bits: z.int().nullable().optional().default(null),
+  primitive: z.enum(PQC_PRIMITIVES),
+  pqc_status: z.enum(PQC_STATUSES),
+  cnsa2_target: safeOutsideNullable.optional().default(null),
+  rule_id: z.string().nullable().optional().default(null),
+  finding_id: z.string().nullable().optional().default(null),
+  observed_at: z.string(),
+});
+export type PqcAssetItem = z.output<typeof pqcAssetItemSchema>;
+
+export const pqcTlsProbeItemSchema = z.object({
+  id: z.string(),
+  domain_id: z.string().nullable().optional().default(null),
+  hostname: safeOutside,
+  port: z.int(),
+  tls_version: safeOutsideNullable.optional().default(null),
+  cipher_suite: safeOutsideNullable.optional().default(null),
+  key_exchange_group: safeOutsideNullable.optional().default(null),
+  key_exchange_code: z.int().nullable().optional().default(null),
+  pqc_hybrid_negotiated: z.boolean(),
+  cert_sig_alg: safeOutsideNullable.optional().default(null),
+  cert_key_alg: safeOutsideNullable.optional().default(null),
+  cert_key_bits: z.int().nullable().optional().default(null),
+  cnsa2_verdict: z.enum(PQC_TLS_VERDICTS),
+  error: safeOutsideNullable.optional().default(null),
+  probed_at: z.string(),
+});
+export type PqcTlsProbeItem = z.output<typeof pqcTlsProbeItemSchema>;
+
+export const pqcInventoryListSchema = z.object({
+  items: z.array(pqcAssetItemSchema),
+  next_cursor: z.string().nullable().optional().default(null),
+});
+
+export const pqcTlsProbesListSchema = z.object({
+  items: z.array(pqcTlsProbeItemSchema),
+  next_cursor: z.string().nullable().optional().default(null),
+});
+
+// ---------------------------------------------------------------------------
+// 4. Compliance v2 (7 Frameworks, SLAs, SHA-256 Evidence Export)
+// ---------------------------------------------------------------------------
+export const FRAMEWORK_LABELS: Record<ComplianceFramework, string> = {
+  soc2: 'SOC 2',
+  iso27001: 'ISO 27001',
+  nist_csf_2: 'NIST CSF 2.0',
+  cis: 'CIS',
+  owasp_asvs: 'OWASP ASVS',
+  owasp_llm: 'OWASP LLM',
+  cnsa2_pqc: 'CNSA 2.0 PQC',
+};
+
+export const complianceSlaRuleItemSchema = z.object({
+  id: z.string(),
+  framework: z.enum(COMPLIANCE_FRAMEWORKS).nullable(),
+  severity: z.enum(SEVERITIES),
+  remediate_within_hours: z.int(),
+  retest_within_hours: z.int(),
+  escalate_at_pct: z.int(),
+  updated_at: z.string().optional(),
+});
+export type ComplianceSlaRuleItem = z.output<typeof complianceSlaRuleItemSchema>;
+
+export const complianceSlaListSchema = z.object({
+  items: z.array(complianceSlaRuleItemSchema),
+});
+
+export const complianceScorecardControlSchema = z.object({
+  control_id: z.string(),
+  control_title: safeOutside,
+  desk_control_id: z.string().nullable().optional().default(null),
+  desk_approved_evidence: z.int().optional().default(0),
+  rule_prefixes: z.array(z.string()).optional().default([]),
+  open_findings: z.int().optional().default(0),
+  accepted_risk_findings: z.int().optional().default(0),
+  sla_breaches: z.int().optional().default(0),
+  status: z.enum(['passing', 'failing', 'unverified', 'pass', 'fail', 'warn', 'not_run']),
+});
+
+export const complianceScorecardFrameworkSchema = z
+  .object({
+    framework: z.enum(COMPLIANCE_FRAMEWORKS),
+    total_controls: z.int(),
+    passing_controls: z.int().optional(),
+    pass_controls: z.int().optional(),
+    failing_controls: z.int().optional(),
+    fail_controls: z.int().optional(),
+    warn_controls: z.int().optional().default(0),
+    unverified_controls: z.int().optional(),
+    not_run_controls: z.int().optional(),
+    open_findings: z.int(),
+    sla_breaches: z.int().optional().default(0),
+    readiness_pct: z.number().nullable().optional().default(null),
+    controls: z.array(complianceScorecardControlSchema),
+  })
+  .transform((raw) => {
+    const passing = raw.passing_controls ?? raw.pass_controls ?? 0;
+    const failing = raw.failing_controls ?? raw.fail_controls ?? 0;
+    const warned = raw.warn_controls ?? 0;
+    const unverified = raw.unverified_controls ?? raw.not_run_controls ?? 0;
+    const evaluated = passing + failing + warned;
+    return {
+      framework: raw.framework,
+      total_controls: raw.total_controls,
+      passing_controls: passing,
+      failing_controls: failing,
+      warn_controls: warned,
+      unverified_controls: unverified,
+      open_findings: raw.open_findings,
+      sla_breaches: raw.sla_breaches,
+      readiness_pct: evaluated === 0 ? null : raw.readiness_pct,
+      controls: raw.controls,
+    };
+  });
+export type ComplianceScorecardFramework = z.output<typeof complianceScorecardFrameworkSchema>;
+
+export const complianceScorecardSchema = z.object({
+  as_of: z.string(),
+  note: z.string().optional().default(''),
+  frameworks: z.array(complianceScorecardFrameworkSchema),
+});
+
+export const complianceEvidenceExportResultSchema = z
+  .object({
+    id: z.string().optional(),
+    framework: z.enum(COMPLIANCE_EXPORT_FRAMEWORKS).optional(),
+    format: z.enum(COMPLIANCE_EXPORT_FORMATS).optional(),
+    filename: z.string().optional(),
+    note: z.string().optional(),
+    export: z
+      .object({
+        id: z.string(),
+        framework: z.enum(COMPLIANCE_EXPORT_FRAMEWORKS),
+        format: z.enum(COMPLIANCE_EXPORT_FORMATS),
+        created_at: z.string().optional(),
+      })
+      .optional(),
+    digest_sha256: z.string(),
+    content: safeOutside,
+    created_at: z.string().optional(),
+  })
+  .transform((raw) => ({
+    id: raw.id ?? raw.export?.id,
+    framework: raw.framework ?? raw.export?.framework ?? ('all' as const),
+    format: raw.format ?? raw.export?.format ?? ('markdown' as const),
+    filename: raw.filename,
+    note: raw.note,
+    digest_sha256: raw.digest_sha256,
+    content: raw.content,
+    created_at: raw.created_at ?? raw.export?.created_at,
+  }));
+
+// ---------------------------------------------------------------------------
+// 5. CTEM Blast-Radius, MITRE ATT&CK, STRIDE & OWASP LLM/MCP Guardrails
+// ---------------------------------------------------------------------------
+export const ctemPriorityItemSchema = z.object({
+  finding_id: z.string(),
+  title: safeOutside.optional(),
+  severity: z.enum(SEVERITIES).optional(),
+  asset_key: z.string().optional(),
+  composite_score: z.number(),
+  blast_radius_nodes: z.int(),
+  reachable_crown_jewels: z.int(),
+  crown_jewel_weight: z.number(),
+  exposure_multiplier: z.number(),
+  sla_due_at: z.string().nullable().optional().default(null),
+  sla_breached: z.boolean(),
+  computed_at: z.string(),
+});
+export type CtemPriorityItem = z.output<typeof ctemPriorityItemSchema>;
+
+export const ctemPrioritiesListSchema = z.object({
+  items: z.array(ctemPriorityItemSchema),
+  as_of: z.string().optional(),
+});
+
+export const mitreTechniqueItemSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  tactic: z.string(),
+  tactic_id: z.string().optional(),
+  status: z.enum(['covered', 'partial', 'blind_spot']),
+  rules: z.array(z.string()).default([]),
+  active_rules: z.array(z.string()).default([]),
+  telemetry_sources: z.array(z.string()).default([]),
+  recommendation: z.string().nullable().optional().default(null),
+});
+export type MitreTechniqueItem = z.output<typeof mitreTechniqueItemSchema>;
+
+const backendMitreRuleSchema = z.object({
+  key: z.string(),
+  title: z.string().optional(),
+  severity: z.string().optional(),
+  installed: z.boolean().optional(),
+  enabled: z.boolean().optional().default(false),
+  last_run_at: z.string().nullable().optional(),
+});
+
+const backendMitreTechniqueSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  tactics: z.array(z.string()).default([]),
+  status: z.enum(['covered', 'partial', 'blind_spot']),
+  active_rules: z.int().min(0).optional(),
+  installed_rules: z.int().min(0).optional(),
+  posture_signals: z.int().min(0).optional(),
+  rules: z.array(backendMitreRuleSchema).default([]),
+  recommendation: z.string().nullable().optional().default(null),
+});
+
+const backendMitrePayloadSchema = z.object({
+  framework_version: z.string().default('enterprise-v16'),
+  covered_techniques: z.int(),
+  partial_techniques: z.int(),
+  blind_spot_techniques: z.int(),
+  tactics: z
+    .array(z.object({ id: z.string(), name: z.string(), short_name: z.string().optional() }))
+    .default([]),
+  techniques: z.array(backendMitreTechniqueSchema).default([]),
+});
+
+const flatMitreCoverageSchema = z.object({
+  id: z.string().optional(),
+  framework_version: z.string().default('enterprise-v16'),
+  covered_techniques: z.int(),
+  partial_techniques: z.int(),
+  blind_spot_techniques: z.int(),
+  techniques: z.array(mitreTechniqueItemSchema).optional().default([]),
+  matrix: safeOutside.optional(),
+  created_at: z.string().nullable().optional().default(null),
+});
+
+const wrappedMitreCoverageSchema = z
+  .object({
+    stored: z.boolean().optional(),
+    snapshot: z
+      .object({
+        id: z.string(),
+        framework_version: z.string(),
+        covered_techniques: z.int(),
+        partial_techniques: z.int(),
+        blind_spot_techniques: z.int(),
+        matrix: safeOutside,
+        created_at: z.string(),
+      })
+      .nullable()
+      .optional(),
+    coverage: backendMitrePayloadSchema,
+  })
+  .transform((raw) => {
+    const tacticNames = new Map(raw.coverage.tactics.map((t) => [t.id, t.name]));
+    const techniques: MitreTechniqueItem[] = raw.coverage.techniques.map((tech) => {
+      const tacticId = tech.tactics[0];
+      return {
+        id: tech.id,
+        name: tech.name,
+        tactic: (tacticId ? tacticNames.get(tacticId) : undefined) ?? tacticId ?? 'General',
+        ...(tacticId !== undefined ? { tactic_id: tacticId } : {}),
+        status: tech.status,
+        rules: tech.rules.map((r) => r.key),
+        active_rules: tech.rules.filter((r) => r.enabled).map((r) => r.key),
+        telemetry_sources: [],
+        recommendation: tech.recommendation ?? null,
+      };
+    });
+    return {
+      ...(raw.snapshot?.id !== undefined ? { id: raw.snapshot.id } : {}),
+      framework_version: raw.coverage.framework_version,
+      covered_techniques: raw.coverage.covered_techniques,
+      partial_techniques: raw.coverage.partial_techniques,
+      blind_spot_techniques: raw.coverage.blind_spot_techniques,
+      techniques,
+      ...(raw.snapshot?.matrix !== undefined ? { matrix: raw.snapshot.matrix } : {}),
+      created_at: raw.snapshot?.created_at ?? null,
+    };
+  });
+
+export const mitreCoverageSchema = z.union([wrappedMitreCoverageSchema, flatMitreCoverageSchema]);
+export type MitreCoverageView = z.output<typeof mitreCoverageSchema>;
+
+export const threatModelSnapshotItemSchema = z.object({
+  id: z.string(),
+  scope_kind: z.enum(THREAT_MODEL_SCOPES),
+  scope_key: z.string(),
+  generator: z.enum(THREAT_MODEL_GENERATORS),
+  model_call_id: z.string().nullable().optional().default(null),
+  stride_matrix: safeOutside,
+  tabletop_scenarios: safeOutside,
+  llm_mcp_audit: safeOutside,
+  evidence_hash: z.string(),
+  created_at: z.string(),
+});
+export type ThreatModelSnapshotItem = z.output<typeof threatModelSnapshotItemSchema>;
+
+export const threatModelListSchema = z.object({
+  items: z.array(threatModelSnapshotItemSchema),
+});
+
+export const threatModelGenerateResultSchema = z.object({
+  snapshot: threatModelSnapshotItemSchema,
+});
+
+export const llmGuardrailCheckSchema = z.object({
+  id: z.string(),
+  framework: z.enum(['owasp_llm', 'owasp_mcp']).optional().default('owasp_llm'),
+  title: z.string(),
+  status: z.enum(['pass', 'warn', 'fail', 'not_run']),
+  evidence: safeOutsideNullable.optional().default(null),
+  recommendation: z.string().nullable().optional().default(null),
+});
+export type LlmGuardrailCheck = z.output<typeof llmGuardrailCheckSchema>;
+
+const backendGuardrailCheckSchema = z.object({
+  check_id: z.string(),
+  control_id: z.string(),
+  title: z.string(),
+  severity: z.enum(SEVERITIES).optional(),
+  status: z.enum(['pass', 'warn', 'fail', 'not_run']),
+  detail: z.string(),
+  recommendation: z.string().nullable().optional().default(null),
+});
+
+const wrappedGuardrailAuditSchema = z
+  .object({
+    checks_recorded: z.int().optional(),
+    findings_recorded: z.int().optional(),
+    scorecard: z.object({
+      audited_at: z.string(),
+      checks: z.array(backendGuardrailCheckSchema),
+    }),
+  })
+  .transform((raw) => ({
+    as_of: raw.scorecard.audited_at,
+    checks: raw.scorecard.checks.map((c): LlmGuardrailCheck => ({
+      id: c.control_id,
+      framework:
+        c.check_id.startsWith('mcp_guard:') || c.control_id.startsWith('MCP')
+          ? 'owasp_mcp'
+          : 'owasp_llm',
+      title: c.title,
+      status: c.status,
+      evidence: { untrusted: true as const, text: c.detail },
+      recommendation: c.recommendation ?? null,
+    })),
+  }));
+
+const flatGuardrailAuditSchema = z.object({
+  as_of: z.string(),
+  checks: z.array(llmGuardrailCheckSchema),
+});
+
+export const llmGuardrailAuditSchema = z.union([
+  wrappedGuardrailAuditSchema,
+  flatGuardrailAuditSchema,
+]);
+
+// ---------------------------------------------------------------------------
+// 6. PTaaS Pentest Engagements, Report Intake & Proof-of-Fix Retests
+// ---------------------------------------------------------------------------
+export const pentestEngagementItemSchema = z.object({
+  id: z.string(),
+  title: safeOutside,
+  vendor_or_team: safeOutside,
+  methodology: z.enum(PENTEST_METHODOLOGIES),
+  scope_summary: safeOutside,
+  target_repos: z.array(safeOutside).default([]),
+  target_domains: z.array(safeOutside).default([]),
+  status: z.enum(PENTEST_ENGAGEMENT_STATUSES),
+  started_at: z.string().nullable().optional().default(null),
+  ended_at: z.string().nullable().optional().default(null),
+  report_digest_sha256: z.string().nullable().optional().default(null),
+  open_findings: z.int().optional().default(0),
+  overdue_findings: z.int().optional().default(0),
+  verified_findings: z.int().optional().default(0),
+  created_at: z.string(),
+  updated_at: z.string().optional(),
+});
+export type PentestEngagementItem = z.output<typeof pentestEngagementItemSchema>;
+
+export const pentestEngagementsListSchema = z.object({
+  items: z.array(pentestEngagementItemSchema),
+});
+
+export const pentestRetestItemSchema = z.object({
+  id: z.string(),
+  engagement_id: z.string().nullable().optional().default(null),
+  finding_id: z.string(),
+  finding_title: safeOutsideNullable.optional().default(null),
+  finding_severity: z.enum(SEVERITIES).nullable().optional().default(null),
+  sla_due_at: z.string().nullable().optional().default(null),
+  sla_breached: z.boolean().optional().default(false),
+  verification_mode: z.enum(PENTEST_VERIFICATION_MODES),
+  scan_job_id: z.string().nullable().optional().default(null),
+  status: z.enum(PENTEST_RETEST_STATUSES),
+  evidence_summary: safeOutsideNullable.optional().default(null),
+  evidence_digest_sha256: z.string().nullable().optional().default(null),
+  requested_at: z.string(),
+  completed_at: z.string().nullable().optional().default(null),
+});
+export type PentestRetestItem = z.output<typeof pentestRetestItemSchema>;
+
+export const pentestRetestsListSchema = z.object({
+  items: z.array(pentestRetestItemSchema),
+});
+
+export const ptaasEngagementDetailSchema = z.object({
+  engagement: pentestEngagementItemSchema,
+  metrics: z.object({
+    total_findings: z.int(),
+    open_findings: z.int(),
+    fixed_findings: z.int(),
+    accepted_risk_findings: z.int(),
+    sla_breached: z.int(),
+    sla_at_risk: z.int(),
+    retests_total: z.int(),
+    retests_verified_fixed: z.int(),
+    retests_still_vulnerable: z.int(),
+    retests_pending: z.int(),
+  }),
+  findings: z.array(
+    z.object({
+      id: z.string(),
+      rule_id: z.string(),
+      title: safeOutside,
+      severity: z.enum(SEVERITIES),
+      status: z.string(),
+      asset_key: z.string(),
+      sla_due_at: z.string(),
+      sla_breached: z.boolean(),
+      latest_retest_status: z.enum(PENTEST_RETEST_STATUSES).nullable(),
+    })
+  ),
+  retests: z.array(pentestRetestItemSchema),
+});
+
+export const ptaasReportImportResultSchema = z.object({
+  engagement: pentestEngagementItemSchema,
+  intake_report_id: z.string(),
+  format: z.enum(INTAKE_FORMATS),
+  digest: z.string(),
+  reused: z.boolean(),
+  imported_count: z.int(),
+  created_findings: z.int(),
+  skipped: z.int(),
+  duplicates: z.int(),
+  finding_ids: z.array(z.string()),
+});
+
+export const ptaasRetestRequestResultSchema = z.object({
+  retest: pentestRetestItemSchema,
+  queued_scan_kind: z.string().nullable(),
+});
+
+export const ptaasRetestRecordResultSchema = z.object({
+  retest: pentestRetestItemSchema,
+  finding_status: z.string(),
+});
+
+export const ptaasAttestationExportSchema = z.object({
+  engagement_id: z.string().optional(),
+  format: z.enum(['markdown', 'json']),
+  filename: z.string().optional(),
+  digest_sha256: z.string(),
+  note: z.string().optional(),
+  content: safeOutside,
+  generated_at: z.string().optional(),
+});
+
+// ---------------------------------------------------------------------------
+// 7. Alert & Ticketing Sinks Schemas
+// ---------------------------------------------------------------------------
+export const alertSinkItemSchema = z
+  .object({
+    id: z.string(),
+    kind: z.enum(ALERT_SINK_KINDS),
+    name: safeOutside,
+    enabled: z.boolean(),
+    min_severity: z.enum(SEVERITIES),
+    topics: z.array(z.string()).default([]),
+    target_config: safeOutside.optional(),
+    secret_configured: z.boolean().optional(),
+    secret_present: z.boolean().optional(),
+    secret_masked: z.string().nullable().optional().default(null),
+    secret_updated_at: z.string().nullable().optional().default(null),
+    last_delivery_at: z.string().nullable().optional().default(null),
+    last_error: safeOutsideNullable.optional().default(null),
+    updated_at: z.string().optional(),
+  })
+  .transform((raw) => ({
+    ...raw,
+    secret_configured: raw.secret_configured ?? raw.secret_present ?? false,
+  }));
+export type AlertSinkItem = z.output<typeof alertSinkItemSchema>;
+
+export const alertSinksListSchema = z.object({
+  as_of: z.string().optional(),
+  ui_key_available: z.boolean().optional(),
+  items: z.array(alertSinkItemSchema),
+});
+
+export const alertSinkUpsertResultSchema = z.object({
+  sink: alertSinkItemSchema,
+  secret_fingerprint: z.string().nullable(),
+});
+
+export const alertSinkTestResultSchema = z.object({
+  delivery_id: z.string(),
+  sink_id: z.string(),
+  dedup_key: z.string(),
+  status: z.literal('queued'),
+});
+
+export const alertSinkDeleteResultSchema = z.object({
+  id: z.string(),
+  deleted: z.boolean(),
+  secret_cleared: z.boolean(),
+});
+
+// ---------------------------------------------------------------------------
+// 7b. Multi-LLM Provider Management Schemas
+// ---------------------------------------------------------------------------
+export const modelsProviderSummarySchema = z.object({
+  provider: z.enum(MODEL_PROVIDERS),
+  display_name: z.string(),
+  active: z.boolean(),
+  requires_api_key: z.boolean(),
+  key_present: z.boolean(),
+  key_source: z.enum(MODEL_KEY_SOURCES),
+  key_masked: z.string().nullable(),
+  key_updated_at: z.string().nullable(),
+  endpoint_url: safeOutsideNullable,
+  zdr_enforced: z.boolean(),
+  default_model: z.string().nullable(),
+  last_check: z.string().nullable(),
+  last_checked_at: z.string().nullable(),
+});
+export type ModelsProviderSummary = z.output<typeof modelsProviderSummarySchema>;
+
+export const modelsProvidersListSchema = z.object({
+  as_of: z.string(),
+  revision: z.int(),
+  enabled: z.boolean(),
+  active_provider: z.enum(MODEL_PROVIDERS),
+  ui_key_available: z.boolean(),
+  providers: z.array(modelsProviderSummarySchema),
+});
+
+export const modelsProviderSelectResultSchema = z.object({
+  revision: z.int(),
+  active_provider: z.enum(MODEL_PROVIDERS),
+  key_present: z.boolean(),
+  changed_at: z.string(),
+});
+
+export const modelsProviderKeySetResultSchema = z.object({
+  provider: z.enum(MODEL_PROVIDERS),
+  key_source: z.enum(MODEL_KEY_SOURCES),
+  key_present: z.boolean(),
+  key_masked: z.string(),
+  key_fingerprint: z.string(),
+  endpoint_url: safeOutsideNullable,
+  zdr_enforced: z.boolean(),
+  default_model: z.string().nullable(),
+  updated_at: z.string(),
+});
+
+export const modelsProviderKeyClearResultSchema = z.object({
+  provider: z.enum(MODEL_PROVIDERS),
+  cleared: z.boolean(),
+  key_source: z.enum(MODEL_KEY_SOURCES),
+  key_present: z.boolean(),
+});
+
+export const modelsProviderTestResultSchema = z.object({
+  provider: z.enum(MODEL_PROVIDERS),
+  ready: z.boolean(),
+  key_source: z.enum(MODEL_KEY_SOURCES),
+  zdr_enforced: z.boolean(),
+  check: z.enum(['ok', 'key_missing', 'invalid_setting', 'decrypt_failed']),
+  checked_at: z.string(),
+});
+
+export const alertSinkDeliveryItemSchema = z.object({
+  id: z.string(),
+  sink_id: z.string(),
+  subject_kind: z.enum(ALERT_SINK_SUBJECT_KINDS),
+  dedup_key: safeOutside,
+  status: z.enum(ALERT_SINK_DELIVERY_STATUSES),
+  http_status: z.int().nullable().optional().default(null),
+  external_ref: safeOutsideNullable.optional().default(null),
+  attempts: z.int(),
+  error_class: z.string().nullable().optional().default(null),
+  delivered_at: z.string(),
+});
+export type AlertSinkDeliveryItem = z.output<typeof alertSinkDeliveryItemSchema>;
+
+export const alertSinkDeliveriesListSchema = z.object({
+  items: z.array(alertSinkDeliveryItemSchema),
+});
+
+// ---------------------------------------------------------------------------
+// 8. Multi-LLM Provider Metadata & Key Validation Helpers
+// ---------------------------------------------------------------------------
+export interface LlmProviderMeta {
+  id: ModelProviderName;
+  name: string;
+  keyLabel: string;
+  keyPlaceholder: string;
+  keyPattern: RegExp;
+  keyHint: string;
+  zdrNote: string;
+  envFile: string;
+  requiresKey: boolean;
+  supportsCustomEndpoint: boolean;
+}
+
+export const LLM_PROVIDER_META: Record<ModelProviderName, LlmProviderMeta> = {
+  openrouter: {
+    id: 'openrouter',
+    name: 'OpenRouter',
+    keyLabel: 'OpenRouter API key',
+    keyPlaceholder: 'sk-or-v1-...',
+    keyPattern: /^sk-or-v1-[!-~]{11,247}$/,
+    keyHint:
+      'Enter a valid OpenRouter key starting with sk-or-v1- (20 to 256 printable ASCII characters, no spaces).',
+    zdrNote: 'Pinned profiles enforce ZDR headers (data_collection: deny, zdr: true).',
+    envFile: 'PANOPTES_OPENROUTER_KEY_FILE',
+    requiresKey: true,
+    supportsCustomEndpoint: false,
+  },
+  anthropic: {
+    id: 'anthropic',
+    name: 'Anthropic',
+    keyLabel: 'Anthropic API key',
+    keyPlaceholder: 'sk-ant-...',
+    keyPattern: /^sk-ant-[A-Za-z0-9_-]{20,240}$/,
+    keyHint: 'Enter a valid Anthropic API key starting with sk-ant- (no spaces).',
+    zdrNote: 'Direct HTTPS to api.anthropic.com with explicit zero-training API posture.',
+    envFile: 'PANOPTES_ANTHROPIC_KEY_FILE',
+    requiresKey: true,
+    supportsCustomEndpoint: false,
+  },
+  openai: {
+    id: 'openai',
+    name: 'OpenAI',
+    keyLabel: 'OpenAI API key',
+    keyPlaceholder: 'sk-proj-...',
+    keyPattern: /^sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,240}$/,
+    keyHint: 'Enter a valid OpenAI API key starting with sk- (no spaces).',
+    zdrNote: 'Sends store: false on every request so payloads are not stored by OpenAI.',
+    envFile: 'PANOPTES_OPENAI_KEY_FILE',
+    requiresKey: true,
+    supportsCustomEndpoint: false,
+  },
+  gemini: {
+    id: 'gemini',
+    name: 'Google Gemini',
+    keyLabel: 'Google Gemini API key',
+    keyPlaceholder: 'AIza...',
+    keyPattern: /^AIza[0-9A-Za-z_-]{30,60}$/,
+    keyHint: 'Enter a valid Google Gemini API key starting with AIza (no spaces).',
+    zdrNote: 'Direct HTTPS to generativelanguage.googleapis.com with structured JSON output.',
+    envFile: 'PANOPTES_GEMINI_KEY_FILE',
+    requiresKey: true,
+    supportsCustomEndpoint: false,
+  },
+  ollama: {
+    id: 'ollama',
+    name: 'Ollama (local)',
+    keyLabel: 'Ollama bearer token (optional)',
+    keyPlaceholder: 'Optional local gateway token',
+    keyPattern: /^[!-~]{8,256}$/,
+    keyHint: 'Optional bearer token (8 to 256 printable ASCII characters, no spaces).',
+    zdrNote: 'Runs locally on loopback or allowlisted LAN with $0.00 spend and zero cloud egress.',
+    envFile: 'PANOPTES_OLLAMA_BASE_URL',
+    requiresKey: false,
+    supportsCustomEndpoint: true,
+  },
+};
+
+/** Validates a custom Ollama endpoint URL before submitting to the server. */
+export function validateOllamaEndpoint(
+  raw: string
+): { ok: true; url: string } | { ok: false; error: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, url: 'http://127.0.0.1:11434' };
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, error: 'Enter a valid URL such as http://127.0.0.1:11434.' };
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { ok: false, error: 'Use http:// for local loopback or https:// for remote endpoints.' };
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, error: 'Do not place credentials inside the endpoint URL.' };
+  }
+  const host = parsed.hostname.toLowerCase();
+  const isLoopback =
+    host === '127.0.0.1' || host === 'localhost' || host === '[::1]' || host === '::1';
+  if (
+    parsed.protocol === 'http:' &&
+    !isLoopback &&
+    !/^10\.|^192\.168\.|^172\.(1[6-9]|2\d|3[01])\./.test(host)
+  ) {
+    return {
+      ok: false,
+      error:
+        'Plain HTTP is allowed only for loopback (127.0.0.1) or private LAN hosts. Use HTTPS elsewhere.',
+    };
+  }
+  return { ok: true, url: parsed.origin + (parsed.pathname === '/' ? '' : parsed.pathname) };
+}
+
+/** Computes a lowercase hex SHA-256 digest via SubtleCrypto (with safe deterministic fallback). */
+export async function sha256Hex(content: string): Promise<string> {
+  const bytes = new TextEncoder().encode(content);
+  if (typeof crypto !== 'undefined' && crypto.subtle) {
+    const hash = await crypto.subtle.digest('SHA-256', bytes);
+    return Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  // Fallback only for environments lacking SubtleCrypto (never used for security proofs).
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (const byte of bytes) {
+    h1 = Math.imul(h1 ^ byte, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ byte, 0x85ebca6b) >>> 0;
+  }
+  return (h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0')).repeat(4);
+}

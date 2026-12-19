@@ -1,0 +1,163 @@
+name: Verify Panoptes
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: verify-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  verify:
+    name: Lint, typecheck, tests, docs and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_DB: panoptes
+          POSTGRES_PASSWORD: panoptes_ci_test_password
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d panoptes"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Lint workflows and shell scripts
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          archive="$tmp/actionlint.tar.gz"
+          curl -fsSL -o "$archive" \
+            "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz"
+          printf '%s  %s\n' \
+            '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8' \
+            "$archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$tmp" actionlint
+          "$tmp/actionlint"
+          shellcheck infra/actions/*.sh
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify third-party notices and maintenance contracts
+        run: |
+          node scripts/notices.mjs --check
+          pnpm exec vitest run scripts/maintenance.test.ts
+
+      - name: Lint and format check
+        run: pnpm lint
+
+      - name: Typecheck all workspaces
+        run: pnpm typecheck
+
+      - name: Run unit, database and autoupdate tests
+        env:
+          DATABASE_URL: postgresql://postgres:panoptes_ci_test_password@127.0.0.1:55432/panoptes
+          PANOPTES_DB_PORT: '55432'
+          PANOPTES_DB_NAME: panoptes
+        run: pnpm test
+
+      - name: Verify documentation and generated reference
+        run: pnpm run docs:check
+
+      - name: Check workspace inventories
+        run: pnpm run inventory
+
+      - name: Build brand handbooks and tokens
+        run: pnpm run brand
+
+      - name: Build production bundles
+        run: pnpm build
+
+  docker-smoke:
+    name: Docker build smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate quickstart Compose configuration
+        env:
+          POSTGRES_PASSWORD: ci-smoke-owner-password
+          PANOPTES_APP_DB_PASSWORD: ci-smoke-app-password
+        run: |
+          docker compose -f docker-compose.yml config -q
+          docker compose -f docker-compose.yml --profile scanner config -q
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build desk runtime image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: runtime
+          load: true
+          push: false
+          tags: panoptes-desk:ci-smoke
+          cache-from: type=gha,scope=desk-smoke
+          cache-to: ${{ github.event_name == 'push' && 'type=gha,mode=max,scope=desk-smoke' || '' }}
+
+      - name: Verify desk runtime image hardening and notices
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint sh panoptes-desk:ci-smoke -c '
+            test "$(id -u)" != "0"
+            test -f /opt/desk/api/bin/main.js
+            test -f /opt/desk/worker/bin/main.js
+            test -f /opt/desk/site/NOTICE.txt
+            ! command -v git >/dev/null 2>&1
+          '
+
+      - name: Build scanner image smoke
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: scanner
+          load: true
+          push: false
+          tags: panoptes-scanner:ci-smoke
+          cache-from: type=gha,scope=scanner-smoke
+          cache-to: ${{ github.event_name == 'push' && 'type=gha,mode=max,scope=scanner-smoke' || '' }}
+
+      - name: Verify scanner image hardening
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint sh panoptes-scanner:ci-smoke -c '
+            test "$(id -u)" != "0"
+            test -f /opt/desk/scanner/bin/main.js
+            test -x /usr/local/bin/opengrep
+            test -x /usr/local/bin/gitleaks
+          '
