@@ -27,6 +27,7 @@ const SAMPLE_BRIEF: RemediationBriefBody = {
 
 function stubProvider() {
   let count = 0;
+  let delayMs = 0;
   const provider: ModelProvider = {
     name: 'openrouter',
     keyPresent: () => Promise.resolve(true),
@@ -41,9 +42,13 @@ function stubProvider() {
           requestedModels: [...profile.models],
           boundMicros: 15_000,
           redactions: 0,
-          send() {
+          async send() {
             count += 1;
-            return Promise.resolve({
+            const callNumber = count;
+            if (delayMs > 0) {
+              await new Promise((resolve) => setTimeout(resolve, delayMs));
+            }
+            return {
               ok: true as const,
               result: {
                 modelUsed: profile.models[0] ?? null,
@@ -51,17 +56,23 @@ function stubProvider() {
                 tokensOut: 150,
                 tokensCached: 0,
                 costMicros: 3_500,
-                providerRequestId: 'gen-api-' + String(count),
+                providerRequestId: 'gen-api-' + String(callNumber),
                 finishReason: 'stop' as const,
                 output: { kind: 'object' as const, value: untrustedModelObject(SAMPLE_BRIEF as T) },
               },
-            });
+            };
           },
         },
       };
     },
   };
-  return { provider, calls: () => count };
+  return {
+    provider,
+    calls: () => count,
+    setDelay: (ms: number) => {
+      delayMs = ms;
+    },
+  };
 }
 
 it('serves findings.remediation_brief outside DB tx over HTTP, caches at $0, enforces scopes, and exposes executive posture digest', () =>
@@ -208,18 +219,25 @@ it('serves findings.remediation_brief outside DB tx over HTTP, caches at $0, enf
         values (${asset!.id}, 'fp-http-coal', 'scanner', 'panoptes:auth-check', 'high', 'Coalesce test', 'open', ${now}, ${now})
         returning id`;
       const beforeCalls = stub.calls();
-      const [c1, c2] = await Promise.all([
-        fetch(origin + '/api/v1/capabilities/findings.remediation_brief', {
-          method: 'POST',
-          headers: browser,
-          body: JSON.stringify({ finding_id: f2!.id }),
-        }),
-        fetch(origin + '/api/v1/capabilities/findings.remediation_brief', {
-          method: 'POST',
-          headers: browser,
-          body: JSON.stringify({ finding_id: f2!.id }),
-        }),
-      ]);
+      stub.setDelay(150);
+      let c1: Response;
+      let c2: Response;
+      try {
+        [c1, c2] = await Promise.all([
+          fetch(origin + '/api/v1/capabilities/findings.remediation_brief', {
+            method: 'POST',
+            headers: browser,
+            body: JSON.stringify({ finding_id: f2!.id }),
+          }),
+          fetch(origin + '/api/v1/capabilities/findings.remediation_brief', {
+            method: 'POST',
+            headers: browser,
+            body: JSON.stringify({ finding_id: f2!.id }),
+          }),
+        ]);
+      } finally {
+        stub.setDelay(0);
+      }
       expect(c1.status).toBe(200);
       expect(c2.status).toBe(200);
       expect(stub.calls()).toBe(beforeCalls + 1);

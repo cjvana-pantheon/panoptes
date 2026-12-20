@@ -1,5 +1,5 @@
 // Hosted drift & activity sources (hosted.baselines_list/baseline_set, sources.list/catalog).
-// Manage declarative expected baselines across Supabase Auth, Netlify headers (Ops CSP),
+// Manage declarative expected baselines across Supabase Auth, Netlify headers and CSP,
 // Cloudflare Access, Stripe webhooks and GitHub branch protection, plus inspect live catalog sources.
 import { ArrowClockwise, Play, Plus } from '@phosphor-icons/react';
 import { type FormEvent, type ReactNode, useId, useState } from 'react';
@@ -380,7 +380,7 @@ export function HostedDriftScreen(): ReactNode {
                     ) : null
                   }
                   empty={!baselines.loading && baselineItems.length === 0}
-                  emptyText="No hosted configuration baselines defined yet. Add a baseline for Ops CSP, Supabase Auth, Cloudflare Access, Stripe webhooks or GitHub branch protection."
+                  emptyText="No hosted configuration baselines defined yet. Add a baseline for Netlify headers and CSP, Supabase Auth, Cloudflare Access, Stripe webhooks or GitHub branch protection."
                 />
                 {baselineItems.map((b) => (
                   <tr key={b.id}>
