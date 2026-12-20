@@ -65,6 +65,7 @@ import { workspaceList, workspaceComponents, workspacePackages } from './workspa
 import * as people from './people.js';
 
 export * from './accounts.js';
+export * from './passwords.js';
 export * from './audit.js';
 export * from './call-events.js';
 export * from './cases.js';
@@ -148,6 +149,7 @@ export const registry: readonly Capability<unknown, unknown>[] = Object.freeze([
   workspacePackages,
   accounts.accountsCreate,
   accounts.accountsCreateSigninLink,
+  accounts.accountsResetCredentials,
   ...people.peopleCapabilities,
   tokens.tokensCreate,
   tokens.tokensList,

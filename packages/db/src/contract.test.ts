@@ -449,6 +449,8 @@ describe('database contract', () => {
         where n.nspname='public' and c.relkind='r' and has_table_privilege(c.oid,'DELETE')
         order by c.relname`;
       expect(rows.map((r) => r.name)).toEqual([
+        'account_passkeys',
+        'account_passwords',
         'activity_state',
         'address_list_entries',
         'address_ranges',
@@ -471,6 +473,7 @@ describe('database contract', () => {
         'saved_event_views',
         'sessions',
         'signin_links',
+        'webauthn_challenges',
       ]);
     }));
 
@@ -925,8 +928,16 @@ describe('database contract', () => {
         returning id`;
       if (!acct) throw new Error('Expected account fixture');
 
-      // Zero privileges on accounts, sessions, signin_links, api_tokens.
-      for (const table of ['accounts', 'sessions', 'signin_links', 'api_tokens']) {
+      // Zero privileges on accounts, sessions, signin_links, api_tokens, and local credential tables.
+      for (const table of [
+        'accounts',
+        'account_passwords',
+        'account_passkeys',
+        'webauthn_challenges',
+        'sessions',
+        'signin_links',
+        'api_tokens',
+      ]) {
         await expect(
           scanner`select * from ${scanner(table)} limit 1`,
           `${table} select`
@@ -1878,6 +1889,119 @@ describe('database contract', () => {
             insert into alert_sink_deliveries (sink_id, subject_kind, dedup_key, status)
             values (${sink!.id}, 'test', 'dedup:test:1', 'sent')`
         ).rejects.toMatchObject({ code: '23505' });
+      });
+    }));
+
+  it('upgrades 0068 to 0069 atomically with local credential tables, constraints, and least-privilege grants', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        const step = '0069_local_credentials.sql';
+        for (const name of await readdir(MIGRATIONS_DIR)) {
+          if (name.endsWith('.sql') && name < '0069_')
+            await writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+        }
+        await migrate(owner, dir);
+        expect(
+          await owner`
+            select to_regclass('account_passwords') as pw,
+                   to_regclass('account_passkeys') as pk,
+                   to_regclass('webauthn_challenges') as ch`
+        ).toEqual([{ pw: null, pk: null, ch: null }]);
+
+        await writeFile(join(dir, step), await readFile(join(MIGRATIONS_DIR, step)));
+        const bad = join(dir, '0070_rollback_test.sql');
+        await writeFile(bad, 'select 1/0');
+        await expect(migrate(owner, dir)).rejects.toThrow('Failed to apply 0070_rollback_test.sql');
+        expect(
+          await owner`
+            select to_regclass('account_passwords') as pw,
+                   to_regclass('account_passkeys') as pk,
+                   to_regclass('webauthn_challenges') as ch`
+        ).toEqual([{ pw: null, pk: null, ch: null }]);
+        await rm(bad);
+
+        expect(await migrate(owner, dir)).toEqual([step]);
+        expect(await migrate(owner, dir)).toEqual([]);
+
+        const [acct] = await owner<{ id: string }[]>`
+          insert into accounts (role, email, display_name)
+          values ('admin', 'local-auth@example.test', 'Local Auth Admin')
+          returning id`;
+        if (!acct) throw new Error('Expected account fixture');
+
+        // Constraint checks on account_passwords, account_passkeys, and webauthn_challenges.
+        const validHash = 'scrypt$32768$8$1$' + 'a'.repeat(22) + '$' + 'b'.repeat(86);
+        const spki = Buffer.alloc(44, 7);
+        await owner`
+          insert into account_passwords (account_id, password_hash)
+          values (${acct.id}, ${validHash})`;
+        await owner`
+          insert into account_passkeys (account_id, credential_id, public_key_spki, algorithm, label)
+          values (${acct.id}, 'cred_id_sample_1234', ${spki}, -8, 'Work Security Key')`;
+        await owner`
+          insert into webauthn_challenges (challenge, kind, account_id, expires_at)
+          values (${'c'.repeat(43)}, 'register', ${acct.id}, now() + interval '5 minutes')`;
+        await owner`
+          insert into webauthn_challenges (challenge, kind, account_id, expires_at)
+          values (${'d'.repeat(43)}, 'authenticate', null, now() + interval '5 minutes')`;
+
+        for (const badWrite of [
+          owner`update account_passwords set password_hash = 'plaintext-not-scrypt'`,
+          owner`
+            insert into account_passkeys (account_id, credential_id, public_key_spki, algorithm, label)
+            values (${acct.id}, 'bad_alg_cred', ${spki}, -999, 'Bad Alg')`,
+          owner`
+            insert into account_passkeys (account_id, credential_id, public_key_spki, algorithm, label)
+            values (${acct.id}, 'blank_label_cred', ${spki}, -7, '   ')`,
+          owner`
+            insert into account_passkeys (account_id, credential_id, public_key_spki, algorithm, sign_count, label)
+            values (${acct.id}, 'neg_count_cred', ${spki}, -7, -1, 'Neg Count')`,
+          owner`
+            insert into webauthn_challenges (challenge, kind, account_id, expires_at)
+            values (${'e'.repeat(43)}, 'register', null, now() + interval '5 minutes')`,
+          owner`
+            insert into webauthn_challenges (challenge, kind, account_id, expires_at)
+            values (${'f'.repeat(43)}, 'authenticate', ${acct.id}, now() + interval '5 minutes')`,
+        ]) {
+          await expect(badWrite).rejects.toMatchObject({ code: '23514' });
+        }
+
+        // Verify exact role privileges for panoptes_app and panoptes_scanner.
+        expect(
+          await owner`
+            select
+              has_table_privilege('panoptes_app', 'public.account_passwords', 'SELECT') as pw_sel,
+              has_table_privilege('panoptes_app', 'public.account_passwords', 'UPDATE') as pw_upd,
+              has_table_privilege('panoptes_app', 'public.account_passwords', 'DELETE') as pw_del,
+              has_table_privilege('panoptes_app', 'public.account_passwords', 'TRUNCATE') as pw_trunc,
+              has_table_privilege('panoptes_app', 'public.account_passkeys', 'UPDATE') as pk_upd,
+              has_table_privilege('panoptes_app', 'public.account_passkeys', 'TRUNCATE') as pk_trunc,
+              has_table_privilege('panoptes_app', 'public.webauthn_challenges', 'SELECT') as ch_sel,
+              has_table_privilege('panoptes_app', 'public.webauthn_challenges', 'INSERT') as ch_ins,
+              has_table_privilege('panoptes_app', 'public.webauthn_challenges', 'DELETE') as ch_del,
+              has_table_privilege('panoptes_app', 'public.webauthn_challenges', 'UPDATE') as ch_upd,
+              has_table_privilege('panoptes_app', 'public.webauthn_challenges', 'TRUNCATE') as ch_trunc,
+              has_table_privilege('panoptes_scanner', 'public.account_passwords', 'SELECT') as sc_pw,
+              has_table_privilege('panoptes_scanner', 'public.account_passkeys', 'SELECT') as sc_pk,
+              has_table_privilege('panoptes_scanner', 'public.webauthn_challenges', 'SELECT') as sc_ch`
+        ).toEqual([
+          {
+            pw_sel: true,
+            pw_upd: true,
+            pw_del: true,
+            pw_trunc: false,
+            pk_upd: true,
+            pk_trunc: false,
+            ch_sel: true,
+            ch_ins: true,
+            ch_del: true,
+            ch_upd: false,
+            ch_trunc: false,
+            sc_pw: false,
+            sc_pk: false,
+            sc_ch: false,
+          },
+        ]);
       });
     }));
 

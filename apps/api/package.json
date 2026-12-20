@@ -6,7 +6,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "build": "esbuild src/main.ts src/migrate-main.ts --bundle --platform=node --target=node24 --format=esm --outdir=dist/bin --banner:js=\"import {createRequire as __panoptesCreateRequire} from 'node:module'; const require=__panoptesCreateRequire(import.meta.url);\" && node -e \"require('fs').cpSync('../../packages/db/migrations','dist/migrations',{recursive:true})\""
+    "build": "esbuild src/main.ts src/migrate-main.ts --bundle --platform=node --target=node24 --format=esm --outdir=dist/bin --banner:js=\"import {createRequire as __panoptesCreateRequire} from 'node:module'; const require=__panoptesCreateRequire(import.meta.url);\" && esbuild ../../scripts/admin-create.ts --bundle --platform=node --target=node24 --format=esm --outfile=dist/bin/admin-create.js --banner:js=\"import {createRequire as __panoptesCreateRequire} from 'node:module'; const require=__panoptesCreateRequire(import.meta.url);\" && node -e \"require('fs').cpSync('../../packages/db/migrations','dist/migrations',{recursive:true})\""
   },
   "dependencies": {
     "@panoptes/analytics": "workspace:*",

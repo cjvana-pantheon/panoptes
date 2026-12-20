@@ -99,6 +99,48 @@
       }
     },
     {
+      "name": "accounts.reset_credentials",
+      "title": "Reset local credentials",
+      "description": "Clears a user account local password and/or registered WebAuthn passkeys, removes pending WebAuthn challenges, and revokes active sessions. Admin only.",
+      "scope": "admin",
+      "write": true,
+      "account_only": true,
+      "roles": ["admin"],
+      "mcp": false,
+      "mcp_name": null,
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "account_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+          },
+          "clear_password": { "default": false, "type": "boolean" },
+          "clear_passkeys": { "default": false, "type": "boolean" }
+        },
+        "required": ["account_id"],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "account_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+          },
+          "password_cleared": { "type": "boolean" },
+          "passkeys_cleared": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "sessions_revoked": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+        },
+        "required": ["account_id", "password_cleared", "passkeys_cleared", "sessions_revoked"],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "alerts.search",
       "title": "Search alerts",
       "description": "Lists alerts, most recent events first, filtered by rule title or key, state, severity, the identity (actor kind and id) or network they are about, case, and a time range their events fall in. Each alert holds its detection, subject, events, summary and evidence.",

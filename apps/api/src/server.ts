@@ -152,6 +152,7 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>) {
 
   const hasGateway = Boolean(cloudflare || trustedProxy || gatewayJwt);
   const hasAnyAccessMode = Boolean(hasGateway || oidc);
+  const localAuthEnabled = env.PANOPTES_LOCAL_AUTH_ENABLED?.trim().toLowerCase() !== 'false';
   const clientPort = env.PANOPTES_ACCESS_CLIENT_PORT || undefined;
   const clientHostname = env.PANOPTES_ACCESS_CLIENT_BIND?.trim() || undefined;
   if (hasGateway && port === 80) throw new Error('Use a non-default HTTP port for Access.');
@@ -183,6 +184,7 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>) {
     siteDir: env.PANOPTES_SITE_DIR || undefined,
     publicUrl,
     allowedOrigins,
+    localAuthEnabled,
     clientAddressHeader: header?.toLowerCase(),
   };
 }
@@ -210,6 +212,7 @@ export interface ServerOptions {
   publicUrl?: string;
   allowedOrigins?: readonly string[];
   allowedHosts?: readonly string[];
+  localAuthEnabled?: boolean | undefined;
   clientAddressHeader?: string | undefined;
   siteDir?: string | undefined;
   log?: (line: RequestLogLine) => void;
@@ -332,6 +335,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
         browserOrigin: mcp.publicUrl.origin,
         ...(activeGateway ? { blockedHeaders: activeGateway.assertionHeaders } : {}),
       },
+      localAuthEnabled: false,
       db: options.db,
       hostname: clientHostname,
       port: options.clientPort,

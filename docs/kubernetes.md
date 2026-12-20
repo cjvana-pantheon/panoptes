@@ -264,6 +264,13 @@ kubectl -n panoptes port-forward svc/panoptes 58080:80
 curl -fsSL -H "Host: 127.0.0.1:58080" http://127.0.0.1:58080/healthz
 ```
 
+Create your first administrator account directly inside the running API pod using the bundled `/opt/desk/api/bin/admin-create.js` CLI (reads the password from stdin or a restricted `--password-file`, never command-line arguments; set `config.localAuthEnabled: false` to disable local password and passkey sign-in when relying exclusively on OIDC):
+
+```sh
+printf '%s\n' 'REPLACE_WITH_STRONG_PASSWORD' | kubectl -n panoptes exec -i deploy/panoptes-api -- \
+  node /opt/desk/api/bin/admin-create.js --email admin@example.com --name "Platform Admin" --password-stdin
+```
+
 Before every upgrade, take a verified logical PostgreSQL backup per [backup and recovery](recovery.md), pin the exact GHCR digest (`image.digest` and `scanner.image.digest`), and run `helm upgrade` so the `pre-upgrade` migration hook completes before rolling pods.
 
 ## Troubleshooting

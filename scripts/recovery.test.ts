@@ -152,6 +152,14 @@ it.runIf(process.env.PANOPTES_TEST_RECOVERY === '1')(
         await prepareDatabase(owner, runtime);
         await owner`insert into accounts(email,display_name,role)
         values('owner@example.test','Operator','admin')`;
+        const recoveryPwHash = 'scrypt$32768$8$1$' + 'a'.repeat(22) + '$' + 'b'.repeat(86);
+        const recoverySpki = Buffer.alloc(44, 0x33);
+        await owner`insert into account_passwords(account_id,password_hash)
+        select id,${recoveryPwHash} from accounts`;
+        await owner`insert into account_passkeys(account_id,credential_id,public_key_spki,algorithm,sign_count,transports,label)
+        select id,'recovery_cred_id_1234',${recoverySpki},-8,3,array['internal'],'Laptop Passkey' from accounts`;
+        await owner`insert into webauthn_challenges(challenge,kind,account_id,expires_at)
+        select ${'c'.repeat(43)},'register',id,now()+interval '5 minutes' from accounts`;
         await owner`insert into api_tokens(owner_account_id,name,token_hash,prefix,scopes,expires_at)
         select id,'Example','placeholder-grant-hash','disabled',array['investigate'],now()+interval '1 day'
         from accounts`;
@@ -363,6 +371,25 @@ it.runIf(process.env.PANOPTES_TEST_RECOVERY === '1')(
           expect(await app`select event_id from report_case_events`).toEqual([{ event_id: '1' }]);
           expect(await app`select * from sessions`).toHaveLength(0);
           expect(await app`select * from signin_links`).toHaveLength(0);
+          expect(await app`select * from webauthn_challenges`).toHaveLength(0);
+          expect(await app`select password_hash from account_passwords`).toEqual([
+            { password_hash: recoveryPwHash },
+          ]);
+          const restoredPasskeys = await app<
+            {
+              credential_id: string;
+              public_key_spki: Buffer;
+              algorithm: number;
+              sign_count: string;
+              label: string;
+            }[]
+          >`select credential_id,public_key_spki,algorithm,sign_count,label from account_passkeys`;
+          expect(restoredPasskeys).toHaveLength(1);
+          expect(restoredPasskeys[0]?.credential_id).toBe('recovery_cred_id_1234');
+          expect(Buffer.from(restoredPasskeys[0]!.public_key_spki).equals(recoverySpki)).toBe(true);
+          expect(restoredPasskeys[0]?.algorithm).toBe(-8);
+          expect(restoredPasskeys[0]?.sign_count).toBe('3');
+          expect(restoredPasskeys[0]?.label).toBe('Laptop Passkey');
           expect(await app`select * from investigator_preferences`).toHaveLength(0);
           expect(await app`select * from security_searches`).toHaveLength(0);
           expect(await app`select name,action from finding_suppressions`).toEqual([

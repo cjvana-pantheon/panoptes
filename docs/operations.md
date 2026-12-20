@@ -1,6 +1,6 @@
 # Operation reference
 
-Find the scope and tool name for each of the 254 operations in this checkout. Check `GET /api/v1/capabilities` or MCP `tools/list` to see which ones your account or token can discover.
+Find the scope and tool name for each of the 255 operations in this checkout. Check `GET /api/v1/capabilities` or MCP `tools/list` to see which ones your account or token can discover.
 
 See [API access and permissions](api.md) for authentication and requests, [the agent guide](agents.md) for tool use and [the JSON reference](operations.json) for descriptions and schemas.
 
@@ -36,10 +36,11 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 
 ## Accounts
 
-| Operation                     | Purpose               | Scope   | Writes | Account only | MCP tool |
-| ----------------------------- | --------------------- | ------- | ------ | ------------ | -------- |
-| `accounts.create`             | Create an account     | `admin` | Yes    | Yes          | None     |
-| `accounts.create_signin_link` | Create a sign-in link | `admin` | Yes    | Yes          | None     |
+| Operation                     | Purpose                 | Scope   | Writes | Account only | MCP tool |
+| ----------------------------- | ----------------------- | ------- | ------ | ------------ | -------- |
+| `accounts.create`             | Create an account       | `admin` | Yes    | Yes          | None     |
+| `accounts.create_signin_link` | Create a sign-in link   | `admin` | Yes    | Yes          | None     |
+| `accounts.reset_credentials`  | Reset local credentials | `admin` | Yes    | Yes          | None     |
 
 ## Alerts
 

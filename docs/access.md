@@ -99,6 +99,7 @@ A teammate can copy a one-sentence request on the sign-in screen. It contains no
 2. Choose **Add person**. Enter **Full name** and **Email address**, check **Role** and choose **Create account**. The desk sends no email.
 3. Find the new account. Select **Create sign-in link**, verify the recipient, then choose **Confirm** and **Copy link**. Share it privately with that person and clear the clipboard. Closing the dialog removes this copy.
 4. The link works once for 15 minutes. Creating a new link invalidates earlier unused links for that account. A browser session lasts 12 hours unless ended sooner. **Sign out** ends the current session. When a session ends, the desk returns to the top of **Sign in**. Press Tab to reach **Copy access request**.
+5. Once signed in on a standalone or OIDC installation (when `PANOPTES_LOCAL_AUTH_ENABLED` is not `false` and no external access gateway is active), a user can set or rotate a local password (12 to 128 characters, scrypt-hashed) and register up to 10 discoverable WebAuthn passkeys (ES256, EdDSA, or RS256) through the `/api/v1/account/security`, `/api/v1/account/password`, and `/api/v1/account/passkeys/*` endpoints. An administrator can clear a teammate's local password or passkeys and revoke their sessions with `accounts.reset_credentials`. Local password and passkey endpoints are strictly disabled (`403`) whenever any external access gateway is configured.
 
 If copying fails, allow clipboard access on a secure origin or localhost. For a lost or expired link, issue a new one. Check that the recipient can reach the installation at the link's address. A loopback address points to the recipient's own computer. For the first administrator, follow [Sign in and add people](setup.md#sign-in-and-add-people).
 
@@ -150,13 +151,15 @@ If a job stops working, **Refresh** and check **State**, **Expires** and the iss
 
 Open **Audit log**. Start with **Actor** set to **Anyone** and **Outcome** set to **Any outcome**. Choose a **Capability** to filter the results. The newest entries appear first.
 
-| Question                                          | Capability                                         |
-| ------------------------------------------------- | -------------------------------------------------- |
-| Who created the account or issued a link?         | `accounts.create` or `accounts.create_signin_link` |
-| Who changed the role or revoked access?           | `people.update`                                    |
-| Who issued or revoked a job token?                | `tokens.create` or `tokens.revoke`                 |
-| When did a session start or end through sign-out? | `auth.signin` or `auth.signout`                    |
-| Was authentication refused or rate limited?       | `auth.failed` or `auth.rate_limited`               |
+| Question                                          | Capability                                                                                                |
+| ------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| Who created the account or issued a link?         | `accounts.create` or `accounts.create_signin_link`                                                        |
+| Who reset local credentials for an account?       | `accounts.reset_credentials`                                                                              |
+| Who changed their local password or passkeys?     | `account.password_set`, `account.password_clear`, `account.passkey_register`, or `account.passkey_delete` |
+| Who changed the role or revoked access?           | `people.update`                                                                                           |
+| Who issued or revoked a job token?                | `tokens.create` or `tokens.revoke`                                                                        |
+| When did a session start or end through sign-out? | `auth.signin` or `auth.signout`                                                                           |
+| Was authentication refused or rate limited?       | `auth.failed` or `auth.rate_limited`                                                                      |
 
 Check **Time**, **Actor**, **Outcome**, **Target** and **Arguments** together. **Ok** means the recorded operation succeeded. **Denied** indicates an access refusal. **Error** includes invalid input and conflicts. Arguments can be redacted or shortened. Treat the remaining details as private. On a shared desk, an `auth.failed` entry for a refused gateway assertion has a `reason` with one fixed code ([shared desk refusal codes](shared-access.md#find-why-access-was-refused) and [gateway refusal codes](access-gateways.md#troubleshooting-gateway-refusals)).
 

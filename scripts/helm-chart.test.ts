@@ -201,6 +201,7 @@ describe('Panoptes Kubernetes Helm chart', () => {
       config: z.object({
         publicUrl: z.string().min(1),
         allowedHosts: z.literal(''),
+        localAuthEnabled: z.literal(true),
         access: z.object({ enabled: z.literal(false) }),
         oidc: z.object({ enabled: z.literal(false) }),
         trustedProxy: z.object({ enabled: z.literal(false) }),
@@ -260,6 +261,7 @@ describe('Panoptes Kubernetes Helm chart', () => {
     expect(api.match(/value:\s*"127\.0\.0\.1:\{\{\s*\.Values\.api\.port\s*\}\}"/g)).toHaveLength(3);
     expect(api).toContain('defaultMode: 288');
     expect(api).toContain('PANOPTES_ALLOWED_HOSTS');
+    expect(api).toContain('PANOPTES_LOCAL_AUTH_ENABLED');
     expect(api).toContain('PANOPTES_OIDC_ISSUER');
     expect(api).toContain('PANOPTES_TRUSTED_PROXY_PRESET');
     expect(api).toContain('PANOPTES_GATEWAY_JWT_PROVIDER');
@@ -338,6 +340,8 @@ describe('Panoptes Kubernetes Helm chart', () => {
     const notes = readChart('templates/NOTES.txt');
     expect(notes).toContain('Host: 127.0.0.1:58080');
     expect(notes).not.toMatch(/curl[^\n]*https:\/\/\{\{\s*\.host\s*\}\}\/healthz/);
+    expect(notes).toContain('/opt/desk/api/bin/admin-create.js');
+    expect(notes).toContain('--password-stdin');
     expect(notes).toContain('networkPolicy.allowExternalHttpsEgress');
   });
 
@@ -559,6 +563,9 @@ describe('Panoptes Kubernetes Helm chart', () => {
     }
     expect(apiContainer.env.find((e) => e.name === 'PANOPTES_ACCESS_CLIENT_PORT')?.value).toBe(
       '58081'
+    );
+    expect(apiContainer.env.find((e) => e.name === 'PANOPTES_LOCAL_AUTH_ENABLED')?.value).toBe(
+      'true'
     );
     expect(apiContainer.env.find((e) => e.name === 'PANOPTES_OIDC_CLIENT_SECRET_FILE')?.value).toBe(
       '/run/secrets/oidc/oidc-client-secret'

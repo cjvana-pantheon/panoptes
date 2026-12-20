@@ -154,6 +154,8 @@ config:
   allowedOrigins: ''
   clientAddressHeader: ''
   usageEnabled: false
+  # Enable local email/password and WebAuthn passkey authentication when no external gateway is active.
+  localAuthEnabled: true
   # Optional Cloudflare Access authentication and listener separation.
   access:
     enabled: false
