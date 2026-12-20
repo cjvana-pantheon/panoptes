@@ -1,7 +1,8 @@
 name: 'Panoptes Security Gate'
 description: >-
   Run deterministic multi-engine security scans (OpenGrep, Gitleaks, Kingfisher, Trivy,
-  OSV-Scanner, Zizmor, Actionlint, PQC), emit strictly redacted SARIF 2.1.0, gate pull
+  OSV-Scanner, Zizmor, Actionlint, PQC, Agent Guard, Auth-Parity, Intent-Drift,
+  Attack-Path Delta, HNDL-PQC), emit strictly redacted SARIF 2.1.0, gate pull
   requests by severity, and optionally upload receipts to a self-hosted Panoptes desk.
 author: 'Panoptes Maintainers'
 branding:
@@ -18,9 +19,9 @@ inputs:
   engines:
     description: >-
       Comma-separated list of engines to execute
-      (opengrep,gitleaks,kingfisher,trivy,osv-scanner,zizmor,actionlint,pqc).
+      (opengrep,gitleaks,kingfisher,trivy,osv-scanner,zizmor,actionlint,pqc,agent-guard,auth-parity,intent-drift,attack-delta,hndl-pqc).
     required: false
-    default: 'opengrep,gitleaks,trivy,zizmor,actionlint,pqc'
+    default: 'opengrep,gitleaks,trivy,zizmor,actionlint,pqc,agent-guard,auth-parity,hndl-pqc'
   fail-on:
     description: 'Fail the gate when any finding meets or exceeds this severity (critical|high|medium|low|none).'
     required: false
@@ -61,6 +62,12 @@ inputs:
     description: 'Fail the gate when the attack-delta report introduces new multi-layer toxic combinations (true|false).'
     required: false
     default: 'false'
+  base-ref:
+    description: >-
+      Optional git base ref or commit SHA for diff-based engines (intent-drift, attack-delta).
+      Defaults to the pull request base SHA when available.
+    required: false
+    default: ''
 
 outputs:
   sarif-file:
@@ -103,6 +110,8 @@ runs:
         PANOPTES_ATTACK_DELTA_PATH: ${{ inputs.attack-delta-path }}
         PANOPTES_FAIL_ON_NEW_ATTACK_PATHS: ${{ inputs.fail-on-new-attack-paths }}
         PANOPTES_FAIL_ON_TOXIC_COMBINATIONS: ${{ inputs.fail-on-toxic-combinations }}
+        PANOPTES_BASE_REF: ${{ inputs.base-ref || github.event.pull_request.base.sha || '' }}
+        PANOPTES_GITHUB_BASE_REF: ${{ github.base_ref || '' }}
         PANOPTES_ACTION_PATH: ${{ github.action_path }}
         PANOPTES_REPO: ${{ github.repository }}
         PANOPTES_BRANCH: ${{ github.head_ref || github.ref_name }}
@@ -166,12 +175,25 @@ runs:
 
         IFS=',' read -r -a REQUESTED_ENGINES <<< "$PANOPTES_ENGINES"
         VALIDATED_ENGINES=()
+        EXTERNAL_ENGINES=()
+        NOVEL_ENGINES=()
+        HAS_ATTACK_DELTA="false"
         for raw_engine in "${REQUESTED_ENGINES[@]}"; do
           eng="$(printf '%s' "$raw_engine" | tr '[:upper:]' '[:lower:]' | xargs)"
           [ -z "$eng" ] && continue
           case "$eng" in
             opengrep|gitleaks|kingfisher|trivy|osv-scanner|zizmor|actionlint|pqc)
               VALIDATED_ENGINES+=("$eng")
+              EXTERNAL_ENGINES+=("$eng")
+              ;;
+            agent-guard|auth-parity|intent-drift|hndl-pqc)
+              VALIDATED_ENGINES+=("$eng")
+              NOVEL_ENGINES+=("$eng")
+              ;;
+            attack-delta)
+              VALIDATED_ENGINES+=("$eng")
+              NOVEL_ENGINES+=("$eng")
+              HAS_ATTACK_DELTA="true"
               ;;
             *)
               echo "::error::Unsupported scanner engine '$eng'."
@@ -185,126 +207,181 @@ runs:
           exit 2
         fi
 
+        AUTO_ATTACK_DELTA="false"
+        if [ -z "$PANOPTES_ATTACK_DELTA_PATH" ] && {
+          [ "$HAS_ATTACK_DELTA" = "true" ] ||
+          [ "$PANOPTES_FAIL_ON_NEW_ATTACK_PATHS" = "true" ] ||
+          [ "$PANOPTES_FAIL_ON_TOXIC_COMBINATIONS" = "true" ];
+        }; then
+          AUTO_ATTACK_DELTA="true"
+          if [ "$HAS_ATTACK_DELTA" != "true" ]; then
+            VALIDATED_ENGINES+=("attack-delta")
+            NOVEL_ENGINES+=("attack-delta")
+          fi
+        fi
+
+        RESOLVED_BASE_REF="$PANOPTES_BASE_REF"
+        if [ -z "$RESOLVED_BASE_REF" ] && [ -n "$PANOPTES_GITHUB_BASE_REF" ]; then
+          if git -C "$SCAN_ROOT" rev-parse --verify "origin/${PANOPTES_GITHUB_BASE_REF}^{commit}" >/dev/null 2>&1; then
+            RESOLVED_BASE_REF="origin/${PANOPTES_GITHUB_BASE_REF}"
+          fi
+        fi
+        if [ -n "$RESOLVED_BASE_REF" ]; then
+          if [[ "$RESOLVED_BASE_REF" == -* ]] || [[ "$RESOLVED_BASE_REF" == *".."* ]] || [[ "$RESOLVED_BASE_REF" =~ [[:space:]] ]]; then
+            echo "::error::Invalid base-ref value '$RESOLVED_BASE_REF'."
+            exit 2
+          fi
+        fi
+
         ENGINE_CSV="$(IFS=,; echo "${VALIDATED_ENGINES[*]}")"
+        EXTERNAL_ENGINE_CSV=""
+        if [ "${#EXTERNAL_ENGINES[@]}" -gt 0 ]; then
+          EXTERNAL_ENGINE_CSV="$(IFS=,; echo "${EXTERNAL_ENGINES[*]}")"
+        fi
+        NOVEL_ENGINE_CSV=""
+        if [ "${#NOVEL_ENGINES[@]}" -gt 0 ]; then
+          NOVEL_ENGINE_CSV="$(IFS=,; echo "${NOVEL_ENGINES[*]}")"
+        fi
 
         docker run --rm \
           --read-only \
           --cap-drop=ALL \
           --security-opt=no-new-privileges:true \
-          --tmpfs /tmp:rw,noexec,nosuid,nodev,size=256m \
+          --tmpfs /tmp:rw,noexec,nosuid,nodev,size=1536m \
           -e HOME=/tmp \
-          -e PANOPTES_ENGINE_CSV="$ENGINE_CSV" \
+          -e PANOPTES_ENGINE_CSV="$EXTERNAL_ENGINE_CSV" \
+          -e PANOPTES_NOVEL_ENGINE_CSV="$NOVEL_ENGINE_CSV" \
+          -e PANOPTES_BASE_REF="$RESOLVED_BASE_REF" \
+          -e PANOPTES_AUTO_ATTACK_DELTA="$AUTO_ATTACK_DELTA" \
           -v "${SCAN_ROOT}:/work:ro" \
           -v "${RAW_DIR}:/out:rw" \
           --entrypoint sh \
           "$PANOPTES_SCANNER_IMAGE" \
           -c '
             set -eu
-            IFS=,
-            for eng in $PANOPTES_ENGINE_CSV; do
-              case "$eng" in
-                opengrep)
-                  set +e
-                  /usr/local/bin/opengrep scan \
-                    --config /opt/desk/rules/opengrep \
-                    --json --output /out/opengrep.json \
-                    --no-rewrite-rule-ids --disable-nosem --no-git-ignore --quiet /work
-                  rc=$?
-                  set -e
-                  if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ] && [ "$rc" -ne 3 ]; then
-                    echo "opengrep exited with unexpected code $rc" >&2
-                    exit "$rc"
-                  fi
-                  ;;
-                gitleaks)
-                  mkdir -p /tmp/gitleaks-ignore
-                  /usr/local/bin/gitleaks dir /work \
-                    --gitleaks-ignore-path /tmp/gitleaks-ignore \
-                    --ignore-gitleaks-allow --no-banner --no-color --log-level error \
-                    --max-target-megabytes 2 \
-                    --report-format json --report-path /out/gitleaks.json --exit-code 0
-                  ;;
-                kingfisher)
-                  set +e
-                  /usr/local/bin/kingfisher scan /work \
-                    --no-validate --format json --output /out/kingfisher.json \
-                    --no-update-check --quiet
-                  rc=$?
-                  set -e
-                  if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ] && [ "$rc" -ne 200 ] && [ "$rc" -ne 205 ]; then
-                    echo "kingfisher exited with unexpected code $rc" >&2
-                    exit "$rc"
-                  fi
-                  ;;
-                trivy)
-                  set +e
-                  /usr/local/bin/trivy fs --scanners vuln,misconfig \
-                    --format json --output /out/trivy.json \
-                    --quiet --cache-dir /tmp/trivy-cache --skip-check-update /work
-                  rc=$?
-                  set -e
-                  if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then
-                    echo "trivy exited with unexpected code $rc" >&2
-                    exit "$rc"
-                  fi
-                  ;;
-                osv-scanner)
-                  set +e
-                  /usr/local/bin/osv-scanner scan source --format json -r /work > /out/osv-scanner.json
-                  rc=$?
-                  set -e
-                  if [ "$rc" -eq 128 ]; then
-                    printf "{\"results\":[]}\n" > /out/osv-scanner.json
-                  elif [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then
-                    echo "osv-scanner exited with unexpected code $rc" >&2
-                    exit "$rc"
-                  fi
-                  ;;
-                zizmor)
-                  if [ -d /work/.github/workflows ]; then
-                    set +e
-                    /usr/local/bin/zizmor --format json --offline --no-progress --no-config /work/.github/workflows > /out/zizmor.json
-                    rc=$?
-                    set -e
-                    if [ "$rc" -ne 0 ] && { [ "$rc" -lt 10 ] || [ "$rc" -gt 14 ]; }; then
-                      echo "zizmor exited with unexpected code $rc" >&2
-                      exit "$rc"
-                    fi
-                  else
-                    printf "[]\n" > /out/zizmor.json
-                  fi
-                  ;;
-                actionlint)
-                  if [ -d /work/.github/workflows ]; then
-                    set +e
-                    (cd /work && /usr/local/bin/actionlint -format "{{json .}}" -no-color -shellcheck= -pyflakes= .github/workflows/*.yml .github/workflows/*.yaml 2>/dev/null) > /out/actionlint.json
-                    rc=$?
-                    set -e
-                    if [ ! -s /out/actionlint.json ]; then
-                      printf "[]\n" > /out/actionlint.json
-                    elif [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then
-                      echo "actionlint exited with unexpected code $rc" >&2
-                      exit "$rc"
-                    fi
-                  else
-                    printf "[]\n" > /out/actionlint.json
-                  fi
-                  ;;
-                pqc)
-                  set +e
-                  /usr/local/bin/opengrep scan \
-                    --config /opt/desk/rules/opengrep/pqc.yaml \
-                    --json --output /out/pqc.json \
-                    --no-rewrite-rule-ids --disable-nosem --no-git-ignore --quiet /work
-                  rc=$?
-                  set -e
-                  if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ] && [ "$rc" -ne 3 ]; then
-                    echo "pqc opengrep exited with unexpected code $rc" >&2
-                    exit "$rc"
-                  fi
-                  ;;
-              esac
-            done
+            if [ -n "$PANOPTES_ENGINE_CSV" ]; then
+              (
+                IFS=,
+                for eng in $PANOPTES_ENGINE_CSV; do
+                  case "$eng" in
+                    opengrep)
+                      set +e
+                      /usr/local/bin/opengrep scan \
+                        --config /opt/desk/rules/opengrep \
+                        --json --output /out/opengrep.json \
+                        --no-rewrite-rule-ids --disable-nosem --no-git-ignore --quiet /work
+                      rc=$?
+                      set -e
+                      if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ] && [ "$rc" -ne 3 ]; then
+                        echo "opengrep exited with unexpected code $rc" >&2
+                        exit "$rc"
+                      fi
+                      ;;
+                    gitleaks)
+                      mkdir -p /tmp/gitleaks-ignore
+                      /usr/local/bin/gitleaks dir /work \
+                        --gitleaks-ignore-path /tmp/gitleaks-ignore \
+                        --ignore-gitleaks-allow --no-banner --no-color --log-level error \
+                        --max-target-megabytes 2 \
+                        --report-format json --report-path /out/gitleaks.json --exit-code 0
+                      ;;
+                    kingfisher)
+                      set +e
+                      /usr/local/bin/kingfisher scan /work \
+                        --no-validate --format json --output /out/kingfisher.json \
+                        --no-update-check --quiet
+                      rc=$?
+                      set -e
+                      if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ] && [ "$rc" -ne 200 ] && [ "$rc" -ne 205 ]; then
+                        echo "kingfisher exited with unexpected code $rc" >&2
+                        exit "$rc"
+                      fi
+                      ;;
+                    trivy)
+                      set +e
+                      /usr/local/bin/trivy fs --scanners vuln,misconfig \
+                        --format json --output /out/trivy.json \
+                        --quiet --cache-dir /tmp/trivy-cache --skip-check-update /work
+                      rc=$?
+                      set -e
+                      if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then
+                        echo "trivy exited with unexpected code $rc" >&2
+                        exit "$rc"
+                      fi
+                      ;;
+                    osv-scanner)
+                      set +e
+                      /usr/local/bin/osv-scanner scan source --format json -r /work > /out/osv-scanner.json
+                      rc=$?
+                      set -e
+                      if [ "$rc" -eq 128 ]; then
+                        printf "{\"results\":[]}\n" > /out/osv-scanner.json
+                      elif [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then
+                        echo "osv-scanner exited with unexpected code $rc" >&2
+                        exit "$rc"
+                      fi
+                      ;;
+                    zizmor)
+                      if [ -d /work/.github/workflows ]; then
+                        set +e
+                        /usr/local/bin/zizmor --format json --offline --no-progress --no-config /work/.github/workflows > /out/zizmor.json
+                        rc=$?
+                        set -e
+                        if [ "$rc" -ne 0 ] && { [ "$rc" -lt 10 ] || [ "$rc" -gt 14 ]; }; then
+                          echo "zizmor exited with unexpected code $rc" >&2
+                          exit "$rc"
+                        fi
+                      else
+                        printf "[]\n" > /out/zizmor.json
+                      fi
+                      ;;
+                    actionlint)
+                      if [ -d /work/.github/workflows ]; then
+                        set +e
+                        (cd /work && /usr/local/bin/actionlint -format "{{json .}}" -no-color -shellcheck= -pyflakes= 2>/dev/null) > /out/actionlint.json
+                        rc=$?
+                        set -e
+                        if [ ! -s /out/actionlint.json ]; then
+                          printf "[]\n" > /out/actionlint.json
+                        elif [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then
+                          echo "actionlint exited with unexpected code $rc" >&2
+                          exit "$rc"
+                        fi
+                      else
+                        printf "[]\n" > /out/actionlint.json
+                      fi
+                      ;;
+                    pqc)
+                      set +e
+                      /usr/local/bin/opengrep scan \
+                        --config /opt/desk/rules/opengrep/pqc.yaml \
+                        --json --output /out/pqc.json \
+                        --no-rewrite-rule-ids --disable-nosem --no-git-ignore --quiet /work
+                      rc=$?
+                      set -e
+                      if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ] && [ "$rc" -ne 3 ]; then
+                        echo "pqc opengrep exited with unexpected code $rc" >&2
+                        exit "$rc"
+                      fi
+                      ;;
+                  esac
+                done
+              )
+            fi
+            if [ -n "$PANOPTES_NOVEL_ENGINE_CSV" ]; then
+              if [ ! -f /opt/desk/scanner/bin/scan.js ]; then
+                echo "Scanner image does not include /opt/desk/scanner/bin/scan.js required for novel engines ($PANOPTES_NOVEL_ENGINE_CSV). Update the scanner image tag." >&2
+                exit 2
+              fi
+              set -- /opt/desk/scanner/bin/scan.js --dir /work --engines "$PANOPTES_NOVEL_ENGINE_CSV" --per-engine-dir /out
+              if [ -n "$PANOPTES_BASE_REF" ]; then
+                set -- "$@" --base-ref "$PANOPTES_BASE_REF"
+              fi
+              if [ "$PANOPTES_AUTO_ATTACK_DELTA" = "true" ]; then
+                set -- "$@" --attack-delta-out /out/attack-delta.json
+              fi
+              node "$@"
+            fi
           '
 
         GATE_ARGS=(
@@ -321,6 +398,8 @@ runs:
 
         if [ -n "$PANOPTES_ATTACK_DELTA_PATH" ]; then
           GATE_ARGS+=(--attack-delta "$PANOPTES_ATTACK_DELTA_PATH")
+        elif [ "$AUTO_ATTACK_DELTA" = "true" ] && [ -f "${RAW_DIR}/attack-delta.json" ]; then
+          GATE_ARGS+=(--attack-delta "${RAW_DIR}/attack-delta.json")
         fi
 
         if [ "$PANOPTES_FAIL_ON_NEW_ATTACK_PATHS" = "true" ]; then
@@ -362,7 +441,7 @@ runs:
         ' "$SUMMARY_JSON"
 
     - name: Upload redacted SARIF 2.1.0 to GitHub Code Scanning
-      if: ${{ inputs.upload-sarif == 'true' }}
+      if: ${{ inputs.upload-sarif == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
       uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
       with:
         sarif_file: ${{ inputs.sarif-output }}

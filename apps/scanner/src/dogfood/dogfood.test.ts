@@ -6,18 +6,21 @@ import {
   readFileSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ptaasEngagementCreate, ptaasReportImport } from '@panoptes/capabilities';
-import { readReportContainer } from '@panoptes/core/intake';
+import { readReportContainer, reportInput } from '@panoptes/core/intake';
 import { afterEach, describe, expect, it } from 'vitest';
+import { inspectDocument } from '../../../../packages/capabilities/src/intake-document.js';
 import {
   CHECK_CLASSES,
   CHECK_CLASS_IDS,
   DOGFOOD_DIR_NAME,
   DOGFOOD_GITIGNORE_FILE,
+  DOGFOOD_LOCK_FILE,
   DOGFOOD_STATE_FILE,
   DogfoodValidationError,
   SURFACE_KINDS,
@@ -33,6 +36,7 @@ import {
   createManualSurface,
   createScopeEntry,
   deriveReviewPlan,
+  detectSecretLeakLabels,
   discoverRepoSurface,
   dogfoodToPtaasPayload,
   dogfoodToSarif,
@@ -45,11 +49,15 @@ import {
   matchFileGlob,
   mergeSurfaces,
   nextCheck,
+  normalizeRepoRelativePath,
+  normalizeUrlPath,
+  readRegularFileSafe,
   recheckFinding,
   recordBulkChecksJsonl,
   recordCheckOutcome,
   recordScopeRefusal,
   saveEngagement,
+  withEngagementLock,
 } from './index.js';
 
 const POSIX = process.platform !== 'win32';
@@ -802,16 +810,24 @@ describe('deterministic planner, anti-handwaving ledger, atomic storage, SARIF a
     expect(sarif.runs[0]?.results).toHaveLength(1);
     expect(sarif.runs[0]?.results[0]?.locations[0]?.physicalLocation.region.startLine).toBe(74);
 
-    // 12. PTaaS payload validated directly against REAL ptaasEngagementCreate.input schema
+    // 12. PTaaS payload validated directly against REAL ptaasEngagementCreate.input & ptaasReportImport.input schemas
     const ptaas = dogfoodToPtaasPayload(eng, '2026-01-03T00:00:00.000Z');
     expect(ptaas.schema).toBe('panoptes-ptaas-dogfood-v1');
     const parsedCreate = ptaasEngagementCreate.input.safeParse(ptaas.engagement_create);
     expect(parsedCreate.success).toBe(true);
     expect(ptaas.findings).toHaveLength(1);
     expect(ptaas.not_checked_and_blocked.length).toBe(summary.unclosedChecks);
-    expect(
-      'error' in readReportContainer(JSON.stringify(ptaas.report_import_template.report))
-    ).toBe(false);
+    expect('format' in ptaas.report_import_template).toBe(false);
+    expect(typeof ptaas.report_import_template.report).toBe('string');
+    expect('error' in readReportContainer(ptaas.report_import_template.report)).toBe(false);
+    const parsedTemplateImport = ptaasReportImport.input.safeParse({
+      engagement_id: '11111111-1111-4111-8111-111111111111',
+      ...ptaas.report_import_template,
+    });
+    expect(parsedTemplateImport.success).toBe(true);
+    const inspected = inspectDocument(reportInput.parse(ptaas.report_import_template));
+    expect(inspected.summary.format).toBe('sarif');
+    expect(inspected.summary.count).toBe(1);
   });
 
   it('persists atomic 0700/0600 state with .gitignore and refuses symlinks', () => {
@@ -863,6 +879,523 @@ describe('deterministic planner, anti-handwaving ledger, atomic storage, SARIF a
     );
     expect(() => saveEngagement(symDir, engagement)).toThrow(
       expect.objectContaining({ code: 'SYMLINK_REFUSED' })
+    );
+  });
+});
+
+describe('dogfood security hardening regressions (scope, secrets, ReDoS, locking, PTaaS, surface)', () => {
+  it('blocks all 3 scope bypasses: uppercase/non-HTTP schemes, JSONL url/host mismatch, and percent-encoded path traversal', () => {
+    const catchAllGlob = [createScopeEntry('**')];
+
+    // Bypass #1: Uppercase HTTP(S) and non-HTTP URI schemes MUST NOT fall through to file glob matching
+    expect(
+      checkTargetInScope('HTTPS://169.254.169.254/latest/meta-data', catchAllGlob).allowed
+    ).toBe(false);
+    expect(checkTargetInScope('HTTPS://evil.example/admin', catchAllGlob).allowed).toBe(false);
+    expect(checkTargetInScope('HtTp://evil.example/admin', catchAllGlob).allowed).toBe(false);
+    const fileRes = checkTargetInScope('file:///etc/passwd', catchAllGlob);
+    expect(fileRes.allowed).toBe(false);
+    expect(fileRes.code).toBe('UNSUPPORTED_SCHEME');
+    expect(checkTargetInScope('ftp://evil.example/x', catchAllGlob).allowed).toBe(false);
+    expect(checkTargetInScope('gopher://127.0.0.1:6379/', catchAllGlob).allowed).toBe(false);
+    expect(normalizeRepoRelativePath('HTTPS://169.254.169.254/latest/meta-data')).toBeNull();
+    expect(normalizeRepoRelativePath('file:///etc/passwd')).toBeNull();
+    expect(normalizeRepoRelativePath('./file:///etc/passwd')).toBeNull();
+
+    // OpenAPI uppercase/non-HTTP/malformed server URLs must never bypass network scope or throw
+    const openApiRes = importOpenApiSurface(
+      {
+        openapi: '3.0.3',
+        servers: [
+          { url: 'HTTPS://169.254.169.254/latest' },
+          { url: 'file:///etc/passwd' },
+          { url: 'http://[malformed-host' },
+          { url: 'https://path.evil.example/v1' },
+        ],
+        paths: { '/secret': { get: { responses: { '200': { description: 'ok' } } } } },
+      },
+      [createScopeEntry('api.northwind.example')]
+    );
+    expect(openApiRes.surfaces).toHaveLength(0);
+    expect(openApiRes.refusals.length).toBeGreaterThanOrEqual(4);
+
+    // Bypass #2: importJsonlSurface enforces agreement between url and explicit host/port/path
+    const jsonlScope = [
+      createScopeEntry('api.northwind.example:443'),
+      createScopeEntry('2001:db8::/32'),
+    ];
+    const conflictingJsonl = [
+      JSON.stringify({
+        kind: 'http',
+        identifier: 'GET /meta',
+        url: 'https://api.northwind.example/api/v1/ok',
+        host: '169.254.169.254',
+        port: 80,
+        path: '/latest/meta-data',
+      }),
+      JSON.stringify({
+        kind: 'http',
+        identifier: 'GET /port-conflict',
+        url: 'https://api.northwind.example/api/v1/ok',
+        port: 8443,
+      }),
+      JSON.stringify({
+        kind: 'http',
+        identifier: 'GET /path-conflict',
+        url: 'https://api.northwind.example/api/v1/ok',
+        path: '/admin',
+      }),
+      // Missing port against host-port scope MUST NOT inject fake default port 443
+      JSON.stringify({
+        kind: 'http',
+        identifier: 'GET /missing-port',
+        host: 'api.northwind.example',
+        path: '/api/v1/ok',
+      }),
+      // Unbracketed IPv6 host without url MUST match CIDR cleanly via matchNetworkEndpoint
+      JSON.stringify({
+        kind: 'http',
+        identifier: 'GET /ipv6',
+        host: '2001:0db8::1',
+        path: '/health',
+      }),
+      // Consistent url + explicit host/port/path succeeds
+      JSON.stringify({
+        kind: 'http',
+        identifier: 'GET /consistent',
+        url: 'https://api.northwind.example/api/v1/ok',
+        host: 'api.northwind.example',
+        port: 443,
+        path: '/api/v1/ok',
+      }),
+    ].join('\n');
+    const jsonlRes = importJsonlSurface(jsonlScope.length > 0 ? conflictingJsonl : '', jsonlScope);
+    expect(jsonlRes.surfaces.map((s) => s.identifier)).toEqual(['GET /consistent', 'GET /ipv6']);
+    expect(jsonlRes.refusals).toHaveLength(4);
+
+    // Bypass #3: Single- and double-percent-encoded path traversal & '///' normalization
+    const prefixScope = [createScopeEntry('https://api.example/api/v1')];
+    for (const badPath of [
+      '/api/v1/%2e%2e/admin',
+      '/api/v1/%2E%2e/admin',
+      '/api/v1/%252e%252e/admin',
+      '/api/v1/%2fadmin',
+      '/api/v1/%252fadmin',
+      '/api/v1/%5cadmin',
+      '/api/v1/%255cadmin',
+      '/api/v1/%3fadmin',
+      '/api/v1/%23admin',
+      '/api/v1/%00admin',
+      '/api/v1/%ZZ/admin',
+    ]) {
+      expect(checkUrlInScope(`https://api.example${badPath}`, prefixScope).allowed).toBe(false);
+    }
+    expect(normalizeUrlPath('///')).toBe('/');
+    expect(normalizeUrlPath('/api/v1///')).toBe('/api/v1');
+  });
+
+  it('enforces protocol on path-prefix, IPv6 canonicalization, origin-bound precedence, and /0 + metadata CIDR rejection', () => {
+    // Protocol-bound path-prefix
+    const httpsOnly = [createScopeEntry('https://api.example:8443/v1')];
+    expect(checkUrlInScope('https://api.example:8443/v1/orders', httpsOnly).allowed).toBe(true);
+    const httpDowngrade = checkUrlInScope('http://api.example:8443/v1/orders', httpsOnly);
+    expect(httpDowngrade.allowed).toBe(false);
+    expect(httpDowngrade.code).toBe('PROTOCOL_MISMATCH');
+
+    // IPv6 canonicalization in normalizeHostname
+    const ipv6Scope = [createScopeEntry('[2001:0db8::1]')];
+    expect(ipv6Scope[0]?.pattern).toBe('[2001:db8::1]');
+    expect(checkTargetInScope('2001:db8:0:0::1', ipv6Scope).allowed).toBe(true);
+    expect(checkUrlInScope('https://[2001:db8::1]/health', ipv6Scope).allowed).toBe(true);
+
+    // Origin-bound path-prefix prioritized before bare host + bare path-prefix
+    const precedenceScope = [
+      createScopeEntry('api.example'),
+      createScopeEntry('/v2/public'),
+      createScopeEntry('https://api.example:443/v1/special'),
+    ];
+    expect(checkUrlInScope('https://api.example/v1/special/item', precedenceScope).allowed).toBe(
+      true
+    );
+    expect(checkUrlInScope('https://api.example/v2/public/ok', precedenceScope).allowed).toBe(true);
+    expect(checkUrlInScope('https://api.example/v1/other', precedenceScope).allowed).toBe(false);
+
+    // Reject /0 and link-local / cloud metadata CIDRs and IPs
+    for (const forbidden of [
+      '0.0.0.0/0',
+      '::/0',
+      '169.254.169.254',
+      '169.254.169.254:80',
+      'http://169.254.169.254/latest',
+      '169.254.0.0/16',
+      'fe80::/10',
+      'fe80::1',
+      'fd00:ec2::254',
+      'https://[fd00:ec2::254]/latest',
+      '::ffff:169.254.169.254',
+    ]) {
+      expect(() => createScopeEntry(forbidden)).toThrow(
+        expect.objectContaining({ code: 'INVALID_SCOPE' })
+      );
+    }
+  });
+
+  it('prevents ReDoS in secret scanning, detects expanded secret families, redacts refusals, and blocks leaks on save', () => {
+    // ReDoS timing check: 40 KB of 'a-' must finish in linear time (< 150ms)
+    const adversarial = 'a-'.repeat(20_000);
+    const start = Date.now();
+    expect(detectSecretLeakLabels(adversarial)).toEqual([]);
+    expect(Date.now() - start).toBeLessThan(150);
+
+    // Expanded secret rules (constructed dynamically so zero secret literals exist in source)
+    const expandedSecrets = [
+      ['panoptes', 'abcd1234', '1234567890abcdef1234567890abcdef'].join('_'),
+      ['pansl', '1234567890abcdef1234567890abcdef'].join('_'),
+      ['https://hooks.slack.com/services/', 'T00000000/B00000000/XXXXXXXXXXXXXXXXXXXX'].join(''),
+      ['https://discord.com/api/webhooks/', '123456789012345678/abcdefghijklmnopqrstuvwxyz'].join(
+        ''
+      ),
+      ['Cookie: a=1; auth=', 'supersecret1234'].join(''),
+      ['Bearer ', 'abcdefghijklmno-'].join(''),
+      ['Bearer ', 'abcdefghijklmno='].join(''),
+      ['Basic ', 'dXNlcjpwYXNzd29y='].join(''),
+      ['Bearer [REDACTED]', 'actualsecret1234'].join(''),
+      ['Bearer <x>', 'actualsecret1234'].join(''),
+      ['Basic [REDACTED]', 'actualsecret1234'].join(''),
+    ];
+    for (const secret of expandedSecrets) {
+      expect(detectSecretLeakLabels(secret).length, `failed to detect: ${secret}`).toBeGreaterThan(
+        0
+      );
+    }
+
+    // Benign placeholders remain allowed
+    expect(detectSecretLeakLabels('Authorization: Bearer [REDACTED]')).toEqual([]);
+    expect(detectSecretLeakLabels('Authorization: Bearer <token>')).toEqual([]);
+    expect(detectSecretLeakLabels('Cookie: a=1; sid=[REDACTED]')).toEqual([]);
+
+    // Refusal logging redacts embedded credentials, queries, and secret tokens
+    const eng = createEngagement({ name: 'Refusal Redaction Test' });
+    const credUrl = ['https://user:', 'secretpass123', '@evil.example/v1?token=leak1234'].join('');
+    const refusal = recordScopeRefusal(eng, {
+      source: 'scope-check',
+      target: credUrl,
+      reason: `Rejected ${credUrl}`,
+    });
+    expect(refusal.target).not.toContain('secretpass123');
+    expect(refusal.target).not.toContain('leak1234');
+    expect(refusal.target).toContain('[REDACTED]@evil.example/v1');
+    expect(refusal.reason).not.toContain('secretpass123');
+
+    const md = generateDogfoodReportMarkdown(eng);
+    expect(md).not.toContain('secretpass123');
+    expect(md).not.toContain('leak1234');
+
+    // Secret checks enforced on createScopeEntry, createManualSurface, custom id, and saveEngagement
+    const fakeToken = ['panoptes', '11112222', 'abcdef1234567890abcdef1234567890'].join('_');
+    expect(() => createEngagement({ name: 'Custom ID Test', id: fakeToken })).toThrow(
+      expect.objectContaining({ code: 'SECRET_LEAK_BLOCKED' })
+    );
+    expect(() => createScopeEntry('api.example', { note: fakeToken })).toThrow(
+      expect.objectContaining({ code: 'SECRET_LEAK_BLOCKED' })
+    );
+    expect(() => createManualSurface({ kind: 'http', identifier: `GET /x ${fakeToken}` })).toThrow(
+      expect.objectContaining({ code: 'SECRET_LEAK_BLOCKED' })
+    );
+
+    // Final fail-closed pre-write gate in saveEngagement blocks in-memory mutation leaks
+    const workDir = makeTempDir('panoptes-dogfood-secret-save-');
+    const dirty = createEngagement({ name: 'Dirty Save Test' });
+    dirty.scopeRefusals.push({
+      timestamp: '2026-01-01T00:00:00.000Z',
+      source: 'tampered',
+      target: fakeToken,
+      reason: 'injected',
+      count: 1,
+    });
+    expect(() => saveEngagement(workDir, dirty)).toThrow(
+      expect.objectContaining({ code: 'SECRET_LEAK_BLOCKED' })
+    );
+  });
+
+  it('recovers stale engagement locks, cleans up lock on error, and enforces bounded reads', () => {
+    const workDir = makeTempDir('panoptes-dogfood-lock-');
+    initEngagementStore(workDir, { name: 'Lock Recovery Test' });
+    const lockPath = join(workDir, DOGFOOD_DIR_NAME, DOGFOOD_LOCK_FILE);
+
+    // Simulate a stale lock owned by a dead PID
+    writeFileSync(
+      lockPath,
+      JSON.stringify({ pid: 999_999_999, token: 'dead', createdAt: Date.now() }),
+      'utf8'
+    );
+    const result = withEngagementLock(workDir, () => 'recovered-dead-pid');
+    expect(result).toBe('recovered-dead-pid');
+    expect(() => lstatSync(lockPath)).toThrow();
+
+    // Simulate a stale lock with an ancient mtime
+    writeFileSync(
+      lockPath,
+      JSON.stringify({ pid: process.pid, token: 'old', createdAt: Date.now() - 120_000 }),
+      'utf8'
+    );
+    const oldTime = new Date(Date.now() - 120_000);
+    utimesSync(lockPath, oldTime, oldTime);
+    expect(withEngagementLock(workDir, () => 'recovered-old-mtime', { staleMs: 1_000 })).toBe(
+      'recovered-old-mtime'
+    );
+    expect(() => lstatSync(lockPath)).toThrow();
+
+    // Lock is always cleaned up in finally even if callback throws
+    expect(() =>
+      withEngagementLock(workDir, () => {
+        throw new Error('boom');
+      })
+    ).toThrow('boom');
+    expect(() => lstatSync(lockPath)).toThrow();
+
+    // Bounded reader rejects files over maxBytes
+    const bigFile = join(workDir, 'oversize.txt');
+    writeFileSync(bigFile, 'x'.repeat(2048), 'utf8');
+    expect(() => readRegularFileSafe(bigFile, 1024)).toThrow(
+      expect.objectContaining({ code: 'FILE_TOO_LARGE' })
+    );
+    expect(readRegularFileSafe(bigFile, 2048).size).toBe(2048);
+  });
+
+  it('sanitizes SARIF URIs (Cc/Cf & 700-char cap), preserves long scope_summary, extracts origin target_domains, and normalizes PTaaS intake ids', () => {
+    const eng = createEngagement({
+      name: 'PTaaS Schema & SARIF URI Hardening',
+      repository: 'demo/northwind app',
+      workspace: './apps/web/',
+      branch: '../feature..branch.lock',
+      commitSha: 'c'.repeat(40),
+    });
+    eng.scope.push(
+      createScopeEntry('https://edge.acme.example:8443/api/v1'),
+      createScopeEntry('api.northwind.example:443')
+    );
+
+    const surface = createManualSurface({
+      kind: 'http',
+      identifier: 'GET /api/v1/unicode',
+      filePath: 'apps/api/route\u200Bfile.ts',
+      line: 10,
+      reach: 'internet',
+      authDeclared: false,
+    });
+    mergeSurfaces(eng, [surface]);
+    deriveReviewPlan(eng);
+    const ev = addEvidence(eng, {
+      kind: 'source-line',
+      title: 'Unicode path verification',
+      summary: 'Confirmed path handling with invisible format characters and long segments.',
+    });
+    const finding = addFinding(eng, {
+      surfaceId: surface.id,
+      checkClass: 'input-validation',
+      severity: 'medium',
+      title: 'Overlong Unicode control/format path URI test',
+      verificationSummary:
+        'Verified SARIF URI sanitizer strips Unicode Cf/Cc chars and caps length to 700.',
+      remediation: 'Sanitize and bound file paths before serialization.',
+      evidenceIds: [ev.id],
+    });
+    // Simulate a deeply nested discovered path (> 700 chars) containing Unicode Cc/Cf characters
+    finding.filePath = `${'deep-module-segment/'.repeat(45)}route\u200B\u0007file.ts`;
+
+    const sarif = dogfoodToSarif(eng);
+    const uri =
+      sarif.runs[0]?.results[0]?.locations[0]?.physicalLocation.artifactLocation.uri ?? '';
+    expect(uri.length).toBeGreaterThan(0);
+    expect(uri.length).toBeLessThanOrEqual(700);
+    expect(/[\p{Cc}\p{Cf}<>%?#:\\]/u.test(uri)).toBe(false);
+
+    const ptaas = dogfoodToPtaasPayload(eng);
+    expect(ptaas.engagement_create.target_domains).toContain('edge.acme.example');
+    expect(ptaas.engagement_create.target_domains).toContain('api.northwind.example');
+    expect(ptaasEngagementCreate.input.safeParse(ptaas.engagement_create).success).toBe(true);
+    expect(
+      ptaasReportImport.input.safeParse({
+        engagement_id: '22222222-2222-4222-8222-222222222222',
+        ...ptaas.report_import_template,
+      }).success
+    ).toBe(true);
+    const inspected = inspectDocument(reportInput.parse(ptaas.report_import_template));
+    expect(inspected.summary.count).toBe(1);
+  });
+
+  it('tightens auth heuristics (no /auth/login or comment false-auth), detects JSONC/TOML MCP, agent docs, unlisted/quoted Supabase functions, and proxies', () => {
+    const repo = makeTempDir('panoptes-dogfood-surface-tight-');
+    mkdirSync(join(repo, 'apps', 'api', 'src'), { recursive: true });
+    mkdirSync(join(repo, '.vscode'), { recursive: true });
+    mkdirSync(join(repo, '.claude'), { recursive: true });
+    mkdirSync(join(repo, '.codex'), { recursive: true });
+    mkdirSync(join(repo, '.cursor', 'rules'), { recursive: true });
+    mkdirSync(join(repo, '.github'), { recursive: true });
+    mkdirSync(join(repo, 'supabase', 'functions', 'unlisted-webhook'), { recursive: true });
+    mkdirSync(join(repo, 'edge'), { recursive: true });
+
+    // Unauthenticated /auth/login, /oauth/callback, and `// TODO: add auth` MUST be unauthenticated!
+    writeFileSync(
+      join(repo, 'apps', 'api', 'src', 'auth-routes.ts'),
+      [
+        "app.post('/auth/login', loginHandler);",
+        "app.get('/oauth/callback', oauthCallback);",
+        '// TODO: add auth before launch',
+        "app.get('/api/v1/secrets', getSecrets);",
+        "app.delete('/api/v1/protected/:id', requireAuth, deleteItem);",
+      ].join('\n'),
+      'utf8'
+    );
+
+    // JSONC MCP configs with comments + trailing commas + unauthenticated vs authenticated remote servers
+    writeFileSync(
+      join(repo, '.vscode', 'mcp.json'),
+      [
+        '{',
+        '  // Unauthenticated remote SSE MCP server',
+        '  "servers": {',
+        '    "remote-unauth": {',
+        '      "type": "sse",',
+        '      "url": "https://mcp.vendor.example/sse",',
+        '    },',
+        '    "remote-authed": {',
+        '      "type": "http",',
+        '      "url": "https://mcp.internal.example/rpc",',
+        '      "headers": { "Authorization": "Bearer ${MCP_TOKEN}" },',
+        '    },',
+        '  },',
+        '}',
+      ].join('\n'),
+      'utf8'
+    );
+    writeFileSync(
+      join(repo, '.claude', 'mcp.json'),
+      '{\n  /* block comment */\n  "mcpServers": { "claude-local": { "command": "node" }, }\n}\n',
+      'utf8'
+    );
+    writeFileSync(
+      join(repo, 'claude_desktop_config.json'),
+      JSON.stringify({ mcpServers: { desktop: { command: 'npx', args: ['tool'] } } }),
+      'utf8'
+    );
+    writeFileSync(
+      join(repo, '.codex', 'config.toml'),
+      [
+        '[mcp_servers.codex_remote]',
+        'url = "https://codex-mcp.example/mcp"',
+        '[mcp_servers.codex_authed]',
+        'url = "https://codex-secure.example/mcp"',
+        'bearer_token_env_var = "CODEX_MCP_TOKEN"',
+      ].join('\n'),
+      'utf8'
+    );
+
+    // Additional agent instruction surfaces
+    writeFileSync(join(repo, 'GEMINI.md'), '# Gemini instructions\n', 'utf8');
+    writeFileSync(join(repo, 'COPILOT.md'), '# Copilot instructions\n', 'utf8');
+    writeFileSync(join(repo, 'CODEX.md'), '# Codex instructions\n', 'utf8');
+    writeFileSync(join(repo, '.cursorrules'), 'Rule 1\n', 'utf8');
+    writeFileSync(join(repo, '.cursor', 'rules', 'security.mdc'), '# Cursor rule\n', 'utf8');
+    writeFileSync(
+      join(repo, '.github', 'copilot-instructions.md'),
+      '# GitHub Copilot instructions\n',
+      'utf8'
+    );
+
+    // Quoted Supabase config.toml + unlisted supabase/functions/*/index.ts
+    writeFileSync(
+      join(repo, 'supabase', 'config.toml'),
+      '[functions."quoted-fn"]\nverify_jwt = false # public callback\n',
+      'utf8'
+    );
+    writeFileSync(
+      join(repo, 'supabase', 'functions', 'unlisted-webhook', 'index.ts'),
+      'Deno.serve(async (req) => new Response("ok"));\n',
+      'utf8'
+    );
+
+    // Reverse proxy config
+    writeFileSync(
+      join(repo, 'edge', 'nginx.conf'),
+      'server {\n  location /api/ {\n    proxy_pass http://api:8080/;\n  }\n}\n',
+      'utf8'
+    );
+
+    const res = discoverRepoSurface(repo, []);
+
+    const login = res.surfaces.find((s) => s.identifier === 'POST /auth/login');
+    expect(login?.authDeclared).toBe(false);
+    expect(login?.reach).toBe('internet');
+
+    const oauth = res.surfaces.find((s) => s.identifier === 'GET /oauth/callback');
+    expect(oauth?.authDeclared).toBe(false);
+    expect(oauth?.reach).toBe('internet');
+
+    const todoRoute = res.surfaces.find((s) => s.identifier === 'GET /api/v1/secrets');
+    expect(todoRoute?.authDeclared).toBe(false);
+    expect(todoRoute?.reach).toBe('internet');
+
+    const protectedRoute = res.surfaces.find(
+      (s) => s.identifier === 'DELETE /api/v1/protected/:id'
+    );
+    expect(protectedRoute?.authDeclared).toBe(true);
+    expect(protectedRoute?.reach).toBe('authenticated');
+
+    // MCP auth heuristic + JSONC/TOML parsing
+    const unauthMcp = res.surfaces.find((s) => s.identifier === 'mcp:remote-unauth');
+    expect(unauthMcp).toBeDefined();
+    expect(unauthMcp?.authDeclared).toBe(false);
+    expect(unauthMcp?.reach).toBe('internet');
+
+    const authedMcp = res.surfaces.find((s) => s.identifier === 'mcp:remote-authed');
+    expect(authedMcp).toBeDefined();
+    expect(authedMcp?.authDeclared).toBe(true);
+    expect(authedMcp?.reach).toBe('authenticated');
+
+    expect(res.surfaces.some((s) => s.identifier === 'mcp:claude-local')).toBe(true);
+    expect(res.surfaces.some((s) => s.identifier === 'mcp:desktop')).toBe(true);
+
+    const codexRemote = res.surfaces.find((s) => s.identifier === 'mcp:codex_remote');
+    expect(codexRemote?.authDeclared).toBe(false);
+    expect(codexRemote?.reach).toBe('internet');
+    const codexAuthed = res.surfaces.find((s) => s.identifier === 'mcp:codex_authed');
+    expect(codexAuthed?.authDeclared).toBe(true);
+    expect(codexAuthed?.reach).toBe('authenticated');
+
+    // Agent docs
+    for (const docPath of [
+      'GEMINI.md',
+      'COPILOT.md',
+      'CODEX.md',
+      '.cursorrules',
+      '.cursor/rules/security.mdc',
+      '.github/copilot-instructions.md',
+    ]) {
+      expect(
+        res.surfaces.some((s) => s.kind === 'ai-mcp-tool' && s.filePath === docPath),
+        `missing agent doc ${docPath}`
+      ).toBe(true);
+    }
+
+    // Supabase quoted config + unlisted function
+    expect(
+      res.surfaces.some(
+        (s) => s.path === '/functions/v1/quoted-fn' && s.tags.includes('verify-jwt-false')
+      )
+    ).toBe(true);
+    expect(
+      res.surfaces.some(
+        (s) =>
+          s.path === '/functions/v1/unlisted-webhook' &&
+          s.filePath === 'supabase/functions/unlisted-webhook/index.ts'
+      )
+    ).toBe(true);
+
+    // Reverse proxy rule discovered
+    expect(res.surfaces.some((s) => s.kind === 'config-parser' && s.tags.includes('nginx'))).toBe(
+      true
     );
   });
 });

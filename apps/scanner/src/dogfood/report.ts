@@ -7,6 +7,7 @@
 
 import { createHash } from 'node:crypto';
 import { sortChecksDeterministically } from './planner.js';
+import { parsePathPrefixPattern } from './scope.js';
 import {
   CHECK_CLASSES,
   CHECK_CLASS_IDS,
@@ -486,33 +487,51 @@ const SARIF_SCORE_BY_SEVERITY: Readonly<Record<FindingSeverity, string>> = Objec
   info: '0.0',
 });
 
+const MAX_SARIF_URI_LENGTH = 700;
+const UNSAFE_SARIF_URI_CHAR_RE = /[\p{Cc}\p{Cf}<>%?#:\\]/gu;
+
+function capSafeSarifUri(uri: string, maxLen = MAX_SARIF_URI_LENGTH): string {
+  if (uri.length <= maxLen) return uri;
+  const hash = createHash('sha256').update(uri, 'utf8').digest('hex').slice(0, 12);
+  const suffix = `_${hash}`;
+  const budget = Math.max(1, maxLen - suffix.length);
+  let acc = '';
+  for (const ch of uri) {
+    if (acc.length + ch.length > budget) break;
+    acc += ch;
+  }
+  const segments = acc
+    .replace(/\/+$/, '')
+    .split('/')
+    .map((seg) => seg.trim())
+    .filter((seg) => seg.length > 0 && seg !== '.' && seg !== '..');
+  if (segments.length === 0) {
+    return `surface${suffix}`;
+  }
+  const last = segments[segments.length - 1] ?? 'file';
+  segments[segments.length - 1] = `${last}${suffix}`;
+  const joined = segments.join('/');
+  return joined.length <= maxLen ? joined : `surface${suffix}`;
+}
+
 function toSafeSarifUri(finding: DogfoodFinding, surface: SurfaceEntry | undefined): string {
   const raw = finding.filePath ?? surface?.filePath;
   if (raw !== undefined && raw.trim().length > 0) {
-    let cleaned = raw.trim().replaceAll('\\', '/');
+    let cleaned = raw.toWellFormed().trim().replaceAll('\\', '/');
     while (cleaned.startsWith('./') || cleaned.startsWith('/')) {
       cleaned = cleaned.replace(/^(?:\.\/|\/)/, '');
     }
     const safeSegments = cleaned
       .split('/')
-      .map((seg) =>
-        [...seg]
-          .map((ch) => {
-            const code = ch.charCodeAt(0);
-            if (code < 32 || code === 127 || '<>%?#:\\'.includes(ch)) return '_';
-            return ch;
-          })
-          .join('')
-          .trim()
-      )
+      .map((seg) => seg.replace(UNSAFE_SARIF_URI_CHAR_RE, '_').trim())
       .filter((seg) => seg.length > 0 && seg !== '.' && seg !== '..');
     if (safeSegments.length > 0) {
-      return safeSegments.join('/');
+      return capSafeSarifUri(safeSegments.join('/'));
     }
   }
   const kindSlug = (surface?.kind ?? 'surface').replace(/[^A-Za-z0-9._-]/g, '_');
   const idSlug = finding.surfaceId.replace(/[^A-Za-z0-9._-]/g, '_');
-  return `surfaces/${kindSlug}/${idSlug}.surface`;
+  return capSafeSarifUri(`surfaces/${kindSlug}/${idSlug}.surface`);
 }
 
 export interface SarifLog {
@@ -737,11 +756,75 @@ function recommendedVerificationMode(checkClass: CheckClassId): PtaasVerificatio
   }
 }
 
-function sanitizeSafeTarget(raw: string): string {
+function sanitizeSafeTarget(raw: string, maxLen = 200): string {
   return raw
     .replace(/[^\x20-\x7E]/g, '')
     .trim()
-    .slice(0, 200);
+    .slice(0, maxLen);
+}
+
+const INTAKE_PATH_ID_RE = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/;
+
+function isValidIntakePathId(value: string): boolean {
+  return (
+    INTAKE_PATH_ID_RE.test(value) &&
+    value.split('/').every((segment) => segment !== '.' && segment !== '..')
+  );
+}
+
+function normalizeIntakePathId(raw: string | undefined, maxLen: number, fallback: string): string {
+  if (raw === undefined) return fallback;
+  let cleaned = raw
+    .trim()
+    .replaceAll('\\', '/')
+    .replace(/^\/+|\/+$/g, '');
+  if (cleaned.length === 0) return fallback;
+  const segments = cleaned
+    .split('/')
+    .map((seg) => seg.replace(/[^A-Za-z0-9._-]/g, '-').trim())
+    .filter((seg) => seg.length > 0 && seg !== '.' && seg !== '..');
+  if (segments.length === 0) return fallback;
+  cleaned = segments.join('/').slice(0, maxLen).replace(/\/+$/g, '');
+  return cleaned.length > 0 && isValidIntakePathId(cleaned) ? cleaned : fallback;
+}
+
+function normalizeIntakeWorkspace(raw: string | undefined): string {
+  if (raw === undefined) return '.';
+  const trimmed = raw.trim().replaceAll('\\', '/');
+  if (trimmed.length === 0 || trimmed === '.' || trimmed === './') return '.';
+  const stripped = trimmed.replace(/^(?:\.\/)+/, '');
+  return normalizeIntakePathId(stripped, 300, '.');
+}
+
+function normalizeIntakeBranch(raw: string | undefined): string {
+  if (raw === undefined) return 'main';
+  const base = normalizeIntakePathId(raw, 100, 'main');
+  const segments = base
+    .split('/')
+    .map((seg) =>
+      seg
+        .replace(/^\.+/, '')
+        .replace(/\.{2,}/g, '-')
+        .replace(/\.lock$/i, '-lock')
+        .replace(/\.+$/, '')
+    )
+    .filter((seg) => seg.length > 0 && seg !== '.' && seg !== '..');
+  if (segments.length === 0) return 'main';
+  const candidate = segments
+    .join('/')
+    .slice(0, 100)
+    .replace(/[/.]+$/g, '');
+  if (
+    candidate.length > 0 &&
+    isValidIntakePathId(candidate) &&
+    /^[a-z0-9]/i.test(candidate) &&
+    !candidate.includes('..') &&
+    !candidate.endsWith('.') &&
+    candidate.split('/').every((s) => !s.startsWith('.') && !s.endsWith('.lock'))
+  ) {
+    return candidate;
+  }
+  return 'main';
 }
 
 export interface PtaasDogfoodPayload {
@@ -764,8 +847,7 @@ export interface PtaasDogfoodPayload {
     readonly branch: string;
     readonly commit_sha: string;
     readonly channel: string;
-    readonly format: 'sarif';
-    readonly report: SarifLog;
+    readonly report: string;
   };
   readonly coverage: CoverageSummary;
   readonly findings: Array<{
@@ -812,6 +894,12 @@ export function dogfoodToPtaasPayload(
       const hostOnly = s.pattern.replace(/:\d+$/, '').replace(/^\*\./, '');
       const clean = sanitizeSafeTarget(hostOnly);
       if (clean.length > 0) domainSet.add(clean.toLowerCase());
+    } else if (s.kind === 'path-prefix') {
+      const parsed = parsePathPrefixPattern(s.pattern);
+      if (parsed?.originHost !== undefined) {
+        const clean = sanitizeSafeTarget(parsed.originHost.replace(/^\*\./, ''));
+        if (clean.length > 0) domainSet.add(clean.toLowerCase());
+      }
     }
   }
   const targetDomains = [...domainSet].sort().slice(0, 50);
@@ -833,7 +921,7 @@ export function dogfoodToPtaasPayload(
     `Checks: ${summary.closedChecks}/${summary.totalChecks} closed (${summary.unclosedChecks} open/blocked)`,
     `Scope rules: ${summary.scopeRules}`,
   ];
-  const scopeSummary = sanitizeSafeTarget(scopeSummaryParts.join('; ')).slice(0, 1000);
+  const scopeSummary = sanitizeSafeTarget(scopeSummaryParts.join('; '), 1000);
 
   const findings = sortFindingsDeterministically(engagement.findings).map((f) => {
     const surface = surfaceById.get(f.surfaceId);
@@ -877,13 +965,16 @@ export function dogfoodToPtaasPayload(
       ended_at: endedAt,
     },
     report_import_template: {
-      repository: engagement.repository ?? 'demo/app',
-      workspace: engagement.workspace ?? '.',
-      branch: engagement.branch ?? 'main',
-      commit_sha: engagement.commitSha ?? '0'.repeat(40),
+      repository: normalizeIntakePathId(engagement.repository, 100, 'demo/app'),
+      workspace: normalizeIntakeWorkspace(engagement.workspace),
+      branch: normalizeIntakeBranch(engagement.branch),
+      commit_sha:
+        engagement.commitSha !== undefined &&
+        /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(engagement.commitSha)
+          ? engagement.commitSha.toLowerCase()
+          : '0'.repeat(40),
       channel: 'panoptes-dogfood',
-      format: 'sarif',
-      report: sarif,
+      report: JSON.stringify(sarif),
     },
     coverage: summary,
     findings,

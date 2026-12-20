@@ -30,6 +30,11 @@ export const SUPPORTED_ENGINES = [
   'zizmor',
   'actionlint',
   'pqc',
+  'agent-guard',
+  'auth-parity',
+  'intent-drift',
+  'hndl-pqc',
+  'attack-delta',
 ];
 
 export const SEVERITY_ORDER = ['critical', 'high', 'medium', 'low', 'info'];
@@ -79,6 +84,18 @@ const ENGINE_ALIASES = {
   zizmor: 'zizmor',
   actionlint: 'actionlint',
   pqc: 'pqc',
+  'agent-guard': 'agent-guard',
+  agent_guard: 'agent-guard',
+  'auth-parity': 'auth-parity',
+  auth_parity: 'auth-parity',
+  'intent-drift': 'intent-drift',
+  intent_drift: 'intent-drift',
+  'hndl-pqc': 'hndl-pqc',
+  hndl_pqc: 'hndl-pqc',
+  'pqc-hndl': 'hndl-pqc',
+  hndl: 'hndl-pqc',
+  'attack-delta': 'attack-delta',
+  attack_delta: 'attack-delta',
 };
 
 const SECRET_TEXT_PATTERNS = [
@@ -234,7 +251,7 @@ function formatRuleId(namespace, rawRule) {
  */
 export function normalizeRelativePath(rawPath, rootDir = '') {
   if (typeof rawPath !== 'string' || rawPath.trim() === '') return 'repository';
-  let candidate = rawPath.trim().replaceAll('\\', '/');
+  let candidate = rawPath.trim().toWellFormed().replaceAll('\\', '/');
   if (candidate.startsWith('file://')) {
     try {
       candidate = decodeURIComponent(new URL(candidate).pathname);
@@ -256,7 +273,7 @@ export function normalizeRelativePath(rawPath, rootDir = '') {
   }
   const safeSegments = candidate
     .split('/')
-    .map((seg) => seg.trim().replace(/[<>%?#:\\]/g, '_'))
+    .map((seg) => seg.trim().replace(/[\p{Cc}\p{Cf}<>%?#:\\]/gu, '_'))
     .filter((seg) => seg !== '' && seg !== '.' && seg !== '..');
   if (safeSegments.length === 0) return 'repository';
   return safeSegments.join('/').slice(0, 700);
@@ -649,8 +666,164 @@ function parseActionlint(report, rootDir) {
   return findings;
 }
 
+function parseSarifEngineReport(report, rootDir, engine) {
+  if (!isObject(report) || !Array.isArray(report.runs)) return [];
+  const findings = [];
+  for (const run of report.runs) {
+    if (!isObject(run)) continue;
+    const driver = isObject(run.tool) && isObject(run.tool.driver) ? run.tool.driver : {};
+    const rulesById = new Map();
+    if (Array.isArray(driver.rules)) {
+      for (const rule of driver.rules) {
+        if (isObject(rule) && typeof rule.id === 'string' && rule.id.trim()) {
+          rulesById.set(rule.id.trim(), rule);
+        }
+      }
+    }
+    const results = Array.isArray(run.results) ? run.results : [];
+    for (const res of results) {
+      if (!isObject(res) || typeof res.ruleId !== 'string' || !res.ruleId.trim()) continue;
+      const ruleMeta = rulesById.get(res.ruleId.trim());
+      const props = isObject(res.properties) ? res.properties : {};
+      const locs = Array.isArray(res.locations) ? res.locations : [];
+      const firstLoc = isObject(locs[0]) ? locs[0] : {};
+      const phys = isObject(firstLoc.physicalLocation) ? firstLoc.physicalLocation : {};
+      const art = isObject(phys.artifactLocation) ? phys.artifactLocation : {};
+      const reg = isObject(phys.region) ? phys.region : {};
+
+      const path = normalizeRelativePath(String(art.uri ?? 'repository'), rootDir);
+      const startLine = positiveLine(reg.startLine);
+      const endLine = Math.max(startLine, positiveLine(reg.endLine ?? startLine));
+      const startColumn = optionalColumn(reg.startColumn);
+      const ruleId = formatRuleId(engine, res.ruleId);
+      const severity = normalizeSeverity(
+        props.severity ?? props['security-severity'] ?? res.level,
+        'medium'
+      );
+      const msgObj = isObject(res.message) ? res.message : {};
+      const message = boundText(
+        typeof msgObj.text === 'string' && msgObj.text.trim()
+          ? msgObj.text
+          : `Finding ${ruleId} in ${path}.`
+      );
+      const shortDesc =
+        ruleMeta &&
+        isObject(ruleMeta.shortDescription) &&
+        typeof ruleMeta.shortDescription.text === 'string'
+          ? ruleMeta.shortDescription.text
+          : `${ruleId} in ${path}`;
+      const helpText =
+        ruleMeta && isObject(ruleMeta.help) && typeof ruleMeta.help.text === 'string'
+          ? ruleMeta.help.text
+          : undefined;
+      const fpObj = isObject(res.partialFingerprints) ? res.partialFingerprints : {};
+      const fp =
+        typeof fpObj.primaryLocationLineHash === 'string' && fpObj.primaryLocationLineHash.trim()
+          ? fpObj.primaryLocationLineHash.trim()
+          : undefined;
+      const sanitizedCodeFlows = sanitizeSarifCodeFlows(res.codeFlows, rootDir);
+      findings.push({
+        engine,
+        ruleId,
+        severity,
+        path,
+        startLine,
+        endLine,
+        ...(startColumn !== undefined ? { startColumn } : {}),
+        title: boundText(shortDesc, 240),
+        message,
+        ...(helpText ? { remediation: boundText(helpText) } : {}),
+        ...(fp ? { dedupKey: `${engine}:${ruleId}:${path}:${startLine}:${fp}` } : {}),
+        ...(sanitizedCodeFlows ? { codeFlows: sanitizedCodeFlows } : {}),
+      });
+    }
+  }
+  return findings;
+}
+
+function sanitizeSarifCodeFlows(rawCodeFlows, rootDir) {
+  if (!Array.isArray(rawCodeFlows) || rawCodeFlows.length === 0) return undefined;
+  const flows = [];
+  for (const flow of rawCodeFlows) {
+    if (!isObject(flow) || !Array.isArray(flow.threadFlows)) continue;
+    const threadFlows = [];
+    for (const tf of flow.threadFlows) {
+      if (!isObject(tf) || !Array.isArray(tf.locations)) continue;
+      const locations = [];
+      for (const locEntry of tf.locations) {
+        if (!isObject(locEntry) || !isObject(locEntry.location)) continue;
+        const loc = locEntry.location;
+        const phys = isObject(loc.physicalLocation) ? loc.physicalLocation : {};
+        const art = isObject(phys.artifactLocation) ? phys.artifactLocation : {};
+        const reg = isObject(phys.region) ? phys.region : {};
+        const msg = isObject(loc.message) ? loc.message : {};
+        locations.push({
+          location: {
+            message: {
+              text: boundText(typeof msg.text === 'string' ? msg.text : 'Flow step', 500),
+            },
+            physicalLocation: {
+              artifactLocation: {
+                uri: normalizeRelativePath(String(art.uri ?? 'repository'), rootDir),
+              },
+              region: {
+                startLine: positiveLine(reg.startLine),
+              },
+            },
+          },
+        });
+      }
+      if (locations.length > 0) {
+        threadFlows.push({ locations });
+      }
+    }
+    if (threadFlows.length > 0) {
+      flows.push({ threadFlows });
+    }
+  }
+  return flows.length > 0 ? flows : undefined;
+}
+
+function buildCodeFlowsFromSteps(steps, fallbackUri, fallbackLine, rootDir) {
+  if (!Array.isArray(steps) || steps.length === 0) return undefined;
+  const locations = [];
+  for (let idx = 0; idx < steps.length; idx += 1) {
+    const step = steps[idx];
+    if (!isObject(step)) continue;
+    const stepSource = isObject(step.source) ? step.source : {};
+    const uri = normalizeRelativePath(
+      typeof stepSource.path === 'string' && stepSource.path.trim() ? stepSource.path : fallbackUri,
+      rootDir
+    );
+    const startLine = positiveLine(stepSource.line ?? fallbackLine);
+    const fromLabel = redactSecretsInText(String(step.from ?? 'source'));
+    const toLabel = redactSecretsInText(String(step.to ?? 'target'));
+    const edgeKind = redactSecretsInText(String(step.edgeKind ?? 'reaches'));
+    const barrier = redactSecretsInText(String(step.barrier ?? 'unknown'));
+    locations.push({
+      location: {
+        message: {
+          text: boundText(
+            `Hop ${idx + 1}: ${fromLabel} --[${edgeKind}, barrier=${barrier}]--> ${toLabel}`,
+            500
+          ),
+        },
+        physicalLocation: {
+          artifactLocation: { uri },
+          region: { startLine },
+        },
+      },
+    });
+  }
+  if (locations.length === 0) return undefined;
+  return [{ threadFlows: [{ locations }] }];
+}
+
 function parsePqc(report, rootDir) {
-  // Accept OpenGrep JSON (e.g. rules/opengrep/pqc.yaml) or Panoptes native PQC JSON.
+  // Accept SARIF 2.1.0 (e.g. hndl-pqc), OpenGrep JSON (rules/opengrep/pqc.yaml), or native PQC JSON.
+  if (isObject(report) && Array.isArray(report.runs)) {
+    return parseSarifEngineReport(report, rootDir, 'pqc');
+  }
   if (isObject(report) && Array.isArray(report.results)) {
     const first = report.results[0];
     if (isObject(first) && typeof first.check_id === 'string') {
@@ -732,6 +905,16 @@ export function normalizeEngineFindings(engineName, rawDocument, options = {}) {
       return parseActionlint(rawDocument, rootDir);
     case 'pqc':
       return parsePqc(rawDocument, rootDir);
+    case 'agent-guard':
+    case 'auth-parity':
+    case 'intent-drift':
+    case 'hndl-pqc':
+      return parseSarifEngineReport(rawDocument, rootDir, engine);
+    case 'attack-delta':
+      if (isObject(rawDocument) && Array.isArray(rawDocument.runs)) {
+        return parseSarifEngineReport(rawDocument, rootDir, 'attack-delta');
+      }
+      return parseAttackDeltaReport(rawDocument, rootDir).findings;
     default:
       return [];
   }
@@ -827,6 +1010,9 @@ export function buildSarifDocument(findings, metadata = {}) {
       partialFingerprints: {
         primaryLocationLineHash: fingerprint,
       },
+      ...(Array.isArray(item.codeFlows) && item.codeFlows.length > 0
+        ? { codeFlows: item.codeFlows }
+        : {}),
       properties: {
         engine: item.engine,
         severity: item.severity,
@@ -1088,6 +1274,7 @@ export function parseAttackDeltaReport(rawDocument, rootDir = '') {
     );
     const riskScore = nonNegInt(item.pathRiskScore, 75);
     const pathId = typeof item.pathId === 'string' && item.pathId ? item.pathId : asciiChain;
+    const codeFlows = buildCodeFlowsFromSteps(item.steps, path, startLine, rootDir);
     newChains.push({ severity, riskScore, asciiChain, pathId });
     findings.push({
       engine: 'attack-delta',
@@ -1103,6 +1290,7 @@ export function parseAttackDeltaReport(rawDocument, rootDir = '') {
       remediation:
         'Break the newly introduced graph edge or enforce authentication, MFA, and least-privilege access before merging.',
       dedupKey: `attack-delta:new-path:${pathId}`,
+      ...(codeFlows ? { codeFlows } : {}),
     });
   }
 
@@ -1120,8 +1308,18 @@ export function parseAttackDeltaReport(rawDocument, rootDir = '') {
         : `${String(item.entrypointId ?? 'entrypoint')} -> ${String(item.crownJewelId ?? 'crown-jewel')}`,
       500
     );
-    const candidateBarrier = nonNegInt(item.candidateBarrier, 0);
-    if (candidateBarrier === 0 && (severity === 'critical' || severity === 'high')) {
+    const candidateBarrier = nonNegInt(item.candidateBarrier, nonNegInt(cand.totalBarrier, 1));
+    const baselineBarrier =
+      item.baselineBarrier !== undefined && item.baselineBarrier !== null
+        ? nonNegInt(item.baselineBarrier, -1)
+        : isObject(item.baselinePath)
+          ? nonNegInt(item.baselinePath.totalBarrier, -1)
+          : -1;
+    const barrierWeakened = baselineBarrier >= 0 && candidateBarrier < baselineBarrier;
+    if (
+      (severity === 'critical' || severity === 'high') &&
+      (candidateBarrier === 0 || barrierWeakened)
+    ) {
       blockingShortenedPathCount += 1;
     }
     const reason = boundText(
@@ -1131,6 +1329,7 @@ export function parseAttackDeltaReport(rawDocument, rootDir = '') {
       240
     );
     const pathId = typeof item.pathId === 'string' && item.pathId ? item.pathId : asciiChain;
+    const codeFlows = buildCodeFlowsFromSteps(cand.steps ?? item.steps, path, startLine, rootDir);
     findings.push({
       engine: 'attack-delta',
       ruleId: 'panoptes-attack-delta:shortened-attack-path',
@@ -1143,6 +1342,7 @@ export function parseAttackDeltaReport(rawDocument, rootDir = '') {
       remediation:
         'Restore removed authentication/MFA middleware or remove the shortcut trust edge.',
       dedupKey: `attack-delta:shortened:${pathId}:${candidateBarrier}`,
+      ...(codeFlows ? { codeFlows } : {}),
     });
   }
 
@@ -1166,6 +1366,7 @@ export function parseAttackDeltaReport(rawDocument, rootDir = '') {
       240
     );
     const pathId = typeof item.pathId === 'string' && item.pathId ? item.pathId : asciiChain;
+    const codeFlows = buildCodeFlowsFromSteps(cand.steps ?? item.steps, path, startLine, rootDir);
     findings.push({
       engine: 'attack-delta',
       ruleId: 'panoptes-attack-delta:elevated-attack-path',
@@ -1177,6 +1378,7 @@ export function parseAttackDeltaReport(rawDocument, rootDir = '') {
       message: boundText(`Elevated attack path (${reason}): ${asciiChain}`),
       remediation: 'Patch vulnerable dependencies or reduce privileges along this reachable path.',
       dedupKey: `attack-delta:elevated:${pathId}`,
+      ...(codeFlows ? { codeFlows } : {}),
     });
   }
 
@@ -1258,6 +1460,16 @@ export function evaluateAttackDeltaGate(
   { failOnNewAttackPaths = false, failOnToxicCombinations = false } = {}
 ) {
   if (!attackDeltaSummary || attackDeltaSummary.status !== 'executed') {
+    if (failOnNewAttackPaths || failOnToxicCombinations) {
+      return {
+        evaluated: false,
+        passed: false,
+        blockingCount: 1,
+        blockingReasons: [
+          'Attack-path delta gate enabled (--fail-on-new-attack-paths / --fail-on-toxic-combinations) without an executed --attack-delta report (fail-closed).',
+        ],
+      };
+    }
     return {
       evaluated: false,
       passed: true,
@@ -1278,7 +1490,7 @@ export function evaluateAttackDeltaGate(
       );
       blockingCount += effectiveCount;
       blockingReasons.push(
-        `PR introduces ${attackDeltaSummary.newPathCount} new attack path(s), ${attackDeltaSummary.blockingShortenedPathCount} barrier-zero shortened path(s), and ${attackDeltaSummary.newlyReachableCrownJewelCount} newly reachable crown jewel(s)`
+        `PR introduces ${attackDeltaSummary.newPathCount} new attack path(s), ${attackDeltaSummary.blockingShortenedPathCount} weakened critical/high shortened path(s), and ${attackDeltaSummary.newlyReachableCrownJewelCount} newly reachable crown jewel(s)`
       );
     }
   }
@@ -1523,6 +1735,12 @@ export function parseCliArgs(argv) {
  * Execute the full normalization, redaction, SARIF emission, gating, and optional receipt upload.
  */
 export async function runSarifGate(options, env = process.env) {
+  if ((options.failOnNewAttackPaths || options.failOnToxicCombinations) && !options.attackDelta) {
+    throw new Error(
+      'Attack-path delta gate enabled (--fail-on-new-attack-paths / --fail-on-toxic-combinations) without --attack-delta report. Provide --attack-delta <file> (failing closed).'
+    );
+  }
+
   const inputSpecs = [...options.inputs];
   if (options.inputDir && existsSync(options.inputDir)) {
     const entries = readdirSync(options.inputDir, { withFileTypes: true }).sort((a, b) =>
@@ -1533,6 +1751,7 @@ export async function runSarifGate(options, env = process.env) {
       const base = entry.name.slice(0, -'.json'.length);
       const engine = normalizeEngineName(base);
       if (engine) {
+        if (engine === 'attack-delta' && options.attackDelta) continue;
         inputSpecs.push({ engine, file: resolve(options.inputDir, entry.name) });
       }
     }
@@ -1615,7 +1834,9 @@ export async function runSarifGate(options, env = process.env) {
         toxicCombinations: [],
       };
 
-  const allTrackedEngines = [...new Set([...requested, ...executedSet])];
+  const allTrackedEngines = [...new Set([...requested, ...executedSet])].filter(
+    (engine) => !(attackDeltaSummary && engine === 'attack-delta')
+  );
   const enginesExecuted = allTrackedEngines.filter((engine) => executedSet.has(engine));
   const enginesNotRun = allTrackedEngines.filter((engine) => !executedSet.has(engine));
   const engineStatuses = allTrackedEngines.map((engine) => ({
@@ -1638,25 +1859,31 @@ export async function runSarifGate(options, env = process.env) {
     ...attackDeltaFindings,
   ]);
   const sarif = buildSarifDocument(deduped, {
-    enginesRequested: attackDeltaSummary ? [...requested, 'attack-delta'] : requested,
-    enginesExecuted: attackDeltaSummary ? [...enginesExecuted, 'attack-delta'] : enginesExecuted,
+    enginesRequested: attackDeltaSummary ? [...new Set([...requested, 'attack-delta'])] : requested,
+    enginesExecuted: attackDeltaSummary
+      ? [...new Set([...enginesExecuted, 'attack-delta'])]
+      : enginesExecuted,
     enginesNotRun,
   });
   const staticGate = evaluateGate(dedupedStatic, options.failOn);
+  const severityGate = evaluateGate(deduped, options.failOn);
+  const attackDeltaSeverityGate = evaluateGate(attackDeltaFindings, options.failOn);
   const allCounts = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
   for (const item of deduped) {
     allCounts[item.severity] = (allCounts[item.severity] ?? 0) + 1;
   }
-  const combinedPassed = staticGate.passed && attackDeltaGate.passed;
-  const combinedBlockingCount = staticGate.blockingCount + attackDeltaGate.blockingCount;
+  const combinedPassed = severityGate.passed && attackDeltaGate.passed;
+  const combinedBlockingCount =
+    staticGate.blockingCount +
+    Math.max(attackDeltaSeverityGate.blockingCount, attackDeltaGate.blockingCount);
   const gate = {
     passed: combinedPassed,
     exitCode: combinedPassed ? 0 : 1,
-    failOn: staticGate.failOn,
+    failOn: severityGate.failOn,
     totalCount: deduped.length,
     blockingCount: combinedBlockingCount,
     counts: allCounts,
-    blockingFindings: staticGate.blockingFindings,
+    blockingFindings: severityGate.blockingFindings,
     duplicatesRemoved: Math.max(staticDupes, duplicatesRemoved),
     attackDeltaPassed: attackDeltaGate.passed,
     attackDeltaBlockingReasons: attackDeltaGate.blockingReasons,

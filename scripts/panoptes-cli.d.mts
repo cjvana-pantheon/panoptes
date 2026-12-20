@@ -5,7 +5,10 @@ export const MCP_TOKEN_PLACEHOLDER: '<PASTE_TOKEN_FROM_/tokens>';
 export const SUPPORTED_MCP_FORMATS: readonly ('claude' | 'codex' | 'cursor' | 'json')[];
 export const FORBIDDEN_ENV_SECRET_KEYS: readonly string[];
 export const SUBCOMMAND_SCRIPTS: Readonly<
-  Record<'install' | 'autoupdate' | 'backup' | 'restore' | 'demo' | 'sarif' | 'dogfood', string>
+  Record<
+    'install' | 'autoupdate' | 'backup' | 'restore' | 'demo' | 'sarif' | 'scan' | 'dogfood',
+    string
+  >
 >;
 export const CLI_VERSION: string;
 
@@ -152,6 +155,7 @@ export function validatePort(raw: string | number, label?: string): number;
 export function validateHealthUrl(raw: string, label?: string): string;
 export function extractEnvKeyNames(content: string): string[];
 export function extractSafePortFromEnv(content: string): number | null;
+export function extractSafeBindHostFromEnv(content: string): string | null;
 export function resolveDefaultInstallDir(deps?: {
   cwd?: string;
   env?: NodeJS.ProcessEnv;

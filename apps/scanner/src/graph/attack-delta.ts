@@ -18,8 +18,10 @@ import {
   type AttackDeltaSeverity,
   type AttackDeltaVerdict,
   type AttackEdgeKind,
+  type AttackEdgeRemoval,
   type AttackGraphEdge,
   type AttackGraphNode,
+  type AttackNodeAttributes,
   type AttackNodeKind,
   type AttackPath,
   type AttackPathDeltaReport,
@@ -74,6 +76,13 @@ const ESCALATION_EDGE_KINDS = new Set<AttackEdgeKind>([
   'assumes_role',
   'can_exec',
   'cross_account_trust',
+]);
+
+const WORKLOAD_LOCAL_EDGE_KINDS = new Set<AttackEdgeKind>([
+  'depends_on',
+  'authenticates_as',
+  'assumes_role',
+  'runs_on',
 ]);
 
 const UNTRUSTED_CI_TRIGGERS = new Set(['pull_request_target', 'workflow_run', 'issue_comment']);
@@ -211,7 +220,7 @@ export function isUntrustedEntrypoint(node: AttackGraphNode): boolean {
 
 /** Whether a node qualifies as a crown jewel target for blast-radius scoring. */
 export function isCrownJewelNode(node: AttackGraphNode): boolean {
-  if (node.kind === 'crown_jewel') return true;
+  if (node.kind === 'crown_jewel' || node.attrs.crownJewel === true) return true;
   if (node.kind === 'secret' || node.kind === 'datastore' || node.kind === 'bucket') {
     return node.attrs.sensitivity === 'high' || node.attrs.sensitivity === 'critical';
   }
@@ -322,7 +331,11 @@ export function scoreAttackPath(
   // 3. Crown jewel sensitivity + storage posture (0..26)
   if (target.attrs.sensitivity === 'critical' || target.kind === 'crown_jewel') {
     score += 22;
-  } else if (target.attrs.sensitivity === 'high' || target.kind === 'secret') {
+  } else if (
+    target.attrs.sensitivity === 'high' ||
+    target.kind === 'secret' ||
+    target.attrs.crownJewel === true
+  ) {
     score += 16;
   } else if (target.attrs.sensitivity === 'medium') {
     score += 10;
@@ -527,14 +540,383 @@ function buildGraphIndex(graph: AttackSecurityGraph): {
   return { nodeMap, sortedNodes, outgoing, incoming, resolvedEdges };
 }
 
+const SENSITIVITY_RANK: Readonly<Record<SensitivityLevel, number>> = Object.freeze({
+  low: 1,
+  medium: 2,
+  high: 3,
+  critical: 4,
+});
+
+function normalizeCanonicalToken(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._/-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+/**
+ * Resolve diff-generated node and edge IDs (e.g. `entrypoint:internet`, `route:supabase-fn:<name>`,
+ * `datastore:sql:<table>`, `service:gha:<stem>`, `secret:gha:<lower>`) against an existing
+ * baseline graph (such as one produced by `fromPanoptesGraph`) without affecting standalone
+ * synthetic graphs whose IDs already match verbatim or have no baseline counterpart.
+ */
+export function resolveGraphPatchForBaseline(
+  baseline: AttackSecurityGraph,
+  patch: GraphPatch
+): { patch: GraphPatch; remappedNodeIds: ReadonlySet<string> } {
+  if (baseline.nodes.length === 0) {
+    return { patch, remappedNodeIds: new Set<string>() };
+  }
+
+  const baselineById = new Map<string, AttackGraphNode>();
+  const sortedBaseline = [...baseline.nodes].sort((a, b) => a.id.localeCompare(b.id));
+  for (const node of sortedBaseline) {
+    baselineById.set(node.id, node);
+  }
+
+  const uniqueKey = new Map<string, string | null>();
+  const registerKey = (key: string, nodeId: string): void => {
+    const existing = uniqueKey.get(key);
+    if (existing === undefined) {
+      uniqueKey.set(key, nodeId);
+    } else if (existing !== nodeId) {
+      uniqueKey.set(key, null);
+    }
+  };
+
+  // Register tables before views so unqualified table names prefer real tables over views
+  const tableFirstBaseline = [...sortedBaseline].sort((a, b) => {
+    const aIsView = a.id.startsWith('view:') ? 1 : 0;
+    const bIsView = b.id.startsWith('view:') ? 1 : 0;
+    if (aIsView !== bIsView) return aIsView - bIsView;
+    return a.id.localeCompare(b.id);
+  });
+
+  const preferredBareTable = new Map<string, string | null>();
+  const registerBareTable = (key: string, nodeId: string, isTable: boolean): void => {
+    const existing = preferredBareTable.get(key);
+    if (existing === undefined) {
+      preferredBareTable.set(key, nodeId);
+    } else if (existing !== nodeId) {
+      if (isTable && existing !== null && existing.startsWith('view:')) {
+        preferredBareTable.set(key, nodeId);
+      } else if (!isTable && existing !== null && existing.startsWith('table:')) {
+        // Keep table over view
+      } else {
+        preferredBareTable.set(key, null);
+      }
+    }
+  };
+
+  for (const node of tableFirstBaseline) {
+    const idLower = node.id.toLowerCase();
+    registerKey(`id:${idLower}`, node.id);
+
+    if (node.id === 'entry:anonymous' || node.id === 'entrypoint:internet') {
+      registerKey('entry:internet', node.id);
+    }
+    if (node.id === 'entry:signed_in' || node.id === 'entrypoint:authenticated') {
+      registerKey('entry:authenticated', node.id);
+    }
+    if (node.id === 'entry:pull_request' || node.id.startsWith('entrypoint:pr:')) {
+      registerKey('entry:pr', node.id);
+    }
+
+    if (node.id.startsWith('edge_function:')) {
+      const fnName = node.id.slice('edge_function:'.length);
+      registerKey(`edge_function:${fnName.toLowerCase()}`, node.id);
+      registerKey(`edge_function:${normalizeCanonicalToken(fnName)}`, node.id);
+    } else if (node.id.startsWith('route:supabase-fn:')) {
+      const fnName = node.id.slice('route:supabase-fn:'.length);
+      registerKey(`edge_function:${fnName.toLowerCase()}`, node.id);
+      registerKey(`edge_function:${normalizeCanonicalToken(fnName)}`, node.id);
+    }
+
+    if (node.id.startsWith('table:') || node.id.startsWith('view:')) {
+      const isTable = node.id.startsWith('table:');
+      const rawName = node.id.slice(node.id.indexOf(':') + 1).toLowerCase();
+      registerKey(`sql_table:${rawName}`, node.id);
+      const dotIdx = rawName.indexOf('.');
+      const bare = dotIdx >= 0 ? rawName.slice(dotIdx + 1) : rawName;
+      registerBareTable(bare, node.id, isTable);
+      registerBareTable(normalizeCanonicalToken(bare), node.id, isTable);
+    } else if (node.id.startsWith('datastore:sql:')) {
+      const rawName = node.id.slice('datastore:sql:'.length).toLowerCase();
+      registerKey(`sql_table:${rawName}`, node.id);
+      registerBareTable(rawName, node.id, true);
+    }
+
+    if (node.id.startsWith('workflow:')) {
+      const wfPath = node.id.slice('workflow:'.length).toLowerCase();
+      registerKey(`gha_path:${wfPath}`, node.id);
+      const slash = wfPath.lastIndexOf('/');
+      const base = slash >= 0 ? wfPath.slice(slash + 1) : wfPath;
+      registerKey(`gha_base:${base}`, node.id);
+      const dot = base.lastIndexOf('.');
+      const stem = dot > 0 ? base.slice(0, dot) : base;
+      registerKey(`gha_stem:${stem}`, node.id);
+      registerKey(`gha_stem:${normalizeCanonicalToken(stem)}`, node.id);
+    } else if (node.id.startsWith('service:gha:')) {
+      const stem = node.id.slice('service:gha:'.length).toLowerCase();
+      registerKey(`gha_stem:${stem}`, node.id);
+    }
+
+    if (node.id.startsWith('secret:gha:')) {
+      const sec = node.id.slice('secret:gha:'.length).toLowerCase();
+      registerKey(`secret:${sec}`, node.id);
+      registerKey(`secret:${normalizeCanonicalToken(sec)}`, node.id);
+    } else if (node.id.startsWith('secret:')) {
+      const sec = node.id.slice('secret:'.length).toLowerCase();
+      registerKey(`secret:${sec}`, node.id);
+      registerKey(`secret:${normalizeCanonicalToken(sec)}`, node.id);
+    }
+
+    if (node.id.startsWith('role:')) {
+      const roleName = node.id.slice('role:'.length).toLowerCase();
+      registerKey(`role:${roleName}`, node.id);
+      registerKey(`role:${normalizeCanonicalToken(roleName)}`, node.id);
+    }
+
+    if (node.id.startsWith('bucket:')) {
+      const bucketName = node.id.slice('bucket:'.length).toLowerCase();
+      registerKey(`bucket:${bucketName}`, node.id);
+      registerKey(`bucket:${normalizeCanonicalToken(bucketName)}`, node.id);
+    }
+
+    if (
+      node.id.startsWith('service:') &&
+      !node.id.startsWith('service:gha:') &&
+      !node.id.startsWith('service:k8s:') &&
+      !node.id.startsWith('service:tf:') &&
+      !node.id.startsWith('service:compose:')
+    ) {
+      const svc = node.id.slice('service:'.length).toLowerCase();
+      registerKey(`service:${svc}`, node.id);
+      registerKey(`service:${normalizeCanonicalToken(svc)}`, node.id);
+    }
+  }
+
+  const lookupUnique = (key: string): string | undefined => {
+    const found = uniqueKey.get(key);
+    return typeof found === 'string' ? found : undefined;
+  };
+
+  const resolvedMemo = new Map<string, string>();
+  const remappedNodeIds = new Set<string>();
+
+  const resolveId = (rawId: string, source?: SourceLocation): string => {
+    if (baselineById.has(rawId)) return rawId;
+    const memo = resolvedMemo.get(rawId);
+    if (memo !== undefined && source === undefined) return memo;
+
+    let match: string | undefined = lookupUnique(`id:${rawId.toLowerCase()}`);
+
+    if (!match) {
+      if (rawId === 'entrypoint:internet') {
+        match = lookupUnique('entry:internet');
+      } else if (rawId === 'entrypoint:authenticated') {
+        match = lookupUnique('entry:authenticated');
+      } else if (rawId.startsWith('entrypoint:pr:')) {
+        match = lookupUnique('entry:pr');
+      } else if (rawId.startsWith('route:supabase-fn:')) {
+        const fnName = rawId.slice('route:supabase-fn:'.length).toLowerCase();
+        match =
+          lookupUnique(`edge_function:${fnName}`) ??
+          lookupUnique(`edge_function:${normalizeCanonicalToken(fnName)}`);
+      } else if (rawId.startsWith('datastore:sql:')) {
+        const rawTable = rawId.slice('datastore:sql:'.length).toLowerCase();
+        const bareLookup = (name: string): string | undefined => {
+          const v = preferredBareTable.get(name);
+          return typeof v === 'string' ? v : undefined;
+        };
+        match =
+          lookupUnique(`sql_table:${rawTable}`) ??
+          lookupUnique(`sql_table:public.${rawTable}`) ??
+          bareLookup(rawTable) ??
+          bareLookup(normalizeCanonicalToken(rawTable));
+      } else if (rawId.startsWith('service:gha:')) {
+        if (source?.path) {
+          match = lookupUnique(`gha_path:${source.path.toLowerCase()}`);
+        }
+        if (!match) {
+          const stem = rawId.slice('service:gha:'.length).toLowerCase();
+          match =
+            lookupUnique(`gha_stem:${stem}`) ??
+            lookupUnique(`gha_stem:${normalizeCanonicalToken(stem)}`);
+        }
+      } else if (rawId.startsWith('secret:gha:')) {
+        const sec = rawId.slice('secret:gha:'.length).toLowerCase();
+        match =
+          lookupUnique(`secret:${sec}`) ?? lookupUnique(`secret:${normalizeCanonicalToken(sec)}`);
+      } else if (
+        rawId.startsWith('role:tf:') ||
+        rawId.startsWith('role:iam:') ||
+        rawId.startsWith('role:supabase:')
+      ) {
+        const secondColon = rawId.indexOf(':', 5);
+        const roleName = secondColon >= 0 ? rawId.slice(secondColon + 1).toLowerCase() : '';
+        if (roleName) {
+          match =
+            lookupUnique(`role:${roleName}`) ??
+            lookupUnique(`role:${normalizeCanonicalToken(roleName)}`);
+        }
+      } else if (rawId.startsWith('bucket:')) {
+        const b = rawId.slice('bucket:'.length).toLowerCase();
+        match = lookupUnique(`bucket:${b}`) ?? lookupUnique(`bucket:${normalizeCanonicalToken(b)}`);
+      } else if (
+        rawId.startsWith('service:k8s:') ||
+        rawId.startsWith('service:tf:') ||
+        rawId.startsWith('service:compose:')
+      ) {
+        const secondColon = rawId.indexOf(':', 8);
+        const svc = secondColon >= 0 ? rawId.slice(secondColon + 1).toLowerCase() : '';
+        if (svc) {
+          match =
+            lookupUnique(`service:${svc}`) ??
+            lookupUnique(`service:${normalizeCanonicalToken(svc)}`);
+        }
+      }
+    }
+
+    const finalId = match ?? rawId;
+    resolvedMemo.set(rawId, finalId);
+    if (finalId !== rawId) {
+      remappedNodeIds.add(finalId);
+    }
+    return finalId;
+  };
+
+  // Resolve node operations first so source-path hints populate resolvedMemo
+  const addNodes = patch.addNodes?.map((node) => {
+    const id = resolveId(node.id, node.source);
+    return id === node.id ? node : { ...node, id };
+  });
+  const updateNodes = patch.updateNodes?.map((upd) => {
+    const id = resolveId(upd.id, upd.source);
+    return id === upd.id ? upd : { ...upd, id };
+  });
+  const removeNodes = patch.removeNodes?.map((id) => resolveId(id));
+
+  const hasRoleAnon = baselineById.has('role:anon');
+  const hasRoleAuth = baselineById.has('role:authenticated');
+  const baselineEdgeTriples = new Set(baseline.edges.map((e) => `${e.from}|${e.kind}|${e.to}`));
+
+  const addEdges: AttackGraphEdge[] | undefined = patch.addEdges
+    ? patch.addEdges.flatMap((edge) => {
+        const rawFrom = edge.from;
+        const rawTo = edge.to;
+        let from = resolveId(rawFrom, edge.source);
+        const to = resolveId(rawTo, edge.source);
+        let barrier = edge.barrier;
+
+        // If a Supabase SQL diff targets a baseline table/view on a Panoptes graph that routes
+        // clients through `role:anon` / `role:authenticated`, attach directly to the client role.
+        const targetsPanoptesRelation =
+          rawTo.startsWith('datastore:sql:') && (to.startsWith('table:') || to.startsWith('view:'));
+        if (targetsPanoptesRelation) {
+          if (
+            rawFrom === 'entrypoint:internet' &&
+            hasRoleAnon &&
+            baselineById.has('entry:anonymous')
+          ) {
+            from = 'role:anon';
+          } else if (
+            rawFrom === 'entrypoint:authenticated' &&
+            hasRoleAuth &&
+            baselineById.has('entry:signed_in')
+          ) {
+            from = 'role:authenticated';
+            // `entry:signed_in -> role:authenticated` already carries the `authenticated` barrier.
+            barrier = 'unauthenticated';
+          }
+        }
+
+        // For `verify_jwt = true` hardening updates, only upgrade an edge that actually existed
+        // in baseline so explicitly declaring `verify_jwt = true` on an already-authenticated
+        // function does not invent a brand-new path from `entry:anonymous`.
+        if (
+          edge.attrs?.note === 'verify_jwt = true' &&
+          barrier === 'authenticated' &&
+          !baselineEdgeTriples.has(`${from}|${edge.kind}|${to}`)
+        ) {
+          return [];
+        }
+
+        const remapped = from !== rawFrom || to !== rawTo || barrier !== edge.barrier;
+        const id = remapped ? `${from}|${edge.kind}|${to}` : edge.id;
+        return [
+          {
+            ...edge,
+            ...(id !== undefined ? { id } : {}),
+            from,
+            to,
+            ...(barrier !== undefined ? { barrier } : {}),
+          },
+        ];
+      })
+    : undefined;
+
+  const removeEdges: AttackEdgeRemoval[] | undefined = patch.removeEdges
+    ? patch.removeEdges.flatMap((rem) => {
+        const rawFrom = rem.from;
+        const rawTo = rem.to;
+        const from = rawFrom !== undefined ? resolveId(rawFrom) : undefined;
+        const to = rawTo !== undefined ? resolveId(rawTo) : undefined;
+        const remapped = from !== rawFrom || to !== rawTo;
+        const baseRem: AttackEdgeRemoval = {
+          ...(rem.id !== undefined && !remapped ? { id: rem.id } : {}),
+          ...(from !== undefined ? { from } : {}),
+          ...(to !== undefined ? { to } : {}),
+          ...(rem.kind !== undefined ? { kind: rem.kind } : {}),
+        };
+        const out: AttackEdgeRemoval[] = [baseRem];
+        // For Supabase SQL hardening on Panoptes graphs, also remove the client-role edge(s)
+        if (
+          rawTo !== undefined &&
+          rawTo.startsWith('datastore:sql:') &&
+          to !== undefined &&
+          (to.startsWith('table:') || to.startsWith('view:'))
+        ) {
+          if (rawFrom === 'entrypoint:internet' && hasRoleAnon) {
+            out.push({
+              from: 'role:anon',
+              to,
+              ...(rem.kind !== undefined ? { kind: rem.kind } : {}),
+            });
+          } else if (rawFrom === 'entrypoint:authenticated' && hasRoleAuth) {
+            out.push({
+              from: 'role:authenticated',
+              to,
+              ...(rem.kind !== undefined ? { kind: rem.kind } : {}),
+            });
+          }
+        }
+        return out;
+      })
+    : undefined;
+
+  return {
+    patch: {
+      ...(addNodes !== undefined ? { addNodes } : {}),
+      ...(removeNodes !== undefined ? { removeNodes } : {}),
+      ...(updateNodes !== undefined ? { updateNodes } : {}),
+      ...(addEdges !== undefined ? { addEdges } : {}),
+      ...(removeEdges !== undefined ? { removeEdges } : {}),
+    },
+    remappedNodeIds,
+  };
+}
+
 /**
  * Apply a `GraphPatch` non-destructively to `baseline`, producing a clean `candidateGraph`.
  * Neither input object is mutated.
  */
 export function applyGraphPatch(
   baseline: AttackSecurityGraph,
-  patch: GraphPatch
+  rawPatch: GraphPatch
 ): AttackSecurityGraph {
+  const { patch, remappedNodeIds } = resolveGraphPatchForBaseline(baseline, rawPatch);
   const nodeMap = new Map<string, AttackGraphNode>();
   for (const node of baseline.nodes) {
     nodeMap.set(node.id, {
@@ -553,11 +935,25 @@ export function applyGraphPatch(
     for (const node of patch.addNodes) {
       const existing = nodeMap.get(node.id);
       if (existing) {
+        const mergedAttrs: AttackNodeAttributes = { ...existing.attrs, ...node.attrs };
+        // Preserve higher sensitivity and crown-jewel designation when merging onto baseline nodes
+        if (
+          existing.attrs.sensitivity !== undefined &&
+          (node.attrs.sensitivity === undefined ||
+            SENSITIVITY_RANK[existing.attrs.sensitivity] > SENSITIVITY_RANK[node.attrs.sensitivity])
+        ) {
+          mergedAttrs.sensitivity = existing.attrs.sensitivity;
+        }
+        if (existing.attrs.crownJewel === true && node.attrs.crownJewel === undefined) {
+          mergedAttrs.crownJewel = true;
+        }
+        const keepExistingKind = existing.kind === 'crown_jewel' || remappedNodeIds.has(node.id);
+        const keepExistingLabel = remappedNodeIds.has(node.id) && existing.label.length > 0;
         nodeMap.set(node.id, {
           ...existing,
-          kind: node.kind,
-          label: node.label || existing.label,
-          attrs: { ...existing.attrs, ...node.attrs },
+          kind: keepExistingKind ? existing.kind : node.kind,
+          label: keepExistingLabel ? existing.label : node.label || existing.label,
+          attrs: mergedAttrs,
           ...(node.source
             ? { source: { ...node.source } }
             : existing.source
@@ -596,44 +992,55 @@ export function applyGraphPatch(
   const matchesRemoval = (edge: AttackGraphEdge): boolean => {
     const id = canonicalEdgeId(edge);
     for (const rem of edgeRemovals) {
-      const hasCriteria =
-        rem.id !== undefined ||
-        rem.from !== undefined ||
-        rem.to !== undefined ||
-        rem.kind !== undefined;
-      if (!hasCriteria) continue;
+      const hasStructuralCriteria =
+        rem.from !== undefined || rem.to !== undefined || rem.kind !== undefined;
+      if (rem.id === undefined && !hasStructuralCriteria) continue;
       if (rem.id !== undefined && rem.id === id) return true;
-      const fromOk = rem.from === undefined || rem.from === edge.from;
-      const toOk = rem.to === undefined || rem.to === edge.to;
-      const kindOk = rem.kind === undefined || rem.kind === edge.kind;
-      if (rem.id === undefined && fromOk && toOk && kindOk) return true;
+      if (hasStructuralCriteria) {
+        const fromOk = rem.from === undefined || rem.from === edge.from;
+        const toOk = rem.to === undefined || rem.to === edge.to;
+        const kindOk = rem.kind === undefined || rem.kind === edge.kind;
+        if (fromOk && toOk && kindOk) return true;
+      }
     }
     return false;
   };
 
   const edgeMap = new Map<string, AttackGraphEdge>();
+  const edgeIdByTriple = new Map<string, string>();
   for (const edge of baseline.edges) {
     if (removedNodeIds.has(edge.from) || removedNodeIds.has(edge.to)) continue;
     if (matchesRemoval(edge)) continue;
     const id = canonicalEdgeId(edge);
+    const triple = `${edge.from}|${edge.kind}|${edge.to}`;
     edgeMap.set(id, {
       ...edge,
       id,
       ...(edge.attrs ? { attrs: { ...edge.attrs } } : {}),
       ...(edge.source ? { source: { ...edge.source } } : {}),
     });
+    if (!edgeIdByTriple.has(triple)) {
+      edgeIdByTriple.set(triple, id);
+    }
   }
 
   if (patch.addEdges) {
     for (const edge of patch.addEdges) {
       if (!nodeMap.has(edge.from) || !nodeMap.has(edge.to)) continue;
-      const id = canonicalEdgeId(edge);
-      edgeMap.set(id, {
+      const incomingId = canonicalEdgeId(edge);
+      const triple = `${edge.from}|${edge.kind}|${edge.to}`;
+      // Replace an existing edge for the same (from, kind, to) relation to avoid duplicate
+      // parallel edges while preserving the baseline edge ID for hardened/shortened matching.
+      const existingTripleId = edgeIdByTriple.get(triple);
+      const targetId =
+        edgeMap.has(incomingId) || existingTripleId === undefined ? incomingId : existingTripleId;
+      edgeMap.set(targetId, {
         ...edge,
-        id,
+        id: targetId,
         ...(edge.attrs ? { attrs: { ...edge.attrs } } : {}),
         ...(edge.source ? { source: { ...edge.source } } : {}),
       });
+      edgeIdByTriple.set(triple, targetId);
     }
   }
 
@@ -647,10 +1054,107 @@ export function applyGraphPatch(
   return { nodes, edges };
 }
 
+function computeUntrustedSccs(
+  nodeIds: readonly string[],
+  outgoing: ReadonlyMap<string, ResolvedEdge[]>,
+  allowedSet: ReadonlySet<string>
+): Map<string, number> {
+  let nextIndex = 0;
+  let nextScc = 0;
+  const indices = new Map<string, number>();
+  const lowlink = new Map<string, number>();
+  const onStack = new Set<string>();
+  const stack: string[] = [];
+  const sccOf = new Map<string, number>();
+
+  for (const startId of nodeIds) {
+    if (indices.has(startId)) continue;
+    const frames: Array<{ v: string; edgeIdx: number; neighbors: string[] }> = [];
+    const visit = (v: string): void => {
+      indices.set(v, nextIndex);
+      lowlink.set(v, nextIndex);
+      nextIndex += 1;
+      stack.push(v);
+      onStack.add(v);
+      const neighbors = (outgoing.get(v) ?? []).map((e) => e.to).filter((to) => allowedSet.has(to));
+      frames.push({ v, edgeIdx: 0, neighbors });
+    };
+
+    visit(startId);
+    while (frames.length > 0) {
+      const frame = frames[frames.length - 1];
+      if (!frame) break;
+      if (frame.edgeIdx < frame.neighbors.length) {
+        const w = frame.neighbors[frame.edgeIdx];
+        frame.edgeIdx += 1;
+        if (w === undefined) continue;
+        if (!indices.has(w)) {
+          visit(w);
+        } else if (onStack.has(w)) {
+          const curLow = lowlink.get(frame.v) ?? 0;
+          const wIdx = indices.get(w) ?? 0;
+          if (wIdx < curLow) lowlink.set(frame.v, wIdx);
+        }
+      } else {
+        frames.pop();
+        if (lowlink.get(frame.v) === indices.get(frame.v)) {
+          while (stack.length > 0) {
+            const w = stack.pop();
+            if (w === undefined) break;
+            onStack.delete(w);
+            sccOf.set(w, nextScc);
+            if (w === frame.v) break;
+          }
+          nextScc += 1;
+        }
+        const parent = frames[frames.length - 1];
+        if (parent) {
+          const pLow = lowlink.get(parent.v) ?? 0;
+          const vLow = lowlink.get(frame.v) ?? 0;
+          if (vLow < pLow) lowlink.set(parent.v, vLow);
+        }
+      }
+    }
+  }
+
+  return sccOf;
+}
+
+function reverseMinHops(
+  targetIds: readonly string[],
+  incoming: ReadonlyMap<string, ResolvedEdge[]>,
+  maxDepth: number
+): Map<string, number> {
+  const dist = new Map<string, number>();
+  const queue: string[] = [];
+  for (const id of targetIds) {
+    if (!dist.has(id)) {
+      dist.set(id, 0);
+      queue.push(id);
+    }
+  }
+  let head = 0;
+  while (head < queue.length) {
+    const cur = queue[head];
+    head += 1;
+    if (cur === undefined) break;
+    const d = dist.get(cur) ?? 0;
+    if (d >= maxDepth) continue;
+    for (const edge of incoming.get(cur) ?? []) {
+      if (!dist.has(edge.from)) {
+        dist.set(edge.from, d + 1);
+        queue.push(edge.from);
+      }
+    }
+  }
+  return dist;
+}
+
 /**
  * Deterministically enumerate bounded K-shortest simple attack paths from untrusted entrypoints
- * to crown jewels using a priority-ordered best-first search with strict cycle prevention
- * and guaranteed termination under dense cycles.
+ * to crown jewels using reverse-reachability pruning and multi-pair Yen's K-shortest loopless
+ * path search with depth-bounded Dijkstra. Immune to barrier-0 clique starvation, 3-cycle
+ * entrypoint drops, and stepping-stone crown-jewel truncation.
  */
 export function enumerateAttackPaths(
   graph: AttackSecurityGraph,
@@ -667,29 +1171,39 @@ export function enumerateAttackPaths(
 
   const { nodeMap, sortedNodes, outgoing, incoming } = buildGraphIndex(graph);
   const allUntrustedNodes = sortedNodes.filter(isUntrustedEntrypoint);
-  const untrustedSet = new Set(allUntrustedNodes.map((n) => n.id));
+  const untrustedIds = allUntrustedNodes.map((n) => n.id);
+  const untrustedSet = new Set(untrustedIds);
+  const sccOf = computeUntrustedSccs(untrustedIds, outgoing, untrustedSet);
+
   // Avoid emitting duplicate suffix paths starting mid-chain at a route/service that is
-  // already exposed by an upstream untrusted entrypoint (which carries the ingress barrier).
+  // already exposed by a strictly-upstream untrusted entrypoint at <= exposure barrier,
+  // while keeping source SCCs (including 3-cycles) and directly unauthenticated exposed nodes.
   const entrypoints = allUntrustedNodes.filter((node) => {
     if (node.kind === 'entrypoint') return true;
+    const myScc = sccOf.get(node.id);
     const inEdges = incoming.get(node.id) ?? [];
-    const outTargets = new Set((outgoing.get(node.id) ?? []).map((e) => e.to));
-    const hasUpstreamEntrypoint = inEdges.some((e) => {
+    const directlyUnauthExposed =
+      node.attrs.internetExposed === true && node.attrs.authRequired !== true;
+    const hasSuppressingUpstream = inEdges.some((e) => {
       if (e.from === node.id || !untrustedSet.has(e.from)) return false;
       const upstream = nodeMap.get(e.from);
       if (!upstream) return false;
-      if (upstream.kind === 'entrypoint') return true;
-      return !outTargets.has(e.from);
+      const upstreamScc = sccOf.get(e.from);
+      if (upstream.kind !== 'entrypoint' && upstreamScc === myScc) return false;
+      if (directlyUnauthExposed) {
+        return upstream.attrs.authRequired !== true && e.barrierWeight === 0;
+      }
+      return true;
     });
-    return !hasUpstreamEntrypoint;
+    return !hasSuppressingUpstream;
   });
+
   const crownJewels = sortedNodes.filter(isCrownJewelNode);
   const crownJewelSet = new Set(crownJewels.map((n) => n.id));
   const entrypointSet = new Set(entrypoints.map((n) => n.id));
 
   const paths: AttackPath[] = [];
   const seenPathIds = new Set<string>();
-  const pairCounts = new Map<string, number>();
   let truncated = false;
   let statesExpanded = 0;
 
@@ -732,16 +1246,49 @@ export function enumerateAttackPaths(
       const hasEntrypointEdge = (incoming.get(jewel.id) ?? []).some(
         (e) => e.from !== jewel.id && entrypointSet.has(e.from)
       );
-      if (!hasEntrypointEdge && paths.length < maxPaths) {
-        recordPath([jewel.id], [], []);
+      if (!hasEntrypointEdge) {
+        if (paths.length < maxPaths) {
+          recordPath([jewel.id], [], []);
+        } else {
+          truncated = true;
+        }
       }
     }
   }
 
-  // Deterministic best-first K-shortest simple-path search across all entrypoints
-  const heap = new DeterministicMinHeap();
+  // Reverse-reachability pruning: only nodes within `maxDepth` hops of at least one crown jewel matter.
+  const minHopsToAnyJewel = reverseMinHops(
+    crownJewels.map((j) => j.id),
+    incoming,
+    maxDepth
+  );
+
+  // Global candidate min-heap for multi-pair Yen's K-shortest loopless paths
+  const candidateHeap = new DeterministicMinHeap();
+  const seenCandidateKeys = new Set<string>();
+  const acceptedByPair = new Map<string, HeapItem[]>();
+
+  const pushCandidate = (item: HeapItem): void => {
+    if (seenCandidateKeys.has(item.canonicalKey)) return;
+    seenCandidateKeys.add(item.canonicalKey);
+    candidateHeap.push(item);
+  };
+
+  // Phase 1: Single-source multi-target depth-bounded Dijkstra per entrypoint.
+  // Finds the optimal 1st shortest path P_1(entry, jewel) for every reachable crown jewel
+  // (including chained crown jewels past stepping-stone jewels) without clique starvation.
   for (const entry of entrypoints) {
-    heap.push({
+    if (!minHopsToAnyJewel.has(entry.id)) continue;
+    if (statesExpanded >= maxVisitedStates) {
+      truncated = true;
+      break;
+    }
+
+    const localHeap = new DeterministicMinHeap();
+    const minHopsExpanded = new Map<string, number>();
+    const foundJewels = new Set<string>();
+
+    localHeap.push({
       totalBarrier: 0,
       hopCount: 0,
       canonicalKey: entry.id,
@@ -750,67 +1297,229 @@ export function enumerateAttackPaths(
       edgeIds: [],
       steps: [],
     });
+
+    while (localHeap.size > 0) {
+      if (statesExpanded >= maxVisitedStates) {
+        truncated = true;
+        break;
+      }
+      const state = localHeap.pop();
+      if (!state) break;
+
+      const prevMinHops = minHopsExpanded.get(state.currentNodeId);
+      if (prevMinHops !== undefined && state.hopCount >= prevMinHops) continue;
+      minHopsExpanded.set(state.currentNodeId, state.hopCount);
+      statesExpanded += 1;
+
+      if (
+        state.hopCount > 0 &&
+        crownJewelSet.has(state.currentNodeId) &&
+        !foundJewels.has(state.currentNodeId)
+      ) {
+        foundJewels.add(state.currentNodeId);
+        pushCandidate(state);
+        // Continue expanding past stepping-stone crown jewels up to `maxDepth` to discover chained jewels.
+      }
+
+      if (state.hopCount >= maxDepth) continue;
+      const edges = outgoing.get(state.currentNodeId);
+      if (!edges || edges.length === 0) continue;
+
+      for (const edge of edges) {
+        const remMin = minHopsToAnyJewel.get(edge.to);
+        if (remMin === undefined || state.hopCount + 1 + remMin > maxDepth) continue;
+        if (state.nodeIds.includes(edge.to)) continue;
+        const prevToHops = minHopsExpanded.get(edge.to);
+        if (prevToHops !== undefined && state.hopCount + 1 >= prevToHops) continue;
+
+        const nextStep: AttackPathStep = {
+          from: edge.from,
+          to: edge.to,
+          edgeId: edge.id,
+          edgeKind: edge.kind,
+          barrier: edge.barrier,
+          barrierWeight: edge.barrierWeight,
+          ...(edge.source ? { source: edge.source } : {}),
+        };
+        localHeap.push({
+          totalBarrier: state.totalBarrier + edge.barrierWeight,
+          hopCount: state.hopCount + 1,
+          canonicalKey: `${state.canonicalKey}>${edge.id}>${edge.to}`,
+          currentNodeId: edge.to,
+          nodeIds: [...state.nodeIds, edge.to],
+          edgeIds: [...state.edgeIds, edge.id],
+          steps: [...state.steps, nextStep],
+        });
+      }
+    }
   }
 
-  while (heap.size > 0) {
-    if (paths.length >= maxPaths || statesExpanded >= maxVisitedStates) {
+  // Lazy per-target reverse hop distance cache for Yen's spur searches
+  const minHopsByTarget = new Map<string, Map<string, number>>();
+  const getMinHopsToTarget = (targetId: string): Map<string, number> => {
+    let cached = minHopsByTarget.get(targetId);
+    if (!cached) {
+      cached = reverseMinHops([targetId], incoming, maxDepth);
+      minHopsByTarget.set(targetId, cached);
+    }
+    return cached;
+  };
+
+  const findShortestSpur = (
+    spurNode: string,
+    targetId: string,
+    remainingDepth: number,
+    bannedNodes: ReadonlySet<string>,
+    bannedEdges: ReadonlySet<string>
+  ): HeapItem | null => {
+    if (remainingDepth <= 0 || bannedNodes.has(spurNode)) return null;
+    const minToTarget = getMinHopsToTarget(targetId);
+    const minFromSpur = minToTarget.get(spurNode);
+    if (minFromSpur === undefined || minFromSpur > remainingDepth) return null;
+
+    const spurHeap = new DeterministicMinHeap();
+    const minHopsExpanded = new Map<string, number>();
+    spurHeap.push({
+      totalBarrier: 0,
+      hopCount: 0,
+      canonicalKey: spurNode,
+      currentNodeId: spurNode,
+      nodeIds: [spurNode],
+      edgeIds: [],
+      steps: [],
+    });
+
+    while (spurHeap.size > 0) {
+      if (statesExpanded >= maxVisitedStates) {
+        truncated = true;
+        return null;
+      }
+      const state = spurHeap.pop();
+      if (!state) break;
+
+      const prevMinHops = minHopsExpanded.get(state.currentNodeId);
+      if (prevMinHops !== undefined && state.hopCount >= prevMinHops) continue;
+      minHopsExpanded.set(state.currentNodeId, state.hopCount);
+      statesExpanded += 1;
+
+      if (state.hopCount > 0 && state.currentNodeId === targetId) {
+        return state;
+      }
+      if (state.hopCount >= remainingDepth) continue;
+
+      const edges = outgoing.get(state.currentNodeId);
+      if (!edges || edges.length === 0) continue;
+
+      for (const edge of edges) {
+        if (bannedNodes.has(edge.to)) continue;
+        if (state.hopCount === 0 && bannedEdges.has(edge.id)) continue;
+        const remMin = minToTarget.get(edge.to);
+        if (remMin === undefined || state.hopCount + 1 + remMin > remainingDepth) continue;
+        if (state.nodeIds.includes(edge.to)) continue;
+        const prevToHops = minHopsExpanded.get(edge.to);
+        if (prevToHops !== undefined && state.hopCount + 1 >= prevToHops) continue;
+
+        const nextStep: AttackPathStep = {
+          from: edge.from,
+          to: edge.to,
+          edgeId: edge.id,
+          edgeKind: edge.kind,
+          barrier: edge.barrier,
+          barrierWeight: edge.barrierWeight,
+          ...(edge.source ? { source: edge.source } : {}),
+        };
+        spurHeap.push({
+          totalBarrier: state.totalBarrier + edge.barrierWeight,
+          hopCount: state.hopCount + 1,
+          canonicalKey: `${state.canonicalKey}>${edge.id}>${edge.to}`,
+          currentNodeId: edge.to,
+          nodeIds: [...state.nodeIds, edge.to],
+          edgeIds: [...state.edgeIds, edge.id],
+          steps: [...state.steps, nextStep],
+        });
+      }
+    }
+
+    return null;
+  };
+
+  // Phase 2: Multi-pair Yen's K-shortest loopless path acceptance & spur generation
+  while (candidateHeap.size > 0) {
+    const cand = candidateHeap.pop();
+    if (!cand) break;
+    const startId = cand.nodeIds[0];
+    const targetId = cand.currentNodeId;
+    if (!startId) continue;
+
+    const pairKey = `${startId}->${targetId}`;
+    const accepted = acceptedByPair.get(pairKey) ?? [];
+    if (accepted.length >= maxPathsPerPair) continue;
+
+    if (paths.length >= maxPaths) {
       truncated = true;
       break;
     }
-    const state = heap.pop();
-    if (!state) break;
-    statesExpanded += 1;
 
-    const startId = state.nodeIds[0] ?? state.currentNodeId;
-    if (state.hopCount > 0 && crownJewelSet.has(state.currentNodeId)) {
-      const pairKey = `${startId}->${state.currentNodeId}`;
-      const count = pairCounts.get(pairKey) ?? 0;
-      if (count < maxPathsPerPair) {
-        pairCounts.set(pairKey, count + 1);
-        recordPath(state.nodeIds, state.edgeIds, state.steps);
-        if (paths.length >= maxPaths) {
-          truncated = true;
-          break;
+    accepted.push(cand);
+    acceptedByPair.set(pairKey, accepted);
+    recordPath(cand.nodeIds, cand.edgeIds, cand.steps);
+
+    // Only generate spurs if this pair still needs additional K-shortest paths
+    if (accepted.length >= maxPathsPerPair) continue;
+
+    for (let i = 0; i < cand.nodeIds.length - 1; i += 1) {
+      if (statesExpanded >= maxVisitedStates) {
+        truncated = true;
+        break;
+      }
+      const spurNode = cand.nodeIds[i];
+      if (!spurNode) continue;
+
+      const rootNodes = cand.nodeIds.slice(0, i + 1);
+      const rootEdges = cand.edgeIds.slice(0, i);
+      const rootSteps = cand.steps.slice(0, i);
+      const bannedNodes = new Set<string>(rootNodes.slice(0, i));
+      const bannedEdges = new Set<string>();
+
+      for (const prev of accepted) {
+        if (prev.nodeIds.length <= i + 1) continue;
+        let samePrefix = true;
+        for (let j = 0; j <= i; j += 1) {
+          if (prev.nodeIds[j] !== rootNodes[j]) {
+            samePrefix = false;
+            break;
+          }
+          if (j < i && prev.edgeIds[j] !== rootEdges[j]) {
+            samePrefix = false;
+            break;
+          }
+        }
+        if (samePrefix) {
+          const prevEdge = prev.edgeIds[i];
+          if (prevEdge !== undefined) bannedEdges.add(prevEdge);
         }
       }
-      // Crown jewels terminate attack chains to avoid redundant post-target meandering
-      continue;
-    }
 
-    if (state.hopCount >= maxDepth) continue;
+      const spur = findShortestSpur(spurNode, targetId, maxDepth - i, bannedNodes, bannedEdges);
+      if (!spur) continue;
 
-    const edges = outgoing.get(state.currentNodeId);
-    if (!edges || edges.length === 0) continue;
-
-    for (const edge of edges) {
-      // Strict simple-path cycle prevention
-      if (state.nodeIds.includes(edge.to)) continue;
-      // Skip if this target pair already hit its K-shortest cap
-      if (crownJewelSet.has(edge.to)) {
-        const pairKey = `${startId}->${edge.to}`;
-        if ((pairCounts.get(pairKey) ?? 0) >= maxPathsPerPair) continue;
+      const combinedNodes = [...rootNodes.slice(0, -1), ...spur.nodeIds];
+      const combinedEdges = [...rootEdges, ...spur.edgeIds];
+      const combinedSteps = [...rootSteps, ...spur.steps];
+      const combinedBarrier = combinedSteps.reduce((acc, s) => acc + s.barrierWeight, 0);
+      let canonicalKey = combinedNodes[0] ?? spurNode;
+      for (let k = 0; k < combinedEdges.length; k += 1) {
+        canonicalKey += `>${combinedEdges[k] ?? ''}>${combinedNodes[k + 1] ?? ''}`;
       }
 
-      const nextNodeIds = [...state.nodeIds, edge.to];
-      const nextEdgeIds = [...state.edgeIds, edge.id];
-      const nextStep: AttackPathStep = {
-        from: edge.from,
-        to: edge.to,
-        edgeId: edge.id,
-        edgeKind: edge.kind,
-        barrier: edge.barrier,
-        barrierWeight: edge.barrierWeight,
-        ...(edge.source ? { source: edge.source } : {}),
-      };
-
-      heap.push({
-        totalBarrier: state.totalBarrier + edge.barrierWeight,
-        hopCount: state.hopCount + 1,
-        canonicalKey: `${state.canonicalKey}>${edge.id}>${edge.to}`,
-        currentNodeId: edge.to,
-        nodeIds: nextNodeIds,
-        edgeIds: nextEdgeIds,
-        steps: [...state.steps, nextStep],
+      pushCandidate({
+        totalBarrier: combinedBarrier,
+        hopCount: combinedSteps.length,
+        canonicalKey,
+        currentNodeId: targetId,
+        nodeIds: combinedNodes,
+        edgeIds: combinedEdges,
+        steps: combinedSteps,
       });
     }
   }
@@ -939,6 +1648,7 @@ export function detectToxicCombinations(
     const targetIsJewel =
       target.kind === 'crown_jewel' ||
       target.kind === 'secret' ||
+      (target.kind !== 'bucket' && target.attrs.crownJewel === true) ||
       (target.kind === 'datastore' &&
         (target.attrs.sensitivity === 'high' || target.attrs.sensitivity === 'critical'));
     if (isInternet && hasNoAuth && targetIsJewel) {
@@ -960,7 +1670,9 @@ export function detectToxicCombinations(
     .filter(
       (n) =>
         n.attrs.internetExposed === true ||
-        (n.kind === 'entrypoint' && n.attrs.ciUntrustedTrigger !== true)
+        (n.kind === 'entrypoint' &&
+          n.attrs.internetExposed !== false &&
+          n.attrs.ciUntrustedTrigger !== true)
     )
     .map((n) => n.id);
   const internetReach = shortestBfsPaths(internetStartIds, outgoing, DEFAULT_MAX_DEPTH);
@@ -976,11 +1688,16 @@ export function detectToxicCombinations(
       PRIVILEGED_LEVELS.has(n.attrs.privilegeLevel)) ||
     (n.attrs.privilegeLevel !== undefined && HIGH_PRIVILEGE_LEVELS.has(n.attrs.privilegeLevel));
 
+  const workloadLocalEdgeFilter = (e: ResolvedEdge): boolean =>
+    WORKLOAD_LOCAL_EDGE_KINDS.has(e.kind);
+
   for (const [workloadId, ingressPath] of internetReach.entries()) {
     const workload = nodeMap.get(workloadId);
-    if (!workload) continue;
-    // Find KEV/high-EPSS node on workload or reachable from workload
-    const localReach = shortestBfsPaths([workloadId], outgoing, 4);
+    // Never anchor Rule 2 on an abstract entrypoint node (which fans out to unrelated services).
+    if (!workload || workload.kind === 'entrypoint') continue;
+    // Only traverse workload-local dependency/identity/role edges so unrelated sibling services
+    // behind a shared ingress or gateway are never glued together.
+    const localReach = shortestBfsPaths([workloadId], outgoing, 4, workloadLocalEdgeFilter);
     const kevNodes: AttackGraphNode[] = [];
     const privNodes: AttackGraphNode[] = [];
     for (const reachedId of localReach.keys()) {
@@ -991,46 +1708,50 @@ export function detectToxicCombinations(
     }
     if (kevNodes.length === 0 || privNodes.length === 0) continue;
 
-    // Emit deterministic combo anchored on the closest workload + KEV + privileged identity
-    const kevNode = kevNodes[0];
-    const privNode = privNodes[0];
-    if (!kevNode || !privNode) continue;
-    // Avoid duplicating across every ancestor in ingressPath: anchor on the most specific workload
-    const childHasBoth = (outgoing.get(workloadId) ?? []).some((e) => {
-      if (e.to === workloadId) return false;
-      const sub = shortestBfsPaths([e.to], outgoing, 3);
-      let hasK = false;
-      let hasP = false;
-      for (const id of sub.keys()) {
-        const cn = nodeMap.get(id);
-        if (!cn) continue;
-        if (isKevOrHighEpss(cn)) hasK = true;
-        if (isPrivilegedIdentity(cn)) hasP = true;
-      }
-      return hasK && hasP;
-    });
-    if (childHasBoth) continue;
+    kevNodes.sort((a, b) => a.id.localeCompare(b.id));
+    privNodes.sort((a, b) => a.id.localeCompare(b.id));
+
+    const childLocalSets = (outgoing.get(workloadId) ?? [])
+      .filter((e) => e.to !== workloadId && WORKLOAD_LOCAL_EDGE_KINDS.has(e.kind))
+      .map((e) => {
+        const targetNode = nodeMap.get(e.to);
+        if (!targetNode || targetNode.kind === 'entrypoint') return null;
+        return shortestBfsPaths([e.to], outgoing, 3, workloadLocalEdgeFilter);
+      })
+      .filter((m): m is Map<string, string[]> => m !== null);
 
     const chainNodes = ingressPath
       .map((id) => nodeMap.get(id))
       .filter((n): n is AttackGraphNode => n !== undefined);
     const baseChain = renderAsciiChain(chainNodes);
-    const kevBadge = formatNodeBadge(kevNode, false, false);
-    const privBadge = formatNodeBadge(privNode, false, true);
-    const asciiChain =
-      kevNode.id === workload.id && privNode.id === workload.id
-        ? baseChain
-        : `${baseChain} -> ${kevBadge} + ${privBadge}`;
 
-    add(
-      makeToxicFinding(
-        'exposed-kev-with-privileged-identity',
-        [workload.id, kevNode.id, privNode.id],
-        asciiChain,
-        nodeMap,
-        kevNode.source ?? privNode.source ?? workload.source
-      )
-    );
+    for (const kevNode of kevNodes) {
+      for (const privNode of privNodes) {
+        // Avoid duplicating the same (kev, priv) pair across a parent workload when a more specific
+        // child workload already owns both.
+        const childOwnsPair = childLocalSets.some(
+          (sub) => sub.has(kevNode.id) && sub.has(privNode.id)
+        );
+        if (childOwnsPair) continue;
+
+        const kevBadge = formatNodeBadge(kevNode, false, false);
+        const privBadge = formatNodeBadge(privNode, false, true);
+        const asciiChain =
+          kevNode.id === workload.id && privNode.id === workload.id
+            ? baseChain
+            : `${baseChain} -> ${kevBadge} + ${privBadge}`;
+
+        add(
+          makeToxicFinding(
+            'exposed-kev-with-privileged-identity',
+            [workload.id, kevNode.id, privNode.id],
+            asciiChain,
+            nodeMap,
+            kevNode.source ?? privNode.source ?? workload.source
+          )
+        );
+      }
+    }
   }
 
   // 3. public-storage-sensitive-data
@@ -1044,7 +1765,8 @@ export function detectToxicCombinations(
       return (
         edge.barrierWeight === 0 &&
         from !== undefined &&
-        (from.kind === 'entrypoint' || from.attrs.internetExposed === true)
+        (from.attrs.internetExposed === true ||
+          (from.kind === 'entrypoint' && from.attrs.internetExposed !== false))
       );
     });
     if (
@@ -1561,19 +2283,23 @@ export function computeAttackPathDelta(
     newPaths.push(cand);
   }
 
-  for (const base of baselineEnum.paths) {
-    if (candidateById.has(base.pathId)) continue;
-    const pairKey = `${base.entrypointId}->${base.crownJewelId}`;
-    // Do not award removal credit if the pair was replaced by a shorter or weaker shortcut
-    if (shortenedPairKeys.has(pairKey)) continue;
-    const candPairBest = candidateBestPair.get(pairKey);
-    if (
-      candPairBest &&
-      (candPairBest.hopCount < base.hopCount || candPairBest.totalBarrier < base.totalBarrier)
-    ) {
-      continue;
+  // Never emit false `removedPaths` when candidate enumeration was truncated: missing paths
+  // may merely have fallen beyond the search bound rather than being genuinely eliminated.
+  if (!candidateEnum.truncated) {
+    for (const base of baselineEnum.paths) {
+      if (candidateById.has(base.pathId)) continue;
+      const pairKey = `${base.entrypointId}->${base.crownJewelId}`;
+      // Do not award removal credit if the pair was replaced by a shorter or weaker shortcut
+      if (shortenedPairKeys.has(pairKey)) continue;
+      const candPairBest = candidateBestPair.get(pairKey);
+      if (
+        candPairBest &&
+        (candPairBest.hopCount < base.hopCount || candPairBest.totalBarrier < base.totalBarrier)
+      ) {
+        continue;
+      }
+      removedPaths.push(base);
     }
-    removedPaths.push(base);
   }
 
   // Toxic combinations diff
@@ -1583,7 +2309,12 @@ export function computeAttackPathDelta(
   const candToxicIds = new Set(candidateToxics.map((t) => t.findingId));
 
   const newToxicCombinations = candidateToxics.filter((t) => !baseToxicIds.has(t.findingId));
-  const resolvedToxicCombinations = baselineToxics.filter((t) => !candToxicIds.has(t.findingId));
+  const resolvedToxicCombinations = baselineToxics.filter((t) => {
+    if (candToxicIds.has(t.findingId)) return false;
+    // Rule 1 depends on enumerated paths; suppress false resolution when candidate search truncated.
+    if (candidateEnum.truncated && t.ruleId === 'public-unauth-to-crown-jewel') return false;
+    return true;
+  });
   const existingToxicCombinationsCount = candidateToxics.length - newToxicCombinations.length;
 
   // Blast-radius metrics
@@ -1592,9 +2323,11 @@ export function computeAttackPathDelta(
   const newlyReachableCrownJewels = [...candidateJewels]
     .filter((id) => !baselineJewels.has(id))
     .sort((a, b) => a.localeCompare(b));
-  const newlyProtectedCrownJewels = [...baselineJewels]
-    .filter((id) => !candidateJewels.has(id))
-    .sort((a, b) => a.localeCompare(b));
+  const newlyProtectedCrownJewels = candidateEnum.truncated
+    ? []
+    : [...baselineJewels]
+        .filter((id) => !candidateJewels.has(id))
+        .sort((a, b) => a.localeCompare(b));
 
   const baselineMaxPathRisk = baselineEnum.paths.reduce((m, p) => Math.max(m, p.pathRiskScore), 0);
   const candidateMaxPathRisk = candidateEnum.paths.reduce(
@@ -1626,7 +2359,8 @@ export function computeAttackPathDelta(
     resolvedToxicCombinationCount: resolvedToxicCombinations.length,
   };
 
-  // Verdict logic
+  // Verdict logic (monotonic: a net-new or weakened critical/high shortened path never
+  // downgrades below a longer/equal critical/high new path)
   const hasBlockingNewPath =
     newlyReachableCrownJewels.length > 0 ||
     newPaths.some((p) => p.severity === 'critical' || p.severity === 'high');
@@ -1635,7 +2369,7 @@ export function computeAttackPathDelta(
   );
   const hasBlockingShortened = shortenedPaths.some(
     (s) =>
-      s.candidateBarrier === 0 &&
+      (s.candidateBarrier === 0 || s.candidateBarrier < s.baselineBarrier) &&
       (s.candidatePath.severity === 'critical' || s.candidatePath.severity === 'high')
   );
 
@@ -1650,9 +2384,8 @@ export function computeAttackPathDelta(
   ) {
     verdict = 'warn';
   } else if (
-    removedPaths.length > 0 ||
-    hardenedPaths.length > 0 ||
-    resolvedToxicCombinations.length > 0
+    !candidateEnum.truncated &&
+    (removedPaths.length > 0 || hardenedPaths.length > 0 || resolvedToxicCombinations.length > 0)
   ) {
     verdict = 'improved';
   } else {
@@ -1969,32 +2702,45 @@ export function fromPanoptesGraph(
   nodes: readonly GraphNodeInput[],
   edges: readonly GraphEdgeInput[]
 ): AttackSecurityGraph {
+  const rawNodeById = new Map<string, GraphNodeInput>();
+  for (const node of nodes) {
+    rawNodeById.set(node.natural, node);
+  }
+
+  const compromisedPackages = new Set<string>();
+  for (const edge of edges) {
+    if (edge.kind === 'may_replace') {
+      compromisedPackages.add(edge.to);
+    }
+  }
+
   const mapKind = (node: GraphNodeInput): AttackNodeKind => {
     switch (node.kind) {
       case 'entry':
       case 'domain':
         return 'entrypoint';
-      case 'role':
-        return 'role';
       case 'table':
       case 'view':
         return 'datastore';
       case 'db_function':
       case 'edge_function':
-        return 'route';
+        return (node.target?.value ?? 0) >= 8 ? 'crown_jewel' : 'route';
       case 'bucket':
         return 'bucket';
-      case 'workflow':
-      case 'app':
-        return 'service';
       case 'secret':
         return 'secret';
       case 'deploy':
         return 'crown_jewel';
       case 'package':
         return 'package';
+      case 'role':
+        return (node.target?.value ?? 0) >= 8 || node.natural === 'role:service_role'
+          ? 'crown_jewel'
+          : 'role';
+      case 'workflow':
+      case 'app':
       default:
-        return 'service';
+        return (node.target?.value ?? 0) >= 8 ? 'crown_jewel' : 'service';
     }
   };
 
@@ -2011,13 +2757,24 @@ export function fromPanoptesGraph(
     if (node.kind === 'finding') continue;
     const kind = mapKind(node);
     const sensitivity = mapSensitivity(node.target?.value);
+    const isTargetCrownJewel =
+      (node.target?.value ?? 0) >= 8 ||
+      node.kind === 'deploy' ||
+      node.natural === 'role:service_role';
     const isAnonEntry = node.natural === 'entry:anonymous' || node.natural === 'entry:share_link';
     const isSignedInEntry = node.natural === 'entry:signed_in';
     const isPrEntry = node.natural === 'entry:pull_request';
+    const isNonInternetEntry =
+      node.natural === 'entry:compromised_dependency' || node.natural === 'entry:repository_reader';
     const triggers = Array.isArray(node.attrs.triggers)
       ? node.attrs.triggers.filter((t): t is string => typeof t === 'string')
       : [];
-    const hasUntrustedTrigger = triggers.some((t) => UNTRUSTED_CI_TRIGGERS.has(t));
+    const untrustedTrigger = triggers.find((t) => UNTRUSTED_CI_TRIGGERS.has(t));
+    const hasUntrustedTrigger = untrustedTrigger !== undefined;
+    const bucketIsPublic =
+      node.kind === 'bucket' && typeof node.attrs.public === 'boolean'
+        ? node.attrs.public
+        : undefined;
 
     mappedNodes.push({
       id: node.natural,
@@ -2028,12 +2785,17 @@ export function fromPanoptesGraph(
           ? { internetExposed: true, authRequired: false }
           : {}),
         ...(isSignedInEntry ? { internetExposed: true, authRequired: true } : {}),
+        ...(isNonInternetEntry ? { internetExposed: false } : {}),
         ...(isPrEntry || hasUntrustedTrigger
           ? {
               internetExposed: true,
               authRequired: false,
               ciUntrustedTrigger: true,
-              ...(triggers[0] ? { trigger: triggers[0] } : {}),
+              ...(untrustedTrigger
+                ? { trigger: untrustedTrigger }
+                : triggers[0]
+                  ? { trigger: triggers[0] }
+                  : {}),
             }
           : {}),
         ...(node.attrs.verify_jwt === false
@@ -2041,8 +2803,22 @@ export function fromPanoptesGraph(
           : node.attrs.verify_jwt === true
             ? { authRequired: true }
             : {}),
+        ...(node.natural === 'role:authenticated' ? { authRequired: true } : {}),
+        ...(bucketIsPublic !== undefined
+          ? {
+              publicAccess: bucketIsPublic,
+              internetExposed: bucketIsPublic,
+              ...(bucketIsPublic ? { authRequired: false } : {}),
+            }
+          : {}),
         ...(sensitivity ? { sensitivity } : {}),
-        ...(node.natural === 'role:service_role' ? { privilegeLevel: 'admin' } : {}),
+        ...(isTargetCrownJewel ? { crownJewel: true } : {}),
+        ...(node.natural === 'role:service_role'
+          ? { privilegeLevel: 'admin' as const, sensitivity: sensitivity ?? 'critical' }
+          : {}),
+        ...(node.kind === 'package' && compromisedPackages.has(node.natural)
+          ? { kev: true, reachableCveEpss: 0.9 }
+          : {}),
       },
     });
   }
@@ -2056,6 +2832,7 @@ export function fromPanoptesGraph(
       case 'can_trigger':
         return 'exposes';
       case 'may_execute':
+      case 'may_replace':
         return 'can_exec';
       case 'may_read':
         return 'reads_data';
@@ -2079,12 +2856,30 @@ export function fromPanoptesGraph(
   for (const edge of edges) {
     const kind = mapEdgeKind(edge.kind);
     if (!kind) continue;
+
+    // Reverse `used_by` (`package -> app`) into `depends_on` (`app -> package`) so outgoing
+    // workload BFS from an app reaches its shipped dependencies.
+    const mappedFrom = edge.kind === 'used_by' ? edge.to : edge.from;
+    const mappedTo = edge.kind === 'used_by' ? edge.from : edge.to;
+
+    const effectiveStrength =
+      typeof edge.mark === 'string' && edge.mark.length > 0
+        ? Math.min(edge.strength, 0.2)
+        : edge.strength;
+
+    const rawToNode = rawNodeById.get(edge.to);
+    const isAuthenticatedStep =
+      edge.from === 'entry:signed_in' ||
+      edge.attrs.verify_jwt === true ||
+      (rawToNode?.kind === 'edge_function' && rawToNode.attrs.verify_jwt === true);
+
     const barrier: BarrierTier =
-      edge.strength >= 0.7
-        ? 'unauthenticated'
-        : edge.strength >= 0.4
-          ? 'missing_mfa'
-          : 'authenticated';
+      isAuthenticatedStep || effectiveStrength < 0.4
+        ? 'authenticated'
+        : effectiveStrength >= 0.7
+          ? 'unauthenticated'
+          : 'missing_mfa';
+
     const source: SourceLocation | undefined =
       typeof edge.evidence.path === 'string' && edge.evidence.path.length > 0
         ? {
@@ -2093,9 +2888,9 @@ export function fromPanoptesGraph(
           }
         : undefined;
     mappedEdges.push({
-      id: `${edge.from}|${edge.kind}|${edge.to}`,
-      from: edge.from,
-      to: edge.to,
+      id: `${mappedFrom}|${kind}|${mappedTo}`,
+      from: mappedFrom,
+      to: mappedTo,
       kind,
       barrier,
       ...(source ? { source } : {}),

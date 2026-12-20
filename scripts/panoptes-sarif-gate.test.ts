@@ -1,6 +1,7 @@
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import { inspectDocument, reportInput } from '../packages/capabilities/src/intake-document.js';
@@ -9,9 +10,11 @@ import {
   SARIF_VERSION,
   buildSarifDocument,
   deduplicateFindings,
+  evaluateAttackDeltaGate,
   evaluateGate,
   formatSummaryTable,
   normalizeEngineFindings,
+  parseAttackDeltaReport,
   parseCliArgs,
   redactSecretValue,
   redactSecretsInText,
@@ -33,7 +36,9 @@ describe('Panoptes SARIF 2.1.0 PR Gate', () => {
     expect(parsed.name).toBe('Panoptes Security Gate');
     expect(parsed.runs.using).toBe('composite');
     expect(parsed.inputs.image?.default).toBe('ghcr.io/eventools-io/panoptes/scanner:latest');
-    expect(parsed.inputs.engines?.default).toBe('opengrep,gitleaks,trivy,zizmor,actionlint,pqc');
+    expect(parsed.inputs.engines?.default).toBe(
+      'opengrep,gitleaks,trivy,zizmor,actionlint,pqc,agent-guard,auth-parity,hndl-pqc'
+    );
     expect(parsed.inputs['fail-on']?.default).toBe('high');
     expect(parsed.inputs['sarif-output']?.default).toBe('panoptes-results.sarif');
     expect(parsed.inputs['upload-sarif']?.default).toBe('true');
@@ -42,11 +47,23 @@ describe('Panoptes SARIF 2.1.0 PR Gate', () => {
     expect(parsed.inputs['attack-delta-path']?.default).toBe('');
     expect(parsed.inputs['fail-on-new-attack-paths']?.default).toBe('false');
     expect(parsed.inputs['fail-on-toxic-combinations']?.default).toBe('false');
+    expect(parsed.inputs['base-ref']?.default).toBe('');
 
     const uploadStep = parsed.runs.steps.find((step) =>
       step.uses?.startsWith('github/codeql-action/upload-sarif@')
-    );
+    ) as { uses?: string; if?: string } | undefined;
     expect(uploadStep?.uses).toMatch(/@[0-9a-f]{40}$/);
+    expect(uploadStep?.if).toContain(
+      'github.event.pull_request.head.repo.full_name == github.repository'
+    );
+
+    // Verify P0 fixes in action.yml: 1536m /tmp tmpfs, glob-free actionlint, and novel scanner runner.
+    const gateStep = parsed.runs.steps[0];
+    expect(gateStep?.run).toContain('size=1536m');
+    expect(gateStep?.run).not.toContain('.github/workflows/*.yaml');
+    expect(gateStep?.run).toContain('/opt/desk/scanner/bin/scan.js');
+    expect(gateStep?.run).toContain('agent-guard|auth-parity|intent-drift|hndl-pqc');
+    expect(gateStep?.run).toContain('attack-delta');
 
     for (const step of parsed.runs.steps) {
       if (step.run) {
@@ -698,6 +715,198 @@ describe('Panoptes SARIF 2.1.0 PR Gate', () => {
           {}
         )
       ).rejects.toThrow(/Attack-path delta report not found/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('fails closed (exit 2) when attack-delta gate flags are set without --attack-delta', async () => {
+    const gateEval = evaluateAttackDeltaGate(null, {
+      failOnNewAttackPaths: true,
+      failOnToxicCombinations: false,
+    });
+    expect(gateEval.passed).toBe(false);
+    expect(gateEval.blockingCount).toBeGreaterThan(0);
+
+    await expect(
+      runSarifGate(parseCliArgs(['--fail-on-new-attack-paths', '--output', 'out.sarif']), {})
+    ).rejects.toThrow(/without --attack-delta/i);
+
+    await expect(
+      runSarifGate(parseCliArgs(['--fail-on-toxic-combinations', '--output', 'out.sarif']), {})
+    ).rejects.toThrow(/without --attack-delta/i);
+
+    const cliPath = resolve(import.meta.dirname, 'panoptes-sarif-gate.mjs');
+    const cliRes = spawnSync(process.execPath, [cliPath, '--fail-on-new-attack-paths'], {
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    expect(cliRes.status).toBe(2);
+    expect(cliRes.stderr).toContain('without --attack-delta');
+  });
+
+  it('forwards codeFlows, defaults missing candidateBarrier to 1, enforces shortened-path monotonicity, and aligns --fail-on with attack-delta findings', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'panoptes-sarif-monotonic-'));
+    try {
+      const deltaFile = join(dir, 'delta.json');
+      const sarifOut = join(dir, 'out.sarif');
+
+      const doc = {
+        schemaVersion: '1.0.0',
+        verdict: 'block',
+        blastRadiusDelta: {
+          newPathCount: 0,
+          shortenedPathCount: 2,
+          elevatedPathCount: 0,
+          removedPathCount: 0,
+          hardenedPathCount: 0,
+          newToxicCombinationCount: 0,
+          resolvedToxicCombinationCount: 0,
+          newlyReachableCrownJewelCount: 0,
+          netRiskDelta: 25,
+        },
+        newPaths: [],
+        shortenedPaths: [
+          {
+            pathId: 'short-weakened',
+            entrypointId: 'entrypoint:internet',
+            crownJewelId: 'datastore:prod-db',
+            baselineBarrier: 2,
+            candidateBarrier: 1,
+            reason: 'Weakened auth barrier from 2 to 1',
+            candidatePath: {
+              severity: 'critical',
+              totalBarrier: 1,
+              asciiChain: 'Internet -> [API] -> [DB]',
+              primarySource: { path: '/work/src/api.ts', line: 20 },
+              steps: [
+                {
+                  from: 'entrypoint:internet',
+                  to: 'service:api',
+                  edgeKind: 'exposes',
+                  barrier: 'missing_mfa',
+                  source: { path: '/work/src/api.ts', line: 20 },
+                },
+                {
+                  from: 'service:api',
+                  to: 'datastore:prod-db',
+                  edgeKind: 'reads_data',
+                  barrier: 'unauthenticated',
+                  source: { path: '/work/src/db.ts', line: 45 },
+                },
+              ],
+            },
+          },
+          {
+            pathId: 'short-missing-barrier',
+            entrypointId: 'entrypoint:internet',
+            crownJewelId: 'datastore:logs-db',
+            // candidateBarrier intentionally omitted and candidatePath.totalBarrier omitted -> defaults to 1 (not 0)
+            reason: 'Hop count reduced with unchanged barrier',
+            candidatePath: {
+              severity: 'high',
+              asciiChain: 'Internet -> [Logs]',
+              primarySource: { path: '/work/src/logs.ts', line: 10 },
+            },
+          },
+        ],
+        elevatedPaths: [],
+        removedPaths: [],
+        hardenedPaths: [],
+        newToxicCombinations: [],
+        resolvedToxicCombinations: [],
+      };
+
+      const parsedDelta = parseAttackDeltaReport(doc, '/work');
+      // Only the weakened critical path (baseline 2 -> candidate 1) should be counted as a blocking shortened path;
+      // the second item with missing candidateBarrier defaults to 1 (not 0) and has no baselineBarrier reduction.
+      expect(parsedDelta.summary.blockingShortenedPathCount).toBe(1);
+      expect(parsedDelta.findings[0]?.codeFlows?.[0]?.threadFlows[0]?.locations).toHaveLength(2);
+
+      writeFileSync(deltaFile, JSON.stringify(doc), 'utf8');
+
+      // 1. --fail-on high WITHOUT --fail-on-new-attack-paths must STILL fail on critical/high attack-delta findings!
+      const severityOnlyResult = await runSarifGate(
+        parseCliArgs([
+          '--attack-delta',
+          deltaFile,
+          '--root',
+          '/work',
+          '--fail-on',
+          'high',
+          '--output',
+          sarifOut,
+        ]),
+        {}
+      );
+      expect(severityOnlyResult.gate.passed).toBe(false);
+      expect(severityOnlyResult.gate.blockingCount).toBe(2);
+      expect(
+        severityOnlyResult.sarif.runs[0]?.results[0]?.codeFlows?.[0]?.threadFlows[0]?.locations
+      ).toHaveLength(2);
+
+      // 2. --fail-on none WITH --fail-on-new-attack-paths must block on the weakened barrier 2->1 shortened path!
+      const monotonicResult = await runSarifGate(
+        parseCliArgs([
+          '--attack-delta',
+          deltaFile,
+          '--root',
+          '/work',
+          '--fail-on',
+          'none',
+          '--fail-on-new-attack-paths',
+          '--output',
+          sarifOut,
+        ]),
+        {}
+      );
+      expect(monotonicResult.gate.passed).toBe(false);
+      expect(monotonicResult.gate.blockingCount).toBe(1);
+
+      // 3. Normalizing SARIF outputs from novel scanners works cleanly.
+      const agFindings = normalizeEngineFindings(
+        'agent-guard',
+        {
+          version: '2.1.0',
+          runs: [
+            {
+              tool: {
+                driver: {
+                  name: 'Panoptes Agent Guard',
+                  rules: [
+                    {
+                      id: 'panoptes:agent-guard-unpinned-mcp',
+                      shortDescription: { text: 'Unpinned MCP server' },
+                      help: { text: 'Pin MCP package version.' },
+                    },
+                  ],
+                },
+              },
+              results: [
+                {
+                  ruleId: 'panoptes:agent-guard-unpinned-mcp',
+                  level: 'error',
+                  message: { text: 'Unpinned MCP command' },
+                  locations: [
+                    {
+                      physicalLocation: {
+                        artifactLocation: { uri: '/work/.mcp.json' },
+                        region: { startLine: 4 },
+                      },
+                    },
+                  ],
+                  properties: { severity: 'high' },
+                },
+              ],
+            },
+          ],
+        },
+        { rootDir: '/work' }
+      );
+      expect(agFindings).toHaveLength(1);
+      expect(agFindings[0]?.engine).toBe('agent-guard');
+      expect(agFindings[0]?.path).toBe('.mcp.json');
+      expect(agFindings[0]?.severity).toBe('high');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

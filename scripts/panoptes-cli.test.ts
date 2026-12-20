@@ -14,6 +14,7 @@ import {
   detectContainerRuntime,
   dispatchSubcommand,
   extractEnvKeyNames,
+  extractSafeBindHostFromEnv,
   extractSafePortFromEnv,
   formatDoctorReport,
   formatStatusReport,
@@ -140,8 +141,8 @@ function createHealthyInstallDir(port = 8080): string {
   if (POSIX) chmodSync(vaultKeyPath, 0o400);
 
   const providerKeyPath = join(secretsDir, 'openrouter.key');
-  writeFileSync(providerKeyPath, 'synthetic-provider-key-fixture\n', { mode: 0o600 });
-  if (POSIX) chmodSync(providerKeyPath, 0o600);
+  writeFileSync(providerKeyPath, 'synthetic-provider-key-fixture\n', { mode: 0o400 });
+  if (POSIX) chmodSync(providerKeyPath, 0o400);
 
   writeFileSync(
     join(dir, 'docker-compose.yml'),
@@ -235,6 +236,7 @@ describe('panoptes CLI help, version, and entrypoint safety', () => {
         'backup',
         'restore',
         'demo',
+        'scan',
         'sarif',
       ]) {
         expect(out).toContain(cmd);
@@ -539,6 +541,113 @@ describe('panoptes doctor diagnostics', () => {
     }
   );
 
+  it.skipIf(!POSIX)(
+    'warns on non-0400 files under secrets/ (such as 0600) and checks autoupdate.env permissions and secret hygiene',
+    async () => {
+      const server = await startHealthServer(() => ({
+        status: 200,
+        body: { ok: true, migrations: ['0001_init.sql'] },
+      }));
+      const installDir = createHealthyInstallDir(server.port);
+      const { exec } = createHealthyDockerExec();
+
+      // Write secrets/trusted_proxy_secret with mode 0600 (should warn vs 0400 contract).
+      const proxySecretPath = join(installDir, 'secrets', 'trusted_proxy_secret');
+      writeFileSync(proxySecretPath, 'synthetic-proxy-secret-value\n', { mode: 0o600 });
+      chmodSync(proxySecretPath, 0o600);
+
+      const warnReport = await runDoctor(
+        { dir: installDir, healthUrl: server.url },
+        { platform: 'linux', nodeVersion: '24.2.0', env: {}, exec }
+      );
+      expect(warnReport.exitCode).toBe(0);
+      const permCheck = warnReport.checks.find((c) => c.id === 'file-permissions');
+      expect(permCheck?.status).toBe('warn');
+      expect(permCheck?.summary).toContain(
+        'secrets/trusted_proxy_secret has mode 0600; expected 0400'
+      );
+
+      // Lock trusted_proxy_secret to 0400 and plant a forbidden secret + loose mode in autoupdate.env.
+      chmodSync(proxySecretPath, 0o400);
+      const autoupdateEnvPath = join(installDir, 'autoupdate.env');
+      const sentinel = 'DO_NOT_LEAK_AUTOUPDATE_SECRET_12345';
+      writeFileSync(autoupdateEnvPath, `PANOPTES_TRUSTED_PROXY_SECRET=${sentinel}\n`, {
+        mode: 0o644,
+      });
+      chmodSync(autoupdateEnvPath, 0o644);
+
+      const autoReport = await runDoctor(
+        { dir: installDir, healthUrl: server.url },
+        { platform: 'linux', nodeVersion: '24.2.0', env: {}, exec }
+      );
+      expect(autoReport.exitCode).toBe(1);
+      expect(JSON.stringify(autoReport)).not.toContain(sentinel);
+      expect(autoReport.checks.find((c) => c.id === 'file-permissions')?.summary).toContain(
+        'autoupdate.env has mode 0644'
+      );
+      const hygiene = autoReport.checks.find((c) => c.id === 'secret-hygiene');
+      expect(hygiene?.status).toBe('fail');
+      expect(hygiene?.summary).toContain('PANOPTES_TRUSTED_PROXY_SECRET in autoupdate.env');
+    }
+  );
+
+  it('includes all hardened secret env keys in FORBIDDEN_ENV_SECRET_KEYS and honors PANOPTES_BIND_ADDRESS/PANOPTES_BIND in health URL', async () => {
+    for (const key of [
+      'PANOPTES_TRUSTED_PROXY_SECRET',
+      'PANOPTES_SCANNER_GITHUB_TOKEN',
+      'PANOPTES_OLLAMA_KEY',
+      'PANOPTES_PROXY_SECRET',
+    ]) {
+      expect(FORBIDDEN_ENV_SECRET_KEYS).toContain(key);
+    }
+
+    expect(extractSafeBindHostFromEnv('PANOPTES_BIND_ADDRESS=10.8.0.1\n')).toBe('10.8.0.1');
+    expect(extractSafeBindHostFromEnv('PANOPTES_BIND=192.168.10.2\n')).toBe('192.168.10.2');
+    expect(extractSafeBindHostFromEnv('PANOPTES_BIND=0.0.0.0\n')).toBe('127.0.0.1');
+    expect(extractSafeBindHostFromEnv('PANOPTES_BIND=::1\n')).toBe('[::1]');
+    expect(
+      extractSafeBindHostFromEnv('PANOPTES_BIND=10.0.0.2\nPANOPTES_BIND_ADDRESS=10.8.0.5\n')
+    ).toBe('10.8.0.5');
+
+    const installDir = createHealthyInstallDir(9443);
+    writeFileSync(
+      join(installDir, '.env'),
+      ['PANOPTES_PORT=9443', 'PANOPTES_BIND_ADDRESS=10.8.0.1', ''].join('\n'),
+      { mode: 0o600 }
+    );
+    if (POSIX) chmodSync(join(installDir, '.env'), 0o600);
+    const { exec } = createHealthyDockerExec();
+    let probedUrl = '';
+    const mockFetch: typeof fetch = (input) => {
+      probedUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      return Promise.resolve(
+        new Response(JSON.stringify({ ok: true, migrations: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+    };
+
+    const dotenvBindReport = await runDoctor(
+      { dir: installDir },
+      { platform: 'linux', nodeVersion: '24.2.0', env: {}, exec, fetch: mockFetch }
+    );
+    expect(dotenvBindReport.healthUrl).toBe('http://10.8.0.1:9443/healthz');
+    expect(probedUrl).toBe('http://10.8.0.1:9443/healthz');
+
+    const envBindReport = await runDoctor(
+      { dir: installDir },
+      {
+        platform: 'linux',
+        nodeVersion: '24.2.0',
+        env: { PANOPTES_BIND: '100.64.1.9', PANOPTES_PORT: '9444' },
+        exec,
+        fetch: mockFetch,
+      }
+    );
+    expect(envBindReport.healthUrl).toBe('http://100.64.1.9:9444/healthz');
+  });
+
   it('handles missing install directory honestly with fail permissions and not_run secret/compose checks', async () => {
     const server = await startHealthServer(() => ({
       status: 200,
@@ -815,6 +924,7 @@ describe('subcommand dispatch argv safety and env key parsing', () => {
       ['autoupdate', 'scripts/autoupdate.mjs'],
       ['install', 'install-wizard.mjs'],
       ['sarif', 'panoptes-sarif-gate'],
+      ['scan', 'panoptes scan'],
       ['dogfood', 'panoptes-dogfood'],
     ];
 

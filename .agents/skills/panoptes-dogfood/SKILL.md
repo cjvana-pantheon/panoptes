@@ -170,4 +170,4 @@ When handing results to a human team:
 
 - Highlight critical/high confirmed findings first with exact file/line locations and remediation steps.
 - Always surface the `unclosedChecks` count and the `Not Checked & Blocked Coverage` table prominently.
-- Import `dogfood-findings.sarif` into Panoptes via `ptaas.engagement_create` and `ptaas.report_import` to track remediation SLAs and strictly defensive proof-of-fix retests.
+- Import `dogfood-ptaas.json` into Panoptes via `ptaas.engagement_create` (using `engagement_create`) and `ptaas.report_import` (using `report_import_template`, which embeds the compatible `dogfood-findings.sarif` payload) to track remediation SLAs and strictly defensive proof-of-fix retests.

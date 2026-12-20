@@ -446,6 +446,19 @@ export type DogfoodErrorCode =
   | 'SYMLINK_REFUSED'
   | 'FILE_TOO_LARGE';
 
+export type ScopeCheckFailureCode =
+  | 'EMPTY_SCOPE'
+  | 'INVALID_TARGET'
+  | 'UNSUPPORTED_SCHEME'
+  | 'EMBEDDED_CREDENTIALS'
+  | 'INVALID_PATH'
+  | 'PROTOCOL_MISMATCH'
+  | 'PORT_MISMATCH'
+  | 'PATH_OUT_OF_SCOPE'
+  | 'HOST_OUT_OF_SCOPE'
+  | 'FILE_OUT_OF_SCOPE'
+  | 'NO_GLOB_SCOPE';
+
 export class DogfoodValidationError extends Error {
   readonly code: DogfoodErrorCode;
   readonly details?: Record<string, unknown>;
@@ -458,6 +471,166 @@ export class DogfoodValidationError extends Error {
       this.details = details;
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+// Linear-time secret/credential leak detection and audit-safe redaction
+// ---------------------------------------------------------------------------
+
+interface SecretPatternRule {
+  readonly label: string;
+  readonly pattern: RegExp;
+  readonly globalPattern: RegExp;
+}
+
+function makeSecretRule(label: string, pattern: RegExp): SecretPatternRule {
+  const flags = pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`;
+  return Object.freeze({
+    label,
+    pattern,
+    globalPattern: new RegExp(pattern.source, flags),
+  });
+}
+
+const SECRET_LEAK_RULES: readonly SecretPatternRule[] = Object.freeze([
+  makeSecretRule('openrouter-api-key', /\bsk-or-v1-[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])/),
+  makeSecretRule('anthropic-api-key', /\bsk-ant-[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])/),
+  makeSecretRule(
+    'provider-sk-key',
+    /\bsk-(?:proj-|live-|test-|svcacct-)?[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-])/
+  ),
+  makeSecretRule('stripe-live-key', /\b(?:sk|rk)_live_[A-Za-z0-9]{16,}(?![A-Za-z0-9])/),
+  makeSecretRule('github-token', /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{16,}(?![A-Za-z0-9])/),
+  makeSecretRule('github-fine-grained-pat', /\bgithub_pat_[A-Za-z0-9_]{16,}(?![A-Za-z0-9_])/),
+  makeSecretRule('panoptes-api-token', /\bpanoptes_[A-Za-z0-9]{8}_[A-Za-z0-9]{16,}(?![A-Za-z0-9])/),
+  makeSecretRule('panoptes-signin-token', /\bpansl_[A-Za-z0-9]{16,}(?![A-Za-z0-9])/),
+  makeSecretRule('aws-access-key-id', /\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}(?![0-9A-Z])/),
+  makeSecretRule('pem-private-key', /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----/),
+  makeSecretRule('google-api-key', /\bAIza[0-9A-Za-z_-]{20,}(?![0-9A-Za-z_-])/),
+  makeSecretRule('slack-token', /\bxox[baprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9-])/),
+  makeSecretRule(
+    'slack-webhook-url',
+    /https:\/\/hooks\.slack\.com\/(?:services|workflows)\/[A-Za-z0-9/_-]{12,}/i
+  ),
+  makeSecretRule(
+    'discord-webhook-url',
+    /https:\/\/(?:[a-z0-9-]{1,63}\.)?discord(?:app)?\.com\/api\/(?:v\d{1,3}\/)?webhooks\/\d{5,25}\/[A-Za-z0-9._-]{16,}/i
+  ),
+  makeSecretRule(
+    'jwt-token',
+    /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])/
+  ),
+  makeSecretRule(
+    'raw-bearer-token',
+    /\bBearer[ \t]+(?:(?:\[REDACTED\]|<[^>\s]{1,64}>)[A-Za-z0-9._~+/=-]{6,}|(?!(?:\[REDACTED\]|<[^>\s]{1,64}>)(?![A-Za-z0-9._~+/=-]))[A-Za-z0-9._~+/=-]{16,})(?![A-Za-z0-9._~+/=-])/i
+  ),
+  makeSecretRule(
+    'raw-basic-auth',
+    /\bBasic[ \t]+(?:(?:\[REDACTED\]|<[^>\s]{1,64}>)[A-Za-z0-9+/=_-]{6,}|(?!(?:\[REDACTED\]|<[^>\s]{1,64}>)(?![A-Za-z0-9+/=_-]))[A-Za-z0-9+/=_-]{16,})(?![A-Za-z0-9+/=_-])/i
+  ),
+  makeSecretRule(
+    'raw-cookie-header',
+    /\b(?:Cookie|Set-Cookie)[ \t]*:[ \t]*(?:[^\r\n;]{1,256};[ \t]*){0,32}[^;\r\n=\s]{1,64}=(?!(?:\[REDACTED\]|<[^>\s]{1,64}>)(?=[\s;\r\n,"']|$))[^\s;\r\n,"']{12,}/i
+  ),
+  makeSecretRule(
+    'raw-session-cookie',
+    /\b(?:sessionid|session_id|connect\.sid|__Secure-[A-Za-z0-9_-]{1,64}|__Host-[A-Za-z0-9_-]{1,64}|sb-[a-z0-9-]{1,64}-auth-token)[ \t]*=[ \t]*(?!(?:\[REDACTED\]|<[^>\s]{1,64}>)(?=[\s;,'"\r\n]|$))[^\s;,'"\r\n]{12,}/i
+  ),
+  makeSecretRule(
+    'inline-url-credentials',
+    /\b[a-z][a-z0-9+.-]{0,31}:\/\/[^/\s:@]{1,64}:(?!\[REDACTED\]@)[^/\s@]{1,256}@[^\s/]+/i
+  ),
+]);
+
+const URL_FOR_REDACTION_RE = /\b([a-z][a-z0-9+.-]{0,31}:\/\/)([^\s"'<>]+)/gi;
+
+/**
+ * Scans freeform text for real credential/token/cookie patterns without ever
+ * returning the matched secret value.
+ */
+export function detectSecretLeakLabels(text: string): string[] {
+  if (text.length === 0) return [];
+  const hits: string[] = [];
+  for (const rule of SECRET_LEAK_RULES) {
+    if (rule.pattern.test(text)) {
+      hits.push(rule.label);
+    }
+  }
+  return hits;
+}
+
+/**
+ * Refuses to persist any text containing raw credentials, API keys, private
+ * keys, bearer tokens, JWTs, webhooks, or session cookies.
+ */
+export function assertNoSecretLeak(text: string | undefined, fieldName: string): void {
+  if (text === undefined || text.length === 0) return;
+  const hits = detectSecretLeakLabels(text);
+  if (hits.length > 0) {
+    throw new DogfoodValidationError(
+      'SECRET_LEAK_BLOCKED',
+      `Refused to persist '${fieldName}' because it matches credential pattern(s): ${hits.join(', ')}. Redact raw secrets before recording assessment notes or evidence.`,
+      { field: fieldName, matchedPatterns: hits }
+    );
+  }
+}
+
+/**
+ * Strips inline URL credentials/queries/fragments and redacts known credential
+ * patterns so refused targets or error diagnostics never persist raw secrets.
+ */
+export function redactSecretText(text: string): string {
+  if (text.length === 0) return text;
+  let cleaned = text.replace(URL_FOR_REDACTION_RE, (_full, scheme: string, rest: string) => {
+    // Strip query string and fragment before inspecting authority
+    const qIdx = rest.indexOf('?');
+    const hIdx = rest.indexOf('#');
+    const cutIdx =
+      qIdx >= 0 && hIdx >= 0 ? Math.min(qIdx, hIdx) : qIdx >= 0 ? qIdx : hIdx >= 0 ? hIdx : -1;
+    const withoutQuery = cutIdx >= 0 ? rest.slice(0, cutIdx) : rest;
+    const slashIdx = withoutQuery.indexOf('/');
+    const authority = slashIdx >= 0 ? withoutQuery.slice(0, slashIdx) : withoutQuery;
+    const tail = slashIdx >= 0 ? withoutQuery.slice(slashIdx) : '';
+    const atIdx = authority.lastIndexOf('@');
+    const safeAuthority = atIdx >= 0 ? `[REDACTED]@${authority.slice(atIdx + 1)}` : authority;
+    return `${scheme}${safeAuthority}${tail}`;
+  });
+
+  for (const rule of SECRET_LEAK_RULES) {
+    rule.globalPattern.lastIndex = 0;
+    cleaned = cleaned.replace(rule.globalPattern, '[REDACTED]');
+  }
+
+  return cleaned;
+}
+
+function stripControlCharsToSpace(raw: string): string {
+  const out: string[] = [];
+  let prevSpace = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code === 9 || code === 10 || code === 13) {
+      if (!prevSpace && out.length > 0) out.push(' ');
+      prevSpace = true;
+    } else if (code >= 32 && code !== 127) {
+      out.push(raw[i] ?? '');
+      prevSpace = code === 32;
+    }
+  }
+  return out.join('').trim();
+}
+
+/**
+ * Produces a single-line, length-bounded, secret-redacted string safe to persist
+ * in `engagement.scopeRefusals` and print to reports/logs.
+ */
+export function sanitizeRefusalText(raw: string, maxLen = 512): string {
+  const singleLine = stripControlCharsToSpace(raw);
+  const redacted = redactSecretText(singleLine);
+  if (detectSecretLeakLabels(redacted).length > 0) {
+    return '[REDACTED]';
+  }
+  return redacted.length > maxLen ? `${redacted.slice(0, Math.max(0, maxLen - 3))}...` : redacted;
 }
 
 export function isEngagementMode(value: unknown): value is EngagementMode {

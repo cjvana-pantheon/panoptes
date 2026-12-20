@@ -6,7 +6,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "build": "esbuild main=src/main.ts parse-worker=src/inventory/parse-worker.ts compat-parsers=src/compat-parsers.ts dogfood=src/dogfood/index.ts --bundle --platform=node --target=node24 --format=esm --outdir=dist/bin --banner:js=\"import {createRequire as __panoptesCreateRequire} from 'node:module'; const require=__panoptesCreateRequire(import.meta.url);\""
+    "build": "esbuild main=src/main.ts parse-worker=src/inventory/parse-worker.ts compat-parsers=src/compat-parsers.ts dogfood=src/dogfood/index.ts scan=src/bin/scan.ts --bundle --platform=node --target=node24 --format=esm --outdir=dist/bin --banner:js=\"import {createRequire as __panoptesCreateRequire} from 'node:module'; const require=__panoptesCreateRequire(import.meta.url);\""
   },
   "dependencies": {
     "@panoptes/capabilities": "workspace:*",

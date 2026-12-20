@@ -1291,12 +1291,26 @@ describe('Pre-Merge Attack-Path Delta Scanner (attack-delta)', () => {
       expect(stepMd).toContain('Ingress /api/export');
       expect(prMd).toContain('New Multi-Layer Toxic Combinations');
 
-      // 2. Advisory mode (fail-on-new-attack-paths omitted): passes while still emitting SARIF & summary
-      const advisoryOpts = parseCliArgs([
+      // 2. Severity gate alignment: --fail-on high evaluates attack-delta critical/high findings
+      const severityOpts = parseCliArgs([
         '--attack-delta',
         deltaPath,
         '--fail-on',
         'high',
+        '--output',
+        sarifPath,
+      ]);
+      const severityRes = await runSarifGate(severityOpts, {});
+      expect(severityRes.gate.passed).toBe(false);
+      expect(severityRes.gate.exitCode).toBe(1);
+      expect(severityRes.sarif.runs[0]?.results.length).toBeGreaterThanOrEqual(3);
+
+      // 3. Pure advisory mode (--fail-on none without --fail-on-new-attack-paths): passes while emitting SARIF
+      const advisoryOpts = parseCliArgs([
+        '--attack-delta',
+        deltaPath,
+        '--fail-on',
+        'none',
         '--output',
         sarifPath,
       ]);
@@ -1307,5 +1321,987 @@ describe('Pre-Merge Attack-Path Delta Scanner (attack-delta)', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  describe('P0/P1/P2 audit regressions: Panoptes unification, semantics, enumeration, monotonicity & diff parsers', () => {
+    async function buildCorpusBaselineGraph(): Promise<AttackSecurityGraph> {
+      const paths = Object.keys(GRAPH_CORPUS_FILES);
+      const read = (file: string): Promise<string | undefined> =>
+        Promise.resolve(GRAPH_CORPUS_FILES[file]);
+      const models: MigrationModel[] = [];
+      await runChecks({ paths, read, models });
+      const nativeGraph = await extractGraph({
+        paths,
+        read,
+        models,
+        inventory: GRAPH_CORPUS_INVENTORY,
+        domains: ['example.org'],
+      });
+      return fromPanoptesGraph(nativeGraph.nodes, nativeGraph.edges);
+    }
+
+    it('preserves Panoptes security semantics in fromPanoptesGraph (service_role crown jewel, signed_in barrier, edge.mark, used_by reversal, bucket public, non-internet entries, untrusted trigger)', async () => {
+      const baseline = await buildCorpusBaselineGraph();
+
+      // (a) role:service_role (target value 10) is treated as a crown jewel and reached from open-hook
+      const serviceRole = baseline.nodes.find((n) => n.id === 'role:service_role');
+      expect(serviceRole?.kind).toBe('crown_jewel');
+      expect(serviceRole?.attrs.crownJewel).toBe(true);
+      const enumerated = enumerateAttackPaths(baseline);
+      expect(
+        enumerated.paths.some(
+          (p) =>
+            p.entrypointId === 'entry:anonymous' &&
+            p.crownJewelId === 'role:service_role' &&
+            p.nodeIds.includes('edge_function:open-hook') &&
+            p.totalBarrier === 0
+        )
+      ).toBe(true);
+
+      // (b) entry:signed_in & verify_jwt=true edges have barrier 'authenticated' (never barrier 0!)
+      const signedInRoleEdge = baseline.edges.find(
+        (e) => e.from === 'entry:signed_in' && e.to === 'role:authenticated'
+      );
+      expect(signedInRoleEdge?.barrier).toBe('authenticated');
+      const signedInFnEdge = baseline.edges.find(
+        (e) => e.from === 'entry:signed_in' && e.to === 'edge_function:signed-in'
+      );
+      expect(signedInFnEdge?.barrier).toBe('authenticated');
+      const signedInPaths = enumerated.paths.filter((p) => p.entrypointId === 'entry:signed_in');
+      expect(signedInPaths.length).toBeGreaterThan(0);
+      for (const p of signedInPaths) {
+        expect(p.totalBarrier).toBeGreaterThanOrEqual(2);
+      }
+
+      // (c) edge.mark lowers effective strength (<= 0.2) -> barrier 'authenticated'
+      const markedOpenShareEdge = baseline.edges.find(
+        (e) => e.from === 'role:anon' && e.to === 'function:public.open_share'
+      );
+      expect(markedOpenShareEdge?.barrier).toBe('authenticated');
+
+      // (d) used_by (package -> app) is reversed to depends_on (app -> package)
+      const reversedDepEdge = baseline.edges.find(
+        (e) =>
+          e.kind === 'depends_on' && e.from === 'app:apps/pay' && e.to === 'package:npm:evil-pkg'
+      );
+      expect(reversedDepEdge).toBeDefined();
+
+      // (e) non-internet entrypoints have internetExposed: false
+      const compDep = baseline.nodes.find((n) => n.id === 'entry:compromised_dependency');
+      const repoReader = baseline.nodes.find((n) => n.id === 'entry:repository_reader');
+      expect(compDep?.attrs.internetExposed).toBe(false);
+      expect(repoReader?.attrs.internetExposed).toBe(false);
+
+      // (f) bucket attrs.public -> publicAccess, untrusted trigger selected over triggers[0], and may_replace marks KEV
+      const customConverted = fromPanoptesGraph(
+        [
+          {
+            natural: 'entry:compromised_dependency',
+            kind: 'entry',
+            label: 'A compromised dependency',
+            attrs: { entry: 'compromised_dependency' },
+          },
+          {
+            natural: 'entry:repository_reader',
+            kind: 'entry',
+            label: 'Anyone who can read the repository',
+            attrs: { entry: 'repository_reader' },
+          },
+          {
+            natural: 'bucket:customer-exports',
+            kind: 'bucket',
+            label: 'customer-exports',
+            attrs: { public: true },
+            target: { value: 9, reason: 'holds customer exports' },
+          },
+          {
+            natural: 'workflow:.github/workflows/multi.yml',
+            kind: 'workflow',
+            label: '.github/workflows/multi.yml',
+            attrs: { triggers: ['push', 'pull_request_target'] },
+          },
+          {
+            natural: 'package:npm:evil-lib',
+            kind: 'package',
+            label: 'npm/evil-lib',
+            attrs: {},
+          },
+          {
+            natural: 'app:apps/api',
+            kind: 'app',
+            label: 'apps/api',
+            attrs: {},
+          },
+          {
+            natural: 'secret:PROD_KEY',
+            kind: 'secret',
+            label: 'PROD_KEY',
+            attrs: {},
+            target: { value: 9, reason: 'prod secret' },
+          },
+        ],
+        [
+          {
+            kind: 'may_replace',
+            from: 'entry:compromised_dependency',
+            to: 'package:npm:evil-lib',
+            strength: 1,
+            inferred: false,
+            evidence: { note: 'CISA KEV advisory' },
+            attrs: {},
+          },
+          {
+            kind: 'used_by',
+            from: 'package:npm:evil-lib',
+            to: 'app:apps/api',
+            strength: 0.7,
+            inferred: true,
+            evidence: {},
+            attrs: {},
+          },
+          {
+            kind: 'can_read_value',
+            from: 'entry:repository_reader',
+            to: 'secret:PROD_KEY',
+            strength: 1,
+            inferred: false,
+            evidence: {},
+            attrs: {},
+          },
+        ]
+      );
+
+      const bucket = customConverted.nodes.find((n) => n.id === 'bucket:customer-exports');
+      expect(bucket?.attrs.publicAccess).toBe(true);
+      expect(bucket?.attrs.internetExposed).toBe(true);
+      const wf = customConverted.nodes.find((n) => n.id === 'workflow:.github/workflows/multi.yml');
+      expect(wf?.attrs.ciUntrustedTrigger).toBe(true);
+      expect(wf?.attrs.trigger).toBe('pull_request_target');
+      const pkg = customConverted.nodes.find((n) => n.id === 'package:npm:evil-lib');
+      expect(pkg?.attrs.kev).toBe(true);
+      expect(
+        customConverted.edges.some(
+          (e) =>
+            e.from === 'app:apps/api' && e.to === 'package:npm:evil-lib' && e.kind === 'depends_on'
+        )
+      ).toBe(true);
+      // repository_reader -> secret MUST NOT trigger internet-exposed Rule 1
+      const customToxics = detectToxicCombinations(customConverted);
+      expect(customToxics.some((t) => t.ruleId === 'public-unauth-to-crown-jewel')).toBe(false);
+      expect(customToxics.some((t) => t.ruleId === 'public-storage-sensitive-data')).toBe(true);
+    });
+
+    it('connects diff patches seamlessly to Panoptes baseline graphs (config.toml, GHA workflows, and SQL RLS -- both regressions and hardening)', async () => {
+      const baseline = await buildCorpusBaselineGraph();
+
+      // 1. Disabling verify_jwt on previously protected `signed-in` edge function connects to baseline `role:service_role` & `table:public.api_keys`
+      const openSignedInDiff = [
+        'diff --git a/supabase/config.toml b/supabase/config.toml',
+        '--- a/supabase/config.toml',
+        '+++ b/supabase/config.toml',
+        '@@ -8,0 +9,3 @@',
+        '+[functions.signed-in]',
+        '+verify_jwt = false',
+      ].join('\n');
+      const openFnRes = computeAttackPathDeltaFromDiff(baseline, openSignedInDiff);
+      expect(openFnRes.report.verdict).toBe('block');
+      expect(
+        openFnRes.report.newPaths.some(
+          (p) =>
+            p.entrypointId === 'entry:anonymous' &&
+            p.nodeIds.includes('edge_function:signed-in') &&
+            (p.crownJewelId === 'role:service_role' || p.crownJewelId === 'table:public.api_keys')
+        )
+      ).toBe(true);
+
+      // 2. Hardening `open-hook` (`verify_jwt = false` -> `true`) hardens baseline paths -> verdict 'improved'
+      const hardenOpenHookDiff = [
+        'diff --git a/supabase/config.toml b/supabase/config.toml',
+        '--- a/supabase/config.toml',
+        '+++ b/supabase/config.toml',
+        '@@ -4,3 +4,3 @@',
+        ' [functions.open-hook]',
+        '-verify_jwt = false',
+        '+verify_jwt = true',
+      ].join('\n');
+      const hardenFnRes = computeAttackPathDeltaFromDiff(baseline, hardenOpenHookDiff);
+      expect(hardenFnRes.report.verdict).toBe('improved');
+      expect(hardenFnRes.report.hardenedPaths.length).toBeGreaterThanOrEqual(1);
+      expect(hardenFnRes.report.newPaths).toHaveLength(0);
+
+      // 3. Adding `pull_request_target` to `.github/workflows/deploy.yml` connects to baseline `secret:NETLIFY_AUTH_TOKEN` & `deploy:production`
+      const ghaPrTargetDiff = [
+        'diff --git a/.github/workflows/deploy.yml b/.github/workflows/deploy.yml',
+        '--- a/.github/workflows/deploy.yml',
+        '+++ b/.github/workflows/deploy.yml',
+        '@@ -1,4 +1,5 @@',
+        ' name: deploy',
+        ' on:',
+        '+  pull_request_target:',
+        '   push:',
+        '     branches: [main]',
+      ].join('\n');
+      const ghaRegRes = computeAttackPathDeltaFromDiff(baseline, ghaPrTargetDiff);
+      expect(ghaRegRes.report.verdict).toBe('block');
+      expect(
+        ghaRegRes.report.newPaths.some(
+          (p) =>
+            p.entrypointId === 'entry:pull_request' &&
+            p.nodeIds.includes('workflow:.github/workflows/deploy.yml') &&
+            (p.crownJewelId === 'secret:NETLIFY_AUTH_TOKEN' ||
+              p.crownJewelId === 'deploy:production')
+        )
+      ).toBe(true);
+      expect(
+        ghaRegRes.report.newToxicCombinations.some(
+          (t) => t.ruleId === 'ci-untrusted-trigger-to-prod-secret'
+        )
+      ).toBe(true);
+
+      // 4. Hardening `.github/workflows/pr-target.yml` (`pull_request_target` -> `pull_request`) removes path & resolves toxic combo
+      const hardenGhaDiff = [
+        'diff --git a/.github/workflows/pr-target.yml b/.github/workflows/pr-target.yml',
+        '--- a/.github/workflows/pr-target.yml',
+        '+++ b/.github/workflows/pr-target.yml',
+        '@@ -1,4 +1,4 @@',
+        ' name: preview',
+        ' on:',
+        '-  pull_request_target:',
+        '+  pull_request:',
+      ].join('\n');
+      const hardenGhaRes = computeAttackPathDeltaFromDiff(baseline, hardenGhaDiff);
+      expect(hardenGhaRes.report.verdict).toBe('improved');
+      expect(hardenGhaRes.report.removedPaths.length).toBeGreaterThanOrEqual(1);
+      expect(
+        hardenGhaRes.report.resolvedToxicCombinations.some(
+          (t) => t.ruleId === 'ci-untrusted-trigger-to-prod-secret'
+        )
+      ).toBe(true);
+
+      // 5. Enabling RLS on previously exposed `public.api_keys` removes baseline `role:anon` / `role:authenticated` paths
+      const hardenSqlDiff = [
+        'diff --git a/supabase/migrations/20261220000000_enable_rls.sql b/supabase/migrations/20261220000000_enable_rls.sql',
+        'new file mode 100644',
+        '--- /dev/null',
+        '+++ b/supabase/migrations/20261220000000_enable_rls.sql',
+        '@@ -0,0 +1,1 @@',
+        '+ALTER TABLE public.api_keys ENABLE ROW LEVEL SECURITY;',
+      ].join('\n');
+      const hardenSqlRes = computeAttackPathDeltaFromDiff(baseline, hardenSqlDiff);
+      expect(hardenSqlRes.report.verdict).toBe('improved');
+      expect(
+        hardenSqlRes.report.removedPaths.some((p) => p.crownJewelId === 'table:public.api_keys')
+      ).toBe(true);
+    });
+
+    it('prevents barrier-0 clique starvation, handles 3-cycles and chained crown jewels, and suppresses false improved verdict on truncation', () => {
+      // (a) 16-node barrier-0 clique + dead-end clique must NOT starve a separate barrier=2 path
+      const cliqueNodes: AttackSecurityGraph['nodes'] = [
+        {
+          id: 'entry:clique',
+          kind: 'entrypoint',
+          label: 'Internet A',
+          attrs: { internetExposed: true, authRequired: false },
+        },
+        {
+          id: 'entry:auth',
+          kind: 'entrypoint',
+          label: 'Internet B',
+          attrs: { internetExposed: true, authRequired: false },
+        },
+        ...Array.from({ length: 16 }, (_, i) => ({
+          id: `svc:c-${String(i).padStart(2, '0')}`,
+          kind: 'service' as const,
+          label: `c-${i}`,
+          attrs: {},
+        })),
+        ...Array.from({ length: 8 }, (_, i) => ({
+          id: `svc:dead-${i}`,
+          kind: 'service' as const,
+          label: `dead-${i}`,
+          attrs: {},
+        })),
+        {
+          id: 'secret:jewel-1',
+          kind: 'secret',
+          label: 'jewel-1',
+          attrs: { sensitivity: 'critical' },
+        },
+        {
+          id: 'secret:jewel-2',
+          kind: 'secret',
+          label: 'jewel-2',
+          attrs: { sensitivity: 'critical' },
+        },
+      ];
+      const cliqueEdges: AttackGraphEdge[] = [
+        { from: 'entry:clique', to: 'svc:c-00', kind: 'exposes', barrier: 'unauthenticated' },
+        { from: 'entry:clique', to: 'svc:dead-0', kind: 'exposes', barrier: 'unauthenticated' },
+        {
+          from: 'svc:c-15',
+          to: 'secret:jewel-1',
+          kind: 'reads_secret',
+          barrier: 'unauthenticated',
+        },
+        {
+          from: 'entry:auth',
+          to: 'secret:jewel-2',
+          kind: 'reads_secret',
+          barrier: 'authenticated',
+        },
+      ];
+      for (let i = 0; i < 16; i += 1) {
+        for (let j = 0; j < 16; j += 1) {
+          if (i !== j) {
+            cliqueEdges.push({
+              from: `svc:c-${String(i).padStart(2, '0')}`,
+              to: `svc:c-${String(j).padStart(2, '0')}`,
+              kind: 'routes_to',
+              barrier: 'unauthenticated',
+            });
+          }
+        }
+      }
+      for (let i = 0; i < 8; i += 1) {
+        for (let j = 0; j < 8; j += 1) {
+          if (i !== j) {
+            cliqueEdges.push({
+              from: `svc:dead-${i}`,
+              to: `svc:dead-${j}`,
+              kind: 'routes_to',
+              barrier: 'unauthenticated',
+            });
+          }
+        }
+      }
+
+      const cliqueRes = enumerateAttackPaths(
+        { nodes: cliqueNodes, edges: cliqueEdges },
+        { maxDepth: 6, maxPaths: 50, maxPathsPerPair: 3, maxVisitedStates: 2_000 }
+      );
+      expect(cliqueRes.paths.some((p) => p.crownJewelId === 'secret:jewel-1')).toBe(true);
+      expect(
+        cliqueRes.paths.some(
+          (p) =>
+            p.entrypointId === 'entry:auth' &&
+            p.crownJewelId === 'secret:jewel-2' &&
+            p.totalBarrier === 2
+        )
+      ).toBe(true);
+
+      // (b) 3-cycle of internetExposed nodes + directly unauth exposed node behind auth node
+      const cycleGraph: AttackSecurityGraph = {
+        nodes: [
+          {
+            id: 'svc:a',
+            kind: 'service',
+            label: 'a',
+            attrs: { internetExposed: true, authRequired: false },
+          },
+          {
+            id: 'svc:b',
+            kind: 'service',
+            label: 'b',
+            attrs: { internetExposed: true, authRequired: false },
+          },
+          {
+            id: 'svc:c',
+            kind: 'service',
+            label: 'c',
+            attrs: { internetExposed: true, authRequired: false },
+          },
+          {
+            id: 'svc:auth-parent',
+            kind: 'service',
+            label: 'auth-parent',
+            attrs: { internetExposed: true, authRequired: true },
+          },
+          {
+            id: 'route:direct-unauth',
+            kind: 'route',
+            label: 'direct-unauth',
+            attrs: { internetExposed: true, authRequired: false },
+          },
+          {
+            id: 'secret:db-cred',
+            kind: 'secret',
+            label: 'db-cred',
+            attrs: { sensitivity: 'critical' },
+          },
+          {
+            id: 'datastore:prod-ledger',
+            kind: 'datastore',
+            label: 'prod-ledger',
+            attrs: { sensitivity: 'critical' },
+          },
+        ],
+        edges: [
+          { from: 'svc:a', to: 'svc:b', kind: 'routes_to', barrier: 'unauthenticated' },
+          { from: 'svc:b', to: 'svc:c', kind: 'routes_to', barrier: 'unauthenticated' },
+          { from: 'svc:c', to: 'svc:a', kind: 'routes_to', barrier: 'unauthenticated' },
+          { from: 'svc:c', to: 'secret:db-cred', kind: 'reads_secret', barrier: 'unauthenticated' },
+          {
+            from: 'svc:auth-parent',
+            to: 'route:direct-unauth',
+            kind: 'routes_to',
+            barrier: 'authenticated',
+          },
+          {
+            from: 'route:direct-unauth',
+            to: 'secret:db-cred',
+            kind: 'reads_secret',
+            barrier: 'unauthenticated',
+          },
+          // (c) Chained crown jewel: secret:db-cred -> datastore:prod-ledger
+          {
+            from: 'secret:db-cred',
+            to: 'datastore:prod-ledger',
+            kind: 'reads_data',
+            barrier: 'unauthenticated',
+          },
+        ],
+      };
+      const cycleRes = enumerateAttackPaths(cycleGraph);
+      expect(cycleRes.entrypointIds).toContain('svc:a');
+      expect(cycleRes.entrypointIds).toContain('svc:b');
+      expect(cycleRes.entrypointIds).toContain('svc:c');
+      expect(cycleRes.entrypointIds).toContain('route:direct-unauth');
+      // Both stepping-stone jewel AND downstream chained jewel are discovered!
+      expect(cycleRes.paths.some((p) => p.crownJewelId === 'secret:db-cred')).toBe(true);
+      expect(
+        cycleRes.paths.some(
+          (p) => p.crownJewelId === 'datastore:prod-ledger' && p.nodeIds.includes('secret:db-cred')
+        )
+      ).toBe(true);
+      // Direct barrier-0 path starting from route:direct-unauth is preserved
+      expect(
+        cycleRes.paths.some(
+          (p) =>
+            p.entrypointId === 'route:direct-unauth' &&
+            p.crownJewelId === 'secret:db-cred' &&
+            p.totalBarrier === 0
+        )
+      ).toBe(true);
+
+      // (d) Candidate truncation MUST NEVER emit false removedPaths or verdict: 'improved'
+      const baseSimple: AttackSecurityGraph = {
+        nodes: [
+          {
+            id: 'entry:net',
+            kind: 'entrypoint',
+            label: 'Internet',
+            attrs: { internetExposed: true, authRequired: false },
+          },
+          {
+            id: 'secret:s-z',
+            kind: 'secret',
+            label: 's-z',
+            attrs: { sensitivity: 'critical' },
+          },
+        ],
+        edges: [
+          { from: 'entry:net', to: 'secret:s-z', kind: 'reads_secret', barrier: 'authenticated' },
+        ],
+      };
+      const candCrowded: AttackSecurityGraph = {
+        nodes: [
+          ...baseSimple.nodes,
+          { id: 'secret:s-a', kind: 'secret', label: 's-a', attrs: { sensitivity: 'critical' } },
+          { id: 'secret:s-b', kind: 'secret', label: 's-b', attrs: { sensitivity: 'critical' } },
+        ],
+        edges: [
+          ...baseSimple.edges,
+          { from: 'entry:net', to: 'secret:s-a', kind: 'reads_secret', barrier: 'unauthenticated' },
+          { from: 'entry:net', to: 'secret:s-b', kind: 'reads_secret', barrier: 'unauthenticated' },
+        ],
+      };
+      const truncReport = computeAttackPathDelta(baseSimple, candCrowded, { maxPaths: 2 });
+      expect(truncReport.candidateStats.truncated).toBe(true);
+      expect(truncReport.removedPaths).toHaveLength(0);
+      expect(truncReport.blastRadiusDelta.newlyProtectedCrownJewels).toHaveLength(0);
+      expect(truncReport.verdict).not.toBe('improved');
+    });
+
+    it('enforces monotonicity: a brand-new critical/high barrier=1 path blocks instead of downgrading to warn', () => {
+      const baseline: AttackSecurityGraph = {
+        nodes: [
+          {
+            id: 'entrypoint:internet',
+            kind: 'entrypoint',
+            label: 'Internet',
+            attrs: { internetExposed: true, authRequired: false },
+          },
+          {
+            id: 'route:auth-v1',
+            kind: 'route',
+            label: 'Route /v1',
+            attrs: { internetExposed: true, authRequired: true },
+          },
+          {
+            id: 'secret:prod-master',
+            kind: 'secret',
+            label: 'prod-master',
+            attrs: { sensitivity: 'critical' },
+          },
+        ],
+        edges: [
+          {
+            from: 'entrypoint:internet',
+            to: 'route:auth-v1',
+            kind: 'exposes',
+            barrier: 'authenticated', // weight 2
+          },
+          {
+            from: 'route:auth-v1',
+            to: 'secret:prod-master',
+            kind: 'reads_secret',
+            barrier: 'unauthenticated',
+          },
+        ],
+      };
+
+      const candidate = applyGraphPatch(baseline, {
+        addNodes: [
+          {
+            id: 'route:weak-v2',
+            kind: 'route',
+            label: 'Route /v2',
+            attrs: { internetExposed: true, authRequired: true, mfaRequired: false },
+          },
+        ],
+        addEdges: [
+          {
+            from: 'entrypoint:internet',
+            to: 'route:weak-v2',
+            kind: 'exposes',
+            barrier: 'missing_mfa', // weight 1 (< baselineBarrier 2)
+          },
+          {
+            from: 'route:weak-v2',
+            to: 'secret:prod-master',
+            kind: 'reads_secret',
+            barrier: 'unauthenticated',
+          },
+        ],
+      });
+
+      const report = computeAttackPathDelta(baseline, candidate);
+      expect(report.shortenedPaths).toHaveLength(1);
+      expect(report.shortenedPaths[0]?.baselineBarrier).toBe(2);
+      expect(report.shortenedPaths[0]?.candidateBarrier).toBe(1);
+      expect(report.verdict).toBe('block');
+    });
+
+    it('anchors Toxic Combo Rule 2 per workload without gluing unrelated sibling services and emits per distinct (workload, kev, role)', () => {
+      // (a) Unrelated sibling services behind Internet / shared ingress MUST NOT glue svcA's KEV with svcB's IAM role
+      const siblingGraph: AttackSecurityGraph = {
+        nodes: [
+          {
+            id: 'entrypoint:internet',
+            kind: 'entrypoint',
+            label: 'Internet',
+            attrs: { internetExposed: true },
+          },
+          {
+            id: 'route:shared-gw',
+            kind: 'route',
+            label: 'shared-gw',
+            attrs: { internetExposed: true },
+          },
+          { id: 'svc:a', kind: 'service', label: 'svc-a', attrs: { internetExposed: true } },
+          { id: 'svc:b', kind: 'service', label: 'svc-b', attrs: { internetExposed: true } },
+          {
+            id: 'pkg:kev-1',
+            kind: 'package',
+            label: 'kev-1',
+            attrs: { kev: true, reachableCveEpss: 0.95 },
+          },
+          {
+            id: 'role:admin-b',
+            kind: 'role',
+            label: 'admin-b',
+            attrs: { privilegeLevel: 'admin' },
+          },
+        ],
+        edges: [
+          { from: 'entrypoint:internet', to: 'route:shared-gw', kind: 'exposes' },
+          { from: 'route:shared-gw', to: 'svc:a', kind: 'routes_to' },
+          { from: 'route:shared-gw', to: 'svc:b', kind: 'routes_to' },
+          { from: 'svc:a', to: 'pkg:kev-1', kind: 'depends_on' },
+          { from: 'svc:b', to: 'role:admin-b', kind: 'assumes_role' },
+        ],
+      };
+      const siblingToxics = detectToxicCombinations(siblingGraph);
+      expect(siblingToxics.some((t) => t.ruleId === 'exposed-kev-with-privileged-identity')).toBe(
+        false
+      );
+
+      // (b) Adding a 2nd KEV package to a workload that already had 1 KEV + admin role MUST surface a NEW toxic combination!
+      const baseWithOneKev: AttackSecurityGraph = {
+        nodes: [
+          {
+            id: 'entrypoint:internet',
+            kind: 'entrypoint',
+            label: 'Internet',
+            attrs: { internetExposed: true },
+          },
+          { id: 'svc:api', kind: 'service', label: 'api', attrs: { internetExposed: true } },
+          { id: 'pkg:kev-old', kind: 'package', label: 'kev-old', attrs: { kev: true } },
+          { id: 'role:admin', kind: 'role', label: 'admin', attrs: { privilegeLevel: 'admin' } },
+        ],
+        edges: [
+          { from: 'entrypoint:internet', to: 'svc:api', kind: 'exposes', barrier: 'authenticated' },
+          { from: 'svc:api', to: 'pkg:kev-old', kind: 'depends_on' },
+          { from: 'svc:api', to: 'role:admin', kind: 'assumes_role' },
+        ],
+      };
+      const candWithSecondKev = applyGraphPatch(baseWithOneKev, {
+        addNodes: [{ id: 'pkg:kev-new', kind: 'package', label: 'kev-new', attrs: { kev: true } }],
+        addEdges: [{ from: 'svc:api', to: 'pkg:kev-new', kind: 'depends_on' }],
+      });
+      const multiKevDelta = computeAttackPathDelta(baseWithOneKev, candWithSecondKev);
+      expect(
+        multiKevDelta.newToxicCombinations.some(
+          (t) =>
+            t.ruleId === 'exposed-kev-with-privileged-identity' && t.nodeIds.includes('pkg:kev-new')
+        )
+      ).toBe(true);
+    });
+
+    it('fixes extractNumberedLines (previousContent line-diff, +++/--- inside hunks) and | edge ID delimiter', () => {
+      // (a) previousContent + content computes a real line diff (does not re-flag untouched lines, catches hardening!)
+      const prevTf = [
+        'resource "aws_s3_bucket_public_access_block" "ledger" {',
+        '  bucket            = "northwind-ledger"',
+        '  block_public_acls = false',
+        '}',
+      ].join('\n');
+      const nextTf = [
+        'resource "aws_s3_bucket_public_access_block" "ledger" {',
+        '  bucket            = "northwind-ledger"',
+        '  block_public_acls = true',
+        '}',
+      ].join('\n');
+      const extractedHardening = extractGraphPatchFromDiff([
+        { path: 'infra/bucket.tf', previousContent: prevTf, content: nextTf },
+      ]);
+      expect(extractedHardening.patch.removeEdges?.length).toBeGreaterThanOrEqual(1);
+      expect(extractedHardening.patch.addEdges).toBeUndefined();
+
+      // (b) Removed '--' SQL comment ('--- ...') inside a hunk is NOT dropped and does not skew line numbers
+      const sqlWithRemovedComment = [
+        'diff --git a/supabase/migrations/001.sql b/supabase/migrations/001.sql',
+        '--- a/supabase/migrations/001.sql',
+        '+++ b/supabase/migrations/001.sql',
+        '@@ -1,4 +1,4 @@',
+        '--- old comment',
+        ' CREATE POLICY open_billing ON public.billing_accounts',
+        '+  FOR SELECT TO anon USING (true);',
+      ].join('\n');
+      const sqlExtracted = extractGraphPatchFromDiff(sqlWithRemovedComment);
+      expect(sqlExtracted.sources[0]?.line).toBe(2);
+
+      // (c) Edge ID delimiter matches '|' in attack-delta.ts, preventing duplicate parallel edges
+      const explicitPatch = extractGraphPatchFromDiff({
+        addEdges: [
+          {
+            from: 'entrypoint:internet',
+            to: 'service:svc-billing',
+            kind: 'exposes',
+            barrier: 'unauthenticated',
+          },
+        ],
+      });
+      expect(explicitPatch.patch.addEdges?.[0]?.id).toBe(
+        'entrypoint:internet|exposes|service:svc-billing'
+      );
+      const base = baseIsolatedNorthwindGraph();
+      const once = applyGraphPatch(base, explicitPatch.patch);
+      const twice = applyGraphPatch(once, explicitPatch.patch);
+      expect(twice.edges.filter((e) => e.to === 'service:svc-billing')).toHaveLength(1);
+    });
+
+    it('eliminates false positives and false negatives across K8s, Terraform, IAM JSON, Compose, GHA, Supabase config.toml/SQL, and Route Auth parsers', () => {
+      // 1. K8s: benign least-privilege RoleBinding + benign Ingress label edit must NOT fire
+      const benignK8s = extractGraphPatchFromDiff([
+        {
+          path: 'k8s/pod-reader-binding.yaml',
+          content: [
+            'apiVersion: rbac.authorization.k8s.io/v1',
+            'kind: RoleBinding',
+            'metadata:',
+            '  name: read-pods',
+            'subjects:',
+            '  - kind: ServiceAccount',
+            '    name: app-sa',
+            'roleRef:',
+            '  kind: Role',
+            '  name: pod-reader',
+          ].join('\n'),
+        },
+        {
+          path: 'k8s/existing-ingress.yaml',
+          previousContent: [
+            'apiVersion: networking.k8s.io/v1',
+            'kind: Ingress',
+            'metadata:',
+            '  name: web-ingress',
+            '  labels:',
+            '    team: core',
+            'spec:',
+            '  rules:',
+            '    - host: app.example.com',
+          ].join('\n'),
+          content: [
+            'apiVersion: networking.k8s.io/v1',
+            'kind: Ingress',
+            'metadata:',
+            '  name: web-ingress',
+            '  labels:',
+            '    team: billing',
+            'spec:',
+            '  rules:',
+            '    - host: app.example.com',
+          ].join('\n'),
+        },
+      ]);
+      expect(benignK8s.patch.addNodes).toBeUndefined();
+      expect(benignK8s.patch.addEdges).toBeUndefined();
+
+      // 2. Terraform: egress 0.0.0.0/0 + AWS enforce-TLS Deny with Principal "*" must NOT fire; edit preserves resource name
+      const benignTf = extractGraphPatchFromDiff([
+        {
+          path: 'infra/network.tf',
+          content: [
+            'resource "aws_security_group" "app_sg" {',
+            '  ingress {',
+            '    cidr_blocks = ["10.0.0.0/8"]',
+            '  }',
+            '  egress {',
+            '    cidr_blocks = ["0.0.0.0/0"]',
+            '  }',
+            '}',
+            'data "aws_iam_policy_document" "enforce_tls" {',
+            '  statement {',
+            '    effect = "Deny"',
+            '    principals {',
+            '      type        = "*"',
+            '      identifiers = ["*"]',
+            '    }',
+            '    actions   = ["s3:*"]',
+            '    resources = ["*"]',
+            '  }',
+            '}',
+          ].join('\n'),
+        },
+      ]);
+      expect(benignTf.patch.addNodes).toBeUndefined();
+      expect(benignTf.patch.addEdges).toBeUndefined();
+
+      // Terraform edit diff preserves resource name from context lines
+      const tfEditDiff = [
+        'diff --git a/infra/rules.tf b/infra/rules.tf',
+        '--- a/infra/rules.tf',
+        '+++ b/infra/rules.tf',
+        '@@ -1,5 +1,5 @@',
+        ' resource "aws_security_group" "payments_sg" {',
+        '   ingress {',
+        '-    cidr_blocks = ["10.0.0.0/8"]',
+        '+    cidr_blocks = ["0.0.0.0/0"]',
+        '   }',
+        ' }',
+      ].join('\n');
+      const tfEditExtracted = extractGraphPatchFromDiff(tfEditDiff);
+      expect(tfEditExtracted.patch.addNodes?.some((n) => n.id === 'service:tf:payments_sg')).toBe(
+        true
+      );
+
+      // 3. IAM JSON: Allow (least-privilege) in stmt 1 + Deny with Action "*" / Principal "*" in stmt 2 must NOT fire
+      const iamAllowPlusDeny = JSON.stringify(
+        {
+          Version: '2012-10-17',
+          Statement: [
+            {
+              Sid: 'AllowRead',
+              Effect: 'Allow',
+              Action: ['s3:GetObject'],
+              Resource: 'arn:aws:s3:::docs-bucket/*',
+            },
+            {
+              Sid: 'DenyInsecureTransport',
+              Effect: 'Deny',
+              Principal: '*',
+              Action: 's3:*',
+              Resource: '*',
+              Condition: { Bool: { 'aws:SecureTransport': 'false' } },
+            },
+          ],
+        },
+        null,
+        2
+      );
+      const iamBenign = extractGraphPatchFromDiff([
+        { path: 'infra/iam/bucket-policy.json', content: iamAllowPlusDeny },
+      ]);
+      expect(iamBenign.patch.addNodes).toBeUndefined();
+      expect(iamBenign.patch.addEdges).toBeUndefined();
+
+      // 4. Docker Compose: per-service IDs (web port + worker secret don't collide) & benign env vars ignored
+      const composeMulti = [
+        'services:',
+        '  web:',
+        '    image: nginx',
+        '    ports:',
+        '      - "8080:8080"',
+        '    environment:',
+        '      NEXT_PUBLIC_ANON_KEY: public-key',
+        '      MAX_TOKENS: 4096',
+        '  worker:',
+        '    image: worker',
+        '    secrets:',
+        '      - prod_db_secret',
+      ].join('\n');
+      const composeRes = computeAttackPathDeltaFromDiff({ nodes: [], edges: [] }, [
+        { path: 'docker-compose.yml', content: composeMulti },
+      ]);
+      expect(composeRes.extracted.patch.addNodes?.some((n) => n.id === 'service:compose:web')).toBe(
+        true
+      );
+      expect(
+        composeRes.extracted.patch.addNodes?.some((n) => n.id === 'service:compose:worker')
+      ).toBe(true);
+      expect(composeRes.report.newPaths).toHaveLength(0);
+      expect(
+        composeRes.report.newToxicCombinations.some(
+          (t) => t.ruleId === 'public-unauth-to-crown-jewel'
+        )
+      ).toBe(false);
+
+      // 5. GitHub Actions: GITHUB_TOKEN excluded on issue_comment; inline `on: [pull_request_target]` detected
+      const ghaGithubTokenOnly = [
+        'name: Comment Bot',
+        'on:',
+        '  issue_comment:',
+        '    types: [created]',
+        'permissions: {}',
+        'jobs:',
+        '  reply:',
+        '    runs-on: ubuntu-latest',
+        '    steps:',
+        '      - run: echo ok',
+        '        env:',
+        '          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}',
+      ].join('\n');
+      const ghaTokenRes = computeAttackPathDeltaFromDiff({ nodes: [], edges: [] }, [
+        { path: '.github/workflows/comment-bot.yml', content: ghaGithubTokenOnly },
+      ]);
+      expect(
+        ghaTokenRes.report.newToxicCombinations.some(
+          (t) => t.ruleId === 'ci-untrusted-trigger-to-prod-secret'
+        )
+      ).toBe(false);
+
+      const ghaInlineList = [
+        'name: Inline PR Target',
+        'on: [pull_request_target]',
+        'jobs:',
+        '  deploy:',
+        '    runs-on: ubuntu-latest',
+        '    steps:',
+        '      - run: ./deploy.sh',
+        '        env:',
+        '          STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}',
+      ].join('\n');
+      const ghaInlineRes = computeAttackPathDeltaFromDiff({ nodes: [], edges: [] }, [
+        { path: '.github/workflows/inline.yml', content: ghaInlineList },
+      ]);
+      expect(ghaInlineRes.report.verdict).toBe('block');
+      expect(
+        ghaInlineRes.report.newToxicCombinations.some(
+          (t) => t.ruleId === 'ci-untrusted-trigger-to-prod-secret'
+        )
+      ).toBe(true);
+
+      // 6. supabase/config.toml: line 185+ hunk + quoted `[functions."billing-export"]` attributed accurately
+      const tomlHighLineDiff = [
+        'diff --git a/supabase/config.toml b/supabase/config.toml',
+        '--- a/supabase/config.toml',
+        '+++ b/supabase/config.toml',
+        '@@ -183,5 +183,6 @@',
+        ' [functions."billing-export"]',
+        '+verify_jwt = false',
+        ' ',
+        ' [functions.health]',
+        ' verify_jwt = true',
+      ].join('\n');
+      const tomlExtracted = extractGraphPatchFromDiff(tomlHighLineDiff);
+      expect(
+        tomlExtracted.patch.addNodes?.some((n) => n.id === 'route:supabase-fn:billing-export')
+      ).toBe(true);
+      expect(tomlExtracted.patch.addNodes?.some((n) => n.id === 'route:supabase-fn:health')).toBe(
+        false
+      );
+
+      // 7. Supabase SQL: TO service_role ignored, TO authenticated is NOT unauth internet,
+      // per-statement tables extracted, and GRANT ON ALL TABLES never extracts "ALL"
+      const sqlMixed = [
+        '-- CREATE POLICY fake ON public.billing_accounts FOR SELECT TO anon USING (true);',
+        'CREATE TABLE public.notes (id uuid primary key);',
+        'CREATE POLICY svc_only ON public.billing_accounts FOR ALL TO service_role USING (true);',
+        'CREATE POLICY auth_only ON public.user_profiles FOR SELECT TO authenticated USING (true);',
+        'CREATE POLICY anon_open ON public.api_keys FOR SELECT TO anon USING (true);',
+        'GRANT SELECT ON ALL TABLES IN SCHEMA public TO anon;',
+      ].join('\n');
+      const sqlRes = computeAttackPathDeltaFromDiff({ nodes: [], edges: [] }, [
+        { path: 'supabase/migrations/20261220_mixed.sql', content: sqlMixed },
+      ]);
+      const sqlNodeIds = (sqlRes.extracted.patch.addNodes ?? []).map((n) => n.id);
+      expect(sqlNodeIds).not.toContain('datastore:sql:notes');
+      expect(sqlNodeIds).not.toContain('datastore:sql:billing_accounts');
+      expect(sqlNodeIds).not.toContain('datastore:sql:all');
+      expect(sqlNodeIds).toContain('datastore:sql:api_keys');
+      expect(sqlNodeIds).toContain('datastore:sql:schema-public-tables');
+      // user_profiles (TO authenticated) must NOT be unauthenticated Internet / toxic!
+      const userProfilesNode = sqlRes.extracted.patch.addNodes?.find(
+        (n) => n.id === 'datastore:sql:user_profiles'
+      );
+      expect(userProfilesNode?.attrs.authRequired).toBe(true);
+      expect(userProfilesNode?.attrs.internetExposed).toBe(false);
+      expect(
+        sqlRes.report.newToxicCombinations.some((t) =>
+          t.nodeIds.includes('datastore:sql:user_profiles')
+        )
+      ).toBe(false);
+
+      // 8. Route auth: deleted file ignored, requireAuth -> requireAdmin ignored, per-hunk removal caught!
+      const routeDiff = [
+        'diff --git a/src/routes/deleted.ts b/src/routes/deleted.ts',
+        'deleted file mode 100644',
+        '--- a/src/routes/deleted.ts',
+        '+++ /dev/null',
+        '@@ -1,2 +0,0 @@',
+        '-app.get("/old", requireAuth, handler);',
+        'diff --git a/src/routes/strengthened.ts b/src/routes/strengthened.ts',
+        '--- a/src/routes/strengthened.ts',
+        '+++ b/src/routes/strengthened.ts',
+        '@@ -1,3 +1,3 @@',
+        '-app.post("/admin/export", requireAuth, exportHandler);',
+        '+app.post("/admin/export", requireAdmin, exportHandler);',
+        'diff --git a/src/routes/mixed.ts b/src/routes/mixed.ts',
+        '--- a/src/routes/mixed.ts',
+        '+++ b/src/routes/mixed.ts',
+        '@@ -5,3 +5,3 @@',
+        '-app.get("/api/billing", requireAuth, billingHandler);',
+        '+app.get("/api/billing", billingHandler);',
+        '@@ -40,3 +40,3 @@',
+        '-app.get("/api/reports", reportsHandler);',
+        '+app.get("/api/reports", requireAuth, reportsHandler);',
+      ].join('\n');
+      const routeExtracted = extractGraphPatchFromDiff(routeDiff);
+      const routeNodeIds = (routeExtracted.patch.addNodes ?? []).map((n) => n.id);
+      expect(routeNodeIds).not.toContain('route:app:deleted');
+      expect(routeNodeIds).not.toContain('route:app:strengthened');
+      expect(routeNodeIds).toContain('route:app:mixed');
+    });
   });
 });

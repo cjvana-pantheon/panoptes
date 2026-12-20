@@ -25,6 +25,19 @@ export interface NormalizedGateFinding {
   message: string;
   remediation?: string;
   dedupKey?: string;
+  codeFlows?: Array<{
+    threadFlows: Array<{
+      locations: Array<{
+        location: {
+          message: { text: string };
+          physicalLocation: {
+            artifactLocation: { uri: string };
+            region: { startLine: number };
+          };
+        };
+      }>;
+    }>;
+  }>;
 }
 
 export interface RedactedSecretSummary {
@@ -84,6 +97,19 @@ export interface SarifDocument {
       partialFingerprints: {
         primaryLocationLineHash: string;
       };
+      codeFlows?: Array<{
+        threadFlows: Array<{
+          locations: Array<{
+            location: {
+              message: { text: string };
+              physicalLocation: {
+                artifactLocation: { uri: string };
+                region: { startLine: number };
+              };
+            };
+          }>;
+        }>;
+      }>;
       properties: {
         engine: string;
         severity: GateSeverity;

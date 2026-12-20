@@ -21,13 +21,17 @@ export const FORBIDDEN_ENV_SECRET_KEYS = Object.freeze([
   'PANOPTES_ANTHROPIC_KEY',
   'PANOPTES_OPENAI_KEY',
   'PANOPTES_GEMINI_KEY',
+  'PANOPTES_OLLAMA_KEY',
   'PANOPTES_OIDC_CLIENT_SECRET',
   'PANOPTES_MODEL_KEY_ENCRYPTION_KEY',
+  'PANOPTES_TRUSTED_PROXY_SECRET',
+  'PANOPTES_PROXY_SECRET',
+  'PANOPTES_SCANNER_GITHUB_TOKEN',
 ]);
 
 const FORBIDDEN_ENV_SECRET_KEY_SET = new Set(FORBIDDEN_ENV_SECRET_KEYS);
 
-const ENV_FILES_TO_CHECK = Object.freeze(['.env', 'worker.env', 'scanner.env']);
+const ENV_FILES_TO_CHECK = Object.freeze(['.env', 'worker.env', 'scanner.env', 'autoupdate.env']);
 
 const COMPOSE_BASE_CANDIDATES = Object.freeze(['docker-compose.yml', 'compose.yaml']);
 const COMPOSE_AUTO_OVERLAYS = Object.freeze([
@@ -52,6 +56,7 @@ export const SUBCOMMAND_SCRIPTS = Object.freeze({
   restore: 'restore.mjs',
   demo: 'demo-seed.mjs',
   sarif: 'panoptes-sarif-gate.mjs',
+  scan: 'panoptes-scan.mjs',
   dogfood: 'panoptes-dogfood.mjs',
 });
 
@@ -59,6 +64,9 @@ const PORT_RE = /^[1-9][0-9]{0,4}$/;
 const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const ENV_PORT_LINE_RE =
   /^(?:export[ \t]+)?PANOPTES_PORT[ \t]*=[ \t]*["']?([1-9][0-9]{0,4})["']?[ \t]*(?:#[^\r\n]*)?$/;
+const ENV_BIND_LINE_RE =
+  /^(?:export[ \t]+)?(PANOPTES_BIND_ADDRESS|PANOPTES_BIND)[ \t]*=[ \t]*["']?([^"'\s#]+)["']?[ \t]*(?:#[^\r\n]*)?$/;
+const SAFE_BIND_HOST_RE = /^(\[[0-9A-Fa-f:.]{2,64}\]|[0-9A-Fa-f:.]{2,64}|[A-Za-z0-9.-]{1,253})$/;
 const ENV_COMPOSE_LINE_RE =
   /^(?:export[ \t]+)?COMPOSE_FILE[ \t]*=[ \t]*["']?([A-Za-z0-9._:/,-]+)["']?[ \t]*(?:#[^\r\n]*)?$/;
 const SAFE_COMPOSE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.ya?ml$/;
@@ -122,6 +130,7 @@ export function usageText() {
     '  backup [args...]        Create a verified logical database backup archive',
     '  restore [args...]       Restore a backup archive into a new staging database',
     '  demo [args...]          Seed synthetic Northwind Ledger demo fixtures (requires PANOPTES_DEMO_SEED=true)',
+    '  scan [args...]          Run Panoptes novel deterministic scanners (agent-guard, auth-parity, intent-drift, attack-delta, hndl-pqc)',
     '  sarif [args...]         Run the SARIF 2.1.0 normalizer, secret redactor, and PR severity gate',
     '  dogfood [args...]       Run the surface-first defensive security dogfooding & coverage ledger CLI',
     '',
@@ -259,6 +268,41 @@ export function extractSafePortFromEnv(content) {
 }
 
 /**
+ * Normalizes a PANOPTES_BIND_ADDRESS / PANOPTES_BIND host for client health probes.
+ * Maps wildcard listeners (0.0.0.0 / ::) to 127.0.0.1 and brackets bare IPv6 literals.
+ */
+function normalizeBindHostForProbe(raw) {
+  const value = String(raw ?? '').trim();
+  if (!value || !SAFE_BIND_HOST_RE.test(value)) return null;
+  const unbracketed = value.startsWith('[') && value.endsWith(']') ? value.slice(1, -1) : value;
+  if (unbracketed === '0.0.0.0' || unbracketed === '::' || unbracketed === '0:0:0:0:0:0:0:0') {
+    return '127.0.0.1';
+  }
+  if (unbracketed.includes(':')) {
+    return `[${unbracketed}]`;
+  }
+  return unbracketed;
+}
+
+/**
+ * Extracts only a safe PANOPTES_BIND_ADDRESS or PANOPTES_BIND host from a dotenv document.
+ * PANOPTES_BIND_ADDRESS takes precedence over PANOPTES_BIND when both appear.
+ */
+export function extractSafeBindHostFromEnv(content) {
+  let bindAddress = null;
+  let bindFallback = null;
+  for (const rawLine of String(content ?? '').split(/\r?\n/)) {
+    const match = ENV_BIND_LINE_RE.exec(rawLine.trim());
+    if (!match || !match[1] || !match[2]) continue;
+    const normalized = normalizeBindHostForProbe(match[2]);
+    if (!normalized) continue;
+    if (match[1] === 'PANOPTES_BIND_ADDRESS') bindAddress = normalized;
+    else bindFallback = normalized;
+  }
+  return bindAddress ?? bindFallback;
+}
+
+/**
  * Extracts only safe Compose filenames from a COMPOSE_FILE assignment in a dotenv document.
  */
 function extractSafeComposeFilesFromEnv(content) {
@@ -297,6 +341,7 @@ function inspectEnvFileSafe(filePath) {
       mode: st.mode & 0o777,
       keys: extractEnvKeyNames(content),
       port: extractSafePortFromEnv(content),
+      bindHost: extractSafeBindHostFromEnv(content),
       composeFile: extractSafeComposeFilesFromEnv(content),
     };
   } catch (error) {
@@ -637,7 +682,9 @@ function checkDirectoryAndPermissions(installDir, dirListing, envInspections, pl
     }
     const mode = statRes.stat.mode & 0o777;
     if ((mode & 0o077) !== 0 || (mode & 0o111) !== 0 || (mode !== 0o400 && mode !== 0o600)) {
-      failures.push(`${entry.name} has mode ${formatOctalMode(mode)}; expected 0400 or 0600.`);
+      failures.push(`${entry.name} has mode ${formatOctalMode(mode)}; expected 0400.`);
+    } else if (mode !== 0o400) {
+      warnings.push(`${entry.name} has mode ${formatOctalMode(mode)}; expected 0400.`);
     }
   }
 
@@ -673,7 +720,11 @@ function checkDirectoryAndPermissions(installDir, dirListing, envInspections, pl
           const mode = stRes.stat.mode & 0o777;
           if ((mode & 0o077) !== 0 || (mode & 0o111) !== 0 || (mode !== 0o400 && mode !== 0o600)) {
             failures.push(
-              `secrets/${entry.name} has mode ${formatOctalMode(mode)}; expected 0400 or 0600.`
+              `secrets/${entry.name} has mode ${formatOctalMode(mode)}; expected 0400.`
+            );
+          } else if (mode !== 0o400) {
+            warnings.push(
+              `secrets/${entry.name} has mode ${formatOctalMode(mode)}; expected 0400.`
             );
           }
         }
@@ -707,7 +758,8 @@ function checkDirectoryAndPermissions(installDir, dirListing, envInspections, pl
       label: 'File permissions',
       status: 'warn',
       summary: warnings.join(' '),
-      remediation: 'Run chmod 0600 on .env, worker.env, and scanner.env.',
+      remediation:
+        'Run chmod 0400 on files under secrets/ (and *.private) and chmod 0600 on .env, worker.env, scanner.env, and autoupdate.env.',
       details: {
         installDir,
         checkedEnvFiles,
@@ -777,7 +829,7 @@ function checkSecretHygiene(envInspections) {
       label: 'Secret hygiene',
       status: 'not_run',
       summary:
-        'No .env, worker.env, or scanner.env files were readable; key-name scan did not run.',
+        'No .env, worker.env, scanner.env, or autoupdate.env files were readable; key-name scan did not run.',
       details: { scannedFiles, totalKeys, violations },
     };
   }
@@ -1061,19 +1113,28 @@ function summarizeChecks(checks) {
   };
 }
 
-function resolveHealthUrlForRun(explicitHealthUrl, env, envFilePort) {
+function resolveHealthUrlForRun(explicitHealthUrl, env, envFilePort, envFileBindHost = null) {
   if (explicitHealthUrl) {
     return validateHealthUrl(explicitHealthUrl, '--health-url');
   }
   if (env.PANOPTES_HEALTH_URL && env.PANOPTES_HEALTH_URL.trim()) {
     return validateHealthUrl(env.PANOPTES_HEALTH_URL.trim(), 'PANOPTES_HEALTH_URL');
   }
+  const rawEnvBind =
+    (env.PANOPTES_BIND_ADDRESS && env.PANOPTES_BIND_ADDRESS.trim()) ||
+    (env.PANOPTES_BIND && env.PANOPTES_BIND.trim()) ||
+    '';
+  const bindHost =
+    (rawEnvBind ? normalizeBindHostForProbe(rawEnvBind) : null) ?? envFileBindHost ?? '127.0.0.1';
   if (env.PANOPTES_PORT && env.PANOPTES_PORT.trim()) {
     const port = validatePort(env.PANOPTES_PORT, 'PANOPTES_PORT');
-    return `http://127.0.0.1:${port}/healthz`;
+    return validateHealthUrl(`http://${bindHost}:${port}/healthz`, 'PANOPTES_BIND_ADDRESS');
   }
   if (typeof envFilePort === 'number') {
-    return `http://127.0.0.1:${envFilePort}/healthz`;
+    return validateHealthUrl(`http://${bindHost}:${envFilePort}/healthz`, 'PANOPTES_BIND_ADDRESS');
+  }
+  if (bindHost !== '127.0.0.1') {
+    return validateHealthUrl(`http://${bindHost}:${DEFAULT_PORT}/healthz`, 'PANOPTES_BIND_ADDRESS');
   }
   return DEFAULT_HEALTH_URL;
 }
@@ -1096,8 +1157,9 @@ export async function runDoctor(options = {}, deps = {}) {
 
   const dotenvInfo = envInspections.get('.env');
   const dotenvPort = dotenvInfo?.port ?? null;
+  const dotenvBindHost = dotenvInfo?.bindHost ?? null;
   const configuredCompose = env.COMPOSE_FILE || dotenvInfo?.composeFile || '';
-  const healthUrl = resolveHealthUrlForRun(options.healthUrl, env, dotenvPort);
+  const healthUrl = resolveHealthUrlForRun(options.healthUrl, env, dotenvPort, dotenvBindHost);
   const composeDiscovery = dirListing.ok
     ? discoverComposeFilesFromEntries(dirListing.entries, configuredCompose)
     : { files: [], missing: [] };
@@ -1269,7 +1331,12 @@ export async function runStatus(options = {}, deps = {}) {
   const dotenvInfo = dirListing.ok
     ? inspectEnvFileSafe(join(installDir, '.env'))
     : { present: false };
-  const healthUrl = resolveHealthUrlForRun(options.healthUrl, env, dotenvInfo.port ?? null);
+  const healthUrl = resolveHealthUrlForRun(
+    options.healthUrl,
+    env,
+    dotenvInfo.port ?? null,
+    dotenvInfo.bindHost ?? null
+  );
   const configuredCompose = env.COMPOSE_FILE || dotenvInfo.composeFile || '';
   const composeDiscovery = dirListing.ok
     ? discoverComposeFilesFromEntries(dirListing.entries, configuredCompose)

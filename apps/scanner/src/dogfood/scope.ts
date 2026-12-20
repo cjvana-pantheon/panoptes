@@ -1,6 +1,6 @@
 // Deterministic scope matcher for hostnames, explicit host:port (rejecting
-// mismatched ports), path prefixes, IPv4/IPv6 CIDRs, and repo-relative file
-// globs using linear segment dynamic programming (zero ReDoS).
+// mismatched ports), origin- and scheme-bound path prefixes, IPv4/IPv6 CIDRs,
+// and repo-relative file globs using linear segment dynamic programming (zero ReDoS).
 //
 // Strictly pure string/BigInt logic with zero network or DNS calls.
 
@@ -8,10 +8,13 @@ import { createHash } from 'node:crypto';
 import {
   DogfoodValidationError,
   type DogfoodEngagement,
+  type ScopeCheckFailureCode,
   type ScopeEntry,
   type ScopeEntryKind,
   type ScopeRefusal,
+  assertNoSecretLeak,
   isScopeEntryKind,
+  sanitizeRefusalText,
 } from './types.js';
 
 const MAX_PATTERN_LENGTH = 512;
@@ -24,9 +27,13 @@ const IPV6_GROUP_RE = /^[0-9a-fA-F]{1,4}$/;
 const HOST_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const PORT_RE = /^[1-9][0-9]{0,4}$/;
 
+export const HTTP_SCHEME_RE = /^https?:\/\//i;
+export const ANY_URI_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
+
 export interface ScopeCheckResult {
   readonly allowed: boolean;
   readonly matchedEntry?: ScopeEntry;
+  readonly code?: ScopeCheckFailureCode;
   readonly reason: string;
 }
 
@@ -105,6 +112,48 @@ export function parseIpv6(raw: string): bigint | null {
   return value;
 }
 
+/**
+ * Formats a 128-bit IPv6 integer into canonical RFC 5952 lowercase text.
+ */
+export function formatIpv6(value: bigint): string {
+  const groups: number[] = new Array<number>(8).fill(0);
+  for (let i = 7; i >= 0; i -= 1) {
+    groups[i] = Number((value >> BigInt((7 - i) * 16)) & 0xffffn);
+  }
+
+  let bestStart = -1;
+  let bestLen = 0;
+  let runStart = -1;
+  let runLen = 0;
+  for (let i = 0; i < 8; i += 1) {
+    if (groups[i] === 0) {
+      if (runStart === -1) runStart = i;
+      runLen += 1;
+      if (runLen > bestLen) {
+        bestStart = runStart;
+        bestLen = runLen;
+      }
+    } else {
+      runStart = -1;
+      runLen = 0;
+    }
+  }
+
+  if (bestLen < 2) {
+    return groups.map((g) => g.toString(16)).join(':');
+  }
+
+  const left = groups
+    .slice(0, bestStart)
+    .map((g) => g.toString(16))
+    .join(':');
+  const right = groups
+    .slice(bestStart + bestLen)
+    .map((g) => g.toString(16))
+    .join(':');
+  return `${left}::${right}`;
+}
+
 export interface ParsedCidr {
   readonly family: 4 | 6;
   readonly network: bigint;
@@ -137,10 +186,78 @@ export function parseCidr(raw: string): ParsedCidr | null {
       family: 6,
       network: masked,
       prefix,
-      normalized: `${addrStr.toLowerCase()}/${prefix}`,
+      normalized: `${formatIpv6(v6)}/${prefix}`,
     };
   }
   return null;
+}
+
+// Prohibited link-local & cloud instance metadata IP ranges (SSRF / IMDS protection).
+const PROHIBITED_CIDRS: readonly ParsedCidr[] = Object.freeze(
+  [
+    parseCidr('169.254.0.0/16'), // IPv4 link-local & AWS/GCP/Azure metadata (169.254.169.254)
+    parseCidr('fe80::/10'), // IPv6 link-local
+    parseCidr('fd00:ec2::254/128'), // AWS IMDSv2 IPv6 endpoint
+    parseCidr('::ffff:169.254.0.0/112'), // IPv4-mapped IPv6 link-local / metadata
+  ].filter((c): c is ParsedCidr => c !== null)
+);
+
+function cidrsOverlap(a: ParsedCidr, b: ParsedCidr): boolean {
+  if (a.family !== b.family) return false;
+  const bits = a.family === 4 ? 32 : 128;
+  const minPrefix = Math.min(a.prefix, b.prefix);
+  if (minPrefix === 0) return true;
+  const shift = BigInt(bits - minPrefix);
+  return a.network >> shift === b.network >> shift;
+}
+
+function isProhibitedScopeIp(ipCandidate: string): boolean {
+  const cleaned =
+    ipCandidate.startsWith('[') && ipCandidate.endsWith(']')
+      ? ipCandidate.slice(1, -1)
+      : ipCandidate;
+  const v4 = parseIpv4(cleaned);
+  if (v4 !== null) {
+    const single: ParsedCidr = { family: 4, network: v4, prefix: 32, normalized: `${cleaned}/32` };
+    return PROHIBITED_CIDRS.some((blocked) => cidrsOverlap(single, blocked));
+  }
+  const v6 = parseIpv6(cleaned);
+  if (v6 !== null) {
+    const single: ParsedCidr = {
+      family: 6,
+      network: v6,
+      prefix: 128,
+      normalized: `${formatIpv6(v6)}/128`,
+    };
+    return PROHIBITED_CIDRS.some((blocked) => cidrsOverlap(single, blocked));
+  }
+  return false;
+}
+
+function assertAllowedScopeCidr(parsed: ParsedCidr, raw: string): void {
+  if (parsed.prefix === 0) {
+    throw new DogfoodValidationError(
+      'INVALID_SCOPE',
+      `Refused catch-all /0 CIDR scope '${raw}'. Narrow the network scope to an explicit owned range.`
+    );
+  }
+  for (const blocked of PROHIBITED_CIDRS) {
+    if (cidrsOverlap(parsed, blocked)) {
+      throw new DogfoodValidationError(
+        'INVALID_SCOPE',
+        `Refused link-local or cloud metadata CIDR scope '${raw}' (overlaps ${blocked.normalized}).`
+      );
+    }
+  }
+}
+
+function assertAllowedScopeHost(normHost: string, raw: string): void {
+  if (isProhibitedScopeIp(normHost)) {
+    throw new DogfoodValidationError(
+      'INVALID_SCOPE',
+      `Refused link-local or cloud metadata IP scope '${raw}'.`
+    );
+  }
 }
 
 export function matchCidr(cidrPattern: string, ipCandidate: string): boolean {
@@ -164,15 +281,17 @@ export function matchCidr(cidrPattern: string, ipCandidate: string): boolean {
   return addr >> shift === cidr.network >> shift;
 }
 
-function normalizeHostname(raw: string): string | null {
+export function normalizeHostname(raw: string): string | null {
   const trimmed = raw.trim().toLowerCase().replace(/\.$/, '');
   if (trimmed.length === 0 || trimmed.length > 253) return null;
   if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
     const inner = trimmed.slice(1, -1);
-    return parseIpv6(inner) !== null ? `[${inner}]` : null;
+    const v6 = parseIpv6(inner);
+    return v6 !== null ? `[${formatIpv6(v6)}]` : null;
   }
   if (parseIpv4(trimmed) !== null) return trimmed;
-  if (parseIpv6(trimmed) !== null) return `[${trimmed}]`;
+  const bareV6 = parseIpv6(trimmed);
+  if (bareV6 !== null) return `[${formatIpv6(bareV6)}]`;
 
   const wildcard = trimmed.startsWith('*.');
   const domainPart = wildcard ? trimmed.slice(2) : trimmed;
@@ -227,34 +346,74 @@ export function parseHostPort(raw: string): ParsedHostPort | null {
   return { host: normHost, port, normalized: `${normHost}:${port}` };
 }
 
-function normalizeUrlPath(rawPath: string): string | null {
+function isUnsafeDecodedSegment(value: string): boolean {
+  return (
+    hasControlChars(value) ||
+    value === '.' ||
+    value === '..' ||
+    value.includes('/') ||
+    value.includes('\\') ||
+    value.includes('?') ||
+    value.includes('#')
+  );
+}
+
+export function normalizeUrlPath(rawPath: string): string | null {
   if (!rawPath.startsWith('/') || hasControlChars(rawPath)) return null;
-  if (rawPath.includes('?') || rawPath.includes('#')) return null;
+  if (rawPath.includes('?') || rawPath.includes('#') || rawPath.includes('\\')) return null;
+
   const segments = rawPath.split('/');
   for (const seg of segments) {
     if (seg === '..' || seg === '.') return null;
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(seg);
+    } catch {
+      return null;
+    }
+    if (isUnsafeDecodedSegment(decoded)) return null;
+
+    // Detect double/nested percent-encoding bypasses (e.g. %252e%252e, %252f, %255c).
+    let current = decoded;
+    for (let pass = 0; pass < 3; pass += 1) {
+      if (!/%[0-9a-fA-F]{2}/.test(current)) break;
+      let next: string;
+      try {
+        next = decodeURIComponent(current);
+      } catch {
+        return null;
+      }
+      if (isUnsafeDecodedSegment(next)) return null;
+      if (next === current) break;
+      current = next;
+    }
+    if (/%[0-9a-fA-F]{2}/.test(current)) {
+      return null;
+    }
   }
-  if (rawPath.length > 1 && rawPath.endsWith('/')) {
-    return rawPath.replace(/\/+$/, '');
-  }
-  return rawPath;
+
+  return rawPath.replace(/\/+$/, '') || '/';
 }
 
-interface ParsedPathPrefix {
+export interface ParsedPathPrefix {
+  readonly originProtocol?: 'http:' | 'https:';
   readonly originHost?: string;
   readonly originPort?: number;
   readonly pathPrefix: string;
   readonly normalized: string;
 }
 
-function parsePathPrefixPattern(raw: string): ParsedPathPrefix | null {
+export function parsePathPrefixPattern(raw: string): ParsedPathPrefix | null {
   const trimmed = raw.trim();
   if (trimmed.length === 0 || hasControlChars(trimmed)) return null;
-  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+  if (HTTP_SCHEME_RE.test(trimmed)) {
     let parsed: URL;
     try {
       parsed = new URL(trimmed);
     } catch {
+      return null;
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       return null;
     }
     if (
@@ -267,19 +426,17 @@ function parsePathPrefixPattern(raw: string): ParsedPathPrefix | null {
     }
     const normHost = normalizeHostname(parsed.hostname);
     if (normHost === null) return null;
+    const protocol: 'http:' | 'https:' = parsed.protocol === 'https:' ? 'https:' : 'http:';
     const port =
-      parsed.port !== ''
-        ? Number.parseInt(parsed.port, 10)
-        : parsed.protocol === 'https:'
-          ? 443
-          : 80;
+      parsed.port !== '' ? Number.parseInt(parsed.port, 10) : protocol === 'https:' ? 443 : 80;
     const normPath = normalizeUrlPath(parsed.pathname || '/');
     if (normPath === null) return null;
     return {
+      originProtocol: protocol,
       originHost: normHost,
       originPort: port,
       pathPrefix: normPath,
-      normalized: `${parsed.protocol}//${normHost}:${port}${normPath}`,
+      normalized: `${protocol}//${normHost}:${port}${normPath}`,
     };
   }
   const normPath = normalizeUrlPath(trimmed);
@@ -297,11 +454,16 @@ export function matchPathPrefix(prefix: string, candidatePath: string): boolean 
 
 export function normalizeRepoRelativePath(raw: string): string | null {
   if (raw.length === 0 || raw.length > MAX_PATTERN_LENGTH || hasControlChars(raw)) return null;
-  let cleaned = raw.trim().replaceAll('\\', '/');
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || ANY_URI_SCHEME_RE.test(trimmed)) return null;
+  let cleaned = trimmed.replaceAll('\\', '/');
+  if (ANY_URI_SCHEME_RE.test(cleaned)) return null;
   while (cleaned.startsWith('./')) {
     cleaned = cleaned.slice(2);
   }
-  if (cleaned.length === 0 || cleaned.startsWith('/')) return null;
+  if (cleaned.length === 0 || cleaned.startsWith('/') || ANY_URI_SCHEME_RE.test(cleaned)) {
+    return null;
+  }
   const segments = cleaned.split('/').filter((s) => s.length > 0);
   if (segments.length === 0 || segments.length > MAX_GLOB_SEGMENTS) return null;
   for (const seg of segments) {
@@ -394,6 +556,8 @@ export function createScopeEntry(
       'Scope pattern must be a non-empty single-line string up to 512 characters.'
     );
   }
+  assertNoSecretLeak(trimmed, 'scope.pattern');
+  assertNoSecretLeak(options.note, 'scope.note');
 
   let kind: ScopeEntryKind;
   if (options.kind !== undefined) {
@@ -406,14 +570,17 @@ export function createScopeEntry(
     kind = options.kind;
   } else if (parseCidr(trimmed) !== null) {
     kind = 'cidr';
-  } else if (
-    trimmed.startsWith('http://') ||
-    trimmed.startsWith('https://') ||
-    trimmed.startsWith('/')
-  ) {
+  } else if (HTTP_SCHEME_RE.test(trimmed) || trimmed.startsWith('/')) {
     kind = 'path-prefix';
   } else if (parseHostPort(trimmed) !== null) {
     kind = 'host-port';
+  } else if (parseIpv4(trimmed) !== null || parseIpv6(trimmed) !== null) {
+    kind = 'host';
+  } else if (ANY_URI_SCHEME_RE.test(trimmed)) {
+    throw new DogfoodValidationError(
+      'INVALID_SCOPE',
+      `Unsupported URI scheme in scope pattern: ${sanitizeRefusalText(trimmed, 120)}`
+    );
   } else if (
     trimmed.includes('/') ||
     trimmed.includes('**') ||
@@ -435,6 +602,7 @@ export function createScopeEntry(
           `Invalid IPv4/IPv6 CIDR scope: ${trimmed}`
         );
       }
+      assertAllowedScopeCidr(parsed, trimmed);
       normalized = parsed.normalized;
       break;
     }
@@ -443,6 +611,7 @@ export function createScopeEntry(
       if (parsed === null) {
         throw new DogfoodValidationError('INVALID_SCOPE', `Invalid host:port scope: ${trimmed}`);
       }
+      assertAllowedScopeHost(parsed.host, trimmed);
       normalized = parsed.normalized;
       break;
     }
@@ -451,6 +620,7 @@ export function createScopeEntry(
       if (normHost === null) {
         throw new DogfoodValidationError('INVALID_SCOPE', `Invalid hostname scope: ${trimmed}`);
       }
+      assertAllowedScopeHost(normHost, trimmed);
       normalized = normHost;
       break;
     }
@@ -462,6 +632,9 @@ export function createScopeEntry(
           `Invalid path-prefix scope (use /prefix or https://host[:port]/prefix without traversal or query): ${trimmed}`
         );
       }
+      if (parsed.originHost !== undefined) {
+        assertAllowedScopeHost(parsed.originHost, trimmed);
+      }
       normalized = parsed.normalized;
       break;
     }
@@ -470,7 +643,7 @@ export function createScopeEntry(
       if (normGlob === null) {
         throw new DogfoodValidationError(
           'INVALID_SCOPE',
-          `Invalid repo-relative file glob (no absolute paths or '..' traversal): ${trimmed}`
+          `Invalid repo-relative file glob (no absolute paths, URI schemes, or '..' traversal): ${trimmed}`
         );
       }
       normalized = normGlob;
@@ -490,45 +663,74 @@ export function createScopeEntry(
   return entry;
 }
 
-function matchNetworkEndpoint(
+export function matchNetworkEndpoint(
   host: string,
   port: number | undefined,
   path: string | undefined,
-  scope: readonly ScopeEntry[]
+  scope: readonly ScopeEntry[],
+  protocol?: 'http:' | 'https:'
 ): ScopeCheckResult {
   const normHost = normalizeHostname(host);
   if (normHost === null) {
-    return { allowed: false, reason: `Invalid target host: ${host}` };
+    return {
+      allowed: false,
+      code: 'INVALID_TARGET',
+      reason: `Invalid target host: ${sanitizeRefusalText(host, 120)}`,
+    };
   }
+  let normPath: string | undefined;
+  if (path !== undefined) {
+    const validatedPath = normalizeUrlPath(path.split('?')[0] ?? '');
+    if (validatedPath === null) {
+      return {
+        allowed: false,
+        code: 'INVALID_PATH',
+        reason: 'Target path contains invalid encoding or path traversal segments.',
+      };
+    }
+    normPath = validatedPath;
+  }
+
   const bareIp =
     normHost.startsWith('[') && normHost.endsWith(']') ? normHost.slice(1, -1) : normHost;
   const isIp = parseIpv4(bareIp) !== null || parseIpv6(bareIp) !== null;
 
+  let protocolMismatchFound = false;
   let portMismatchFound = false;
   let pathMismatchFound = false;
-  let matchedNetworkEntry: ScopeEntry | undefined;
 
+  // Pass 1: Prioritize origin-bound path-prefix rules BEFORE bare host/host-port/cidr rules
+  // so specific origin-bound paths are never shadowed by broader host + bare path-prefix rules.
   for (const entry of scope) {
-    if (entry.kind === 'path-prefix') {
-      const parsed = parsePathPrefixPattern(entry.pattern);
-      if (parsed !== null && parsed.originHost !== undefined) {
-        if (matchHostnamePattern(parsed.originHost, normHost)) {
-          if (port === undefined || parsed.originPort !== port) {
-            portMismatchFound = true;
-            continue;
-          }
-          if (path !== undefined && matchPathPrefix(parsed.pathPrefix, path)) {
-            return {
-              allowed: true,
-              matchedEntry: entry,
-              reason: `Matched ${entry.kind} ${entry.pattern}`,
-            };
-          }
-          pathMismatchFound = true;
-        }
-      }
+    if (entry.kind !== 'path-prefix') continue;
+    const parsed = parsePathPrefixPattern(entry.pattern);
+    if (parsed === null || parsed.originHost === undefined) continue;
+    if (!matchHostnamePattern(parsed.originHost, normHost)) continue;
+    if (
+      protocol !== undefined &&
+      parsed.originProtocol !== undefined &&
+      parsed.originProtocol !== protocol
+    ) {
+      protocolMismatchFound = true;
       continue;
     }
+    if (port === undefined || parsed.originPort !== port) {
+      portMismatchFound = true;
+      continue;
+    }
+    if (normPath !== undefined && matchPathPrefix(parsed.pathPrefix, normPath)) {
+      return {
+        allowed: true,
+        matchedEntry: entry,
+        reason: `Matched ${entry.kind} ${entry.pattern}`,
+      };
+    }
+    pathMismatchFound = true;
+  }
+
+  // Pass 2: Evaluate host-port, host, and CIDR rules.
+  let matchedNetworkEntry: ScopeEntry | undefined;
+  for (const entry of scope) {
     if (entry.kind === 'host-port') {
       const hp = parseHostPort(entry.pattern);
       if (hp !== null && matchHostnamePattern(hp.host, normHost)) {
@@ -558,12 +760,13 @@ function matchNetworkEndpoint(
   if (matchedNetworkEntry !== undefined) {
     // If bare path-prefix scopes also exist and target carries a path, enforce path-prefix match too.
     const barePrefixes = scope.filter((e) => e.kind === 'path-prefix' && e.pattern.startsWith('/'));
-    if (path !== undefined && barePrefixes.length > 0) {
-      const pathMatch = barePrefixes.find((e) => matchPathPrefix(e.pattern, path));
+    if (normPath !== undefined && barePrefixes.length > 0) {
+      const pathMatch = barePrefixes.find((e) => matchPathPrefix(e.pattern, normPath));
       if (pathMatch === undefined) {
         return {
           allowed: false,
-          reason: `Path '${path}' does not match any configured path-prefix scope.`,
+          code: 'PATH_OUT_OF_SCOPE',
+          reason: `Path '${sanitizeRefusalText(normPath, 160)}' does not match any configured path-prefix scope.`,
         };
       }
     }
@@ -574,20 +777,30 @@ function matchNetworkEndpoint(
     };
   }
 
-  if (portMismatchFound) {
-    return {
-      allowed: false,
-      reason: `Port mismatch for host '${normHost}' (target port: ${port ?? 'unspecified'}).`,
-    };
-  }
   if (pathMismatchFound) {
     return {
       allowed: false,
-      reason: `Path '${path ?? '/'}' on '${normHost}:${port ?? 'default'}' is outside scoped path prefixes.`,
+      code: 'PATH_OUT_OF_SCOPE',
+      reason: `Path '${sanitizeRefusalText(normPath ?? '/', 160)}' on '${normHost}:${port ?? 'default'}' is outside scoped path prefixes.`,
+    };
+  }
+  if (portMismatchFound) {
+    return {
+      allowed: false,
+      code: 'PORT_MISMATCH',
+      reason: `Port mismatch for host '${normHost}' (target port: ${port ?? 'unspecified'}).`,
+    };
+  }
+  if (protocolMismatchFound) {
+    return {
+      allowed: false,
+      code: 'PROTOCOL_MISMATCH',
+      reason: `Protocol mismatch for host '${normHost}' (target protocol: ${protocol ?? 'unspecified'}).`,
     };
   }
   return {
     allowed: false,
+    code: 'HOST_OUT_OF_SCOPE',
     reason: `Target host '${normHost}${port !== undefined ? `:${port}` : ''}' is outside configured scope.`,
   };
 }
@@ -595,63 +808,120 @@ function matchNetworkEndpoint(
 export function checkFileInScope(filePath: string, scope: readonly ScopeEntry[]): ScopeCheckResult {
   const norm = normalizeRepoRelativePath(filePath);
   if (norm === null) {
-    return { allowed: false, reason: `Invalid repo-relative file path: ${filePath}` };
+    return {
+      allowed: false,
+      code: 'INVALID_TARGET',
+      reason: `Invalid repo-relative file path: ${sanitizeRefusalText(filePath, 160)}`,
+    };
   }
   const globEntries = scope.filter((e) => e.kind === 'glob');
   if (globEntries.length === 0) {
-    return { allowed: false, reason: 'No file glob scope rules configured.' };
+    return {
+      allowed: false,
+      code: 'NO_GLOB_SCOPE',
+      reason: 'No file glob scope rules configured.',
+    };
   }
   for (const entry of globEntries) {
     if (matchFileGlob(entry.pattern, norm)) {
       return { allowed: true, matchedEntry: entry, reason: `Matched glob ${entry.pattern}` };
     }
   }
-  return { allowed: false, reason: `File '${norm}' does not match any configured scope glob.` };
+  return {
+    allowed: false,
+    code: 'FILE_OUT_OF_SCOPE',
+    reason: `File '${sanitizeRefusalText(norm, 160)}' does not match any configured scope glob.`,
+  };
 }
 
 export function checkUrlInScope(rawUrl: string, scope: readonly ScopeEntry[]): ScopeCheckResult {
   if (scope.length === 0) {
-    return { allowed: false, reason: 'Scope is empty; add at least one scope rule first.' };
+    return {
+      allowed: false,
+      code: 'EMPTY_SCOPE',
+      reason: 'Scope is empty; add at least one scope rule first.',
+    };
   }
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
   } catch {
-    return { allowed: false, reason: `Invalid URL target: ${rawUrl}` };
+    return {
+      allowed: false,
+      code: 'INVALID_TARGET',
+      reason: `Invalid URL target: ${sanitizeRefusalText(rawUrl, 160)}`,
+    };
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    return { allowed: false, reason: `Unsupported URL scheme '${parsed.protocol}'.` };
+    return {
+      allowed: false,
+      code: 'UNSUPPORTED_SCHEME',
+      reason: `Unsupported URL scheme '${parsed.protocol}'.`,
+    };
   }
   if (parsed.username !== '' || parsed.password !== '') {
-    return { allowed: false, reason: 'URL targets must not contain embedded credentials.' };
+    return {
+      allowed: false,
+      code: 'EMBEDDED_CREDENTIALS',
+      reason: 'URL targets must not contain embedded credentials.',
+    };
   }
+  const normPath = normalizeUrlPath(parsed.pathname || '/');
+  if (normPath === null) {
+    return {
+      allowed: false,
+      code: 'INVALID_PATH',
+      reason: 'URL path contains invalid encoding or path traversal segments.',
+    };
+  }
+  const protocol: 'http:' | 'https:' = parsed.protocol === 'https:' ? 'https:' : 'http:';
   const port =
-    parsed.port !== '' ? Number.parseInt(parsed.port, 10) : parsed.protocol === 'https:' ? 443 : 80;
-  return matchNetworkEndpoint(parsed.hostname, port, parsed.pathname || '/', scope);
+    parsed.port !== '' ? Number.parseInt(parsed.port, 10) : protocol === 'https:' ? 443 : 80;
+  return matchNetworkEndpoint(parsed.hostname, port, normPath, scope, protocol);
 }
 
 export function checkTargetInScope(target: string, scope: readonly ScopeEntry[]): ScopeCheckResult {
   const trimmed = target.trim();
   if (trimmed.length === 0 || hasControlChars(trimmed)) {
-    return { allowed: false, reason: 'Target must be a non-empty single-line string.' };
+    return {
+      allowed: false,
+      code: 'INVALID_TARGET',
+      reason: 'Target must be a non-empty single-line string.',
+    };
   }
   if (scope.length === 0) {
-    return { allowed: false, reason: 'Scope is empty; add at least one scope rule first.' };
+    return {
+      allowed: false,
+      code: 'EMPTY_SCOPE',
+      reason: 'Scope is empty; add at least one scope rule first.',
+    };
   }
 
-  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+  if (HTTP_SCHEME_RE.test(trimmed)) {
     return checkUrlInScope(trimmed, scope);
   }
 
   if (trimmed.startsWith('/')) {
+    const normPath = normalizeUrlPath(trimmed.split('?')[0] ?? '');
+    if (normPath === null) {
+      return {
+        allowed: false,
+        code: 'INVALID_PATH',
+        reason: 'Target path contains invalid encoding or path traversal segments.',
+      };
+    }
     const prefixEntries = scope.filter(
       (e) => e.kind === 'path-prefix' && e.pattern.startsWith('/')
     );
     if (prefixEntries.length === 0) {
-      return { allowed: false, reason: `No bare path-prefix scope matches '${trimmed}'.` };
+      return {
+        allowed: false,
+        code: 'PATH_OUT_OF_SCOPE',
+        reason: `No bare path-prefix scope matches '${sanitizeRefusalText(normPath, 160)}'.`,
+      };
     }
     for (const entry of prefixEntries) {
-      if (matchPathPrefix(entry.pattern, trimmed)) {
+      if (matchPathPrefix(entry.pattern, normPath)) {
         return {
           allowed: true,
           matchedEntry: entry,
@@ -661,7 +931,8 @@ export function checkTargetInScope(target: string, scope: readonly ScopeEntry[])
     }
     return {
       allowed: false,
-      reason: `Path '${trimmed}' is outside configured path-prefix scopes.`,
+      code: 'PATH_OUT_OF_SCOPE',
+      reason: `Path '${sanitizeRefusalText(normPath, 160)}' is outside configured path-prefix scopes.`,
     };
   }
 
@@ -672,6 +943,17 @@ export function checkTargetInScope(target: string, scope: readonly ScopeEntry[])
 
   if (parseIpv4(trimmed) !== null || parseIpv6(trimmed) !== null) {
     return matchNetworkEndpoint(trimmed, undefined, undefined, scope);
+  }
+
+  // Reject any non-HTTP URI scheme (e.g. file://, ftp://, data:, javascript:) so it can never
+  // fall through to repo-relative file glob matching.
+  if (ANY_URI_SCHEME_RE.test(trimmed)) {
+    const scheme = trimmed.slice(0, trimmed.indexOf(':') + 1).toLowerCase();
+    return {
+      allowed: false,
+      code: 'UNSUPPORTED_SCHEME',
+      reason: `Unsupported URL scheme '${scheme}'.`,
+    };
   }
 
   // Distinguish repo-relative file paths (contain '/' or match configured globs) from bare hostnames.
@@ -717,11 +999,16 @@ export function recordScopeRefusal(
 ): ScopeRefusal {
   const ts = refusal.timestamp ?? new Date().toISOString();
   const inc = refusal.count ?? 1;
+  const safeSource = sanitizeRefusalText(refusal.source, 120) || 'unknown';
+  const safeTarget = sanitizeRefusalText(refusal.target, 512) || '[REDACTED]';
+  const safeReason = sanitizeRefusalText(refusal.reason, 512) || 'Outside configured scope';
+
+  assertNoSecretLeak(safeSource, 'scopeRefusal.source');
+  assertNoSecretLeak(safeTarget, 'scopeRefusal.target');
+  assertNoSecretLeak(safeReason, 'scopeRefusal.reason');
+
   const existing = engagement.scopeRefusals.find(
-    (item) =>
-      item.source === refusal.source &&
-      item.target === refusal.target &&
-      item.reason === refusal.reason
+    (item) => item.source === safeSource && item.target === safeTarget && item.reason === safeReason
   );
   if (existing !== undefined) {
     existing.count += inc;
@@ -731,9 +1018,9 @@ export function recordScopeRefusal(
   }
   const entry: ScopeRefusal = {
     timestamp: ts,
-    source: refusal.source,
-    target: refusal.target,
-    reason: refusal.reason,
+    source: safeSource,
+    target: safeTarget,
+    reason: safeReason,
     count: inc,
   };
   if (engagement.scopeRefusals.length < MAX_REFUSAL_ENTRIES) {

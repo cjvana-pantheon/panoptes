@@ -9,32 +9,34 @@
 
 import { randomBytes } from 'node:crypto';
 import {
-  chmodSync,
   closeSync,
   constants,
   existsSync,
+  fchmodSync,
   fsyncSync,
   lstatSync,
   mkdirSync,
   openSync,
-  readFileSync,
+  readSync,
   renameSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { registerHooks } from 'node:module';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, parse, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isCommand } from './entrypoint.mjs';
 
 const SCRIPTS_DIR = import.meta.dirname;
 const REPO_ROOT = resolve(SCRIPTS_DIR, '..');
-const DOGFOOD_SRC_DIR = resolve(REPO_ROOT, 'apps', 'scanner', 'src', 'dogfood');
+const SCANNER_SRC_DIR = resolve(REPO_ROOT, 'apps', 'scanner', 'src');
+const DOGFOOD_SRC_DIR = resolve(SCANNER_SRC_DIR, 'dogfood');
 const DOGFOOD_SRC_ENTRY = join(DOGFOOD_SRC_DIR, 'index.ts');
 const DOGFOOD_DIST_ENTRY = resolve(REPO_ROOT, 'apps', 'scanner', 'dist', 'bin', 'dogfood.js');
 
 const POSIX = process.platform !== 'win32';
-const DOGFOOD_SRC_URL_PREFIX = pathToFileURL(DOGFOOD_SRC_DIR).href;
+const SCANNER_SRC_URL_PREFIX = `${pathToFileURL(SCANNER_SRC_DIR).href}/`;
+const STDIN_RETRY_SLEEP = new Int32Array(new SharedArrayBuffer(4));
 
 let enginePromise = null;
 let hooksRegistered = false;
@@ -56,13 +58,13 @@ function ensureDogfoodTsHook() {
     resolve(specifier, context, nextResolve) {
       if (
         typeof context.parentURL === 'string' &&
-        context.parentURL.startsWith(DOGFOOD_SRC_URL_PREFIX) &&
-        specifier.startsWith('./') &&
+        context.parentURL.startsWith(SCANNER_SRC_URL_PREFIX) &&
+        (specifier.startsWith('./') || specifier.startsWith('../')) &&
         specifier.endsWith('.js')
       ) {
         const parentPath = fileURLToPath(context.parentURL);
         const candidateTs = resolve(dirname(parentPath), `${specifier.slice(0, -3)}.ts`);
-        if (existsSync(candidateTs)) {
+        if (candidateTs.startsWith(`${SCANNER_SRC_DIR}${sep}`) && existsSync(candidateTs)) {
           return nextResolve(pathToFileURL(candidateTs).href, context);
         }
       }
@@ -170,8 +172,14 @@ export function usageText() {
 const FORBIDDEN_CREDENTIAL_FLAGS = new Set([
   '--password',
   '--passwd',
+  '--passphrase',
   '--secret',
+  '--secrets',
   '--token',
+  '--tokens',
+  '--access-token',
+  '--refresh-token',
+  '--id-token',
   '--cookie',
   '--cookies',
   '--api-key',
@@ -179,10 +187,25 @@ const FORBIDDEN_CREDENTIAL_FLAGS = new Set([
   '--jwt',
   '--bearer',
   '--authorization',
+  '--auth-header',
   '--private-key',
   '--session',
+  '--session-id',
+  '--session-cookie',
   '--credential',
+  '--credentials',
 ]);
+
+const FORBIDDEN_CREDENTIAL_FLAG_RE =
+  /(?:pass|secret|token|cookie|credential|bearer|jwt|apikey|api[-_]?key|private[-_]?key|session|auth[-_]?header|authorization)/i;
+
+function isForbiddenCredentialFlag(flagName) {
+  if (!flagName.startsWith('-')) return false;
+  const lower = flagName.toLowerCase();
+  if (FORBIDDEN_CREDENTIAL_FLAGS.has(lower)) return true;
+  const stripped = lower.replace(/^-+/, '');
+  return stripped.length > 0 && FORBIDDEN_CREDENTIAL_FLAG_RE.test(stripped);
+}
 
 function parseFlags(args, spec) {
   const values = {};
@@ -200,10 +223,10 @@ function parseFlags(args, spec) {
     }
 
     const eqIdx = arg.indexOf('=');
-    const flagName = eqIdx > 0 && arg.startsWith('--') ? arg.slice(0, eqIdx) : arg;
+    const flagName = eqIdx > 0 && arg.startsWith('-') ? arg.slice(0, eqIdx) : arg;
     const inlineValue = eqIdx > 0 && arg.startsWith('--') ? arg.slice(eqIdx + 1) : undefined;
 
-    if (FORBIDDEN_CREDENTIAL_FLAGS.has(flagName.toLowerCase())) {
+    if (isForbiddenCredentialFlag(flagName)) {
       throw new DogfoodCliUsageError(
         `Credential flag '${flagName}' is strictly prohibited. Panoptes dogfood stores metadata only and never accepts passwords, tokens, or cookies.`
       );
@@ -241,7 +264,8 @@ function parseFlags(args, spec) {
       continue;
     }
     if (arg.startsWith('-') && arg !== '-') {
-      throw new DogfoodCliUsageError(`Unknown option '${arg}'. Run with --help for usage.`);
+      // Never echo raw arg (which may contain '=value' with a sensitive literal) to stderr.
+      throw new DogfoodCliUsageError(`Unknown option '${flagName}'. Run with --help for usage.`);
     }
     positionals.push(arg);
   }
@@ -271,19 +295,46 @@ function splitCommaList(items) {
   return out;
 }
 
+const DARWIN_ROOT_SYSTEM_LINKS = new Set(['/var', '/tmp', '/etc']);
+
+function assertNoSymlinkInOutputHierarchy(absTarget, displayPath) {
+  const { root } = parse(absTarget);
+  const rel = absTarget.slice(root.length);
+  const parts = rel.split(sep).filter((p) => p.length > 0);
+  let cur = root;
+  for (let i = 0; i < parts.length; i += 1) {
+    cur = join(cur, parts[i]);
+    const isLeaf = i === parts.length - 1;
+    // macOS maps /var -> /private/var, /tmp -> /private/tmp, /etc -> /private/etc at depth 0.
+    if (process.platform === 'darwin' && i === 0 && DARWIN_ROOT_SYSTEM_LINKS.has(cur)) {
+      continue;
+    }
+    try {
+      const stat = lstatSync(cur);
+      if (stat.isSymbolicLink()) {
+        throw new DogfoodCliUsageError(`Refused writing report through symlink: ${displayPath}`);
+      }
+      if (!isLeaf && !stat.isDirectory()) {
+        throw new DogfoodCliUsageError(
+          `Refused writing report into non-directory parent: ${displayPath}`
+        );
+      }
+    } catch (err) {
+      if (err instanceof DogfoodCliUsageError) throw err;
+      if (err instanceof Error && 'code' in err && err.code === 'ENOENT') {
+        break;
+      }
+      throw err;
+    }
+  }
+}
+
 function writeOutputFileAtomically(outPath, content) {
   const absOut = resolve(outPath);
   const parent = dirname(absOut);
+  assertNoSymlinkInOutputHierarchy(absOut, outPath);
   mkdirSync(parent, { recursive: true, mode: 0o700 });
-  try {
-    const stat = lstatSync(absOut);
-    if (stat.isSymbolicLink()) {
-      throw new DogfoodCliUsageError(`Refused writing report through symlink: ${outPath}`);
-    }
-  } catch (err) {
-    if (err instanceof DogfoodCliUsageError) throw err;
-    if (!(err instanceof Error && 'code' in err && err.code === 'ENOENT')) throw err;
-  }
+  assertNoSymlinkInOutputHierarchy(absOut, outPath);
 
   const tmpPath = join(
     parent,
@@ -294,13 +345,30 @@ function writeOutputFileAtomically(outPath, content) {
   let fd;
   try {
     fd = openSync(tmpPath, flags, 0o600);
+    if (POSIX) fchmodSync(fd, 0o600);
     writeFileSync(fd, content, 'utf8');
     fsyncSync(fd);
     closeSync(fd);
     fd = undefined;
-    if (POSIX) chmodSync(tmpPath, 0o600);
+    assertNoSymlinkInOutputHierarchy(absOut, outPath);
     renameSync(tmpPath, absOut);
-    if (POSIX) chmodSync(absOut, 0o600);
+    if (POSIX) {
+      let dirFd;
+      try {
+        dirFd = openSync(parent, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+        fsyncSync(dirFd);
+      } catch {
+        // Best-effort parent directory fsync.
+      } finally {
+        if (dirFd !== undefined) {
+          try {
+            closeSync(dirFd);
+          } catch {
+            // Ignore close error.
+          }
+        }
+      }
+    }
   } catch (err) {
     if (fd !== undefined) {
       try {
@@ -319,13 +387,53 @@ function writeOutputFileAtomically(outPath, content) {
   return absOut;
 }
 
+function readBoundedStdin(engine, maxBytes) {
+  const chunkSize = Math.min(65536, maxBytes + 1);
+  const scratch = Buffer.allocUnsafe(chunkSize);
+  const chunks = [];
+  let total = 0;
+  while (total <= maxBytes) {
+    const toRead = Math.min(chunkSize, maxBytes + 1 - total);
+    let n;
+    try {
+      n = readSync(0, scratch, 0, toRead, null);
+    } catch (err) {
+      const code = err instanceof Error && 'code' in err ? String(err.code) : '';
+      if (code === 'EAGAIN') {
+        Atomics.wait(STDIN_RETRY_SLEEP, 0, 0, 10);
+        continue;
+      }
+      throw err;
+    }
+    if (n === 0) break;
+    total += n;
+    if (total > maxBytes) {
+      throw new engine.DogfoodValidationError(
+        'FILE_TOO_LARGE',
+        `Standard input exceeds maximum allowed size (${maxBytes} bytes).`
+      );
+    }
+    chunks.push(Buffer.from(scratch.subarray(0, n)));
+  }
+  return Buffer.concat(chunks, total).toString('utf8');
+}
+
 function readInputFileOrStdin(engine, fileArg, cwd, stdinText) {
+  const maxBytes = engine.MAX_IMPORT_BYTES;
   if (fileArg === '-') {
-    if (typeof stdinText === 'string') return stdinText;
-    return readFileSync(0, 'utf8');
+    if (typeof stdinText === 'string') {
+      if (Buffer.byteLength(stdinText, 'utf8') > maxBytes) {
+        throw new engine.DogfoodValidationError(
+          'FILE_TOO_LARGE',
+          `Standard input exceeds maximum allowed size (${maxBytes} bytes).`
+        );
+      }
+      return stdinText;
+    }
+    return readBoundedStdin(engine, maxBytes);
   }
   const absPath = resolve(cwd, fileArg);
-  return engine.readRegularFileSafe(absPath, engine.MAX_IMPORT_BYTES).content;
+  return engine.readRegularFileSafe(absPath, maxBytes).content;
 }
 
 function emitResult(stdout, jsonMode, payload, textLines) {
@@ -474,29 +582,32 @@ export async function runDogfoodCli(argv = process.argv.slice(2), deps = {}) {
           const pattern = positionals[0];
           if (!pattern) throw new DogfoodCliUsageError('scope add requires a <pattern> argument.');
           const baseDir = resolve(cwd, values.dir ?? '.');
-          const engagement = engine.loadEngagement(baseDir);
+          engine.assertNoSecretLeak(pattern, 'scope.pattern');
           if (values['--note']) engine.assertNoSecretLeak(values['--note'], 'scope.note');
-          const entry = engine.createScopeEntry(pattern, {
-            kind: values['--kind'],
-            note: values['--note'],
-            now: now(),
+          const { entry, exists, totalScopeRules } = engine.withEngagementLock(baseDir, () => {
+            const engagement = engine.loadEngagement(baseDir);
+            const created = engine.createScopeEntry(pattern, {
+              kind: values['--kind'],
+              note: values['--note'],
+              now: now(),
+            });
+            const alreadyExists = engagement.scope.some((s) => s.id === created.id);
+            if (!alreadyExists) {
+              engagement.scope.push(created);
+              engagement.updatedAt = created.addedAt;
+              engine.saveEngagement(baseDir, engagement);
+            }
+            return {
+              entry: created,
+              exists: alreadyExists,
+              totalScopeRules: engagement.scope.length,
+            };
           });
-          const exists = engagement.scope.some((s) => s.id === entry.id);
-          if (!exists) {
-            engagement.scope.push(entry);
-            engagement.updatedAt = entry.addedAt;
-            engine.saveEngagement(baseDir, engagement);
-          }
-          emitResult(
-            stdout,
-            values.json === true,
-            { entry, added: !exists, totalScopeRules: engagement.scope.length },
-            [
-              exists
-                ? `Scope rule already exists: [${entry.kind}] ${entry.pattern} (${entry.id})`
-                : `Added scope rule: [${entry.kind}] ${entry.pattern} (${entry.id})`,
-            ]
-          );
+          emitResult(stdout, values.json === true, { entry, added: !exists, totalScopeRules }, [
+            exists
+              ? `Scope rule already exists: [${entry.kind}] ${entry.pattern} (${entry.id})`
+              : `Added scope rule: [${entry.kind}] ${entry.pattern} (${entry.id})`,
+          ]);
           return 0;
         }
         if (sub === 'list') {
@@ -524,19 +635,24 @@ export async function runDogfoodCli(argv = process.argv.slice(2), deps = {}) {
           const target = positionals[0];
           if (!target) throw new DogfoodCliUsageError('scope check requires a <target> argument.');
           const baseDir = resolve(cwd, values.dir ?? '.');
-          const engagement = engine.loadEngagement(baseDir);
-          const result = engine.checkTargetInScope(target, engagement.scope);
-          if (!result.allowed) {
-            engine.recordScopeRefusal(engagement, {
-              source: 'scope-check',
-              target,
-              reason: result.reason,
-              timestamp: now(),
-            });
-            engine.saveEngagement(baseDir, engagement);
-          }
-          emitResult(stdout, values.json === true, { target, ...result }, [
-            `${result.allowed ? 'ALLOW' : 'REFUSE'} ${target} -- ${result.reason}`,
+          const { result, safeTarget } = engine.withEngagementLock(baseDir, () => {
+            const engagement = engine.loadEngagement(baseDir);
+            const checked = engine.checkTargetInScope(target, engagement.scope);
+            let displayTarget = target;
+            if (!checked.allowed) {
+              const refusal = engine.recordScopeRefusal(engagement, {
+                source: 'scope-check',
+                target,
+                reason: checked.reason,
+                timestamp: now(),
+              });
+              displayTarget = refusal.target;
+              engine.saveEngagement(baseDir, engagement);
+            }
+            return { result: checked, safeTarget: displayTarget };
+          });
+          emitResult(stdout, values.json === true, { target: safeTarget, ...result }, [
+            `${result.allowed ? 'ALLOW' : 'REFUSE'} ${safeTarget} -- ${result.reason}`,
           ]);
           return result.allowed ? 0 : 1;
         }
@@ -566,23 +682,21 @@ export async function runDogfoodCli(argv = process.argv.slice(2), deps = {}) {
             );
           }
           const baseDir = resolve(cwd, values.dir ?? '.');
-          const engagement = engine.loadEngagement(baseDir);
-          const principal = engine.addPrincipal(engagement, {
-            name: values['--name'],
-            role: values['--role'],
-            tenant: values['--tenant'],
-            description: values['--description'],
-            now: now(),
+          const { principal, totalPrincipals } = engine.withEngagementLock(baseDir, () => {
+            const engagement = engine.loadEngagement(baseDir);
+            const added = engine.addPrincipal(engagement, {
+              name: values['--name'],
+              role: values['--role'],
+              tenant: values['--tenant'],
+              description: values['--description'],
+              now: now(),
+            });
+            engine.saveEngagement(baseDir, engagement);
+            return { principal: added, totalPrincipals: engagement.principals.length };
           });
-          engine.saveEngagement(baseDir, engagement);
-          emitResult(
-            stdout,
-            values.json === true,
-            { principal, totalPrincipals: engagement.principals.length },
-            [
-              `Registered principal '${principal.name}' (role=${principal.role}, tenant=${principal.tenant})`,
-            ]
-          );
+          emitResult(stdout, values.json === true, { principal, totalPrincipals }, [
+            `Registered principal '${principal.name}' (role=${principal.role}, tenant=${principal.tenant})`,
+          ]);
           return 0;
         }
         if (sub === 'list') {
@@ -612,12 +726,15 @@ export async function runDogfoodCli(argv = process.argv.slice(2), deps = {}) {
           const { values, positionals } = parseFlags(subArgs, {});
           const baseDir = resolve(cwd, values.dir ?? '.');
           const targetDir = resolve(cwd, positionals[0] ?? baseDir);
-          const engagement = engine.loadEngagement(baseDir);
-          const ts = now();
-          const result = engine.discoverRepoSurface(targetDir, engagement.scope, { now: ts });
-          const merged = engine.mergeSurfaces(engagement, result.surfaces, ts);
-          engine.appendScopeRefusals(engagement, result.refusals);
-          engine.saveEngagement(baseDir, engagement);
+          const { result, merged } = engine.withEngagementLock(baseDir, () => {
+            const engagement = engine.loadEngagement(baseDir);
+            const ts = now();
+            const scanned = engine.discoverRepoSurface(targetDir, engagement.scope, { now: ts });
+            const mergedRes = engine.mergeSurfaces(engagement, scanned.surfaces, ts);
+            engine.appendScopeRefusals(engagement, scanned.refusals);
+            engine.saveEngagement(baseDir, engagement);
+            return { result: scanned, merged: mergedRes };
+          });
           emitResult(
             stdout,
             values.json === true,
@@ -637,13 +754,16 @@ export async function runDogfoodCli(argv = process.argv.slice(2), deps = {}) {
             throw new DogfoodCliUsageError('surface import-openapi requires a <file> path.');
           }
           const baseDir = resolve(cwd, values.dir ?? '.');
-          const engagement = engine.loadEngagement(baseDir);
           const rawText = readInputFileOrStdin(engine, fileArg, cwd, stdinText);
-          const ts = now();
-          const result = engine.importOpenApiSurface(rawText, engagement.scope, { now: ts });
-          const merged = engine.mergeSurfaces(engagement, result.surfaces, ts);
-          engine.appendScopeRefusals(engagement, result.refusals);
-          engine.saveEngagement(baseDir, engagement);
+          const { result, merged } = engine.withEngagementLock(baseDir, () => {
+            const engagement = engine.loadEngagement(baseDir);
+            const ts = now();
+            const imported = engine.importOpenApiSurface(rawText, engagement.scope, { now: ts });
+            const mergedRes = engine.mergeSurfaces(engagement, imported.surfaces, ts);
+            engine.appendScopeRefusals(engagement, imported.refusals);
+            engine.saveEngagement(baseDir, engagement);
+            return { result: imported, merged: mergedRes };
+          });
           emitResult(
             stdout,
             values.json === true,
@@ -663,13 +783,16 @@ export async function runDogfoodCli(argv = process.argv.slice(2), deps = {}) {
             );
           }
           const baseDir = resolve(cwd, values.dir ?? '.');
-          const engagement = engine.loadEngagement(baseDir);
           const rawText = readInputFileOrStdin(engine, fileArg, cwd, stdinText);
-          const ts = now();
-          const result = engine.importJsonlSurface(rawText, engagement.scope, { now: ts });
-          const merged = engine.mergeSurfaces(engagement, result.surfaces, ts);
-          engine.appendScopeRefusals(engagement, result.refusals);
-          engine.saveEngagement(baseDir, engagement);
+          const { result, merged } = engine.withEngagementLock(baseDir, () => {
+            const engagement = engine.loadEngagement(baseDir);
+            const ts = now();
+            const imported = engine.importJsonlSurface(rawText, engagement.scope, { now: ts });
+            const mergedRes = engine.mergeSurfaces(engagement, imported.surfaces, ts);
+            engine.appendScopeRefusals(engagement, imported.refusals);
+            engine.saveEngagement(baseDir, engagement);
+            return { result: imported, merged: mergedRes };
+          });
           emitResult(
             stdout,
             values.json === true,
@@ -707,17 +830,17 @@ export async function runDogfoodCli(argv = process.argv.slice(2), deps = {}) {
             if (colon <= 0) {
               return { name: spec.trim(), location: 'query' };
             }
+            const loc = spec.slice(0, colon).trim();
+            if (!engine.isInputLocation(loc)) {
+              throw new DogfoodCliUsageError(`Invalid --input location '${loc}'.`);
+            }
             return {
-              location: spec.slice(0, colon).trim(),
+              location: loc,
               name: spec.slice(colon + 1).trim(),
             };
           });
           const baseDir = resolve(cwd, values.dir ?? '.');
-          const engagement = engine.loadEngagement(baseDir);
           const ts = now();
-          if (values['--description']) {
-            engine.assertNoSecretLeak(values['--description'], 'surface.description');
-          }
           const manualInput = {
             kind: values['--kind'],
             identifier: values['--id'],
@@ -738,8 +861,71 @@ export async function runDogfoodCli(argv = process.argv.slice(2), deps = {}) {
           if (values['--description']) manualInput.description = values['--description'];
 
           const surface = engine.createManualSurface(manualInput);
-          const merged = engine.mergeSurfaces(engagement, [surface], ts);
-          engine.saveEngagement(baseDir, engagement);
+          const merged = engine.withEngagementLock(baseDir, () => {
+            const engagement = engine.loadEngagement(baseDir);
+            const enforceNetwork = engine.hasNetworkScopes(engagement.scope);
+            const enforceBarePath = engine.hasBarePathPrefixScopes(engagement.scope);
+            const enforceGlob = engine.hasFileGlobScopes(engagement.scope);
+
+            if (surface.host !== undefined && enforceNetwork) {
+              const check = engine.matchNetworkEndpoint(
+                surface.host,
+                surface.port,
+                surface.path,
+                engagement.scope
+              );
+              if (!check.allowed) {
+                const targetDesc = `${surface.host}${surface.port !== undefined ? `:${surface.port}` : ''}${surface.path ?? ''}`;
+                engine.recordScopeRefusal(engagement, {
+                  source: 'surface-add',
+                  target: targetDesc,
+                  reason: check.reason,
+                  timestamp: ts,
+                });
+                engine.saveEngagement(baseDir, engagement);
+                throw new engine.DogfoodValidationError(
+                  'INVALID_SCOPE',
+                  `Refused out-of-scope surface: ${check.reason}`
+                );
+              }
+            } else if (surface.path !== undefined && enforceBarePath) {
+              const check = engine.checkTargetInScope(surface.path, engagement.scope);
+              if (!check.allowed) {
+                engine.recordScopeRefusal(engagement, {
+                  source: 'surface-add',
+                  target: surface.path,
+                  reason: check.reason,
+                  timestamp: ts,
+                });
+                engine.saveEngagement(baseDir, engagement);
+                throw new engine.DogfoodValidationError(
+                  'INVALID_SCOPE',
+                  `Refused out-of-scope surface: ${check.reason}`
+                );
+              }
+            }
+
+            if (surface.filePath !== undefined && enforceGlob) {
+              const fileCheck = engine.checkFileInScope(surface.filePath, engagement.scope);
+              if (!fileCheck.allowed) {
+                engine.recordScopeRefusal(engagement, {
+                  source: 'surface-add',
+                  target: surface.filePath,
+                  reason: fileCheck.reason,
+                  timestamp: ts,
+                });
+                engine.saveEngagement(baseDir, engagement);
+                throw new engine.DogfoodValidationError(
+                  'INVALID_SCOPE',
+                  `Refused out-of-scope surface: ${fileCheck.reason}`
+                );
+              }
+            }
+
+            const mergedRes = engine.mergeSurfaces(engagement, [surface], ts);
+            engine.saveEngagement(baseDir, engagement);
+            return mergedRes;
+          });
           emitResult(stdout, values.json === true, { surface, merged }, [
             `Registered surface ${surface.id} [${surface.kind}] ${surface.identifier}`,
           ]);
@@ -779,9 +965,12 @@ export async function runDogfoodCli(argv = process.argv.slice(2), deps = {}) {
           return 0;
         }
         const baseDir = resolve(cwd, values.dir ?? '.');
-        const engagement = engine.loadEngagement(baseDir);
-        const result = engine.deriveReviewPlan(engagement, now());
-        engine.saveEngagement(baseDir, engagement);
+        const result = engine.withEngagementLock(baseDir, () => {
+          const engagement = engine.loadEngagement(baseDir);
+          const planned = engine.deriveReviewPlan(engagement, now());
+          engine.saveEngagement(baseDir, engagement);
+          return planned;
+        });
         const top = result.checks.filter((c) => c.status === 'open').slice(0, 5);
         emitResult(
           stdout,
@@ -863,7 +1052,6 @@ export async function runDogfoodCli(argv = process.argv.slice(2), deps = {}) {
             );
           }
           const baseDir = resolve(cwd, values.dir ?? '.');
-          const engagement = engine.loadEngagement(baseDir);
           const input = {
             status: values['--status'],
             verifiedPrincipals: splitCommaList([...multi['--principals'], ...multi['--principal']]),
@@ -878,8 +1066,12 @@ export async function runDogfoodCli(argv = process.argv.slice(2), deps = {}) {
           if (values['--note']) input.note = values['--note'];
           if (values['--unblock-reason']) input.unblockReason = values['--unblock-reason'];
 
-          const updated = engine.recordCheckOutcome(engagement, input);
-          engine.saveEngagement(baseDir, engagement);
+          const updated = engine.withEngagementLock(baseDir, () => {
+            const engagement = engine.loadEngagement(baseDir);
+            const rec = engine.recordCheckOutcome(engagement, input);
+            engine.saveEngagement(baseDir, engagement);
+            return rec;
+          });
           emitResult(stdout, values.json === true, { check: updated }, [
             `Recorded ${updated.id} -> ${updated.status.toUpperCase()}${updated.verifiedPrincipals.length > 0 ? ` (principals: ${updated.verifiedPrincipals.join(', ')})` : ''}`,
           ]);
@@ -894,10 +1086,13 @@ export async function runDogfoodCli(argv = process.argv.slice(2), deps = {}) {
             );
           }
           const baseDir = resolve(cwd, values.dir ?? '.');
-          const engagement = engine.loadEngagement(baseDir);
           const rawText = readInputFileOrStdin(engine, fileArg, cwd, stdinText);
-          const res = engine.recordBulkChecksJsonl(engagement, rawText, now());
-          engine.saveEngagement(baseDir, engagement);
+          const res = engine.withEngagementLock(baseDir, () => {
+            const engagement = engine.loadEngagement(baseDir);
+            const bulkRes = engine.recordBulkChecksJsonl(engagement, rawText, now());
+            engine.saveEngagement(baseDir, engagement);
+            return bulkRes;
+          });
           emitResult(
             stdout,
             values.json === true,
@@ -964,7 +1159,6 @@ export async function runDogfoodCli(argv = process.argv.slice(2), deps = {}) {
             throw new DogfoodCliUsageError('evidence add requires --kind, --title, and --summary.');
           }
           const baseDir = resolve(cwd, values.dir ?? '.');
-          const engagement = engine.loadEngagement(baseDir);
           const input = {
             kind: values['--kind'],
             title: values['--title'],
@@ -976,8 +1170,12 @@ export async function runDogfoodCli(argv = process.argv.slice(2), deps = {}) {
           if (values['--line']) input.line = parsePositiveInt(values['--line'], '--line');
           if (values['--command']) input.command = values['--command'];
 
-          const item = engine.addEvidence(engagement, input);
-          engine.saveEngagement(baseDir, engagement);
+          const item = engine.withEngagementLock(baseDir, () => {
+            const engagement = engine.loadEngagement(baseDir);
+            const recorded = engine.addEvidence(engagement, input);
+            engine.saveEngagement(baseDir, engagement);
+            return recorded;
+          });
           emitResult(stdout, values.json === true, { evidence: item }, [
             `Recorded evidence ${item.id} [${item.kind}] ${item.title}`,
           ]);
@@ -1040,7 +1238,6 @@ export async function runDogfoodCli(argv = process.argv.slice(2), deps = {}) {
             );
           }
           const baseDir = resolve(cwd, values.dir ?? '.');
-          const engagement = engine.loadEngagement(baseDir);
           const input = {
             surfaceId: values['--surface'],
             checkClass: values['--class'],
@@ -1058,8 +1255,12 @@ export async function runDogfoodCli(argv = process.argv.slice(2), deps = {}) {
           if (values['--file']) input.filePath = values['--file'];
           if (values['--line']) input.line = parsePositiveInt(values['--line'], '--line');
 
-          const finding = engine.addFinding(engagement, input);
-          engine.saveEngagement(baseDir, engagement);
+          const finding = engine.withEngagementLock(baseDir, () => {
+            const engagement = engine.loadEngagement(baseDir);
+            const recorded = engine.addFinding(engagement, input);
+            engine.saveEngagement(baseDir, engagement);
+            return recorded;
+          });
           emitResult(stdout, values.json === true, { finding }, [
             `Recorded finding ${finding.id} [${finding.severity.toUpperCase()} / ${finding.confidence}] ${finding.title} (${finding.cwe})`,
           ]);
@@ -1098,11 +1299,14 @@ export async function runDogfoodCli(argv = process.argv.slice(2), deps = {}) {
             );
           }
           const baseDir = resolve(cwd, values.dir ?? '.');
-          const engagement = engine.loadEngagement(baseDir);
           const opts = { note: values['--note'], now: now() };
           if (values['--confidence']) opts.confidence = values['--confidence'];
-          const updated = engine.recheckFinding(engagement, findingId, opts);
-          engine.saveEngagement(baseDir, engagement);
+          const updated = engine.withEngagementLock(baseDir, () => {
+            const engagement = engine.loadEngagement(baseDir);
+            const rec = engine.recheckFinding(engagement, findingId, opts);
+            engine.saveEngagement(baseDir, engagement);
+            return rec;
+          });
           emitResult(stdout, values.json === true, { finding: updated }, [
             `Rechecked finding ${updated.id} -> confidence=${updated.confidence} rechecked=true`,
           ]);

@@ -13,13 +13,15 @@
 
 import { createHash, randomBytes } from 'node:crypto';
 import {
-  chmodSync,
   closeSync,
   constants,
+  fchmodSync,
+  fstatSync,
   fsyncSync,
   lstatSync,
   mkdirSync,
   openSync,
+  readFileSync,
   renameSync,
   unlinkSync,
   writeFileSync,
@@ -44,6 +46,8 @@ import {
   type EvidenceKind,
   type FindingConfidence,
   type FindingSeverity,
+  assertNoSecretLeak,
+  detectSecretLeakLabels,
   isCheckClassId,
   isCheckStatus,
   isEngagementEnvironment,
@@ -51,14 +55,25 @@ import {
   isEvidenceKind,
   isFindingConfidence,
   isFindingSeverity,
+  redactSecretText,
+  sanitizeRefusalText,
 } from './types.js';
+
+export { assertNoSecretLeak, detectSecretLeakLabels, redactSecretText, sanitizeRefusalText };
 
 export const DOGFOOD_DIR_NAME = '.panoptes-dogfood';
 export const DOGFOOD_STATE_FILE = 'engagement.json';
+export const DOGFOOD_LOCK_FILE = 'engagement.lock';
 export const DOGFOOD_GITIGNORE_FILE = '.gitignore';
 export const MAX_STATE_BYTES = 16 * 1024 * 1024;
 export const MIN_PASS_NOTE_LENGTH = 10;
 export const MIN_BLOCKED_REASON_LENGTH = 5;
+
+const DEFAULT_LOCK_TIMEOUT_MS = 5_000;
+const DEFAULT_LOCK_STALE_MS = 30_000;
+const LOCK_RETRY_DELAY_MS = 20;
+const LOCK_SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
+const ACTIVE_PROCESS_LOCKS = new Set<string>();
 
 const POSIX = process.platform !== 'win32';
 
@@ -95,80 +110,6 @@ const FORBIDDEN_PRINCIPAL_KEYS = new Set([
   'credential',
   'credentials',
 ]);
-
-interface SecretPatternRule {
-  readonly label: string;
-  readonly pattern: RegExp;
-}
-
-const SECRET_LEAK_RULES: readonly SecretPatternRule[] = Object.freeze([
-  { label: 'openrouter-api-key', pattern: /\bsk-or-v1-[A-Za-z0-9_-]{8,}\b/ },
-  { label: 'anthropic-api-key', pattern: /\bsk-ant-[A-Za-z0-9_-]{8,}\b/ },
-  { label: 'provider-sk-key', pattern: /\bsk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{16,}\b/ },
-  { label: 'stripe-live-key', pattern: /\b(?:sk|rk)_live_[A-Za-z0-9]{16,}\b/ },
-  { label: 'github-token', pattern: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{16,}\b/ },
-  { label: 'github-fine-grained-pat', pattern: /\bgithub_pat_[A-Za-z0-9_]{16,}\b/ },
-  { label: 'aws-access-key-id', pattern: /\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b/ },
-  { label: 'pem-private-key', pattern: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/ },
-  { label: 'google-api-key', pattern: /\bAIza[0-9A-Za-z_-]{20,}\b/ },
-  { label: 'slack-token', pattern: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/ },
-  {
-    label: 'jwt-token',
-    pattern: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/,
-  },
-  {
-    label: 'raw-bearer-token',
-    pattern: /\bBearer\s+(?!\[REDACTED\]|<[^>]+>)[A-Za-z0-9._~+/=-]{16,}\b/i,
-  },
-  {
-    label: 'raw-basic-auth',
-    pattern: /\bBasic\s+(?!\[REDACTED\]|<[^>]+>)[A-Za-z0-9+/=]{16,}\b/i,
-  },
-  {
-    label: 'raw-cookie-header',
-    pattern: /\b(?:Cookie|Set-Cookie)\s*:\s*[^;\r\n=]{1,64}=[^\s;\r\n]{12,}/i,
-  },
-  {
-    label: 'raw-session-cookie',
-    pattern:
-      /\b(?:sessionid|session_id|connect\.sid|__Secure-[A-Za-z0-9_-]+|__Host-[A-Za-z0-9_-]+|sb-[a-z0-9-]+-auth-token)\s*=\s*[^\s;,'"]{12,}/i,
-  },
-  {
-    label: 'inline-url-credentials',
-    pattern: /\b[a-z][a-z0-9+.-]*:\/\/[^/\s:@]{1,64}:[^/\s@]{6,}@[^\s/]+/i,
-  },
-]);
-
-/**
- * Scans freeform text for real credential/token/cookie patterns without ever
- * returning the matched secret value.
- */
-export function detectSecretLeakLabels(text: string): string[] {
-  if (text.length === 0) return [];
-  const hits: string[] = [];
-  for (const rule of SECRET_LEAK_RULES) {
-    if (rule.pattern.test(text)) {
-      hits.push(rule.label);
-    }
-  }
-  return hits;
-}
-
-/**
- * Refuses to persist any text containing raw credentials, API keys, private
- * keys, bearer tokens, JWTs, or session cookies.
- */
-export function assertNoSecretLeak(text: string | undefined, fieldName: string): void {
-  if (text === undefined || text.length === 0) return;
-  const hits = detectSecretLeakLabels(text);
-  if (hits.length > 0) {
-    throw new DogfoodValidationError(
-      'SECRET_LEAK_BLOCKED',
-      `Refused to persist '${fieldName}' because it matches credential pattern(s): ${hits.join(', ')}. Redact raw secrets before recording assessment notes or evidence.`,
-      { field: fieldName, matchedPatterns: hits }
-    );
-  }
-}
 
 export interface CreateEngagementInput {
   id?: string;
@@ -210,13 +151,23 @@ export function createEngagement(input: CreateEngagementInput): DogfoodEngagemen
   }
 
   const now = input.now ?? new Date().toISOString();
-  const id =
-    input.id !== undefined && input.id.trim().length > 0
-      ? input.id.trim()
-      : `eng_${createHash('sha256')
-          .update(`${name}:${now}:${randomBytes(8).toString('hex')}`)
-          .digest('hex')
-          .slice(0, 12)}`;
+  let id: string;
+  if (input.id !== undefined && input.id.trim().length > 0) {
+    const customId = input.id.trim();
+    assertNoSecretLeak(customId, 'engagement.id');
+    if (!/^[A-Za-z0-9._-]{3,80}$/.test(customId)) {
+      throw new DogfoodValidationError(
+        'INVALID_INPUT',
+        'Engagement id must be 3-80 characters of [A-Za-z0-9._-].'
+      );
+    }
+    id = customId;
+  } else {
+    id = `eng_${createHash('sha256')
+      .update(`${name}:${now}:${randomBytes(8).toString('hex')}`)
+      .digest('hex')
+      .slice(0, 12)}`;
+  }
 
   const engagement: DogfoodEngagement = {
     schemaVersion: DOGFOOD_SCHEMA_VERSION,
@@ -384,6 +335,12 @@ export function addEvidence(engagement: DogfoodEngagement, input: AddEvidenceInp
   }
   assertNoSecretLeak(title, 'evidence.title');
   assertNoSecretLeak(summary, 'evidence.summary');
+  if (input.id !== undefined) {
+    assertNoSecretLeak(input.id, 'evidence.id');
+  }
+  if (input.filePath !== undefined) {
+    assertNoSecretLeak(input.filePath, 'evidence.filePath');
+  }
   if (input.command !== undefined) {
     assertNoSecretLeak(input.command, 'evidence.command');
   }
@@ -738,6 +695,12 @@ export function addFinding(engagement: DogfoodEngagement, input: AddFindingInput
   assertNoSecretLeak(title, 'finding.title');
   assertNoSecretLeak(verificationSummary, 'finding.verificationSummary');
   assertNoSecretLeak(remediation, 'finding.remediation');
+  if (input.id !== undefined) {
+    assertNoSecretLeak(input.id, 'finding.id');
+  }
+  if (input.filePath !== undefined) {
+    assertNoSecretLeak(input.filePath, 'finding.filePath');
+  }
   if (input.recheckNote !== undefined) {
     assertNoSecretLeak(input.recheckNote, 'finding.recheckNote');
   }
@@ -997,6 +960,62 @@ function assertNotSymlinkIfExists(filePath: string): void {
   }
 }
 
+function fsyncDirectoryBestEffort(dirPath: string): void {
+  if (!POSIX) return;
+  let dirFd: number | undefined;
+  try {
+    dirFd = openSync(dirPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    fsyncSync(dirFd);
+  } catch {
+    // Some filesystems do not support fsync on directories; best-effort only.
+  } finally {
+    if (dirFd !== undefined) {
+      try {
+        closeSync(dirFd);
+      } catch {
+        // Ignore close error.
+      }
+    }
+  }
+}
+
+function isPidDead(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return true;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    const code =
+      error instanceof Error && 'code' in error ? String((error as { code?: unknown }).code) : '';
+    return code === 'ESRCH';
+  }
+}
+
+function tryReadLockMetadata(
+  lockPath: string
+): { pid?: number; token?: string; createdAt?: number } | null {
+  try {
+    const fd = openSync(lockPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    try {
+      const info = fstatSync(fd);
+      if (!info.isFile() || info.size > 4096) return null;
+      const raw = readFileSync(fd, 'utf8');
+      const parsed: unknown = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+      const rec = parsed as Record<string, unknown>;
+      const out: { pid?: number; token?: string; createdAt?: number } = {};
+      if (typeof rec.pid === 'number') out.pid = rec.pid;
+      if (typeof rec.token === 'string') out.token = rec.token;
+      if (typeof rec.createdAt === 'number') out.createdAt = rec.createdAt;
+      return out;
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+}
+
 function atomicWritePrivateFile(targetPath: string, content: string): void {
   assertNotSymlinkIfExists(targetPath);
   const dir = resolve(targetPath, '..');
@@ -1007,13 +1026,14 @@ function atomicWritePrivateFile(targetPath: string, content: string): void {
   let fd: number | undefined;
   try {
     fd = openSync(tmpPath, flags, 0o600);
+    if (POSIX) fchmodSync(fd, 0o600);
     writeFileSync(fd, content, 'utf8');
     fsyncSync(fd);
     closeSync(fd);
     fd = undefined;
-    if (POSIX) chmodSync(tmpPath, 0o600);
+    assertNotSymlinkIfExists(targetPath);
     renameSync(tmpPath, targetPath);
-    if (POSIX) chmodSync(targetPath, 0o600);
+    fsyncDirectoryBestEffort(dir);
   } catch (error) {
     if (fd !== undefined) {
       try {
@@ -1038,39 +1058,250 @@ function atomicWritePrivateFile(targetPath: string, content: string): void {
 export function ensureDogfoodStoreDir(baseDir: string): string {
   const absBase = resolve(baseDir);
   const stateDir = join(absBase, DOGFOOD_DIR_NAME);
+
   try {
-    const existing = lstatSync(stateDir);
+    mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+  } catch (error) {
+    const code =
+      error instanceof Error && 'code' in error ? String((error as { code?: unknown }).code) : '';
+    if (code !== 'EEXIST') {
+      throw new DogfoodValidationError(
+        'STORAGE_ERROR',
+        `Unable to create state directory: ${stateDir}`
+      );
+    }
+  }
+
+  if (POSIX) {
+    let dirFd: number | undefined;
+    try {
+      dirFd = openSync(stateDir, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+      const stat = fstatSync(dirFd);
+      if (!stat.isDirectory()) {
+        throw new DogfoodValidationError(
+          'SYMLINK_REFUSED',
+          `Refused non-directory state directory: ${stateDir}`
+        );
+      }
+      fchmodSync(dirFd, 0o700);
+    } catch (error) {
+      if (error instanceof DogfoodValidationError) throw error;
+      const code =
+        error instanceof Error && 'code' in error ? String((error as { code?: unknown }).code) : '';
+      if (code === 'ELOOP' || code === 'ENOTDIR') {
+        throw new DogfoodValidationError(
+          'SYMLINK_REFUSED',
+          `Refused symlink or non-directory state directory: ${stateDir}`
+        );
+      }
+      throw new DogfoodValidationError(
+        'STORAGE_ERROR',
+        `Unable to secure state directory permissions: ${stateDir}`
+      );
+    } finally {
+      if (dirFd !== undefined) {
+        try {
+          closeSync(dirFd);
+        } catch {
+          // Ignore close error.
+        }
+      }
+    }
+  } else {
+    let existing;
+    try {
+      existing = lstatSync(stateDir);
+    } catch {
+      throw new DogfoodValidationError(
+        'STORAGE_ERROR',
+        `Unable to inspect state directory: ${stateDir}`
+      );
+    }
     if (existing.isSymbolicLink() || !existing.isDirectory()) {
       throw new DogfoodValidationError(
         'SYMLINK_REFUSED',
         `Refused non-directory or symlink state directory: ${stateDir}`
       );
     }
-  } catch (error) {
-    if (error instanceof DogfoodValidationError) throw error;
-    const code =
-      error instanceof Error && 'code' in error ? String((error as { code?: unknown }).code) : '';
-    if (code !== 'ENOENT') {
-      throw new DogfoodValidationError(
-        'STORAGE_ERROR',
-        `Unable to inspect state directory: ${stateDir}`
-      );
-    }
-    mkdirSync(stateDir, { recursive: true, mode: 0o700 });
   }
-  if (POSIX) chmodSync(stateDir, 0o700);
 
   const gitignorePath = join(stateDir, DOGFOOD_GITIGNORE_FILE);
-  atomicWritePrivateFile(gitignorePath, '*\n');
+  let gitignoreMatches = false;
+  try {
+    gitignoreMatches = readRegularFileSafe(gitignorePath, 64).content === '*\n';
+  } catch (error) {
+    if (error instanceof DogfoodValidationError && error.code === 'SYMLINK_REFUSED') {
+      throw error;
+    }
+  }
+  if (!gitignoreMatches) {
+    atomicWritePrivateFile(gitignorePath, '*\n');
+  }
   return stateDir;
 }
 
+export interface EngagementLockOptions {
+  readonly createDir?: boolean;
+  readonly timeoutMs?: number;
+  readonly staleMs?: number;
+}
+
+/**
+ * Serializes read-modify-write mutations to `.panoptes-dogfood/engagement.json`
+ * via an exclusive `O_CREAT | O_EXCL` lock file with stale-lock recovery and
+ * guaranteed cleanup in `finally`. Re-entrant within the same process.
+ */
+export function withEngagementLock<T>(
+  baseDir: string,
+  fn: () => T,
+  options: EngagementLockOptions = {}
+): T {
+  const stateDir = dogfoodStateDir(baseDir);
+  const lockPath = join(stateDir, DOGFOOD_LOCK_FILE);
+
+  if (ACTIVE_PROCESS_LOCKS.has(lockPath)) {
+    return fn();
+  }
+
+  if (options.createDir === true) {
+    ensureDogfoodStoreDir(baseDir);
+  } else {
+    let dirStat;
+    try {
+      dirStat = lstatSync(stateDir);
+    } catch {
+      throw new DogfoodValidationError(
+        'ENGAGEMENT_NOT_FOUND',
+        `No dogfood engagement found in ${stateDir}. Run 'init' first.`
+      );
+    }
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+      throw new DogfoodValidationError(
+        'SYMLINK_REFUSED',
+        `Refused symlink or non-directory state folder: ${stateDir}`
+      );
+    }
+  }
+
+  const timeoutMs = options.timeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS;
+  const staleMs = options.staleMs ?? DEFAULT_LOCK_STALE_MS;
+  const deadline = Date.now() + timeoutMs;
+  const token = randomBytes(12).toString('hex');
+  const flags =
+    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
+
+  let acquired = false;
+  while (!acquired) {
+    let fd: number | undefined;
+    try {
+      fd = openSync(lockPath, flags, 0o600);
+      if (POSIX) fchmodSync(fd, 0o600);
+      writeFileSync(
+        fd,
+        `${JSON.stringify({ pid: process.pid, token, createdAt: Date.now() })}\n`,
+        'utf8'
+      );
+      fsyncSync(fd);
+      closeSync(fd);
+      fd = undefined;
+      acquired = true;
+    } catch (error) {
+      if (fd !== undefined) {
+        try {
+          closeSync(fd);
+        } catch {
+          // Ignore close error.
+        }
+      }
+      const code =
+        error instanceof Error && 'code' in error ? String((error as { code?: unknown }).code) : '';
+      if (code === 'ELOOP') {
+        throw new DogfoodValidationError(
+          'SYMLINK_REFUSED',
+          `Refused symlink dogfood lock file: ${lockPath}`
+        );
+      }
+      if (code !== 'EEXIST') {
+        throw new DogfoodValidationError(
+          'STORAGE_ERROR',
+          `Failed to acquire engagement lock at ${lockPath}: ${error instanceof Error ? error.message : 'unknown error'}`
+        );
+      }
+
+      // Inspect existing lock for symlinks or staleness.
+      let stat;
+      try {
+        stat = lstatSync(lockPath);
+      } catch {
+        // Lock disappeared between open and lstat; retry immediately.
+        continue;
+      }
+      if (stat.isSymbolicLink()) {
+        throw new DogfoodValidationError(
+          'SYMLINK_REFUSED',
+          `Refused symlink dogfood lock file: ${lockPath}`
+        );
+      }
+
+      const meta = tryReadLockMetadata(lockPath);
+      const ageMs = Date.now() - Math.min(stat.mtimeMs, meta?.createdAt ?? stat.mtimeMs);
+      const ownerDead = meta?.pid !== undefined && meta.pid !== process.pid && isPidDead(meta.pid);
+      if (ageMs > staleMs || ownerDead) {
+        try {
+          unlinkSync(lockPath);
+        } catch {
+          // Another waiter may have already removed the stale lock.
+        }
+        continue;
+      }
+
+      if (Date.now() >= deadline) {
+        throw new DogfoodValidationError(
+          'STORAGE_ERROR',
+          `Timed out waiting for engagement lock (${lockPath}). Another dogfood command may still be running.`
+        );
+      }
+      Atomics.wait(LOCK_SLEEP_BUFFER, 0, 0, LOCK_RETRY_DELAY_MS);
+    }
+  }
+
+  ACTIVE_PROCESS_LOCKS.add(lockPath);
+  try {
+    return fn();
+  } finally {
+    ACTIVE_PROCESS_LOCKS.delete(lockPath);
+    try {
+      const current = tryReadLockMetadata(lockPath);
+      if (current === null || current.token === token) {
+        unlinkSync(lockPath);
+      }
+    } catch {
+      // Ignore cleanup errors if already removed.
+    }
+  }
+}
+
 export function saveEngagement(baseDir: string, engagement: DogfoodEngagement): string {
-  const stateDir = ensureDogfoodStoreDir(baseDir);
-  const stateFile = join(stateDir, DOGFOOD_STATE_FILE);
   const serialized = `${JSON.stringify(engagement, null, 2)}\n`;
-  atomicWritePrivateFile(stateFile, serialized);
-  return stateFile;
+  if (Buffer.byteLength(serialized, 'utf8') > MAX_STATE_BYTES) {
+    throw new DogfoodValidationError(
+      'FILE_TOO_LARGE',
+      `Serialized engagement exceeds maximum state size (${MAX_STATE_BYTES} bytes).`
+    );
+  }
+  // Final fail-closed pre-write secret-leak gate across the entire serialized engagement.
+  assertNoSecretLeak(serialized, 'engagement');
+
+  return withEngagementLock(
+    baseDir,
+    () => {
+      const stateDir = ensureDogfoodStoreDir(baseDir);
+      const stateFile = join(stateDir, DOGFOOD_STATE_FILE);
+      atomicWritePrivateFile(stateFile, serialized);
+      return stateFile;
+    },
+    { createDir: true }
+  );
 }
 
 export function initEngagementStore(
@@ -1078,23 +1309,35 @@ export function initEngagementStore(
   input: CreateEngagementInput,
   options: { force?: boolean } = {}
 ): { engagement: DogfoodEngagement; statePath: string } {
-  const stateFile = dogfoodStatePath(baseDir);
-  let exists: boolean;
-  try {
-    lstatSync(stateFile);
-    exists = true;
-  } catch {
-    exists = false;
-  }
-  if (exists && !options.force) {
-    throw new DogfoodValidationError(
-      'ENGAGEMENT_EXISTS',
-      `A dogfood engagement already exists at ${stateFile}. Pass --force to replace it.`
-    );
-  }
   const engagement = createEngagement(input);
-  const saved = saveEngagement(baseDir, engagement);
-  return { engagement, statePath: saved };
+  return withEngagementLock(
+    baseDir,
+    () => {
+      const stateFile = dogfoodStatePath(baseDir);
+      let exists = false;
+      try {
+        const stat = lstatSync(stateFile);
+        if (stat.isSymbolicLink()) {
+          throw new DogfoodValidationError(
+            'SYMLINK_REFUSED',
+            `Refused symlink in dogfood state path: ${stateFile}`
+          );
+        }
+        exists = true;
+      } catch (error) {
+        if (error instanceof DogfoodValidationError) throw error;
+      }
+      if (exists && !options.force) {
+        throw new DogfoodValidationError(
+          'ENGAGEMENT_EXISTS',
+          `A dogfood engagement already exists at ${stateFile}. Pass --force to replace it.`
+        );
+      }
+      const saved = saveEngagement(baseDir, engagement);
+      return { engagement, statePath: saved };
+    },
+    { createDir: true }
+  );
 }
 
 export function loadEngagement(baseDir: string): DogfoodEngagement {

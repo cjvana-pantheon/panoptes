@@ -204,6 +204,7 @@ export interface AttackNodeAttributes {
   corsWildcard?: boolean;
   corsAllowCredentials?: boolean;
   usesCredentials?: boolean;
+  crownJewel?: boolean;
   environment?: string;
   tags?: readonly string[];
 }
