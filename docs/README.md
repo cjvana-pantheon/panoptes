@@ -52,6 +52,7 @@ Use this desk to trace a CI report to a service owner, coordinate an incident an
 ### Build and automate
 
 - See [GitHub Action and SARIF 2.1.0 PR gate](github-action.md) to run multi-engine scans and gate pull requests in CI.
+- See [Defensive security dogfooding](security-dogfooding.md) (`pnpm dogfood` / `.agents/skills/panoptes-dogfood/SKILL.md`) to map repository and OpenAPI surfaces statically, enforce dual-principal authorization checks in a coverage ledger, and export honest Markdown, SARIF 2.1.0, and PTaaS intake reports.
 - See [private Actions runners](runners.md) for image builds, verification, Dependabot, rotation and recovery. The [development guide](../CONTRIBUTING.md) explains browser test setup and how to repeat a phone check.
 - Read the [agent operating guide](agents.md) and [REST and MCP contracts](api.md). The [operation index](operations.md) summarizes scope and access. The [machine reference](operations.json) describes inputs and outputs.
 - Use the [brand and copy guide](BRAND_GUIDE.md) for wording and identity and the [design guide](DESIGN_GUIDE.md) for the console and accessibility.

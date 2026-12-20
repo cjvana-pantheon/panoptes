@@ -5,7 +5,7 @@ export const MCP_TOKEN_PLACEHOLDER: '<PASTE_TOKEN_FROM_/tokens>';
 export const SUPPORTED_MCP_FORMATS: readonly ('claude' | 'codex' | 'cursor' | 'json')[];
 export const FORBIDDEN_ENV_SECRET_KEYS: readonly string[];
 export const SUBCOMMAND_SCRIPTS: Readonly<
-  Record<'install' | 'autoupdate' | 'backup' | 'restore' | 'demo' | 'sarif', string>
+  Record<'install' | 'autoupdate' | 'backup' | 'restore' | 'demo' | 'sarif' | 'dogfood', string>
 >;
 export const CLI_VERSION: string;
 

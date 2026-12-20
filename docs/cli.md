@@ -18,18 +18,19 @@ When installed via the package `bin` entry (`"panoptes": "./scripts/panoptes-cli
 
 ## Subcommand reference
 
-| Subcommand                                                                   | Target or behavior                                                                                      |
-| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `panoptes doctor [--dir <path>] [--health-url <url>] [--json]`               | Runs read-only runtime, permission, secret hygiene, Compose, `/healthz`, and scheduled timer checks.    |
-| `panoptes status [--dir <path>] [--health-url <url>] [--json]`               | Prints a concise snapshot of Node.js, container runtime, running Compose containers, and `/healthz`.    |
-| `panoptes mcp-config [--port <port>] [--format claude\|codex\|cursor\|json]` | Prints redacted Streamable HTTP MCP client snippets for `http://127.0.0.1:<port>/mcp`.                  |
-| `panoptes install [args...]`                                                 | Forwards arguments verbatim to `scripts/install-wizard.mjs` ([setup](./setup.md)).                      |
-| `panoptes autoupdate [args...]`                                              | Forwards arguments verbatim to `scripts/autoupdate.mjs` ([auto-updates](./auto-updates.md)).            |
-| `panoptes backup [args...]`                                                  | Forwards arguments verbatim to `scripts/backup.mjs` ([recovery](./recovery.md)).                        |
-| `panoptes restore [args...]`                                                 | Forwards arguments verbatim to `scripts/restore.mjs` ([recovery](./recovery.md)).                       |
-| `panoptes demo [args...]`                                                    | Forwards arguments verbatim to `scripts/demo-seed.mjs` (requires `PANOPTES_DEMO_SEED=true`).            |
-| `panoptes sarif [args...]`                                                   | Forwards arguments verbatim to `scripts/panoptes-sarif-gate.mjs` ([GitHub Action](./github-action.md)). |
-| `panoptes --version` / `panoptes --help`                                     | Prints the CLI version or usage summary and exits `0`.                                                  |
+| Subcommand                                                                   | Target or behavior                                                                                                         |
+| ---------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `panoptes doctor [--dir <path>] [--health-url <url>] [--json]`               | Runs read-only runtime, permission, secret hygiene, Compose, `/healthz`, and scheduled timer checks.                       |
+| `panoptes status [--dir <path>] [--health-url <url>] [--json]`               | Prints a concise snapshot of Node.js, container runtime, running Compose containers, and `/healthz`.                       |
+| `panoptes mcp-config [--port <port>] [--format claude\|codex\|cursor\|json]` | Prints redacted Streamable HTTP MCP client snippets for `http://127.0.0.1:<port>/mcp`.                                     |
+| `panoptes install [args...]`                                                 | Forwards arguments verbatim to `scripts/install-wizard.mjs` ([setup](./setup.md)).                                         |
+| `panoptes autoupdate [args...]`                                              | Forwards arguments verbatim to `scripts/autoupdate.mjs` ([auto-updates](./auto-updates.md)).                               |
+| `panoptes backup [args...]`                                                  | Forwards arguments verbatim to `scripts/backup.mjs` ([recovery](./recovery.md)).                                           |
+| `panoptes restore [args...]`                                                 | Forwards arguments verbatim to `scripts/restore.mjs` ([recovery](./recovery.md)).                                          |
+| `panoptes demo [args...]`                                                    | Forwards arguments verbatim to `scripts/demo-seed.mjs` (requires `PANOPTES_DEMO_SEED=true`).                               |
+| `panoptes sarif [args...]`                                                   | Forwards arguments verbatim to `scripts/panoptes-sarif-gate.mjs` ([GitHub Action](./github-action.md)).                    |
+| `panoptes dogfood [args...]`                                                 | Forwards arguments verbatim to `scripts/panoptes-dogfood.mjs` ([defensive security dogfooding](./security-dogfooding.md)). |
+| `panoptes --version` / `panoptes --help`                                     | Prints the CLI version or usage summary and exits `0`.                                                                     |
 
 ## Read-only host diagnostics (`panoptes doctor`)
 

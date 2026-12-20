@@ -52,6 +52,7 @@ export const SUBCOMMAND_SCRIPTS = Object.freeze({
   restore: 'restore.mjs',
   demo: 'demo-seed.mjs',
   sarif: 'panoptes-sarif-gate.mjs',
+  dogfood: 'panoptes-dogfood.mjs',
 });
 
 const PORT_RE = /^[1-9][0-9]{0,4}$/;
@@ -122,6 +123,7 @@ export function usageText() {
     '  restore [args...]       Restore a backup archive into a new staging database',
     '  demo [args...]          Seed synthetic Northwind Ledger demo fixtures (requires PANOPTES_DEMO_SEED=true)',
     '  sarif [args...]         Run the SARIF 2.1.0 normalizer, secret redactor, and PR severity gate',
+    '  dogfood [args...]       Run the surface-first defensive security dogfooding & coverage ledger CLI',
     '',
     'Examples:',
     '  panoptes doctor --dir ~/.local/share/panoptes',

@@ -209,6 +209,10 @@ docker compose up -d --remove-orphans
 
 Stored inventory, receipts and findings stay. The scratch volume can be removed while the scanner is stopped. Delete the token file and revoke the token at GitHub when you no longer need it.
 
+## Defensive security dogfooding
+
+For structured self-assessments of your own repositories alongside automated scanner engines, use the zero-dependency surface-first dogfooding framework (`pnpm dogfood` / `scripts/panoptes-dogfood.mjs`) described in [defensive security dogfooding](security-dogfooding.md). It maps HTTP, SQL RLS, CLI, CI workflow, container port, desktop updater, and AI/MCP surfaces statically, tracks dual-principal authorization verification in an anti-handwaving coverage ledger, and exports honest Markdown, SARIF 2.1.0, and PTaaS (`/pentests`) intake bundles.
+
 ## What this does not do
 
 - It does not write back to GitHub: it never posts pull request reviews, commits fixes, changes repository settings or dismisses alerts.

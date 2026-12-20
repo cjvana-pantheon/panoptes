@@ -815,6 +815,7 @@ describe('subcommand dispatch argv safety and env key parsing', () => {
       ['autoupdate', 'scripts/autoupdate.mjs'],
       ['install', 'install-wizard.mjs'],
       ['sarif', 'panoptes-sarif-gate'],
+      ['dogfood', 'panoptes-dogfood'],
     ];
 
     for (const [subcommand, expectedText] of checks) {

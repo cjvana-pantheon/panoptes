@@ -19,6 +19,7 @@
   "scripts": {
     "prepare": "husky",
     "panoptes": "node scripts/panoptes-cli.mjs",
+    "dogfood": "node scripts/panoptes-dogfood.mjs",
     "setup": "node scripts/setup.mjs",
     "install:wizard": "node scripts/install-wizard.mjs",
     "demo": "node scripts/demo-seed.mjs",
