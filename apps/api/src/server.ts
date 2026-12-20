@@ -1,4 +1,5 @@
 import type { PlanTransport } from './plan/wire.js';
+import { existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { isIP } from 'node:net';
 import type { Sql } from '@panoptes/db';
@@ -16,6 +17,24 @@ import type { McpSettings } from './mcp.js';
 
 export const DEFAULT_PORT = 58080;
 export const DEFAULT_BIND = '127.0.0.1';
+
+export function isContainerRuntime(
+  env: Readonly<Record<string, string | undefined>> = process.env
+): boolean {
+  return (
+    existsSync('/.dockerenv') ||
+    existsSync('/run/.containerenv') ||
+    Boolean(env.KUBERNETES_SERVICE_HOST)
+  );
+}
+
+export function isLoopbackBindHost(host: string): boolean {
+  return ['127.0.0.1', '::1', 'localhost'].includes(host.toLowerCase());
+}
+
+export function isWildcardBindHost(host: string): boolean {
+  return host === '0.0.0.0' || host === '::';
+}
 
 // eslint-disable-next-line no-control-regex
 const CONTROL_OR_SPACE_RE = /[\x00-\x20\x7f]/;
@@ -134,6 +153,7 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>) {
   const hasGateway = Boolean(cloudflare || trustedProxy || gatewayJwt);
   const hasAnyAccessMode = Boolean(hasGateway || oidc);
   const clientPort = env.PANOPTES_ACCESS_CLIENT_PORT || undefined;
+  const clientHostname = env.PANOPTES_ACCESS_CLIENT_BIND?.trim() || undefined;
   if (hasGateway && port === 80) throw new Error('Use a non-default HTTP port for Access.');
   if (hasGateway && allowedOrigins.length > 0)
     throw new Error('Access requires a single public origin.');
@@ -146,12 +166,15 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>) {
       Number(clientPort) === port)
   )
     throw new Error('Use a distinct private client port with Access.');
+  if (clientHostname && !isLoopbackBindHost(clientHostname) && !isWildcardBindHost(clientHostname))
+    throw new Error('Invalid private client bind address.');
   return {
     ...(cloudflare && { cloudflare }),
     ...(oidc && { oidc }),
     ...(trustedProxy && { trustedProxy }),
     ...(gatewayJwt && { gatewayJwt }),
     ...(clientPort && { clientPort: Number(clientPort) }),
+    ...(clientHostname && { clientHostname }),
     ...(allowedHosts.length > 0 && { allowedHosts }),
     databaseUrl,
     planDirectory: env.PANOPTES_CHATGPT_LOCAL_DIR || undefined,
@@ -171,6 +194,9 @@ export interface ServerOptions {
   gatewayJwt?: AccessGateway | undefined;
   gateway?: AccessGateway | undefined;
   clientPort?: number;
+  clientHostname?: string | undefined;
+  allowContainerBridgeBind?: boolean | undefined;
+  allowPrivateLocalPeers?: boolean | undefined;
   clientsOnly?: AppDeps['clientsOnly'];
   usage?: AppDeps['usage'];
   planDirectory?: string | undefined;
@@ -210,6 +236,8 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
   const activeGateway = options.gateway ?? options.trustedProxy ?? options.gatewayJwt;
   const hasGateway = Boolean(options.cloudflare || activeGateway);
   const hasAnyAccessMode = Boolean(hasGateway || options.oidc);
+  const containerBridge =
+    options.allowContainerBridgeBind ?? isContainerRuntime(options.env ?? process.env);
 
   if (
     options.clientsOnly &&
@@ -218,7 +246,8 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     throw new Error('The private client listener cannot serve a browser application.');
   if (
     options.clientsOnly &&
-    !['127.0.0.1', '::1', 'localhost'].includes(options.hostname.toLowerCase())
+    !isLoopbackBindHost(options.hostname) &&
+    !(containerBridge && isWildcardBindHost(options.hostname))
   )
     throw new Error('The private client listener must bind to a loopback address.');
   if (options.clientPort && !hasAnyAccessMode)
@@ -247,7 +276,9 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
         })
       : undefined;
   await plan?.initialize();
-  const app = createApp({ ...options, mcp, plan });
+  const allowPrivateLocalPeers =
+    options.allowPrivateLocalPeers ?? (containerBridge && !isLoopbackBindHost(options.hostname));
+  const app = createApp({ ...options, allowPrivateLocalPeers, mcp, plan });
   const route = getRequestListener(app.fetch, {
     overrideGlobalObjects: false,
     autoCleanupIncoming: true,
@@ -290,6 +321,9 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     return Promise.all([closing, plan?.stop()]).then(() => undefined);
   }
   if (!options.clientPort) return { port, stop };
+  const clientHostname =
+    options.clientHostname ??
+    (containerBridge && isWildcardBindHost(options.hostname) ? options.hostname : DEFAULT_BIND);
   // Independent dispatcher. A request's Host header never selects a less restrictive mode.
   let clients: RunningServer;
   try {
@@ -299,8 +333,11 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
         ...(activeGateway ? { blockedHeaders: activeGateway.assertionHeaders } : {}),
       },
       db: options.db,
-      hostname: DEFAULT_BIND,
+      hostname: clientHostname,
       port: options.clientPort,
+      allowContainerBridgeBind: containerBridge,
+      allowPrivateLocalPeers:
+        options.allowPrivateLocalPeers ?? (containerBridge && !isLoopbackBindHost(clientHostname)),
       usage: options.usage,
       ...(options.log && { log: options.log }),
       ...(options.now && { now: options.now }),

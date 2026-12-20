@@ -22,7 +22,14 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { accessPage } from './access-page.js';
 import { createApp } from './app.js';
 import { AccessKeysUnavailable } from './cloudflare-access.js';
-import { readConfig, parseAllowedHosts, startServer } from './server.js';
+import {
+  isContainerRuntime,
+  isLoopbackBindHost,
+  isWildcardBindHost,
+  parseAllowedHosts,
+  readConfig,
+  startServer,
+} from './server.js';
 import { siteResponse } from './static.js';
 import {
   GATEWAY_REFUSALS,
@@ -1651,5 +1658,400 @@ describe('End-to-end TCP socket + PostgreSQL gateway flows', () => {
       // distinct from the untrusted peer.
       expect(addrs[2]).toBe(addrs[3]);
       expect(addrs[0]).not.toBe(addrs[2]);
+    }));
+
+  it('supports container-bridge local peers for /healthz, clientsOnly, and cf-connecting-ip while rejecting forwarded headers, public IPs, and Tailscale CGNAT', () =>
+    withRuntimeTestDb(async (db) => {
+      // Helper contract checks
+      expect(isLoopbackBindHost('127.0.0.1')).toBe(true);
+      expect(isLoopbackBindHost('::1')).toBe(true);
+      expect(isLoopbackBindHost('LOCALHOST')).toBe(true);
+      expect(isLoopbackBindHost('0.0.0.0')).toBe(false);
+      expect(isLoopbackBindHost('192.168.1.50')).toBe(false);
+      expect(isWildcardBindHost('0.0.0.0')).toBe(true);
+      expect(isWildcardBindHost('::')).toBe(true);
+      expect(isWildcardBindHost('127.0.0.1')).toBe(false);
+      expect(isContainerRuntime({ KUBERNETES_SERVICE_HOST: '10.96.0.1' })).toBe(true);
+
+      // readConfig backward compatibility and optional PANOPTES_ACCESS_CLIENT_BIND validation
+      const baseCfg = {
+        PANOPTES_APP_DATABASE_URL: 'postgresql://fixture',
+        PANOPTES_PUBLIC_URL: 'https://desk.northwind.example',
+        PANOPTES_ACCESS_ISSUER: 'https://northwind.cloudflareaccess.com',
+        PANOPTES_ACCESS_AUDIENCE: 'a'.repeat(64),
+        PANOPTES_ACCESS_EMAILS: 'admin@northwind.example',
+        PANOPTES_ACCESS_CLIENT_PORT: '58081',
+      };
+      expect(readConfig(baseCfg)).not.toHaveProperty('clientHostname');
+      expect(readConfig({ ...baseCfg, PANOPTES_ACCESS_CLIENT_BIND: '' })).not.toHaveProperty(
+        'clientHostname'
+      );
+      expect(readConfig({ ...baseCfg, PANOPTES_ACCESS_CLIENT_BIND: '127.0.0.1' })).toMatchObject({
+        clientHostname: '127.0.0.1',
+      });
+      expect(readConfig({ ...baseCfg, PANOPTES_ACCESS_CLIENT_BIND: '0.0.0.0' })).toMatchObject({
+        clientHostname: '0.0.0.0',
+      });
+      expect(readConfig({ ...baseCfg, PANOPTES_ACCESS_CLIENT_BIND: '::' })).toMatchObject({
+        clientHostname: '::',
+      });
+      for (const badBind of ['192.168.1.50', '203.0.113.10', 'desk.northwind.example']) {
+        expect(
+          () => readConfig({ ...baseCfg, PANOPTES_ACCESS_CLIENT_BIND: badBind }),
+          badBind
+        ).toThrow(/bind address/i);
+      }
+
+      const adminId = randomUUID();
+      await db`insert into accounts(id,role,email,display_name) values
+        (${adminId},'admin','ops@northwind.example','Ops Admin')`;
+      const grant = mintToken();
+      await db`insert into api_tokens(owner_account_id,name,token_hash,prefix,scopes,expires_at) values
+        (${adminId},'Container CLI',${grant.hash},${grant.prefix},array['read'],now()+interval '1 hour')`;
+      const authorization = `Bearer ${grant.token}`;
+
+      const gateway = readTrustedProxyConfig(
+        {
+          PANOPTES_TRUSTED_PROXY_PRESET: 'tailscale',
+          PANOPTES_TRUSTED_PROXY_DOMAINS: 'northwind.example',
+        },
+        'https://desk.northwind.example'
+      )!;
+
+      // 1. Container mode (allowPrivateLocalPeers: true)
+      const containerGatewayApp = createApp({
+        db,
+        log: () => {},
+        trustedProxy: gateway,
+        allowPrivateLocalPeers: true,
+        mcp: {
+          publicUrl: new URL('https://desk.northwind.example'),
+          allowedOrigins: [],
+          port: () => 58080,
+        },
+      });
+      const containerClientsApp = createApp({
+        db,
+        log: () => {},
+        clientsOnly: { browserOrigin: 'https://desk.northwind.example' },
+        allowPrivateLocalPeers: true,
+        mcp: {
+          publicUrl: new URL('https://desk.northwind.example'),
+          allowedOrigins: [],
+          port: () => 58081,
+        },
+      });
+
+      // Docker bridge and Kubernetes kubelet private peers pass /healthz and clientsOnly
+      for (const peer of [
+        '127.0.0.1',
+        '::1',
+        '172.18.0.1',
+        '::ffff:172.18.0.1',
+        '10.244.0.1',
+        '192.168.1.50',
+        'fd00::1',
+        'fe80::1',
+      ]) {
+        const gwHealth = await containerGatewayApp.fetch(
+          new Request('http://127.0.0.1:58080/healthz', {
+            headers: { host: '127.0.0.1:58080' },
+          }),
+          { incoming: { socket: { remoteAddress: peer, remotePort: 45000 } } }
+        );
+        expect(gwHealth.status, `gateway /healthz from ${peer}`).toBe(200);
+
+        const cliHealth = await containerClientsApp.fetch(
+          new Request('http://127.0.0.1:58081/healthz', {
+            headers: { host: '127.0.0.1:58081' },
+          }),
+          { incoming: { socket: { remoteAddress: peer, remotePort: 45001 } } }
+        );
+        expect(cliHealth.status, `clientsOnly /healthz from ${peer}`).toBe(200);
+
+        const cliCaps = await containerClientsApp.fetch(
+          new Request('http://127.0.0.1:58081/api/v1/capabilities', {
+            headers: { host: '127.0.0.1:58081', authorization },
+          }),
+          { incoming: { socket: { remoteAddress: peer, remotePort: 45002 } } }
+        );
+        expect(cliCaps.status, `clientsOnly /api/v1/capabilities from ${peer}`).toBe(200);
+      }
+
+      // Public IPs and Tailscale CGNAT (100.64.0.0/10) are rejected with 403 even in container mode
+      for (const blockedPeer of ['203.0.113.55', '198.51.100.9', '100.64.0.12']) {
+        const gwHealth = await containerGatewayApp.fetch(
+          new Request('http://127.0.0.1:58080/healthz', {
+            headers: { host: '127.0.0.1:58080' },
+          }),
+          { incoming: { socket: { remoteAddress: blockedPeer, remotePort: 45100 } } }
+        );
+        expect(gwHealth.status, `gateway /healthz blocked for ${blockedPeer}`).toBe(403);
+
+        const cliCaps = await containerClientsApp.fetch(
+          new Request('http://127.0.0.1:58081/api/v1/capabilities', {
+            headers: { host: '127.0.0.1:58081', authorization },
+          }),
+          { incoming: { socket: { remoteAddress: blockedPeer, remotePort: 45101 } } }
+        );
+        expect(cliCaps.status, `clientsOnly blocked for ${blockedPeer}`).toBe(403);
+      }
+
+      // Any proxy-forwarded header fails closed (403) even from 127.0.0.1 or Docker bridge 172.18.0.1
+      for (const forwardedHeader of [
+        'x-forwarded-for',
+        'forwarded',
+        'cf-connecting-ip',
+        'x-real-ip',
+        'true-client-ip',
+        'x-forwarded-host',
+        'cf-access-jwt-assertion',
+      ]) {
+        for (const peer of ['127.0.0.1', '172.18.0.1']) {
+          const gwSpoof = await containerGatewayApp.fetch(
+            new Request('http://127.0.0.1:58080/healthz', {
+              headers: {
+                host: '127.0.0.1:58080',
+                [forwardedHeader]: '203.0.113.10',
+              },
+            }),
+            { incoming: { socket: { remoteAddress: peer, remotePort: 45200 } } }
+          );
+          expect(gwSpoof.status, `gateway /healthz rejects ${forwardedHeader} from ${peer}`).toBe(
+            403
+          );
+
+          const cliSpoof = await containerClientsApp.fetch(
+            new Request('http://127.0.0.1:58081/api/v1/capabilities', {
+              headers: {
+                host: '127.0.0.1:58081',
+                authorization,
+                [forwardedHeader]: '203.0.113.10',
+              },
+            }),
+            { incoming: { socket: { remoteAddress: peer, remotePort: 45201 } } }
+          );
+          expect(cliSpoof.status, `clientsOnly rejects ${forwardedHeader} from ${peer}`).toBe(403);
+        }
+      }
+
+      // 2. Bare-metal mode (allowPrivateLocalPeers: false / default): rejects LAN/bridge peers and forwarded headers
+      const bareMetalGatewayApp = createApp({
+        db,
+        log: () => {},
+        trustedProxy: gateway,
+        allowPrivateLocalPeers: false,
+        mcp: {
+          publicUrl: new URL('https://desk.northwind.example'),
+          allowedOrigins: [],
+          port: () => 58080,
+        },
+      });
+      const bareMetalClientsApp = createApp({
+        db,
+        log: () => {},
+        clientsOnly: { browserOrigin: 'https://desk.northwind.example' },
+        mcp: {
+          publicUrl: new URL('https://desk.northwind.example'),
+          allowedOrigins: [],
+          port: () => 58081,
+        },
+      });
+      for (const lanPeer of ['172.18.0.1', '192.168.1.50', '10.244.0.1']) {
+        expect(
+          (
+            await bareMetalGatewayApp.fetch(
+              new Request('http://127.0.0.1:58080/healthz', {
+                headers: { host: '127.0.0.1:58080' },
+              }),
+              { incoming: { socket: { remoteAddress: lanPeer, remotePort: 45300 } } }
+            )
+          ).status
+        ).toBe(403);
+        expect(
+          (
+            await bareMetalClientsApp.fetch(
+              new Request('http://127.0.0.1:58081/api/v1/capabilities', {
+                headers: { host: '127.0.0.1:58081', authorization },
+              }),
+              { incoming: { socket: { remoteAddress: lanPeer, remotePort: 45301 } } }
+            )
+          ).status
+        ).toBe(403);
+      }
+      for (const localPeer of ['127.0.0.1', '::1']) {
+        expect(
+          (
+            await bareMetalGatewayApp.fetch(
+              new Request('http://127.0.0.1:58080/healthz', {
+                headers: { host: '127.0.0.1:58080' },
+              }),
+              { incoming: { socket: { remoteAddress: localPeer, remotePort: 45302 } } }
+            )
+          ).status
+        ).toBe(200);
+      }
+      expect(
+        (
+          await bareMetalGatewayApp.fetch(
+            new Request('http://127.0.0.1:58080/healthz', {
+              headers: { host: '127.0.0.1:58080', 'x-forwarded-for': '198.51.100.1' },
+            }),
+            { incoming: { socket: { remoteAddress: '127.0.0.1', remotePort: 45303 } } }
+          )
+        ).status
+      ).toBe(403);
+
+      // 3. startServer container-bridge bind vs bare-metal loopback enforcement
+      await expect(
+        startServer({
+          db,
+          hostname: '0.0.0.0',
+          port: 0,
+          allowContainerBridgeBind: false,
+          clientsOnly: { browserOrigin: 'https://desk.northwind.example' },
+          log: () => {},
+        })
+      ).rejects.toThrow(/loopback/);
+
+      // Even inside a container, non-wildcard non-loopback binds on clientsOnly are refused.
+      await expect(
+        startServer({
+          db,
+          hostname: '192.0.2.1',
+          port: 0,
+          allowContainerBridgeBind: true,
+          clientsOnly: { browserOrigin: 'https://desk.northwind.example' },
+          log: () => {},
+        })
+      ).rejects.toThrow(/loopback/);
+
+      const bridgeClientPort = await freePort();
+      const bridgeServer = await startServer({
+        db,
+        hostname: '0.0.0.0',
+        port: 0,
+        clientPort: bridgeClientPort,
+        allowContainerBridgeBind: true,
+        publicUrl: 'https://desk.northwind.example',
+        trustedProxy: gateway,
+        log: () => {},
+      });
+      try {
+        const pubHealth = await sendHttp(bridgeServer.port, '/healthz');
+        expect(pubHealth.status).toBe(200);
+        const privHealth = await sendHttp(bridgeClientPort, '/healthz');
+        expect(privHealth.status).toBe(200);
+        expect(JSON.parse(privHealth.text)).toMatchObject({
+          ok: true,
+          client_for: 'https://desk.northwind.example',
+        });
+        const privCaps = await sendHttp(bridgeClientPort, '/api/v1/capabilities', {
+          headers: { authorization },
+        });
+        expect(privCaps.status).toBe(200);
+        const privForwarded = await sendHttp(bridgeClientPort, '/api/v1/capabilities', {
+          headers: { authorization, 'x-forwarded-for': '203.0.113.10' },
+        });
+        expect(privForwarded.status).toBe(403);
+      } finally {
+        await bridgeServer.stop(500);
+      }
+
+      // 4. PANOPTES_CLIENT_ADDRESS_HEADER=cf-connecting-ip with allowPrivateLocalPeers: true
+      const cfContainerApp = createApp({
+        db,
+        log: () => {},
+        allowPrivateLocalPeers: true,
+        clientAddressHeader: 'cf-connecting-ip',
+        cloudflare: {
+          verify: () => Promise.resolve(null),
+        },
+        mcp: {
+          publicUrl: new URL('https://desk.northwind.example'),
+          allowedOrigins: [],
+          port: () => 58080,
+        },
+      });
+      const triggerCfFail = (remoteAddress: string, cfIp: string) =>
+        cfContainerApp.fetch(
+          new Request('https://desk.northwind.example/api/v1/session', {
+            headers: {
+              host: 'desk.northwind.example',
+              'cf-connecting-ip': cfIp,
+            },
+          }),
+          { incoming: { socket: { remoteAddress, remotePort: 45400 } } }
+        );
+
+      expect((await triggerCfFail('172.18.0.1', '198.51.100.41')).status).toBe(401);
+      expect((await triggerCfFail('172.19.0.1', '198.51.100.41')).status).toBe(401);
+      expect((await triggerCfFail('172.18.0.1', '198.51.100.42')).status).toBe(401);
+      expect((await triggerCfFail('203.0.113.99', '198.51.100.41')).status).toBe(401);
+      expect((await triggerCfFail('203.0.113.99', '198.51.100.99')).status).toBe(401);
+      expect((await triggerCfFail('100.64.0.12', '198.51.100.41')).status).toBe(401);
+      expect((await triggerCfFail('100.64.0.12', '198.51.100.99')).status).toBe(401);
+
+      const cfAudits = await db<{ address: string | null }[]>`
+        select args->>'address' as address from audit_log
+        where capability = 'auth.failed' order by id asc`;
+      const cfAddrs = cfAudits.map((r) => r.address);
+      expect(cfAddrs).toHaveLength(7);
+      // Same cf-connecting-ip from Docker bridge peers hashes identically; different client IP differs.
+      expect(cfAddrs[0]).toBe(cfAddrs[1]);
+      expect(cfAddrs[0]).not.toBe(cfAddrs[2]);
+      // Public IP peer ignores cf-connecting-ip and hashes its real socket peer IP.
+      expect(cfAddrs[3]).toBe(cfAddrs[4]);
+      expect(cfAddrs[3]).not.toBe(cfAddrs[0]);
+      // Tailscale CGNAT peer also ignores cf-connecting-ip.
+      expect(cfAddrs[5]).toBe(cfAddrs[6]);
+      expect(cfAddrs[5]).not.toBe(cfAddrs[0]);
+      expect(cfAddrs[5]).not.toBe(cfAddrs[3]);
+
+      // 5. Explicit gateway.trustedProxyCidrs retains precedence over allowPrivateLocalPeers
+      const pinnedGateway = readTrustedProxyConfig(
+        {
+          PANOPTES_TRUSTED_PROXY_PRESET: 'tailscale',
+          PANOPTES_TRUSTED_PROXY_IPS: '10.250.0.1/32',
+          PANOPTES_TRUSTED_PROXY_DOMAINS: 'northwind.example',
+        },
+        'https://desk.northwind.example'
+      )!;
+      const pinnedContainerApp = createApp({
+        db,
+        log: () => {},
+        trustedProxy: pinnedGateway,
+        allowPrivateLocalPeers: true,
+        clientAddressHeader: 'cf-connecting-ip',
+        mcp: {
+          publicUrl: new URL('https://desk.northwind.example'),
+          allowedOrigins: [],
+          port: () => 58080,
+        },
+      });
+      const triggerPinnedFail = (remoteAddress: string, cfIp: string) =>
+        pinnedContainerApp.fetch(
+          new Request('https://desk.northwind.example/api/v1/session', {
+            headers: {
+              host: 'desk.northwind.example',
+              'cf-connecting-ip': cfIp,
+            },
+          }),
+          { incoming: { socket: { remoteAddress, remotePort: 45500 } } }
+        );
+      expect((await triggerPinnedFail('172.18.0.1', '198.51.100.51')).status).toBe(401);
+      expect((await triggerPinnedFail('172.18.0.1', '198.51.100.52')).status).toBe(401);
+      expect((await triggerPinnedFail('10.250.0.1', '198.51.100.51')).status).toBe(401);
+      expect((await triggerPinnedFail('10.250.0.1', '198.51.100.52')).status).toBe(401);
+
+      const pinnedAudits = await db<{ address: string | null }[]>`
+        select args->>'address' as address from audit_log
+        where capability = 'auth.failed' order by id asc`;
+      const pinnedAddrs = pinnedAudits.slice(7).map((r) => r.address);
+      expect(pinnedAddrs).toHaveLength(4);
+      // 172.18.0.1 is NOT in gateway.trustedProxyCidrs (10.250.0.1/32), so header is ignored.
+      expect(pinnedAddrs[0]).toBe(pinnedAddrs[1]);
+      // 10.250.0.1 IS in gateway.trustedProxyCidrs, so distinct cf-connecting-ip values hash distinctly.
+      expect(pinnedAddrs[2]).not.toBe(pinnedAddrs[3]);
     }));
 });

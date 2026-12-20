@@ -30,6 +30,7 @@ import {
   CLOUDFLARE_GATEWAY_META,
   type AccessGateway,
   type AccessGatewayMeta,
+  type CidrEntry,
   type GatewayRefusal,
   isIpInCidrAllowlist,
   parseCidrAllowlist,
@@ -68,6 +69,8 @@ export interface AppDeps {
   clientsOnly?:
     { browserOrigin: string; blockedHeaders?: readonly string[] | undefined } | undefined;
   clientPort?: number | undefined;
+  allowPrivateLocalPeers?: boolean | undefined;
+  trustedProxyCidrs?: readonly CidrEntry[] | undefined;
   usage?: (UsageDestination & Partial<Pick<InternalUsage, 'http'>>) | undefined;
   plan?: LocalPlan | undefined;
   db: Sql;
@@ -94,6 +97,21 @@ const DEFAULT_BLOCKED_CLIENT_HEADERS = [
 ] as const;
 
 const LOOPBACK_PEER_CIDRS = parseCidrAllowlist('127.0.0.0/8,::1', 'loopback');
+// Private bridge/pod peer ranges for Docker host-loopback port maps and Kubernetes kubelet probes.
+// Explicitly excludes public IPs and Tailscale CGNAT (100.64.0.0/10).
+const CONTAINER_LOCAL_PEER_CIDRS = parseCidrAllowlist(
+  '127.0.0.0/8,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7,fe80::/10',
+  'container-local'
+);
+const PROXY_FORWARDED_HEADERS = [
+  'x-forwarded-for',
+  'forwarded',
+  'cf-connecting-ip',
+  'x-real-ip',
+  'true-client-ip',
+  'x-forwarded-host',
+  'cf-access-jwt-assertion',
+] as const;
 
 function isLoopbackHostPort(hostPort: string): boolean {
   const parsed = URL.parse(`http://${hostPort}`);
@@ -102,7 +120,10 @@ function isLoopbackHostPort(hostPort: string): boolean {
   return bare === 'localhost' || bare === '127.0.0.1' || bare === '::1';
 }
 
-function isLoopbackPeer(c: Context): boolean {
+function isLocalPeer(c: Context, allowPrivatePeers: boolean): boolean {
+  if (PROXY_FORWARDED_HEADERS.some((header) => c.req.header(header) !== undefined)) {
+    return false;
+  }
   const hasIncoming = Boolean((c.env as { incoming?: unknown } | undefined)?.incoming);
   let remoteAddress: string | undefined;
   try {
@@ -115,7 +136,10 @@ function isLoopbackPeer(c: Context): boolean {
     // When an HTTP socket is present, a missing remoteAddress fails closed.
     return !hasIncoming;
   }
-  return isIpInCidrAllowlist(remoteAddress, LOOPBACK_PEER_CIDRS);
+  return isIpInCidrAllowlist(
+    remoteAddress,
+    allowPrivatePeers ? CONTAINER_LOCAL_PEER_CIDRS : LOOPBACK_PEER_CIDRS
+  );
 }
 
 // Match only fixed routes, and turn any unknown operation into one label.
@@ -162,6 +186,7 @@ export function createApp(deps: AppDeps) {
     ...(deps.clientsOnly?.blockedHeaders ?? []).map((h) => h.toLowerCase()),
   ]);
 
+  const allowPrivateLocalPeers = Boolean(deps.allowPrivateLocalPeers);
   const access = new Access({
     db,
     now,
@@ -170,6 +195,8 @@ export function createApp(deps: AppDeps) {
     cloudflare: deps.cloudflare,
     gateway,
     trustedAddressHeader: deps.clientAddressHeader,
+    trustedProxyCidrs:
+      deps.trustedProxyCidrs ?? (allowPrivateLocalPeers ? CONTAINER_LOCAL_PEER_CIDRS : undefined),
     env: deps.env,
   });
   const log =
@@ -279,7 +306,7 @@ export function createApp(deps: AppDeps) {
       const localHost = ['localhost:', '127.0.0.1:', '[::1]:'].some(
         (name) => host === name + mcp.port()
       );
-      const local = localHost && isLoopbackPeer(c);
+      const local = localHost && isLocalPeer(c, allowPrivateLocalPeers);
       if (local && path === '/healthz' && c.req.method === 'GET') return next();
       if (deps.clientsOnly) {
         const serviceRoute =
