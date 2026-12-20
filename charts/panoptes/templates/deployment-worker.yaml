@@ -64,6 +64,30 @@ spec:
             - name: PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE
               value: /run/secrets/model-key/{{ .Values.secrets.modelKeyEncryptionKey }}
             {{- end }}
+            {{- if .Values.secrets.modelProviders.openrouter.existingSecret }}
+            - name: PANOPTES_OPENROUTER_KEY_FILE
+              value: /run/secrets/model-provider-openrouter/{{ .Values.secrets.modelProviders.openrouter.key }}
+            {{- end }}
+            {{- if .Values.secrets.modelProviders.anthropic.existingSecret }}
+            - name: PANOPTES_ANTHROPIC_KEY_FILE
+              value: /run/secrets/model-provider-anthropic/{{ .Values.secrets.modelProviders.anthropic.key }}
+            {{- end }}
+            {{- if .Values.secrets.modelProviders.openai.existingSecret }}
+            - name: PANOPTES_OPENAI_KEY_FILE
+              value: /run/secrets/model-provider-openai/{{ .Values.secrets.modelProviders.openai.key }}
+            {{- end }}
+            {{- if .Values.secrets.modelProviders.gemini.existingSecret }}
+            - name: PANOPTES_GEMINI_KEY_FILE
+              value: /run/secrets/model-provider-gemini/{{ .Values.secrets.modelProviders.gemini.key }}
+            {{- end }}
+            {{- if .Values.secrets.modelProviders.ollama.baseUrl }}
+            - name: PANOPTES_OLLAMA_BASE_URL
+              value: {{ .Values.secrets.modelProviders.ollama.baseUrl | quote }}
+            {{- end }}
+            {{- if .Values.secrets.modelProviders.ollama.existingSecret }}
+            - name: PANOPTES_OLLAMA_KEY_FILE
+              value: /run/secrets/model-provider-ollama/{{ .Values.secrets.modelProviders.ollama.key }}
+            {{- end }}
             {{- with .Values.worker.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -101,6 +125,31 @@ spec:
               mountPath: /run/secrets/model-key
               readOnly: true
             {{- end }}
+            {{- if .Values.secrets.modelProviders.openrouter.existingSecret }}
+            - name: model-provider-openrouter
+              mountPath: /run/secrets/model-provider-openrouter
+              readOnly: true
+            {{- end }}
+            {{- if .Values.secrets.modelProviders.anthropic.existingSecret }}
+            - name: model-provider-anthropic
+              mountPath: /run/secrets/model-provider-anthropic
+              readOnly: true
+            {{- end }}
+            {{- if .Values.secrets.modelProviders.openai.existingSecret }}
+            - name: model-provider-openai
+              mountPath: /run/secrets/model-provider-openai
+              readOnly: true
+            {{- end }}
+            {{- if .Values.secrets.modelProviders.gemini.existingSecret }}
+            - name: model-provider-gemini
+              mountPath: /run/secrets/model-provider-gemini
+              readOnly: true
+            {{- end }}
+            {{- if .Values.secrets.modelProviders.ollama.existingSecret }}
+            - name: model-provider-ollama
+              mountPath: /run/secrets/model-provider-ollama
+              readOnly: true
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir:
@@ -110,7 +159,37 @@ spec:
         - name: model-key
           secret:
             secretName: {{ .Values.secrets.modelKeyEncryptionExistingSecret }}
-            defaultMode: 256
+            defaultMode: 288
+        {{- end }}
+        {{- if .Values.secrets.modelProviders.openrouter.existingSecret }}
+        - name: model-provider-openrouter
+          secret:
+            secretName: {{ .Values.secrets.modelProviders.openrouter.existingSecret }}
+            defaultMode: 288
+        {{- end }}
+        {{- if .Values.secrets.modelProviders.anthropic.existingSecret }}
+        - name: model-provider-anthropic
+          secret:
+            secretName: {{ .Values.secrets.modelProviders.anthropic.existingSecret }}
+            defaultMode: 288
+        {{- end }}
+        {{- if .Values.secrets.modelProviders.openai.existingSecret }}
+        - name: model-provider-openai
+          secret:
+            secretName: {{ .Values.secrets.modelProviders.openai.existingSecret }}
+            defaultMode: 288
+        {{- end }}
+        {{- if .Values.secrets.modelProviders.gemini.existingSecret }}
+        - name: model-provider-gemini
+          secret:
+            secretName: {{ .Values.secrets.modelProviders.gemini.existingSecret }}
+            defaultMode: 288
+        {{- end }}
+        {{- if .Values.secrets.modelProviders.ollama.existingSecret }}
+        - name: model-provider-ollama
+          secret:
+            secretName: {{ .Values.secrets.modelProviders.ollama.existingSecret }}
+            defaultMode: 288
         {{- end }}
       {{- with .Values.worker.nodeSelector }}
       nodeSelector:

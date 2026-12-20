@@ -104,7 +104,7 @@ export function useIncidentFilters(kind: Kind) {
 }
 export function RefreshQueue({ busy, reload }: { busy: boolean; reload: () => void }) {
   return (
-    <Button busy={busy} onClick={reload} busyLabel="Refreshing…">
+    <Button busy={busy} onClick={reload} busyLabel="Refreshing...">
       <ArrowClockwise aria-hidden size={16} /> Refresh
     </Button>
   );
@@ -241,7 +241,9 @@ export function QueueInfo({ count, page, kind }: { count: number; page: number; 
         <strong>{count}</strong> {noun}
         {count === 1 ? '' : 's'} on page <strong>{page}</strong>
       </span>
-      <span>{kind === 'cases' ? 'Latest alert first' : 'Latest event first'} · Local time</span>
+      <span>
+        {kind === 'cases' ? 'Latest alert first' : 'Latest event first'} &middot; Local time
+      </span>
     </div>
   );
 }

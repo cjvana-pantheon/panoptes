@@ -1,8 +1,13 @@
 import type { KeyboardEvent } from 'react';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import type { ApiClient } from '../api.js';
+import type { SiteAnalytics } from '../analytics.js';
+import type { Account, ApiClient } from '../api.js';
+import { AppContext, PlaceContext } from '../ui.js';
 import { aiPostureSchema } from './ai-posture.js';
+import { AssetsScreen, buildParentAssetOptions, formatAssetOptionLabel } from './assets.js';
 import { parseChainSteps } from './attack-paths.js';
 import { imageReadState } from './images.js';
 import { buildProfileOverrides, keyCheckTone, validateModelCaps } from './models.js';
@@ -385,5 +390,93 @@ describe('Round 2 backend/UI contract schemas', () => {
     expect(pullDetailSchema.safeParse(base).success).toBe(true);
     const missing = { pull: base.pull, findings: base.findings, review: base.review };
     expect(pullDetailSchema.safeParse(missing).success).toBe(false);
+  });
+});
+
+describe('AssetsScreen parent selector helpers', () => {
+  it('formats distinct names with keys and avoids duplicating identical keys', () => {
+    expect(
+      formatAssetOptionLabel({
+        key: 'repo:acme/app',
+        name: { untrusted: true, text: 'acme/app' },
+      })
+    ).toBe('acme/app (repo:acme/app)');
+    expect(
+      formatAssetOptionLabel({
+        key: 'repo:acme/app',
+        name: { untrusted: true, text: 'repo:acme/app' },
+      })
+    ).toBe('repo:acme/app');
+    expect(
+      formatAssetOptionLabel({
+        key: 'domain:api.example.com',
+        name: { untrusted: true, text: '   ' },
+      })
+    ).toBe('domain:api.example.com');
+  });
+
+  it('builds sorted deduplicated parent options from catalog and page items', () => {
+    const repoB = {
+      id: '11111111-1111-4111-8111-111111111111',
+      parent_id: null,
+      key: 'repo:zeta/api',
+      kind: 'repo',
+      name: { untrusted: true as const, text: 'zeta/api' },
+      first_seen_at: '2026-12-19T00:00:00Z',
+      last_seen_at: '2026-12-19T00:00:00Z',
+    };
+    const repoA = {
+      id: '22222222-2222-4222-8222-222222222222',
+      parent_id: null,
+      key: 'repo:alpha/web',
+      kind: 'repo',
+      name: { untrusted: true as const, text: 'alpha/web' },
+      first_seen_at: '2026-12-19T00:00:00Z',
+      last_seen_at: '2026-12-19T00:00:00Z',
+    };
+    const childPkg = {
+      id: '33333333-3333-4333-8333-333333333333',
+      parent_id: repoA.id,
+      key: 'pkg:alpha/web/express',
+      kind: 'package',
+      name: { untrusted: true as const, text: 'express' },
+      first_seen_at: '2026-12-19T00:00:00Z',
+      last_seen_at: '2026-12-19T00:00:00Z',
+    };
+    expect(buildParentAssetOptions([repoB, childPkg], [repoA, repoB])).toEqual([
+      { key: 'repo:alpha/web', label: 'alpha/web (repo:alpha/web)' },
+      { key: 'repo:zeta/api', label: 'zeta/api (repo:zeta/api)' },
+    ]);
+  });
+
+  it('renders Parent asset as an accessible select with All parents default option', () => {
+    const neverPromise = (): Promise<never> => new Promise<never>(() => {});
+    const api: ApiClient = {
+      call: vi.fn(() => neverPromise()),
+      chatgpt: vi.fn(() => neverPromise()),
+      session: vi.fn(() => neverPromise()),
+      openAccess: vi.fn(() => neverPromise()),
+      exchange: vi.fn(() => neverPromise()),
+      signOut: vi.fn(() => Promise.resolve()),
+      capabilityNames: vi.fn(() => Promise.resolve([])),
+    };
+    const analytics = { track: vi.fn(), flush: vi.fn() } as unknown as SiteAnalytics;
+    const account: Account = {
+      id: '11111111-1111-4111-8111-111111111111',
+      email: 'security@example.com',
+      display_name: 'Security Lead',
+      role: 'admin',
+    };
+    const html = renderToStaticMarkup(
+      createElement(
+        AppContext.Provider,
+        { value: { api, analytics, account, cloudflareAccess: false } },
+        createElement(PlaceContext.Provider, { value: 'Inventory' }, createElement(AssetsScreen))
+      )
+    );
+    expect(html).toContain('Parent asset');
+    expect(html).toContain('<option value="" selected="">All parents</option>');
+    expect(html).not.toContain('Parent asset key');
+    expect(html).not.toContain('placeholder="e.g. repo:acme/app"');
   });
 });

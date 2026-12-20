@@ -1,0 +1,15 @@
+key: pqc_tls_downgrade_drift
+version: 1
+title: TLS and crypto posture downgrade review
+trigger: alert
+steps:
+  - kind: gather
+  - kind: checklist
+    tasks:
+      - Run a read-only TLS and PQC posture probe against the affected endpoint or gateway.
+      - Verify TLS 1.3, hybrid X25519MLKEM768 key exchange, and CNSA 2.0 cipher policies remain enforced.
+      - Restore hardened TLS settings and check certificate transparency logs for unexpected issuance.
+  - kind: analysis
+  - kind: due
+    days: 2
+  - kind: notify

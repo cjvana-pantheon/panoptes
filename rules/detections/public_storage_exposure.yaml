@@ -1,0 +1,57 @@
+key: 'public_storage_exposure'
+title: 'Public cloud storage exposure'
+description: 'A successful public or external share event targeted a cloud storage bucket or container.'
+severity: 'high'
+events:
+  {
+    'actions': ['share_created'],
+    'where':
+      [
+        { 'field': 'outcome', 'equals': 'success' },
+        {
+          'field': 'target_kind',
+          'in': ['storage_bucket', 's3_bucket', 'gcs_bucket', 'blob_container'],
+        },
+        { 'field': 'target_id', 'exists': true },
+      ],
+  }
+match: { 'single': {} }
+alert: { 'title': 'Public cloud storage exposure ({count} records)', 'subject': ['target'] }
+tests:
+  [
+    {
+      'name': 'Review needed',
+      'expect': 'fire',
+      'events':
+        [
+          {
+            'at': '0s',
+            'action': 'share_created',
+            'outcome': 'success',
+            'actor': { 'kind': 'user', 'id': 'infra-user' },
+            'target': { 'kind': 'storage_bucket', 'id': 'acme-ledger-archive' },
+          },
+        ],
+    },
+    {
+      'name': 'Ordinary activity',
+      'expect': 'no_fire',
+      'events':
+        [
+          {
+            'at': '0s',
+            'action': 'share_created',
+            'outcome': 'success',
+            'actor': { 'kind': 'user', 'id': 'infra-user' },
+            'target': { 'kind': 'vm_instance', 'id': 'i-0123456789abcdef0' },
+          },
+          {
+            'at': '1m',
+            'action': 'share_created',
+            'outcome': 'denied',
+            'actor': { 'kind': 'user', 'id': 'infra-user' },
+            'target': { 'kind': 'storage_bucket', 'id': 'acme-ledger-archive' },
+          },
+        ],
+    },
+  ]

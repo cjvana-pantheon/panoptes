@@ -41,7 +41,7 @@ test('dismiss a team action and recheck access before a pending revocation', asy
   await page.goto(desk.origin + '/people');
   const dialog = page.getByRole('dialog');
   const row = page.getByRole('listitem').filter({ hasText: 'Day shift' });
-  const suspend = button(row, 'Suspend access');
+  const suspend = button(row, 'Suspend access for Day shift');
   await suspend.press('Enter');
   await expect(dialog).toContainText('Day shift');
   await page.keyboard.press('Escape');

@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { z } from 'zod';
 import { ArrowClockwise, Copy, UserPlus } from '@phosphor-icons/react';
+import { gatewayMetaInfo } from '../access.js';
 import { accountSchema, errorCodeOf } from '../api.js';
 import { formatTime } from '../format.js';
 import { useLoad } from '../load.js';
@@ -27,20 +28,21 @@ const labels = {
 type Action = keyof typeof labels;
 type Plan = { person: Person; action: Action };
 
-function changeNotice(action: Action, cloudflareAccess: boolean) {
+function changeNotice(action: Action, cloudflareAccess: boolean, gatewayName: string) {
   if (action === 'link')
     return 'This invalidates earlier unused links. The new link grants access to this account for one sign-in within 15 minutes.';
   if (action === 'restore')
     return cloudflareAccess
-      ? 'This restores the previous role. The person must sign in again through Cloudflare Access.'
+      ? `This restores the previous role. The person must sign in again through ${gatewayName}.`
       : 'This restores the previous role. The person will need a new sign-in link.';
   return cloudflareAccess
-    ? 'This immediately revokes all desk sessions, API tokens and Codex connections for this account. The Cloudflare Access policy stays the same.'
-    : 'This immediately revokes all sessions, sign-in links, API tokens and Codex connections for this account.';
+    ? 'This immediately revokes all desk sessions, API tokens and AI draft connections for this account. Your external access gateway policy stays the same.'
+    : 'This immediately revokes all sessions, sign-in links, API tokens and AI draft connections for this account.';
 }
 
 export function PeopleScreen() {
   const { api, account, cloudflareAccess } = useApp();
+  const gatewayName = gatewayMetaInfo().providerName;
   const [draft, setDraft] = useState('');
   const [search, setSearch] = useState('');
   const [pages, setPages] = useState<string[]>([]);
@@ -95,7 +97,7 @@ export function PeopleScreen() {
         'Added ' +
           user.display_name +
           (cloudflareAccess
-            ? '. Check that the desk and Cloudflare Access both allow this email address.'
+            ? `. Check that the desk and ${gatewayName} both allow this email address.`
             : '. Create a sign-in link to give them access.')
       );
       reload();
@@ -135,7 +137,7 @@ export function PeopleScreen() {
             ? 'Access restored for ' +
                 person.display_name +
                 (cloudflareAccess
-                  ? '. Ask them to sign in again through Cloudflare Access.'
+                  ? `. Ask them to sign in again through ${gatewayName}.`
                   : '. Issue a new sign-in link.')
             : 'Access updated for ' +
                 person.display_name +
@@ -200,8 +202,8 @@ export function PeopleScreen() {
       </p>
       {cloudflareAccess ? (
         <p className="max-w-3xl text-sm leading-6 text-muted">
-          Sign-in requires an active account here. The desk and Cloudflare Access must both allow
-          the same email address. Adding a person leaves both policies unchanged.
+          Sign-in requires an active account here. The desk and {gatewayName} must both allow the
+          same email address. Adding a person leaves both policies unchanged.
         </p>
       ) : null}
       <form
@@ -286,7 +288,8 @@ export function PeopleScreen() {
                         {actions.map((action) => (
                           <Button
                             key={action}
-                            className={action === 'suspend' ? 'text-danger' : ''}
+                            variant={action === 'suspend' ? 'danger' : 'secondary'}
+                            aria-label={`${labels[action]} for ${person.display_name}`}
                             onClick={() => {
                               setNotice('');
                               setPlan({ person, action });
@@ -350,7 +353,7 @@ export function PeopleScreen() {
             </Field>
             <p className="text-sm text-muted">
               {cloudflareAccess
-                ? 'No email is sent. Use the address approved for this desk and Cloudflare Access.'
+                ? `No email is sent. Use the address approved for this desk and ${gatewayName}.`
                 : 'No email is sent. You can issue a private sign-in link after creating this account.'}
             </p>
             {problem ? (
@@ -384,7 +387,7 @@ export function PeopleScreen() {
                 ? 'Send this link only to the intended recipient through a private channel. It can be used once, until ' +
                   formatTime(issued.expires_at) +
                   '. Closing this dialog removes your copy here.'
-                : changeNotice(plan.action, cloudflareAccess)}
+                : changeNotice(plan.action, cloudflareAccess, gatewayName)}
             </p>
             {problem ? (
               <p role="alert" className="text-sm text-danger">
@@ -418,7 +421,7 @@ export function PeopleScreen() {
                   onClick={() => void confirm()}
                   variant={['suspend', 'revoke'].includes(plan.action) ? 'danger' : 'primary'}
                 >
-                  Confirm
+                  {labels[plan.action]}
                 </Button>
               )}
             </div>

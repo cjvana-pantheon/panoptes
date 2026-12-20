@@ -182,3 +182,80 @@ it('keeps the Collector example on the documented loopback receiver and JSON exp
     ],
   });
 });
+
+function countUnescapedTableCells(line: string): number {
+  let trimmed = line.trim();
+  if (trimmed.startsWith('|')) trimmed = trimmed.slice(1);
+  if (trimmed.endsWith('|') && !trimmed.endsWith('\\|')) trimmed = trimmed.slice(0, -1);
+  let cells = 1;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    if (trimmed[i] === '\\' && i + 1 < trimmed.length) {
+      i += 1;
+      continue;
+    }
+    if (trimmed[i] === '|') cells += 1;
+  }
+  return cells;
+}
+
+const allProjectMarkdown = [...docs, 'CODE_OF_CONDUCT.md', 'THIRD_PARTY_NOTICES.md'];
+
+it('keeps all project Markdown documentation strictly ASCII-only', () => {
+  const violations: string[] = [];
+  for (const file of allProjectMarkdown) {
+    const lines = read(file).split('\n');
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i] ?? '';
+      for (const ch of line) {
+        const code = ch.charCodeAt(0);
+        if (code > 127) {
+          violations.push(
+            `${file}:${i + 1} U+${code.toString(16).toUpperCase().padStart(4, '0')} (${ch})`
+          );
+          break;
+        }
+      }
+    }
+  }
+  expect(violations).toEqual([]);
+});
+
+it('keeps all Markdown tables aligned without unescaped pipe splits', () => {
+  const delimiterRe = /^\|(?:\s*:?-{3,}:?\s*\|)+$/;
+  const violations: string[] = [];
+  for (const file of allProjectMarkdown) {
+    const lines = read(file).split('\n');
+    let fenceMarker: string | null = null;
+    let expectedCols: number | null = null;
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i] ?? '';
+      const trimmed = line.trim();
+      const fenceMatch = /^(`{3,}|~{3,})/.exec(trimmed);
+      if (fenceMatch) {
+        const marker = fenceMatch[1] ?? '';
+        if (fenceMarker === null) {
+          fenceMarker = marker[0] ?? '`';
+          expectedCols = null;
+        } else if (marker[0] === fenceMarker) {
+          fenceMarker = null;
+        }
+        continue;
+      }
+      if (fenceMarker !== null) continue;
+      if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
+        const cols = countUnescapedTableCells(trimmed);
+        if (expectedCols === null) {
+          const next = (lines[i + 1] ?? '').trim();
+          if (delimiterRe.test(next)) {
+            expectedCols = cols;
+          }
+        } else if (cols !== expectedCols) {
+          violations.push(`${file}:${i + 1} expected ${expectedCols} columns, got ${cols}`);
+        }
+      } else {
+        expectedCols = null;
+      }
+    }
+  }
+  expect(violations).toEqual([]);
+});

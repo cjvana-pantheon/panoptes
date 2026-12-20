@@ -1,8 +1,8 @@
 import { type FormEvent, type ReactNode, useEffect, useState } from 'react';
 import { z } from 'zod';
-import { errorCodeOf, pageOf } from '../api.js';
+import { caseListItemSchema, errorCodeOf, pageOf } from '../api.js';
 import { label } from '../enums.js';
-import { formatTime } from '../format.js';
+import { formatTime, shortId } from '../format.js';
 import { useLoad } from '../load.js';
 import { navigate, useHistoryState } from '../navigation.js';
 import {
@@ -374,11 +374,17 @@ function Proposal({
   error,
   initialCase,
 }: Editor & { initialCase: string }) {
+  const { api } = useApp();
   const [source, setSource] = useState('');
   const [action, setAction] = useState('');
   const [target, setTarget] = useState('');
   const [reason, setReason] = useState('');
   const [caseId, setCaseId] = useState(initialCase);
+  const casesLoad = useLoad(
+    () => api.call('cases.search', { limit: 50 }, pageOf(caseListItemSchema)),
+    'proposal-cases'
+  );
+  const caseItems = casesLoad.data?.items ?? [];
   const task = menu.actions.find((a) => a.action === action);
   const id = target.trim();
   const validTarget = /^[A-Za-z0-9._:/@+#~=-]{1,300}$/.test(id) && !id.includes('://');
@@ -461,16 +467,28 @@ function Proposal({
             <p className="text-xs text-danger">Use one identifier without spaces or links.</p>
           ) : null}
         </Field>
-        <Field htmlFor="handoff-case" label="Case ID (optional)">
-          <input
+        <Field
+          htmlFor="handoff-case"
+          label="Case (optional)"
+          hint="Link this proposal to an open or recent investigation case."
+        >
+          <select
             id="handoff-case"
-            className={INPUT}
+            className={INPUT + ' ph-no-capture'}
             value={caseId}
             onChange={(e) => setCaseId(e.target.value)}
-            maxLength={36}
             aria-invalid={!validCase}
-          />
-          {!validCase ? <p className="text-xs text-danger">Use the full case UUID.</p> : null}
+          >
+            <option value="">No linked case</option>
+            {initialCase && !caseItems.some((c) => c.id === initialCase) ? (
+              <option value={initialCase}>Case {shortId(initialCase)}</option>
+            ) : null}
+            {caseItems.map((c) => (
+              <option key={c.id} value={c.id}>
+                [{label(c.severity)}] {c.title.text.trim() || 'Untitled case'} ({shortId(c.id)})
+              </option>
+            ))}
+          </select>
         </Field>
         <Field
           htmlFor="handoff-reason"

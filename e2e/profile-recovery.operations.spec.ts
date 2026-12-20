@@ -13,7 +13,7 @@ import { exampleProvider } from '../apps/api/src/plan/__tests__/provider.js';
 import { test, expect } from './desk.js';
 import { call, demoDraft, human, pairFixture, seedCase } from './investigator-fixture.js';
 
-const usage = (page: Page) => page.getByRole('region', { name: 'My Codex usage' });
+const usage = (page: Page) => page.getByRole('region', { name: 'My draft usage' });
 const button = (root: Page | Locator, name: string) =>
   root.getByRole('button', { name, exact: true });
 const attempts = (page: Page) => page.getByLabel('Draft attempts per 24 hours');
@@ -164,7 +164,7 @@ test('select the local instructions and recover an offline or expired paired com
   const panel = usage(page);
   await expect(panel).toContainText('Offline');
   await expect(button(panel, 'Enable drafts')).toBeDisabled();
-  await openUsage(page, panel);
+  await expect(panel.getByRole('link', { name: 'Manage usage', exact: true })).toHaveCount(0);
   expect(unexpected).toEqual([]);
   const reconnect = panel.getByText('Reconnect or move to another computer');
   await reconnect.press('Enter');
@@ -173,7 +173,13 @@ test('select the local instructions and recover an offline or expired paired com
     await command.click();
     await expect
       .poll(() => page.evaluate(() => window.getSelection()?.toString().trim()))
-      .toBe('PANOPTES_INVESTIGATOR_ORIGIN=' + desk.origin + ' pnpm investigator ' + option);
+      .toBe(
+        'PANOPTES_INVESTIGATOR_ORIGIN=' +
+          desk.origin +
+          ' pnpm investigator ' +
+          option +
+          ' --provider openrouter'
+      );
   }
   await call(desk.app, actor, 'sync', { state: 'online' });
   await button(panel, 'Check connection').click();
@@ -288,7 +294,9 @@ test('keep managed sign-in focus, recover the welcome dialog and open personal u
           { times: 1 }
         );
         await button(welcome, 'Review limits').click();
-        await expect(welcome.getByRole('alert')).toContainText('could not check Codex');
+        await expect(welcome.getByRole('alert')).toContainText(
+          'could not check personal draft sign-in'
+        );
         await page.keyboard.press('Escape');
         await expect(welcome).toHaveCount(0);
         await expect(attempts(page)).toBeFocused();

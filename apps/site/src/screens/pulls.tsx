@@ -25,7 +25,8 @@ import {
   useApp,
 } from '../ui.js';
 import { outside } from './workflow-ui.js';
-import { KpiStrip, StatusPill, onSelectableRowKeyDown } from './parity-ui.js';
+import { KpiStrip, StatusPill, loadAllRepos, onSelectableRowKeyDown } from './parity-ui.js';
+import { isRepoName } from './form-validation.js';
 import './parity.css';
 
 const pullSummarySchema = z.object({
@@ -75,20 +76,27 @@ export const pullDetailSchema = z.object({
   }),
 });
 
+const repoBriefSchema = z.object({ name: z.string() });
+
 export function PullsScreen(): ReactNode {
-  const { api, analytics } = useApp();
+  const { api, account, analytics } = useApp();
   const stateId = useId();
   const repoId = useId();
   const [stateFilter, setStateFilter] = useState<'open' | 'closed'>('open');
   const [repo, setRepo] = useState('');
   const [appliedRepo, setAppliedRepo] = useState('');
+  const [repoError, setRepoError] = useState('');
   const [cursors, setCursors] = useState<string[]>([]);
   const [selected, setSelected] = useState<{ repo: string; number: number } | null>(null);
 
+  const reposLoad = useLoad(() => loadAllRepos(api, repoBriefSchema), account.id);
+  const watchedRepos = reposLoad.data ?? [];
+
   const cursor = cursors.at(-1);
+  const safeRepo = appliedRepo && isRepoName(appliedRepo) ? appliedRepo : '';
   const query = {
     state: stateFilter,
-    ...(appliedRepo ? { repo: appliedRepo } : {}),
+    ...(safeRepo ? { repo: safeRepo } : {}),
     ...(cursor ? { cursor } : {}),
     limit: 25,
   };
@@ -137,44 +145,71 @@ export function PullsScreen(): ReactNode {
       <div className="parity-split">
         <section className="parity-panel" aria-label="Pull requests list">
           <form
-            className="parity-filters"
+            className="flex flex-col gap-2"
             onSubmit={(e) => {
               e.preventDefault();
+              const trimmed = repo.trim();
+              if (trimmed && !isRepoName(trimmed)) {
+                setRepoError('Enter a valid repository name such as demo/shop.');
+                return;
+              }
+              setRepoError('');
               setCursors([]);
-              setAppliedRepo(repo.trim());
+              setSelected(null);
+              setAppliedRepo(trimmed);
             }}
           >
-            <div className="parity-field">
-              <Field label="State" htmlFor={stateId}>
-                <select
-                  id={stateId}
-                  className={INPUT}
-                  value={stateFilter}
-                  onChange={(e) => {
-                    setStateFilter(e.target.value as 'open' | 'closed');
-                    setCursors([]);
-                    setSelected(null);
-                  }}
-                >
-                  <option value="open">Open</option>
-                  <option value="closed">Closed</option>
-                </select>
-              </Field>
+            <div className="parity-filters">
+              <div className="parity-field">
+                <Field label="State" htmlFor={stateId}>
+                  <select
+                    id={stateId}
+                    className={INPUT}
+                    value={stateFilter}
+                    onChange={(e) => {
+                      setStateFilter(e.target.value as 'open' | 'closed');
+                      setCursors([]);
+                      setSelected(null);
+                    }}
+                  >
+                    <option value="open">Open</option>
+                    <option value="closed">Closed</option>
+                  </select>
+                </Field>
+              </div>
+              <div className="parity-field-wide">
+                <Field label="Repository" htmlFor={repoId}>
+                  <select
+                    id={repoId}
+                    className={INPUT + ' ph-no-capture font-mono'}
+                    value={repo}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setRepo(next);
+                      setRepoError('');
+                      setCursors([]);
+                      setSelected(null);
+                      setAppliedRepo(next);
+                    }}
+                  >
+                    <option value="">All watched repositories</option>
+                    {watchedRepos.map((r) => (
+                      <option key={r.name} value={r.name}>
+                        {r.name}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              </div>
+              <Button type="submit" variant="primary">
+                Filter
+              </Button>
             </div>
-            <div className="parity-field-wide">
-              <Field label="Repository" htmlFor={repoId}>
-                <input
-                  id={repoId}
-                  className={INPUT + ' ph-no-capture'}
-                  placeholder="Filter by repo slug"
-                  value={repo}
-                  onChange={(e) => setRepo(e.target.value)}
-                />
-              </Field>
-            </div>
-            <Button type="submit" variant="primary">
-              Filter
-            </Button>
+            {repoError ? (
+              <p role="alert" className="text-xs text-danger">
+                {repoError}
+              </p>
+            ) : null}
           </form>
 
           <TableFrame label="Pull requests">

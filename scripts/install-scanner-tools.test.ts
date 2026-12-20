@@ -4,6 +4,7 @@ import {
   SCANNER_TOOLS,
   assertSafeReleaseUrl,
   buildReleaseApiUrl,
+  fetchReleaseMetadata,
   fetchWithRetry,
   normalizeArch,
   parseApiDigest,
@@ -168,5 +169,140 @@ describe('install-scanner-tools', () => {
     );
     expect(resp.ok).toBe(true);
     expect(seenAuth).toEqual([true, false]);
+  });
+
+  it('validates redirect targets manually against allowed GitHub hosts and strips Authorization across hosts', async () => {
+    const visited: Array<{ url: string; hasAuth: boolean; redirect: string | undefined }> = [];
+    const safeRedirectFetch = ((input: string | URL | Request, init?: RequestInit) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      visited.push({
+        url,
+        hasAuth: Object.keys(headers).some((k) => k.toLowerCase() === 'authorization'),
+        redirect: init?.redirect,
+      });
+      if (url.startsWith('https://github.com/')) {
+        return Promise.resolve({
+          ok: false,
+          status: 302,
+          headers: new Headers({
+            location:
+              'https://objects.githubusercontent.com/github-production-release-asset/bin.tgz',
+          }),
+        } as Response);
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+      } as Response);
+    }) as typeof fetch;
+
+    const okResp = await fetchWithRetry(
+      'https://github.com/org/repo/releases/download/v1/bin.tgz',
+      { headers: { authorization: 'Bearer ghs_secret', 'user-agent': 'panoptes-test' } },
+      2,
+      safeRedirectFetch
+    );
+    expect(okResp.ok).toBe(true);
+    expect(visited).toEqual([
+      {
+        url: 'https://github.com/org/repo/releases/download/v1/bin.tgz',
+        hasAuth: true,
+        redirect: 'manual',
+      },
+      {
+        url: 'https://objects.githubusercontent.com/github-production-release-asset/bin.tgz',
+        hasAuth: false,
+        redirect: 'manual',
+      },
+    ]);
+
+    const evilRedirectFetch = (() =>
+      Promise.resolve({
+        ok: false,
+        status: 302,
+        headers: new Headers({ location: 'https://evil.example/payload.tgz' }),
+      } as Response)) as unknown as typeof fetch;
+
+    await expect(
+      fetchWithRetry(
+        'https://github.com/org/repo/releases/download/v1/bin.tgz',
+        { headers: { 'user-agent': 'panoptes-test' } },
+        2,
+        evilRedirectFetch
+      )
+    ).rejects.toThrow(/Refusing download URL outside GitHub release hosts/);
+
+    const downgradeRedirectFetch = (() =>
+      Promise.resolve({
+        ok: false,
+        status: 302,
+        headers: new Headers({ location: 'http://objects.githubusercontent.com/bin.tgz' }),
+      } as Response)) as unknown as typeof fetch;
+
+    await expect(
+      fetchWithRetry(
+        'https://github.com/org/repo/releases/download/v1/bin.tgz',
+        { headers: { 'user-agent': 'panoptes-test' } },
+        2,
+        downgradeRedirectFetch
+      )
+    ).rejects.toThrow(/Refusing download URL outside GitHub release hosts/);
+  });
+
+  it('falls back to github.com web release endpoints when api.github.com returns HTTP 403 rate limit', async () => {
+    const calls: string[] = [];
+    const fakeFetch = ((input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      calls.push(url);
+      if (url === 'https://api.github.com/repos/aquasecurity/trivy/releases/latest') {
+        return Promise.resolve(
+          new Response('{"message":"API rate limit exceeded"}', { status: 403 })
+        );
+      }
+      if (url === 'https://github.com/aquasecurity/trivy/releases/latest') {
+        return Promise.resolve(
+          new Response('', {
+            status: 302,
+            headers: { location: 'https://github.com/aquasecurity/trivy/releases/tag/v0.77.0' },
+          })
+        );
+      }
+      if (url === 'https://github.com/aquasecurity/trivy/releases/expanded_assets/v0.77.0') {
+        return Promise.resolve(
+          new Response(
+            `<ul>
+              <li><a href="/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz">bin</a></li>
+              <li><a href="/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_checksums.txt">sums</a></li>
+            </ul>`,
+            { status: 200 }
+          )
+        );
+      }
+      return Promise.reject(new Error(`Unexpected URL: ${url}`));
+    }) as typeof fetch;
+
+    const release = await fetchReleaseMetadata(
+      'aquasecurity/trivy',
+      'latest',
+      { authorization: 'Bearer test-token' },
+      { 'user-agent': 'panoptes-test' },
+      fakeFetch
+    );
+    expect(release.tag_name).toBe('v0.77.0');
+    expect(release.assets.map((a) => a.name)).toEqual([
+      'trivy_0.77.0_Linux-64bit.tar.gz',
+      'trivy_0.77.0_checksums.txt',
+    ]);
+    expect(release.assets[0]?.browser_download_url).toBe(
+      'https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz'
+    );
+    expect(calls).toEqual([
+      'https://api.github.com/repos/aquasecurity/trivy/releases/latest',
+      'https://github.com/aquasecurity/trivy/releases/latest',
+      'https://github.com/aquasecurity/trivy/releases/expanded_assets/v0.77.0',
+    ]);
   });
 });

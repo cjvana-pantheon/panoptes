@@ -33,7 +33,15 @@ import {
   useApp,
 } from '../ui.js';
 import { useAction } from './workflow-ui.js';
-import { KpiStrip, StatusPill, type Tone, downloadTextFile, safeJsonParse } from './parity-ui.js';
+import {
+  KpiStrip,
+  StatusPill,
+  type Tone,
+  downloadTextFile,
+  loadAllRepos,
+  safeJsonParse,
+} from './parity-ui.js';
+import { isValidIdentifier } from './form-validation.js';
 import {
   PARITY_V2_CAPABILITIES,
   THREAT_MODEL_SCOPES,
@@ -325,9 +333,13 @@ export function ThreatModelScreen(): ReactNode {
   const [genOpen, setGenOpen] = useState(false);
   const [scopeKind, setScopeKind] = useState<(typeof THREAT_MODEL_SCOPES)[number]>('workspace');
   const [scopeKey, setScopeKey] = useState('default');
+  const [scopeError, setScopeError] = useState('');
 
   // Optional live guardrail audit result
   const [liveGuardrails, setLiveGuardrails] = useState<LlmGuardrailCheck[] | null>(null);
+
+  const reposLoad = useLoad(() => loadAllRepos(api, z.object({ name: z.string() })), account.id);
+  const scopeSuggestions = (reposLoad.data ?? []).map((r) => r.name);
 
   const mitreFilterRef = useRef<HTMLSelectElement>(null);
   const covFilterId = useId();
@@ -431,7 +443,17 @@ export function ThreatModelScreen(): ReactNode {
   function generateBrief(event: FormEvent): void {
     event.preventDefault();
     const key = scopeKey.trim();
-    if (!key) return;
+    if (!key) {
+      setScopeError('Enter a scope key identifier (for example demo/api-service or checkout).');
+      return;
+    }
+    if (!isValidIdentifier(key)) {
+      setScopeError(
+        'Scope key may contain only letters, numbers, and . _ : / @ + # ~ = - without spaces.'
+      );
+      return;
+    }
+    setScopeError('');
     genAction.run(async () => {
       await api.call(
         PARITY_V2_CAPABILITIES.threatModelGenerate,
@@ -439,6 +461,7 @@ export function ThreatModelScreen(): ReactNode {
         threatModelGenerateResultSchema
       );
       setGenOpen(false);
+      setScopeError('');
       modelsLoad.reload();
       action.announce(`Generated defensive STRIDE threat model for ${scopeKind}/${key}.`);
     });
@@ -1117,15 +1140,34 @@ export function ThreatModelScreen(): ReactNode {
               ))}
             </select>
           </Field>
-          <Field label="Scope key" htmlFor={scopeKeyId} hint="e.g. demo/api-service or checkout">
+          <Field
+            label="Scope key"
+            htmlFor={scopeKeyId}
+            hint="Identifier without spaces, e.g. demo/api-service or checkout"
+          >
             <input
               id={scopeKeyId}
               className={INPUT + ' ph-no-capture font-mono'}
+              list="threat-model-scope-suggestions"
               required
               value={scopeKey}
-              onChange={(e) => setScopeKey(e.target.value)}
+              aria-invalid={scopeError !== ''}
+              onChange={(e) => {
+                setScopeKey(e.target.value);
+                if (scopeError) setScopeError('');
+              }}
             />
+            <datalist id="threat-model-scope-suggestions">
+              {scopeSuggestions.map((name) => (
+                <option key={name} value={name} />
+              ))}
+            </datalist>
           </Field>
+          {scopeError ? (
+            <p role="alert" className="text-xs text-danger">
+              {scopeError}
+            </p>
+          ) : null}
           {genAction.feedback}
           <div className="flex justify-end gap-2 pt-2">
             <Button disabled={genAction.busy} onClick={() => setGenOpen(false)}>

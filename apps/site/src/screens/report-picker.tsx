@@ -78,8 +78,8 @@ export function ReportPicker({ control, selected, busy, select, problem }: Prope
                 <>
                   <bdi>{selected.name}</bdi>
                   <small>
-                    {selected.size.toLocaleString()} {selected.size === 1 ? 'byte' : 'bytes'} ·
-                    Choose another file
+                    {selected.size.toLocaleString()} {selected.size === 1 ? 'byte' : 'bytes'}{' '}
+                    &middot; Choose another file
                   </small>
                 </>
               ) : (
@@ -87,7 +87,7 @@ export function ReportPicker({ control, selected, busy, select, problem }: Prope
                   <span>
                     Choose a file <span className="drop-hint">or drop it here</span>
                   </span>
-                  <small>UTF-8 JSON · Up to 448 KiB</small>
+                  <small>UTF-8 JSON &middot; Up to 448 KiB</small>
                 </>
               )}
             </div>

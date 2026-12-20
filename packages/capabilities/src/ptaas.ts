@@ -39,10 +39,12 @@ import {
   pageSchema,
   storedTextSchema,
 } from './define.js';
+import { domainNameSchema } from './domains.js';
 import { fileFinding } from './findings.js';
 import { inspectDocument, reportInput, reportKey } from './intake-document.js';
 import { parseExtendedReportDocument } from './intake-parsers-v2.js';
 import { repositoryAsset } from './intake.js';
+import { branchSchema, repoNameSchema } from './repos.js';
 import {
   CLOUD_POSTURE_SCAN,
   CODE_SCAN,
@@ -218,6 +220,9 @@ const engagementMetricsSchema = z.object({
   }),
 });
 
+const ENGAGEMENT_DETAIL_MAX_FINDINGS = 500;
+const ENGAGEMENT_DETAIL_MAX_RETESTS = 500;
+
 async function loadEngagementDetail(
   db: Parameters<typeof loadEffectiveSlaMap>[0],
   engagementId: string,
@@ -247,13 +252,15 @@ async function loadEngagementDetail(
              f.first_seen_at, f.resolved_at
       from findings f
       join assets a on a.id = f.asset_id
-      where f.evidence ->> 'engagement_id' = ${engagementId}
+      where (f.evidence ? 'engagement_id' and f.evidence ->> 'engagement_id' = ${engagementId})
          or f.id in (select finding_id from pentest_retests where engagement_id = ${engagementId})
-      order by array_position(${[...SEVERITIES]}::text[], f.severity) desc, f.first_seen_at asc`,
+      order by array_position(${[...SEVERITIES]}::text[], f.severity) desc, f.first_seen_at asc
+      limit ${ENGAGEMENT_DETAIL_MAX_FINDINGS}`,
     db`
       select * from pentest_retests
       where engagement_id = ${engagementId}
-      order by requested_at desc, id desc`,
+      order by requested_at desc, id desc
+      limit ${ENGAGEMENT_DETAIL_MAX_RETESTS}`,
   ]);
 
   const retests = retestRows.map(pentestRetestFromRow);
@@ -633,16 +640,36 @@ export const ptaasRetestRequest = defineCapability({
       {
         id: string;
         rule_id: string;
+        source: string;
+        status: (typeof FINDING_STATUSES)[number];
+        seen_on: string[];
+        location: Record<string, unknown> | null;
         asset_key: string;
         evidence: Record<string, unknown> | null;
       }[]
     >`
-      select f.id, f.rule_id, a.key as asset_key, f.evidence
+      select f.id, f.rule_id, f.source, f.status, f.seen_on, f.location, a.key as asset_key, f.evidence
       from findings f
       join assets a on a.id = f.asset_id
-      where f.id = ${input.finding_id}`;
+      where f.id = ${input.finding_id}
+      for update of f`;
     if (!finding) {
       throw new PanoptesError('not_found', 'No finding has this ID.');
+    }
+    if (finding.status === 'false_positive') {
+      throw new PanoptesError('conflict', 'Cannot request a retest for a false-positive finding.');
+    }
+
+    const [activeRetest] = await db<{ id: string }[]>`
+      select id from pentest_retests
+      where finding_id = ${input.finding_id}
+        and status in ('requested', 'running')
+      limit 1`;
+    if (activeRetest) {
+      throw new PanoptesError(
+        'conflict',
+        'An active proof-of-fix retest is already open for this finding.'
+      );
     }
 
     const inferredEngId =
@@ -652,12 +679,14 @@ export const ptaasRetestRequest = defineCapability({
         : null;
     const engagementId = input.engagement_id === undefined ? inferredEngId : input.engagement_id;
 
+    let engagementTargets: { target_repos: string[]; target_domains: string[] } | null = null;
     if (engagementId !== null) {
-      const [eng] = await db<{ id: string }[]>`
-        select id from pentest_engagements where id = ${engagementId}`;
+      const [eng] = await db<{ id: string; target_repos: string[]; target_domains: string[] }[]>`
+        select id, target_repos, target_domains from pentest_engagements where id = ${engagementId}`;
       if (!eng) {
         throw new PanoptesError('not_found', 'No pentest engagement has this ID.');
       }
+      engagementTargets = eng;
     }
 
     let scanJobId: string | null = null;
@@ -670,7 +699,7 @@ export const ptaasRetestRequest = defineCapability({
           'manual_attestation retests do not accept an automated scan_kind.'
         );
       }
-    } else if (input.queue_scan) {
+    } else {
       const allowed = MODE_ALLOWED_SCAN_KINDS[input.verification_mode];
       const chosenKind: SafeRetestScanKind = input.scan_kind ?? allowed[0]!;
       if (!allowed.includes(chosenKind)) {
@@ -679,25 +708,156 @@ export const ptaasRetestRequest = defineCapability({
           `Scan kind ${chosenKind} is not permitted for verification_mode ${input.verification_mode}.`
         );
       }
-      const repoName = finding.asset_key.startsWith('repo:')
-        ? finding.asset_key.slice(5)
-        : undefined;
-      const job = await enqueueScanJob(
-        { db, actor: { kind: 'system' }, now },
-        {
-          kind: chosenKind as ScanKind,
-          payload: {
-            ptaas_retest: true,
-            finding_id: finding.id,
-            ...(engagementId === null ? {} : { engagement_id: engagementId }),
-            ...(repoName === undefined ? {} : { repo: repoName }),
-          },
-          dedupe_key: `ptaas_retest:${finding.id}:${chosenKind}`,
-          priority: 10,
+
+      if (input.queue_scan) {
+        // Automated scan queueing is strictly reserved for active signed-in administrators
+        // (never non-admin members, API tokens, or MCP clients) and passes ctx.actor directly.
+        if (actor.kind !== 'account' || !actor.scopes.includes('admin')) {
+          throw new PanoptesError(
+            'forbidden',
+            'Queueing automated proof-of-fix scans requires an active administrator account.'
+          );
         }
-      );
-      scanJobId = job.id;
-      queuedKind = chosenKind;
+        const [acct] = await db<{ active: boolean }[]>`
+          select role = 'admin' and disabled_at is null as active
+          from accounts where id = ${actor.id} for share`;
+        if (acct?.active !== true) {
+          throw new PanoptesError(
+            'forbidden',
+            'Queueing automated proof-of-fix scans requires an active administrator account.'
+          );
+        }
+
+        const payload: Record<string, unknown> = {
+          ptaas_retest: true,
+          finding_id: finding.id,
+          ...(engagementId === null ? {} : { engagement_id: engagementId }),
+        };
+
+        const candidateRepo = finding.asset_key.startsWith('repo:')
+          ? finding.asset_key.slice(5)
+          : typeof finding.evidence?.repository === 'string'
+            ? finding.evidence.repository
+            : engagementTargets?.target_repos[0];
+
+        const resolveRepoAndBranch = async (): Promise<{
+          repo: string | null;
+          branch: string | null;
+        }> => {
+          const parsedRepo =
+            candidateRepo !== undefined ? repoNameSchema.safeParse(candidateRepo.trim()) : null;
+          if (!parsedRepo || !parsedRepo.success) return { repo: null, branch: null };
+          const repoName = parsedRepo.data;
+          const candidateBranch =
+            finding.seen_on[0] ??
+            (typeof finding.evidence?.branch === 'string' ? finding.evidence.branch : undefined) ??
+            (typeof finding.location?.branch === 'string' ? finding.location.branch : undefined);
+          if (candidateBranch !== undefined) {
+            const parsedBranch = branchSchema.safeParse(candidateBranch.trim());
+            if (parsedBranch.success) return { repo: repoName, branch: parsedBranch.data };
+          }
+          const [repoRow] = await db<{ branches: string[] }[]>`
+          select branches from repos where name = ${repoName}`;
+          const fallbackBranch = repoRow?.branches[0];
+          if (fallbackBranch !== undefined) {
+            const parsedBranch = branchSchema.safeParse(fallbackBranch.trim());
+            if (parsedBranch.success) return { repo: repoName, branch: parsedBranch.data };
+          }
+          return { repo: repoName, branch: null };
+        };
+
+        const resolveDomain = (): string | null => {
+          const candidates: (string | undefined)[] = [];
+          if (finding.asset_key.startsWith('domain:')) {
+            candidates.push(finding.asset_key.slice(7));
+          } else if (finding.asset_key.startsWith('site:')) {
+            const rawSite = finding.asset_key.slice(5);
+            const parsedUrl = URL.parse(
+              /^https?:\/\//i.test(rawSite) ? rawSite : `https://${rawSite}`
+            );
+            candidates.push(parsedUrl?.hostname ?? rawSite);
+          }
+          if (typeof finding.evidence?.domain === 'string') {
+            candidates.push(finding.evidence.domain);
+          }
+          if (
+            typeof finding.location?.path === 'string' &&
+            finding.location.path.startsWith('endpoint/')
+          ) {
+            candidates.push(finding.location.path.slice('endpoint/'.length).split('/')[0]);
+          }
+          if (engagementTargets?.target_domains[0]) {
+            candidates.push(engagementTargets.target_domains[0]);
+          }
+          for (const candidate of candidates) {
+            if (!candidate) continue;
+            const cleaned = candidate.trim().toLowerCase().replace(/:\d+$/, '');
+            const parsed = domainNameSchema.safeParse(cleaned);
+            if (parsed.success) return parsed.data;
+          }
+          return null;
+        };
+
+        if (chosenKind === CODE_SCAN || chosenKind === PQC_SCAN) {
+          const { repo, branch } = await resolveRepoAndBranch();
+          if (repo === null) {
+            throw new PanoptesError(
+              'invalid_input',
+              `Scan kind ${chosenKind} requires a finding linked to a valid repository target.`
+            );
+          }
+          if (chosenKind === CODE_SCAN && branch === null) {
+            throw new PanoptesError(
+              'invalid_input',
+              'code.scan retests require a resolved repository branch.'
+            );
+          }
+          payload.repo = repo;
+          if (branch !== null) payload.branch = branch;
+        } else if (
+          chosenKind === SURFACE_CHECK ||
+          chosenKind === PQC_TLS_PROBE ||
+          chosenKind === NUCLEI_PASSIVE_SCAN
+        ) {
+          const domain = resolveDomain();
+          if (domain === null) {
+            throw new PanoptesError(
+              'invalid_input',
+              `Scan kind ${chosenKind} requires a valid target domain on the finding or engagement.`
+            );
+          }
+          payload.domain = domain;
+        } else if (chosenKind === K8S_POSTURE_SCAN) {
+          const { repo, branch } = await resolveRepoAndBranch();
+          if (repo !== null) payload.repo = repo;
+          if (branch !== null) payload.branch = branch;
+          if (
+            typeof finding.evidence?.cloud_account_id === 'string' &&
+            z.guid().safeParse(finding.evidence.cloud_account_id).success
+          ) {
+            payload.cloud_account_id = finding.evidence.cloud_account_id;
+          }
+        } else if (chosenKind === CLOUD_POSTURE_SCAN || chosenKind === HOST_CIS_SCAN) {
+          if (
+            typeof finding.evidence?.cloud_account_id === 'string' &&
+            z.guid().safeParse(finding.evidence.cloud_account_id).success
+          ) {
+            payload.cloud_account_id = finding.evidence.cloud_account_id;
+          }
+        }
+
+        const job = await enqueueScanJob(
+          { db, actor, now },
+          {
+            kind: chosenKind as ScanKind,
+            payload,
+            dedupe_key: `ptaas_retest:${finding.id}:${chosenKind}`,
+            priority: 10,
+          }
+        );
+        scanJobId = job.id;
+        queuedKind = chosenKind;
+      }
     }
 
     const requestedBy = actor.kind === 'account' ? actor.id : null;
@@ -756,21 +916,47 @@ export const ptaasRetestRecord = defineCapability({
       throw new PanoptesError('not_found', 'No proof-of-fix retest has this ID.');
     }
     const current = pentestRetestFromRow(existing);
+    if (current.status !== 'requested' && current.status !== 'running') {
+      throw new PanoptesError(
+        'conflict',
+        'This proof-of-fix retest has already reached a terminal state.'
+      );
+    }
+
+    const [linkedFinding] = await db<
+      { id: string; source: string; status: (typeof FINDING_STATUSES)[number] }[]
+    >`
+      select id, source, status from findings where id = ${current.finding_id} for update`;
+    if (!linkedFinding) {
+      throw new PanoptesError('not_found', 'Linked finding not found.');
+    }
+    if (linkedFinding.status === 'false_positive') {
+      throw new PanoptesError(
+        'conflict',
+        'Cannot update a false-positive finding through a proof-of-fix retest.'
+      );
+    }
+    if (linkedFinding.source !== 'pentest' && current.engagement_id === null) {
+      throw new PanoptesError(
+        'conflict',
+        'Only pentest findings or engagement-linked findings can be updated by a PTaaS retest.'
+      );
+    }
+
     const trimmedSummary = input.evidence_summary.trim();
-    const digest =
-      input.evidence_digest_sha256 ??
-      createHash('sha256')
-        .update(
-          JSON.stringify({
-            retest_id: current.id,
-            finding_id: current.finding_id,
-            status: input.status,
-            evidence_summary: trimmedSummary,
-            completed_at: now.toISOString(),
-          }),
-          'utf8'
-        )
-        .digest('hex');
+    // Always compute the authoritative evidence digest server-side rather than trusting caller input.
+    const digest = createHash('sha256')
+      .update(
+        JSON.stringify({
+          retest_id: current.id,
+          finding_id: current.finding_id,
+          status: input.status,
+          evidence_summary: trimmedSummary,
+          completed_at: now.toISOString(),
+        }),
+        'utf8'
+      )
+      .digest('hex');
 
     const verifiedBy = actor.kind === 'account' ? actor.id : null;
     const [updatedRetest] = await db`
@@ -802,10 +988,7 @@ export const ptaasRetestRecord = defineCapability({
       if (!f) throw new PanoptesError('not_found', 'Linked finding not found.');
       findingStatus = f.status;
     } else {
-      const [f] = await db<{ status: (typeof FINDING_STATUSES)[number] }[]>`
-        select status from findings where id = ${current.finding_id}`;
-      if (!f) throw new PanoptesError('not_found', 'Linked finding not found.');
-      findingStatus = f.status;
+      findingStatus = linkedFinding.status;
     }
 
     return {

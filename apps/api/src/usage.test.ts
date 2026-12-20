@@ -294,3 +294,54 @@ it('keeps the rolling request budget per visitor across sessions', () =>
     expect((await api.event(headers, revision)).status).toBe(204);
     expect(deliver).toHaveBeenCalledTimes(32);
   }));
+
+it('accepts HTTPS origins for configured PANOPTES_ALLOWED_HOSTS and rejects cross-host mismatches on usage events', () =>
+  withRuntimeTestDb(async (db) => {
+    const { headers, destination, deliver, clock } = await desk(db);
+    const router = createApp({
+      db,
+      usage: destination,
+      now: () => clock.time,
+      log: () => {},
+      mcp: {
+        publicUrl: new URL(origin),
+        allowedOrigins: [],
+        port: () => 58080,
+      },
+      allowedHosts: ['desk.northwind.example'],
+    });
+    const secondaryPath = 'https://desk.northwind.example/api/v1/usage';
+    const stateRes = await router.request(secondaryPath, {
+      headers: { ...headers, host: 'desk.northwind.example' },
+    });
+    expect(stateRes.status).toBe(200);
+    const { revision } = usageState.parse(await stateRes.json());
+
+    // Matching HTTPS allowedHost origin succeeds.
+    const ok = await router.request(secondaryPath + '/event', {
+      method: 'POST',
+      headers: {
+        ...headers,
+        host: 'desk.northwind.example',
+        origin: 'https://desk.northwind.example',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ revision, policy: 1, signal: page }),
+    });
+    expect(ok.status).toBe(204);
+    expect(deliver).toHaveBeenCalledTimes(1);
+
+    // Cross-host origin mismatch (loopback Origin against allowedHost Host) is refused with 403.
+    const crossHost = await router.request(secondaryPath + '/event', {
+      method: 'POST',
+      headers: {
+        ...headers,
+        host: 'desk.northwind.example',
+        origin,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ revision, policy: 1, signal: page }),
+    });
+    expect(crossHost.status).toBe(403);
+    expect(deliver).toHaveBeenCalledTimes(1);
+  }));

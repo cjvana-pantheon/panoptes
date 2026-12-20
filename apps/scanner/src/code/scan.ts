@@ -39,6 +39,8 @@ import {
 import { codeAnchor, fingerprint } from '@panoptes/core';
 import type { TransactionSql } from '@panoptes/db';
 import { z } from 'zod';
+import { type AgentGuardFinding, scanAgentSupplyChainTree } from '../agent-guard/index.js';
+import { type AuthParityReport, scanAuthParity } from '../auth-parity/scan.js';
 import { closeFinding, cutText } from '../close.js';
 import { type GraphBuildResult, buildGraph, errorTag } from '../graph/build.js';
 import { hostnamesIn, recordDiscoveredHosts } from '../hosts/discover.js';
@@ -94,7 +96,12 @@ import {
   loadActiveSuppressions,
   recordSuppressionHits,
 } from './suppressions.js';
-import { OPENGREP_IGNORE_FILE, writeTree } from './tree.js';
+import {
+  OPENGREP_IGNORE_FILE,
+  SCAN_FILE_MAX_BYTES,
+  SCAN_TREE_MAX_FILES,
+  writeTree,
+} from './tree.js';
 import { loadRepoWorkspaces, matchWorkspace } from './workspaces.js';
 
 /**
@@ -344,6 +351,9 @@ export function codeScan(config: ScanConfig): JobHandler {
         ai,
         mcpTools,
         checkHits,
+        agentGuardHits,
+        agentGuardTruncated,
+        authParity,
         reports,
         opengrepNotShipped,
         unsafeByFile,
@@ -355,10 +365,16 @@ export function codeScan(config: ScanConfig): JobHandler {
 
       // Which namespaces this run may close findings for: those that read the whole tree.
       const wholeTree = !written.truncated;
+      const panoptesComplete =
+        wholeTree &&
+        !agentGuardTruncated &&
+        !(authParity?.truncated ?? false) &&
+        agentGuardHits.length <= ENGINE_FINDINGS_MAX &&
+        (authParity?.findings.length ?? 0) <= ENGINE_FINDINGS_MAX;
       const completed: Record<Namespace, boolean> = {
         opengrep: wholeTree && outcomes.opengrep === 'ok',
         gitleaks: wholeTree && outcomes.gitleaks === 'ok',
-        panoptes: wholeTree,
+        panoptes: panoptesComplete,
         trivy_config: wholeTree && optionalOutcomes.trivy === 'ok',
         trivy_vuln: wholeTree && optionalOutcomes.trivy === 'ok',
         kingfisher: wholeTree && optionalOutcomes.kingfisher === 'ok',
@@ -751,6 +767,10 @@ export function codeScan(config: ScanConfig): JobHandler {
         opengrep_hits: opengrepHits.length,
         gitleaks_hits: secretHits.length,
         check_hits: checkHits.length,
+        agent_guard_hits: agentGuardHits.length,
+        auth_parity_routes: authParity?.summary.totalRoutes ?? 0,
+        auth_parity_proxy_rules: authParity?.summary.proxyRulesCount ?? 0,
+        auth_parity_findings: authParity?.findings.length ?? 0,
         opengrep_ok: outcomes.opengrep === 'ok' ? 1 : 0,
         gitleaks_ok: outcomes.gitleaks === 'ok' ? 1 : 0,
         opengrep_not_shipped: opengrepNotShipped,
@@ -794,6 +814,12 @@ export interface ScannedTree {
   /** Discovered MCP tools for repos.ai_state.<branch>.mcp_tools. */
   mcpTools: McpToolInventory[];
   checkHits: Awaited<ReturnType<typeof runChecks>>;
+  /** Deterministic AI agent, MCP, instruction-file, and IDE hook findings. */
+  agentGuardHits: AgentGuardFinding[];
+  /** Whether agent-guard truncated file traversal or hit its findings budget. */
+  agentGuardTruncated: boolean;
+  /** Whole-tree auth-parity & route-outlier report (null on partial PR diff scans). */
+  authParity: AuthParityReport | null;
   reports: Report[];
   opengrepNotShipped: number;
   unsafeByFile: Map<string, number>;
@@ -911,6 +937,38 @@ export async function scanTree(
   });
   const checkHits =
     keepCheck === undefined ? ranChecks : ranChecks.filter((hit) => keepCheck(hit.check));
+  if (ctx.signal.aborted) throw new Error('the scan was stopped');
+
+  // Deterministic AI agent, MCP, instruction-file, and IDE hook security pass (agent-guard).
+  const agentGuardReport = await scanAgentSupplyChainTree({
+    paths: written.paths,
+    read: readTree,
+    rootDir: tree,
+    respectIgnoreFile: false,
+    maxFindings: ENGINE_FINDINGS_MAX + 1,
+    signal: ctx.signal,
+  });
+  const agentGuardHits = agentGuardReport.findings;
+  const agentGuardTruncated = agentGuardReport.stats.truncated;
+  if (ctx.signal.aborted) throw new Error('the scan was stopped');
+
+  // Whole-tree auth-parity & route-outlier matrix pass (skipped on partial PR diff scans).
+  // `includeEdgeVerifyJwt: false` avoids duplicating `panoptes:supabase-verify-jwt-off` from
+  // `runChecks` when whole-tree platform checks have already run.
+  const authParity =
+    keepCheck === undefined
+      ? await scanAuthParity(tree, {
+          allowedPaths: known,
+          read: readTree,
+          signal: ctx.signal,
+          maxFiles: SCAN_TREE_MAX_FILES,
+          maxFileBytes: SCAN_FILE_MAX_BYTES,
+          includeEdgeVerifyJwt: false,
+          ...(config.checkSettings?.publicFunctions === undefined
+            ? {}
+            : { publicEdgeFunctions: config.checkSettings.publicFunctions }),
+        })
+      : null;
   if (ctx.signal.aborted) throw new Error('the scan was stopped');
 
   // Optional third-party code/repo engines (Trivy, Kingfisher, OSV-Scanner, Zizmor, Actionlint).
@@ -1092,6 +1150,93 @@ export async function scanTree(
       suppression: null,
     });
   }
+  for (const hit of agentGuardHits.slice(0, ENGINE_FINDINGS_MAX)) {
+    reports.push({
+      namespace: 'panoptes',
+      rule_id: `panoptes:${hit.ruleId}`,
+      title: cutText(hit.title, 500),
+      severity: hit.severity,
+      anchor: cutText(hit.anchor, 2_000),
+      location: {
+        path: cutText(hit.path, 1_000),
+        start_line: hit.line,
+        end_line: hit.endLine ?? hit.line,
+        start_column: hit.column,
+      },
+      evidence: {
+        engine: 'agent-guard',
+        rule: hit.ruleId,
+        category: hit.category,
+        cwe: hit.cwe,
+        owasp_llm: hit.owaspLlm,
+        mitre_atlas: hit.mitreAtlas,
+        path: cutText(hit.path, 1_000),
+        line: hit.line,
+        column: hit.column,
+        ...Object.fromEntries(
+          Object.entries(hit.evidence).map(([key, value]) => [
+            key,
+            typeof value === 'string' ? cutText(value, 1_000) : value,
+          ])
+        ),
+      },
+      description: cutText(hit.description, FIELD_TEXT_MAX),
+      remediation: cutText(hit.remediation, FIELD_TEXT_MAX),
+      path: hit.path,
+      line: hit.line,
+      // Untrusted repositories must not self-suppress critical/high agent-guard detections via
+      // inline `nosemgrep` comments (matching provider-specific secrets above).
+      markIds:
+        hit.severity === 'critical' || hit.severity === 'high'
+          ? []
+          : [hit.ruleId, `panoptes:${hit.ruleId}`],
+      confirm: pathTier(hit.path) === undefined,
+      suppression: null,
+    });
+  }
+  if (authParity !== null) {
+    const authParityHits =
+      keepCheck === undefined
+        ? authParity.findings.filter(
+            (hit) => hit.ruleId !== 'auth-parity-edge-verify-jwt-unverified'
+          )
+        : authParity.findings;
+    for (const hit of authParityHits.slice(0, ENGINE_FINDINGS_MAX)) {
+      reports.push({
+        namespace: 'panoptes',
+        rule_id: `panoptes:${hit.ruleId}`,
+        title: cutText(hit.title, 500),
+        severity: hit.severity,
+        anchor: cutText(hit.anchor, 2_000),
+        location: {
+          path: cutText(hit.file, 1_000),
+          start_line: hit.line,
+          end_line: hit.line,
+        },
+        evidence: {
+          engine: 'auth-parity',
+          rule: hit.ruleId,
+          cwe: hit.cwe,
+          path: cutText(hit.file, 1_000),
+          line: hit.line,
+          peer_count: hit.peerEvidence.length,
+          ...Object.fromEntries(
+            Object.entries(hit.evidence).map(([key, value]) => [
+              key,
+              typeof value === 'string' ? cutText(value, 1_000) : value,
+            ])
+          ),
+        },
+        description: cutText(hit.message, FIELD_TEXT_MAX),
+        remediation: cutText(hit.remediation, FIELD_TEXT_MAX),
+        path: hit.file,
+        line: hit.line,
+        markIds: [hit.ruleId, `panoptes:${hit.ruleId}`],
+        confirm: pathTier(hit.file) === undefined,
+        suppression: null,
+      });
+    }
+  }
   for (const hit of optionalResult.findings.slice(0, ENGINE_FINDINGS_MAX)) {
     if (hit.namespace === 'nuclei_passive') continue;
     reports.push({
@@ -1159,6 +1304,9 @@ export async function scanTree(
     ai,
     mcpTools,
     checkHits,
+    agentGuardHits,
+    agentGuardTruncated,
+    authParity,
     reports,
     opengrepNotShipped,
     unsafeByFile,

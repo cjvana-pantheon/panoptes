@@ -527,4 +527,47 @@ describe('worker server investigator and plain-language search over OpenRouter s
       expect(item?.proposals.brief.rationale).toBe(rationaleWithSecurityTerms);
       expect(item?.proposals.brief.rationale).not.toContain('[redacted]');
     }));
+
+  it('refuses remote search execution in searchStepWith when active provider has zdr_enforced = false', () =>
+    withRuntimeTestDb(async (db) => {
+      await writeFile(keyFile, FAKE_KEY + '\n', { mode: 0o600 });
+      await db`update model_settings set enabled=true,key_present=true`;
+      const [acct] = await db<{ id: string }[]>`
+        insert into accounts (role,email,display_name)
+        values ('member','zdr-search@example.test','ZDR Search') returning id`;
+      const member = {
+        kind: 'account' as const,
+        id: acct!.id,
+        scopes: scopesForRole('member'),
+      };
+      const queued = searchAsk.output.parse(
+        await invoke({ db, actor: member, now: () => NOW }, 'search.ask', {
+          question: 'Show open critical findings',
+          targets: ['findings'],
+        })
+      );
+      expect(queued.state).toBe('queued');
+
+      // Flip zdr_enforced = false on the active openrouter secret row before worker claims it.
+      await db`
+        insert into model_provider_secrets
+          (provider, key_version, iv, ciphertext, auth_tag, key_masked, key_fingerprint, zdr_enforced)
+        values
+          ('openrouter', 1, ${Buffer.alloc(12, 1)}, ${Buffer.alloc(32, 2)}, ${Buffer.alloc(16, 3)},
+           'sk-or-v1-...1234', ${'d'.repeat(64)}, false)`;
+      const step = await searchStepWith(db, () => NOW, env());
+      expect(step).toMatchObject({
+        ran: true,
+        id: queued.id,
+        mode: 'fallback',
+        fallbackReason: 'switched_off',
+      });
+      expect(double.calls).toHaveLength(0);
+      const done = searchGet.output.parse(
+        await invoke({ db, actor: member, now: () => NOW }, 'search.get', { id: queued.id })
+      );
+      expect(done.state).toBe('done');
+      expect(done.mode).toBe('fallback');
+      expect(done.fallback_reason).toBe('switched_off');
+    }));
 });

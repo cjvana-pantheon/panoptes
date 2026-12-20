@@ -4,8 +4,8 @@ import { randomUUID } from 'node:crypto';
 import { open } from 'node:fs/promises';
 import { createGunzip } from 'node:zlib';
 import { database, maxLine, release, sequences, tables } from './backup.mjs';
+import { isCommand } from './entrypoint.mjs';
 
-const accepted = new Set([...tables, ...sequences.map((t) => 'sequence_' + t)]);
 const triggered = [
   'alerts',
   'findings',
@@ -20,7 +20,7 @@ const triggered = [
   'playbook_tasks',
   'case_conclusions',
 ];
-const usage = 'pnpm restore <input-file> <new-database>';
+const usage = 'pnpm restore [--compose-dir <dir>] <input-file> <new-database>';
 
 function start({ steps, ledger }) {
   // Apply only installed, trusted SQL. Do not run functions, SQL or client
@@ -58,16 +58,18 @@ function load(table) {
     where t.kind='${table}';`;
 }
 
-function finish() {
+function finish(version) {
+  const activeTables = version.tables ?? tables;
+  const activeSequences = version.sequences ?? sequences;
   return `\\.
     create index recovery_kind on recovery_data(kind);
     analyze recovery_data;
-    ${tables.map(load).join('\n')}
+    ${activeTables.map(load).join('\n')}
     set constraints all immediate;
     ${triggered.map((t) => `alter table public.${t} enable trigger user;`).join('\n')}
     -- Older events may already be pruned. Never move an event sequence behind
     -- a saved cursor, even on an otherwise empty table.
-    ${sequences
+    ${activeSequences
       .map(
         (t) => `with high as (
       select greatest((select max(id) from public.${t}),
@@ -116,6 +118,9 @@ function finish() {
 // The archive holds one tab-separated, hex-encoded JSON row per line. Checking
 // the alphabet before forwarding bytes also prevents psql metacommands.
 async function* restoreRows(source, version) {
+  const activeTables = version.tables ?? tables;
+  const activeSequences = version.sequences ?? sequences;
+  const accepted = new Set([...activeTables, ...activeSequences.map((t) => 'sequence_' + t)]);
   let parts = [];
   let size = 0;
   let first = true;
@@ -163,11 +168,11 @@ async function* restoreRows(source, version) {
   }
   if (!done || size) throw new Error('Incomplete archive');
   // End COPY and commit only after the complete gzip stream passes its checksum.
-  yield finish();
+  yield finish(version);
 }
 
-async function restore(file, name) {
-  const version = await release();
+async function restore(file, name, options = {}) {
+  const version = await release(options);
   const handle = await open(file, 'r');
   const stage = 'desk_stage_' + randomUUID().replaceAll('-', '');
   let created = false;
@@ -178,15 +183,23 @@ async function restore(file, name) {
       `do $$ begin
       if exists(select 1 from pg_database where datname='${name}') then
         raise exception 'Destination exists'; end if; end $$;
-      create database "${stage}" template template0;`
+      create database "${stage}" template template0;`,
+      undefined,
+      options
     );
     created = true;
-    await database(stage, [
-      handle.createReadStream(),
-      createGunzip(),
-      (source) => restoreRows(source, version),
-    ]);
-    await database('postgres', `alter database "${stage}" rename to "${name}";`);
+    await database(
+      stage,
+      [handle.createReadStream(), createGunzip(), (source) => restoreRows(source, version)],
+      undefined,
+      options
+    );
+    await database(
+      'postgres',
+      `alter database "${stage}" rename to "${name}";`,
+      undefined,
+      options
+    );
     created = false;
     console.log('Restored to ' + name + '. Sign in again and reconnect any personal integrations.');
   } finally {
@@ -195,7 +208,7 @@ async function restore(file, name) {
       // This exact generated staging name was created successfully by this run.
       // Never remove a caller-supplied database or terminate active connections.
       try {
-        await database('postgres', `drop database "${stage}";`);
+        await database('postgres', `drop database "${stage}";`, undefined, options);
       } catch {
         console.error('Check the temporary database ' + stage + '.');
       }
@@ -203,25 +216,69 @@ async function restore(file, name) {
   }
 }
 
-const [file, name, ...extra] = process.argv.slice(2);
-if (file === '--help' && !name) console.log(usage);
-else if (
-  !file ||
-  file.startsWith('-') ||
-  !name ||
-  extra.length ||
-  !/^[a-z][a-z0-9_]{0,62}$/.test(name) ||
-  /^(pg_|template[01]$|postgres$|desk_stage_)/.test(name)
-) {
-  console.error('Usage is ' + usage + '. Use a new lowercase database name.');
-  process.exitCode = 2;
-} else {
-  try {
-    await restore(file, name);
-  } catch {
-    console.error(
-      'Restore failed. Use a new database name, a complete backup and the matching release.'
-    );
-    process.exitCode = 1;
+function parseRestoreCliArgs(argv) {
+  let composeDir = '';
+  let migrationsImage = '';
+  let help = false;
+  const positional = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i];
+    if (token === '--help') {
+      help = true;
+    } else if (token === '--compose-dir') {
+      const value = argv[++i];
+      if (!value || value.startsWith('-')) return { error: true };
+      composeDir = value;
+    } else if (token.startsWith('--compose-dir=')) {
+      composeDir = token.slice('--compose-dir='.length);
+      if (!composeDir) return { error: true };
+    } else if (token === '--migrations-image') {
+      const value = argv[++i];
+      if (!value || value.startsWith('-')) return { error: true };
+      migrationsImage = value;
+    } else if (token.startsWith('--migrations-image=')) {
+      migrationsImage = token.slice('--migrations-image='.length);
+      if (!migrationsImage) return { error: true };
+    } else if (!token || token.startsWith('-')) {
+      return { error: true };
+    } else {
+      positional.push(token);
+    }
+  }
+  if (help && positional.length === 0) return { help: true };
+  if (positional.length !== 2) return { error: true };
+  return {
+    help: false,
+    file: positional[0],
+    name: positional[1],
+    composeDir: composeDir || undefined,
+    migrationsImage: migrationsImage || undefined,
+  };
+}
+
+if (isCommand(import.meta)) {
+  const parsed = parseRestoreCliArgs(process.argv.slice(2));
+  if (parsed.help) console.log(usage);
+  else if (
+    parsed.error ||
+    !parsed.file ||
+    !parsed.name ||
+    !/^[a-z][a-z0-9_]{0,62}$/.test(parsed.name) ||
+    /^(pg_|template[01]$|postgres$|desk_stage_)/.test(parsed.name)
+  ) {
+    console.error('Usage is ' + usage + '. Use a new lowercase database name.');
+    process.exitCode = 2;
+  } else {
+    try {
+      await restore(parsed.file, parsed.name, {
+        composeDir: parsed.composeDir,
+        migrationsImage: parsed.migrationsImage,
+      });
+    } catch {
+      console.error(
+        'Restore failed. Use a new database name, a complete backup and the matching release.'
+      );
+      process.exitCode = 1;
+    }
   }
 }

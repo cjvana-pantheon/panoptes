@@ -56,6 +56,7 @@ import {
   readModelKeyEncryptionKey,
   readOpenRouterKey,
   sealModelProviderSecret,
+  servedModelMatchesRequested,
 } from '@panoptes/models';
 import { z } from 'zod';
 import {
@@ -136,6 +137,13 @@ function overProviderCap(row: ModelSettingsRow): boolean {
   );
 }
 
+/** Whether Zero-Data-Retention policy allows calling `provider` (defaults to true when unconfigured). */
+export async function isProviderZdrEnforced(db: Db, provider: ModelProviderName): Promise<boolean> {
+  const [row] = await db<{ zdr_enforced: boolean }[]>`
+    select zdr_enforced from model_provider_secrets where provider = ${provider}`;
+  return row?.zdr_enforced ?? true;
+}
+
 export interface ModelReservationInput {
   provider?: ModelProviderName;
   profile: ModelProfile;
@@ -201,24 +209,30 @@ async function reserveModelCallTracked(
     const { row: settings, releases } = await readSettings(tx);
     if (!settings.enabled)
       return { ok: false, refusal: { kind: 'disabled', reason: 'switched_off' }, id: null };
+    const effectiveProvider = input.provider ?? settings.active_provider;
+    if (!(await isProviderZdrEnforced(tx, effectiveProvider)))
+      return { ok: false, refusal: { kind: 'disabled', reason: 'switched_off' }, id: null };
     if ((await heldProfiles(tx, releases)).includes(input.profile))
       return { ok: false, refusal: { kind: 'disabled', reason: 'profile_held' }, id: null };
     const refuse = async (window: 'day' | 'month' | 'provider'): Promise<TrackedReservation> => {
       const id = await recordRefusal(tx, input, 'budget_exceeded');
       return { ok: false, refusal: { kind: 'budget_exceeded', window }, id };
     };
-    // The provider counts calls this ledger may have missed. Its figure can only stop work.
-    if (overProviderCap(settings)) return refuse('provider');
-    const since = windows(input.now);
-    const [spent] = await tx<{ day: string; month: string }[]>`
-      select coalesce(sum(coalesce(cost_micros,reserved_micros))
-          filter (where reserved_at>=${since.day}),0)::bigint as day,
-        coalesce(sum(coalesce(cost_micros,reserved_micros)),0)::bigint as month
-      from model_calls where state in ('reserved','settled') and reserved_at>=${since.month}`;
-    if (!spent) throw new PanoptesError('internal', 'internal error');
-    if (Number(spent.month) + input.boundMicros > settings.monthly_cap_micros)
-      return refuse('month');
-    if (Number(spent.day) + input.boundMicros > settings.daily_cap_micros) return refuse('day');
+    const isFreeLocal = effectiveProvider === 'ollama' && input.boundMicros === 0;
+    if (!isFreeLocal) {
+      // The provider counts calls this ledger may have missed. Its figure can only stop work.
+      if (overProviderCap(settings)) return refuse('provider');
+      const since = windows(input.now);
+      const [spent] = await tx<{ day: string; month: string }[]>`
+        select coalesce(sum(coalesce(cost_micros,reserved_micros))
+            filter (where reserved_at>=${since.day}),0)::bigint as day,
+          coalesce(sum(coalesce(cost_micros,reserved_micros)),0)::bigint as month
+        from model_calls where state in ('reserved','settled') and reserved_at>=${since.month}`;
+      if (!spent) throw new PanoptesError('internal', 'internal error');
+      if (Number(spent.month) + input.boundMicros > settings.monthly_cap_micros)
+        return refuse('month');
+      if (Number(spent.day) + input.boundMicros > settings.daily_cap_micros) return refuse('day');
+    }
     const [created] = await tx<{ id: string }[]>`insert into model_calls ${tx({
       ...ledgerRow(input),
       state: 'reserved',
@@ -398,10 +412,12 @@ export async function readModelAvailability(
 ): Promise<ModelAvailability> {
   const { row, profiles, releases } = await readSettings(db);
   const profile = profiles[profileName];
+  const isLocalOllama = row.active_provider === 'ollama';
+  const zdrEnforced = await isProviderZdrEnforced(db, row.active_provider);
   const keyPresent = keyPresentOverride ?? (row.key_present || row.file_key_present);
   const held = await heldProfiles(db, releases);
   const profileHeld = held.includes(profileName);
-  const providerOverCap = overProviderCap(row);
+  const providerOverCap = isLocalOllama ? false : overProviderCap(row);
   const since = windows(now);
   const [spent] = await db<{ day: string; month: string }[]>`
     select coalesce(sum(coalesce(cost_micros,reserved_micros))
@@ -421,20 +437,22 @@ export async function readModelAvailability(
       : 0;
   const needed = Math.max(1, minBoundMicros);
   const overBudget =
-    providerOverCap ||
-    row.monthly_cap_micros < needed ||
-    row.daily_cap_micros < needed ||
-    remainingDayMicros < needed ||
-    remainingMonthMicros < needed;
-  const reason: ModelUnavailableReason | null = !row.enabled
-    ? 'switched_off'
-    : !keyPresent
-      ? 'key_missing'
-      : profileHeld
-        ? 'profile_held'
-        : overBudget
-          ? 'budget_exceeded'
-          : null;
+    !isLocalOllama &&
+    (providerOverCap ||
+      row.monthly_cap_micros < needed ||
+      row.daily_cap_micros < needed ||
+      remainingDayMicros < needed ||
+      remainingMonthMicros < needed);
+  const reason: ModelUnavailableReason | null =
+    !row.enabled || !zdrEnforced
+      ? 'switched_off'
+      : !keyPresent
+        ? 'key_missing'
+        : profileHeld
+          ? 'profile_held'
+          : overBudget
+            ? 'budget_exceeded'
+            : null;
   return {
     enabled: row.enabled,
     keyPresent,
@@ -469,6 +487,9 @@ export async function runModelCallTracked<T>(
   });
   const settings = await readSettings(db);
   if (!settings.row.enabled) return unsent({ kind: 'disabled', reason: 'switched_off' });
+  if (!(await isProviderZdrEnforced(db, provider.name))) {
+    return unsent({ kind: 'disabled', reason: 'switched_off' });
+  }
   const profile = settings.profiles[request.profile];
   const prepared = provider.prepare(request, profile);
   const started = input.now();
@@ -528,7 +549,7 @@ export async function runModelCallTracked<T>(
   // than its bound, and the serving model is on the profile's list. The model is checked on
   // every outcome that names one, also an answer that could not be used. A usable answer that
   // names no model fails the check as well.
-  const listed = (model: string) => call.requestedModels.some((entry) => entry === model);
+  const listed = (model: string) => servedModelMatchesRequested(call.requestedModels, model);
   const served = usage?.modelUsed ?? null;
   const anomaly: ModelCallError | null =
     usage !== null && usage.costMicros !== null && usage.costMicros > call.boundMicros
@@ -1054,16 +1075,25 @@ export const modelsKeySet = defineCapability({
         updated_at = excluded.updated_at,
         updated_by = excluded.updated_by`;
     const localFileKeyPresent = (await readOpenRouterKey(env)) !== null;
-    const fileKeyPresent = current.row.file_key_present || localFileKeyPresent;
-    // Mark key_present immediately and clear stale check status so the worker re-verifies the
-    // saved or rotated key on its next pass while preserving worker-observed file_key_present.
-    await ctx.db`
-      update model_settings
-      set key_present = true,
-          file_key_present = ${fileKeyPresent},
-          key_seen_at = ${now},
-          key_check = null,
-          key_checked_at = null`;
+    const isActiveOpenRouter = current.row.active_provider === 'openrouter';
+    const fileKeyPresent = isActiveOpenRouter
+      ? current.row.file_key_present || localFileKeyPresent
+      : localFileKeyPresent;
+    // Mark key_present immediately and clear stale check/spend status only when OpenRouter is active
+    // so modifying OpenRouter credentials never clobbers another active provider's status.
+    if (isActiveOpenRouter) {
+      await ctx.db`
+        update model_settings
+        set key_present = true,
+            file_key_present = ${fileKeyPresent},
+            key_seen_at = ${now},
+            key_check = null,
+            key_checked_at = null,
+            key_limit_micros = null,
+            key_limit_reset = null,
+            key_usage_month_micros = null,
+            key_usage_day_micros = null`;
+    }
     const keySource: ModelKeySource = fileKeyPresent ? 'secret_file' : 'ui_encrypted';
     return {
       provider: 'openrouter' as const,
@@ -1101,28 +1131,33 @@ export const modelsKeyClear = defineCapability({
     const deleted = await ctx.db<{ provider: string }[]>`
       delete from model_provider_secrets where provider = 'openrouter' returning provider`;
     const localFileKeyPresent = (await readOpenRouterKey(env)) !== null;
-    const fileKeyPresent = current.row.file_key_present || localFileKeyPresent;
+    const isActiveOpenRouter = current.row.active_provider === 'openrouter';
+    const fileKeyPresent = isActiveOpenRouter
+      ? current.row.file_key_present || localFileKeyPresent
+      : localFileKeyPresent;
     const now = ctx.now();
-    if (fileKeyPresent) {
-      await ctx.db`
-        update model_settings
-        set key_present = true,
-            file_key_present = true,
-            key_seen_at = ${now},
-            key_check = null,
-            key_checked_at = null`;
-    } else {
-      await ctx.db`
-        update model_settings
-        set key_present = false,
-            file_key_present = false,
-            key_seen_at = ${now},
-            key_check = null,
-            key_checked_at = null,
-            key_limit_micros = null,
-            key_limit_reset = null,
-            key_usage_month_micros = null,
-            key_usage_day_micros = null`;
+    if (isActiveOpenRouter) {
+      if (fileKeyPresent) {
+        await ctx.db`
+          update model_settings
+          set key_present = true,
+              file_key_present = true,
+              key_seen_at = ${now},
+              key_check = null,
+              key_checked_at = null`;
+      } else {
+        await ctx.db`
+          update model_settings
+          set key_present = false,
+              file_key_present = false,
+              key_seen_at = ${now},
+              key_check = null,
+              key_checked_at = null,
+              key_limit_micros = null,
+              key_limit_reset = null,
+              key_usage_month_micros = null,
+              key_usage_day_micros = null`;
+      }
     }
     return {
       provider: 'openrouter' as const,

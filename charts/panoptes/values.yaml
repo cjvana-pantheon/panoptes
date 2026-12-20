@@ -43,7 +43,7 @@ securityContext:
 # Desk image serves the API/UI, Worker, and pre-upgrade Migration job.
 image:
   repository: ghcr.io/eventools-io/panoptes/desk
-  tag: 'v1.0.0'
+  tag: 'v1.1.0'
   # Optional immutable digest pin (e.g. "sha256:..."). When set, overrides tag.
   digest: ''
   pullPolicy: IfNotPresent
@@ -66,7 +66,7 @@ database:
   includeScannerCredentials: false
   port: 5432
 
-# Optional ExternalSecrets-compatible mounted secret references (read-only files).
+# Optional ExternalSecrets-compatible mounted secret references (read-only files, mode 0440).
 secrets:
   # Optional Secret holding a 32-byte host key for AES-256-GCM model provider vault.
   modelKeyEncryptionExistingSecret: ''
@@ -76,10 +76,40 @@ secrets:
   scannerGithubTokenKey: token
   # Optional Secret injected via envFrom into the Worker for read-only provider tokens.
   workerProvidersExistingSecret: ''
+  # Optional per-provider LLM secret file mounts for the Worker (and OpenRouter for Scanner deep audit).
+  modelProviders:
+    openrouter:
+      existingSecret: ''
+      key: openrouter.key
+    anthropic:
+      existingSecret: ''
+      key: anthropic.key
+    openai:
+      existingSecret: ''
+      key: openai.key
+    gemini:
+      existingSecret: ''
+      key: gemini.key
+    ollama:
+      baseUrl: ''
+      existingSecret: ''
+      key: ollama.key
+  # Optional read-only posture and infrastructure scanner credential Secret mounts.
+  scannerAwsCredsExistingSecret: ''
+  scannerAwsCredsKey: aws-creds.json
+  scannerGcpSaExistingSecret: ''
+  scannerGcpSaKey: gcp-sa.json
+  scannerAzureCredsExistingSecret: ''
+  scannerAzureCredsKey: azure-creds.json
+  scannerK8sKubeconfigExistingSecret: ''
+  scannerK8sKubeconfigKey: kubeconfig
+  scannerHostCisSshKeyExistingSecret: ''
+  scannerHostCisSshKeyKey: id_ed25519
 
 # Non-secret application configuration.
 config:
   publicUrl: 'https://panoptes.example.com'
+  allowedHosts: ''
   allowedOrigins: ''
   clientAddressHeader: ''
   usageEnabled: false
@@ -89,11 +119,55 @@ config:
     issuer: ''
     audience: ''
     emails: ''
+  # Optional Standard OIDC SSO (Okta, Entra ID, Auth0, Keycloak, Authentik, Google, GitHub).
+  oidc:
+    enabled: false
+    issuer: ''
+    clientId: ''
+    label: 'SSO'
+    allowedDomains: ''
+    allowedEmails: ''
+    adminGroups: ''
+    scopes: ''
+    clientSecretExistingSecret: ''
+    clientSecretKey: oidc-client-secret
+  # Optional Trusted Forward-Auth / Identity-Header Proxy (Tailscale, Authelia, Authentik, oauth2-proxy, custom).
+  trustedProxy:
+    enabled: false
+    preset: ''
+    ips: ''
+    emails: ''
+    domains: ''
+    requiredGroup: ''
+    emailHeader: ''
+    nameHeader: ''
+    userHeader: ''
+    groupsHeader: ''
+    secretHeader: ''
+    label: ''
+    logoutUrl: ''
+    secretExistingSecret: ''
+    secretKey: trusted-proxy-secret
+  # Optional Cloud / Zero-Trust Gateway JWT (Pomerium, Google Cloud IAP, AWS ALB, custom-jwt).
+  gatewayJwt:
+    enabled: false
+    provider: ''
+    header: ''
+    jwksUrl: ''
+    issuer: ''
+    audience: ''
+    awsRegion: ''
+    awsSigner: ''
+    emails: ''
+    domains: ''
+    trustedIps: ''
+    label: ''
+    logoutUrl: ''
 
 api:
   replicaCount: 2
   port: 58080
-  # Optional separate cluster-internal bearer/MCP listener port (requires Access when enabled).
+  # Optional separate cluster-internal bearer/MCP listener port (active when any access/OIDC mode is enabled).
   mcpPort:
     enabled: false
     port: 58081
@@ -166,7 +240,7 @@ scanner:
   terminationGracePeriodSeconds: 20
   image:
     repository: ghcr.io/eventools-io/panoptes/scanner
-    tag: 'v1.0.0'
+    tag: 'v1.1.0'
     digest: ''
     pullPolicy: IfNotPresent
   tmpSizeLimit: 64Mi
@@ -204,6 +278,11 @@ scanner:
     deepAudit: false
     ciem: false
     dspm: false
+    probe: false
+    hostedDrift: false
+    crawl: false
+    liveness: false
+    desktopIntegrity: false
     trivy: false
     trivyDbUpdate: false
     kingfisher: false
@@ -216,6 +295,14 @@ scanner:
     cloudPosture: false
     k8sPosture: false
     hostCis: false
+  allowlists:
+    probeHosts: ''
+    hostedDriftHosts: ''
+    crawlHosts: ''
+    livenessHosts: ''
+    nucleiHosts: ''
+    pqcTlsHosts: ''
+    hostCisHosts: ''
   extraEnv: []
   podAnnotations: {}
   nodeSelector: {}
@@ -280,8 +367,10 @@ networkPolicy:
   databasePodSelector: {}
   databaseNamespaceSelector: {}
   databaseCidrs: []
-  # External HTTPS (TCP 443) egress stays closed by default; blocks private/metadata CIDRs when enabled.
+  # External HTTPS (TCP 443) egress stays closed by default; blocks private/CGNAT/metadata CIDRs when enabled.
+  # API HTTPS egress is automatically enabled when Cloudflare Access, OIDC, or Gateway JWT is active.
   allowExternalHttpsEgress:
+    api: false
     worker: false
     scanner: false
   extraEgress: []

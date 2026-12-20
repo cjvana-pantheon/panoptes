@@ -1,11 +1,65 @@
 // Idempotently creates or updates a single Promotion PR (`nightly -> main`) with a
 // verified Qualification Scorecard, commit diff summary, live-tested upstream scanner
 // versions table, and human merge checklist. Never auto-merges.
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { isCommand } from './entrypoint.mjs';
 
 export const PROMOTION_MARKER = '<!-- panoptes-nightly-promotion -->';
 const DEFAULT_LABEL = 'release:promotion';
+const PR_CREATION_FORBIDDEN_RE = /not permitted to create or approve pull requests/i;
+
+function shellQuote(value) {
+  const str = String(value);
+  if (/^[A-Za-z0-9._/@:+-]+$/.test(str)) return str;
+  return `'${str.replace(/'/g, "'\\''")}'`;
+}
+
+export function isPrCreationForbiddenError(status, json, text) {
+  if (status !== 403) return false;
+  const combined = `${typeof json?.message === 'string' ? json.message : ''} ${text ?? ''}`;
+  return PR_CREATION_FORBIDDEN_RE.test(combined);
+}
+
+export function buildManualPromotionCommand({
+  repo,
+  base = 'main',
+  head = 'nightly',
+  title,
+  label = DEFAULT_LABEL,
+  bodyOut = 'promotion-pr-body.md',
+}) {
+  const parts = [
+    'gh pr create',
+    `--repo ${shellQuote(repo)}`,
+    `--base ${shellQuote(base)}`,
+    `--head ${shellQuote(head)}`,
+    `--title ${shellQuote(title)}`,
+    `--body-file ${shellQuote(bodyOut || 'promotion-pr-body.md')}`,
+  ];
+  if (label) {
+    parts.push(`--label ${shellQuote(label)}`);
+  }
+  return parts.join(' ');
+}
+
+export function formatPromotionStepSummary(result) {
+  if (result.action !== 'manual_required') {
+    return `${result.body}\n`;
+  }
+  const lines = [
+    '> [!NOTE]',
+    '> **Manual Promotion PR required:** GitHub Actions is not permitted to create pull requests in this repository (HTTP 403). Configure `PANOPTES_PROMOTE_TOKEN` or open the Promotion PR manually with:',
+    '>',
+    '> ```sh',
+    `> ${result.manualCommand}`,
+    '> ```',
+    '',
+    result.body,
+    '',
+  ];
+  return lines.join('\n');
+}
 
 function readJsonIfExists(filePath) {
   if (!filePath || !existsSync(filePath)) return null;
@@ -152,6 +206,7 @@ export async function reconcilePromotionPr({
   deskDigest = '',
   scannerDigest = '',
   runUrl = '',
+  bodyOut = '',
   dateStamp = new Date().toISOString().slice(0, 10),
   dryRun = false,
   fetchImpl = fetch,
@@ -174,10 +229,23 @@ export async function reconcilePromotionPr({
       runUrl,
       dateStamp,
     });
-    return { action: 'dry_run', title: buildPromotionPrTitle(dateStamp), body };
+    if (bodyOut) {
+      mkdirSync(dirname(bodyOut), { recursive: true });
+      writeFileSync(bodyOut, `${body}\n`, 'utf8');
+    }
+    return {
+      action: 'dry_run',
+      title: buildPromotionPrTitle(dateStamp),
+      body,
+      ...(bodyOut ? { bodyOut } : {}),
+    };
   }
 
-  if (!token) throw new Error('GITHUB_TOKEN is required to reconcile the nightly promotion PR.');
+  if (!token) {
+    throw new Error(
+      'GH_TOKEN (or GITHUB_TOKEN) is required to reconcile the nightly promotion PR.'
+    );
+  }
 
   const compare = await githubJson(
     fetchImpl,
@@ -264,6 +332,30 @@ export async function reconcilePromotionPr({
       body: JSON.stringify({ title, head, base, body }),
     });
     if (!created.ok) {
+      if (isPrCreationForbiddenError(created.status, created.json, created.text)) {
+        if (bodyOut) {
+          mkdirSync(dirname(bodyOut), { recursive: true });
+          writeFileSync(bodyOut, `${body}\n`, 'utf8');
+        }
+        const manualCommand = buildManualPromotionCommand({
+          repo,
+          base,
+          head,
+          title,
+          label,
+          bodyOut: bodyOut || 'promotion-pr-body.md',
+        });
+        return {
+          action: 'manual_required',
+          reason: 'github_actions_pr_creation_forbidden',
+          aheadBy,
+          behindBy,
+          title,
+          body,
+          ...(bodyOut ? { bodyOut } : {}),
+          manualCommand,
+        };
+      }
       throw new Error(`Failed to create promotion PR: HTTP ${created.status} ${created.text}`);
     }
     pr = created.json;
@@ -297,6 +389,7 @@ function parseCliArgs(argv) {
     deskDigest: process.env.DESK_DIGEST ?? '',
     scannerDigest: process.env.SCANNER_DIGEST ?? '',
     runUrl: process.env.WORKFLOW_RUN_URL ?? '',
+    bodyOut: '',
     dryRun: false,
     help: false,
   };
@@ -313,6 +406,7 @@ function parseCliArgs(argv) {
     else if (arg === '--desk-digest' && argv[i + 1]) opts.deskDigest = argv[++i];
     else if (arg === '--scanner-digest' && argv[i + 1]) opts.scannerDigest = argv[++i];
     else if (arg === '--run-url' && argv[i + 1]) opts.runUrl = argv[++i];
+    else if (arg === '--body-out' && argv[i + 1]) opts.bodyOut = argv[++i];
     else throw new Error(`Unknown argument: ${arg}`);
   }
   return opts;
@@ -322,12 +416,12 @@ if (isCommand(import.meta)) {
   const opts = parseCliArgs(process.argv.slice(2));
   if (opts.help) {
     console.log(
-      'Usage: node scripts/nightly-promo.mjs --repo <owner/repo> [--base main] [--head nightly] [--versions-file <json>] [--buttonmash-file <json>] [--dry-run]'
+      'Usage: node scripts/nightly-promo.mjs --repo <owner/repo> [--base main] [--head nightly] [--versions-file <json>] [--buttonmash-file <json>] [--body-out <file>] [--dry-run]'
     );
   } else {
     void reconcilePromotionPr({
       repo: opts.repo,
-      token: process.env.GITHUB_TOKEN ?? '',
+      token: process.env.GH_TOKEN || process.env.GITHUB_TOKEN || '',
       base: opts.base,
       head: opts.head,
       label: opts.label,
@@ -336,6 +430,7 @@ if (isCommand(import.meta)) {
       deskDigest: opts.deskDigest,
       scannerDigest: opts.scannerDigest,
       runUrl: opts.runUrl,
+      bodyOut: opts.bodyOut,
       dryRun: opts.dryRun,
     })
       .then((result) => {
@@ -346,11 +441,16 @@ if (isCommand(import.meta)) {
         } else if (result.action === 'dry_run') {
           console.log(result.title);
           console.log(result.body);
+        } else if (result.action === 'manual_required') {
+          const where = result.bodyOut ? ` Body written to ${result.bodyOut}.` : '';
+          console.log(
+            `::notice title=Manual Promotion PR required::GitHub Actions is not permitted to create pull requests in ${opts.repo}.${where} Run: ${result.manualCommand}`
+          );
         } else {
           console.log(`Promotion PR ${result.action}: #${result.number} (${result.url})`);
         }
         if (process.env.GITHUB_STEP_SUMMARY) {
-          appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${result.body}\n`);
+          appendFileSync(process.env.GITHUB_STEP_SUMMARY, formatPromotionStepSummary(result));
         }
       })
       .catch((error) => {

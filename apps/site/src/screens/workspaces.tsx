@@ -226,7 +226,7 @@ function Details({
             <PlugsConnected size={16} aria-hidden="true" />
             {service ? (
               <span>
-                <strong>{service.name.text}</strong> · {service.owner.text}
+                <strong>{service.name.text}</strong> &middot; {service.owner.text}
                 {!service.active && ' (inactive)'}
               </span>
             ) : (
@@ -234,7 +234,7 @@ function Details({
             )}
           </p>
           <p>
-            Finding owners ·{' '}
+            Finding owners &middot;{' '}
             {row.owners.length ? row.owners.map((o) => o.text).join(', ') : 'None assigned'}
             {row.owners.length >= 10 ? ' (first 10)' : ''}
           </p>
@@ -250,8 +250,9 @@ function Details({
           <p>
             <GitBranch size={16} aria-hidden="true" />
             <span>
-              {row.branch.text} · <code title={row.commit_sha}>{shortCommit(row.commit_sha)}</code>{' '}
-              · {formats[row.format]}
+              {row.branch.text} &middot;{' '}
+              <code title={row.commit_sha}>{shortCommit(row.commit_sha)}</code> &middot;{' '}
+              {formats[row.format]}
             </span>
           </p>
         </div>
@@ -277,7 +278,7 @@ function Details({
       </dl>
       <div className="workspace-links">
         <p>
-          {row.branches} {row.branches === 1 ? 'branch' : 'branches'} ·{' '}
+          {row.branches} {row.branches === 1 ? 'branch' : 'branches'} &middot;{' '}
           {row.matches === 0
             ? 'No deployment feed matches the latest report commit'
             : row.matches +

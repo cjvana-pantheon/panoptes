@@ -38,19 +38,31 @@ import {
   PentestsScreen,
   buildLocalAttestation,
   detectPentestReportFormat,
+  extractPentestReportPayload,
+  formatRetestFindingLabel,
   formatSlaCountdown,
+  retestFindingSchema,
   retestTone,
 } from './pentests.js';
 import {
   CNSA2_MILESTONES,
   PqcReadinessScreen,
   buildCbomExportJson,
+  classifyAssetHndl,
+  hndlUrgencyLabel,
+  hndlUrgencyTone,
   pqcStatusLabel,
   pqcStatusTone,
   summarizePqcReadiness,
 } from './pqc.js';
 import { PROVIDER_SETUP_GUIDE, ProvidersScreen } from './providers.js';
-import { RepositoriesScreen, TEN_SCANNER_ENGINES, mergeScannerEngines } from './repositories.js';
+import {
+  RepositoriesScreen,
+  SCANNER_ENGINE_CATALOG,
+  TEN_SCANNER_ENGINES,
+  mergeScannerEngines,
+} from './repositories.js';
+import { SCANNER_FAMILIES, scannerFamilyOf } from './findings.js';
 import {
   STRIDE_CATEGORIES,
   ThreatModelScreen,
@@ -391,9 +403,10 @@ describe('MITRE & Threat Model screen (/threat-model)', () => {
 });
 
 describe('PTaaS Pentests & Retests screen (/pentests)', () => {
-  it('detects all 7 multi-format pentest reports and computes SLA countdowns + SHA-256 attestation', async () => {
+  it('detects all 8 multi-format pentest reports (including dogfood v1) and computes SLA countdowns + SHA-256 attestation', async () => {
     expect(PENTEST_IMPORT_FORMATS).toEqual([
       'sarif',
+      'dogfood',
       'burp',
       'zap',
       'nuclei',
@@ -402,6 +415,9 @@ describe('PTaaS Pentests & Retests screen (/pentests)', () => {
       'markdown',
     ]);
     expect(detectPentestReportFormat('{"runs": []}')).toBe('sarif');
+    expect(
+      detectPentestReportFormat('{"schema": "panoptes-ptaas-dogfood-v1", "findings": []}')
+    ).toBe('dogfood');
     expect(detectPentestReportFormat('{"issues": []}')).toBe('burp');
     expect(
       detectPentestReportFormat('<issues><issue><serialNumber>1</serialNumber></issue></issues>')
@@ -411,6 +427,66 @@ describe('PTaaS Pentests & Retests screen (/pentests)', () => {
     expect(detectPentestReportFormat('{"Results": []}')).toBe('trivy');
     expect(detectPentestReportFormat('title,severity,asset\nSQLi,high,demo/api')).toBe('csv');
     expect(detectPentestReportFormat('### [HIGH] Missing HSTS header\nDetail')).toBe('markdown');
+
+    const dogfoodWithTemplate = extractPentestReportPayload(
+      JSON.stringify({
+        schema: 'panoptes-ptaas-dogfood-v1',
+        report_import_template: {
+          repository: 'demo/api-service',
+          workspace: 'prod',
+          branch: 'main',
+          commit_sha: 'a'.repeat(40),
+          report: {
+            version: '2.1.0',
+            runs: [{ tool: { driver: { name: 'panoptes-dogfood' } }, results: [] }],
+          },
+        },
+      })
+    );
+    expect(dogfoodWithTemplate.format).toBe('dogfood');
+    expect(dogfoodWithTemplate.repository).toBe('demo/api-service');
+    expect(dogfoodWithTemplate.workspace).toBe('prod');
+    expect(dogfoodWithTemplate.branch).toBe('main');
+    expect(dogfoodWithTemplate.commitSha).toBe('a'.repeat(40));
+    expect(JSON.parse(dogfoodWithTemplate.reportText)).toMatchObject({ version: '2.1.0' });
+
+    const dogfoodWithStringReport = extractPentestReportPayload(
+      JSON.stringify({
+        schema: 'panoptes-ptaas-dogfood-v1',
+        report_import_template: {
+          repository: 'demo/api-service',
+          report: JSON.stringify({
+            version: '2.1.0',
+            runs: [{ tool: { driver: { name: 'panoptes-dogfood' } }, results: [] }],
+          }),
+        },
+      })
+    );
+    expect(dogfoodWithStringReport.format).toBe('dogfood');
+    expect(dogfoodWithStringReport.repository).toBe('demo/api-service');
+    expect(JSON.parse(dogfoodWithStringReport.reportText)).toMatchObject({ version: '2.1.0' });
+
+    const dogfoodFromFindings = extractPentestReportPayload(
+      JSON.stringify({
+        schema: 'panoptes-ptaas-dogfood-v1',
+        findings: [
+          {
+            rule_id: 'pentest:panoptes-dogfood:headers',
+            title: 'Missing CSP header on staging',
+            severity: 'high',
+            location: { path: '/login', start_line: 12 },
+          },
+        ],
+      })
+    );
+    expect(dogfoodFromFindings.format).toBe('dogfood');
+    const synthesized = JSON.parse(dogfoodFromFindings.reportText) as {
+      runs: Array<{ results: Array<{ ruleId: string; level: string }> }>;
+    };
+    expect(synthesized.runs[0]?.results[0]).toMatchObject({
+      ruleId: 'pentest:panoptes-dogfood:headers',
+      level: 'error',
+    });
 
     const now = Date.parse('2026-12-19T12:00:00Z');
     expect(formatSlaCountdown('2026-12-18T10:00:00Z', true, now)).toMatchObject({
@@ -458,11 +534,33 @@ describe('PTaaS Pentests & Retests screen (/pentests)', () => {
     expect(html).toContain('New engagement');
     expect(html).toContain('Proof-of-fix retests');
   });
+
+  it('parses findings.search rows and formats accessible retest finding labels', () => {
+    const parsed = retestFindingSchema.parse({
+      id: '12345678-1111-4111-8111-111111111111',
+      title: { untrusted: true, text: 'Unparameterized billing query' },
+      severity: 'critical',
+      extra_field_ignored: true,
+    });
+    expect(formatRetestFindingLabel(parsed)).toBe(
+      '[critical] Unparameterized billing query (12345678)'
+    );
+    expect(
+      formatRetestFindingLabel({
+        ...parsed,
+        title: { untrusted: true, text: '   ' },
+      })
+    ).toBe('[critical] Untitled finding (12345678)');
+  });
 });
 
-describe('Upgraded screens: 10 scanner engines, 7 frameworks, 5 LLMs, 16 feeds & 6 alert sinks', () => {
-  it('surfaces all 10 pinned scanner engines and never marks disabled engines as pass', () => {
-    expect(TEN_SCANNER_ENGINES).toHaveLength(10);
+describe('Upgraded screens: 14 scanner engines, HNDL-PQC, 7 frameworks, 5 LLMs, 16 feeds & 6 alert sinks', () => {
+  it('surfaces all 14 scanner engines (9 external + 5 flagship native) and never marks disabled engines as pass', () => {
+    expect(SCANNER_ENGINE_CATALOG).toHaveLength(14);
+    expect(TEN_SCANNER_ENGINES).toHaveLength(14);
+    expect(
+      SCANNER_ENGINE_CATALOG.filter((e) => e.category === 'native_analyzer').map((e) => e.engine)
+    ).toEqual(['pqc', 'agent-guard', 'intent-drift', 'auth-parity', 'attack-delta']);
     const merged = mergeScannerEngines([
       {
         engine: 'opengrep',
@@ -483,14 +581,101 @@ describe('Upgraded screens: 10 scanner engines, 7 frameworks, 5 LLMs, 16 feeds &
         note: null,
       },
     ]);
-    expect(merged).toHaveLength(10);
+    expect(merged).toHaveLength(14);
     expect(merged.find((e) => e.engine === 'opengrep')?.status).toBe('pass');
     // Disabled engine MUST stay not_run even if server sent a stale pass value.
     expect(merged.find((e) => e.engine === 'nuclei_passive')?.status).toBe('not_run');
 
     const repoHtml = makeAppWrapper('admin', 'Inventory', createElement(RepositoriesScreen));
-    expect(repoHtml).toContain('Scanner engines (10)');
+    expect(repoHtml).toContain('Scanner engines (14)');
+    expect(repoHtml).toContain('0 / 14');
     expect(repoHtml).toContain('SBOM &amp; CBOM');
+  });
+
+  it('classifies Mosca HNDL urgency tiers and novel scanner finding rule families accurately', () => {
+    const baseAsset = {
+      id: 'a-1',
+      repo_id: null,
+      repo: 'demo/api',
+      branch: 'main',
+      line_number: 10,
+      algorithm: { untrusted: true as const, text: 'RSA-2048' },
+      key_size_bits: 2048,
+      cnsa2_target: null,
+      rule_id: 'pqc:rsa-2048',
+      finding_id: null,
+      observed_at: '2026-12-19T12:00:00Z',
+    };
+    const regulated = classifyAssetHndl({
+      ...baseAsset,
+      source_path: { untrusted: true, text: 'services/billing/vault_key.pem' },
+      asset_type: 'key',
+      primitive: 'kem',
+      pqc_status: 'vulnerable_2030',
+    });
+    expect(regulated.urgency).toBe('immediate_hndl');
+    expect(regulated.marginYears).toBeLessThan(0);
+    expect(hndlUrgencyTone('immediate_hndl')).toBe('stop');
+    expect(hndlUrgencyLabel('immediate_hndl')).toBe('Immediate HNDL');
+
+    const testAsset = classifyAssetHndl({
+      ...baseAsset,
+      source_path: { untrusted: true, text: 'src/__tests__/mock_rsa.test.ts' },
+      asset_type: 'algorithm',
+      primitive: 'signature',
+      pqc_status: 'vulnerable_2030',
+    });
+    expect(testAsset.urgency).toBe('ephemeral_low_risk');
+
+    const safeAsset = classifyAssetHndl({
+      ...baseAsset,
+      source_path: { untrusted: true, text: 'src/crypto/kem.ts' },
+      asset_type: 'algorithm',
+      primitive: 'kem',
+      pqc_status: 'quantum_safe',
+    });
+    expect(safeAsset.urgency).toBe('quantum_safe');
+    expect(hndlUrgencyTone('quantum_safe')).toBe('go');
+
+    const summary = summarizePqcReadiness(
+      [
+        {
+          ...baseAsset,
+          source_path: { untrusted: true, text: 'services/billing/vault_key.pem' },
+          asset_type: 'key',
+          primitive: 'kem',
+          pqc_status: 'vulnerable_2030',
+        },
+        {
+          ...baseAsset,
+          id: 'a-2',
+          source_path: { untrusted: true, text: 'src/__tests__/mock_rsa.test.ts' },
+          asset_type: 'algorithm',
+          primitive: 'signature',
+          pqc_status: 'vulnerable_2030',
+        },
+      ],
+      []
+    );
+    expect(summary.hndlImmediate).toBe(1);
+    expect(summary.hndlNoiseSuppressed).toBe(1);
+
+    expect(SCANNER_FAMILIES.map((f) => f.id)).toEqual([
+      'agent-guard',
+      'intent-drift',
+      'auth-parity',
+      'attack-delta',
+      'hndl-pqc',
+      'dogfood',
+    ]);
+    expect(scannerFamilyOf('agent-guard:mcp-tool-poisoning')?.id).toBe('agent-guard');
+    expect(scannerFamilyOf('intent_drift:policy-bypass')?.id).toBe('intent-drift');
+    expect(scannerFamilyOf('auth-parity:missing-tenant-guard')?.id).toBe('auth-parity');
+    expect(scannerFamilyOf('attack_delta:new-public-endpoint')?.id).toBe('attack-delta');
+    expect(scannerFamilyOf('pqc:rsa-2048')?.id).toBe('hndl-pqc');
+    expect(scannerFamilyOf('hndl:long-shelf-life-tls')?.id).toBe('hndl-pqc');
+    expect(scannerFamilyOf('pentest:panoptes-dogfood:headers')?.id).toBe('dogfood');
+    expect(scannerFamilyOf('opengrep:sql-injection')).toBeNull();
   });
 
   it('surfaces all 7 compliance frameworks with SHA-256 audit evidence bundles', async () => {
@@ -539,8 +724,13 @@ describe('Upgraded screens: 10 scanner engines, 7 frameworks, 5 LLMs, 16 feeds &
     expect(validateOllamaEndpoint('http://127.0.0.1:11434').ok).toBe(true);
     expect(validateOllamaEndpoint('http://192.168.1.25:11434').ok).toBe(true);
     expect(validateOllamaEndpoint('https://ollama.example.com').ok).toBe(true);
+    expect(validateOllamaEndpoint('https://ollama.example.com/v1').ok).toBe(true);
     expect(validateOllamaEndpoint('http://ollama.example.com').ok).toBe(false);
     expect(validateOllamaEndpoint('http://user:pass@127.0.0.1:11434').ok).toBe(false);
+    expect(validateOllamaEndpoint('https://ollama.example.com?debug=1').ok).toBe(false);
+    expect(validateOllamaEndpoint('https://ollama.example.com#frag').ok).toBe(false);
+    expect(validateOllamaEndpoint('https://ollama.example.com/api/tags').ok).toBe(false);
+    expect(validateOllamaEndpoint('http://169.254.169.254:11434').ok).toBe(false);
 
     const modelsHtml = makeAppWrapper('admin', 'Settings', createElement(ModelsScreen));
     expect(modelsHtml).toContain('<h1>Models &amp; budget</h1>');

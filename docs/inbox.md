@@ -8,7 +8,7 @@ The bell can show the unread count before you open the full inbox. If the list c
 
 ## Choose topics
 
-An administrator signed in through the site can change the settings in **Team delivery**. Choose a notification type and enable **Inbox**, **Discord**, or both. Clear both to mute that topic. Keep at least one topic in the inbox. Use **Save delivery** before switching topics, or **Discard changes** to keep the saved settings. If someone else changes the topic while you are editing, reload and review their change.
+An administrator signed in through the site can change inbox and Discord topic toggles in **Team delivery**, and configure any of the **6 supported alert and ticketing sinks** (**Discord**, **Slack**, **PagerDuty**, **Linear**, **Jira**, and **HMAC-SHA256 Generic Webhooks**) in **Integrations** (`/providers`) via `sinks.list`, `sinks.upsert`, `sinks.delete`, `sinks.test`, and `sinks.deliveries`. Clear a topic's channels to mute it. Keep at least one topic in the inbox. Use **Save delivery** before switching topics, or **Discard changes** to keep the saved settings. If someone else changes the topic while you are editing, reload and review their change.
 
 These settings apply to the whole team. Muting a topic leaves existing inbox receipts intact. Turning Discord off for a topic also skips its queued deliveries. It cannot recall a message already in flight.
 
@@ -29,9 +29,24 @@ These settings apply to the whole team. Muting a topic leaves existing inbox rec
 
 The initial worker check establishes a baseline. The inbox skips historical events and deadlines before installation. The summary counts all currently active work, including older overdue items. A late worker check creates at most the current day's summary.
 
-## Optional Discord delivery
+## Optional alert and ticketing sinks (6 supported destinations)
 
-All Discord topics start off. The inbox runs without a webhook. To enable delivery, an operator must choose a restricted Discord channel and configure its webhook in the worker's secret settings.
+All external notification sinks start **off**. The inbox runs without any external destination configured. Panoptes supports **6 outbound alert and ticketing sinks** whose secrets (webhook URLs, routing keys, API tokens, and HMAC signing secrets) are encrypted at rest in `alert_sink_secrets` with AES-256-GCM under `PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE` (never returned in plaintext, logged, or included in backups):
+
+| Sink                | Configuration and destination                                                                                                   | Security and delivery behavior                                                                                                                                                                                 |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Discord**         | Configure via **Integrations** (`sinks.upsert`) or legacy worker `PANOPTES_DISCORD_WEBHOOK_URL`.                                | Strict `https://discord.com/api/webhooks/` allowlist, mentions disabled, grouped 429 backoff honoring `Retry-After`, mute/resolve re-check before retry.                                                       |
+| **Slack**           | Configure via **Integrations** (`sinks.upsert`) with an Incoming Webhook (`https://hooks.slack.com/services/...`) or Bot token. | Strict Slack HTTPS origin allowlist, concise summaries without raw credentials or full log dumps.                                                                                                              |
+| **PagerDuty**       | Configure via **Integrations** (`sinks.upsert`) with an Events API v2 routing key (`https://events.pagerduty.com/v2/enqueue`).  | Deterministic `dedup_key` per case/alert preventing duplicate pages on retry; supports trigger, acknowledge, and resolve lifecycle events.                                                                     |
+| **Linear**          | Configure via **Integrations** (`sinks.upsert`) with a scoped team/project API key.                                             | Idempotent external-ID tracking prevents duplicate issues on retries.                                                                                                                                          |
+| **Jira**            | Configure via **Integrations** (`sinks.upsert`) with an HTTPS Jira site URL, project key, and API token.                        | SSRF-guarded HTTPS site URL, idempotent issue-key tracking, bounded retries on `429`/`5xx`.                                                                                                                    |
+| **Generic Webhook** | Configure via **Integrations** (`sinks.upsert`) with an allowlisted public HTTPS URL and HMAC secret.                           | Mandatory **HMAC-SHA256** header (`X-Panoptes-Signature-256: sha256=<hex>`) over `X-Panoptes-Timestamp` + raw JSON body; requires host allowlisting in `PANOPTES_SINK_WEBHOOK_HOSTS` (fail-closed if invalid). |
+
+Control global hourly sink volume with `PANOPTES_SINK_HOURLY_CAP` on the worker (default `20` attempts per rolling hour for the legacy Discord relay; multi-sink deliveries enforce deduplication and bounded retries in `alert_sink_deliveries`, inspectable via `sinks.deliveries`).
+
+### Legacy environment-configured Discord delivery
+
+To configure the standalone environment-variable Discord relay without the encrypted UI vault:
 
 1. Set `PANOPTES_DISCORD_WEBHOOK_URL` on the worker only. Use the HTTPS URL supplied for a standard Discord webhook on `discord.com`. Additional query parameters, fragments, and redirects are rejected. Keep the value out of browser configuration, screenshots, logs, and version control.
 2. Apply the settings to the worker.
@@ -40,7 +55,7 @@ All Discord topics start off. The inbox runs without a webhook. To enable delive
 3. Refresh the inbox after the next worker check. **Discord configured** means the worker recognizes the address. Use **Send Discord test** only when authorized to post a fixed message to that channel. Refresh to check its receipt. There is a shared limit of one test per minute.
 4. Select each desired topic, check **Discord**, and save. Only new notices become eligible. To disable the relay entirely, clear the webhook setting and repeat step 2.
 
-The relay sends a fixed summary and, where relevant, counts, severity, a short record reference, and an optional link. A link can include a full record ID. Titles, message text from imported records, and account names stay out of the relay payload. Discord mentions are disabled. The worker requires outbound HTTPS and public IPv4 resolution for `discord.com`.
+Every sink relay sends a fixed summary and, where relevant, counts, severity, a short record reference, and an optional link. A link can include a full record ID. Titles, message text from imported records, and account names stay out of the relay payload. Discord mentions are disabled. The worker requires outbound HTTPS and public IP resolution for configured destinations.
 
 ## Understand delivery status
 

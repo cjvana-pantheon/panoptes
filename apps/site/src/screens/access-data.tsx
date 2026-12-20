@@ -25,6 +25,7 @@ import {
   useApp,
 } from '../ui.js';
 import { outside, useAction } from './workflow-ui.js';
+import { isValidIdentifier } from './form-validation.js';
 import { KpiStrip, StatusPill } from './parity-ui.js';
 import './parity.css';
 
@@ -144,6 +145,7 @@ export function AccessDataScreen(): ReactNode {
   const [cExposure, setCExposure] = useState<(typeof EXPOSURES)[number]>('private');
   const [cEncryption, setCEncryption] = useState<(typeof ENCRYPTIONS)[number]>('encrypted');
   const [cReason, setCReason] = useState('');
+  const [classifyFormError, setClassifyFormError] = useState('');
 
   const pKindId = useId();
   const rKindId = useId();
@@ -191,12 +193,14 @@ export function AccessDataScreen(): ReactNode {
 
   function openClassifyDialog(): void {
     classifyAction.reset();
+    setClassifyFormError('');
     setClassifyOpen(true);
   }
 
   function closeClassifyDialog(): void {
     if (classifyAction.busy) return;
     classifyAction.reset();
+    setClassifyFormError('');
     setClassifyOpen(false);
   }
 
@@ -204,7 +208,21 @@ export function AccessDataScreen(): ReactNode {
     event.preventDefault();
     const resource_key = cKey.trim();
     const reason = cReason.trim();
-    if (!resource_key || !reason) return;
+    if (!resource_key) {
+      setClassifyFormError('Enter a resource key (for example public.billing_accounts).');
+      return;
+    }
+    if (!isValidIdentifier(resource_key)) {
+      setClassifyFormError(
+        'Resource key may contain only letters, numbers, and . _ : / @ + # ~ = - without spaces.'
+      );
+      return;
+    }
+    if (!reason) {
+      setClassifyFormError('Enter a classification rationale.');
+      return;
+    }
+    setClassifyFormError('');
     classifyAction.run(async () => {
       await api.call(
         'dspm.classify',
@@ -220,6 +238,7 @@ export function AccessDataScreen(): ReactNode {
         dspmItemSchema
       );
       setClassifyOpen(false);
+      setClassifyFormError('');
       setCKey('');
       setCReason('');
       dspm.reload();
@@ -669,6 +688,11 @@ export function AccessDataScreen(): ReactNode {
               onChange={(e) => setCReason(e.target.value)}
             />
           </Field>
+          {classifyFormError ? (
+            <p role="alert" className="text-xs text-danger">
+              {classifyFormError}
+            </p>
+          ) : null}
           {classifyAction.feedback}
           <div className="flex justify-end gap-2 pt-2">
             <Button disabled={classifyAction.busy} onClick={closeClassifyDialog}>

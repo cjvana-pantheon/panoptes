@@ -3,10 +3,8 @@
 // PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE (never from an environment value directly).
 // Plaintext keys never enter logs, errors, audit records, backups or the database.
 import { createCipheriv, createDecipheriv, createHash, randomBytes, scryptSync } from 'node:crypto';
-import { open, type FileHandle } from 'node:fs/promises';
-import { isAbsolute } from 'node:path';
 import { MODEL_PROVIDERS, type ModelProviderName } from '@panoptes/core';
-import type { Environment } from './key-file.js';
+import { type Environment, readRestrictedSecretFileBytes } from './key-file.js';
 
 export const MODEL_KEY_ENCRYPTION_KEY_ENV = 'PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE';
 export const SECRET_BOX_VERSION = 1 as const;
@@ -225,22 +223,12 @@ export async function readModelKeyEncryptionKey(
 ): Promise<Buffer | null> {
   const filePath =
     typeof envOrPath === 'string' ? envOrPath : envOrPath?.[MODEL_KEY_ENCRYPTION_KEY_ENV];
-  if (!filePath || filePath.includes('\0') || !isAbsolute(filePath)) return null;
-  let file: FileHandle | undefined;
+  const raw = await readRestrictedSecretFileBytes(filePath, MAX_KEY_FILE_BYTES);
+  if (raw === null) return null;
   try {
-    file = await open(filePath, 'r');
-    const stats = await file.stat();
-    if (!stats.isFile() || stats.size === 0 || stats.size > MAX_KEY_FILE_BYTES) return null;
-    const raw = await file.readFile();
-    try {
-      return parseModelKeyEncryptionKey(raw);
-    } finally {
-      raw.fill(0);
-    }
-  } catch {
-    return null;
+    return parseModelKeyEncryptionKey(raw);
   } finally {
-    await file?.close().catch(() => undefined);
+    raw.fill(0);
   }
 }
 

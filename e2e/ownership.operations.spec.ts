@@ -232,14 +232,17 @@ test('suspension makes retained tickets available and restoration respects a cla
   await team.goto(desk.origin + '/people');
   const member = team.getByRole('listitem').filter({ hasText: 'Shift reviewer' });
   async function changeAccess(action: 'Suspend access' | 'Restore access') {
-    await button(member, action).click();
+    await button(member, `${action} for Shift reviewer`).click();
     const dialog = team.getByRole('dialog');
     await expect(dialog).toContainText('reactivates remaining assignments');
     await expect(dialog).toContainText('Reassigned tickets stay with their new owners');
     expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
-    await button(dialog, 'Confirm').press('Enter');
+    await button(dialog, action).press('Enter');
     await expect(
-      button(member, action === 'Suspend access' ? 'Restore access' : 'Suspend access')
+      button(
+        member,
+        `${action === 'Suspend access' ? 'Restore access' : 'Suspend access'} for Shift reviewer`
+      )
     ).toBeVisible();
   }
   await changeAccess('Suspend access');

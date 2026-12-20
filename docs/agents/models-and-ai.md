@@ -18,6 +18,14 @@ Model adapters live in `packages/models/src/` behind a unified structured-output
 
 Never send an application referer, site URL, end-user identifier, or session cookie to any cloud LLM provider.
 
+## Provider-agnostic personal workstation runner (`scripts/investigator.ts`)
+
+Personal case drafting never requires ChatGPT Codex. `scripts/investigator.ts` supports `--provider <openrouter|anthropic|openai|gemini|ollama|codex>` (or `PANOPTES_INVESTIGATOR_PROVIDER`, defaulting to `codex` for backwards compatibility with existing scripts), `--model` (`PANOPTES_INVESTIGATOR_MODEL`), and `--ollama-url` (`PANOPTES_OLLAMA_BASE_URL`):
+
+- **Unified adapter dispatch:** For `openrouter`, `anthropic`, `openai`, `gemini`, and `ollama`, `scripts/investigator.ts` dispatches through `createModelProvider()` in `packages/models/src/router.ts` using the exact same redacted `CaseEvidence` snapshot (`caseModelMessages`), bounded `briefSchema` + `parseCaseBrief` (`redactBriefProse`), zero tool execution, and server-enforced 24-hour operator draft attempt caps (`investigator.take` / `investigator.finish`).
+- **Workstation credential hygiene:** Resolves keys from mounted/configured `PANOPTES_*_KEY_FILE` paths first (failing closed if an explicit key file path is unreadable or malformed), falling back to local workstation env vars (`OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, or optional `OLLAMA_API_KEY`) validated against `isValidProviderKey()`. Keys are never persisted to disk or logged. Local Ollama defaults to `http://127.0.0.1:11434` with no key required and inherits `ollamaProvider` SSRF/DNS guards.
+- **UI parity without DB migration:** **Investigations** and **Cases** display `Server AI` (`runner_kind: 'model_provider'`) and `Local runner` (`runner_kind: 'codex'`), keeping the PostgreSQL `runner_kind` enum 100% backwards compatible. **My draft usage** exposes a live **Personal draft provider** selector and links prominently to **Model providers** (`/models`), while framing direct ChatGPT sign-in clearly as **ChatGPT Codex (optional)**.
+
 ## AES-256-GCM UI secret vault (`model_provider_secrets`)
 
 Administrators may supply provider API keys either via a read-only mounted secret file (e.g., `PANOPTES_OPENROUTER_KEY_FILE` mounted via Compose secret at mode `0400`) OR via the encrypted UI vault in **Settings -> Models & budget**.
@@ -76,6 +84,6 @@ Panoptes deliberately maintains two complementary redactors in `packages/core/sr
 
 ## Local testing and verification
 
-- Use `PANOPTES_OPENROUTER_BASE_URL` (plain HTTP on `127.0.0.1` or `[::1]` only; refused for any other host and never forwarded by Compose) to test full spend-ledger reservation, settlement, abandonment, profile hold, and citation-bound paths against a local stand-in server.
-- Run `pnpm --filter @panoptes/core test`, `pnpm --filter @panoptes/models test`, and `pnpm --filter @panoptes/capabilities exec vitest run src/investigator src/case-context` after any AI or redaction change.
+- Use `PANOPTES_OPENROUTER_BASE_URL`, `PANOPTES_ANTHROPIC_BASE_URL`, `PANOPTES_OPENAI_BASE_URL`, `PANOPTES_GEMINI_BASE_URL`, or `--ollama-url` (plain HTTP on `127.0.0.1` or `[::1]` only; refused for any other host and never forwarded by Compose) to test full spend-ledger reservation, settlement, abandonment, profile hold, citation-bound, and local investigator runner paths against loopback stand-ins.
+- Run `pnpm --filter @panoptes/core test`, `pnpm --filter @panoptes/models test`, `pnpm --filter @panoptes/capabilities exec vitest run src/investigator src/case-context`, and `pnpm exec vitest run scripts/investigator.test.ts scripts/investigator-recovery.test.ts` after any AI or redaction change.
 - Update this guide (`docs/agents/models-and-ai.md`), [docs/models.md](../models.md), [docs/investigations.md](../investigations.md), and [docs/deep-audit.md](../deep-audit.md) in the same PR.

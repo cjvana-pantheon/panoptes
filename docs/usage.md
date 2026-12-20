@@ -20,7 +20,7 @@ Retry checks the current settings and discards failed events. If you sign out, t
 
 The browser sends only to the desk. It uses the current same-origin sign-in and keeps its settings in memory. The API checks the active account, session and destination again for each event. Another login or a changed destination invalidates the tab's prior settings. Signing out ends browser sharing. The API also skips request measurements when it receives a `Sec-GPC` or `DNT` header with value `1`. Browser preferences do not change background job metrics.
 
-**My Codex usage** is separate. Changing reporting does not change Codex access, plan limits or billing.
+**My draft usage** is separate. Changing reporting does not change personal AI draft access, provider limits or billing.
 
 ## Which data leaves the desk?
 

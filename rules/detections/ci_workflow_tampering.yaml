@@ -1,0 +1,70 @@
+key: 'ci_workflow_tampering'
+title: 'CI workflow and deployment tampering'
+description: 'The same identity modified an integration or cloud configuration and then recorded or published a deployment within 30 minutes.'
+severity: 'high'
+events:
+  {
+    'actions':
+      ['provider_change', 'cloud_config_changed', 'deployment_recorded', 'deployment_published'],
+    'where': [{ 'field': 'outcome', 'equals': 'success' }],
+  }
+match:
+  {
+    'sequence':
+      {
+        'by': 'identity',
+        'window': '30m',
+        'steps':
+          [
+            { 'name': 'tamper', 'actions': ['provider_change', 'cloud_config_changed'] },
+            { 'name': 'deploy', 'actions': ['deployment_recorded', 'deployment_published'] },
+          ],
+      },
+  }
+alert:
+  { 'title': 'CI workflow and deployment tampering ({count} records)', 'subject': ['identity'] }
+tests:
+  [
+    {
+      'name': 'Review needed',
+      'expect': 'fire',
+      'events':
+        [
+          {
+            'at': '0s',
+            'action': 'provider_change',
+            'outcome': 'success',
+            'actor': { 'kind': 'user', 'id': 'ci-maintainer' },
+            'target': { 'kind': 'ci_workflow', 'id': 'release.yml' },
+          },
+          {
+            'at': '6m',
+            'action': 'deployment_published',
+            'outcome': 'success',
+            'actor': { 'kind': 'user', 'id': 'ci-maintainer' },
+            'target': { 'kind': 'deployment', 'id': 'prod-api' },
+          },
+        ],
+    },
+    {
+      'name': 'Ordinary activity',
+      'expect': 'no_fire',
+      'events':
+        [
+          {
+            'at': '0s',
+            'action': 'provider_change',
+            'outcome': 'success',
+            'actor': { 'kind': 'user', 'id': 'ci-maintainer' },
+            'target': { 'kind': 'ci_workflow', 'id': 'release.yml' },
+          },
+          {
+            'at': '2h',
+            'action': 'deployment_published',
+            'outcome': 'success',
+            'actor': { 'kind': 'user', 'id': 'ci-maintainer' },
+            'target': { 'kind': 'deployment', 'id': 'prod-api' },
+          },
+        ],
+    },
+  ]

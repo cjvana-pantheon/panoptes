@@ -134,40 +134,48 @@ const aliases: Record<string, string> = {
   workspaces: 'inventory components dependencies sbom packages',
   assets: 'catalog inventory resources objects',
   repositories:
-    'repos git scanner scans launch discovered branches opengrep gitleaks kingfisher trivy syft osv zizmor actionlint nuclei sbom cbom',
+    'repos git scanner scans launch discovered branches opengrep gitleaks kingfisher trivy syft osv zizmor actionlint nuclei sbom cbom agent-guard intent-drift auth-parity attack-delta hndl hndl-pqc dogfood',
   domains: 'hosts subdomains tls headers csp surface external',
   images: 'containers docker digests oci layers',
   'cloud-posture': 'cspm cwpp kspm cloud aws gcp azure kubernetes k8s cis host posture resources',
-  'attack-paths': 'chains graph explorer targets toxic combinations ctem blast radius crown jewel',
-  intake: 'imports receipts sarif opengrep cyclonedx sbom',
+  'attack-paths':
+    'chains graph explorer targets toxic combinations ctem blast radius crown jewel attack-delta pr diff',
+  findings:
+    'issues vulnerabilities triage scanner agent-guard intent-drift auth-parity attack-delta hndl pqc dogfood',
+  intake: 'imports receipts sarif opengrep cyclonedx sbom dogfood',
   releases: 'deployments policy baseline',
-  pulls: 'pr pull requests diff review',
+  pulls: 'pr pull requests diff review attack-delta',
   advisories: 'cve kev epss intel supply chain registry sbom export',
   'deep-audit': 'cloudflare audit skill budgeted llm code review',
   pentests:
-    'ptaas pentest audit findings burp zap nuclei trivy csv markdown sla retest attestation',
+    'ptaas pentest audit findings burp zap nuclei trivy csv markdown sla retest attestation dogfood panoptes-ptaas-dogfood-v1',
   services: 'catalog owners criticality',
   controls:
     'compliance framework nist soc2 iso27001 owasp asvs owasp llm cis cnsa2 pqc sla evidence export',
-  'ai-posture': 'llm models endpoints ai tools switches mcp guardrails owasp llm',
-  'access-data': 'ciem dspm permissions rls pii financial credentials',
+  'ai-posture':
+    'llm models endpoints ai tools switches mcp guardrails owasp llm agent-guard intent-drift ide hooks',
+  'access-data': 'ciem dspm permissions rls pii financial credentials auth-parity',
   'hosted-drift': 'baselines drift csp headers branch protection catalog sources',
-  pqc: 'post quantum cryptography cnsa 2.0 fips 203 204 205 ml-kem ml-dsa cbom tls x25519mlkem768',
+  pqc: 'post quantum cryptography cnsa 2.0 fips 203 204 205 ml-kem ml-dsa cbom tls x25519mlkem768 hndl hndl-pqc mosca harvest now decrypt later',
   providers:
-    'github stripe netlify supabase cloudflare feeds dependabot dependency alerts aws gcp azure gitlab vercel okta auth0 google workspace sentry datadog sinks discord slack pagerduty linear jira webhook',
+    'github stripe netlify supabase cloudflare feeds dependabot dependency alerts aws gcp azure gitlab vercel okta auth0 google workspace sentry datadog sinks discord slack pagerduty linear jira webhook authentik authelia pomerium iap tailscale oauth2-proxy oidc sso gateway',
   models:
-    'openrouter anthropic openai gemini ollama ai budget spend auto pinned cap ledger zdr local',
+    'openrouter anthropic claude openai gemini ollama ai budget spend auto pinned cap ledger zdr local provider drafts',
   'threat-model':
     'mitre attack detection coverage matrix blind spots stride purple team tabletop ctem blast radius llm mcp guardrails',
   cases: 'incidents timeline',
-  investigations: 'codex chatgpt drafts usage limits',
+  investigations:
+    'codex chatgpt claude anthropic openrouter openai gemini ollama drafts usage limits provider',
   tokens: 'credentials permissions',
-  people: 'users accounts sign in',
+  people:
+    'users accounts sign in authentik authelia pomerium iap tailscale oauth2-proxy oidc sso gateway access',
   events: 'search filters saved views',
   inbox: 'notifications discord delivery',
   governance: 'access review',
   response: 'approvals proposals',
 };
+/** Read-only map of search aliases per route slug for command palette filtering. */
+export const routeAliases: Readonly<Record<string, string>> = aliases;
 export function searchMenu(admin: boolean, query: string) {
   const words = query.trim().toLowerCase().split(/\s+/);
   return menu(admin)

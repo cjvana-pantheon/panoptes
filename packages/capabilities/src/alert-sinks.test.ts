@@ -212,5 +212,36 @@ describe('alert-sinks encrypted CRUD, test queueing, and deliveries pagination',
         { sink_id: created.sink.id }
       )) as { items: unknown[] };
       expect(history.items).toHaveLength(1);
+
+      // Deleted sinks cannot be resurrected by ID or by (kind, name).
+      await expectCode(
+        invokeWith(alertSinksCapabilities, { ...ctxFor(db, admin), env }, 'sinks.upsert', {
+          id: created.sink.id,
+          kind: 'slack',
+          name: 'SecOps Slack',
+          enabled: true,
+        }),
+        'not_found'
+      );
+      await expectCode(
+        invokeWith(alertSinksCapabilities, { ...ctxFor(db, admin), env }, 'sinks.upsert', {
+          kind: 'slack',
+          name: 'SecOps Slack',
+          enabled: true,
+        }),
+        'conflict'
+      );
+
+      // Strict target_config validation rejects unknown keys on Slack, Discord, and PagerDuty sinks.
+      for (const kind of ['slack', 'discord', 'pagerduty'] as const) {
+        await expectCode(
+          invokeWith(alertSinksCapabilities, { ...ctxFor(db, admin), env }, 'sinks.upsert', {
+            kind,
+            name: `Strict ${kind}`,
+            target_config: { unexpected_field: 'nope' },
+          }),
+          'invalid_input'
+        );
+      }
     }));
 });

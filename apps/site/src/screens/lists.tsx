@@ -13,6 +13,7 @@ import { label, LIST_VALUE_TYPES, type ListValueType } from '../enums.js';
 import { formatTime, isoFromLocal } from '../format.js';
 import { useLoad } from '../load.js';
 import { Button, ErrorNotice, Field, INPUT, Pager, ScreenHeader, Text, useApp } from '../ui.js';
+import { validateListEntryValue } from './form-validation.js';
 
 const card = 'min-w-0 rounded-[var(--radius-control)] border border-line bg-surface p-4 text-sm';
 const listDetails = referenceListSchema.extend({ next_cursor: z.string().nullable() });
@@ -281,10 +282,14 @@ function Entries({
   const locked = !!busy || state.loading;
   const at = isoFromLocal(expires);
   const invalidDate = expires !== '' && (!at || Date.parse(at) <= Date.now());
+  const valueError = value.trim() === '' ? null : validateListEntryValue(row.value_type, value);
   async function change(action: Act) {
     if (!editable || locked) return;
     setError(null);
     setNotice('');
+    if (action === 'lists.add_entries' && (!value.trim() || valueError !== null || invalidDate)) {
+      return;
+    }
     setBusy(action);
     try {
       const name = row.name;
@@ -293,7 +298,6 @@ function Entries({
         setNotice('Description saved.');
         setEditing(false);
       } else if (action === 'lists.add_entries') {
-        if (!value.trim() || invalidDate) return;
         const saved = await api.call(
           action,
           { name, entries: [{ value: value.trim(), reason, ...(at ? { expires_at: at } : {}) }] },
@@ -384,6 +388,7 @@ function Entries({
                     value={value}
                     maxLength={300}
                     readOnly={!!busy}
+                    aria-invalid={valueError !== null}
                     onChange={(e) => setValue(e.target.value)}
                   />
                 </Field>
@@ -403,6 +408,11 @@ function Entries({
                   />
                 </Field>
               </div>
+              {valueError ? (
+                <p role="alert" className="text-xs text-danger">
+                  {valueError}
+                </p>
+              ) : null}
               {invalidDate ? (
                 <p role="alert" className="text-xs text-danger">
                   Choose a future expiration time.
@@ -424,7 +434,7 @@ function Entries({
               <Button
                 type="submit"
                 variant="primary"
-                disabled={!value.trim() || invalidDate || locked}
+                disabled={!value.trim() || valueError !== null || invalidDate || locked}
                 busy={busy === 'lists.add_entries'}
                 busyLabel="Saving..."
               >
@@ -499,7 +509,11 @@ function Entries({
                     </Button>
                   </div>
                 ) : (
-                  <Button disabled={locked} onClick={() => setRemoving(e.value.text)}>
+                  <Button
+                    disabled={locked}
+                    aria-label={`Remove ${e.value.text}`}
+                    onClick={() => setRemoving(e.value.text)}
+                  >
                     Remove
                   </Button>
                 )

@@ -1,0 +1,15 @@
+key: kubernetes_privileged_workload_drift
+version: 1
+title: Kubernetes privileged workload drift review
+trigger: alert
+steps:
+  - kind: gather
+  - kind: checklist
+    tasks:
+      - Inspect the changed Kubernetes workload securityContext, volumes, and RBAC bindings.
+      - Verify Pod Security Restricted admission enforcement blocks privileged pods and host mounts.
+      - Revert unauthorized cluster changes and re-run the KSPM posture scan to confirm remediation.
+  - kind: analysis
+  - kind: due
+    days: 1
+  - kind: notify

@@ -267,11 +267,41 @@ interface PendingDeliveryWork {
 
 /**
  * Runs one pass of the multi-channel alert sink dispatcher:
- * 1. Processes queued `sinks.test` rows for enabled or test-requested sinks.
- * 2. Fans out eligible recent inbox notices to all enabled `alert_sinks` matching topic & severity.
- * Keeps DB transactions short and never holds a DB connection across outbound HTTP calls.
+ * 1. Acquires a session-level PostgreSQL advisory lock so concurrent worker replicas never
+ *    double-dispatch the same notice or queued test.
+ * 2. Processes queued `sinks.test` rows for enabled or test-requested sinks.
+ * 3. Fans out eligible recent inbox notices to all enabled `alert_sinks` matching topic & severity.
+ * Keeps DB transactions short and never holds an open transaction across outbound HTTP calls.
  */
 export async function runAlertSinksCycle(
+  db: Sql,
+  now: Date,
+  env: Readonly<Record<string, string | undefined>>,
+  options: SinkDispatchOptions = {}
+): Promise<number> {
+  if (options.signal?.aborted) return 0;
+
+  // Serialize multi-replica alert sink cycles with a session-level advisory lock held on one
+  // reserved connection (zero open DB transactions during outbound HTTP calls).
+  const lockConn = await db.reserve();
+  let lockAcquired = false;
+  try {
+    const [lockRow] = await lockConn<{ locked: boolean }[]>`
+      select pg_try_advisory_lock(hashtextextended('alert_sinks.dispatch', 0)) as locked`;
+    if (lockRow?.locked !== true) return 0;
+    lockAcquired = true;
+    return await runAlertSinksCycleLocked(db, now, env, options);
+  } finally {
+    if (lockAcquired) {
+      await lockConn`select pg_advisory_unlock(hashtextextended('alert_sinks.dispatch', 0))`.catch(
+        () => undefined
+      );
+    }
+    lockConn.release();
+  }
+}
+
+async function runAlertSinksCycleLocked(
   db: Sql,
   now: Date,
   env: Readonly<Record<string, string | undefined>>,
@@ -347,12 +377,19 @@ export async function runAlertSinksCycle(
     group by sink_id`;
   const usedBySink = new Map(hourCounts.map((row) => [row.sink_id, row.used] as const));
 
-  const existingDeliveries = await db<{ sink_id: string; dedup_key: string }[]>`
-    select sink_id, dedup_key
-    from alert_sink_deliveries
-    where sink_id = any(${sinkIds}::uuid[])
-      and status <> 'queued'
-      and delivered_at >= ${now}::timestamptz - interval '25 hours'`;
+  const noticeMessages = recentNotices.map((notice) =>
+    noticeToSinkMessage(notice, env.PANOPTES_PUBLIC_URL)
+  );
+  const candidateDedupKeys = [...new Set(noticeMessages.map((msg) => msg.dedupKey))];
+  const existingDeliveries =
+    candidateDedupKeys.length === 0
+      ? []
+      : await db<{ sink_id: string; dedup_key: string }[]>`
+          select sink_id, dedup_key
+          from alert_sink_deliveries
+          where sink_id = any(${sinkIds}::uuid[])
+            and dedup_key = any(${candidateDedupKeys}::text[])
+            and status <> 'queued'`;
   const sentSet = new Set(existingDeliveries.map((r) => `${r.sink_id}:${r.dedup_key}`));
 
   const secretRows = await db`
@@ -419,8 +456,7 @@ export async function runAlertSinksCycle(
 
     // 2. Eligible notices for enabled sinks
     for (const sink of enabledSinks) {
-      for (const notice of recentNotices) {
-        const msg = noticeToSinkMessage(notice, env.PANOPTES_PUBLIC_URL);
+      for (const msg of noticeMessages) {
         if (!sink.topics.includes(msg.topic)) continue;
         if (!severityMeetsMinimum(msg.severity, sink.minSeverity)) continue;
         const key = `${sink.id}:${msg.dedupKey}`;
@@ -507,16 +543,31 @@ export async function runAlertSinksCycle(
       };
     }
 
-    await db.begin(async (tx) => {
-      await tx`
-        insert into alert_sink_deliveries
-          (sink_id, notice_id, subject_kind, subject_id, dedup_key, status,
-           http_status, external_ref, attempts, error_class, delivered_at)
-        values
-          (${item.sink.id}, ${item.message.noticeId}, ${item.message.subjectKind},
-           ${item.message.subjectId}, ${item.message.dedupKey}, ${outcome.status},
-           ${outcome.httpStatus}, ${outcome.externalRef}, ${outcome.attempts},
-           ${outcome.errorClass}, ${now})`;
+    const inserted = await db.begin(async (tx) => {
+      const [row] =
+        outcome.status === 'sent'
+          ? await tx<{ id: string }[]>`
+              insert into alert_sink_deliveries
+                (sink_id, notice_id, subject_kind, subject_id, dedup_key, status,
+                 http_status, external_ref, attempts, error_class, delivered_at)
+              values
+                (${item.sink.id}, ${item.message.noticeId}, ${item.message.subjectKind},
+                 ${item.message.subjectId}, ${item.message.dedupKey}, ${outcome.status},
+                 ${outcome.httpStatus}, ${outcome.externalRef}, ${outcome.attempts},
+                 ${outcome.errorClass}, ${now})
+              on conflict (sink_id, dedup_key) where status = 'sent' do nothing
+              returning id`
+          : await tx<{ id: string }[]>`
+              insert into alert_sink_deliveries
+                (sink_id, notice_id, subject_kind, subject_id, dedup_key, status,
+                 http_status, external_ref, attempts, error_class, delivered_at)
+              values
+                (${item.sink.id}, ${item.message.noticeId}, ${item.message.subjectKind},
+                 ${item.message.subjectId}, ${item.message.dedupKey}, ${outcome.status},
+                 ${outcome.httpStatus}, ${outcome.externalRef}, ${outcome.attempts},
+                 ${outcome.errorClass}, ${now})
+              returning id`;
+      if (!row) return false;
       await tx`
         update alert_sinks
         set last_delivery_at = ${outcome.status === 'sent' ? now : tx`last_delivery_at`},
@@ -537,8 +588,9 @@ export async function runAlertSinksCycle(
             error_class: outcome.errorClass,
           })}
         )`;
+      return true;
     });
-    processed += 1;
+    if (inserted) processed += 1;
   }
 
   return processed;

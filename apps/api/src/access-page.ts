@@ -1,16 +1,49 @@
 // A denied document cannot load the application or its assets. Keep the
 // recovery page self-contained and independent of all request and user data.
-export function accessPage(status: 401 | 429 | 503) {
+
+export interface AccessPageOptions {
+  readonly providerName?: string | undefined;
+  readonly logoutUrl?: string | undefined;
+  readonly logoutNote?: string | undefined;
+}
+
+const DEFAULT_OPTIONS = {
+  providerName: 'Cloudflare Access',
+  logoutUrl: '/cdn-cgi/access/logout',
+  logoutNote: 'Signing out also ends your Cloudflare Access sessions for other apps.',
+} as const;
+
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+export function accessPage(status: 401 | 429 | 503, options?: AccessPageOptions) {
   const limited = status === 429;
   const title = limited ? 'Too many sign-in attempts' : 'Unable to verify access';
   const advice = limited
     ? 'Wait a minute and try again.'
     : 'Try again. If this keeps happening, ask an administrator to check your access.';
+  const resolved = options ?? DEFAULT_OPTIONS;
+  const providerName = resolved.providerName || DEFAULT_OPTIONS.providerName;
+  const logoutUrl = resolved.logoutUrl;
+  const logoutNote = resolved.logoutNote;
+  const logoutLabel =
+    providerName === 'Cloudflare Access'
+      ? 'Sign out of Access'
+      : `Sign out of ${escapeHtml(providerName)}`;
+  const logoutLink = logoutUrl ? `<a href="${escapeHtml(logoutUrl)}">${logoutLabel}</a>` : '';
+  const noteHtml = logoutNote ? `\n<small>${escapeHtml(logoutNote)}</small>` : '';
+
   return new Response(
     `<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${title} · Panoptes</title>
+<title>${title} &middot; Panoptes</title>
 <style>
 :root{color-scheme:dark;background:#0a0a0b;color:#f5f4f0;font:100%/1.6 system-ui,sans-serif}
 body{display:grid;min-height:100dvh;margin:0;place-items:center}
@@ -26,8 +59,7 @@ small{font-size:.875rem;color:#a7a6a1}
 </style></head><body><main>
 <header>panoptes <span>security</span></header>
 <h1>${title}</h1><p>${advice}</p>
-<nav aria-label="Account"><a href="">Retry</a><a href="/cdn-cgi/access/logout">Sign out of Access</a></nav>
-<small>Signing out also ends your Cloudflare Access sessions for other apps.</small>
+<nav aria-label="Account"><a href="">Retry</a>${logoutLink}</nav>${noteHtml}
 </main></body></html>`,
     {
       status,

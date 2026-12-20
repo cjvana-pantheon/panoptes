@@ -14,7 +14,7 @@ pnpm backup "$HOME/desk-archives/before-upgrade.desk.gz"
 
 New directories use mode `0700` and the file uses `0600` on POSIX. The command publishes the final name only after the database export and compression finish. It refuses to overwrite an existing file. Check permissions on any existing parent directories.
 
-For Cloudflare Access, follow [shared recovery](shared-access.md#recover-the-desk) as well. Use the release that created the archive to restore it. Upgrade that new database with a forward migration. All sessions and personal pairings need to be established again.
+For any external access gateway (Tailscale Serve, reverse proxy forward-auth, Gateway JWT, or Cloudflare Access -- see [Universal access gateways](access-gateways.md)), follow [shared recovery](shared-access.md#recover-the-desk) as well. Use the release that created the archive to restore it. Upgrade that new database with a forward migration. All sessions and personal pairings need to be established again.
 
 **The archive contains sensitive application data.** This includes account email addresses, investigation notes, historical drafts, audit events, case evidence, provider activity, saved Dependabot records, finding links and any personal data still within retention. Gzip only compresses the file. Keep encrypted copies on separate protected storage, restrict access, set a backup expiry policy and test a restore regularly. The live retention job cannot remove data from existing backups. Restore only archives you trust. The gzip checksum detects accidental damage and provides no proof of origin.
 
@@ -67,7 +67,7 @@ pnpm start
 docker compose ps -a
 ```
 
-4. On a shared desk, verify both allowlists, the origin, sign-in and the administrator role through [Cloudflare Access](shared-access.md). Verify MFA only where the organization requires it. Have each person sign in with their own account. Skip the link command.
+4. On a shared desk behind an external access gateway ([shared desk](shared-access.md) and [universal access gateways](access-gateways.md)), verify both allowlists, the origin, sign-in and the administrator role through your configured gateway. Verify MFA only where the organization requires it. Have each person sign in with their own account. Skip the link command.
 
    On a local desk only, issue a fresh one-time link using the email of an existing active administrator. Replace the examples and choose a new private output file. Open the link locally and discard the file after use.
 
@@ -79,7 +79,7 @@ pnpm admin:create --email owner@example.test --name "Desk owner" --out "$HOME/re
 
 ## Reconnect integrations
 
-- Open **My Codex usage** in your account menu. On a shared desk, [reconnect your own computer](shared-access.md#connect-a-computer) over the private connection. A local installation can also use **Sign in with ChatGPT**. Check the account and usage limits before choosing **Enable drafts**. Each local Compose project and database name has a separate plan volume. Older volumes stay with their original names, so reusing one can bring back an old connection. Revoke any unwanted authorizations separately.
+- Open **My draft usage** in your account menu. On a shared desk, [reconnect your own computer](shared-access.md#connect-a-computer) over the private connection with your chosen AI provider (`--provider openrouter|anthropic|openai|gemini|ollama|codex`). A local installation can also use **ChatGPT Codex (optional)** or configure server-side **Model providers** (`/models`). Check the account and usage limits before choosing **Enable drafts**. Each local Compose project and database name has a separate plan volume. Older volumes stay with their original names, so reusing one can bring back an old connection. Revoke any unwanted authorizations separately.
 - Previous investigator runs retain their history through revoked placeholder records. A running draft becomes an interrupted attempt and its claimed item returns to the queue. Pair the local runner again and review its draft limits before resuming work.
 - Provider leases clear, and the worker uses the settings on the recovery host. Check feed freshness after restart. [Discord delivery](inbox.md) starts disabled for all topics. Old queued deliveries are skipped, and those already in flight have an unknown outcome. Neither group is retried.
 

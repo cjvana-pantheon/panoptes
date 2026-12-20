@@ -41,7 +41,7 @@ async function guidance(
     expect(await site.getAttribute('data-client-port')).toBe(client ? new URL(client).port : null);
   } else await expect(site).toHaveCount(0);
 
-  const usage = page.getByRole('region', { name: 'My Codex usage' });
+  const usage = page.getByRole('region', { name: 'My draft usage' });
   const connection =
     'PANOPTES_INVESTIGATOR_ORIGIN=' +
     client +
@@ -59,9 +59,13 @@ async function guidance(
     );
     await details.press('Enter');
     if (client) {
-      await expect(usage.getByText(connection + '--connect', { exact: true })).toBeVisible();
+      await expect(
+        usage.getByText(connection + '--connect --provider openrouter', { exact: true })
+      ).toBeVisible();
       if (paired)
-        await expect(usage.getByText(connection + '--watch', { exact: true })).toBeVisible();
+        await expect(
+          usage.getByText(connection + '--watch --provider openrouter', { exact: true })
+        ).toBeVisible();
       else await expect(usage).not.toContainText('--watch');
       if (access) await expect(usage).toContainText('on port ' + new URL(client).port);
       else await expect(usage).not.toContainText('PANOPTES_INVESTIGATOR_BROWSER_ORIGIN');
@@ -78,7 +82,7 @@ async function guidance(
     await page.reload();
     await expect(usage.getByText(unavailable, { exact: false })).toBeVisible();
     await expect(usage.getByLabel('Confirmation label from this computer')).toHaveCount(0);
-    await expect(usage.getByRole('button', { name: 'Sign in with ChatGPT' })).toHaveCount(0);
+    await expect(usage.getByRole('button', { name: 'Confirm pairing' })).toHaveCount(0);
     await usage.getByRole('button', { name: 'Cancel pairing' }).click();
     await expect(usage.getByText('Reconnect or move to another computer')).toBeVisible();
     await expect(usage.getByRole('button', { name: 'Disconnect' })).toBeEnabled();

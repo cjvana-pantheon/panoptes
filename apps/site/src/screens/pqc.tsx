@@ -2,7 +2,7 @@
 // CNSA 2.0 / NIST FIPS 203-205 Crypto-Agility Readiness dashboard featuring CBOM inventory
 // (quantum-safe vs hybrid-ready vs vulnerable-2030 vs deprecated-now), live TLS 1.3
 // X25519MLKEM768 endpoint probes, and prioritized migration roadmap.
-import { ArrowClockwise, DownloadSimple, Key, LockKey, Play } from '@phosphor-icons/react';
+import { ArrowClockwise, Copy, DownloadSimple, Key, LockKey, Play } from '@phosphor-icons/react';
 import { type ReactNode, useId, useRef, useState } from 'react';
 import { label } from '../enums.js';
 import { formatTime } from '../format.js';
@@ -22,8 +22,10 @@ import {
   useApp,
 } from '../ui.js';
 import { useAction } from './workflow-ui.js';
-import { KpiStrip, StatusPill, type Tone, downloadTextFile } from './parity-ui.js';
+import { KpiStrip, StatusPill, type Tone, copyTextSafely, downloadTextFile } from './parity-ui.js';
 import {
+  HNDL_URGENCY_TIERS,
+  type HndlUrgencyTier,
   PARITY_V2_CAPABILITIES,
   PQC_ASSET_TYPES,
   PQC_PRIMITIVES,
@@ -34,7 +36,9 @@ import {
   launchedScanJobsSchema,
   pqcInventoryListSchema,
   pqcTlsProbesListSchema,
+  sbomSnapshotsListSchema,
 } from './parity-v2-api.js';
+import { safeJsonParse } from './parity-ui.js';
 import './parity.css';
 import './parity-v2.css';
 
@@ -92,17 +96,116 @@ export function pqcStatusLabel(status: string): string {
   }
 }
 
+export interface AssetHndlAssessment {
+  urgency: HndlUrgencyTier;
+  shelfLifeYears: number;
+  migrationLeadYears: number;
+  marginYears: number;
+}
+
+export function hndlUrgencyTone(tier: HndlUrgencyTier): Tone {
+  if (tier === 'immediate_hndl') return 'stop';
+  if (tier === 'urgent_migration') return 'warn';
+  if (tier === 'quantum_safe') return 'go';
+  return 'neutral';
+}
+
+export function hndlUrgencyLabel(tier: HndlUrgencyTier): string {
+  switch (tier) {
+    case 'immediate_hndl':
+      return 'Immediate HNDL';
+    case 'urgent_migration':
+      return 'Urgent migration';
+    case 'plan_transition':
+      return 'Plan transition';
+    case 'ephemeral_low_risk':
+      return 'Ephemeral / low risk';
+    case 'quantum_safe':
+      return 'Quantum safe';
+  }
+}
+
+/**
+ * Resolves Mosca's Theorem (X + Y > Z, default Z = 7y) HNDL urgency from server-annotated
+ * fields or deterministic path/primitive heuristics matching `apps/scanner/src/pqc/hndl.ts`.
+ */
+export function classifyAssetHndl(asset: PqcAssetItem): AssetHndlAssessment {
+  const threatHorizon = 7;
+  const pathLower = asset.source_path.text.toLowerCase();
+  const isEphemeral = /\b(test|spec|mock|fixture|example|dev|tmp|cache)\b/.test(pathLower);
+  const isRegulated =
+    /\b(health|hipaa|patient|billing|payment|card|pci|finance|pii|kyc|vault|backup|archive)\b/.test(
+      pathLower
+    );
+  const isAuthOrRoot = /\b(auth|jwt|oauth|oidc|kms|cert|ca|root|tls|ssl|key|secret|sign)\b/.test(
+    pathLower
+  );
+
+  const shelfLifeYears =
+    asset.hndl_shelf_life_years ??
+    (isEphemeral
+      ? 0.5
+      : isRegulated
+        ? 10
+        : isAuthOrRoot || asset.asset_type === 'certificate' || asset.asset_type === 'key'
+          ? 8
+          : asset.asset_type === 'protocol'
+            ? 5
+            : 2);
+  const migrationLeadYears =
+    asset.asset_type === 'certificate' || asset.asset_type === 'key'
+      ? 3
+      : asset.asset_type === 'protocol'
+        ? 2
+        : isEphemeral
+          ? 0.5
+          : 1.5;
+  const marginYears =
+    asset.hndl_margin_years ??
+    Math.round((threatHorizon - (shelfLifeYears + migrationLeadYears)) * 10) / 10;
+
+  if (asset.hndl_urgency) {
+    return { urgency: asset.hndl_urgency, shelfLifeYears, migrationLeadYears, marginYears };
+  }
+  if (asset.pqc_status === 'quantum_safe' || asset.pqc_status === 'hybrid_ready') {
+    return { urgency: 'quantum_safe', shelfLifeYears, migrationLeadYears, marginYears };
+  }
+  if (asset.pqc_status === 'deprecated_now') {
+    return { urgency: 'immediate_hndl', shelfLifeYears, migrationLeadYears, marginYears };
+  }
+  if (isEphemeral) {
+    return { urgency: 'ephemeral_low_risk', shelfLifeYears, migrationLeadYears, marginYears };
+  }
+  if (
+    marginYears < 0 &&
+    (asset.primitive === 'kem' ||
+      asset.primitive === 'tls' ||
+      asset.asset_type === 'protocol' ||
+      isRegulated)
+  ) {
+    return { urgency: 'immediate_hndl', shelfLifeYears, migrationLeadYears, marginYears };
+  }
+  if (marginYears <= 0 || isAuthOrRoot) {
+    return { urgency: 'urgent_migration', shelfLifeYears, migrationLeadYears, marginYears };
+  }
+  return { urgency: 'plan_transition', shelfLifeYears, migrationLeadYears, marginYears };
+}
+
 export interface PqcSummaryMetrics {
   totalAssets: number;
   safeOrHybrid: number;
   vulnerable2030: number;
   deprecatedNow: number;
+  hndlImmediate: number;
+  hndlUrgent: number;
+  hndlPlanTransition: number;
+  hndlNoiseSuppressed: number;
   readinessPct: number | null;
   tlsTotal: number;
   tlsHybridPassing: number;
 }
 
-/** Computes honest CBOM and TLS readiness percentages without conflating empty scans with pass. */
+/** Computes honest CBOM, HNDL urgency, and TLS readiness metrics without conflating empty scans with pass. */
 export function summarizePqcReadiness(
   assets: readonly PqcAssetItem[],
   probes: readonly PqcTlsProbeItem[]
@@ -112,6 +215,17 @@ export function summarizePqcReadiness(
   ).length;
   const vulnerable2030 = assets.filter((a) => a.pqc_status === 'vulnerable_2030').length;
   const deprecatedNow = assets.filter((a) => a.pqc_status === 'deprecated_now').length;
+  let hndlImmediate = 0;
+  let hndlUrgent = 0;
+  let hndlPlanTransition = 0;
+  let hndlNoiseSuppressed = 0;
+  for (const asset of assets) {
+    const tier = classifyAssetHndl(asset).urgency;
+    if (tier === 'immediate_hndl') hndlImmediate += 1;
+    else if (tier === 'urgent_migration') hndlUrgent += 1;
+    else if (tier === 'plan_transition') hndlPlanTransition += 1;
+    else if (tier === 'ephemeral_low_risk') hndlNoiseSuppressed += 1;
+  }
   const readinessPct = assets.length > 0 ? Math.round((safeOrHybrid / assets.length) * 100) : null;
   const tlsHybridPassing = probes.filter(
     (p) =>
@@ -124,6 +238,10 @@ export function summarizePqcReadiness(
     safeOrHybrid,
     vulnerable2030,
     deprecatedNow,
+    hndlImmediate,
+    hndlUrgent,
+    hndlPlanTransition,
+    hndlNoiseSuppressed,
     readinessPct,
     tlsTotal: probes.length,
     tlsHybridPassing,
@@ -169,6 +287,63 @@ export function buildCbomExportJson(
   );
 }
 
+/** Builds a clean, ASCII-only executive Markdown summary of PQC readiness and TLS 1.3 probes. */
+export function buildPqcSummaryMarkdown(
+  assets: readonly PqcAssetItem[],
+  probes: readonly PqcTlsProbeItem[],
+  generatedAtIso = new Date().toISOString()
+): string {
+  const metrics = summarizePqcReadiness(assets, probes);
+  const lines: string[] = [
+    '# Panoptes PQC Readiness Summary',
+    '',
+    `- Generated (UTC): ${generatedAtIso}`,
+    `- Standard target: CNSA 2.0 and NIST FIPS 203 (ML-KEM) / FIPS 204 (ML-DSA) / FIPS 205 (SLH-DSA)`,
+    `- CBOM readiness: ${metrics.readinessPct !== null ? `${metrics.readinessPct}% (${metrics.safeOrHybrid} of ${metrics.totalAssets} safe or hybrid)` : 'Not run'}`,
+    `- Deprecated now (P0): ${metrics.deprecatedNow}`,
+    `- Vulnerable 2030 (P2): ${metrics.vulnerable2030}`,
+    `- Safe / hybrid (P3): ${metrics.safeOrHybrid}`,
+    `- Live TLS 1.3 X25519MLKEM768 probes: ${metrics.tlsTotal > 0 ? `${metrics.tlsHybridPassing} / ${metrics.tlsTotal} hybrid negotiated` : 'Not run'}`,
+    '',
+  ];
+
+  if (assets.length > 0) {
+    lines.push('## CBOM Cryptographic Inventory', '');
+    for (const asset of assets.slice(0, 15)) {
+      const bits = asset.key_size_bits !== null ? ` (${asset.key_size_bits} bit)` : '';
+      const loc =
+        asset.line_number !== null
+          ? `${asset.source_path.text}:${asset.line_number}`
+          : asset.source_path.text;
+      const target = asset.cnsa2_target?.text ?? 'Review algorithm';
+      lines.push(
+        `- **${asset.algorithm.text}${bits}** [${pqcStatusLabel(asset.pqc_status)}] -- ${loc} -> Target: ${target}`
+      );
+    }
+    if (assets.length > 15) {
+      lines.push(`- ... and ${assets.length - 15} additional CBOM assets`);
+    }
+    lines.push('');
+  }
+
+  if (probes.length > 0) {
+    lines.push('## Live TLS 1.3 Endpoint Probes', '');
+    for (const probe of probes.slice(0, 15)) {
+      const group = probe.key_exchange_group?.text ?? 'Not negotiated';
+      lines.push(
+        `- **${probe.hostname.text}:${probe.port}** -- ${probe.tls_version?.text ?? 'Unknown'} | Group: ${group} | Verdict: ${pqcStatusLabel(probe.cnsa2_verdict)}`
+      );
+    }
+    lines.push('');
+  }
+
+  lines.push(
+    '> Boundary notice: Summarizes recorded Panoptes CBOM inventory and TLS 1.3 probe receipts. Unexecuted checks remain Not run.',
+    ''
+  );
+  return lines.join('\n');
+}
+
 type View = 'cbom' | 'tls' | 'migration';
 
 export function PqcReadinessScreen(): ReactNode {
@@ -177,12 +352,14 @@ export function PqcReadinessScreen(): ReactNode {
   const [view, setView] = useState<View>('cbom');
 
   const [statusFilter, setStatusFilter] = useState('');
+  const [hndlFilter, setHndlFilter] = useState('');
   const [primitiveFilter, setPrimitiveFilter] = useState('');
   const [typeFilter, setTypeFilter] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
 
   const statusRef = useRef<HTMLSelectElement>(null);
   const statusId = useId();
+  const hndlId = useId();
   const primitiveId = useId();
   const typeId = useId();
   const searchId = useId();
@@ -197,6 +374,17 @@ export function PqcReadinessScreen(): ReactNode {
     () => api.call(PARITY_V2_CAPABILITIES.pqcTlsProbesList, { limit: 100 }, pqcTlsProbesListSchema),
     account.id
   );
+  const cbomSnapshotsLoad = useLoad(
+    () =>
+      api
+        .call(
+          PARITY_V2_CAPABILITIES.sbomSnapshotsList,
+          { format: 'cbom_cyclonedx_1_7', limit: 1 },
+          sbomSnapshotsListSchema
+        )
+        .catch(() => null),
+    account.id
+  );
 
   const notWired =
     isCapabilityNotWired(inventoryLoad.error) && isCapabilityNotWired(probesLoad.error);
@@ -204,10 +392,23 @@ export function PqcReadinessScreen(): ReactNode {
   const assets = inventoryLoad.data?.items ?? [];
   const probes = probesLoad.data?.items ?? [];
   const metrics = summarizePqcReadiness(assets, probes);
+  const cbomVulnRaw = cbomSnapshotsLoad.data?.items[0]?.vuln_summary?.text;
+  const cbomVulnSummary = cbomVulnRaw
+    ? (safeJsonParse(cbomVulnRaw) as Record<string, unknown> | null)
+    : null;
+  const reportedHndlImmediate =
+    typeof cbomVulnSummary?.hndl_immediate === 'number'
+      ? cbomVulnSummary.hndl_immediate
+      : metrics.hndlImmediate;
+  const reportedHndlReadiness =
+    typeof cbomVulnSummary?.hndl_readiness_score === 'number'
+      ? cbomVulnSummary.hndl_readiness_score
+      : metrics.readinessPct;
 
   const q = searchQuery.trim().toLowerCase();
   const filteredAssets = assets.filter((a) => {
     if (statusFilter && a.pqc_status !== statusFilter) return false;
+    if (hndlFilter && classifyAssetHndl(a).urgency !== hndlFilter) return false;
     if (primitiveFilter && a.primitive !== primitiveFilter) return false;
     if (typeFilter && a.asset_type !== typeFilter) return false;
     if (
@@ -220,10 +421,11 @@ export function PqcReadinessScreen(): ReactNode {
     return true;
   });
 
-  const hasFilters = !!(statusFilter || primitiveFilter || typeFilter || searchQuery);
+  const hasFilters = !!(statusFilter || hndlFilter || primitiveFilter || typeFilter || searchQuery);
 
   function clearFilters(): void {
     setStatusFilter('');
+    setHndlFilter('');
     setPrimitiveFilter('');
     setTypeFilter('');
     setSearchQuery('');
@@ -248,6 +450,19 @@ export function PqcReadinessScreen(): ReactNode {
     const day = new Date().toISOString().slice(0, 10);
     downloadTextFile(`panoptes-cbom-${day}.json`, buildCbomExportJson(assets, probes));
     action.announce('Downloaded CycloneDX 1.7 CBOM JSON snapshot.');
+  }
+
+  function copySummary(): void {
+    const markdown = buildPqcSummaryMarkdown(assets, probes);
+    void copyTextSafely(markdown).then((outcome) => {
+      if (outcome === 'copied' || outcome === 'fallback') {
+        action.announce('Copied summary as Markdown.');
+      } else {
+        action.announce(
+          'Clipboard unavailable in this browser. Use Download CBOM or Print instead.'
+        );
+      }
+    });
   }
 
   const p0Items = assets.filter((a) => a.pqc_status === 'deprecated_now');
@@ -282,6 +497,10 @@ export function PqcReadinessScreen(): ReactNode {
         >
           <ArrowClockwise size={16} aria-hidden="true" />
           Refresh
+        </Button>
+        <Button onClick={copySummary}>
+          <Copy size={16} aria-hidden="true" />
+          Copy summary (Markdown)
         </Button>
         <Button onClick={downloadCbom} disabled={assets.length === 0 && probes.length === 0}>
           <DownloadSimple size={16} aria-hidden="true" />
@@ -326,6 +545,21 @@ export function PqcReadinessScreen(): ReactNode {
             term: 'Deprecated now',
             value: metrics.deprecatedNow,
             tone: metrics.deprecatedNow > 0 ? 'stop' : 'neutral',
+          },
+          {
+            term: 'HNDL immediate',
+            value: metrics.totalAssets > 0 ? reportedHndlImmediate : 'Not run',
+            tone: metrics.totalAssets === 0 ? 'neutral' : reportedHndlImmediate > 0 ? 'stop' : 'go',
+          },
+          {
+            term: 'HNDL readiness',
+            value: reportedHndlReadiness !== null ? `${reportedHndlReadiness}%` : 'Not run',
+            tone:
+              reportedHndlReadiness === null
+                ? 'neutral'
+                : reportedHndlReadiness >= 80
+                  ? 'go'
+                  : 'warn',
           },
           {
             term: 'TLS hybrid ML-KEM',
@@ -424,6 +658,23 @@ export function PqcReadinessScreen(): ReactNode {
               </Field>
             </div>
             <div className="parity-field">
+              <Field label="HNDL urgency" htmlFor={hndlId}>
+                <select
+                  id={hndlId}
+                  className={INPUT}
+                  value={hndlFilter}
+                  onChange={(e) => setHndlFilter(e.target.value)}
+                >
+                  <option value="">All HNDL tiers</option>
+                  {HNDL_URGENCY_TIERS.map((tier) => (
+                    <option key={tier} value={tier}>
+                      {hndlUrgencyLabel(tier)}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            </div>
+            <div className="parity-field">
               <Field label="Primitive" htmlFor={primitiveId}>
                 <select
                   id={primitiveId}
@@ -485,6 +736,9 @@ export function PqcReadinessScreen(): ReactNode {
                   PQC status
                 </th>
                 <th scope="col" className={TH}>
+                  HNDL urgency (Mosca)
+                </th>
+                <th scope="col" className={TH}>
                   CNSA 2.0 target
                 </th>
                 <th scope="col" className={TH}>
@@ -494,7 +748,7 @@ export function PqcReadinessScreen(): ReactNode {
             </thead>
             <tbody className="ph-no-capture">
               <TableState
-                columns={5}
+                columns={6}
                 loading={inventoryLoad.loading && inventoryLoad.data === null}
                 error={
                   inventoryLoad.error && !notWired ? (
@@ -512,38 +766,54 @@ export function PqcReadinessScreen(): ReactNode {
                 empty={!inventoryLoad.loading && filteredAssets.length === 0}
                 emptyText={
                   assets.length === 0
-                    ? 'No cryptographic assets inventoried yet. Enable PANOPTES_SCANNER_PQC_ENABLED and run a PQC scan.'
+                    ? 'No cryptographic assets inventoried yet. Enable PANOPTES_SCANNER_PQC_ENABLED or run panoptes scan --engines hndl-pqc.'
                     : 'No cryptographic assets match these filters. Clear the filters to review the full CBOM.'
                 }
               />
-              {filteredAssets.map((asset) => (
-                <tr key={asset.id}>
-                  <DataCell label="Algorithm" className={TD}>
-                    <div className="font-mono text-xs font-medium text-ink">
-                      <Text value={asset.algorithm} />
-                      {asset.key_size_bits !== null ? ` (${asset.key_size_bits} bit)` : ''}
-                    </div>
-                    <div className="text-xs text-muted">
-                      {label(asset.asset_type)} &middot; {label(asset.primitive)}
-                    </div>
-                  </DataCell>
-                  <DataCell label="Location" className={TD + ' font-mono text-xs text-muted'}>
-                    <Text value={asset.source_path} />
-                    {asset.line_number !== null ? `:${asset.line_number}` : ''}
-                  </DataCell>
-                  <DataCell label="PQC status" className={TD}>
-                    <StatusPill tone={pqcStatusTone(asset.pqc_status)} dot>
-                      {pqcStatusLabel(asset.pqc_status)}
-                    </StatusPill>
-                  </DataCell>
-                  <DataCell label="CNSA 2.0 target" className={TD + ' font-mono text-xs'}>
-                    {asset.cnsa2_target ? <Text value={asset.cnsa2_target} /> : 'Review algorithm'}
-                  </DataCell>
-                  <DataCell label="Observed" className={TD + ' whitespace-nowrap text-xs'}>
-                    {formatTime(asset.observed_at)}
-                  </DataCell>
-                </tr>
-              ))}
+              {filteredAssets.map((asset) => {
+                const hndl = classifyAssetHndl(asset);
+                return (
+                  <tr key={asset.id}>
+                    <DataCell label="Algorithm" className={TD}>
+                      <div className="font-mono text-xs font-medium text-ink">
+                        <Text value={asset.algorithm} />
+                        {asset.key_size_bits !== null ? ` (${asset.key_size_bits} bit)` : ''}
+                      </div>
+                      <div className="text-xs text-muted">
+                        {label(asset.asset_type)} &middot; {label(asset.primitive)}
+                      </div>
+                    </DataCell>
+                    <DataCell label="Location" className={TD + ' font-mono text-xs text-muted'}>
+                      <Text value={asset.source_path} />
+                      {asset.line_number !== null ? `:${asset.line_number}` : ''}
+                    </DataCell>
+                    <DataCell label="PQC status" className={TD}>
+                      <StatusPill tone={pqcStatusTone(asset.pqc_status)} dot>
+                        {pqcStatusLabel(asset.pqc_status)}
+                      </StatusPill>
+                    </DataCell>
+                    <DataCell label="HNDL urgency" className={TD}>
+                      <StatusPill tone={hndlUrgencyTone(hndl.urgency)} dot>
+                        {hndlUrgencyLabel(hndl.urgency)}
+                      </StatusPill>
+                      <div className="mt-1 font-mono text-xs text-muted">
+                        Shelf {hndl.shelfLifeYears}y &middot; Margin{' '}
+                        {hndl.marginYears >= 0 ? `+${hndl.marginYears}y` : `${hndl.marginYears}y`}
+                      </div>
+                    </DataCell>
+                    <DataCell label="CNSA 2.0 target" className={TD + ' font-mono text-xs'}>
+                      {asset.cnsa2_target ? (
+                        <Text value={asset.cnsa2_target} />
+                      ) : (
+                        'Review algorithm'
+                      )}
+                    </DataCell>
+                    <DataCell label="Observed" className={TD + ' whitespace-nowrap text-xs'}>
+                      {formatTime(asset.observed_at)}
+                    </DataCell>
+                  </tr>
+                );
+              })}
             </tbody>
           </TableFrame>
         </section>

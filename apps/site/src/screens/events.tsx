@@ -23,6 +23,7 @@ import {
   label,
 } from '../enums.js';
 import { formatTime, isoFromLocal, localInputValue } from '../format.js';
+import { isAddressOrBlock, isValidSource } from './form-validation.js';
 import { useLoad } from '../load.js';
 import {
   Button,
@@ -175,11 +176,14 @@ function EventSearch({ source }: { source: string }): ReactNode {
   const [previous, setPrevious] = useState<Pick<Search, 'since' | 'until'> | null>(null);
   const since = isoFromLocal(draft.since);
   const until = isoFromLocal(draft.until);
-  const invalid = !!(
+  const invalidDates = !!(
     (draft.since && (!since || localInputValue(new Date(since)) !== draft.since.slice(0, 16))) ||
     (draft.until && (!until || localInputValue(new Date(until)) !== draft.until.slice(0, 16))) ||
     (since && until && Date.parse(since) >= Date.parse(until))
   );
+  const invalidSource = draft.source.trim() !== '' && !isValidSource(draft.source);
+  const invalidAddress = draft.address.trim() !== '' && !isAddressOrBlock(draft.address);
+  const invalid = invalidDates || invalidSource || invalidAddress;
   const dirty = Object.keys(NO_SEARCH).some(
     (k) => draft[k as keyof Search] !== search[k as keyof Search]
   );
@@ -272,13 +276,18 @@ function EventSearch({ source }: { source: string }): ReactNode {
             ))}
           </select>
         </Field>
-        <Field label="Source" htmlFor={`${id}-source`}>
+        <Field
+          label="Source"
+          htmlFor={`${id}-source`}
+          hint="Lowercase letters, digits, ., _, or - (for example github)."
+        >
           <input
             id={`${id}-source`}
             className={INPUT}
             value={draft.source}
             maxLength={100}
             autoComplete="off"
+            aria-invalid={invalidSource}
             onChange={(event) => set({ source: event.target.value })}
           />
         </Field>
@@ -308,6 +317,7 @@ function EventSearch({ source }: { source: string }): ReactNode {
             value={draft.address}
             maxLength={49}
             autoComplete="off"
+            aria-invalid={invalidAddress}
             onChange={(event) => set({ address: event.target.value })}
           />
         </Field>
@@ -338,7 +348,11 @@ function EventSearch({ source }: { source: string }): ReactNode {
       </form>
       {invalid ? (
         <p role="alert" className="text-sm text-danger">
-          Choose valid dates with the end after the start.
+          {invalidDates
+            ? 'Choose valid dates with the end after the start.'
+            : invalidSource
+              ? 'Source must start with a lowercase letter or digit and use only lowercase letters, digits, ., _, or -.'
+              : 'Enter a valid IPv4 or IPv6 address or CIDR block (for example 198.51.100.0/24).'}
         </p>
       ) : dirty ? (
         <p className="text-sm text-muted">
@@ -416,6 +430,7 @@ function huntInput(draft: HuntDraft): { input: Record<string, unknown>; filters:
   if (since === null || until === null) return null;
   if (!Number.isInteger(limit) || limit < 1 || limit > HUNT_LIMIT_MAX) return null;
   const source = draft.source.trim();
+  if (source !== '' && !isValidSource(source)) return null;
   const where = {
     ...(draft.action === '' ? {} : { action: [draft.action] }),
     ...(draft.actorKind === '' ? {} : { actor_kind: [draft.actorKind] }),
@@ -458,8 +473,8 @@ function HuntForm(): ReactNode {
     setQuestion(text);
     setFeedback(null);
   }
-  function applyQuestion(event: FormEvent) {
-    event.preventDefault();
+  function applyQuestion(event?: FormEvent) {
+    event?.preventDefault();
     if (busy) return;
     const suggestion = draftFromQuestion(question);
     if (!suggestion.ok) {
@@ -543,33 +558,40 @@ function HuntForm(): ReactNode {
           setIncomplete(false);
         }}
       />
-      <form aria-label="Draft hunt filters" onSubmit={applyQuestion} className="event-question">
+      <div role="region" aria-label="Draft hunt filters" className="event-question">
         <label htmlFor={`${id}-question`} className="text-sm font-semibold">
           Describe the events to count
         </label>
         <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center">
-          <textarea
-            id={`${id}-question`}
-            ref={entry}
-            rows={2}
-            className={`${INPUT} ph-no-capture resize-y py-2`}
-            value={question}
+          <fieldset className="m-0 flex w-full min-w-0 flex-1 border-0 p-0" disabled={busy}>
+            <textarea
+              id={`${id}-question`}
+              ref={entry}
+              rows={2}
+              className={`${INPUT} ph-no-capture resize-y py-2`}
+              value={question}
+              disabled={busy}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="Count exports by actor in the last 7 days"
+              aria-describedby={`${id}-hint`}
+              aria-invalid={feedback?.error ?? false}
+              aria-errormessage={feedback?.error ? `${id}-feedback` : undefined}
+              onChange={(event) => editQuestion(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  applyQuestion();
+                }
+              }}
+            />
+          </fieldset>
+          <Button
+            type="button"
+            className="shrink-0"
             disabled={busy}
-            autoComplete="off"
-            spellCheck={false}
-            placeholder="Count exports by actor in the last 7 days"
-            aria-describedby={`${id}-hint`}
-            aria-invalid={feedback?.error ?? false}
-            aria-errormessage={feedback?.error ? `${id}-feedback` : undefined}
-            onChange={(event) => editQuestion(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-                event.preventDefault();
-                event.currentTarget.form?.requestSubmit();
-              }
-            }}
-          />
-          <Button type="submit" className="shrink-0" disabled={busy}>
+            onClick={() => applyQuestion()}
+          >
             Apply filters
           </Button>
         </div>
@@ -603,7 +625,7 @@ function HuntForm(): ReactNode {
             {feedback.message}
           </p>
         ) : null}
-      </form>
+      </div>
       <form onSubmit={(event) => void submit(event)} className="flex flex-col gap-4">
         <div className="event-query">
           <Field label="From" htmlFor={`${id}-since`}>
@@ -671,13 +693,18 @@ function HuntForm(): ReactNode {
               ))}
             </select>
           </Field>
-          <Field label="Source" htmlFor={`${id}-source`}>
+          <Field
+            label="Source"
+            htmlFor={`${id}-source`}
+            hint="Lowercase letters, digits, ., _, or -."
+          >
             <input
               id={`${id}-source`}
               className={INPUT}
               value={draft.source}
               maxLength={100}
               autoComplete="off"
+              aria-invalid={draft.source.trim() !== '' && !isValidSource(draft.source)}
               onChange={(event) => set({ source: event.target.value })}
             />
           </Field>
@@ -737,7 +764,9 @@ function HuntForm(): ReactNode {
         </div>
         {incomplete ? (
           <p role="alert" className="text-sm text-danger">
-            Give a start and an end time, and a number of rows from 1 to {HUNT_LIMIT_MAX}.
+            {draft.source.trim() !== '' && !isValidSource(draft.source)
+              ? 'Source must start with a lowercase letter or digit and use only lowercase letters, digits, ., _, or -.'
+              : `Give a start and an end time, and a number of rows from 1 to ${HUNT_LIMIT_MAX}.`}
           </p>
         ) : null}
         {error === null ? null : (

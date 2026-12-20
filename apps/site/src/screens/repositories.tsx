@@ -25,6 +25,7 @@ import {
   ErrorNotice,
   Field,
   INPUT,
+  Link,
   Mark,
   Pager,
   ScreenHeader,
@@ -62,18 +63,23 @@ export interface ScannerEngineCatalogEntry {
   label: string;
   version: string;
   license: string;
+  category: 'external_binary' | 'native_analyzer';
   role: string;
   envFlag: string;
+  cliFlag?: string;
+  screenHref?: string;
+  screenLabel?: string;
   optInNote?: string;
 }
 
-/** Canonical 10-engine Panoptes defensive scanner suite (9 pinned OSS binaries + Native PQC). */
-export const TEN_SCANNER_ENGINES: readonly ScannerEngineCatalogEntry[] = [
+/** Canonical 14-engine Panoptes defensive scanner suite (9 external OSS binaries + 5 flagship native analyzers). */
+export const SCANNER_ENGINE_CATALOG: readonly ScannerEngineCatalogEntry[] = [
   {
     engine: 'opengrep',
     label: 'OpenGrep',
     version: '2.2.0',
     license: 'LGPL-2.1',
+    category: 'external_binary',
     role: 'SAST across 86 rules (12 rulepacks)',
     envFlag: 'PANOPTES_SCANNER_CODE_ENABLED',
   },
@@ -82,6 +88,7 @@ export const TEN_SCANNER_ENGINES: readonly ScannerEngineCatalogEntry[] = [
     label: 'Gitleaks',
     version: '8.30.1',
     license: 'MIT',
+    category: 'external_binary',
     role: 'Repository and history secret detection',
     envFlag: 'PANOPTES_SCANNER_CODE_ENABLED',
   },
@@ -90,6 +97,7 @@ export const TEN_SCANNER_ENGINES: readonly ScannerEngineCatalogEntry[] = [
     label: 'Kingfisher',
     version: '2.23.0',
     license: 'Apache-2.0',
+    category: 'external_binary',
     role: 'Offline secret detection (--no-validate default)',
     envFlag: 'PANOPTES_SCANNER_KINGFISHER_ENABLED',
   },
@@ -98,6 +106,7 @@ export const TEN_SCANNER_ENGINES: readonly ScannerEngineCatalogEntry[] = [
     label: 'Trivy',
     version: '0.77.0',
     license: 'Apache-2.0',
+    category: 'external_binary',
     role: 'IaC config (Terraform/K8s/Docker) & lockfile CVEs',
     envFlag: 'PANOPTES_SCANNER_TRIVY_ENABLED',
   },
@@ -106,6 +115,7 @@ export const TEN_SCANNER_ENGINES: readonly ScannerEngineCatalogEntry[] = [
     label: 'Syft',
     version: '1.58.0',
     license: 'Apache-2.0',
+    category: 'external_binary',
     role: 'CycloneDX 1.7 and SPDX 2.3 SBOM generation',
     envFlag: 'PANOPTES_SCANNER_SYFT_ENABLED',
   },
@@ -114,6 +124,7 @@ export const TEN_SCANNER_ENGINES: readonly ScannerEngineCatalogEntry[] = [
     label: 'OSV-Scanner',
     version: '2.8.0',
     license: 'Apache-2.0',
+    category: 'external_binary',
     role: 'Lockfile and SBOM vulnerability matching',
     envFlag: 'PANOPTES_SCANNER_OSV_ENABLED',
   },
@@ -122,6 +133,7 @@ export const TEN_SCANNER_ENGINES: readonly ScannerEngineCatalogEntry[] = [
     label: 'Zizmor',
     version: '1.33.1',
     license: 'MIT',
+    category: 'external_binary',
     role: 'Offline GitHub Actions workflow security audit',
     envFlag: 'PANOPTES_SCANNER_ZIZMOR_ENABLED',
   },
@@ -130,6 +142,7 @@ export const TEN_SCANNER_ENGINES: readonly ScannerEngineCatalogEntry[] = [
     label: 'Actionlint',
     version: '1.7.12',
     license: 'MIT',
+    category: 'external_binary',
     role: 'GitHub Actions workflow syntax and shell checks',
     envFlag: 'PANOPTES_SCANNER_ACTIONLINT_ENABLED',
   },
@@ -138,21 +151,77 @@ export const TEN_SCANNER_ENGINES: readonly ScannerEngineCatalogEntry[] = [
     label: 'Nuclei (Passive opt-in)',
     version: '3.11.1',
     license: 'MIT',
+    category: 'external_binary',
     role: 'Strictly passive TLS/DNS/headers checks (off by default)',
     envFlag: 'PANOPTES_SCANNER_NUCLEI_PASSIVE_ENABLED',
     optInNote: 'Requires explicit host allowlist; exploit/intrusive tags stripped.',
   },
   {
     engine: 'pqc',
-    label: 'Native PQC Engine',
+    label: 'HNDL-PQC Analyzer',
     version: '1.0.0',
     license: 'MIT',
-    role: 'CBOM crypto inventory & TLS 1.3 X25519MLKEM768 probes',
+    category: 'native_analyzer',
+    role: 'CBOM crypto inventory, Mosca X+Y>Z HNDL urgency ranking & TLS 1.3 X25519MLKEM768 probes',
     envFlag: 'PANOPTES_SCANNER_PQC_ENABLED',
+    cliFlag: 'panoptes scan --engines hndl-pqc',
+    screenHref: '/pqc',
+    screenLabel: 'Open PQC readiness',
+  },
+  {
+    engine: 'agent-guard',
+    label: 'Agent Guard',
+    version: '1.0.0',
+    license: 'MIT',
+    category: 'native_analyzer',
+    role: 'Detects MCP server poisoning, IDE hook hijacks, prompt-injection surfaces & unsafe agent tool manifests',
+    envFlag: 'PANOPTES_SCANNER_CODE_ENABLED',
+    cliFlag: 'panoptes scan --engines agent-guard',
+    screenHref: '/ai-posture',
+    screenLabel: 'Open AI posture',
+  },
+  {
+    engine: 'intent-drift',
+    label: 'Intent Drift',
+    version: '1.0.0',
+    license: 'MIT',
+    category: 'native_analyzer',
+    role: 'Flags silent drift between declared security specs, policy contracts, and implemented code paths',
+    envFlag: 'PANOPTES_SCANNER_CODE_ENABLED',
+    cliFlag: 'panoptes scan --engines intent-drift',
+    screenHref: '/findings',
+    screenLabel: 'Open Findings',
+  },
+  {
+    engine: 'auth-parity',
+    label: 'Auth Parity',
+    version: '1.0.0',
+    license: 'MIT',
+    category: 'native_analyzer',
+    role: 'Audits route-level authentication, RBAC scope enforcement, and multi-tenant isolation parity',
+    envFlag: 'PANOPTES_SCANNER_CODE_ENABLED',
+    cliFlag: 'panoptes scan --engines auth-parity',
+    screenHref: '/findings',
+    screenLabel: 'Open Findings',
+  },
+  {
+    engine: 'attack-delta',
+    label: 'Attack Delta',
+    version: '1.0.0',
+    license: 'MIT',
+    category: 'native_analyzer',
+    role: 'Computes PR and commit attack-surface deltas, new entry points, and crown-jewel reachability regressions',
+    envFlag: 'PANOPTES_SCANNER_CODE_ENABLED',
+    cliFlag: 'panoptes scan --engines attack-delta',
+    screenHref: '/attack-paths',
+    screenLabel: 'Open Attack paths',
   },
 ];
 
-/** Merges server-reported scanner statuses with the canonical 10-engine catalog, never showing disabled engines as pass. */
+/** Backward-compatible alias for the expanded 14-engine scanner catalog (9 external binaries + 5 native analyzers). */
+export const TEN_SCANNER_ENGINES: readonly ScannerEngineCatalogEntry[] = SCANNER_ENGINE_CATALOG;
+
+/** Merges server-reported scanner statuses with the canonical 14-engine catalog, never showing disabled engines as pass. */
 export function mergeScannerEngines(
   reported: readonly ScannerEngineStatusItem[] | null | undefined
 ): (ScannerEngineCatalogEntry & {
@@ -161,7 +230,7 @@ export function mergeScannerEngines(
   lastRunAt: string | null;
 })[] {
   const byKey = new Map((reported ?? []).map((item) => [item.engine, item]));
-  return TEN_SCANNER_ENGINES.map((spec) => {
+  return SCANNER_ENGINE_CATALOG.map((spec) => {
     const live = byKey.get(spec.engine);
     const enabled = live?.enabled ?? false;
     const status = !enabled ? 'not_run' : (live?.status ?? 'not_run');
@@ -618,7 +687,7 @@ export function RepositoriesScreen(): ReactNode {
             aria-pressed={view === 'engines'}
             onClick={() => setView('engines')}
           >
-            Scanner engines (10)
+            Scanner engines ({SCANNER_ENGINE_CATALOG.length})
           </button>
           <button type="button" aria-pressed={view === 'sbom'} onClick={() => setView('sbom')}>
             SBOM &amp; CBOM
@@ -954,24 +1023,32 @@ export function RepositoriesScreen(): ReactNode {
       ) : null}
 
       {view === 'engines' ? (
-        <section className="parity-panel" aria-label="Ten deterministic scanner engines">
+        <section
+          className="parity-panel"
+          aria-label="Scanner pipeline: 9 external binaries and 5 flagship native analyzers"
+        >
           <div className="parity-panel-head">
             <div>
-              <h2>Ten-engine scanner pipeline</h2>
+              <h2>Scanner pipeline (9 external binaries + 5 flagship native analyzers)</h2>
               <p className="text-xs text-muted">
                 All engines are strictly read-only and disabled by default until opted in on the
-                scanner container. Disabled or unexecuted engines always display Not run.
+                scanner container or invoked via{' '}
+                <code>
+                  panoptes scan --engines agent-guard,intent-drift,auth-parity,attack-delta,hndl-pqc
+                </code>
+                . Unexecuted engines always display Not run.
               </p>
             </div>
             <StatusPill tone={enabledEnginesCount > 0 ? 'go' : 'neutral'} dot>
-              {enabledEnginesCount} of {TEN_SCANNER_ENGINES.length} enabled
+              {enabledEnginesCount} of {SCANNER_ENGINE_CATALOG.length} enabled
             </StatusPill>
           </div>
           {enginesNotWired ? (
             <div className="v2-callout" data-tone="warn" role="status">
               <span>
-                Engine telemetry capability is not wired on this API instance yet. All 10 pinned
-                engines are listed below with honest <strong>Not run</strong> status.
+                Engine telemetry capability is not wired on this API instance yet. All 9 external
+                binaries and 5 flagship native analyzers are listed below with honest{' '}
+                <strong>Not run</strong> status.
               </span>
             </div>
           ) : null}
@@ -989,16 +1066,28 @@ export function RepositoriesScreen(): ReactNode {
                 </div>
                 <p className="v2-card-body">{eng.role}</p>
                 <div className="flex flex-wrap items-center gap-2">
+                  <StatusPill tone={eng.category === 'native_analyzer' ? 'signal' : 'neutral'}>
+                    {eng.category === 'native_analyzer' ? 'Native analyzer' : 'External binary'}
+                  </StatusPill>
                   <StatusPill tone={eng.enabled ? 'go' : 'neutral'}>
                     {eng.enabled ? 'Enabled' : 'Disabled'}
                   </StatusPill>
                   <StatusPill>{eng.license}</StatusPill>
                 </div>
-                <p className="font-mono text-xs text-muted">{eng.envFlag}</p>
+                <p className="font-mono text-xs text-muted">{eng.cliFlag ?? eng.envFlag}</p>
                 {eng.optInNote ? <p className="text-xs text-muted">{eng.optInNote}</p> : null}
-                <p className="font-mono text-xs text-muted">
-                  {eng.lastRunAt ? `Last run ${formatTime(eng.lastRunAt)}` : 'No completed run yet'}
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="font-mono text-xs text-muted">
+                    {eng.lastRunAt
+                      ? `Last run ${formatTime(eng.lastRunAt)}`
+                      : 'No completed run yet'}
+                  </p>
+                  {eng.screenHref && eng.screenLabel ? (
+                    <Link to={eng.screenHref} className="text-xs font-medium text-accent">
+                      {eng.screenLabel}
+                    </Link>
+                  ) : null}
+                </div>
               </article>
             ))}
           </div>

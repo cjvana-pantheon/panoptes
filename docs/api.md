@@ -1,6 +1,6 @@
 # Integrations and permissions
 
-On a [shared desk](shared-access.md#connect-a-computer), use the private loopback listener for bearer-authenticated REST, MCP and OpenTelemetry. The public hostname accepts browser sessions only. The website opens its own session with an empty JSON object at `POST /api/v1/session/access`. Its identity comes from the verified Cloudflare assertion. Jobs cannot use this endpoint. The link exchange and `accounts.create_signin_link` are unavailable here.
+On a [shared desk](shared-access.md#connect-a-computer) or any [access gateway](access-gateways.md) deployment with `PANOPTES_ACCESS_CLIENT_PORT`, use the private loopback listener for bearer-authenticated REST, MCP and OpenTelemetry. The public hostname accepts browser sessions only. The website opens its own session with an empty JSON object at `POST /api/v1/session/access`. Its identity comes from the verified gateway assertion (Cloudflare Access, Trusted Forward-Auth Proxy, or Gateway JWT). Jobs cannot use this endpoint. The link exchange and `accounts.create_signin_link` are unavailable here.
 
 For a local desk, use the configured origin for the installation, normally `http://127.0.0.1:58080`. In **API tokens**, an administrator can create an expiring token for one job. Save the value when it is shown, keep it in a secret store and revoke it when the job is retired. Keep bearer values out of command arguments, source files, screenshots and logs.
 

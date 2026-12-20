@@ -67,7 +67,7 @@ test('starts case tasks, handles conflicts and keeps a complete review history',
   const id = await makeCase(desk.app);
   await interruptRead(page, desk.origin + '/playbooks', 'playbooks.list', 'Loading playbooks...');
   await expect(page.getByText('No playbook has run yet.')).toBeVisible();
-  await expect(page.getByRole('link', { name: '0 of 17 alert rules enabled' })).toBeVisible();
+  await expect(page.getByRole('link', { name: '0 of 23 alert rules enabled' })).toBeVisible();
   await withinPage(page);
   await page.getByRole('link', { name: 'Open cases' }).click();
   await expect(page).toHaveURL(desk.origin + '/cases');
@@ -161,7 +161,7 @@ test('pages the library, inspects an automatic run and follows its case', async 
   await activity(desk.app);
   await page.goto(desk.origin + '/playbooks');
   const history = page.getByRole('list', { name: 'Playbook run history' });
-  await page.getByRole('link', { name: '1 of 17 alert rules enabled' }).click();
+  await page.getByRole('link', { name: '1 of 23 alert rules enabled' }).click();
   await expect(page).toHaveURL(desk.origin + '/detections');
   await page.goBack();
   await expect(history.getByRole('link')).toHaveCount(5);

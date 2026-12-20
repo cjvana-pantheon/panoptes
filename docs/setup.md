@@ -35,7 +35,7 @@ sh install.sh --non-interactive --yes --dry-run --dir "$HOME/.local/share/panopt
 # Interactive Demo Sandbox with synthetic data and zero external credentials
 sh install.sh --demo --yes
 
-# Enable the 10-engine scanner suite plus explicit opt-in passive Nuclei on owned hosts
+# Enable the full scanner suite (9 upstream external binaries + native engines) plus explicit opt-in passive Nuclei on owned hosts
 sh install.sh --non-interactive --yes --enable-scanner \
   --enable-nuclei-passive --nuclei-hosts app.example.com,*.example.com \
   --autoupdate latest --daily-backup --mcp-config
@@ -56,9 +56,9 @@ When invoked over a pipe (`curl ... | sh`), `install.sh` re-attaches interactive
 
 1. **Runtime, profile, and location:** Choose **Production / Self-Hosted** or **Interactive Demo Sandbox** (`--demo`, sets `PANOPTES_DEMO_SEED=true` and skips external credentials), confirm or override the runtime (`docker`, `podman`, `nerdctl`, or `bare-metal`), set the installation directory (`~/.local/share/panoptes`), browser loopback port (`127.0.0.1:8080`), private MCP/CLI loopback port (`127.0.0.1:8081`), and PostgreSQL loopback port (`127.0.0.1:55432`).
 2. **Scanner suite and access mode:**
-   - Choose **Standard Desk** (API, worker, and PostgreSQL 17 with zero outbound scanners) or **Full 10-Engine Security Suite** (enables OpenGrep, Gitleaks, Kingfisher, Trivy, Syft, OSV-Scanner, Zizmor, Actionlint, PQC, and Cloud/K8s/Host CIS in `0600` `scanner.env`).
+   - Choose **Standard Desk** (API, worker, and PostgreSQL 17 with zero outbound scanners) or **Full Security Scanner Suite** (9 upstream external binaries + native engines: enables OpenGrep, Gitleaks, Kingfisher, Trivy, Syft, OSV-Scanner, Zizmor, Actionlint, native PQC/HNDL, Agent Guard, Auth-Parity, Intent-Drift, Attack-Path Delta, and Cloud/K8s/Host CIS across the 13 core `SCANNER_ENGINES` toggles in `0600` `scanner.env`).
    - Passive Nuclei stays off by default (`PANOPTES_SCANNER_NUCLEI_PASSIVE_ENABLED=false`). When you explicitly opt in (`y` or `--enable-nuclei-passive`), the wizard requires non-empty owned public hostnames in `PANOPTES_SCANNER_NUCLEI_HOSTS` and rejects IP literals, loopback, and `.local`/`.internal` names.
-   - Select how operators reach Panoptes: **Localhost only**, **Cloudflare Access Zero Trust** (attaches [compose.access.yaml](../compose.access.yaml) and sets `PANOPTES_ACCESS_*` plus `PANOPTES_CLOUDFLARE_ACCESS_TEAM` / `PANOPTES_CLOUDFLARE_ACCESS_AUD`), **Standard OIDC SSO** (writes `PANOPTES_OIDC_*` non-secret settings and stores the client secret strictly in `0400` `secrets/oidc-client-secret.private`), or **Behind Reverse Proxy** (prints a hardened Caddy, Nginx, or Traefik snippet proxying only the browser listener).
+   - Select how operators reach Panoptes across all 7 [universal access gateway modes](access-gateways.md) (`--access-mode`): **Localhost only** (`localhost`), **Tailscale Serve** (`tailscale`, with Tailscale Identity forward-auth or built-in sign-in links), **Cloudflare Access Zero Trust** (`cloudflare-access`, attaches [compose.access.yaml](../compose.access.yaml) and sets `PANOPTES_ACCESS_*`), **Reverse proxy** (`reverse-proxy`, generates hardened Caddy, Nginx, Traefik, Pangolin, or HAProxy configs with built-in login or fail-closed Authelia, Authentik, oauth2-proxy, or Custom forward-auth), **Standard OIDC SSO** (`oidc`, writes `PANOPTES_OIDC_*` and stores the client secret strictly in `0400` `secrets/oidc-client-secret.private`), **Zero-Trust / Cloud Gateway JWT** (`gateway-jwt`, for Pomerium, Google Cloud IAP, AWS ALB OIDC, or custom HTTPS JWKS), or **Private WireGuard / VPN / LAN** (`vpn-lan`, explicit interface bind with optional internal TLS template).
 3. **Agent and AI model keys (optional):** The wizard automatically creates a fresh 32-byte AES-256-GCM host vault key at `secrets/model-key-encryption.private` (`mode 0400`) and mounts it read-only via `compose.local.yaml`. Optional provider keys (OpenRouter, Anthropic, OpenAI, Google Gemini, or local Ollama) are read with masked hidden TTY input, never echoed, never written into `.env`, and stored in `0400` `secrets/<provider>.key` mounted via `PANOPTES_<PROVIDER>_KEY_FILE=/run/secrets/...`. All AI features remain draft-only and off until enabled by an administrator.
 4. **Cloud, SCM, identity, and alert integrations (optional):** Repeatable menu (`[0] Done / skip`) writing read-only provider credentials strictly to `0600` `worker.env` and `0400` files under `secrets/`:
    - **AWS** (`PANOPTES_PROVIDER_AWS_ACCOUNTS`, `PANOPTES_PROVIDER_AWS_ACCESS_KEY_ID`, `PANOPTES_PROVIDER_AWS_SECRET_ACCESS_KEY`, optional `PANOPTES_PROVIDER_AWS_S3_BUCKETS`, plus `0400` `secrets/aws-creds.json` for scanner CSPM)
@@ -129,14 +129,14 @@ pnpm admin:create --email owner@example.test --name "Desk owner" --out "$HOME/fi
 
 Open the URL in the file locally, then discard the file. The command creates an administrator or issues another link for the same active administrator. It refuses to promote a member or reactivate a suspended account. The link works once for 15 minutes. A session lasts 12 hours. No email is sent. To replace an expired link, run the command with a new output filename.
 
-Use [Team access](./access.md) to add members, issue private links, change roles and suspend access. An administrator manages accounts, API tokens, workflow settings and approvals. A member can read shared evidence, triage work and use supported run operations. Changing a role or suspending access revokes that account's sign-in links, sessions and keys. Review [integration permissions](api.md) before issuing replacements. Connecting [ChatGPT](investigations.md) is a separate, optional step.
+Use [Team access](./access.md) to add members, issue private links, change roles and suspend access. An administrator manages accounts, API tokens, workflow settings and approvals. A member can read shared evidence, triage work and use supported run operations. Changing a role or suspending access revokes that account's sign-in links, sessions and keys. Review [integration permissions](api.md) before issuing replacements. Connecting an [AI drafting provider](investigations.md) is a separate, optional step.
 
 ## Check the installation
 
 - Open `http://127.0.0.1:58080/healthz` on the default port. Look for `ok` and the applied migration list. Check **Jobs** for worker activity and **Integrations** for provider state.
 - Preview the [sample issue report](../examples/checkout.issues.json) and a [component inventory](../examples/checkout.cyclonedx.json) in **CI reports**. Choose a disposable installation if you plan to save examples.
 - Expect `db`, `api` and `worker` to be healthy. The one-time `migrate` task should exit with code 0. If those results differ, [inspect the first failure privately](./operations-runbook.md#inspect-a-failure-privately).
-- Open **Usage sharing** while signed in. With default settings the browser reports that sharing is off. A browser privacy signal can also disable sharing in that browser. **My Codex usage** controls case drafts separately.
+- Open **Usage sharing** while signed in. With default settings the browser reports that sharing is off. A browser privacy signal can also disable sharing in that browser. **My draft usage** controls personal case drafts separately.
 - A first visit with no imports has no findings. [Add a report](report-intake.md) or [connect a feed](providers.md) to populate the desk. New installations have no external providers, Discord or AI connection configured.
 
 ## Stop or upgrade

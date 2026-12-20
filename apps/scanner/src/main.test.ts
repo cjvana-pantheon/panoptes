@@ -7,9 +7,18 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
+import { AUDIT_UNIT_REVIEW } from '@panoptes/capabilities';
+import { untrusted } from '@panoptes/core';
+import { withScannerTestDb } from '@panoptes/db';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { SCRATCH_PREFIXES, handlersFor, prepareScratch, redactorFor } from './main.js';
+import {
+  SCRATCH_PREFIXES,
+  handlersFor,
+  prepareScratch,
+  redactorFor,
+  startupBanner,
+} from './main.js';
 import { readSettings } from './settings.js';
 import { tokenSource } from './token.js';
 
@@ -270,5 +279,106 @@ describe('engine registration', () => {
     } finally {
       await rm(outdir, { recursive: true, force: true });
     }
+  });
+
+  it('includes all enterprise parity engines in startupBanner', () => {
+    const banner = startupBanner(
+      readSettings({
+        ...BASE,
+        PANOPTES_SCANNER_TRIVY_ENABLED: 'true',
+        PANOPTES_SCANNER_KINGFISHER_ENABLED: 'true',
+        PANOPTES_SCANNER_SYFT_ENABLED: 'true',
+        PANOPTES_SCANNER_OSV_ENABLED: 'true',
+        PANOPTES_SCANNER_ZIZMOR_ENABLED: 'true',
+        PANOPTES_SCANNER_ACTIONLINT_ENABLED: 'true',
+        PANOPTES_SCANNER_NUCLEI_PASSIVE_ENABLED: 'true',
+        PANOPTES_SCANNER_PQC_ENABLED: 'true',
+        PANOPTES_SCANNER_CLOUD_POSTURE_ENABLED: 'true',
+        PANOPTES_SCANNER_K8S_POSTURE_ENABLED: 'true',
+        PANOPTES_SCANNER_HOST_CIS_ENABLED: 'true',
+      })
+    );
+    for (const label of [
+      'trivy on',
+      'kingfisher on',
+      'syft on',
+      'osv on',
+      'zizmor on',
+      'actionlint on',
+      'nuclei passive on',
+      'pqc on',
+      'cloud posture on',
+      'k8s posture on',
+      'host cis on',
+    ]) {
+      expect(banner).toContain(label);
+    }
+  });
+
+  it('enforces zdr_enforced via loadActiveModelProvider for deep_audit across providers', async () => {
+    await withScannerTestDb(async (scanner, owner) => {
+      await owner`update model_settings set enabled = true, active_provider = 'anthropic'`;
+      await owner`
+        insert into model_provider_secrets
+          (provider, key_version, iv, ciphertext, auth_tag, key_masked, key_fingerprint, zdr_enforced)
+        values
+          ('anthropic', 1, ${Buffer.alloc(12)}, ${Buffer.alloc(8)}, ${Buffer.alloc(16)}, 'sk-ant-...test', ${'0'.repeat(64)}, false)
+        on conflict (provider) do update set zdr_enforced = false`;
+
+      const [runRow] = await owner<{ id: string }[]>`
+        insert into deep_audit_runs
+          (repo, branch, mode, budget_micros, state, skill_commit, skill_version)
+        values
+          ('acme/api', 'main', 'unit', 100000, 'queued', ${'a'.repeat(40)}, ${'b'.repeat(12)})
+        returning id`;
+
+      const settings = readSettings({
+        ...BASE,
+        PANOPTES_SCANNER_DEEP_AUDIT_ENABLED: 'true',
+      });
+      const handlers = handlersFor(settings, tokenSource(undefined), undefined, scanner);
+      const unitHandler = handlers.get(AUDIT_UNIT_REVIEW);
+      expect(unitHandler).toBeDefined();
+
+      const res = await unitHandler!(
+        {
+          id: '00000000-0000-0000-0000-000000000099',
+          kind: AUDIT_UNIT_REVIEW,
+          state: 'claimed',
+          payload: untrusted(
+            JSON.stringify({ run_id: runRow!.id, repo: 'acme/api', branch: 'main' })
+          ),
+          priority: 0,
+          run_after: new Date(),
+          attempts: 1,
+          max_attempts: 3,
+          lease_seconds: 300,
+          claimed_by: 'test',
+          claimed_at: new Date(),
+          heartbeat_at: new Date(),
+          finished_at: null,
+          result: null,
+          error: null,
+          dedupe_key: null,
+          created_at: new Date(),
+        },
+        {
+          db: scanner,
+          signal: new AbortController().signal,
+          heartbeat: () => Promise.resolve(),
+        }
+      );
+
+      expect(res).toMatchObject({
+        disabled: true,
+        reason: 'zdr_not_enforced',
+        provider: 'anthropic',
+        model_calls: 0,
+      });
+
+      const [updatedRun] = await scanner<{ state: string }[]>`
+        select state from deep_audit_runs where id = ${runRow!.id}`;
+      expect(updatedRun?.state).toBe('failed');
+    });
   });
 });

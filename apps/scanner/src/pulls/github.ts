@@ -3,6 +3,7 @@
 //   GET /repos/{owner}/{repo}/pulls?state=open&per_page=100          the open pull requests
 //   GET /repos/{owner}/{repo}/pulls/{number}/files?per_page=100       what one changes (up to 3000)
 //   GET /repos/{owner}/{repo}/git/blobs/{sha}                         one changed file's content
+//   GET /repos/{owner}/{repo}/contents/{path}?ref={sha}               one base-commit file's content
 //   GET /repos/{owner}/{repo}/pulls/{number}/comments, .../reviews and
 //   GET /repos/{owner}/{repo}/issues/{number}/comments                one reviewer's comments
 // Everything read is outside text: titles, refs, paths, patches, contents and comments. None of it
@@ -57,6 +58,7 @@ export interface PullSummary {
   author: string | null;
   url: string | null;
   baseRef: string;
+  baseSha: string | null;
   headRef: string;
   headSha: string;
   fromFork: boolean;
@@ -78,7 +80,14 @@ const pullSchema = z.object({
     sha: z.string().regex(/^[0-9a-f]{7,64}$/),
     repo: z.object({ full_name: z.string() }).nullish(),
   }),
-  base: z.object({ ref: z.string().min(1), repo: z.object({ full_name: z.string() }).nullish() }),
+  base: z.object({
+    ref: z.string().min(1),
+    sha: z
+      .string()
+      .regex(/^[0-9a-f]{7,64}$/)
+      .nullish(),
+    repo: z.object({ full_name: z.string() }).nullish(),
+  }),
 });
 
 function dateOf(text: string | null | undefined): Date | null {
@@ -111,6 +120,7 @@ export async function listOpenPulls(
           ? null
           : cutText(pull.html_url, 2_000),
       baseRef: cutText(pull.base.ref, 300),
+      baseSha: pull.base.sha ?? null,
       headRef: cutText(pull.head.ref, 300),
       headSha: pull.head.sha,
       fromFork: headRepo === undefined || baseRepo === undefined || headRepo !== baseRepo,
@@ -124,6 +134,7 @@ export async function listOpenPulls(
 
 export interface ChangedFile {
   path: string;
+  previousPath: string | null;
   status: string;
   blobSha: string | null;
   /** The unified diff of the file; null when GitHub left it out (a large diff or a binary). */
@@ -132,6 +143,7 @@ export interface ChangedFile {
 
 const fileSchema = z.object({
   filename: z.string(),
+  previous_filename: z.string().nullish(),
   status: z.string(),
   sha: z.string().nullish(),
   patch: z.string().nullish(),
@@ -157,6 +169,7 @@ export async function pullFiles(
     if (!parsed.success) continue;
     files.push({
       path: parsed.data.filename,
+      previousPath: parsed.data.previous_filename ?? null,
       status: parsed.data.status,
       blobSha: /^[0-9a-f]{40,64}$/.test(parsed.data.sha ?? '') ? (parsed.data.sha ?? null) : null,
       patch: parsed.data.patch ?? null,
@@ -188,6 +201,61 @@ export async function readBlob(
     return { ok: false, class: 'malformed' };
   if (parsed.data.size > maxBytes) return { ok: false, class: 'too_large' };
   return { ok: true, bytes: Buffer.from(parsed.data.content, 'base64') };
+}
+
+const contentFileSchema = z.object({
+  type: z.literal('file'),
+  size: z.int().min(0),
+  encoding: z.string().optional(),
+  content: z.string().optional(),
+  sha: z
+    .string()
+    .regex(/^[0-9a-f]{40,64}$/)
+    .optional(),
+});
+
+function encodeRepoFilePath(filePath: string): string | null {
+  if (filePath.length === 0 || filePath.includes('\0') || !filePath.isWellFormed()) return null;
+  const normalized = filePath.replaceAll('\\', '/');
+  if (normalized.startsWith('/')) return null;
+  const segments = normalized.split('/');
+  if (segments.some((seg) => seg === '' || seg === '.' || seg === '..')) return null;
+  return segments.map((seg) => encodeURIComponent(seg)).join('/');
+}
+
+/**
+ * Reads one file's content at commit `ref` via GitHub's Contents API, falling back to `readBlob`
+ * when GitHub omits inline content for files over 1 MB. Enforces `maxBytes` strictly.
+ */
+export async function readFileAtRef(
+  reader: GithubReader,
+  slug: string,
+  filePath: string,
+  ref: string,
+  maxBytes: number,
+  signal: AbortSignal
+): Promise<{ ok: true; bytes: Buffer } | NotRead | { ok: false; class: 'too_large' }> {
+  const encodedPath = encodeRepoFilePath(filePath);
+  if (encodedPath === null || !/^[0-9a-f]{7,64}$/.test(ref)) {
+    return { ok: false, class: 'malformed' };
+  }
+  const answer = await githubGet(
+    reader,
+    `${repoPath(slug)}/contents/${encodedPath}?ref=${encodeURIComponent(ref)}`,
+    Math.ceil((maxBytes * 4) / 3) + 64 * 1024,
+    signal
+  );
+  if (!answer.ok) return answer;
+  const parsed = contentFileSchema.safeParse(answer.value);
+  if (!parsed.success) return { ok: false, class: 'malformed' };
+  if (parsed.data.size > maxBytes) return { ok: false, class: 'too_large' };
+  if (parsed.data.encoding === 'base64' && parsed.data.content !== undefined) {
+    return { ok: true, bytes: Buffer.from(parsed.data.content, 'base64') };
+  }
+  if (parsed.data.sha !== undefined) {
+    return readBlob(reader, slug, parsed.data.sha, maxBytes, signal);
+  }
+  return { ok: false, class: 'malformed' };
 }
 
 export interface ReviewComment {

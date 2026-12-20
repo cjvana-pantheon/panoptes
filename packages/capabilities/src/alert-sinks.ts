@@ -171,7 +171,44 @@ function validateTargetConfig(
     }
     return { url: safeUrl };
   }
-  return rawConfig;
+  if (kind === 'slack') {
+    const parsed = z
+      .strictObject({
+        channel: storedTextSchema(1, 80).optional(),
+        username: storedTextSchema(1, 80).optional(),
+      })
+      .safeParse(rawConfig);
+    if (!parsed.success) {
+      throw new PanoptesError('invalid_input', 'Slack target_config contains invalid fields');
+    }
+    return parsed.data;
+  }
+  if (kind === 'discord') {
+    const parsed = z
+      .strictObject({
+        username: storedTextSchema(1, 80).optional(),
+        thread_name: storedTextSchema(1, 100).optional(),
+      })
+      .safeParse(rawConfig);
+    if (!parsed.success) {
+      throw new PanoptesError('invalid_input', 'Discord target_config contains invalid fields');
+    }
+    return parsed.data;
+  }
+  if (kind === 'pagerduty') {
+    const parsed = z
+      .strictObject({
+        service_name: storedTextSchema(1, 120).optional(),
+        component: storedTextSchema(1, 120).optional(),
+        group: storedTextSchema(1, 120).optional(),
+      })
+      .safeParse(rawConfig);
+    if (!parsed.success) {
+      throw new PanoptesError('invalid_input', 'PagerDuty target_config contains invalid fields');
+    }
+    return parsed.data;
+  }
+  throw new PanoptesError('invalid_input', 'Unsupported alert sink kind');
 }
 
 function validateSinkSecret(kind: AlertSinkKind, secret: string): void {
@@ -309,12 +346,24 @@ export const alertSinksUpsert = defineCapability({
             last_error = null,
             updated_at = ${now}
         where id = ${input.id}
+          and coalesce((target_config->>'deleted')::boolean, false) = false
         returning id`;
       if (!updated) {
         throw new PanoptesError('not_found', 'alert sink not found');
       }
       sinkId = updated.id;
     } else {
+      const [existingByName] = await ctx.db<{ id: string; deleted: boolean }[]>`
+        select id, coalesce((target_config->>'deleted')::boolean, false) as deleted
+        from alert_sinks
+        where kind = ${input.kind} and name = ${cleanName}
+        for update`;
+      if (existingByName?.deleted === true) {
+        throw new PanoptesError(
+          'conflict',
+          'a deleted alert sink already holds this name; choose a distinct name'
+        );
+      }
       const [upserted] = await ctx.db<{ id: string }[]>`
         insert into alert_sinks
           (kind, name, enabled, min_severity, topics, target_config, created_by, created_at, updated_at)
@@ -328,8 +377,14 @@ export const alertSinksUpsert = defineCapability({
           target_config = excluded.target_config,
           last_error = null,
           updated_at = excluded.updated_at
+        where coalesce((alert_sinks.target_config->>'deleted')::boolean, false) = false
         returning id`;
-      if (!upserted) throw new PanoptesError('internal', 'internal error');
+      if (!upserted) {
+        throw new PanoptesError(
+          'conflict',
+          'a deleted alert sink already holds this name; choose a distinct name'
+        );
+      }
       sinkId = upserted.id;
     }
 

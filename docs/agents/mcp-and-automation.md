@@ -8,7 +8,7 @@ Autonomous coding, triage, and security-operations agents interact with a runnin
 
 1. **Distinguish local vs shared installations:**
    - Local standalone desk: `http://127.0.0.1:58080` (`PANOPTES_PORT`).
-   - Shared deployment: Use the dedicated private loopback/VPN client listener (`PANOPTES_CLIENT_PORT`, e.g., `http://127.0.0.1:58081`) for bearer-authenticated REST, MCP, and OTLP traffic. The public browser hostname accepts human browser sessions only and refuses bearer API tokens.
+   - Shared deployment (Cloudflare Access, Trusted Forward-Auth Proxy, Gateway JWT, or OIDC with `PANOPTES_ACCESS_CLIENT_PORT`): Use the dedicated private loopback/VPN client listener (`PANOPTES_CLIENT_PORT`, e.g., `http://127.0.0.1:58081`) for bearer-authenticated REST, MCP, and OTLP traffic. The public browser hostname accepts human browser sessions only and refuses bearer API tokens; the private client listener blocks browser cookies and gateway assertion headers.
 2. **Never mix session cookies with bearer tokens:** Supply bearer tokens exclusively via `Authorization: Bearer <token>` from the trusted client's private secret mechanism. Never pass tokens in CLI arguments, shell history, prompts, logs, screenshots, or patches.
 3. **Never borrow a human session:** Never ask an operator for their sign-in link, browser cookie, MFA code, or SSO assertion header. Hand `account_only` operations back to the signed-in human operator.
 

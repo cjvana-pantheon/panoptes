@@ -190,9 +190,15 @@ describe('page directory', () => {
     expect(names('rundown')).toEqual(['']);
     expect(names('saved views')).toEqual(['events']);
     expect(names('workflow rules')).toEqual(['work']);
-    expect(names('openrouter')).toEqual(['models']);
-    expect(names('ollama')).toEqual(['models']);
-    expect(names('anthropic')).toEqual(['models']);
+    expect(names('openrouter')).toEqual(['investigations', 'models']);
+    expect(names('ollama')).toEqual(['investigations', 'models']);
+    expect(names('anthropic')).toEqual(['investigations', 'models']);
+    expect(names('claude')).toEqual(['investigations', 'models']);
+    expect(names('openai')).toEqual(['investigations', 'models']);
+    expect(names('gemini')).toEqual(['investigations', 'models']);
+    expect(names('drafts')).toEqual(['investigations', 'models']);
+    expect(names('provider')).toContain('investigations');
+    expect(names('provider')).toContain('models');
     expect(names('pagerduty')).toEqual(['providers']);
     expect(names('graph explorer')).toEqual(['attack-paths']);
     expect(names('ciem')).toEqual(['access-data']);

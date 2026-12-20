@@ -90,7 +90,7 @@ test('case sections preserve queue, local notes, task text and evidence while mo
     ['Alerts', 'case-alerts'],
   ] as const) {
     const action = button(route(page), label);
-    if ((page.viewportSize()?.width ?? 0) >= 876) {
+    if ((page.viewportSize()?.width ?? 0) >= 820) {
       await action.click();
       await destination(page, key);
     } else await expect(action).toBeHidden();
@@ -119,12 +119,12 @@ test('a member opening a direct case can dismiss the outline, resize and recover
   await expect(page.locator('#case-timeline')).toBeVisible();
   await expectCurrent(page, 'Cases');
   await openDirectory(page);
-  const nav = page.getByRole('navigation', { name: 'Pages' });
-  await expect(nav.getByRole('link', { name: 'Cases', exact: true })).toHaveAttribute(
+  const list = page.getByRole('listbox', { name: 'Quick actions and pages' });
+  await expect(list.getByRole('option', { name: 'Cases', exact: true })).toHaveAttribute(
     'aria-current',
     'page'
   );
-  await expect(nav.getByRole('link', { name: 'API tokens', exact: true })).toHaveCount(0);
+  await expect(list.getByRole('option', { name: 'API tokens', exact: true })).toHaveCount(0);
   await button(page, 'Close search').click();
   await sections(page).click();
   await accessible(page);

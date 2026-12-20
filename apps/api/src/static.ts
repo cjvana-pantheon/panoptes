@@ -1,6 +1,7 @@
 import { readFile, realpath } from 'node:fs/promises';
 import { extname, join, relative, isAbsolute, sep } from 'node:path';
 import { PanoptesError } from '@panoptes/core';
+import type { AccessGatewayMeta } from './trusted-proxy.js';
 
 const mime: Record<string, string> = {
   '.js': 'text/javascript; charset=utf-8',
@@ -23,10 +24,18 @@ export const sitePolicy = [
   "style-src 'self' 'unsafe-inline'",
 ].join('; ');
 
+function escapeAttr(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
+}
+
 export async function siteResponse(
   directory: string | undefined,
   path: string,
-  useAccess = false,
+  useAccess: boolean | AccessGatewayMeta = false,
   clientPort?: number
 ): Promise<Response> {
   const missing = () => new PanoptesError('not_found', 'Site resource unavailable.');
@@ -49,7 +58,8 @@ export async function siteResponse(
     const local = relative(root, file);
     if (isAbsolute(local) || local === '..' || local.startsWith('..' + sep)) throw missing();
     let content = await readFile(file);
-    if (entry && useAccess) {
+    const hasAccess = Boolean(useAccess);
+    if (entry && hasAccess) {
       const html = content.toString('utf8');
       if (!html.includes('<head>')) throw missing();
       const listener =
@@ -60,19 +70,33 @@ export async function siteResponse(
         clientPort <= 65535
           ? ' data-client-port="' + clientPort + '"'
           : '';
-      content = Buffer.from(
-        html.replace(
-          '<head>',
-          '<head><meta name="panoptes-auth" content="cloudflare-access"' + listener + '>'
-        )
-      );
+      let metaTag: string;
+      if (typeof useAccess === 'object' && useAccess.kind !== 'cloudflare') {
+        const providerAttr = ' data-provider="' + escapeAttr(useAccess.providerName) + '"';
+        const logoutAttr = useAccess.logoutUrl
+          ? ' data-logout-url="' + escapeAttr(useAccess.logoutUrl) + '"'
+          : '';
+        const noteAttr = useAccess.logoutNote
+          ? ' data-logout-note="' + escapeAttr(useAccess.logoutNote) + '"'
+          : '';
+        metaTag =
+          '<meta name="panoptes-auth" content="gateway-access"' +
+          providerAttr +
+          logoutAttr +
+          noteAttr +
+          listener +
+          '>';
+      } else {
+        metaTag = '<meta name="panoptes-auth" content="cloudflare-access"' + listener + '>';
+      }
+      content = Buffer.from(html.replace('<head>', () => '<head>' + metaTag));
     }
     return new Response(content, {
       headers: {
         'content-type': type,
         'content-security-policy': sitePolicy,
         'cache-control':
-          entry && useAccess
+          entry && hasAccess
             ? 'no-store'
             : !entry && path.startsWith('/assets/')
               ? 'public, max-age=31536000, immutable'

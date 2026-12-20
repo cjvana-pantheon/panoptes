@@ -167,7 +167,7 @@ function WorkspaceRows({ service, controls }: { service?: ServiceEntry; controls
                       )}
                       <span>{evidence[status]}</span>
                     </p>
-                    <p>Latest receipt · {formats[workspace.format]}</p>
+                    <p>Latest receipt &middot; {formats[workspace.format]}</p>
                     <ReportTime at={workspace.reported_at} />
                     {issues_at && issues_at !== workspace.reported_at ? (
                       <p>
@@ -249,8 +249,8 @@ function ServiceRow({
             <bdi>{service.name.text}</bdi>
           </h2>
           <p className="catalog-owner">
-            Owned by <bdi>{owner.name.text}</bdi> · {capital(owner.role)}
-            {!active ? <strong className="text-danger"> · Inactive owner</strong> : null}
+            Owned by <bdi>{owner.name.text}</bdi> &middot; {capital(owner.role)}
+            {!active ? <strong className="text-danger"> &middot; Inactive owner</strong> : null}
           </p>
           <p className="catalog-labels">
             <span>
@@ -297,11 +297,13 @@ function ServiceRow({
                   : count === 1
                     ? '1 workspace'
                     : count.toLocaleString() + ' workspaces'}
-                {gaps
-                  ? gaps === 1
-                    ? ' · 1 evidence gap'
-                    : ' · ' + gaps.toLocaleString() + ' evidence gaps'
-                  : null}
+                {gaps ? (
+                  gaps === 1 ? (
+                    <> &middot; 1 evidence gap</>
+                  ) : (
+                    <> &middot; {gaps.toLocaleString()} evidence gaps</>
+                  )
+                ) : null}
               </p>
               {service.last_report_at ? (
                 <p>

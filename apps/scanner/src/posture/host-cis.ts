@@ -4,6 +4,7 @@
 // unattended security updates, exposed listening ports, OS/kernel EOL and sysctls) without ever
 // mutating host configuration.
 
+import { isIPv4, isIPv6 } from 'node:net';
 import { fileFinding } from '@panoptes/capabilities';
 import type { PostureCheckStatus, Severity } from '@panoptes/core';
 import { z } from 'zod';
@@ -69,7 +70,20 @@ export const hostCisSnapshotSchema = z.object({
     .object({
       randomize_va_space: z.number().int().optional(),
       rp_filter: z.number().int().optional(),
+      ip_forward: z.number().int().optional(),
+      is_router: z.boolean().optional(),
+      accept_redirects: z.number().int().optional(),
     })
+    .optional(),
+  sensitive_paths: z
+    .array(
+      z.object({
+        path: z.string().min(1).max(300),
+        kind: z.enum(['private_key', 'backup_dir', 'secret_file']),
+        mode: z.string().min(3).max(6),
+        encrypted: z.boolean().optional(),
+      })
+    )
     .optional(),
 });
 export type HostCisSnapshot = z.output<typeof hostCisSnapshotSchema>;
@@ -84,6 +98,98 @@ export interface HostCisCheckOutcome {
   description: string;
   remediation: string;
   evidence: Record<string, string | number | boolean | null>;
+}
+
+const OCTAL_MODE_RE = /^0?[0-7]{3,4}$/;
+
+function parseOctalMode(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!OCTAL_MODE_RE.test(trimmed)) return null;
+  const parsed = Number.parseInt(trimmed, 8);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function expandIpv6Groups(addr: string): number[] | null {
+  let normalized = addr;
+  const lastColon = normalized.lastIndexOf(':');
+  if (lastColon !== -1 && normalized.slice(lastColon + 1).includes('.')) {
+    const v4 = normalized.slice(lastColon + 1);
+    if (!isIPv4(v4)) return null;
+    const octets = v4.split('.').map((part) => Number.parseInt(part, 10));
+    if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+      return null;
+    }
+    const hi = ((octets[0]! << 8) | octets[1]!).toString(16);
+    const lo = ((octets[2]! << 8) | octets[3]!).toString(16);
+    normalized = `${normalized.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+  const halves = normalized.split('::');
+  if (halves.length > 2) return null;
+  const parseSide = (side: string): number[] | null => {
+    if (side === '') return [];
+    const parts = side.split(':');
+    const out: number[] = [];
+    for (const part of parts) {
+      if (!/^[0-9a-f]{1,4}$/i.test(part)) return null;
+      out.push(Number.parseInt(part, 16));
+    }
+    return out;
+  };
+  const left = parseSide(halves[0]!);
+  if (left === null) return null;
+  if (halves.length === 1) {
+    return left.length === 8 ? left : null;
+  }
+  const right = parseSide(halves[1]!);
+  if (right === null) return null;
+  const missing = 8 - (left.length + right.length);
+  if (missing < 1) return null;
+  return [...left, ...new Array<number>(missing).fill(0), ...right];
+}
+
+/** Returns true strictly for loopback bind addresses; fails closed for wildcards, NIC IPs, and invalid strings. */
+export function isLoopbackBindAddress(raw: string): boolean {
+  let addr = raw.trim().toLowerCase();
+  if (addr === '') return false;
+  if (addr.startsWith('[') && addr.endsWith(']')) {
+    addr = addr.slice(1, -1);
+  }
+  if (addr === 'localhost') return true;
+  if (isIPv4(addr)) return addr.startsWith('127.');
+  if (addr.includes(':')) {
+    const zoneIdx = addr.indexOf('%');
+    if (zoneIdx !== -1) addr = addr.slice(0, zoneIdx);
+    if (!isIPv6(addr)) return false;
+    const groups = expandIpv6Groups(addr);
+    if (groups === null) return false;
+    // ::1
+    if (
+      groups[0] === 0 &&
+      groups[1] === 0 &&
+      groups[2] === 0 &&
+      groups[3] === 0 &&
+      groups[4] === 0 &&
+      groups[5] === 0 &&
+      groups[6] === 0 &&
+      groups[7] === 1
+    ) {
+      return true;
+    }
+    // ::ffff:127.0.0.0/104 (IPv4-mapped IPv6 loopback)
+    if (
+      groups[0] === 0 &&
+      groups[1] === 0 &&
+      groups[2] === 0 &&
+      groups[3] === 0 &&
+      groups[4] === 0 &&
+      groups[5] === 0xffff &&
+      ((groups[6]! >> 8) & 0xff) === 127
+    ) {
+      return true;
+    }
+    return false;
+  }
+  return false;
 }
 
 /** Deterministically evaluates one read-only host CIS posture snapshot. */
@@ -175,9 +281,8 @@ export function evaluateHostCisSnapshot(snapshot: HostCisSnapshot): HostCisCheck
     });
 
     if (snapshot.docker.socket_mode !== undefined) {
-      const normalized = snapshot.docker.socket_mode.trim().replace(/^0+/, '') || '0';
-      const parsedMode = Number.parseInt(normalized, 8);
-      const safe = Number.isFinite(parsedMode) && (parsedMode & 0o007) === 0;
+      const parsedMode = parseOctalMode(snapshot.docker.socket_mode);
+      const safe = parsedMode !== null && (parsedMode & 0o007) === 0;
       outcomes.push({
         checkId: 'host_cis_docker_socket_perms',
         ruleId: 'host_cis:docker_socket_perms',
@@ -187,7 +292,9 @@ export function evaluateHostCisSnapshot(snapshot: HostCisSnapshot): HostCisCheck
         resourceKind: 'docker_daemon',
         description: safe
           ? `/var/run/docker.sock mode (${snapshot.docker.socket_mode}) denies world access.`
-          : `/var/run/docker.sock on ${host} has overly permissive mode ${snapshot.docker.socket_mode}.`,
+          : parsedMode === null
+            ? `/var/run/docker.sock on ${host} reported invalid octal mode ${snapshot.docker.socket_mode}.`
+            : `/var/run/docker.sock on ${host} has overly permissive mode ${snapshot.docker.socket_mode}.`,
         remediation: 'Set /var/run/docker.sock ownership to root:docker and mode 0660.',
         evidence: { hostname: host, socket_mode: snapshot.docker.socket_mode },
       });
@@ -219,7 +326,8 @@ export function evaluateHostCisSnapshot(snapshot: HostCisSnapshot): HostCisCheck
   }
 
   if (snapshot.firewall !== undefined) {
-    const policy = (snapshot.firewall.default_inbound_policy ?? 'deny').toLowerCase();
+    const rawPolicy = snapshot.firewall.default_inbound_policy?.trim().toLowerCase();
+    const policy = rawPolicy !== undefined && rawPolicy !== '' ? rawPolicy : 'unknown';
     const pass =
       snapshot.firewall.enabled && (policy === 'deny' || policy === 'drop' || policy === 'reject');
     outcomes.push({
@@ -231,7 +339,7 @@ export function evaluateHostCisSnapshot(snapshot: HostCisSnapshot): HostCisCheck
       resourceKind: 'host_os',
       description: pass
         ? 'Host firewall is enabled with default-deny inbound policy.'
-        : `Host firewall on ${host} is disabled or permits default inbound traffic (${policy}).`,
+        : `Host firewall on ${host} is disabled or lacks an explicit default-deny inbound policy (${policy}).`,
       remediation: 'Enable ufw/nftables/firewalld with a default-deny inbound policy.',
       evidence: {
         hostname: host,
@@ -265,11 +373,9 @@ export function evaluateHostCisSnapshot(snapshot: HostCisSnapshot): HostCisCheck
 
   if (snapshot.listening_ports !== undefined) {
     const exposed = snapshot.listening_ports
-      .filter((entry) => {
-        const addr = entry.address.trim();
-        const wildcard = addr === '0.0.0.0' || addr === '::' || addr === '*';
-        return wildcard && SENSITIVE_HOST_PORTS.has(entry.port);
-      })
+      .filter(
+        (entry) => SENSITIVE_HOST_PORTS.has(entry.port) && !isLoopbackBindAddress(entry.address)
+      )
       .map((entry) => entry.port);
     const uniqueExposed = [...new Set(exposed)].sort((a, b) => a - b);
     outcomes.push({
@@ -281,15 +387,19 @@ export function evaluateHostCisSnapshot(snapshot: HostCisSnapshot): HostCisCheck
       resourceKind: 'host_os',
       description:
         uniqueExposed.length === 0
-          ? 'No sensitive database or Docker TCP ports are bound to wildcard interfaces.'
-          : `Host ${host} exposes sensitive ports (${uniqueExposed.join(', ')}) on 0.0.0.0/::.`,
+          ? 'No sensitive database or Docker TCP ports are bound to non-loopback interfaces.'
+          : `Host ${host} exposes sensitive ports (${uniqueExposed.join(', ')}) on non-loopback interfaces.`,
       remediation:
         'Bind databases, caches, and Docker APIs strictly to 127.0.0.1 or a private Unix socket.',
       evidence: { hostname: host, exposed_ports: uniqueExposed.join(',') },
     });
   }
 
-  if (snapshot.os_eol !== undefined || snapshot.sysctl !== undefined) {
+  if (
+    snapshot.os_eol !== undefined ||
+    snapshot.sysctl?.randomize_va_space !== undefined ||
+    snapshot.sysctl?.rp_filter !== undefined
+  ) {
     const eol = snapshot.os_eol === true;
     const aslrOk =
       snapshot.sysctl?.randomize_va_space === undefined || snapshot.sysctl.randomize_va_space === 2;
@@ -314,6 +424,85 @@ export function evaluateHostCisSnapshot(snapshot: HostCisSnapshot): HostCisCheck
         kernel_version: snapshot.kernel_version ?? null,
         randomize_va_space: snapshot.sysctl?.randomize_va_space ?? null,
         rp_filter: snapshot.sysctl?.rp_filter ?? null,
+      },
+    });
+  }
+
+  if (
+    snapshot.sysctl?.ip_forward !== undefined ||
+    snapshot.sysctl?.accept_redirects !== undefined
+  ) {
+    const isRouter = snapshot.sysctl.is_router === true;
+    const ipForwardOk =
+      snapshot.sysctl.ip_forward === undefined || snapshot.sysctl.ip_forward === 0 || isRouter;
+    const acceptRedirectsOk =
+      snapshot.sysctl.accept_redirects === undefined || snapshot.sysctl.accept_redirects === 0;
+    const pass = ipForwardOk && acceptRedirectsOk;
+    outcomes.push({
+      checkId: 'host_cis_sysctl_network_hardening',
+      ruleId: 'host_cis:sysctl_network_hardening',
+      title: `Host ${host} disables IPv4 forwarding and ICMP redirects (CIS Linux 3.1/3.2)`,
+      severity: 'medium',
+      status: pass ? 'pass' : 'fail',
+      resourceKind: 'host_os',
+      description: pass
+        ? 'Linux network sysctls disable unauthorized IP forwarding and ICMP redirect acceptance.'
+        : `Host ${host} failed network sysctl hardening (ip_forward=${String(snapshot.sysctl.ip_forward ?? 'unset')}, is_router=${String(isRouter)}, accept_redirects=${String(snapshot.sysctl.accept_redirects ?? 'unset')}).`,
+      remediation:
+        'Set net.ipv4.ip_forward=0 (unless host is an authorized router) and net.ipv4.conf.all.accept_redirects=0 in /etc/sysctl.d/99-hardening.conf.',
+      evidence: {
+        hostname: host,
+        ip_forward: snapshot.sysctl.ip_forward ?? null,
+        is_router: isRouter,
+        accept_redirects: snapshot.sysctl.accept_redirects ?? null,
+      },
+    });
+  }
+
+  if (snapshot.sensitive_paths !== undefined && snapshot.sensitive_paths.length > 0) {
+    const violations: string[] = [];
+    let hasPrivateKeyRisk = false;
+    for (const entry of snapshot.sensitive_paths) {
+      const mode = parseOctalMode(entry.mode);
+      const reasons: string[] = [];
+      if (mode === null) {
+        reasons.push(`invalid mode ${entry.mode}`);
+      } else {
+        if ((mode & 0o007) !== 0) {
+          reasons.push(`world-accessible mode ${entry.mode}`);
+        } else if (
+          (entry.kind === 'private_key' || entry.kind === 'secret_file') &&
+          (mode & 0o077) !== 0
+        ) {
+          reasons.push(`group-accessible mode ${entry.mode}`);
+        }
+      }
+      if (entry.encrypted === false) {
+        reasons.push('unencrypted');
+      }
+      if (reasons.length > 0) {
+        if (entry.kind === 'private_key') hasPrivateKeyRisk = true;
+        violations.push(`${entry.path} (${reasons.join(', ')})`);
+      }
+    }
+    const pass = violations.length === 0;
+    outcomes.push({
+      checkId: 'host_cis_sensitive_file_perms',
+      ruleId: 'host_cis:sensitive_file_perms',
+      title: `Host ${host} restricts private key and backup permissions and encryption`,
+      severity: hasPrivateKeyRisk ? 'critical' : 'high',
+      status: pass ? 'pass' : 'fail',
+      resourceKind: 'host_os',
+      description: pass
+        ? 'All inspected private keys, secret files, and backup directories enforce strict permissions and encryption.'
+        : `Host ${host} has overly permissive or unencrypted sensitive paths: ${cutText(violations.join('; '), 400)}.`,
+      remediation:
+        'Set private keys and secret files to mode 0600 (root:root), restrict backup directories to 0700/0750 with no world bits, and encrypt backup storage at rest.',
+      evidence: {
+        hostname: host,
+        checked_paths: snapshot.sensitive_paths.length,
+        violation_count: violations.length,
+        violations: cutText(violations.join('; '), 400),
       },
     });
   }
@@ -381,7 +570,21 @@ export function hostCisScan(config: HostCisConfig): JobHandler {
         );
       } else if (account.scope_config.snapshot !== undefined) {
         const parsed = hostCisSnapshotSchema.safeParse(account.scope_config.snapshot);
-        if (parsed.success) snapshot = parsed.data;
+        if (parsed.success) {
+          const scopeHost =
+            typeof account.scope_config.hostname === 'string'
+              ? account.scope_config.hostname
+              : parsed.data.hostname;
+          if (
+            config.allowlist.length === 0 ||
+            !hostMatchesAllowlist(parsed.data.hostname, config.allowlist) ||
+            !hostMatchesAllowlist(scopeHost, config.allowlist)
+          ) {
+            skipped += 1;
+            continue;
+          }
+          snapshot = parsed.data;
+        }
       }
       if (snapshot === null) {
         skipped += 1;

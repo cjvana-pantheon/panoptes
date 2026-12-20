@@ -20,7 +20,7 @@
   --danger-ink: var(--ink-0);
   --success-ink: var(--status-go);
   --focus: var(--signal);
-  --backdrop: rgb(10 10 11 / 0.75);
+  --backdrop: color-mix(in srgb, var(--ink-0) 75%, transparent);
   --mark-critical: var(--status-stop);
   --mark-high: var(--status-warn);
   --mark-medium: var(--desk-medium);
@@ -31,7 +31,7 @@
   --mark-done: var(--status-go);
   --mark-failed: var(--status-stop);
   --panel-shadow: none;
-  --float-shadow: 0 6px 16px rgb(0 0 0 / 0.22);
+  --float-shadow: 0 6px 16px color-mix(in srgb, var(--ink-0) 28%, transparent);
   --row-height: var(--table-standard);
   --control-height: var(--action-standard);
   --bar-height: var(--mast-height);
@@ -62,6 +62,9 @@
   --color-danger: var(--danger);
   --color-danger-ink: var(--danger-ink);
   --color-success: var(--success-ink);
+  --color-stop: var(--status-stop);
+  --color-warn: var(--status-warn);
+  --color-go: var(--status-go);
   --color-mark-critical: var(--mark-critical);
   --color-mark-high: var(--mark-high);
   --color-mark-medium: var(--mark-medium);
@@ -137,9 +140,10 @@ main:focus-visible {
 }
 .desk-body,
 .mast {
-  max-width: 2000px;
+  width: 100%;
+  max-width: none;
   display: flex;
-  margin: auto;
+  margin: 0;
 }
 .desk-header,
 .desk-side {
@@ -415,13 +419,16 @@ main:focus-visible {
 .desk-main {
   width: 100%;
   min-width: 0;
-  max-width: 1520px;
-  margin-inline: auto;
-  padding: 20px 16px 24px;
+  max-width: none;
+  margin-inline: 0;
+  padding: 20px clamp(16px, 2vw, 32px) 28px;
 }
 .desk-main[data-bleed] {
   max-width: none;
   padding: 0;
+}
+.desk-prose {
+  max-width: 78ch;
 }
 .area-tabs {
   border-bottom: 1px solid var(--line);
@@ -434,9 +441,10 @@ main:focus-visible {
 .area-tabs [role='tablist'] {
   display: flex;
   gap: 4px;
-  max-width: 1520px;
-  margin-inline: auto;
-  padding-inline: 8px;
+  width: 100%;
+  max-width: none;
+  margin-inline: 0;
+  padding-inline: clamp(8px, 1.5vw, 24px);
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -558,20 +566,9 @@ dialog.desk-sheet[data-side='right'] {
   padding: 12px;
   border-top: 1px solid var(--line);
 }
-@media (min-width: 640px) {
-  .desk-main {
-    padding-inline: 24px;
-  }
-  .area-tabs [role='tablist'] {
-    padding-inline: 16px;
-  }
-}
 @media (min-width: 1024px) {
   .desk-main {
-    padding: 20px 32px 32px;
-  }
-  .area-tabs [role='tablist'] {
-    padding-inline: 24px;
+    padding-block: 20px 32px;
   }
 }
 /* The 56 px rail: icons only. Each link keeps its name, and a label follows hover and focus.
@@ -891,8 +888,9 @@ progress::-moz-progress-bar {
   display: grid;
   gap: 20px;
   padding: 24px 0;
-  max-width: 1200px;
-  margin: auto;
+  width: 100%;
+  max-width: none;
+  margin: 0;
 }
 .loading-shape span[aria-hidden],
 .row-loader {
@@ -992,9 +990,80 @@ progress::-moz-progress-bar {
   }
 }
 @media print {
+  :root {
+    color-scheme: light;
+    --ink-0: var(--paper-0);
+    --ink-1: var(--paper-1);
+    --ink-2: var(--paper-2);
+    --ink-3: var(--paper-2);
+    --ink-4: var(--paper-fg-3);
+    --ink-fg: var(--paper-fg);
+    --ink-fg-2: var(--paper-fg-2);
+    --ink-fg-3: var(--paper-fg-2);
+    --page: var(--paper-0);
+    --surface: var(--paper-0);
+    --surface-sunken: var(--paper-1);
+    --rail: var(--paper-1);
+    --line: var(--paper-2);
+    --line-strong: var(--paper-fg-3);
+    --ink: var(--paper-fg);
+    --ink-muted: var(--paper-fg-2);
+    --label: var(--paper-fg-2);
+    --accent: var(--paper-fg);
+    --accent-ink: var(--paper-0);
+    --accent-soft: var(--paper-1);
+    --focus: var(--paper-fg);
+    --signal: var(--paper-signal);
+    --signal-hover: var(--paper-signal-hover);
+    --signal-ink: var(--paper-0);
+    --status-go: var(--paper-status-go);
+    --status-warn: var(--paper-status-warn);
+    --status-stop: var(--paper-status-stop);
+    --danger: var(--paper-status-stop);
+    --danger-ink: var(--paper-0);
+    --success-ink: var(--paper-status-go);
+    --desk-canvas: var(--paper-0);
+    --desk-panel: var(--paper-0);
+    --desk-hover: var(--paper-1);
+    --desk-rail: var(--paper-1);
+    --desk-line: var(--paper-2);
+    --desk-body: var(--paper-fg-2);
+    --desk-label: var(--paper-fg-2);
+    --desk-medium: var(--paper-fg-2);
+    --desk-low: var(--paper-fg-2);
+    --desk-info: var(--paper-fg-2);
+    --desk-opened: var(--paper-opened);
+    --desk-closed: var(--paper-closed);
+    --mark-critical: var(--paper-status-stop);
+    --mark-high: var(--paper-status-warn);
+    --mark-medium: var(--paper-fg-2);
+    --mark-low: var(--paper-fg-2);
+    --mark-info: var(--paper-fg-2);
+    --mark-queued: var(--paper-fg-2);
+    --mark-claimed: var(--paper-status-go);
+    --mark-done: var(--paper-status-go);
+    --mark-failed: var(--paper-status-stop);
+  }
+  html,
+  body,
+  .desk-shell,
+  .desk-work,
+  .desk-main {
+    background: var(--paper-0) !important;
+    color: var(--paper-fg) !important;
+  }
   .desk-header,
   .area-tabs,
-  .desk-side {
+  .desk-side,
+  .network-status,
+  .screen-header > .page-actions,
+  .parity-filters,
+  .parity-segments,
+  .press[data-variant],
+  .primary-action,
+  dialog,
+  .desk-sheet,
+  a[href='#main'] {
     display: none !important;
   }
   .panoptes-sentinel-mark .panoptes-pupil {
@@ -1003,5 +1072,51 @@ progress::-moz-progress-bar {
   .desk-shell main {
     padding: 0;
     max-width: none;
+  }
+  .desk-table {
+    background: var(--paper-0) !important;
+    border-color: var(--paper-2) !important;
+    color: var(--paper-fg) !important;
+    box-shadow: none !important;
+    overflow: visible !important;
+  }
+  .desk-table thead {
+    background: var(--paper-1) !important;
+    display: table-header-group;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+  .desk-table thead th,
+  .desk-table tbody td {
+    color: var(--paper-fg) !important;
+    border-color: var(--paper-2) !important;
+  }
+  .desk-table tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .desk-shell main h1,
+  .desk-shell main h2,
+  .desk-shell main h3 {
+    color: var(--paper-fg) !important;
+  }
+  .page-tag,
+  .text-muted {
+    color: var(--paper-fg-2) !important;
+  }
+  .parity-pill,
+  .status-tag,
+  .page-chips > li,
+  .severity {
+    background: var(--paper-1) !important;
+    border: 1px solid var(--paper-fg-2) !important;
+    color: var(--paper-fg) !important;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+  .parity-pill[data-tone='stop'],
+  .severity[data-level='critical'] {
+    border-color: var(--paper-fg) !important;
+    font-weight: 600;
   }
 }

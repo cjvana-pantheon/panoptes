@@ -14,7 +14,7 @@ const directory = (page: Page) => page.getByRole('dialog', { name: 'Find a page'
 
 async function choose(page: Page, name: string) {
   await openDirectory(page);
-  await directory(page).getByRole('link', { name, exact: true }).click();
+  await directory(page).getByRole('option', { name, exact: true }).click();
   await expect(directory(page)).toBeHidden();
 }
 
@@ -68,7 +68,7 @@ test('open a destination in another tab and retain the original directory and hi
   await expect(heading(page, 'Rundown')).toBeVisible();
   await expect(page).toHaveURL(desk.origin + '/');
   await openDirectory(page);
-  const jobs = directory(page).getByRole('link', { name: 'Jobs', exact: true });
+  const jobs = directory(page).getByRole('option', { name: 'Jobs', exact: true });
   const [other] = await Promise.all([
     page.context().waitForEvent('page', { timeout: 10_000 }),
     jobs.click({ modifiers: ['ControlOrMeta'] }),
@@ -88,13 +88,17 @@ test('mark the current area and name each one on the collapsed sidebar', async (
   await expect(heading(page, 'Jobs')).toBeVisible();
   if (!desktop(page)) {
     await openDirectory(page);
-    const jobs = directory(page).getByRole('link', { name: 'Jobs', exact: true });
+    const filter = page.getByLabel('Filter pages');
+    const jobs = directory(page).getByRole('option', { name: 'Jobs', exact: true });
     await expect(jobs).toHaveAttribute('aria-current', 'page');
-    await page.getByLabel('Filter pages').press('ArrowUp');
-    await expect(jobs).toBeFocused();
+    await filter.press('ArrowUp');
+    await expect(filter).toBeFocused();
+    await expect(jobs).toHaveAttribute('aria-selected', 'true');
     await expect(jobs).toBeInViewport();
-    await jobs.press('ArrowUp');
-    await expect(directory(page).getByRole('link', { name: 'Audit log' })).toBeFocused();
+    await filter.press('ArrowUp');
+    await expect(
+      directory(page).getByRole('option', { name: 'Audit log', exact: true })
+    ).toHaveAttribute('aria-selected', 'true');
     await page.keyboard.press('Escape');
     await expect(menu(page)).toBeFocused();
     return;
@@ -381,7 +385,8 @@ test('keep focus on the destination after the directory finishes closing', async
       element.addEventListener('close', () => resolve(), { once: true });
     }),
   }));
-  await dialog.getByRole('link', { name: 'Jobs', exact: true }).press('Enter');
+  await dialog.getByLabel('Filter pages').fill('Jobs');
+  await dialog.getByLabel('Filter pages').press('Enter');
   await closing.evaluate((event) => event.done);
   await expect(heading(page, 'Jobs')).toBeVisible();
   await expect(page.getByRole('main')).toBeFocused();

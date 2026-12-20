@@ -9,20 +9,8 @@
     page: operations-report;
   }
 
-  :root:has(.posture-report) {
-    color-scheme: light;
-    --page: #fff;
-    --surface: #fff;
-    --line: #d1d5db;
-    --ink: #111827;
-    --ink-muted: #374151;
-    --accent: #9a3300;
-    --success-ink: #065f46;
-    --danger: #991b1b;
-  }
-
   body:has(.posture-report) header,
-  body:has(.posture-report) .desk-shell > aside,
+  body:has(.posture-report) .desk-side,
   body:has(.posture-report) dialog,
   body:has(.posture-report) nav,
   body:has(.posture-report) a[href='#main'],

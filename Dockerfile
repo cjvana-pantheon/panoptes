@@ -63,12 +63,13 @@ RUN set -eu; \
 
 FROM dependencies AS build
 COPY LICENSE ./
-COPY scripts/notices.mjs scripts/
+COPY scripts/notices.mjs scripts/entrypoint.mjs scripts/backup.mjs scripts/restore.mjs scripts/demo-seed.mjs scripts/
 COPY third-party/ third-party/
 COPY vendor/cloudflare-security-audit-skill/ vendor/cloudflare-security-audit-skill/
 COPY apps/ apps/
 COPY packages/ packages/
-RUN pnpm --filter @panoptes/api --filter @panoptes/scanner --filter @panoptes/worker --filter @panoptes/site run build
+RUN pnpm --filter @panoptes/api --filter @panoptes/scanner --filter @panoptes/worker --filter @panoptes/site run build && \
+  NODE_PATH=/src/packages/db/node_modules pnpm exec esbuild scripts/demo-seed.mjs --bundle --platform=node --target=node24 --format=esm --outfile=apps/api/dist/bin/demo-seed.js --banner:js="import {createRequire as __panoptesCreateRequire} from 'node:module'; const require=__panoptesCreateRequire(import.meta.url);"
 
 # Fetches the 9 optional scanner binaries for TARGETARCH from their official GitHub Releases
 # (defaulting to latest, overridable via *_VERSION ARGs) and verifies every download against
@@ -88,13 +89,15 @@ ARG ZIZMOR_VERSION=latest
 ARG ACTIONLINT_VERSION=latest
 ARG NUCLEI_VERSION=latest
 RUN set -eu; \
+  node -e 'require("node:fs").writeFileSync("/tmp/node-ca.crt", require("node:tls").rootCertificates.join("\n") + "\n")'; \
+  printf 'Acquire::https::CaInfo "/tmp/node-ca.crt";\n' > /etc/apt/apt.conf.d/99bootstrap-ca; \
   rm -f /etc/apt/sources.list.d/debian.sources; \
   snapshot=20261201T000000Z; \
-  printf 'deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/%s bookworm main\ndeb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/%s bookworm-security main\n' \
+  printf 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/%s bookworm main\ndeb [check-valid-until=no] https://snapshot.debian.org/archive/debian-security/%s bookworm-security main\n' \
     "$snapshot" "$snapshot" > /etc/apt/sources.list; \
   apt-get update; \
   apt-get install --yes --no-install-recommends ca-certificates unzip; \
-  rm -rf /var/lib/apt/lists/*
+  rm -rf /var/lib/apt/lists/* /etc/apt/apt.conf.d/99bootstrap-ca /tmp/node-ca.crt
 COPY scripts/install-scanner-tools.mjs /tmp/install-scanner-tools.mjs
 RUN --mount=type=secret,id=github_token,required=false set -eu; \
   test -n "${SCANNER_CACHE_BUST}" || true; \
@@ -121,13 +124,16 @@ FROM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4f
 ENV NODE_ENV=production
 WORKDIR /opt/desk
 RUN set -eu; \
+  node -e 'require("node:fs").writeFileSync("/tmp/node-ca.crt", require("node:tls").rootCertificates.join("\n") + "\n")'; \
+  printf 'Acquire::https::CaInfo "/tmp/node-ca.crt";\n' > /etc/apt/apt.conf.d/99bootstrap-ca; \
   rm -f /etc/apt/sources.list.d/debian.sources; \
   snapshot=20261201T000000Z; \
-  printf 'deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/%s bookworm main\ndeb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/%s bookworm-security main\n' \
+  printf 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/%s bookworm main\ndeb [check-valid-until=no] https://snapshot.debian.org/archive/debian-security/%s bookworm-security main\n' \
     "$snapshot" "$snapshot" > /etc/apt/sources.list; \
   apt-get update; \
   apt-get install --yes --no-install-recommends git ca-certificates; \
   rm -rf /var/lib/apt/lists/*; \
+  rm -f /etc/apt/apt.conf.d/99bootstrap-ca /tmp/node-ca.crt; \
   test "$(git --version)" = "git version 2.39.5"
 COPY --from=engines --chown=root:node --chmod=u=rX,g=rX,o= /engines/opengrep /engines/gitleaks /engines/kingfisher /engines/trivy /engines/syft /engines/osv-scanner /engines/zizmor /engines/actionlint /engines/nuclei /usr/local/bin/
 COPY --from=engines --chown=root:node --chmod=u=r,g=r,o= /engines/versions.json /opt/desk/scanner-versions.json
@@ -148,6 +154,8 @@ COPY --from=build --chown=root:node --chmod=u=r,g=r,o= /src/LICENSE /src/apps/si
 COPY --chown=root:node --chmod=u=r,g=r,o= certs/supabase-ca.crt certs/supabase-ca.crt
 # Ownership and mode carry over when the scanner creates its empty scratch volume.
 RUN install -d -m 0700 -o node -g node /var/lib/panoptes/scratch
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD ["node", "-e", "const s=require('node:fs').statSync('/tmp/desk-scanner-ready',{throwIfNoEntry:false});process.exit(s&&Date.now()-s.mtimeMs<150000?0:1)"]
 USER node
 CMD ["node", "/opt/desk/scanner/bin/main.js"]
 
@@ -160,8 +168,11 @@ COPY --from=dependencies /usr/local/bin/codex /usr/local/bin/codex
 COPY --from=build --chown=root:node --chmod=u=rX,g=rX,o= /src/apps/api/dist/ api/
 COPY --from=build --chown=root:node --chmod=u=rX,g=rX,o= /src/apps/worker/dist/ worker/
 COPY --from=build --chown=root:node --chmod=u=rX,g=rX,o= /src/apps/site/dist/ site/
+COPY --from=build --chown=root:node --chmod=u=rX,g=rX,o= /src/scripts/entrypoint.mjs /src/scripts/backup.mjs /src/scripts/restore.mjs scripts/
 COPY --chown=root:node --chmod=u=rX,g=rX,o= rules/ rules/
 # Ownership and mode carry over when the API creates its empty local plan volume.
 RUN install -d -m 0700 -o node -g node /var/lib/panoptes/plan
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD ["node", "-e", "if(process.env.PANOPTES_WORKER_HEALTHCHECK==='1'){const s=require('node:fs').statSync('/tmp/desk-worker-ready',{throwIfNoEntry:false});process.exit(s&&Date.now()-s.mtimeMs<150000?0:1);}fetch('http://127.0.0.1:'+(process.env.PANOPTES_PORT||'58080')+'/healthz',{signal:AbortSignal.timeout(3000)}).then(r=>r.json()).then(r=>process.exit(r.ok===true&&Array.isArray(r.migrations)&&r.migrations.length?0:1)).catch(()=>process.exit(1))"]
 USER node
 CMD ["node", "/opt/desk/api/bin/main.js"]

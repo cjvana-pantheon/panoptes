@@ -24,3 +24,4 @@ buttonmash-report/
 /compose.reader.yaml
 /access.env
 /worker.env
+.panoptes-dogfood/

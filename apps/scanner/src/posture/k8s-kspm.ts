@@ -50,6 +50,88 @@ const WORKLOAD_KINDS = new Set([
 ]);
 const RBAC_KINDS = new Set(['ClusterRole', 'Role']);
 
+const SECRET_ENV_NAME_RE =
+  /(?:^|_)(?:SECRET|TOKEN|PASSWORD|PASSWD|PWD|API_KEY|APIKEY|PRIVATE_KEY|ACCESS_KEY|AUTH_KEY|CLIENT_SECRET|SIGNING_KEY|ENCRYPTION_KEY|DATABASE_URL|DB_PASSWORD|CREDENTIAL|BEARER)(?:$|_)/i;
+const K8S_VAR_REF_RE = /^\$\([A-Za-z0-9_.-]+\)$/;
+const DIGEST_PINNED_IMAGE_RE = /@sha256:[0-9a-f]{64}$/i;
+const SECRET_VALUE_PREFIXES = [
+  'ghp_',
+  'github_pat_',
+  'sk_live_',
+  'sk_test_',
+  'sk-',
+  'AKIA',
+  'ASIA',
+  'AIza',
+  '-----BEGIN ',
+  'Bearer ',
+] as const;
+
+function hasPlaintextSecretValue(value: string): boolean {
+  const trimmed = value.trim();
+  if (trimmed === '' || K8S_VAR_REF_RE.test(trimmed)) return false;
+  for (const prefix of SECRET_VALUE_PREFIXES) {
+    if (trimmed.startsWith(prefix)) return true;
+  }
+  const lower = trimmed.toLowerCase();
+  if (
+    lower.startsWith('postgres://') ||
+    lower.startsWith('postgresql://') ||
+    lower.startsWith('mysql://') ||
+    lower.startsWith('mongodb://') ||
+    lower.startsWith('redis://')
+  ) {
+    const schemeEnd = trimmed.indexOf('://');
+    const atPos = trimmed.indexOf('@', schemeEnd + 3);
+    const slashPos = trimmed.indexOf('/', schemeEnd + 3);
+    if (atPos > schemeEnd + 3 && (slashPos === -1 || atPos < slashPos)) {
+      const authority = trimmed.slice(schemeEnd + 3, atPos);
+      if (authority.includes(':')) return true;
+    }
+  }
+  return false;
+}
+
+function isPlaintextSecretEnv(entry: Record<string, unknown>): string | null {
+  if (typeof entry.value !== 'string') return null;
+  const val = entry.value.trim();
+  if (val === '' || K8S_VAR_REF_RE.test(val)) return null;
+  const envName =
+    typeof entry.name === 'string' && entry.name.trim() !== '' ? entry.name.trim() : 'unnamed';
+  if (SECRET_ENV_NAME_RE.test(envName) || hasPlaintextSecretValue(val)) {
+    return envName;
+  }
+  return null;
+}
+
+function classifyContainerImage(image: string): 'pinned' | 'latest' | 'unpinned_tag' {
+  const trimmed = image.trim();
+  if (DIGEST_PINNED_IMAGE_RE.test(trimmed)) return 'pinned';
+  const lastSegment = trimmed.slice(trimmed.lastIndexOf('/') + 1);
+  if (!lastSegment.includes(':') || lastSegment.toLowerCase().endsWith(':latest')) {
+    return 'latest';
+  }
+  return 'unpinned_tag';
+}
+
+const K8S_QUANTITY_RE =
+  /^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(?:[eE]([+-]?\d+)|(?:[numkMGTPE]|[KMGTPE]i))?$/;
+
+function hasResourceLimit(value: unknown): boolean {
+  if (typeof value === 'number') return Number.isFinite(value) && value > 0;
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  const match = K8S_QUANTITY_RE.exec(trimmed);
+  if (match === null) return false;
+  const mantissa = Number(match[1]);
+  if (!Number.isFinite(mantissa) || mantissa <= 0) return false;
+  if (match[2] !== undefined) {
+    const scaled = Number(`${match[1]}e${match[2]}`);
+    return Number.isFinite(scaled) && scaled > 0;
+  }
+  return true;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -130,9 +212,10 @@ export function evaluateK8sObjects(
       let hasWildcard = false;
       for (const rule of rules) {
         if (!isRecord(rule)) continue;
+        const apiGroups = asArray(rule.apiGroups);
         const verbs = asArray(rule.verbs);
         const resources = asArray(rule.resources);
-        if (verbs.includes('*') || resources.includes('*')) {
+        if (apiGroups.includes('*') || verbs.includes('*') || resources.includes('*')) {
           hasWildcard = true;
           break;
         }
@@ -140,7 +223,7 @@ export function evaluateK8sObjects(
       results.push({
         checkId: 'kspm_wildcard_cluster_role',
         ruleId: 'kspm:wildcard_cluster_role',
-        title: `${kind} ${name} avoids wildcard verbs/resources`,
+        title: `${kind} ${name} avoids wildcard apiGroups/verbs/resources`,
         severity: kind === 'ClusterRole' ? 'critical' : 'high',
         status: hasWildcard ? 'fail' : 'pass',
         resourceName: kind === 'ClusterRole' ? name : `${namespace}/${name}`,
@@ -148,11 +231,45 @@ export function evaluateK8sObjects(
         namespace,
         sourcePath,
         description: hasWildcard
-          ? `${kind} ${name} grants wildcard (*) verbs or resources.`
-          : `${kind} ${name} scopes verbs and resources explicitly.`,
+          ? `${kind} ${name} grants wildcard (*) apiGroups, verbs, or resources.`
+          : `${kind} ${name} scopes apiGroups, verbs, and resources explicitly.`,
         remediation:
           'Replace wildcard "*" RBAC rules with minimal explicit API groups, resources, and verbs.',
         evidence: { kind, namespace, name, wildcard: hasWildcard, source_path: sourcePath },
+      });
+      continue;
+    }
+
+    if (kind === 'ClusterRoleBinding' || kind === 'RoleBinding') {
+      const roleRef = isRecord(doc.roleRef) ? doc.roleRef : {};
+      const roleRefName = typeof roleRef.name === 'string' ? roleRef.name.trim() : '';
+      const roleRefKind = typeof roleRef.kind === 'string' ? roleRef.kind.trim() : '';
+      const bindsClusterAdmin =
+        roleRefName === 'cluster-admin' && (roleRefKind === '' || roleRefKind === 'ClusterRole');
+      results.push({
+        checkId: 'kspm_cluster_admin_binding',
+        ruleId: 'kspm:cluster_admin_binding',
+        title: `${kind} ${name} avoids binding subjects to cluster-admin`,
+        severity: 'critical',
+        status: bindsClusterAdmin ? 'fail' : 'pass',
+        resourceName: kind === 'ClusterRoleBinding' ? name : `${namespace}/${name}`,
+        resourceKind: 'k8s_rbac',
+        namespace,
+        sourcePath,
+        description: bindsClusterAdmin
+          ? `${kind} ${name} grants the built-in cluster-admin ClusterRole.`
+          : `${kind} ${name} does not bind subjects to cluster-admin.`,
+        remediation:
+          'Replace cluster-admin bindings with least-privilege Roles or scoped ClusterRoles.',
+        evidence: {
+          kind,
+          namespace,
+          name,
+          role_ref_kind: roleRefKind || null,
+          role_ref_name: roleRefName || null,
+          binds_cluster_admin: bindsClusterAdmin,
+          source_path: sourcePath,
+        },
       });
       continue;
     }
@@ -240,8 +357,17 @@ export function evaluateK8sObjects(
     let anyRoot = false;
     let anyWritableRootfs = false;
     let anyPrivEsc = false;
+    const exposedSecretEnvNames = new Set<string>();
+    let inspectedImages = 0;
+    let anyLatestImage = false;
+    const unpinnedImages: string[] = [];
+    const missingLimitsContainers: string[] = [];
 
     for (const container of containers) {
+      const containerName =
+        typeof container.name === 'string' && container.name.trim() !== ''
+          ? container.name.trim()
+          : 'unnamed';
       const sec = isRecord(container.securityContext) ? container.securityContext : {};
       if (sec.privileged === true) anyPrivileged = true;
       const runAsUser =
@@ -259,6 +385,27 @@ export function evaluateK8sObjects(
       if (runAsUser === 0 || !runAsNonRoot) anyRoot = true;
       if (sec.readOnlyRootFilesystem !== true) anyWritableRootfs = true;
       if (sec.allowPrivilegeEscalation !== false) anyPrivEsc = true;
+
+      for (const envEntry of asArray(container.env)) {
+        if (!isRecord(envEntry)) continue;
+        const secretName = isPlaintextSecretEnv(envEntry);
+        if (secretName !== null) exposedSecretEnvNames.add(secretName);
+      }
+
+      if (typeof container.image === 'string' && container.image.trim() !== '') {
+        inspectedImages += 1;
+        const status = classifyContainerImage(container.image);
+        if (status !== 'pinned') {
+          if (status === 'latest') anyLatestImage = true;
+          unpinnedImages.push(cutText(container.image.trim(), 120));
+        }
+      }
+
+      const resources = isRecord(container.resources) ? container.resources : {};
+      const limits = isRecord(resources.limits) ? resources.limits : {};
+      if (!hasResourceLimit(limits.cpu) || !hasResourceLimit(limits.memory)) {
+        missingLimitsContainers.push(containerName);
+      }
     }
 
     results.push({
@@ -333,6 +480,81 @@ export function evaluateK8sObjects(
       remediation:
         'Set securityContext.allowPrivilegeEscalation: false and capabilities.drop: ["ALL"].',
       evidence: { workload: workloadRef, allows_escalation: anyPrivEsc, source_path: sourcePath },
+    });
+
+    const exposedEnvList = [...exposedSecretEnvNames].sort();
+    results.push({
+      checkId: 'kspm_plaintext_secret_env',
+      ruleId: 'kspm:plaintext_secret_env',
+      title: `Workload ${workloadRef} avoids plaintext secrets in env values (CIS K8s 5.4.1)`,
+      severity: 'high',
+      status: exposedEnvList.length > 0 ? 'fail' : 'pass',
+      resourceName: workloadRef,
+      resourceKind: 'k8s_workload',
+      namespace,
+      sourcePath,
+      description:
+        exposedEnvList.length > 0
+          ? `Workload ${workloadRef} defines plaintext secret-like env values (${exposedEnvList.join(', ')}) instead of secretKeyRef or CSI mounts.`
+          : 'Workload does not embed plaintext secrets in container env values.',
+      remediation:
+        'Replace literal secret env.value entries with valueFrom.secretKeyRef or a Secrets Store CSI Driver volume mount.',
+      evidence: {
+        workload: workloadRef,
+        exposed_env_vars: cutText(exposedEnvList.join(','), 300),
+        exposed_count: exposedEnvList.length,
+        source_path: sourcePath,
+      },
+    });
+
+    if (inspectedImages > 0) {
+      const anyUnpinned = unpinnedImages.length > 0;
+      results.push({
+        checkId: 'kspm_unpinned_image_tag',
+        ruleId: 'kspm:unpinned_image_tag',
+        title: `Workload ${workloadRef} pins container images by immutable sha256 digest`,
+        severity: anyLatestImage ? 'high' : 'medium',
+        status: anyUnpinned ? 'fail' : 'pass',
+        resourceName: workloadRef,
+        resourceKind: 'k8s_workload',
+        namespace,
+        sourcePath,
+        description: anyUnpinned
+          ? `Workload ${workloadRef} references ${anyLatestImage ? 'mutable :latest or tagless' : 'digest-less'} container images (${unpinnedImages.join(', ')}).`
+          : 'All container images are pinned by immutable @sha256 digest.',
+        remediation:
+          'Pin production container images to immutable digests (registry/image:tag@sha256:<64-hex>) and avoid :latest tags.',
+        evidence: {
+          workload: workloadRef,
+          uses_latest: anyLatestImage,
+          unpinned_images: cutText(unpinnedImages.join(','), 300),
+          source_path: sourcePath,
+        },
+      });
+    }
+
+    const anyMissingLimits = missingLimitsContainers.length > 0;
+    results.push({
+      checkId: 'kspm_missing_resource_limits',
+      ruleId: 'kspm:missing_resource_limits',
+      title: `Workload ${workloadRef} defines CPU and memory resource limits (NSA-CISA)`,
+      severity: 'medium',
+      status: anyMissingLimits ? 'fail' : 'pass',
+      resourceName: workloadRef,
+      resourceKind: 'k8s_workload',
+      namespace,
+      sourcePath,
+      description: anyMissingLimits
+        ? `Workload ${workloadRef} omits resources.limits.cpu or resources.limits.memory on containers (${missingLimitsContainers.join(', ')}).`
+        : 'All containers define explicit CPU and memory resource limits.',
+      remediation:
+        'Set resources.limits.cpu and resources.limits.memory (with matching requests) on every container to prevent noisy-neighbor DoS.',
+      evidence: {
+        workload: workloadRef,
+        missing_limits: anyMissingLimits,
+        containers_missing_limits: cutText(missingLimitsContainers.join(','), 300),
+        source_path: sourcePath,
+      },
     });
   }
 
@@ -513,22 +735,41 @@ export function k8sKspmScan(config: K8sKspmConfig): JobHandler {
           }
 
           if (!written.truncated) {
-            const open = await tx<{ id: string }[]>`
-              select f.id from findings f join assets a on a.id = f.asset_id
+            const open = await tx<
+              { id: string; seen_on: Record<string, string>; location_branch: string | null }[]
+            >`
+              select f.id, f.seen_on, f.location ->> 'branch' as location_branch
+              from findings f join assets a on a.id = f.asset_id
               where a.key = ${assetKey} and f.source = 'cloud_posture'
                 and f.rule_id like 'kspm:%'
-                and f.status in ('open', 'awaiting_promotion')`;
+                and f.status in ('open', 'awaiting_promotion')
+              for no key update of f`;
             for (const row of open) {
               if (reported.has(row.id)) continue;
-              if (
-                await closeFinding(
-                  tx,
-                  row.id,
-                  at,
-                  'Closed as fixed by the scanner: Kubernetes KSPM check now passes.'
-                )
-              ) {
-                findingsClosed += 1;
+              const seenKeys = Object.keys(row.seen_on ?? {});
+              const appliesToBranch =
+                seenKeys.includes(branch) ||
+                (seenKeys.length === 0 && row.location_branch === branch);
+              if (!appliesToBranch) continue;
+              const keep = seenKeys.filter((key) => repo.branches.includes(key) && key !== branch);
+              if (keep.length !== seenKeys.length) {
+                await tx`
+                  update findings set seen_on = coalesce(
+                    (select jsonb_object_agg(key, value) from jsonb_each(seen_on)
+                     where key = any(${keep}::text[])), '{}'::jsonb)
+                  where id = ${row.id}`;
+              }
+              if (keep.length === 0) {
+                if (
+                  await closeFinding(
+                    tx,
+                    row.id,
+                    at,
+                    'Closed as fixed by the scanner: Kubernetes KSPM check now passes.'
+                  )
+                ) {
+                  findingsClosed += 1;
+                }
               }
             }
           }

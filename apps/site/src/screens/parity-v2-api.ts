@@ -301,6 +301,15 @@ export const sbomSnapshotsListSchema = z.object({
 // ---------------------------------------------------------------------------
 // 3. Post-Quantum Cryptography (PQC) Schemas
 // ---------------------------------------------------------------------------
+export const HNDL_URGENCY_TIERS = [
+  'immediate_hndl',
+  'urgent_migration',
+  'plan_transition',
+  'ephemeral_low_risk',
+  'quantum_safe',
+] as const;
+export type HndlUrgencyTier = (typeof HNDL_URGENCY_TIERS)[number];
+
 export const pqcAssetItemSchema = z.object({
   id: z.string(),
   repo_id: z.string().nullable().optional().default(null),
@@ -316,6 +325,9 @@ export const pqcAssetItemSchema = z.object({
   cnsa2_target: safeOutsideNullable.optional().default(null),
   rule_id: z.string().nullable().optional().default(null),
   finding_id: z.string().nullable().optional().default(null),
+  hndl_urgency: z.enum(HNDL_URGENCY_TIERS).nullable().optional(),
+  hndl_shelf_life_years: z.number().nullable().optional(),
+  hndl_margin_years: z.number().nullable().optional(),
   observed_at: z.string(),
 });
 export type PqcAssetItem = z.output<typeof pqcAssetItemSchema>;
@@ -996,6 +1008,12 @@ export function validateOllamaEndpoint(
 ): { ok: true; url: string } | { ok: false; error: string } {
   const trimmed = raw.trim();
   if (!trimmed) return { ok: true, url: 'http://127.0.0.1:11434' };
+  if (trimmed.length > 500 || trimmed.includes('\0') || trimmed.includes('#')) {
+    return {
+      ok: false,
+      error: 'Enter a clean base URL under 500 characters without URL fragments.',
+    };
+  }
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
@@ -1008,9 +1026,32 @@ export function validateOllamaEndpoint(
   if (parsed.username || parsed.password) {
     return { ok: false, error: 'Do not place credentials inside the endpoint URL.' };
   }
-  const host = parsed.hostname.toLowerCase();
-  const isLoopback =
-    host === '127.0.0.1' || host === 'localhost' || host === '[::1]' || host === '::1';
+  if (parsed.search !== '' || parsed.hash !== '') {
+    return {
+      ok: false,
+      error: 'Do not include query strings or fragments in the Ollama endpoint.',
+    };
+  }
+  if (!['/', '/v1', '/v1/'].includes(parsed.pathname)) {
+    return {
+      ok: false,
+      error: 'Use the Ollama root URL or /v1 path only (for example http://127.0.0.1:11434).',
+    };
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    host === '' ||
+    /^0\./.test(host) ||
+    /^169\.254\./.test(host) ||
+    /^fe80:/i.test(host) ||
+    /^::ffff:169\.254\./i.test(host)
+  ) {
+    return {
+      ok: false,
+      error: 'Link-local, unspecified, and cloud metadata addresses are blocked.',
+    };
+  }
+  const isLoopback = host === '127.0.0.1' || host === 'localhost' || host === '::1';
   if (
     parsed.protocol === 'http:' &&
     !isLoopback &&
@@ -1022,7 +1063,7 @@ export function validateOllamaEndpoint(
         'Plain HTTP is allowed only for loopback (127.0.0.1) or private LAN hosts. Use HTTPS elsewhere.',
     };
   }
-  return { ok: true, url: parsed.origin + (parsed.pathname === '/' ? '' : parsed.pathname) };
+  return { ok: true, url: parsed.origin };
 }
 
 /** Computes a lowercase hex SHA-256 digest via SubtleCrypto (with safe deterministic fallback). */

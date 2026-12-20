@@ -338,20 +338,31 @@ const frameworkScorecardSchema = z.object({
 
 export type FrameworkScorecard = z.output<typeof frameworkScorecardSchema>;
 
-interface FindingEvalRow {
-  id: string;
+interface FindingStatusAggRow {
   source: FindingSource;
   rule_id: string;
   status: string;
-  severity: Severity;
-  first_seen_at: Date;
+  n: number;
 }
 
-interface PostureCheckEvalRow {
+interface OpenFindingSlaAggRow {
+  source: FindingSource;
+  rule_id: string;
+  severity: Severity;
+  open_count: number;
+  breached_count: number;
+  at_risk_count: number;
+}
+
+interface PostureCheckAggRow {
   engine: PostureCheckEngine;
   check_id: string;
   status: string;
+  n: number;
 }
+
+const SCORECARD_SQL_GROUP_LIMIT = 10_000;
+const SCORECARD_POSTURE_GROUP_LIMIT = 5_000;
 
 interface EffectiveControlRule {
   control_id: string;
@@ -389,7 +400,7 @@ async function evaluateScorecards(
 ): Promise<FrameworkScorecard[]> {
   const [
     overrideRows,
-    findingRows,
+    nonOpenFindingRows,
     postureRows,
     deskEvidenceRows,
     pqcAssetRows,
@@ -402,15 +413,24 @@ async function evaluateScorecards(
       select * from control_rule_mappings
       where framework = any(${[...targetFrameworks]}::text[])
       order by framework, control_id, rule_prefix`,
-    db<FindingEvalRow[]>`
-      select id, source, rule_id, status, severity, first_seen_at
-      from findings`,
-    db<PostureCheckEvalRow[]>`
-      select distinct on (engine, check_id, coalesce(cloud_resource_id, '00000000-0000-0000-0000-000000000000'::uuid), coalesce(repo_id, '00000000-0000-0000-0000-000000000000'::uuid))
-             engine, check_id, status
-      from posture_checks
-      order by engine, check_id, coalesce(cloud_resource_id, '00000000-0000-0000-0000-000000000000'::uuid),
-               coalesce(repo_id, '00000000-0000-0000-0000-000000000000'::uuid), checked_at desc, id desc`,
+    db<FindingStatusAggRow[]>`
+      select source, rule_id, status, count(*)::int as n
+      from findings
+      where status in ('accepted_risk', 'fixed', 'false_positive')
+      group by source, rule_id, status
+      limit ${SCORECARD_SQL_GROUP_LIMIT}`,
+    db<PostureCheckAggRow[]>`
+      with latest as (
+        select distinct on (engine, check_id, coalesce(cloud_resource_id, '00000000-0000-0000-0000-000000000000'::uuid), coalesce(repo_id, '00000000-0000-0000-0000-000000000000'::uuid))
+               engine, check_id, status
+        from posture_checks
+        order by engine, check_id, coalesce(cloud_resource_id, '00000000-0000-0000-0000-000000000000'::uuid),
+                 coalesce(repo_id, '00000000-0000-0000-0000-000000000000'::uuid), checked_at desc, id desc
+      )
+      select engine, check_id, status, count(*)::int as n
+      from latest
+      group by engine, check_id, status
+      limit ${SCORECARD_POSTURE_GROUP_LIMIT}`,
     db<{ control_id: string; approved: number }[]>`
       with latest as (
         select distinct on (framework, control_id, slot)
@@ -506,12 +526,70 @@ async function evaluateScorecards(
     overridesByFramework.set(row.framework, list);
   }
 
-  return targetFrameworks.map((framework) => {
-    const catalog = loadComplianceCatalog(framework);
+  // Precompute bounded SQL open-finding + SLA aggregations once per distinct effective SLA profile.
+  const slaFingerprint = (slaMap: ReadonlyMap<Severity, EffectiveSlaRule>): string =>
+    SEVERITIES.map((sev) => {
+      const rule = slaMap.get(sev)!;
+      return `${sev}:${rule.remediate_within_hours}:${rule.escalate_at_pct}`;
+    }).join('|');
+
+  const frameworkSlaMaps = new Map<ComplianceFramework, Map<Severity, EffectiveSlaRule>>();
+  const uniqueSlaProfiles = new Map<string, Map<Severity, EffectiveSlaRule>>();
+  for (const framework of targetFrameworks) {
     const slaMap = new Map<Severity, EffectiveSlaRule>(globalSla);
     for (const [sev, override] of frameworkSlaOverrides.get(framework) ?? []) {
       slaMap.set(sev, override);
     }
+    frameworkSlaMaps.set(framework, slaMap);
+    const key = slaFingerprint(slaMap);
+    if (!uniqueSlaProfiles.has(key)) {
+      uniqueSlaProfiles.set(key, slaMap);
+    }
+  }
+
+  const openFindingAggByProfile = new Map<string, OpenFindingSlaAggRow[]>();
+  await Promise.all(
+    [...uniqueSlaProfiles.entries()].map(async ([profileKey, slaMap]) => {
+      const severities = [...SEVERITIES];
+      const breachedBefore = severities.map((sev) => {
+        const rule = slaMap.get(sev)!;
+        return new Date(asOf.getTime() - rule.remediate_within_hours * 3_600_000);
+      });
+      const atRiskBefore = severities.map((sev) => {
+        const rule = slaMap.get(sev)!;
+        const windowMs = rule.remediate_within_hours * 3_600_000;
+        return new Date(asOf.getTime() - (windowMs * rule.escalate_at_pct) / 100);
+      });
+      const rows = await db<OpenFindingSlaAggRow[]>`
+        with cutoffs(severity, breached_before, at_risk_at_or_before) as (
+          select * from unnest(
+            ${severities}::text[],
+            ${breachedBefore}::timestamptz[],
+            ${atRiskBefore}::timestamptz[]
+          )
+        )
+        select f.source,
+               f.rule_id,
+               f.severity,
+               count(*)::int as open_count,
+               count(*) filter (where f.first_seen_at < c.breached_before)::int as breached_count,
+               count(*) filter (
+                 where f.first_seen_at >= c.breached_before
+                   and f.first_seen_at <= c.at_risk_at_or_before
+               )::int as at_risk_count
+        from findings f
+        join cutoffs c on c.severity = f.severity
+        where f.status not in ('fixed', 'false_positive', 'accepted_risk')
+        group by f.source, f.rule_id, f.severity
+        limit ${SCORECARD_SQL_GROUP_LIMIT}`;
+      openFindingAggByProfile.set(profileKey, rows);
+    })
+  );
+
+  return targetFrameworks.map((framework) => {
+    const catalog = loadComplianceCatalog(framework);
+    const slaMap = frameworkSlaMaps.get(framework)!;
+    const openFindingAggRows = openFindingAggByProfile.get(slaFingerprint(slaMap)) ?? [];
 
     // Merge catalog mappings with database overrides.
     const ruleMap = new Map<string, EffectiveControlRule>();
@@ -560,9 +638,9 @@ async function evaluateScorecards(
       ...[...customControls.keys()].sort(),
     ];
 
-    const fwOpenFindingIds = new Set<string>();
-    const fwBreachedFindingIds = new Set<string>();
-    const fwAtRiskFindingIds = new Set<string>();
+    // Track distinct matched open-finding (source, rule_id, severity) buckets across controls so
+    // framework-level totals count each matching finding exactly once.
+    const fwMatchedOpenBuckets = new Map<string, OpenFindingSlaAggRow>();
 
     const controls = allControlIds.map((controlId) => {
       const spec = controlSpecs.get(controlId);
@@ -581,29 +659,34 @@ async function evaluateScorecards(
       let slaAtRisk = 0;
       const bySeverity = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
 
-      for (const finding of findingRows) {
+      for (const agg of nonOpenFindingRows) {
         const hit = rules.some(
           (rule) =>
-            (rule.finding_source === null || rule.finding_source === finding.source) &&
-            matchesPrefix(finding.rule_id, rule.rule_prefix)
+            (rule.finding_source === null || rule.finding_source === agg.source) &&
+            matchesPrefix(agg.rule_id, rule.rule_prefix)
         );
         if (!hit) continue;
-        if (finding.status === 'accepted_risk') {
-          acceptedRiskFindings += 1;
-        } else if (finding.status === 'fixed' || finding.status === 'false_positive') {
-          resolvedFindings += 1;
+        if (agg.status === 'accepted_risk') {
+          acceptedRiskFindings += agg.n;
         } else {
-          openFindings += 1;
-          bySeverity[finding.severity] += 1;
-          fwOpenFindingIds.add(finding.id);
-          const sla = evaluateFindingSla(finding.first_seen_at, finding.severity, asOf, slaMap);
-          if (sla.breached) {
-            slaBreaches += 1;
-            fwBreachedFindingIds.add(finding.id);
-          } else if (sla.atRisk) {
-            slaAtRisk += 1;
-            fwAtRiskFindingIds.add(finding.id);
-          }
+          resolvedFindings += agg.n;
+        }
+      }
+
+      for (const agg of openFindingAggRows) {
+        const hit = rules.some(
+          (rule) =>
+            (rule.finding_source === null || rule.finding_source === agg.source) &&
+            matchesPrefix(agg.rule_id, rule.rule_prefix)
+        );
+        if (!hit) continue;
+        openFindings += agg.open_count;
+        bySeverity[agg.severity] += agg.open_count;
+        slaBreaches += agg.breached_count;
+        slaAtRisk += agg.at_risk_count;
+        const bucketKey = `${agg.source}\0${agg.rule_id}\0${agg.severity}`;
+        if (!fwMatchedOpenBuckets.has(bucketKey)) {
+          fwMatchedOpenBuckets.set(bucketKey, agg);
         }
       }
 
@@ -624,9 +707,9 @@ async function evaluateScorecards(
               check.engine === 'host_cis' ||
               check.engine === 'trivy_config');
           if (!matchesRule && !matchesEngine) continue;
-          if (check.status === 'pass') posturePassed += 1;
-          else if (check.status === 'fail') postureFailed += 1;
-          else if (check.status === 'warn' || check.status === 'error') postureWarned += 1;
+          if (check.status === 'pass') posturePassed += check.n;
+          else if (check.status === 'fail') postureFailed += check.n;
+          else if (check.status === 'warn' || check.status === 'error') postureWarned += check.n;
         }
       }
 
@@ -732,6 +815,15 @@ async function evaluateScorecards(
     const readinessPct =
       controls.length === 0 ? 0 : Math.round((passCount / controls.length) * 1000) / 10;
 
+    let fwOpenCount = 0;
+    let fwBreachedCount = 0;
+    let fwAtRiskCount = 0;
+    for (const bucket of fwMatchedOpenBuckets.values()) {
+      fwOpenCount += bucket.open_count;
+      fwBreachedCount += bucket.breached_count;
+      fwAtRiskCount += bucket.at_risk_count;
+    }
+
     return frameworkScorecardSchema.parse({
       framework,
       name: catalog.name,
@@ -744,9 +836,9 @@ async function evaluateScorecards(
       warn_controls: warnCount,
       not_run_controls: notRunCount,
       readiness_pct: readinessPct,
-      open_findings: fwOpenFindingIds.size,
-      sla_breaches: fwBreachedFindingIds.size,
-      sla_at_risk: fwAtRiskFindingIds.size,
+      open_findings: fwOpenCount,
+      sla_breaches: fwBreachedCount,
+      sla_at_risk: fwAtRiskCount,
       milestones: catalog.milestones ?? [],
       controls,
     });

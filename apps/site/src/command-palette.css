@@ -1,0 +1,442 @@
+/* Global Cmd+K / Ctrl+K Command Palette, Keyboard Shortcuts Help, and session paper preview.
+   Consumes exclusively canonical CSS custom properties from brand.css and theme.css. */
+
+dialog:has(.cmdp) {
+  width: min(38rem, calc(100vw - 2rem));
+}
+
+.cmdp {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.cmdp-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.cmdp-search-icon {
+  position: absolute;
+  left: var(--space-3);
+  color: var(--label);
+  pointer-events: none;
+}
+
+.cmdp-input {
+  padding-left: calc(var(--space-8) + var(--unit));
+}
+
+.cmdp-results {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  max-height: 54dvh;
+  overflow-y: auto;
+  padding: var(--unit);
+  overscroll-behavior: contain;
+  scroll-padding: var(--space-2);
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+
+.cmdp-results:is(:hover, :focus-within) {
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+.cmdp-listbox-root {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.cmdp-section {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cmdp-listbox {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cmdp-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: max(36px, var(--control-height));
+  padding: 6px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--control-radius);
+  color: var(--ink);
+  font: 500 13px/1.4 var(--face-body);
+  cursor: pointer;
+  transition:
+    background-color var(--hover) var(--ease),
+    border-color var(--hover) var(--ease),
+    color var(--hover) var(--ease);
+}
+
+.cmdp-option:hover,
+.cmdp-option:focus-visible,
+.cmdp-option[aria-selected='true'] {
+  background: var(--surface-sunken);
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+.cmdp-option:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.cmdp-option-main {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  flex: 1;
+}
+
+.cmdp-option-main svg {
+  flex: none;
+  color: var(--ink-muted);
+}
+
+.cmdp-option:is(:hover, :focus-visible, [aria-selected='true']) .cmdp-option-main svg {
+  color: var(--ink);
+}
+
+.cmdp-option-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.cmdp-option-label {
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.cmdp-option-hint {
+  color: var(--ink-muted);
+  font: 400 12px/1.35 var(--face-body);
+  overflow-wrap: anywhere;
+}
+
+.cmdp-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--mark-radius);
+  background: var(--page);
+  color: var(--ink-muted);
+  font: 500 11px/1 var(--face-data);
+  white-space: nowrap;
+}
+
+.cmdp-pages {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.cmdp-page-link {
+  justify-content: space-between;
+  gap: var(--space-3);
+  border: 1px solid transparent;
+}
+
+.cmdp-page-link[aria-selected='true'] {
+  background: var(--surface-sunken);
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+.cmdp-page-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.cmdp-page-path {
+  flex: none;
+  color: var(--label);
+  font: 500 11px/1.3 var(--face-data);
+  white-space: nowrap;
+}
+
+.cmdp-page-link:is(:hover, :focus-visible, [aria-current='page'], [aria-selected='true'])
+  .cmdp-page-path {
+  color: var(--ink-muted);
+}
+
+.cmdp-empty {
+  padding: var(--space-4) var(--space-2);
+  color: var(--ink-muted);
+  font: 400 14px/1.5 var(--face-body);
+}
+
+.cmdp-hints {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--line);
+  color: var(--label);
+  font: 400 12px/1.4 var(--face-body);
+}
+
+.cmdp-hint-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Keyboard shortcuts help dialog */
+.cmdp-shortcuts-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: var(--control-radius);
+  overflow: hidden;
+}
+
+.cmdp-shortcut-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--line);
+  background: var(--page);
+  font: 400 13px/1.45 var(--face-body);
+}
+
+.cmdp-shortcut-row:last-child {
+  border-bottom: 0;
+}
+
+.cmdp-shortcut-row dt {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.cmdp-shortcut-row dd {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--unit);
+  margin: 0;
+}
+
+.cmdp-shortcuts-foot {
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* Masthead trigger polish using canonical tokens */
+.desk-finder {
+  transition:
+    background-color var(--hover) var(--ease),
+    border-color var(--hover) var(--ease),
+    color var(--hover) var(--ease);
+}
+
+.desk-finder kbd {
+  background: var(--surface);
+}
+
+/* Session-scoped warm paper preview toggled from the Command Palette.
+   Uses only canonical --paper-* tokens from brand.css with verified AA/AAA contrast. */
+.desk-shell[data-appearance='light'] {
+  color-scheme: light;
+  --ink-0: var(--paper-0);
+  --ink-1: var(--paper-1);
+  --ink-2: var(--paper-2);
+  --ink-3: var(--paper-2);
+  --ink-4: var(--paper-fg-3);
+  --ink-fg: var(--paper-fg);
+  --ink-fg-2: var(--paper-fg-2);
+  --ink-fg-3: var(--paper-fg-2);
+  --page: var(--paper-0);
+  --surface: var(--paper-1);
+  --surface-sunken: var(--paper-2);
+  --rail: var(--paper-1);
+  --line: var(--paper-2);
+  --line-strong: var(--paper-fg-3);
+  --ink: var(--paper-fg);
+  --ink-muted: var(--paper-fg-2);
+  --label: var(--paper-fg-2);
+  --active-fill: var(--paper-2);
+  --active-icon: var(--paper-fg);
+  --avatar-ink: var(--paper-0);
+  --avatar-fill: var(--paper-fg-2);
+  --accent: var(--paper-fg);
+  --accent-ink: var(--paper-0);
+  --accent-soft: var(--paper-2);
+  --focus: var(--paper-fg);
+  --signal: var(--paper-signal);
+  --signal-hover: var(--paper-signal-hover);
+  --signal-ink: var(--paper-0);
+  --status-go: var(--paper-status-go);
+  --status-warn: var(--paper-status-warn);
+  --status-stop: var(--paper-status-stop);
+  --danger: var(--paper-status-stop);
+  --danger-ink: var(--paper-0);
+  --success-ink: var(--paper-status-go);
+  --desk-canvas: var(--paper-0);
+  --desk-panel: var(--paper-1);
+  --desk-hover: var(--paper-2);
+  --desk-rail: var(--paper-1);
+  --desk-line: var(--paper-2);
+  --desk-body: var(--paper-fg-2);
+  --desk-label: var(--paper-fg-2);
+  --desk-medium: var(--paper-fg-2);
+  --desk-low: var(--paper-fg-2);
+  --desk-info: var(--paper-fg-2);
+  --desk-opened: var(--paper-opened);
+  --desk-closed: var(--paper-closed);
+  --mark-critical: var(--paper-status-stop);
+  --mark-high: var(--paper-status-warn);
+  --mark-medium: var(--paper-fg-2);
+  --mark-low: var(--paper-fg-2);
+  --mark-info: var(--paper-fg-2);
+  --mark-queued: var(--paper-fg-2);
+  --mark-claimed: var(--paper-status-go);
+  --mark-done: var(--paper-status-go);
+  --mark-failed: var(--paper-status-stop);
+  background: var(--paper-0);
+  color: var(--paper-fg);
+}
+
+.desk-shell[data-appearance='light'] .panoptes-brand-link,
+.desk-shell[data-appearance='light'] .panoptes-brand-name,
+.desk-shell[data-appearance='light'] .panoptes-instance-tag,
+.desk-shell[data-appearance='light'] .press[data-variant='secondary'],
+.desk-shell[data-appearance='light'] .press[data-variant='quiet'] {
+  color: var(--paper-fg);
+}
+
+.desk-shell[data-appearance='light'] .desk-finder,
+.desk-shell[data-appearance='light'] .desk-field,
+.desk-shell[data-appearance='light']
+  :where(
+    input:not([type='checkbox'], [type='range'], [type='radio'], [type='file']),
+    select,
+    textarea
+  ).border-line-strong {
+  background: var(--paper-0);
+  border-color: var(--paper-fg-3);
+  color: var(--paper-fg);
+}
+
+.desk-shell[data-appearance='light'] .desk-table thead {
+  background: var(--paper-2);
+}
+
+.desk-shell[data-appearance='light'] .parity-pill,
+.desk-shell[data-appearance='light'] .status-tag {
+  background: var(--paper-1);
+  border-color: var(--paper-fg-3);
+  color: var(--paper-fg);
+}
+
+.desk-shell[data-appearance='light'] .parity-pill[data-tone='go'] {
+  color: var(--paper-status-go);
+  border-color: var(--paper-status-go);
+}
+
+.desk-shell[data-appearance='light'] .parity-pill[data-tone='warn'] {
+  color: var(--paper-status-warn);
+  border-color: var(--paper-status-warn);
+}
+
+.desk-shell[data-appearance='light'] .parity-pill[data-tone='stop'] {
+  color: var(--paper-status-stop);
+  border-color: var(--paper-status-stop);
+}
+
+.desk-shell[data-appearance='light'] .parity-pill[data-tone='signal'] {
+  color: var(--paper-signal);
+  border-color: var(--paper-signal);
+}
+
+.desk-shell[data-appearance='light'] .parity-kpi dd {
+  color: var(--paper-fg);
+}
+
+.desk-shell[data-appearance='light'] .page-chips > li {
+  border-color: var(--paper-fg-3);
+  color: var(--paper-fg-2);
+}
+
+.desk-shell[data-appearance='light'] .parity-segments {
+  background: var(--paper-1);
+  border-color: var(--paper-2);
+}
+
+.desk-shell[data-appearance='light'] .parity-segments button[aria-pressed='true'] {
+  background: var(--paper-fg);
+  color: var(--paper-0);
+}
+
+.desk-shell[data-appearance='light'] .pqc-milestone,
+.desk-shell[data-appearance='light'] .mitre-tactic,
+.desk-shell[data-appearance='light'] .stride-card,
+.desk-shell[data-appearance='light'] .parity-pre {
+  background: var(--paper-0);
+  color: var(--paper-fg);
+}
+
+.desk-shell[data-appearance='light'] .press[data-variant='secondary']:enabled:hover,
+.desk-shell[data-appearance='light'] .press[data-variant='quiet']:enabled:hover {
+  background: var(--paper-2);
+  border-color: var(--paper-fg-2);
+}
+
+.desk-shell[data-appearance='light'] .nav-hint {
+  background: var(--paper-0);
+  border-color: var(--paper-fg-3);
+  color: var(--paper-fg);
+}
+
+@media (pointer: coarse), (max-width: 640px) {
+  .cmdp-option,
+  .cmdp-page-link {
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 479.98px) {
+  .cmdp-page-path {
+    display: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .cmdp-option[aria-selected='true'],
+  .cmdp-option:focus-visible,
+  .cmdp-page-link[aria-selected='true'],
+  .cmdp-page-link:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  .cmdp-kbd {
+    border-color: CanvasText;
+    color: CanvasText;
+  }
+}

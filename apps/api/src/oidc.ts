@@ -15,7 +15,16 @@ import {
 } from 'node:crypto';
 import type { LookupAddress } from 'node:dns';
 import { lookup } from 'node:dns/promises';
-import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+} from 'node:fs';
 import { request as httpsRequest } from 'node:https';
 import { BlockList, isIP, type LookupFunction } from 'node:net';
 import path from 'node:path';
@@ -301,31 +310,70 @@ function validatePublicRedirectOrigin(publicUrl: string, allowInsecureLoopback: 
   return parsed.origin;
 }
 
-/** Reads an OIDC client secret from an owner-only absolute file without following symlinks. */
-export function readOidcSecretFile(filePath: string): string {
+const K8S_DATA_LINK_PATTERN = /^\.\.data\/([^/\\\0]+)$/;
+const K8S_DATA_DIR_PATTERN = /^\.\.[A-Za-z0-9._-]+$/;
+
+/**
+ * Opens a secret file without following arbitrary symlinks, while allowing Kubernetes
+ * Secret projected volume same-directory `..data/<key>` symlinks and mode 0400/0440
+ * (rejecting world-readable and group-writable permissions).
+ */
+export function readSecretFileBytesSync(
+  filePath: string,
+  maxBytes: number,
+  envName: string
+): Buffer {
   if (!filePath || filePath.includes('\0') || !path.isAbsolute(filePath)) {
-    throw new Error('PANOPTES_OIDC_CLIENT_SECRET_FILE must be an absolute path.');
+    throw new Error(`${envName} must be an absolute path.`);
   }
   let fd: number | undefined;
   try {
-    fd = openSync(filePath, constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      fd = openSync(filePath, constants.O_RDONLY | constants.O_NOFOLLOW);
+    } catch (openError) {
+      const code = (openError as NodeJS.ErrnoException | undefined)?.code;
+      if (code !== 'ELOOP' && code !== 'EMLINK') throw openError;
+      const linkStat = lstatSync(filePath);
+      if (!linkStat.isSymbolicLink()) throw openError;
+      const linkTarget = readlinkSync(filePath);
+      const match = K8S_DATA_LINK_PATTERN.exec(linkTarget);
+      const keyName = match?.[1];
+      if (!keyName || keyName === '.' || keyName === '..') throw openError;
+      const dir = path.dirname(filePath);
+      const dataLink = path.join(dir, '..data');
+      const dataStat = lstatSync(dataLink);
+      let targetDir: string;
+      if (dataStat.isSymbolicLink()) {
+        const dataTarget = readlinkSync(dataLink);
+        if (dataTarget === '..' || !K8S_DATA_DIR_PATTERN.test(dataTarget)) throw openError;
+        targetDir = path.join(dir, dataTarget);
+      } else if (dataStat.isDirectory()) {
+        targetDir = dataLink;
+      } else {
+        throw openError;
+      }
+      const candidate = path.join(targetDir, keyName);
+      const realDir = realpathSync(dir);
+      const realCandidate = realpathSync(candidate);
+      const rel = path.relative(realDir, realCandidate);
+      if (path.isAbsolute(rel) || rel === '' || rel === '..' || rel.startsWith('..' + path.sep)) {
+        throw openError;
+      }
+      fd = openSync(candidate, constants.O_RDONLY | constants.O_NOFOLLOW);
+    }
     const stats = fstatSync(fd);
-    if (!stats.isFile() || stats.size === 0 || stats.size > MAX_SECRET_FILE_BYTES) {
-      throw new Error('PANOPTES_OIDC_CLIENT_SECRET_FILE must be a non-empty regular file.');
+    if (!stats.isFile() || stats.size === 0 || stats.size > maxBytes) {
+      throw new Error(`${envName} must be a non-empty regular file.`);
     }
-    if (process.platform !== 'win32' && (stats.mode & 0o077) !== 0) {
-      throw new Error('PANOPTES_OIDC_CLIENT_SECRET_FILE must have owner-only permissions (0400).');
+    if (process.platform !== 'win32' && (stats.mode & 0o027) !== 0) {
+      throw new Error(`${envName} must have restricted permissions (0400 or 0440).`);
     }
-    const raw = readFileSync(fd, 'utf8').replace(/\r?\n$/, '');
-    if (raw.length === 0 || raw.length > 2048 || /[\r\n\0]/.test(raw)) {
-      throw new Error('PANOPTES_OIDC_CLIENT_SECRET_FILE contains an invalid secret value.');
-    }
-    return raw;
+    return readFileSync(fd);
   } catch (error) {
-    if (error instanceof Error && error.message.startsWith('PANOPTES_OIDC_CLIENT_SECRET_FILE')) {
+    if (error instanceof Error && error.message.startsWith(envName)) {
       throw error;
     }
-    throw new Error('PANOPTES_OIDC_CLIENT_SECRET_FILE could not be read.', { cause: error });
+    throw new Error(`${envName} could not be read.`, { cause: error });
   } finally {
     if (fd !== undefined) {
       try {
@@ -335,6 +383,21 @@ export function readOidcSecretFile(filePath: string): string {
       }
     }
   }
+}
+
+/** Reads an OIDC client secret from a restricted (0400/0440) absolute file without following arbitrary symlinks. */
+export function readOidcSecretFile(filePath: string): string {
+  const raw = readSecretFileBytesSync(
+    filePath,
+    MAX_SECRET_FILE_BYTES,
+    'PANOPTES_OIDC_CLIENT_SECRET_FILE'
+  )
+    .toString('utf8')
+    .replace(/\r?\n$/, '');
+  if (raw.length === 0 || raw.length > 2048 || /[\r\n\0]/.test(raw)) {
+    throw new Error('PANOPTES_OIDC_CLIENT_SECRET_FILE contains an invalid secret value.');
+  }
+  return raw;
 }
 
 async function defaultResolveHost(hostname: string): Promise<readonly string[]> {
@@ -1071,7 +1134,7 @@ export function readOidcConfig(
       if (!audList || !audList.includes(clientId)) {
         return { refused: 'claim_aud' };
       }
-      if (audList.length > 1 && claims.azp !== clientId) {
+      if ((audList.length > 1 || claims.azp !== undefined) && claims.azp !== clientId) {
         return { refused: 'claim_azp' };
       }
 

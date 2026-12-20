@@ -29,7 +29,7 @@
   border-radius: var(--panel-radius);
   padding: clamp(16px, 2cqi, 24px);
   background: var(--surface);
-  box-shadow: inset 0 1px rgb(255 255 255 / 3%);
+  box-shadow: inset 0 1px color-mix(in srgb, var(--ink-fg) 3%, transparent);
 }
 .intake-section-title,
 .intake-section-title h2,
@@ -152,7 +152,12 @@
   border: 1px dashed color-mix(in srgb, var(--label) 60%, var(--line));
   border-radius: var(--control-radius);
   background:
-    radial-gradient(circle at 16px 50%, rgb(255 107 53 / 8%), transparent 110px), var(--rail);
+    radial-gradient(
+      circle at 16px 50%,
+      color-mix(in srgb, var(--signal) 8%, transparent),
+      transparent 110px
+    ),
+    var(--rail);
   transition:
     background var(--hover) var(--ease),
     border-color var(--hover) var(--ease);

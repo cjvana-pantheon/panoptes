@@ -20,7 +20,7 @@ Select a row to read its details. Use the Up and Down arrow keys to move between
 
 **Assign to me** claims an unassigned finding or case for your account, as **Claim** does in [My work](workflow.md). The list then loads again. If the owner changed first, the desk says so and offers **Refresh owner**. Alerts have no owner.
 
-The strip under the list counts open items, items in **Act now**, overdue items, workspaces that have reported and current feeds. It also gives the UTC time of the list. A token with `read` gets the same list from `rundown.list`. Its `path` field is reserved for attack paths and is always empty today.
+The strip under the list counts open items, items in **Act now**, overdue items, workspaces that have reported and current feeds. It also gives the UTC time of the list. A token with `read` gets the same list from `rundown.list`. Its `path` field lists linked attack-path hops when an item participates in an open chain (or is empty when no chain connects to it).
 
 ## Read Trends
 

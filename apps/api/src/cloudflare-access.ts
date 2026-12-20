@@ -15,6 +15,8 @@ export interface AccessIdentity {
   subject: string;
   expiresAt: Date;
   issuedAt: Date;
+  /** False when the upstream assertion omitted `iat` (e.g. AWS ALB OIDC JWTs). Defaults to true. */
+  hasIssuedAt?: boolean | undefined;
 }
 
 // Why an assertion was refused, for the operator's audit row and request log only. Every code

@@ -46,6 +46,14 @@ import { isExtendedEcosystem, osvTargetFor } from '../intel/range.js';
 import { parserFor } from '../inventory/parse.js';
 import type { JobHandler } from '../loop.js';
 import { readPayload } from '../payload.js';
+import {
+  MAX_LOCKFILE_BYTES,
+  type PullBaseInventoryItem,
+  type PullChangedFileInput,
+  detectLockfileKind,
+  reconstructBeforeFromPatch,
+  scanPullIntentDrift,
+} from '../supply/intent-drift.js';
 import type { GithubReader } from './client.js';
 import { addedLines } from './diff.js';
 import {
@@ -54,6 +62,7 @@ import {
   listOpenPulls,
   pullFiles,
   readBlob,
+  readFileAtRef,
   reviewerComments,
 } from './github.js';
 
@@ -122,6 +131,18 @@ export interface PullsConfig {
   }>;
   /** The reviewer whose comments pulls.get shows beside the findings. */
   reviewerLogin?: string;
+  /**
+   * Offline deterministic supply-chain intent-drift pass over modified lockfiles and GitHub
+   * Actions workflows. Enabled by default; pass false to disable or an options object to supply
+   * enterprise allowlists.
+   */
+  intentDrift?:
+    | boolean
+    | {
+        allowedRegistryHosts?: readonly string[];
+        trustedActionOwners?: readonly string[];
+        typosquatAllowlist?: readonly string[];
+      };
   maxPulls?: number;
   maxFiles?: number;
   maxBytes?: number;
@@ -134,6 +155,46 @@ export const PULL_BYTES_MAX = 50 * 1024 * 1024;
 /** The most findings one pull request's scan files; past it the scan closes nothing. */
 export const PULL_FINDINGS_MAX = 500;
 const FIELD_TEXT_MAX = 10_000;
+const JSON_FIELD_TEXT_MAX = 4_000;
+const JSON_KEY_TEXT_MAX = 300;
+const JSON_SANITIZE_MAX_DEPTH = 16;
+const JSON_OBJECT_SAFE_CHARS = 90_000;
+
+function sanitizeJsonValue(
+  value: unknown,
+  depth: number,
+  stringMax = JSON_FIELD_TEXT_MAX
+): unknown {
+  if (value === null || typeof value === 'boolean') return value;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'string') return cutText(value, stringMax);
+  if (depth >= JSON_SANITIZE_MAX_DEPTH) return null;
+  if (Array.isArray(value)) {
+    return value.slice(0, 200).map((item) => sanitizeJsonValue(item, depth + 1, stringMax));
+  }
+  if (typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    let count = 0;
+    for (const [rawKey, rawItem] of Object.entries(value as Record<string, unknown>)) {
+      if (count >= 200) break;
+      if (rawKey === '__proto__' || rawKey === 'constructor' || rawKey === 'prototype') continue;
+      if (rawItem === undefined) continue;
+      out[cutText(rawKey, JSON_KEY_TEXT_MAX)] = sanitizeJsonValue(rawItem, depth + 1, stringMax);
+      count += 1;
+    }
+    return out;
+  }
+  return null;
+}
+
+function sanitizeJsonRecord(record: Record<string, unknown>): Record<string, unknown> {
+  const cleaned = sanitizeJsonValue(record, 0, JSON_FIELD_TEXT_MAX) as Record<string, unknown>;
+  if (JSON.stringify(cleaned).length <= JSON_OBJECT_SAFE_CHARS) return cleaned;
+  // Compact fallback when an untrusted payload is unusually large so jsonObjectSchema never rejects it.
+  const compact = sanitizeJsonValue(record, 0, 200) as Record<string, unknown>;
+  if (JSON.stringify(compact).length <= JSON_OBJECT_SAFE_CHARS) return compact;
+  return { truncated: true };
+}
 
 /** The checks a pull request's changed files alone would misjudge: they read the whole tree. */
 export const WHOLE_TREE_CHECKS: ReadonlySet<CheckId> = new Set<CheckId>([
@@ -397,6 +458,7 @@ async function scanPull(
     // The changed files' new contents, as plain files.
     const written: string[] = [];
     const texts = new Map<string, string>();
+    const previousPaths = new Map<string, string>();
     const counts = {
       files_changed: listed.files.length,
       files_read: 0,
@@ -405,43 +467,55 @@ async function scanPull(
     };
     let bytes = 0;
     let truncated = listed.truncated;
+    let intentDriftIncomplete = listed.truncated;
     let retry = false;
     for (const file of listed.files) {
-      if (file.status === 'removed' || file.blobSha === null) continue;
+      if (file.status === 'renamed' && file.previousPath !== null) {
+        previousPaths.set(file.path, file.previousPath);
+      }
+      if (file.status === 'removed') continue;
+      const isLockfile = detectLockfileKind(file.path) !== null;
+      if (file.blobSha === null) {
+        if (isLockfile) intentDriftIncomplete = true;
+        continue;
+      }
       if (skipReason({ path: file.path, size: 0, oid: file.blobSha }) !== undefined) {
         counts.files_skipped += 1;
         continue;
       }
-      if (written.length >= maxFiles || bytes >= maxBytes) {
+      if (counts.files_read >= maxFiles || bytes >= maxBytes) {
         truncated = true;
+        if (isLockfile) intentDriftIncomplete = true;
         continue;
       }
       if (retry) {
         counts.blobs_not_read += 1;
+        if (isLockfile) intentDriftIncomplete = true;
         continue;
       }
-      const blob = await readBlob(
-        config.github,
-        slug,
-        file.blobSha,
-        SCAN_FILE_MAX_BYTES,
-        ctx.signal
-      );
+      const blobMaxBytes = isLockfile ? MAX_LOCKFILE_BYTES : SCAN_FILE_MAX_BYTES;
+      const blob = await readBlob(config.github, slug, file.blobSha, blobMaxBytes, ctx.signal);
       if (!blob.ok) {
-        if (blob.class === 'too_large') counts.files_skipped += 1;
-        else {
+        if (blob.class === 'too_large') {
+          counts.files_skipped += 1;
+          if (isLockfile) intentDriftIncomplete = true;
+        } else {
           counts.blobs_not_read += 1;
+          if (isLockfile) intentDriftIncomplete = true;
           if (blob.class === 'rate_limited') retry = true;
         }
         continue;
       }
       bytes += blob.bytes.byteLength;
-      const target = path.join(tree, file.path);
-      await mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
-      await writeFile(target, blob.bytes, { mode: 0o600 });
-      written.push(file.path);
       texts.set(file.path, blob.bytes.toString('utf8'));
       counts.files_read += 1;
+      // Keep oversized (>2 MB) lockfiles out of the code-scan tree so code engines are not bloated.
+      if (blob.bytes.byteLength <= SCAN_FILE_MAX_BYTES) {
+        const target = path.join(tree, file.path);
+        await mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+        await writeFile(target, blob.bytes, { mode: 0o600 });
+        written.push(file.path);
+      }
     }
     await writeFile(
       path.join(tree, OPENGREP_IGNORE_FILE),
@@ -509,10 +583,17 @@ async function scanPull(
     });
 
     // 3. Added and bumped dependencies.
-    const dependencies = await changedDependencies(ctx.db, repo, pull, texts);
+    const baseWatched = repo.branches.includes(pull.baseRef);
+    const { changed: dependencies, baseInventory } = await changedDependencies(
+      ctx.db,
+      repo,
+      pull,
+      texts,
+      previousPaths
+    );
     const deps = {
       dependencies_changed: dependencies.length,
-      base_watched: repo.branches.includes(pull.baseRef) ? 1 : 0,
+      base_watched: baseWatched ? 1 : 0,
     };
     let advisoryCount = 0;
     let osvNotRun = 0;
@@ -598,6 +679,96 @@ async function scanPull(
       }
     }
 
+    // 3b. Deterministic offline supply-chain intent-drift pass over changed lockfiles & workflows.
+    let intentDriftCount = 0;
+    if (config.intentDrift !== false) {
+      const driftFiles: PullChangedFileInput[] = [];
+      for (const file of listed.files) {
+        if (file.status === 'removed' || detectLockfileKind(file.path) === null) continue;
+        const afterText = texts.get(file.path);
+        if (afterText === undefined) continue;
+
+        let beforeText: string | null = null;
+        if (file.status === 'added') {
+          beforeText = '';
+        } else if (file.patch !== null) {
+          beforeText = reconstructBeforeFromPatch(afterText, file.patch);
+        }
+
+        if (beforeText === null && pull.baseSha !== null && !retry) {
+          const basePath =
+            file.status === 'renamed' && file.previousPath !== null ? file.previousPath : file.path;
+          const baseRead = await readFileAtRef(
+            config.github,
+            slug,
+            basePath,
+            pull.baseSha,
+            MAX_LOCKFILE_BYTES,
+            ctx.signal
+          );
+          if (baseRead.ok) {
+            beforeText = baseRead.bytes.toString('utf8');
+          } else {
+            intentDriftIncomplete = true;
+            if (baseRead.class === 'rate_limited') retry = true;
+          }
+        }
+
+        driftFiles.push({
+          path: file.path,
+          ...(file.previousPath === null ? {} : { previousPath: file.previousPath }),
+          status: file.status,
+          patch: file.patch,
+          afterText,
+          ...(beforeText === null ? {} : { beforeText }),
+        });
+      }
+      if (driftFiles.length > 0) {
+        const driftOpts = typeof config.intentDrift === 'object' ? config.intentDrift : undefined;
+        const driftReport = scanPullIntentDrift({
+          files: driftFiles,
+          baseInventory,
+          baseWatched,
+          ...(driftOpts?.allowedRegistryHosts === undefined
+            ? {}
+            : { allowedRegistryHosts: driftOpts.allowedRegistryHosts }),
+          ...(driftOpts?.trustedActionOwners === undefined
+            ? {}
+            : { trustedActionOwners: driftOpts.trustedActionOwners }),
+          ...(driftOpts?.typosquatAllowlist === undefined
+            ? {}
+            : { typosquatAllowlist: driftOpts.typosquatAllowlist }),
+        });
+        if (driftReport.incomplete) intentDriftIncomplete = true;
+        for (const finding of driftReport.findings) {
+          intentDriftCount += 1;
+          const safePkg = cutText(finding.package, 300);
+          const safeFile = cutText(finding.file, 1_000);
+          reports.push({
+            source: 'scanner',
+            rule_id: `supply:${finding.ruleId}`,
+            title: cutText(finding.title, 500),
+            severity: finding.severity,
+            anchor: cutText(finding.anchor, 2_000),
+            path: safeFile,
+            location: sanitizeJsonRecord({
+              ecosystem: finding.ecosystem,
+              package: safePkg,
+              files: [safeFile],
+              ...(finding.line === null ? {} : { line: finding.line }),
+              pull: pull.number,
+            }),
+            evidence: sanitizeJsonRecord({
+              ...finding.evidence,
+              cwes: [...finding.cwes],
+            }),
+            description: cutText(finding.description, FIELD_TEXT_MAX),
+            remediation: cutText(finding.remediation, FIELD_TEXT_MAX),
+          });
+        }
+      }
+    }
+
     // 4. File on the pull request's own asset, parented to repo:<name>, and close gone findings.
     const enginesOk =
       ['ok', 'not_configured'].includes(scanned.outcomes.opengrep) &&
@@ -616,7 +787,10 @@ async function scanPull(
       for (const report of reports) {
         const workspace =
           report.path === undefined ? null : matchWorkspace(report.path, workspaces);
-        const location = workspace === null ? report.location : { ...report.location, workspace };
+        const location = sanitizeJsonRecord(
+          workspace === null ? report.location : { ...report.location, workspace }
+        );
+        const evidence = sanitizeJsonRecord(report.evidence);
         const outcome = await fileFinding(
           tx,
           at,
@@ -628,7 +802,7 @@ async function scanPull(
             severity: report.severity,
             anchor: cutText(report.anchor, 2_000),
             location,
-            evidence: report.evidence,
+            evidence,
             description: cutText(report.description, FIELD_TEXT_MAX),
             remediation: cutText(report.remediation, FIELD_TEXT_MAX),
             ref,
@@ -656,6 +830,9 @@ async function scanPull(
             }
             if (ruleId.startsWith('gitleaks:')) return scanned.outcomes.gitleaks === 'ok';
             if (ruleId.startsWith('panoptes:')) return true;
+            if (ruleId.startsWith('supply:intent-drift-')) {
+              return config.intentDrift !== false && !intentDriftIncomplete;
+            }
             if (ruleId.startsWith('supply:')) return config.checkSupply !== undefined;
             return false;
           }
@@ -697,6 +874,8 @@ async function scanPull(
         osv_not_run: osvNotRun,
         registry_reads: registryReads,
         registry_not_run: registryNotRun,
+        intent_drift_findings: intentDriftCount,
+        intent_drift_incomplete: intentDriftIncomplete ? 1 : 0,
         findings_capped: capped ? 1 : 0,
         findings: reports.length,
       };
@@ -722,9 +901,11 @@ async function changedDependencies(
   db: Sql,
   repo: { id: string; branches: string[] },
   pull: PullSummary,
-  texts: ReadonlyMap<string, string>
-): Promise<ChangedDependency[]> {
+  texts: ReadonlyMap<string, string>,
+  previousPaths?: ReadonlyMap<string, string>
+): Promise<{ changed: ChangedDependency[]; baseInventory: PullBaseInventoryItem[] }> {
   const changed: ChangedDependency[] = [];
+  const baseInventory: PullBaseInventoryItem[] = [];
   for (const [file, text] of texts) {
     const parser = parserFor(file);
     if (parser === undefined) continue;
@@ -734,12 +915,21 @@ async function changedDependencies(
     } catch {
       continue;
     }
+    const lookupPath = previousPaths?.get(file) ?? file;
     const base = repo.branches.includes(pull.baseRef)
       ? await db<{ ecosystem: string; package: string; version: string }[]>`
           select ecosystem, package, version from inventory_items
-          where repo_id = ${repo.id} and branch = ${pull.baseRef} and source_path = ${file}
+          where repo_id = ${repo.id} and branch = ${pull.baseRef} and source_path = ${lookupPath}
             and kind in ('dependency', 'action')`
       : [];
+    for (const row of base) {
+      baseInventory.push({
+        ecosystem: row.ecosystem,
+        package: row.package,
+        version: row.version,
+        sourcePath: lookupPath,
+      });
+    }
     const had = new Set(
       base.map((row) => JSON.stringify([row.ecosystem, row.package, row.version]))
     );
@@ -760,5 +950,5 @@ async function changedDependencies(
       });
     }
   }
-  return changed.slice(0, 2_000);
+  return { changed: changed.slice(0, 2_000), baseInventory };
 }

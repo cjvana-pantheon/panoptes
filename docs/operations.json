@@ -12213,7 +12213,7 @@
     {
       "name": "hosted.baselines_list",
       "title": "List hosted config baselines",
-      "description": "Lists declarative hosted configuration baselines (Supabase Auth, Netlify headers including Ops CSP, Cloudflare Access, Stripe webhooks and GitHub branch protection) together with each baseline latest drift check result. Expected objects and observed drift details are returned as untrusted text.",
+      "description": "Lists declarative hosted configuration baselines (Supabase Auth, Netlify headers and CSP, Cloudflare Access, Stripe webhooks and GitHub branch protection) together with each baseline latest drift check result. Expected objects and observed drift details are returned as untrusted text.",
       "scope": "read",
       "write": false,
       "account_only": false,

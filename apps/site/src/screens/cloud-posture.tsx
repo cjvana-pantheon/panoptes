@@ -5,6 +5,7 @@ import {
   ArrowClockwise,
   ArrowSquareOut,
   CloudCheck,
+  Copy,
   Play,
   Plus,
   ShieldCheck,
@@ -34,7 +35,13 @@ import {
   useApp,
 } from '../ui.js';
 import { useAction } from './workflow-ui.js';
-import { KpiStrip, StatusPill, type Tone, onSelectableRowKeyDown } from './parity-ui.js';
+import {
+  KpiStrip,
+  StatusPill,
+  type Tone,
+  copyTextSafely,
+  onSelectableRowKeyDown,
+} from './parity-ui.js';
 import {
   CLOUD_ENVIRONMENTS,
   CLOUD_EXPOSURES,
@@ -43,6 +50,7 @@ import {
   POSTURE_CHECK_ENGINES,
   POSTURE_CHECK_STATUSES,
   type CloudAccountItem,
+  type CloudResourceItem,
   type PostureCheckItem,
   cloudAccountsListSchema,
   cloudResourcesListSchema,
@@ -156,6 +164,65 @@ export function exposureTone(exposure: string): Tone {
   if (exposure === 'authenticated') return 'warn';
   if (exposure === 'private') return 'go';
   return 'neutral';
+}
+
+/** Builds a clean, ASCII-only executive Markdown summary of cloud, K8s, and host posture. */
+export function buildCloudPostureSummaryMarkdown(
+  accounts: readonly CloudAccountItem[],
+  resources: readonly CloudResourceItem[],
+  checks: readonly PostureCheckItem[],
+  generatedAtIso = new Date().toISOString()
+): string {
+  const summaries = summarizeCloudPostureByProvider(accounts, checks);
+  const evaluated = checks.filter(
+    (c) => c.status === 'pass' || c.status === 'fail' || c.status === 'warn' || c.status === 'error'
+  );
+  const passed = checks.filter((c) => c.status === 'pass').length;
+  const failing = checks.filter((c) => c.status === 'fail' || c.status === 'error');
+  const publicCount = resources.filter((r) => r.exposure === 'public').length;
+  const crownJewels = resources.filter((r) => r.crown_jewel).length;
+  const readiness =
+    evaluated.length > 0 ? `${Math.round((passed / evaluated.length) * 100)}%` : 'Not run';
+
+  const lines: string[] = [
+    '# Panoptes Cloud & K8s Posture Summary',
+    '',
+    `- Generated (UTC): ${generatedAtIso}`,
+    `- Posture score: ${readiness} (${passed} pass / ${failing.length} fail of ${evaluated.length} evaluated checks)`,
+    `- Configured targets: ${accounts.length}`,
+    `- Inventoried resources: ${resources.length} (${publicCount} public exposed, ${crownJewels} crown jewels)`,
+    '',
+    '## Provider Readiness',
+    '',
+  ];
+
+  for (const item of summaries) {
+    const meta = PROVIDER_META[item.provider];
+    const score = item.scorePct !== null ? `${item.scorePct}% pass` : 'Not run';
+    lines.push(
+      `- **${meta.name}**: ${score} (${item.accounts} targets, ${item.failed} fail, ${item.warned} warn)`
+    );
+  }
+  lines.push('');
+
+  if (failing.length > 0) {
+    lines.push('## Failing Posture Checks', '');
+    for (const check of failing.slice(0, 15)) {
+      lines.push(
+        `- **[${label(check.severity)}]** \`${check.check_id}\` (${check.engine}): ${check.title.text}`
+      );
+    }
+    if (failing.length > 15) {
+      lines.push(`- ... and ${failing.length - 15} additional failing checks`);
+    }
+    lines.push('');
+  }
+
+  lines.push(
+    '> Boundary notice: Agentless read-only CSPM, CWPP, KSPM, and authorized Host CIS summary. Unexecuted checks remain Not run.',
+    ''
+  );
+  return lines.join('\n');
 }
 
 function defaultRemediation(check: PostureCheckItem): string {
@@ -294,6 +361,19 @@ export function CloudPostureScreen(): ReactNode {
     checksLoad.reload();
   }
 
+  function copySummary(): void {
+    const markdown = buildCloudPostureSummaryMarkdown(accounts, resources, checks);
+    void copyTextSafely(markdown).then((outcome) => {
+      if (outcome === 'copied' || outcome === 'fallback') {
+        action.announce('Copied summary as Markdown.');
+      } else {
+        action.announce(
+          'Clipboard unavailable in this browser. Print this view for a paper export.'
+        );
+      }
+    });
+  }
+
   function clearCheckFilters(): void {
     setCheckEngine('');
     setCheckStatus('');
@@ -393,6 +473,10 @@ export function CloudPostureScreen(): ReactNode {
         >
           <ArrowClockwise size={16} aria-hidden="true" />
           Refresh
+        </Button>
+        <Button onClick={copySummary}>
+          <Copy size={16} aria-hidden="true" />
+          Copy summary (Markdown)
         </Button>
         {isAdmin ? (
           <>
@@ -1087,7 +1171,7 @@ export function CloudPostureScreen(): ReactNode {
             </select>
           </Field>
           {acctFormError ? (
-            <p className="text-xs text-stop" role="alert">
+            <p className="text-xs text-danger" role="alert">
               {acctFormError}
             </p>
           ) : null}

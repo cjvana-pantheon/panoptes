@@ -427,5 +427,34 @@ describe('inbox.ts multi-sink DB fan-out, deduplication & encryption', () => {
         select status, error_class from alert_sink_deliveries
         where dedup_key = 'test:webhook:bad-allowlist' and status <> 'queued'`;
       expect(failedRow).toEqual({ status: 'failed', error_class: 'invalid_allowlist' });
+
+      // Concurrent multi-replica cycles serialize via advisory lock and never double-deliver!
+      await db`
+        insert into alert_sink_deliveries (sink_id, subject_kind, dedup_key, status, attempts, delivered_at)
+        values (${slackRow!.id}, 'test', 'test:slack:concurrent-1', 'queued', 1, ${NOW})`;
+      let concurrentPosts = 0;
+      const slowFetcher: typeof fetch = async () => {
+        concurrentPosts += 1;
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        return new Response('ok', { status: 200 });
+      };
+      const [c1, c2] = await Promise.all([
+        runAlertSinksCycle(db, NOW, env, {
+          fetcher: slowFetcher,
+          resolve: PUBLIC_RESOLVE,
+          sleep: () => Promise.resolve(),
+        }),
+        runAlertSinksCycle(db, NOW, env, {
+          fetcher: slowFetcher,
+          resolve: PUBLIC_RESOLVE,
+          sleep: () => Promise.resolve(),
+        }),
+      ]);
+      expect([c1, c2].sort()).toEqual([0, 1]);
+      expect(concurrentPosts).toBe(1);
+      const concurrentRows = await db`
+        select id from alert_sink_deliveries
+        where dedup_key = 'test:slack:concurrent-1' and status = 'sent'`;
+      expect(concurrentRows).toHaveLength(1);
     }));
 });

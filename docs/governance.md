@@ -31,7 +31,7 @@ For example, send this synthetic body to `POST /api/v1/capabilities/identities.u
 }
 ```
 
-If an upstream application removes a role, send the same `kind` and `external_id` with `"role": null`. Omitting `role` preserves its previous value. An empty string is invalid. Refresh **Access reviews** and choose **Changed** under **Review state** to find a previously reviewed identity after the role changes. This updates the desk’s record only. It leaves team access and the upstream account unchanged.
+If an upstream application removes a role, send the same `kind` and `external_id` with `"role": null`. Omitting `role` preserves its previous value. An empty string is invalid. Refresh **Access reviews** and choose **Changed** under **Review state** to find a previously reviewed identity after the role changes. This updates the desk's record only. It leaves team access and the upstream account unchanged.
 
 The queue omits identities marked inactive with `attrs.active: false`, those with `disabled_at`, `revoked_at` or `deleted_at` in `attrs`, and those past `attrs.expires_at`. Use ISO timestamps with a zone for activity and expiration. Check the omitted and invalid counts after refreshing. An empty queue can mean that metadata needs updating.
 

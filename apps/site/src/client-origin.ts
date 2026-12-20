@@ -7,7 +7,9 @@ export function clientOrigin(cloudflareAccess: boolean): URL | null {
   if (typeof window === 'undefined' || typeof document === 'undefined') return null;
   if (!cloudflareAccess) return new URL(window.location.origin);
   const port = document.head
-    .querySelector('meta[name="panoptes-auth"][content="cloudflare-access"]')
+    .querySelector(
+      'meta[name="panoptes-auth"][content="cloudflare-access"], meta[name="panoptes-auth"][content="gateway-access"]'
+    )
     ?.getAttribute('data-client-port');
   if (!port || !/^[1-9][0-9]{0,4}$/.test(port) || Number(port) > 65535) return null;
   const origin = new URL('http://127.0.0.1:' + port);

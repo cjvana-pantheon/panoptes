@@ -185,7 +185,7 @@ describe('the key file', () => {
     // Only the first call reached the double.
     expect(double.calls).toHaveLength(1);
     await rm(keyFile, { recursive: true });
-    await writeFile(keyFile, FAKE_KEY);
+    await writeFile(keyFile, FAKE_KEY, { mode: 0o600 });
     expect((await send()).ok).toBe(true);
   });
 

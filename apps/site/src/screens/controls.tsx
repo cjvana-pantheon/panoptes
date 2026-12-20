@@ -296,7 +296,7 @@ export function ControlsScreen() {
         </p>
       ) : (
         <>
-          <div className="flex flex-wrap items-end gap-3">
+          <div className="flex flex-wrap items-end gap-3 print:hidden">
             <div className="min-w-48 flex-1">
               <Field label="Framework" htmlFor="control-framework">
                 <select

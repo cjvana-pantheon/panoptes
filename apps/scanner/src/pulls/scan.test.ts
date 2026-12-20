@@ -411,4 +411,295 @@ describe('pulls.scan', () => {
         select scanned_sha from pull_requests where number = 1`;
       expect(pr1?.scanned_sha).toBeNull();
     }));
+
+  it('files and auto-closes supply:intent-drift-* findings on modified lockfiles and workflows', () =>
+    withRuntimeTestDb(async (db) => {
+      osvDown = false;
+      const baseSha = '0'.repeat(40);
+      const headBad = 'd'.repeat(40);
+      const headGood = 'e'.repeat(40);
+      const baseLock = JSON.stringify({
+        name: 'northwind-app',
+        lockfileVersion: 3,
+        packages: {
+          '': { name: 'northwind-app', dependencies: { lodash: '^4.17.21' } },
+          'node_modules/lodash': {
+            version: '4.17.21',
+            license: 'MIT',
+            resolved: 'https://registry.npmjs.org/lodash/-/lodash-4.17.21.tgz',
+            integrity: 'sha512-clean==',
+          },
+        },
+      });
+      const badLock = JSON.stringify({
+        name: 'northwind-app',
+        lockfileVersion: 3,
+        packages: {
+          '': { name: 'northwind-app', dependencies: { loadsh: '^4.17.21' } },
+          'node_modules/loadsh': {
+            version: '4.17.21',
+            license: 'MIT',
+            resolved: 'https://evil.example/loadsh-4.17.21.tgz',
+            integrity: 'sha512-typo==',
+          },
+        },
+      });
+      const goodLock = JSON.stringify({
+        name: 'northwind-app',
+        lockfileVersion: 3,
+        packages: {
+          '': { name: 'northwind-app', dependencies: { lodash: '^4.17.21' } },
+          'node_modules/lodash': {
+            version: '4.17.21',
+            license: 'MIT',
+            resolved: 'https://registry.npmjs.org/lodash/-/lodash-4.17.21.tgz',
+            integrity: 'sha512-clean==',
+          },
+        },
+      });
+      const badWorkflow = [
+        'name: CI',
+        'permissions: {}',
+        'jobs:',
+        '  test:',
+        '    steps:',
+        '      - uses: acme/unpinned-tool@main',
+      ].join(NL);
+      const goodWorkflow = [
+        'name: CI',
+        'permissions: {}',
+        'jobs:',
+        '  test:',
+        '    steps:',
+        `      - uses: actions/checkout@${'f'.repeat(40)} # v4.1.1`,
+      ].join(NL);
+
+      answers = new Map();
+      answers.set('/gh/repos/o/r/pulls?state=open&per_page=100', {
+        status: 200,
+        body: [
+          {
+            number: 9,
+            title: 'Update dependencies and workflow',
+            user: { login: 'dev' },
+            html_url: 'https://github.com/o/r/pull/9',
+            draft: false,
+            created_at: '2026-12-10T10:00:00Z',
+            updated_at: '2026-12-11T10:00:00Z',
+            head: { ref: 'feat/deps', sha: headBad, repo: { full_name: 'o/r' } },
+            base: { ref: 'main', sha: baseSha, repo: { full_name: 'o/r' } },
+          },
+        ],
+      });
+      answers.set('/gh/repos/o/r/pulls/9/files?per_page=100', {
+        status: 200,
+        body: [
+          { filename: 'package-lock.json', status: 'modified', sha: '8'.repeat(40), patch: null },
+          {
+            filename: '.github/workflows/ci.yml',
+            status: 'added',
+            sha: '9'.repeat(40),
+            patch: null,
+          },
+        ],
+      });
+      answers.set(`/gh/repos/o/r/contents/package-lock.json?ref=${baseSha}`, {
+        status: 200,
+        body: {
+          type: 'file',
+          size: Buffer.byteLength(baseLock, 'utf8'),
+          encoding: 'base64',
+          content: Buffer.from(baseLock, 'utf8').toString('base64'),
+          sha: '5'.repeat(40),
+        },
+      });
+      answers.set(`/gh/repos/o/r/git/blobs/${'8'.repeat(40)}`, blob(badLock));
+      answers.set(`/gh/repos/o/r/git/blobs/${'9'.repeat(40)}`, blob(badWorkflow));
+      for (const kind of ['reviews', 'comments']) {
+        answers.set(`/gh/repos/o/r/pulls/9/${kind}?per_page=100`, { status: 200, body: [] });
+      }
+      answers.set('/gh/repos/o/r/issues/9/comments?per_page=100', { status: 200, body: [] });
+
+      await db`
+        insert into repos (id, name, url, branches, enabled)
+        values (${REPO}, 'hosted', 'https://github.com/o/r.git', array['main'], true)`;
+
+      const first = await runJob(db, config);
+      expect(first).toMatchObject({ pulls_open: 1, pulls_scanned: 1 });
+      const opened = (await findingsOf(db, 9)).filter((f) => f.startsWith('supply:intent-drift-'));
+      expect(opened).toEqual([
+        'supply:intent-drift-action-floating-or-retargeted open acme/unpinned-tool',
+        'supply:intent-drift-registry-or-provenance-regression open loadsh',
+        'supply:intent-drift-typosquat-dependency open loadsh',
+      ]);
+
+      // Fix the PR head: replace typosquat + non-canonical tarball + floating action -> auto-closed!
+      answers.set('/gh/repos/o/r/pulls?state=open&per_page=100', {
+        status: 200,
+        body: [
+          {
+            number: 9,
+            title: 'Update dependencies and workflow',
+            user: { login: 'dev' },
+            html_url: 'https://github.com/o/r/pull/9',
+            draft: false,
+            created_at: '2026-12-10T10:00:00Z',
+            updated_at: '2026-12-11T11:00:00Z',
+            head: { ref: 'feat/deps', sha: headGood, repo: { full_name: 'o/r' } },
+            base: { ref: 'main', sha: baseSha, repo: { full_name: 'o/r' } },
+          },
+        ],
+      });
+      answers.set('/gh/repos/o/r/pulls/9/files?per_page=100', {
+        status: 200,
+        body: [
+          { filename: 'package-lock.json', status: 'modified', sha: 'a'.repeat(40), patch: null },
+          {
+            filename: '.github/workflows/ci.yml',
+            status: 'added',
+            sha: 'b'.repeat(40),
+            patch: null,
+          },
+        ],
+      });
+      answers.set(`/gh/repos/o/r/git/blobs/${'a'.repeat(40)}`, blob(goodLock));
+      answers.set(`/gh/repos/o/r/git/blobs/${'b'.repeat(40)}`, blob(goodWorkflow));
+
+      const second = await runJob(db, config);
+      expect(second).toMatchObject({ pulls_open: 1, pulls_scanned: 1 });
+      const closed = (await findingsOf(db, 9)).filter((f) => f.startsWith('supply:intent-drift-'));
+      expect(closed).toEqual([
+        'supply:intent-drift-action-floating-or-retargeted fixed acme/unpinned-tool',
+        'supply:intent-drift-registry-or-provenance-regression fixed loadsh',
+        'supply:intent-drift-typosquat-dependency fixed loadsh',
+      ]);
+    }));
+
+  it('survives fork-PR unpaired surrogates, reads >2 MB lockfiles, withholds closure on too_large, and isolates multi-lockfile anchors', () =>
+    withRuntimeTestDb(async (db) => {
+      osvDown = false;
+      const baseSha = '1'.repeat(40);
+      const headOne = '2'.repeat(40);
+      const headTwo = '3'.repeat(40);
+      const bigPadding = 'x'.repeat(2_200_000);
+      const bigLock = JSON.stringify({
+        name: 'fork-app',
+        lockfileVersion: 3,
+        description: bigPadding,
+        packages: {
+          '': { name: 'fork-app' },
+          'node_modules/loadsh': {
+            version: '4.17.21',
+            resolved: `https://evil.example/\uD800/loadsh-4.17.21.tgz`,
+            integrity: 'sha512-bad==',
+          },
+        },
+      });
+      const smallLock = JSON.stringify({
+        name: 'sub-app',
+        lockfileVersion: 3,
+        packages: {
+          '': { name: 'sub-app' },
+          'node_modules/loadsh': {
+            version: '4.17.21',
+            resolved: 'https://registry.npmjs.org/loadsh/-/loadsh-4.17.21.tgz',
+            integrity: 'sha512-bad2==',
+          },
+        },
+      });
+
+      answers = new Map();
+      answers.set('/gh/repos/o/r/pulls?state=open&per_page=100', {
+        status: 200,
+        body: [
+          {
+            number: 11,
+            title: 'Fork PR with huge lockfile and surrogate',
+            user: { login: 'external' },
+            html_url: 'https://github.com/o/r/pull/11',
+            draft: false,
+            created_at: '2026-12-10T10:00:00Z',
+            updated_at: '2026-12-11T10:00:00Z',
+            head: { ref: 'fork-branch', sha: headOne, repo: { full_name: 'attacker/r' } },
+            base: { ref: 'main', sha: baseSha, repo: { full_name: 'o/r' } },
+          },
+        ],
+      });
+      answers.set('/gh/repos/o/r/pulls/11/files?per_page=100', {
+        status: 200,
+        body: [
+          {
+            filename: 'apps/a/package-lock.json',
+            status: 'added',
+            sha: 'c'.repeat(40),
+            patch: null,
+          },
+          {
+            filename: 'apps/b/package-lock.json',
+            status: 'added',
+            sha: 'd'.repeat(40),
+            patch: null,
+          },
+        ],
+      });
+      answers.set(`/gh/repos/o/r/git/blobs/${'c'.repeat(40)}`, blob(bigLock));
+      answers.set(`/gh/repos/o/r/git/blobs/${'d'.repeat(40)}`, blob(smallLock));
+      for (const kind of ['reviews', 'comments']) {
+        answers.set(`/gh/repos/o/r/pulls/11/${kind}?per_page=100`, { status: 200, body: [] });
+      }
+      answers.set('/gh/repos/o/r/issues/11/comments?per_page=100', { status: 200, body: [] });
+
+      await db`
+        insert into repos (id, name, url, branches, enabled)
+        values (${REPO}, 'hosted', 'https://github.com/o/r.git', array['main'], true)`;
+
+      const first = await runJob(db, config);
+      expect(first).toMatchObject({ pulls_open: 1, pulls_scanned: 1 });
+
+      const opened = (await findingsOf(db, 11)).filter(
+        (f) => f === 'supply:intent-drift-typosquat-dependency open loadsh'
+      );
+      expect(opened).toHaveLength(2);
+
+      // Next commit: oversized >16 MB lockfile fails too_large -> MUST NOT auto-close open findings!
+      answers.set('/gh/repos/o/r/pulls?state=open&per_page=100', {
+        status: 200,
+        body: [
+          {
+            number: 11,
+            title: 'Fork PR with huge lockfile and surrogate',
+            user: { login: 'external' },
+            html_url: 'https://github.com/o/r/pull/11',
+            draft: false,
+            created_at: '2026-12-10T10:00:00Z',
+            updated_at: '2026-12-11T11:00:00Z',
+            head: { ref: 'fork-branch', sha: headTwo, repo: { full_name: 'attacker/r' } },
+            base: { ref: 'main', sha: baseSha, repo: { full_name: 'o/r' } },
+          },
+        ],
+      });
+      answers.set('/gh/repos/o/r/pulls/11/files?per_page=100', {
+        status: 200,
+        body: [
+          {
+            filename: 'apps/a/package-lock.json',
+            status: 'added',
+            sha: 'e'.repeat(40),
+            patch: null,
+          },
+        ],
+      });
+      answers.set(`/gh/repos/o/r/git/blobs/${'e'.repeat(40)}`, {
+        status: 200,
+        body: { size: 20 * 1024 * 1024, encoding: 'base64', content: '' },
+      });
+
+      const second = await runJob(db, config);
+      expect(second).toMatchObject({ pulls_open: 1, pulls_scanned: 1 });
+      const stillOpen = (await findingsOf(db, 11)).filter((f) =>
+        f.startsWith('supply:intent-drift-')
+      );
+      expect(stillOpen.every((f) => f.includes(' open '))).toBe(true);
+      expect(stillOpen.length).toBeGreaterThanOrEqual(2);
+    }));
 });

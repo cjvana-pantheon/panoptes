@@ -290,7 +290,7 @@ describe('Extended defensive intake parsers (Burp, ZAP, Nuclei, Trivy, CSV, Mark
 describe('PTaaS engagement, report import, safe retest, and attestation lifecycle (Real Postgres)', () => {
   it('manages the full engagement lifecycle, imports Burp findings with SLAs, runs safe retests, updates finding status, and exports SHA-256 attestations', () =>
     withRuntimeTestDb(async (app, owner) => {
-      const { admin, readToken, triageToken, runToken } = await setupActors(owner);
+      const { admin, member, readToken, triageToken, runToken } = await setupActors(owner);
 
       // Read-only token cannot create engagements.
       await expectCode(
@@ -399,8 +399,23 @@ describe('PTaaS engagement, report import, safe retest, and attestation lifecycl
         'invalid_input'
       );
 
+      // Automated scan queueing requires an active administrator account (rejects tokens & members).
+      const adminToken = tokenActor(randomUUID(), ['read', 'triage', 'admin']);
+      for (const nonAdmin of [triageToken, member, adminToken]) {
+        await expectCode(
+          call(app, nonAdmin, 'ptaas.retest_request', {
+            finding_id: criticalFindingId,
+            engagement_id: created.id,
+            verification_mode: 'static_scan',
+            scan_kind: 'code.scan',
+            queue_scan: true,
+          }),
+          'forbidden'
+        );
+      }
+
       const staticRetest = ptaasRetestRequest.output.parse(
-        await call(app, triageToken, 'ptaas.retest_request', {
+        await call(app, admin, 'ptaas.retest_request', {
           finding_id: criticalFindingId,
           engagement_id: created.id,
           verification_mode: 'static_scan',
@@ -410,6 +425,24 @@ describe('PTaaS engagement, report import, safe retest, and attestation lifecycl
       );
       expect(staticRetest.queued_scan_kind).toBe('code.scan');
       expect(staticRetest.retest.scan_job_id).not.toBeNull();
+      const [queuedJob] = await app<{ payload: Record<string, unknown> }[]>`
+        select payload from scan_jobs where id = ${staticRetest.retest.scan_job_id}`;
+      expect(queuedJob?.payload).toMatchObject({
+        repo: 'acme/portal',
+        branch: 'main',
+        finding_id: criticalFindingId,
+      });
+      expect(staticRetest.retest.requested_by).toBe(admin.kind === 'account' ? admin.id : null);
+
+      // Duplicate open retest on the same finding is rejected with conflict.
+      await expectCode(
+        call(app, admin, 'ptaas.retest_request', {
+          finding_id: criticalFindingId,
+          engagement_id: created.id,
+          verification_mode: 'manual_attestation',
+        }),
+        'conflict'
+      );
 
       const manualRetest = ptaasRetestRequest.output.parse(
         await call(app, triageToken, 'ptaas.retest_request', {
@@ -423,16 +456,86 @@ describe('PTaaS engagement, report import, safe retest, and attestation lifecycl
       expect(manualRetest.retest.scan_job_id).toBeNull();
 
       // 4. Record retest results: verified_fixed -> finding becomes fixed; still_vulnerable -> open.
+      // Forged client evidence_digest_sha256 is ignored in favor of server-computed SHA-256.
+      const forgedDigest = '0'.repeat(64);
       const verified = ptaasRetestRecord.output.parse(
         await call(app, admin, 'ptaas.retest_record', {
           retest_id: staticRetest.retest.id,
           status: 'verified_fixed',
           evidence_summary:
             'Verified parameterized tenant filter and regression test in commit ddd.',
+          evidence_digest_sha256: forgedDigest,
         })
       );
       expect(verified.finding_status).toBe('fixed');
       expect(verified.retest.evidence_digest_sha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(verified.retest.evidence_digest_sha256).not.toBe(forgedDigest);
+
+      // Overwriting an already-terminal retest is rejected with conflict.
+      await expectCode(
+        call(app, admin, 'ptaas.retest_record', {
+          retest_id: staticRetest.retest.id,
+          status: 'still_vulnerable',
+          evidence_summary: 'Attempted overwrite after terminal completion.',
+        }),
+        'conflict'
+      );
+
+      // Passive probe resolves real target domain for surface.check and queues valid payload.
+      const passiveRetest = ptaasRetestRequest.output.parse(
+        await call(app, admin, 'ptaas.retest_request', {
+          finding_id: criticalFindingId,
+          engagement_id: created.id,
+          verification_mode: 'passive_probe',
+          scan_kind: 'surface.check',
+        })
+      );
+      const [probeJob] = await app<{ payload: Record<string, unknown> }[]>`
+        select payload from scan_jobs where id = ${passiveRetest.retest.scan_job_id}`;
+      expect(probeJob?.payload).toMatchObject({ domain: 'app.example.com' });
+      // Complete passiveRetest as inconclusive so engagement metrics stay consistent below.
+      await call(app, admin, 'ptaas.retest_record', {
+        retest_id: passiveRetest.retest.id,
+        status: 'inconclusive',
+        evidence_summary: 'Staging probe timed out.',
+      });
+
+      // Targetless finding rejects code.scan and surface.check with invalid_input cleanly.
+      const [orphanAsset] = await owner<{ id: string }[]>`
+        insert into assets (kind, key, name) values ('runtime', 'runtime:internal-worker', 'Worker')
+        returning id`;
+      const [orphanFinding] = await owner<{ id: string }[]>`
+        insert into findings (asset_id, fingerprint, source, rule_id, severity, title, status)
+        values (${orphanAsset!.id}, 'fp-orphan-1', 'pentest', 'ptaas:orphan', 'high', 'Orphan pentest finding', 'open')
+        returning id`;
+      await expectCode(
+        call(app, admin, 'ptaas.retest_request', {
+          finding_id: orphanFinding!.id,
+          verification_mode: 'static_scan',
+          scan_kind: 'code.scan',
+          queue_scan: true,
+        }),
+        'invalid_input'
+      );
+      await expectCode(
+        call(app, admin, 'ptaas.retest_request', {
+          finding_id: orphanFinding!.id,
+          verification_mode: 'passive_probe',
+          scan_kind: 'surface.check',
+          queue_scan: true,
+        }),
+        'invalid_input'
+      );
+
+      // False-positive findings cannot open new retests.
+      await owner`update findings set status = 'false_positive' where id = ${orphanFinding!.id}`;
+      await expectCode(
+        call(app, admin, 'ptaas.retest_request', {
+          finding_id: orphanFinding!.id,
+          verification_mode: 'manual_attestation',
+        }),
+        'conflict'
+      );
 
       const stillOpen = ptaasRetestRecord.output.parse(
         await call(app, admin, 'ptaas.retest_record', {
@@ -452,7 +555,7 @@ describe('PTaaS engagement, report import, safe retest, and attestation lifecycl
         total_findings: 2,
         fixed_findings: 1,
         open_findings: 1,
-        retests_total: 2,
+        retests_total: 3,
         retests_verified_fixed: 1,
         retests_still_vulnerable: 1,
       });

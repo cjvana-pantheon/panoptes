@@ -176,6 +176,11 @@ describe('multi-LLM key vault, provider selection, readiness test, and ledger ex
       expect(beforeList.active_provider).toBe('openrouter');
       expect(beforeList.providers.map((p) => p.provider)).toEqual([...MODEL_PROVIDERS]);
 
+      // Seed stale OpenRouter usage/limit telemetry before switching to verify provider_select resets it.
+      await db`
+        update model_settings
+        set key_limit_micros = 10_000_000, key_limit_reset = 'monthly',
+            key_usage_month_micros = 9_999_999, key_usage_day_micros = 5_000_000`;
       const selected = (await invokeWith(
         modelsMultiCapabilities,
         { ...ctxFor(db, admin), env },
@@ -184,6 +189,19 @@ describe('multi-LLM key vault, provider selection, readiness test, and ledger ex
       )) as { active_provider: string; revision: number; key_present: boolean };
       expect(selected.active_provider).toBe('anthropic');
       expect(selected.key_present).toBe(true);
+
+      const [afterSwitch] = await db<
+        {
+          key_limit_micros: number | null;
+          key_usage_month_micros: number | null;
+          key_usage_day_micros: number | null;
+        }[]
+      >`select key_limit_micros, key_usage_month_micros, key_usage_day_micros from model_settings`;
+      expect(afterSwitch).toEqual({
+        key_limit_micros: null,
+        key_usage_month_micros: null,
+        key_usage_day_micros: null,
+      });
 
       // Stale revision conflicts.
       await expectCode(
@@ -319,5 +337,42 @@ describe('multi-LLM key vault, provider selection, readiness test, and ledger ex
         },
         { provider: 'ollama', state: 'settled', cost_micros: 0, tokens_in: 120, tokens_out: 25 },
       ]);
+
+      // 3. zdr_enforced = false blocks runMultiModelCallTracked without sending any request.
+      const iv = Buffer.alloc(12, 1);
+      const ct = Buffer.alloc(32, 2);
+      const tag = Buffer.alloc(16, 3);
+      await db`
+        insert into model_provider_secrets
+          (provider, key_version, iv, ciphertext, auth_tag, key_masked, key_fingerprint, zdr_enforced)
+        values ('anthropic', 1, ${iv}, ${ct}, ${tag}, 'sk-ant-...1234', ${'b'.repeat(64)}, false)`;
+      let sent = 0;
+      const blockedAnthropic = anthropicProvider({
+        env: {},
+        resolveKey: () => Promise.resolve(FAKE_ANTHROPIC_KEY),
+        fetch: () => {
+          sent += 1;
+          return Promise.reject(new Error('should not send when zdr_enforced is false'));
+        },
+      });
+      const r3 = await runMultiModelCallTracked({
+        db,
+        provider: blockedAnthropic,
+        request: {
+          profile: 'investigation',
+          purpose: 'case:multi-zdr',
+          messages: [{ role: 'user', content: ['Check ZDR gate'] }],
+          output: { name: 'check', schema: outputSchema },
+          maxOutputTokens: 200,
+        },
+        actor: SYSTEM,
+        now: () => NOW,
+      });
+      expect(r3.outcome).toEqual({
+        ok: false,
+        refusal: { kind: 'disabled', reason: 'switched_off' },
+        charge: { sent: false },
+      });
+      expect(sent).toBe(0);
     }));
 });

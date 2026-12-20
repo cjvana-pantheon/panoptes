@@ -148,7 +148,11 @@
   position: absolute;
   inset: 0 auto 0 0;
   border-radius: 3px 0 0 3px;
-  background: repeating-linear-gradient(120deg, transparent 0 3px, rgba(0 0 0/0.5) 3px 5px);
+  background: repeating-linear-gradient(
+    120deg,
+    transparent 0 3px,
+    color-mix(in srgb, var(--ink-0) 50%, transparent) 3px 5px
+  );
 }
 .plan-reserve::after {
   content: '';
@@ -343,6 +347,52 @@
 .usage-provider .usage-privacy p {
   font-size: 12.5px;
   line-height: 1.6;
+}
+.usage-server-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
+  margin-top: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--control-radius);
+  background: var(--rail);
+  font-size: var(--type-label);
+  line-height: 1.5;
+  color: var(--ink-muted);
+}
+.usage-server-banner p {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+.usage-server-banner strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+.usage-server-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--control-height);
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.usage-server-link:hover {
+  text-decoration: underline;
+}
+.usage-runner-picker {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  gap: var(--space-3);
+  margin-block: var(--space-3);
+}
+.usage-runner-picker select,
+.usage-runner-picker input {
+  min-width: 0;
+  max-width: 100%;
 }
 
 @media (forced-colors: active) {

@@ -281,3 +281,96 @@
     padding: 12px;
   }
 }
+
+/* Enterprise screen print layout rules; canonical @media print tokens live in theme.css. */
+@media print {
+  .parity-page {
+    gap: var(--space-4);
+  }
+
+  .parity-split {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-3);
+  }
+
+  .parity-panel,
+  .parity-kpis,
+  .v2-card,
+  .v2-callout,
+  .pqc-milestone,
+  .mitre-tactic,
+  .stride-card {
+    background: var(--paper-0) !important;
+    border-color: var(--paper-2) !important;
+    color: var(--paper-fg) !important;
+    box-shadow: none !important;
+  }
+
+  .v2-card,
+  .v2-callout,
+  .pqc-milestone,
+  .mitre-tactic,
+  .stride-card,
+  .parity-kpi {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .v2-card-interactive,
+  .mitre-cell {
+    display: flex !important;
+    background: var(--paper-1) !important;
+    border: 1px solid var(--paper-2) !important;
+    color: var(--paper-fg) !important;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  .mitre-cell[data-coverage='covered'] {
+    border-left: 3px solid var(--paper-fg) !important;
+  }
+
+  .mitre-cell[data-coverage='partial'] {
+    border-left: 3px solid var(--paper-fg-2) !important;
+  }
+
+  .mitre-cell[data-coverage='blind_spot'] {
+    border-left: 3px solid var(--paper-status-stop) !important;
+  }
+
+  .parity-kpi dd,
+  .v2-card-title,
+  .pqc-milestone-year,
+  .mitre-tactic-name,
+  .mitre-cell-title {
+    color: var(--paper-fg) !important;
+  }
+
+  .parity-kpi dt,
+  .v2-card-meta,
+  .v2-card-body,
+  .mitre-cell-id {
+    color: var(--paper-fg-2) !important;
+  }
+
+  .sla-bar {
+    background: var(--paper-2) !important;
+    border: 1px solid var(--paper-fg-3);
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  .sla-fill {
+    background: var(--paper-fg) !important;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  .parity-pre {
+    max-height: none;
+    overflow: visible;
+    background: var(--paper-1) !important;
+    border-color: var(--paper-2) !important;
+    color: var(--paper-fg) !important;
+  }
+}

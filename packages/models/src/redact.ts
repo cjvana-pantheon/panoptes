@@ -44,7 +44,7 @@ const SPECIFIC_SHAPES: readonly RegExp[] = [
   /\b(?:gh[pousr]|github_pat)_[A-Za-z0-9_]{16,}/g,
   /\bxox[baprs]-[A-Za-z0-9-]{10,}/g,
   /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g,
-  /\bAIza[0-9A-Za-z_-]{35}\b/g,
+  /(?<![0-9A-Za-z_-])AIza[0-9A-Za-z_-]{30,60}(?![0-9A-Za-z_-])/g,
   /\bSG[.][A-Za-z0-9_-]{16,}[.][A-Za-z0-9_-]{16,}/g,
   /\b(?:glpat|pypi)-[A-Za-z0-9_-]{20,}/g,
   /\bnpm_[A-Za-z0-9]{20,}/g,
@@ -134,7 +134,7 @@ const SECRET_QUERY_PARAM =
 const NON_SECRET_SUFFIX =
   /(?:^|[_.-])(?:label|hint|placeholder|message|msg|error|title|heading|description|field|type|kind|mode|format|param|query|route|path|file|dir|name|id|count|len|length|min|max|limit|ttl|expiry|expires|timeout|interval|budget|cost|status|state|source|present|enabled|required|valid|check|checked|masked|fingerprint|algo|algorithm|version|ref|arn|env|var|prompt|usage|reset)$/;
 const SECRET_KEY_NAME =
-  /(?:^|[_.-])(password|passwd|pwd|passphrase|secret|secret_?key|api_?key|access_?key|signing_?key|auth_?key|client_?key|admin_?key|webhook_?key|hmac_?key|session_?key|cookie_?key|csrf_?key|deploy_?key|ssh_?key|tls_?key|ssl_?key|storage_?key|stripe_?key|supabase_?key|openrouter_?key|openai_?key|anthropic_?key|access_?token|refresh_?token|auth_?token|bearer_?token|session_?token|private_?key|client_?secret|signing_?secret|webhook_?secret|jwt_?secret|service_?role_?key|db_?pass(?:word)?|encryption_?key|master_?key|anon_?key|database_?url|redis_?url|postgres(?:ql)?_?url|mongo(?:db)?_?uri|mysql_?url|dsn|connection_?string|conn_?str|credentials?|token)(?:[_.-][a-z0-9]+){0,3}$/;
+  /(?:^|[_.-])(password|passwd|pwd|passphrase|secret|secret_?key|api_?key|access_?key|signing_?key|auth_?key|client_?key|admin_?key|webhook_?key|hmac_?key|session_?key|cookie_?key|csrf_?key|deploy_?key|ssh_?key|tls_?key|ssl_?key|storage_?key|stripe_?key|supabase_?key|openrouter_?key|openai_?key|anthropic_?key|gemini_?key|ollama_?key|access_?token|refresh_?token|auth_?token|bearer_?token|session_?token|private_?key|client_?secret|signing_?secret|webhook_?secret|jwt_?secret|service_?role_?key|db_?pass(?:word)?|encryption_?key|master_?key|anon_?key|database_?url|redis_?url|postgres(?:ql)?_?url|mongo(?:db)?_?uri|mysql_?url|dsn|connection_?string|conn_?str|credentials?|token)(?:[_.-][a-z0-9]+){0,3}$/;
 const NON_SECRET_CONFIG_KEY =
   /^(?:public_|primary_key|foreign_key|asset_key|dedupe_key|ingest_key|event_key|sort_key|cache_key|locale_key|theme_key|partition_key|routing_key|idempotency_key|react_key|translation_key)/;
 const SUFFIXED_CONFIG_SECRET_KEY =

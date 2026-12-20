@@ -173,7 +173,7 @@ test('retry the event list and volume independently and ignore older responses',
   try {
     await field('Source').fill('missing');
     await button('Search').click();
-    await expect(area.getByText('Counting events…')).toBeVisible();
+    await expect(area.getByText('Counting events...')).toBeVisible();
     await expect(area).toContainText('No event matches this search.');
     await button('Clear').click();
     await expect(total).toHaveText('90');

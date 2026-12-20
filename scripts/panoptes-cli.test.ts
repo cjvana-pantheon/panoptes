@@ -1,0 +1,961 @@
+import { spawnSync } from 'node:child_process';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  CLI_VERSION,
+  FORBIDDEN_ENV_SECRET_KEYS,
+  MCP_TOKEN_PLACEHOLDER,
+  SUBCOMMAND_SCRIPTS,
+  SUPPORTED_MCP_FORMATS,
+  checkNodeRuntime,
+  detectContainerRuntime,
+  dispatchSubcommand,
+  extractEnvKeyNames,
+  extractSafeBindHostFromEnv,
+  extractSafePortFromEnv,
+  formatDoctorReport,
+  formatStatusReport,
+  renderMcpConfig,
+  runCli,
+  runDoctor,
+  runStatus,
+  type DoctorReport,
+  type ExecFn,
+  type ExecResult,
+  type StatusReport,
+} from './panoptes-cli.mjs';
+
+const REPO_ROOT = resolve(import.meta.dirname, '..');
+const CLI_PATH = resolve(import.meta.dirname, 'panoptes-cli.mjs');
+const POSIX = process.platform !== 'win32';
+
+const tempDirs: string[] = [];
+const openServers: Server[] = [];
+
+function makeTempDir(prefix = 'panoptes-cli-test-'): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function captureStream(): { write(chunk: string): void; text(): string } {
+  const chunks: string[] = [];
+  return {
+    write(chunk: string) {
+      chunks.push(chunk);
+    },
+    text() {
+      return chunks.join('');
+    },
+  };
+}
+
+function okExec(stdout = ''): ExecResult {
+  return { status: 0, stdout, stderr: '', errorCode: null };
+}
+
+function failExec(stderr = 'unavailable', status = 1, errorCode: string | null = null): ExecResult {
+  return { status, stdout: '', stderr, errorCode };
+}
+
+function startHealthServer(
+  handler: (url: string) => { status: number; body: unknown }
+): Promise<{ url: string; port: number; close: () => Promise<void> }> {
+  return new Promise((resolveServer, rejectServer) => {
+    const server = createServer((req, res) => {
+      const outcome = handler(req.url ?? '/');
+      res.statusCode = outcome.status;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(typeof outcome.body === 'string' ? outcome.body : JSON.stringify(outcome.body));
+    });
+    server.on('error', rejectServer);
+    server.listen(0, '127.0.0.1', () => {
+      openServers.push(server);
+      const addr = server.address();
+      if (!addr || typeof addr === 'string') {
+        rejectServer(new Error('Failed to bind ephemeral loopback port.'));
+        return;
+      }
+      resolveServer({
+        url: `http://127.0.0.1:${addr.port}/healthz`,
+        port: addr.port,
+        close: () =>
+          new Promise<void>((resClose) => {
+            server.close(() => resClose());
+          }),
+      });
+    });
+  });
+}
+
+function getUnusedPort(): Promise<number> {
+  return new Promise((resolvePort, rejectPort) => {
+    const server = createServer();
+    server.on('error', rejectPort);
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      if (!addr || typeof addr === 'string') {
+        server.close(() => rejectPort(new Error('No ephemeral port assigned.')));
+        return;
+      }
+      const { port } = addr;
+      server.close(() => resolvePort(port));
+    });
+  });
+}
+
+function createHealthyInstallDir(port = 8080): string {
+  const dir = makeTempDir('panoptes-healthy-');
+  const secretsDir = join(dir, 'secrets');
+  mkdirSync(secretsDir, { mode: 0o700 });
+
+  const envPath = join(dir, '.env');
+  writeFileSync(
+    envPath,
+    [
+      'COMPOSE_PROJECT_NAME=panoptes',
+      'COMPOSE_FILE=docker-compose.yml:compose.local.yaml',
+      `PANOPTES_PORT=${port}`,
+      'PANOPTES_OPENROUTER_KEY_FILE=/run/secrets/openrouter_key',
+      'PANOPTES_OIDC_CLIENT_SECRET_FILE=/run/secrets/oidc_client_secret',
+      'PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE=/run/secrets/model_key_encryption_key',
+      '',
+    ].join('\n'),
+    { mode: 0o600 }
+  );
+  if (POSIX) chmodSync(envPath, 0o600);
+
+  const workerEnvPath = join(dir, 'worker.env');
+  writeFileSync(workerEnvPath, 'PANOPTES_WORKER_POLL=true\n', { mode: 0o600 });
+  if (POSIX) chmodSync(workerEnvPath, 0o600);
+
+  const scannerEnvPath = join(dir, 'scanner.env');
+  writeFileSync(scannerEnvPath, 'PANOPTES_SCANNER_CODE_ENABLED=false\n', { mode: 0o600 });
+  if (POSIX) chmodSync(scannerEnvPath, 0o600);
+
+  const vaultKeyPath = join(secretsDir, 'model-key-encryption.private');
+  writeFileSync(vaultKeyPath, 'synthetic-32-byte-vault-fixture!\n', { mode: 0o400 });
+  if (POSIX) chmodSync(vaultKeyPath, 0o400);
+
+  const providerKeyPath = join(secretsDir, 'openrouter.key');
+  writeFileSync(providerKeyPath, 'synthetic-provider-key-fixture\n', { mode: 0o400 });
+  if (POSIX) chmodSync(providerKeyPath, 0o400);
+
+  writeFileSync(
+    join(dir, 'docker-compose.yml'),
+    'services:\n  api:\n    image: ghcr.io/eventools-io/panoptes/desk:latest\n',
+    'utf8'
+  );
+  writeFileSync(
+    join(dir, 'compose.local.yaml'),
+    'services:\n  api:\n    environment:\n      PANOPTES_PORT: "8080"\n',
+    'utf8'
+  );
+  return dir;
+}
+
+function createHealthyDockerExec(
+  options: {
+    timerStates?: Record<string, string>;
+    composeFail?: string;
+    psJson?: string;
+  } = {}
+): { exec: ExecFn; calls: Array<{ binary: string; args: string[] }> } {
+  const calls: Array<{ binary: string; args: string[] }> = [];
+  const timerStates = options.timerStates ?? {
+    'panoptes-autoupdate.timer': 'active',
+    'panoptes-backup.timer': 'active',
+  };
+
+  const exec: ExecFn = (binary, args) => {
+    calls.push({ binary, args: [...args] });
+    if (binary === 'docker') {
+      if (args[0] === '--version') return okExec('Docker version 27.5.1, build 123456');
+      if (args[0] === 'compose' && args[1] === 'version') {
+        return okExec('Docker Compose version v2.32.0');
+      }
+      if (args[0] === 'info') return okExec('27.5.1');
+      if (args[0] === 'compose' && args.includes('config') && args.includes('-q')) {
+        if (options.composeFail) return failExec(options.composeFail, 1);
+        return okExec('');
+      }
+      if (args[0] === 'compose' && args.includes('ps')) {
+        return okExec(
+          options.psJson ??
+            JSON.stringify([
+              { Service: 'db', State: 'running' },
+              { Service: 'api', State: 'running' },
+              { Service: 'worker', State: 'running' },
+            ])
+        );
+      }
+    }
+    if (binary === 'systemctl' && args[0] === '--user' && args[1] === 'is-active') {
+      const unit = args[2] ?? '';
+      const state = timerStates[unit] ?? 'inactive';
+      return state === 'active' ? okExec('active\n') : failExec(`${state}\n`, 3);
+    }
+    return failExec('not found', 127, 'ENOENT');
+  };
+
+  return { exec, calls };
+}
+
+afterEach(async () => {
+  while (openServers.length > 0) {
+    const server = openServers.pop();
+    if (server) {
+      await new Promise<void>((res) => server.close(() => res()));
+    }
+  }
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('panoptes CLI help, version, and entrypoint safety', () => {
+  it('prints usage for --help, -h, and empty argv', async () => {
+    for (const argv of [[], ['--help'], ['-h'], ['help']]) {
+      const stdout = captureStream();
+      const stderr = captureStream();
+      const code = await runCli(argv, { stdout, stderr });
+      expect(code).toBe(0);
+      expect(stderr.text()).toBe('');
+      const out = stdout.text();
+      expect(out).toContain('Panoptes operator CLI');
+      for (const cmd of [
+        'doctor',
+        'status',
+        'mcp-config',
+        'install',
+        'autoupdate',
+        'backup',
+        'restore',
+        'demo',
+        'scan',
+        'sarif',
+      ]) {
+        expect(out).toContain(cmd);
+      }
+    }
+  });
+
+  it('prints version for --version and -v', async () => {
+    for (const flag of ['--version', '-v']) {
+      const stdout = captureStream();
+      const stderr = captureStream();
+      const code = await runCli([flag], { stdout, stderr });
+      expect(code).toBe(0);
+      expect(stderr.text()).toBe('');
+      expect(stdout.text().trim()).toBe(`panoptes ${CLI_VERSION}`);
+    }
+  });
+
+  it('exits 2 on unknown commands and unknown options without stack traces', async () => {
+    const stdout = captureStream();
+    const stderr = captureStream();
+    const code = await runCli(['unknown-subcmd'], { stdout, stderr });
+    expect(code).toBe(2);
+    expect(stdout.text()).toBe('');
+    expect(stderr.text()).toContain('Unknown command "unknown-subcmd"');
+
+    const badOptErr = captureStream();
+    const badOptCode = await runCli(['doctor', '--bogus'], { stdout, stderr: badOptErr });
+    expect(badOptCode).toBe(2);
+    expect(badOptErr.text()).toContain('Unknown option "--bogus"');
+  });
+
+  it('executes directly and through a symlink without side effects on import', () => {
+    const dir = makeTempDir('panoptes-link-');
+    const linkPath = join(dir, 'panoptes');
+    symlinkSync(CLI_PATH, linkPath);
+
+    for (const target of [CLI_PATH, linkPath]) {
+      const result = spawnSync(process.execPath, [target, '--version'], {
+        cwd: REPO_ROOT,
+        encoding: 'utf8',
+        timeout: 15_000,
+      });
+      expect(result.status).toBe(0);
+      expect(result.stdout.trim()).toBe(`panoptes ${CLI_VERSION}`);
+      expect(result.stderr).toBe('');
+    }
+  });
+});
+
+describe('panoptes mcp-config', () => {
+  it('renders all supported formats with the redacted placeholder and zero hardcoded tokens', async () => {
+    const realTokenPatterns = [
+      /\bpanoptes_[A-Za-z0-9]{8}_[A-Za-z0-9]{32}\b/,
+      /\bsk-(?:or-v1-|ant-|proj-)[A-Za-z0-9_-]{12,}\b/,
+      /\bgh[pousr]_[A-Za-z0-9]{20,}\b/,
+      /\bAIza[0-9A-Za-z_-]{30,}\b/,
+    ];
+
+    for (const format of SUPPORTED_MCP_FORMATS) {
+      const stdout = captureStream();
+      const stderr = captureStream();
+      const code = await runCli(['mcp-config', '--port', '58081', '--format', format], {
+        stdout,
+        stderr,
+      });
+      expect(code, format).toBe(0);
+      expect(stderr.text(), format).toBe('');
+      const output = stdout.text();
+      expect(output, format).toContain('http://127.0.0.1:58081/mcp');
+      expect(output, format).toContain(MCP_TOKEN_PLACEHOLDER);
+      for (const pattern of realTokenPatterns) {
+        expect(output, format).not.toMatch(pattern);
+      }
+    }
+
+    const jsonPayload = JSON.parse(renderMcpConfig({ port: 8080, format: 'json' })) as {
+      endpoint: string;
+      placeholder: string;
+      claude: { mcpServers: { panoptes: { url: string; headers: { Authorization: string } } } };
+      codex: { mcp_servers: { panoptes: { url: string; bearer_token_env_var: string } } };
+      cursor: { mcpServers: { panoptes: { url: string; headers: { Authorization: string } } } };
+    };
+    expect(jsonPayload.endpoint).toBe('http://127.0.0.1:8080/mcp');
+    expect(jsonPayload.placeholder).toBe(MCP_TOKEN_PLACEHOLDER);
+    expect(jsonPayload.claude.mcpServers.panoptes.headers.Authorization).toBe(
+      `Bearer ${MCP_TOKEN_PLACEHOLDER}`
+    );
+    expect(jsonPayload.codex.mcp_servers.panoptes.bearer_token_env_var).toBe('PANOPTES_MCP_TOKEN');
+    expect(jsonPayload.cursor.mcpServers.panoptes.url).toBe('http://127.0.0.1:8080/mcp');
+
+    const cursorJson = JSON.parse(renderMcpConfig({ port: 9090, format: 'cursor' })) as {
+      mcpServers: { panoptes: { url: string; headers: { Authorization: string } } };
+    };
+    expect(cursorJson.mcpServers.panoptes.url).toBe('http://127.0.0.1:9090/mcp');
+    expect(cursorJson.mcpServers.panoptes.headers.Authorization).toBe(
+      `Bearer ${MCP_TOKEN_PLACEHOLDER}`
+    );
+
+    const codexText = renderMcpConfig({ port: 8080, format: 'codex' });
+    expect(codexText).toContain('[mcp_servers.panoptes]');
+    expect(codexText).toContain('url = "http://127.0.0.1:8080/mcp"');
+    expect(codexText).toContain('bearer_token_env_var = "PANOPTES_MCP_TOKEN"');
+
+    const claudeText = renderMcpConfig({ port: 8080, format: 'claude' });
+    expect(claudeText).toContain(
+      `claude mcp add --transport http panoptes http://127.0.0.1:8080/mcp --header "Authorization: Bearer ${MCP_TOKEN_PLACEHOLDER}"`
+    );
+  });
+
+  it('respects PANOPTES_PORT env default and rejects invalid port or format', async () => {
+    const stdout = captureStream();
+    const stderr = captureStream();
+    const code = await runCli(['mcp-config', '--format', 'cursor'], {
+      env: { PANOPTES_PORT: '58080' },
+      stdout,
+      stderr,
+    });
+    expect(code).toBe(0);
+    expect(stdout.text()).toContain('http://127.0.0.1:58080/mcp');
+
+    const badPortErr = captureStream();
+    expect(await runCli(['mcp-config', '--port', '99999'], { stdout, stderr: badPortErr })).toBe(2);
+    expect(badPortErr.text()).toContain('1 to 65535');
+
+    const badFormatErr = captureStream();
+    expect(
+      await runCli(['mcp-config', '--format', 'invalid'], { stdout, stderr: badFormatErr })
+    ).toBe(2);
+    expect(badFormatErr.text()).toContain('Unsupported --format');
+  });
+});
+
+describe('panoptes doctor diagnostics', () => {
+  it('passes all checks on a healthy temp install with live /healthz 200 and emits structured --json', async () => {
+    const server = await startHealthServer(() => ({
+      status: 200,
+      body: { ok: true, migrations: ['0001_init.sql', '0002_cases.sql', '0003_scans.sql'] },
+    }));
+    const installDir = createHealthyInstallDir(server.port);
+    const { exec, calls } = createHealthyDockerExec();
+
+    const stdout = captureStream();
+    const stderr = captureStream();
+    const exitCode = await runCli(['doctor', '--dir', installDir, '--json'], {
+      platform: 'linux',
+      nodeVersion: '24.4.0',
+      env: {},
+      exec,
+      stdout,
+      stderr,
+      now: () => new Date('2026-12-19T22:30:00.000Z'),
+    });
+
+    expect(exitCode).toBe(0);
+    expect(stderr.text()).toBe('');
+
+    const report = JSON.parse(stdout.text()) as DoctorReport;
+    expect(report.command).toBe('doctor');
+    expect(report.ok).toBe(true);
+    expect(report.status).toBe('pass');
+    expect(report.healthUrl).toBe(server.url);
+    expect(report.counts).toEqual({ pass: 7, warn: 0, fail: 0, not_run: 0 });
+    expect(report.checks.map((c) => c.id)).toEqual([
+      'node-runtime',
+      'container-runtime',
+      'file-permissions',
+      'secret-hygiene',
+      'compose-config',
+      'healthz',
+      'timers',
+    ]);
+    expect(report.checks.find((c) => c.id === 'healthz')?.details.migrations).toBe(3);
+
+    // Verify compose validation invoked docker compose config -q with exact argv array.
+    const composeCall = calls.find(
+      (c) => c.binary === 'docker' && c.args.includes('config') && c.args.includes('-q')
+    );
+    expect(composeCall?.args).toEqual([
+      'compose',
+      '-f',
+      'docker-compose.yml',
+      '-f',
+      'compose.local.yaml',
+      'config',
+      '-q',
+    ]);
+
+    const human = formatDoctorReport(report);
+    expect(human).toContain('Panoptes doctor');
+    expect(human).toContain('[PASS]');
+    expect(human).toContain('7 pass, 0 warn, 0 fail, 0 not_run');
+  });
+
+  it('exits 0 with warn overall status when timers are inactive', async () => {
+    const server = await startHealthServer(() => ({
+      status: 200,
+      body: { ok: true, migrations: ['0001_init.sql'] },
+    }));
+    const installDir = createHealthyInstallDir(server.port);
+    const { exec } = createHealthyDockerExec({
+      timerStates: {
+        'panoptes-autoupdate.timer': 'inactive',
+        'panoptes-backup.timer': 'inactive',
+      },
+    });
+
+    const report = await runDoctor(
+      { dir: installDir, healthUrl: server.url },
+      { platform: 'linux', nodeVersion: '24.2.0', env: {}, exec }
+    );
+    expect(report.exitCode).toBe(0);
+    expect(report.ok).toBe(true);
+    expect(report.status).toBe('warn');
+    expect(report.checks.find((c) => c.id === 'timers')?.status).toBe('warn');
+  });
+
+  it('checks macOS LaunchAgent presence cleanly for both present and missing plists', async () => {
+    const server = await startHealthServer(() => ({
+      status: 200,
+      body: { ok: true, migrations: [] },
+    }));
+    const installDir = createHealthyInstallDir(server.port);
+    const fakeHome = makeTempDir('panoptes-home-');
+    const launchAgents = join(fakeHome, 'Library', 'LaunchAgents');
+    mkdirSync(launchAgents, { recursive: true });
+    const { exec } = createHealthyDockerExec();
+
+    const missingReport = await runDoctor(
+      { dir: installDir, healthUrl: server.url },
+      { platform: 'darwin', homeDir: fakeHome, nodeVersion: '24.2.0', env: {}, exec }
+    );
+    expect(missingReport.checks.find((c) => c.id === 'timers')?.status).toBe('warn');
+    expect(missingReport.exitCode).toBe(0);
+
+    writeFileSync(join(launchAgents, 'io.eventools.panoptes.autoupdate.plist'), '<plist/>\n');
+    writeFileSync(join(launchAgents, 'io.eventools.panoptes.backup.plist'), '<plist/>\n');
+
+    const presentReport = await runDoctor(
+      { dir: installDir, healthUrl: server.url },
+      { platform: 'darwin', homeDir: fakeHome, nodeVersion: '24.2.0', env: {}, exec }
+    );
+    expect(presentReport.checks.find((c) => c.id === 'timers')?.status).toBe('pass');
+    expect(presentReport.exitCode).toBe(0);
+  });
+
+  it.skipIf(!POSIX)(
+    'fails when a secret file under secrets/ or .env is world-readable or group-readable',
+    async () => {
+      const server = await startHealthServer(() => ({
+        status: 200,
+        body: { ok: true, migrations: ['0001_init.sql'] },
+      }));
+      const installDir = createHealthyInstallDir(server.port);
+      const { exec } = createHealthyDockerExec();
+
+      // Make secrets/openrouter.key world-readable (0644).
+      chmodSync(join(installDir, 'secrets', 'openrouter.key'), 0o644);
+
+      const stdout = captureStream();
+      const stderr = captureStream();
+      const code = await runCli(
+        ['doctor', '--dir', installDir, '--health-url', server.url, '--json'],
+        { platform: 'linux', nodeVersion: '24.2.0', env: {}, exec, stdout, stderr }
+      );
+      expect(code).toBe(1);
+      const report = JSON.parse(stdout.text()) as DoctorReport;
+      expect(report.ok).toBe(false);
+      expect(report.status).toBe('fail');
+      const permCheck = report.checks.find((c) => c.id === 'file-permissions');
+      expect(permCheck?.status).toBe('fail');
+      expect(permCheck?.summary).toContain('secrets/openrouter.key');
+      expect(permCheck?.summary).toContain('0644');
+      // Never reads or prints contents of files inside secrets/.
+      expect(stdout.text()).not.toContain('synthetic-provider-key-fixture');
+
+      // Fix secret file and instead weaken .env to 0640.
+      chmodSync(join(installDir, 'secrets', 'openrouter.key'), 0o400);
+      chmodSync(join(installDir, '.env'), 0o640);
+      const envPermReport = await runDoctor(
+        { dir: installDir, healthUrl: server.url },
+        { platform: 'linux', nodeVersion: '24.2.0', env: {}, exec }
+      );
+      expect(envPermReport.exitCode).toBe(1);
+      const envCheck = envPermReport.checks.find((c) => c.id === 'file-permissions');
+      expect(envCheck?.status).toBe('fail');
+      expect(envCheck?.summary).toContain('.env has mode 0640');
+
+      // Restore .env and test symlink inside secrets/ and group-readable secrets/ dir.
+      chmodSync(join(installDir, '.env'), 0o600);
+      symlinkSync(join(installDir, '.env'), join(installDir, 'secrets', 'linked.key'));
+      chmodSync(join(installDir, 'secrets'), 0o755);
+      const symReport = await runDoctor(
+        { dir: installDir, healthUrl: server.url },
+        { platform: 'linux', nodeVersion: '24.2.0', env: {}, exec }
+      );
+      expect(symReport.exitCode).toBe(1);
+      const symCheck = symReport.checks.find((c) => c.id === 'file-permissions');
+      expect(symCheck?.status).toBe('fail');
+      expect(symCheck?.summary).toContain('secrets/ directory has mode 0755');
+      expect(symCheck?.summary).toContain('secrets/linked.key must be a regular file');
+    }
+  );
+
+  it.skipIf(!POSIX)(
+    'warns on non-0400 files under secrets/ (such as 0600) and checks autoupdate.env permissions and secret hygiene',
+    async () => {
+      const server = await startHealthServer(() => ({
+        status: 200,
+        body: { ok: true, migrations: ['0001_init.sql'] },
+      }));
+      const installDir = createHealthyInstallDir(server.port);
+      const { exec } = createHealthyDockerExec();
+
+      // Write secrets/trusted_proxy_secret with mode 0600 (should warn vs 0400 contract).
+      const proxySecretPath = join(installDir, 'secrets', 'trusted_proxy_secret');
+      writeFileSync(proxySecretPath, 'synthetic-proxy-secret-value\n', { mode: 0o600 });
+      chmodSync(proxySecretPath, 0o600);
+
+      const warnReport = await runDoctor(
+        { dir: installDir, healthUrl: server.url },
+        { platform: 'linux', nodeVersion: '24.2.0', env: {}, exec }
+      );
+      expect(warnReport.exitCode).toBe(0);
+      const permCheck = warnReport.checks.find((c) => c.id === 'file-permissions');
+      expect(permCheck?.status).toBe('warn');
+      expect(permCheck?.summary).toContain(
+        'secrets/trusted_proxy_secret has mode 0600; expected 0400'
+      );
+
+      // Lock trusted_proxy_secret to 0400 and plant a forbidden secret + loose mode in autoupdate.env.
+      chmodSync(proxySecretPath, 0o400);
+      const autoupdateEnvPath = join(installDir, 'autoupdate.env');
+      const sentinel = 'DO_NOT_LEAK_AUTOUPDATE_SECRET_12345';
+      writeFileSync(autoupdateEnvPath, `PANOPTES_TRUSTED_PROXY_SECRET=${sentinel}\n`, {
+        mode: 0o644,
+      });
+      chmodSync(autoupdateEnvPath, 0o644);
+
+      const autoReport = await runDoctor(
+        { dir: installDir, healthUrl: server.url },
+        { platform: 'linux', nodeVersion: '24.2.0', env: {}, exec }
+      );
+      expect(autoReport.exitCode).toBe(1);
+      expect(JSON.stringify(autoReport)).not.toContain(sentinel);
+      expect(autoReport.checks.find((c) => c.id === 'file-permissions')?.summary).toContain(
+        'autoupdate.env has mode 0644'
+      );
+      const hygiene = autoReport.checks.find((c) => c.id === 'secret-hygiene');
+      expect(hygiene?.status).toBe('fail');
+      expect(hygiene?.summary).toContain('PANOPTES_TRUSTED_PROXY_SECRET in autoupdate.env');
+    }
+  );
+
+  it('includes all hardened secret env keys in FORBIDDEN_ENV_SECRET_KEYS and honors PANOPTES_BIND_ADDRESS/PANOPTES_BIND in health URL', async () => {
+    for (const key of [
+      'PANOPTES_TRUSTED_PROXY_SECRET',
+      'PANOPTES_SCANNER_GITHUB_TOKEN',
+      'PANOPTES_OLLAMA_KEY',
+      'PANOPTES_PROXY_SECRET',
+    ]) {
+      expect(FORBIDDEN_ENV_SECRET_KEYS).toContain(key);
+    }
+
+    expect(extractSafeBindHostFromEnv('PANOPTES_BIND_ADDRESS=10.8.0.1\n')).toBe('10.8.0.1');
+    expect(extractSafeBindHostFromEnv('PANOPTES_BIND=192.168.10.2\n')).toBe('192.168.10.2');
+    expect(extractSafeBindHostFromEnv('PANOPTES_BIND=0.0.0.0\n')).toBe('127.0.0.1');
+    expect(extractSafeBindHostFromEnv('PANOPTES_BIND=::1\n')).toBe('[::1]');
+    expect(
+      extractSafeBindHostFromEnv('PANOPTES_BIND=10.0.0.2\nPANOPTES_BIND_ADDRESS=10.8.0.5\n')
+    ).toBe('10.8.0.5');
+
+    const installDir = createHealthyInstallDir(9443);
+    writeFileSync(
+      join(installDir, '.env'),
+      ['PANOPTES_PORT=9443', 'PANOPTES_BIND_ADDRESS=10.8.0.1', ''].join('\n'),
+      { mode: 0o600 }
+    );
+    if (POSIX) chmodSync(join(installDir, '.env'), 0o600);
+    const { exec } = createHealthyDockerExec();
+    let probedUrl = '';
+    const mockFetch: typeof fetch = (input) => {
+      probedUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      return Promise.resolve(
+        new Response(JSON.stringify({ ok: true, migrations: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+    };
+
+    const dotenvBindReport = await runDoctor(
+      { dir: installDir },
+      { platform: 'linux', nodeVersion: '24.2.0', env: {}, exec, fetch: mockFetch }
+    );
+    expect(dotenvBindReport.healthUrl).toBe('http://10.8.0.1:9443/healthz');
+    expect(probedUrl).toBe('http://10.8.0.1:9443/healthz');
+
+    const envBindReport = await runDoctor(
+      { dir: installDir },
+      {
+        platform: 'linux',
+        nodeVersion: '24.2.0',
+        env: { PANOPTES_BIND: '100.64.1.9', PANOPTES_PORT: '9444' },
+        exec,
+        fetch: mockFetch,
+      }
+    );
+    expect(envBindReport.healthUrl).toBe('http://100.64.1.9:9444/healthz');
+  });
+
+  it('handles missing install directory honestly with fail permissions and not_run secret/compose checks', async () => {
+    const server = await startHealthServer(() => ({
+      status: 200,
+      body: { ok: true, migrations: [] },
+    }));
+    const missingDir = join(makeTempDir('panoptes-missing-'), 'does-not-exist');
+    const { exec } = createHealthyDockerExec();
+
+    const report = await runDoctor(
+      { dir: missingDir, healthUrl: server.url },
+      { platform: 'linux', nodeVersion: '24.2.0', env: {}, exec }
+    );
+    expect(report.exitCode).toBe(1);
+    expect(report.checks.find((c) => c.id === 'file-permissions')?.status).toBe('fail');
+    expect(report.checks.find((c) => c.id === 'secret-hygiene')?.status).toBe('not_run');
+    expect(report.checks.find((c) => c.id === 'compose-config')?.status).toBe('not_run');
+  });
+
+  it('resolves health probe URL from PANOPTES_PORT env and rejects credentialed --health-url', async () => {
+    const server = await startHealthServer(() => ({
+      status: 200,
+      body: { ok: true, migrations: ['0001_init.sql'] },
+    }));
+    const installDir = createHealthyInstallDir(8080);
+    const { exec } = createHealthyDockerExec();
+
+    const report = await runDoctor(
+      { dir: installDir },
+      {
+        platform: 'linux',
+        nodeVersion: '24.2.0',
+        env: { PANOPTES_PORT: String(server.port) },
+        exec,
+      }
+    );
+    expect(report.healthUrl).toBe(server.url);
+    expect(report.checks.find((c) => c.id === 'healthz')?.status).toBe('pass');
+
+    const stderr = captureStream();
+    const code = await runCli(
+      ['doctor', '--health-url', 'http://user:pass@127.0.0.1:8080/healthz'],
+      { stdout: captureStream(), stderr }
+    );
+    expect(code).toBe(2);
+    expect(stderr.text()).toContain('must not include embedded credentials');
+  });
+
+  it('fails Secret Hygiene Guard for every forbidden raw secret key in .env and NEVER prints values', async () => {
+    const server = await startHealthServer(() => ({
+      status: 200,
+      body: { ok: true, migrations: ['0001_init.sql'] },
+    }));
+    const { exec } = createHealthyDockerExec();
+
+    for (const forbiddenKey of FORBIDDEN_ENV_SECRET_KEYS) {
+      const installDir = createHealthyInstallDir(server.port);
+      const sentinelValue = `DO_NOT_EVER_PRINT_SENTINEL_${forbiddenKey}_987654321`;
+      const envPath = join(installDir, '.env');
+      writeFileSync(
+        envPath,
+        [`PANOPTES_PORT=${server.port}`, `${forbiddenKey}=${sentinelValue}`, ''].join('\n'),
+        { mode: 0o600 }
+      );
+      if (POSIX) chmodSync(envPath, 0o600);
+
+      const stdout = captureStream();
+      const stderr = captureStream();
+      const code = await runCli(
+        ['doctor', '--dir', installDir, '--health-url', server.url, '--json'],
+        { platform: 'linux', nodeVersion: '24.2.0', env: {}, exec, stdout, stderr }
+      );
+
+      expect(code, forbiddenKey).toBe(1);
+      const jsonOut = stdout.text();
+      expect(jsonOut, forbiddenKey).not.toContain(sentinelValue);
+      expect(stderr.text(), forbiddenKey).not.toContain(sentinelValue);
+
+      const report = JSON.parse(jsonOut) as DoctorReport;
+      const hygieneCheck = report.checks.find((c) => c.id === 'secret-hygiene');
+      expect(hygieneCheck?.status, forbiddenKey).toBe('fail');
+      expect(hygieneCheck?.summary, forbiddenKey).toContain(forbiddenKey);
+
+      const formatted = formatDoctorReport(report);
+      expect(formatted, forbiddenKey).not.toContain(sentinelValue);
+      expect(formatted, forbiddenKey).toContain(forbiddenKey);
+    }
+  });
+
+  it('reports live /healthz 503 failure and unreachable port failure cleanly', async () => {
+    const unhealthyServer = await startHealthServer(() => ({
+      status: 503,
+      body: { ok: false, error: 'database_unavailable' },
+    }));
+    const installDir = createHealthyInstallDir(unhealthyServer.port);
+    const { exec } = createHealthyDockerExec();
+
+    const serverErrReport = await runDoctor(
+      { dir: installDir, healthUrl: unhealthyServer.url },
+      { platform: 'linux', nodeVersion: '24.2.0', env: {}, exec }
+    );
+    expect(serverErrReport.exitCode).toBe(1);
+    const health503 = serverErrReport.checks.find((c) => c.id === 'healthz');
+    expect(health503?.status).toBe('fail');
+    expect(health503?.summary).toContain('HTTP 503');
+
+    const closedPort = await getUnusedPort();
+    const unreachableReport = await runDoctor(
+      { dir: installDir, healthUrl: `http://127.0.0.1:${closedPort}/healthz` },
+      { platform: 'linux', nodeVersion: '24.2.0', env: {}, exec }
+    );
+    expect(unreachableReport.exitCode).toBe(1);
+    const healthDown = unreachableReport.checks.find((c) => c.id === 'healthz');
+    expect(healthDown?.status).toBe('fail');
+    expect(healthDown?.summary).toContain('unreachable');
+  });
+
+  it('fails Node.js versions below 24 and detects podman, nerdctl, and bare-metal runtimes', async () => {
+    const oldNode = checkNodeRuntime('22.14.0');
+    expect(oldNode.status).toBe('fail');
+
+    const podman = detectContainerRuntime({
+      exec: (binary, args) => {
+        if (binary === 'podman' && args[0] === '--version') return okExec('podman version 5.3.0');
+        if (binary === 'podman' && args[0] === 'info') return okExec('rootless: true\n');
+        if (binary === 'podman' && args[0] === 'compose') return okExec('podman-compose 1.2.0');
+        return failExec('not found', 127, 'ENOENT');
+      },
+    });
+    expect(podman.mode).toBe('podman');
+    expect(podman.rootless).toBe(true);
+
+    const nerdctl = detectContainerRuntime({
+      exec: (binary, args) => {
+        if (binary === 'nerdctl' && args[0] === '--version') return okExec('nerdctl version 2.0.0');
+        if (binary === 'nerdctl' && args[0] === 'compose') return okExec('nerdctl compose');
+        if (binary === 'nerdctl' && args[0] === 'info') return okExec('Rootless: false');
+        return failExec('not found', 127, 'ENOENT');
+      },
+    });
+    expect(nerdctl.mode).toBe('nerdctl');
+
+    const bare = detectContainerRuntime({ exec: () => failExec('not found', 127, 'ENOENT') });
+    expect(bare.mode).toBe('bare-metal');
+
+    // In bare-metal mode, compose-config must report not_run (never falsely pass).
+    const server = await startHealthServer(() => ({
+      status: 200,
+      body: { ok: true, migrations: [] },
+    }));
+    const installDir = createHealthyInstallDir(server.port);
+    const report = await runDoctor(
+      { dir: installDir, healthUrl: server.url },
+      {
+        platform: 'linux',
+        nodeVersion: '24.2.0',
+        env: {},
+        exec: () => failExec('not found', 127, 'ENOENT'),
+      }
+    );
+    expect(report.checks.find((c) => c.id === 'compose-config')?.status).toBe('not_run');
+  });
+
+  it('fails Compose validation when compose config -q fails and redacts stray tokens in stderr', async () => {
+    const server = await startHealthServer(() => ({
+      status: 200,
+      body: { ok: true, migrations: ['0001_init.sql'] },
+    }));
+    const installDir = createHealthyInstallDir(server.port);
+    const { exec } = createHealthyDockerExec({
+      composeFail: 'invalid yaml near Bearer synthetic_secret_bearer_token_value',
+    });
+
+    const report = await runDoctor(
+      { dir: installDir, healthUrl: server.url },
+      { platform: 'linux', nodeVersion: '24.2.0', env: {}, exec }
+    );
+    expect(report.exitCode).toBe(1);
+    const composeCheck = report.checks.find((c) => c.id === 'compose-config');
+    expect(composeCheck?.status).toBe('fail');
+    expect(composeCheck?.summary).toContain('Bearer [REDACTED]');
+    expect(composeCheck?.summary).not.toContain('synthetic_secret_bearer_token_value');
+  });
+});
+
+describe('panoptes status snapshot', () => {
+  it('returns runtime, containers, and /healthz snapshot as JSON and formatted text', async () => {
+    const server = await startHealthServer(() => ({
+      status: 200,
+      body: { ok: true, migrations: ['0001_init.sql', '0002_cases.sql'] },
+    }));
+    const installDir = createHealthyInstallDir(server.port);
+    const { exec } = createHealthyDockerExec();
+
+    const stdout = captureStream();
+    const stderr = captureStream();
+    const code = await runCli(['status', '--dir', installDir, '--json'], {
+      env: {},
+      nodeVersion: '24.2.0',
+      exec,
+      stdout,
+      stderr,
+    });
+    expect(code).toBe(0);
+    expect(stderr.text()).toBe('');
+
+    const report = JSON.parse(stdout.text()) as StatusReport;
+    expect(report.command).toBe('status');
+    expect(report.ok).toBe(true);
+    expect(report.containers.services).toHaveLength(3);
+    expect(report.health.status).toBe('pass');
+
+    const text = formatStatusReport(report);
+    expect(text).toContain('Panoptes status');
+    expect(text).toContain('3 Compose container(s)');
+    expect(text).toContain('[PASS]');
+
+    const closedPort = await getUnusedPort();
+    const failStatus = await runStatus(
+      { dir: installDir, healthUrl: `http://127.0.0.1:${closedPort}/healthz` },
+      { env: {}, nodeVersion: '24.2.0', exec }
+    );
+    expect(failStatus.exitCode).toBe(1);
+    expect(failStatus.ok).toBe(false);
+  });
+});
+
+describe('subcommand dispatch argv safety and env key parsing', () => {
+  it('forwards every allowlisted subcommand with literal argv arrays and zero shell interpolation', () => {
+    const trickyArgs = [
+      '--channel',
+      '$(echo should-not-run)',
+      '--note',
+      'a; rm -rf / && b',
+      'with spaces',
+    ];
+
+    for (const [subcommand, expectedScript] of Object.entries(SUBCOMMAND_SCRIPTS)) {
+      let capturedBin = '';
+      let capturedArgs: string[] = [];
+
+      const outcome = dispatchSubcommand(subcommand, trickyArgs, {
+        nodeExecPath: '/usr/local/bin/node',
+        scriptsDir: '/opt/panoptes/scripts',
+        spawn: (bin, args) => {
+          capturedBin = bin;
+          capturedArgs = [...args];
+          return { status: 0, errorCode: null };
+        },
+      });
+
+      expect(outcome.exitCode).toBe(0);
+      expect(capturedBin).toBe('/usr/local/bin/node');
+      expect(capturedArgs).toEqual([
+        resolve('/opt/panoptes/scripts', expectedScript),
+        ...trickyArgs,
+      ]);
+    }
+  });
+
+  it('rejects prototype keys and unknown commands safely', async () => {
+    for (const bad of ['__proto__', 'constructor', 'toString', '../setup']) {
+      const stdout = captureStream();
+      const stderr = captureStream();
+      const code = await runCli([bad], { stdout, stderr });
+      expect(code, bad).toBe(2);
+      expect(stderr.text(), bad).toContain('Unknown command');
+    }
+  });
+
+  it('forwards real --help invocations cleanly to underlying scripts', () => {
+    const checks: Array<[string, string]> = [
+      ['backup', 'pnpm backup'],
+      ['restore', 'pnpm restore'],
+      ['autoupdate', 'scripts/autoupdate.mjs'],
+      ['install', 'install-wizard.mjs'],
+      ['sarif', 'panoptes-sarif-gate'],
+      ['scan', 'panoptes scan'],
+      ['dogfood', 'panoptes-dogfood'],
+    ];
+
+    for (const [subcommand, expectedText] of checks) {
+      const res = spawnSync(process.execPath, [CLI_PATH, subcommand, '--help'], {
+        cwd: REPO_ROOT,
+        encoding: 'utf8',
+        timeout: 20_000,
+      });
+      expect(res.status, subcommand).toBe(0);
+      expect(res.stdout + res.stderr, subcommand).toContain(expectedText);
+    }
+  });
+
+  it('extracts dotenv key names and PANOPTES_PORT without retaining secret values', () => {
+    const sample = [
+      '# comment line',
+      'export PANOPTES_PORT="58080" # trailing comment',
+      'PANOPTES_OPENROUTER_KEY_FILE=/run/secrets/openrouter_key',
+      'PANOPTES_OPENROUTER_KEY=never_return_this_value',
+      'INVALID KEY=ignored',
+      '',
+    ].join('\n');
+
+    const keys = extractEnvKeyNames(sample);
+    expect(keys).toEqual([
+      'PANOPTES_PORT',
+      'PANOPTES_OPENROUTER_KEY_FILE',
+      'PANOPTES_OPENROUTER_KEY',
+    ]);
+    expect(JSON.stringify(keys)).not.toContain('never_return_this_value');
+    expect(extractSafePortFromEnv(sample)).toBe(58080);
+  });
+});

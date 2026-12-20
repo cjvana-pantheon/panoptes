@@ -1,0 +1,70 @@
+key: 'cloud_iam_privilege_escalation'
+title: 'Cloud IAM privilege escalation burst'
+description: 'At least three successful IAM policy or role elevation changes by one identity within 15 minutes.'
+severity: 'high'
+events:
+  {
+    'actions': ['iam_policy_changed', 'role_change'],
+    'where': [{ 'field': 'outcome', 'equals': 'success' }],
+  }
+match: { 'threshold': { 'window': '15m', 'group_by': ['identity'], 'count': 3 } }
+alert:
+  {
+    'title': 'Cloud IAM privilege escalation burst ({count} records)',
+    'subject': ['identity'],
+    'severity_for_team_admins': 'critical',
+  }
+tests:
+  [
+    {
+      'name': 'Review needed',
+      'expect': 'fire',
+      'events':
+        [
+          {
+            'at': '0s',
+            'action': 'iam_policy_changed',
+            'outcome': 'success',
+            'actor': { 'kind': 'user', 'id': 'cloud-ops' },
+            'target': { 'kind': 'iam_role', 'id': 'prod-admin' },
+            'repeat': 2,
+            'every': '2m',
+          },
+          {
+            'at': '5m',
+            'action': 'role_change',
+            'outcome': 'success',
+            'actor': { 'kind': 'user', 'id': 'cloud-ops' },
+            'target': { 'kind': 'iam_role', 'id': 'prod-admin' },
+          },
+        ],
+    },
+    {
+      'name': 'Ordinary activity',
+      'expect': 'no_fire',
+      'events':
+        [
+          {
+            'at': '0s',
+            'action': 'iam_policy_changed',
+            'outcome': 'success',
+            'actor': { 'kind': 'user', 'id': 'cloud-ops' },
+            'target': { 'kind': 'iam_role', 'id': 'readonly-auditor' },
+          },
+          {
+            'at': '3m',
+            'action': 'role_change',
+            'outcome': 'success',
+            'actor': { 'kind': 'user', 'id': 'cloud-ops' },
+            'target': { 'kind': 'iam_role', 'id': 'readonly-auditor' },
+          },
+          {
+            'at': '6m',
+            'action': 'iam_policy_changed',
+            'outcome': 'denied',
+            'actor': { 'kind': 'user', 'id': 'cloud-ops' },
+            'target': { 'kind': 'iam_role', 'id': 'prod-admin' },
+          },
+        ],
+    },
+  ]

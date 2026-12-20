@@ -36,9 +36,7 @@ test('records a production handoff and preserves the evidence across reload', as
   await draft('not an identifier', 'manual-production');
   await expect(save).toBeDisabled();
   await modal.getByLabel('Target ID').fill('account-204');
-  await modal.getByLabel('Case ID').fill('bad-case');
-  await expect(save).toBeDisabled();
-  await modal.getByLabel('Case ID').clear();
+  await expect(modal.getByLabel('Case (optional)')).toHaveValue('');
   await save.click();
   await expect(queue).toContainText('Awaiting approval');
   await review.click();
@@ -133,10 +131,13 @@ test('handles temporary request failures, busy submission and a lost administrat
   await expect(page.getByText('No responses have been proposed.')).toBeVisible();
   const { modal, queue, create, save, review, approve, draft } = controls(page);
   await draft('account-400');
-  await modal.getByLabel('Case ID').fill(randomUUID());
+  await page.route(
+    '**/capabilities/response.propose',
+    (route) => route.fulfill({ status: 404, json: { error: { code: 'not_found' } } }),
+    { times: 1 }
+  );
   await save.click();
   await expect(modal.getByRole('alert')).toBeVisible();
-  await modal.getByLabel('Case ID').clear();
   const pending = Promise.withResolvers<void>();
   await page.route(
     '**/capabilities/response.propose',
@@ -237,13 +238,13 @@ test('opens a prefilled draft from a case without silently creating a proposal',
   await page.getByRole('button', { name: 'Prepare response' }).click();
   await expect(page).toHaveURL(desk.origin + '/response');
   const { modal, queue, create, save } = controls(page);
-  await expect(modal.getByLabel('Case ID')).toHaveValue(id);
+  await expect(modal.getByLabel('Case (optional)')).toHaveValue(id);
   await expect(save).toBeDisabled();
   await modal.getByRole('button', { name: 'Cancel' }).click();
   await expect(page.getByText('No proposals are linked to this case.')).toBeVisible();
   expect(await desk.app`select count(*)::int as n from response_actions`).toEqual([{ n: 0 }]);
   await create.click();
-  await expect(modal.getByLabel('Case ID')).toHaveValue(id);
+  await expect(modal.getByLabel('Case (optional)')).toHaveValue(id);
   await modal.getByLabel('Source').selectOption('manual-staging');
   await modal.getByLabel('Action', { exact: true }).selectOption('preserve_evidence');
   await modal.getByLabel('Target ID').fill(id);

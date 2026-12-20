@@ -40,6 +40,13 @@ export interface OutboundAllowlists {
   hostCisHosts: string[];
 }
 
+export interface IntentDriftSettings {
+  readonly enabled: boolean;
+  readonly allowedRegistryHosts: readonly string[];
+  readonly trustedActionOwners: readonly string[];
+  readonly typosquatAllowlist: readonly string[];
+}
+
 export interface Settings {
   databaseUrl: string;
   engines: Required<Engines>;
@@ -62,6 +69,8 @@ export interface Settings {
   addresses: { urls: Record<AddressSource, string> };
   /** Package registry supply-chain check settings (off by default). */
   supply: SupplySettings;
+  /** Offline PR supply-chain intent-drift settings (active with pulls unless disabled). */
+  intentDrift: IntentDriftSettings;
   /** Container image scan settings (off by default). */
   images: ImageSettings;
   /** Absolute path of the pinned opengrep binary, when installed. */
@@ -101,7 +110,7 @@ export interface Settings {
   monitorCatalogTies: ReadonlyMap<string, CatalogTie | null>;
   /** Optional override path to the vendored cloudflare/security-audit-skill directory. */
   auditSkillDir: string | undefined;
-  /** Environment subset forwarded to openRouterProvider (key file path and loopback override only). */
+  /** Environment subset forwarded to multi-LLM providers (key file paths, loopback overrides, ZDR). */
   modelEnv: ModelEnvironment;
   healthFile: string | undefined;
 }
@@ -178,6 +187,31 @@ function dnsServersOf(env: Env): readonly string[] | undefined {
   if (servers.some((entry) => isIP(entry) === 0))
     refuse(name, 'must be comma-separated IP addresses');
   return servers;
+}
+
+const REGISTRY_HOST_RE =
+  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
+const GITHUB_OWNER_RE = /^[a-z0-9](?:[a-z0-9-]{0,38})$/i;
+const PACKAGE_ALLOWLIST_RE = /^[@a-z0-9._/-]{1,214}$/i;
+
+function readCsvList(
+  env: Env,
+  name: string,
+  pattern: RegExp,
+  why: string,
+  lowercase = true
+): readonly string[] {
+  const raw = setting(env, name);
+  if (raw === undefined) return [];
+  const items = raw
+    .split(',')
+    .map((entry) => (lowercase ? entry.trim().toLowerCase() : entry.trim()))
+    .filter((entry) => entry.length > 0);
+  if (items.length > 200) refuse(name, 'must list at most 200 entries');
+  for (const item of items) {
+    if (!pattern.test(item)) refuse(name, why);
+  }
+  return [...new Set(items)];
 }
 
 export function readSettings(env: Env): Settings {
@@ -288,6 +322,27 @@ export function readSettings(env: Env): Settings {
       ...env,
       PANOPTES_SCANNER_SUPPLY_ENABLED: engines.supply ? 'true' : 'false',
     }),
+    intentDrift: {
+      enabled: engines.pulls && env.PANOPTES_SCANNER_INTENT_DRIFT_ENABLED !== 'false',
+      allowedRegistryHosts: readCsvList(
+        env,
+        'PANOPTES_SCANNER_INTENT_DRIFT_ALLOWED_REGISTRY_HOSTS',
+        REGISTRY_HOST_RE,
+        'must be comma-separated registry hostnames'
+      ),
+      trustedActionOwners: readCsvList(
+        env,
+        'PANOPTES_SCANNER_INTENT_DRIFT_TRUSTED_ACTION_OWNERS',
+        GITHUB_OWNER_RE,
+        'must be comma-separated GitHub owner logins'
+      ),
+      typosquatAllowlist: readCsvList(
+        env,
+        'PANOPTES_SCANNER_INTENT_DRIFT_TYPOSQUAT_ALLOWLIST',
+        PACKAGE_ALLOWLIST_RE,
+        'must be comma-separated package or action names'
+      ),
+    },
     images: readImageSettings({
       ...env,
       PANOPTES_SCANNER_IMAGES_ENABLED: engines.images ? 'true' : 'false',
@@ -318,8 +373,18 @@ export function readSettings(env: Env): Settings {
     auditSkillDir: absolutePath(env, 'PANOPTES_SCANNER_AUDIT_SKILL_DIR'),
     modelEnv: {
       PANOPTES_OPENROUTER_KEY_FILE: env.PANOPTES_OPENROUTER_KEY_FILE,
-      PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE: env.PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE,
       PANOPTES_OPENROUTER_BASE_URL: env.PANOPTES_OPENROUTER_BASE_URL,
+      PANOPTES_ANTHROPIC_KEY_FILE: env.PANOPTES_ANTHROPIC_KEY_FILE,
+      PANOPTES_ANTHROPIC_BASE_URL: env.PANOPTES_ANTHROPIC_BASE_URL,
+      PANOPTES_OPENAI_KEY_FILE: env.PANOPTES_OPENAI_KEY_FILE,
+      PANOPTES_OPENAI_BASE_URL: env.PANOPTES_OPENAI_BASE_URL,
+      PANOPTES_GEMINI_KEY_FILE: env.PANOPTES_GEMINI_KEY_FILE,
+      PANOPTES_GEMINI_BASE_URL: env.PANOPTES_GEMINI_BASE_URL,
+      PANOPTES_OLLAMA_KEY_FILE: env.PANOPTES_OLLAMA_KEY_FILE,
+      PANOPTES_OLLAMA_BASE_URL: env.PANOPTES_OLLAMA_BASE_URL,
+      PANOPTES_OLLAMA_ALLOW_LAN: env.PANOPTES_OLLAMA_ALLOW_LAN,
+      PANOPTES_OLLAMA_ALLOW_REMOTE_HTTPS: env.PANOPTES_OLLAMA_ALLOW_REMOTE_HTTPS,
+      PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE: env.PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE,
     },
     healthFile: env.PANOPTES_SCANNER_HEALTHCHECK === '1' ? HEALTH_FILE : undefined,
   };

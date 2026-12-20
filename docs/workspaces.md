@@ -11,7 +11,7 @@ Start at **Workspaces** to see how a reported package connects to apps and teams
 
 ## Verify a package at a specific commit
 
-A workspace can receive several kinds of reports. For example, a team might submit a package inventory on Monday and a code review on Friday. The workspace list will show Friday’s commit. To verify which commit reported a package, open its **Component map**, choose **Latest inventory** for the folder and check the branch, channel and commit on the receipt.
+A workspace can receive several kinds of reports. For example, a team might submit a package inventory on Monday and a code review on Friday. The workspace list will show Friday's commit. To verify which commit reported a package, open its **Component map**, choose **Latest inventory** for the folder and check the branch, channel and commit on the receipt.
 
 When you [generate production inventories](report-intake.md#generate-inventories-with-pnpm), match each package name in the file metadata to its folder at that commit. Use `.` for the repository root. Check the preview before saving. A workspace that only uses development tools can have zero production packages.
 

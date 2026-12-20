@@ -433,7 +433,7 @@ test('inactive owners, stale revisions, edits and live changes to administrator 
   await submit('Save changes').click();
   await deniedWrite;
   await expect(dialog.getByRole('alert')).toHaveText([
-    'You can’t change services with your current access. Reload the page to check your permissions.',
+    "You can't change services with your current access. Reload the page to check your permissions.",
   ]);
   await expect(submit('Save changes')).toHaveCount(0);
   await expect(owner).toHaveCount(0);

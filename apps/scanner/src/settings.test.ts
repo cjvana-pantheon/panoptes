@@ -352,6 +352,63 @@ describe('scanner settings', () => {
     );
     expect(readSettings(BASE).databaseUrl).toBe(BASE.PANOPTES_APP_DATABASE_URL);
   });
+
+  it('reads intentDrift allowlists, toggles, and multi-provider modelEnv settings', () => {
+    const defaults = readSettings(BASE);
+    expect(defaults.intentDrift).toEqual({
+      enabled: false,
+      allowedRegistryHosts: [],
+      trustedActionOwners: [],
+      typosquatAllowlist: [],
+    });
+
+    const configured = readSettings({
+      ...BASE,
+      PANOPTES_SCANNER_PULLS_ENABLED: 'true',
+      PANOPTES_SCANNER_INTENT_DRIFT_ALLOWED_REGISTRY_HOSTS:
+        'NPM.Internal.Example, pypi.corp.example',
+      PANOPTES_SCANNER_INTENT_DRIFT_TRUSTED_ACTION_OWNERS: 'Acme-Cloud, northwind',
+      PANOPTES_SCANNER_INTENT_DRIFT_TYPOSQUAT_ALLOWLIST: '@acme/sdk, internal-utils',
+      PANOPTES_ANTHROPIC_KEY_FILE: '/run/secrets/anthropic_key',
+      PANOPTES_OPENAI_KEY_FILE: '/run/secrets/openai_key',
+      PANOPTES_GEMINI_KEY_FILE: '/run/secrets/gemini_key',
+      PANOPTES_OLLAMA_BASE_URL: 'http://127.0.0.1:11434',
+      PANOPTES_OLLAMA_ALLOW_LAN: 'true',
+    });
+    expect(configured.intentDrift).toEqual({
+      enabled: true,
+      allowedRegistryHosts: ['npm.internal.example', 'pypi.corp.example'],
+      trustedActionOwners: ['acme-cloud', 'northwind'],
+      typosquatAllowlist: ['@acme/sdk', 'internal-utils'],
+    });
+    expect(configured.modelEnv).toMatchObject({
+      PANOPTES_ANTHROPIC_KEY_FILE: '/run/secrets/anthropic_key',
+      PANOPTES_OPENAI_KEY_FILE: '/run/secrets/openai_key',
+      PANOPTES_GEMINI_KEY_FILE: '/run/secrets/gemini_key',
+      PANOPTES_OLLAMA_BASE_URL: 'http://127.0.0.1:11434',
+      PANOPTES_OLLAMA_ALLOW_LAN: 'true',
+    });
+
+    const disabled = readSettings({
+      ...BASE,
+      PANOPTES_SCANNER_PULLS_ENABLED: 'true',
+      PANOPTES_SCANNER_INTENT_DRIFT_ENABLED: 'false',
+    });
+    expect(disabled.intentDrift.enabled).toBe(false);
+
+    expect(() =>
+      readSettings({
+        ...BASE,
+        PANOPTES_SCANNER_INTENT_DRIFT_ALLOWED_REGISTRY_HOSTS: 'https://bad/host',
+      })
+    ).toThrow('PANOPTES_SCANNER_INTENT_DRIFT_ALLOWED_REGISTRY_HOSTS');
+    expect(() =>
+      readSettings({
+        ...BASE,
+        PANOPTES_SCANNER_INTENT_DRIFT_TRUSTED_ACTION_OWNERS: 'bad owner!',
+      })
+    ).toThrow('PANOPTES_SCANNER_INTENT_DRIFT_TRUSTED_ACTION_OWNERS');
+  });
 });
 
 describe('scanner token file', () => {

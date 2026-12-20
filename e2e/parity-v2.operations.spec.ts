@@ -115,6 +115,9 @@ test('Cloud & K8s posture (/cloud-posture) and PQC readiness (/pqc) work end-to-
   await page.getByRole('button', { name: /Configured targets/ }).click();
   await expect(page.getByText('Northwind Prod K8s', { exact: true })).toBeVisible();
 
+  await button(page, 'Copy summary (Markdown)').click();
+  await expect(page.getByRole('status').first()).toBeVisible();
+
   await button(page, 'Run posture scan').click();
   await expect(page.getByRole('status').filter({ hasText: /Queued \d+ read-only/ })).toBeVisible();
   await expectNoAxeViolations(page, 'cloud-posture-targets');
@@ -156,10 +159,28 @@ test('Cloud & K8s posture (/cloud-posture) and PQC readiness (/pqc) work end-to-
   await expect(page.getByRole('heading', { name: 'P0: Deprecated now' })).toBeVisible();
   await expect(page.getByText('1 verified', { exact: true })).toBeVisible();
 
+  await button(page, 'Copy summary (Markdown)').click();
+  await expect(page.getByRole('status').first()).toBeVisible();
+
   await button(page, 'Run PQC scan').click();
   await expect(page.getByRole('status').filter({ hasText: /Queued \d+ PQC/ })).toBeVisible();
   await expectNoAxeViolations(page, 'pqc-migration');
   await fits(page);
+
+  // Verify warm-paper print layout on /pqc and Command Palette WCAG 2.2 AA accessibility.
+  await page.emulateMedia({ media: 'print' });
+  await expect(page.locator('.desk-header')).toBeHidden();
+  await expect(page.locator('.screen-header > .page-actions')).toBeHidden();
+  await expect(heading(page, 'PQC readiness')).toBeVisible();
+  await page.emulateMedia({ media: 'screen' });
+
+  await page.keyboard.press('Control+k');
+  const palette = page.getByRole('dialog', { name: 'Find a page' });
+  await expect(palette).toBeVisible();
+  await expect(palette.getByRole('listbox', { name: 'Quick actions and pages' })).toBeVisible();
+  await expectNoAxeViolations(page, 'command-palette-v2-open');
+  await page.keyboard.press('Escape');
+  await expect(palette).toBeHidden();
 
   assertCleanBrowser();
 });
@@ -263,7 +284,9 @@ test('MITRE & threat model (/threat-model) and Pentests & retests (/pentests) wo
 
   await button(page, 'Request safe retest').click();
   const retestDialog = page.getByRole('dialog', { name: 'Request safe proof-of-fix retest' });
-  await retestDialog.getByLabel('Finding UUID').fill(finding.id);
+  const findingSelect = retestDialog.getByLabel('Finding');
+  await expect(findingSelect).toBeEnabled();
+  await findingSelect.selectOption(finding.id);
   await retestDialog.getByLabel('Verification mode').selectOption('manual_attestation');
   await retestDialog.getByRole('button', { name: 'Request safe retest', exact: true }).click();
   await expect(retestDialog).toBeHidden();
@@ -278,6 +301,22 @@ test('MITRE & threat model (/threat-model) and Pentests & retests (/pentests) wo
   await expect(verdictDialog).toBeHidden();
   await expect(page.getByText('Verified fixed', { exact: true }).first()).toBeVisible();
   await expectNoAxeViolations(page, 'pentests-retests');
+  await fits(page);
+
+  // 3. /assets: parent asset selector lists known assets and filters/clears cleanly.
+  await page.goto(desk.origin + '/assets');
+  await expect(heading(page, 'Assets')).toBeVisible();
+  const parentSelect = page.getByLabel('Parent asset');
+  await expect(parentSelect).toBeVisible();
+  await parentSelect.selectOption('repo:demo/api-service');
+  await button(page, 'Filter').click();
+  await expect(button(page, 'Clear')).toBeVisible();
+  await button(page, 'Clear').click();
+  await expect(parentSelect).toHaveValue('');
+  await expect(
+    page.locator('tbody').getByText('repo:demo/api-service', { exact: true })
+  ).toBeVisible();
+  await expectNoAxeViolations(page, 'assets-parent-selector');
   await fits(page);
 
   assertCleanBrowser();
@@ -362,12 +401,17 @@ test('Upgraded Alert Sinks (/providers), Multi-LLM (/models), 7-Framework Scorec
   await expectNoAxeViolations(page, 'controls-seven-frameworks');
   await fits(page);
 
-  // 4. /repositories: SBOM snapshots list and 10-engine scanner status render cleanly.
+  // 4. /repositories: SBOM snapshots list and 14-engine scanner status (9 external + 5 native) render cleanly.
   await page.goto(desk.origin + '/repositories');
   await expect(heading(page, 'Repositories & scans')).toBeVisible();
-  await button(page, 'Scanner engines (10)').click();
+  await button(page, 'Scanner engines (14)').click();
   await expect(page.getByText('OpenGrep').first()).toBeVisible();
   await expect(page.getByText('Kingfisher').first()).toBeVisible();
+  await expect(page.getByText('Agent Guard').first()).toBeVisible();
+  await expect(page.getByText('Intent Drift').first()).toBeVisible();
+  await expect(page.getByText('Auth Parity').first()).toBeVisible();
+  await expect(page.getByText('Attack Delta').first()).toBeVisible();
+  await expect(page.getByText('HNDL-PQC Analyzer').first()).toBeVisible();
   await button(page, 'SBOM & CBOM').click();
   await expect(page.getByText('syft').first()).toBeVisible();
   await expect(page.getByText('28').first()).toBeVisible();

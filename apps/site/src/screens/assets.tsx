@@ -26,7 +26,7 @@ import { outside } from './workflow-ui.js';
 import { KpiStrip, StatusPill } from './parity-ui.js';
 import './parity.css';
 
-const assetSchema = z.object({
+export const assetSchema = z.object({
   id: z.guid(),
   parent_id: z.guid().nullable(),
   key: z.string(),
@@ -35,6 +35,41 @@ const assetSchema = z.object({
   first_seen_at: z.string(),
   last_seen_at: z.string(),
 });
+
+export type AssetItem = z.output<typeof assetSchema>;
+
+export interface ParentAssetOption {
+  key: string;
+  label: string;
+}
+
+export function formatAssetOptionLabel(item: Pick<AssetItem, 'key' | 'name'>): string {
+  const name = item.name.text.trim();
+  if (!name || name === item.key) return item.key;
+  return `${name} (${item.key})`;
+}
+
+export function buildParentAssetOptions(
+  catalogItems: readonly AssetItem[],
+  pageItems: readonly AssetItem[] = []
+): ParentAssetOption[] {
+  const byKey = new Map<string, AssetItem>();
+  for (const item of catalogItems) byKey.set(item.key, item);
+  for (const item of pageItems) {
+    if (!byKey.has(item.key)) byKey.set(item.key, item);
+  }
+  const referencedParents = new Set<string>();
+  for (const item of byKey.values()) {
+    if (item.parent_id) referencedParents.add(item.parent_id);
+  }
+  return Array.from(byKey.values())
+    .filter((item) => item.parent_id === null || referencedParents.has(item.id))
+    .sort((a, b) => a.key.localeCompare(b.key))
+    .map((item) => ({
+      key: item.key,
+      label: formatAssetOptionLabel(item),
+    }));
+}
 
 export function AssetsScreen(): ReactNode {
   const { api, analytics } = useApp();
@@ -56,8 +91,13 @@ export function AssetsScreen(): ReactNode {
     () => api.call('assets.list', query, pageOf(assetSchema)),
     JSON.stringify(query)
   );
+  const parentOptionsLoad = useLoad(
+    () => api.call('assets.list', { limit: 100 }, pageOf(assetSchema)),
+    'asset-parent-options'
+  );
   const items = state.data?.items ?? [];
   const next = state.data?.next_cursor ?? null;
+  const parentOptions = buildParentAssetOptions(parentOptionsLoad.data?.items ?? [], items);
 
   const byKind = new Map<string, number>();
   for (const item of items) byKind.set(item.kind, (byKind.get(item.kind) ?? 0) + 1);
@@ -65,7 +105,13 @@ export function AssetsScreen(): ReactNode {
   return (
     <div className="parity-page">
       <ScreenHeader title="Assets">
-        <Button onClick={state.reload} busy={state.loading}>
+        <Button
+          onClick={() => {
+            state.reload();
+            parentOptionsLoad.reload();
+          }}
+          busy={state.loading}
+        >
           <ArrowClockwise size={16} aria-hidden="true" />
           Refresh
         </Button>
@@ -90,8 +136,12 @@ export function AssetsScreen(): ReactNode {
           className="parity-filters"
           onSubmit={(e) => {
             e.preventDefault();
-            setCursors([]);
-            setAppliedParent(parentKey.trim());
+            if (parentKey === appliedParent && cursors.length === 0) {
+              state.reload();
+            } else {
+              setCursors([]);
+              setAppliedParent(parentKey);
+            }
           }}
         >
           <div className="parity-field">
@@ -115,20 +165,26 @@ export function AssetsScreen(): ReactNode {
             </Field>
           </div>
           <div className="parity-field-wide">
-            <Field label="Parent asset key" htmlFor={parentId}>
-              <input
+            <Field label="Parent asset" htmlFor={parentId}>
+              <select
                 id={parentId}
                 className={INPUT + ' ph-no-capture'}
-                placeholder="e.g. repo:acme/app"
                 value={parentKey}
                 onChange={(e) => setParentKey(e.target.value)}
-              />
+              >
+                <option value="">All parents</option>
+                {parentOptions.map((option) => (
+                  <option key={option.key} value={option.key}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
             </Field>
           </div>
           <Button type="submit" variant="primary">
             Filter
           </Button>
-          {kind || appliedParent ? (
+          {kind || parentKey || appliedParent ? (
             <Button
               onClick={() => {
                 setKind('');

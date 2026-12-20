@@ -34,8 +34,48 @@ OPT_NUCLEI_PASSIVE=0
 OPT_NUCLEI_HOSTS=""
 OPT_PORT=""
 OPT_CLIENT_PORT=""
+OPT_DB_PORT=""
+OPT_PROJECT_NAME=""
+OPT_DB_NAME=""
 OPT_PUBLIC_URL=""
 OPT_ACCESS_MODE=""
+OPT_ALLOWED_HOSTS=""
+OPT_BIND=""
+OPT_VPN_TLS_TEMPLATE=""
+OPT_TAILSCALE_AUTH=""
+OPT_PROXY_TYPE=""
+OPT_PROXY_AUTH=""
+OPT_TRUSTED_PROXY_IPS=""
+OPT_TRUSTED_PROXY_EMAILS=""
+OPT_TRUSTED_PROXY_DOMAINS=""
+OPT_TRUSTED_PROXY_REQUIRED_GROUP=""
+OPT_TRUSTED_PROXY_EMAIL_HEADER=""
+OPT_TRUSTED_PROXY_NAME_HEADER=""
+OPT_TRUSTED_PROXY_GROUPS_HEADER=""
+OPT_CF_TEAM=""
+OPT_CF_AUD=""
+OPT_CF_EMAILS=""
+OPT_OIDC_ISSUER=""
+OPT_OIDC_CLIENT_ID=""
+OPT_OIDC_SECRET_FILE=""
+OPT_OIDC_ALLOWED_DOMAINS=""
+OPT_OIDC_ALLOWED_EMAILS=""
+OPT_OIDC_LABEL=""
+OPT_GATEWAY_JWT_PROVIDER=""
+OPT_GATEWAY_JWT_HEADER=""
+OPT_GATEWAY_JWT_JWKS_URL=""
+OPT_GATEWAY_JWT_ISSUER=""
+OPT_GATEWAY_JWT_AUDIENCE=""
+OPT_GATEWAY_JWT_AWS_REGION=""
+OPT_GATEWAY_JWT_AWS_SIGNER=""
+OPT_GATEWAY_JWT_EMAILS=""
+OPT_GATEWAY_JWT_DOMAINS=""
+OPT_AI_PROVIDER=""
+OPT_AI_KEY_FILE=""
+OPT_OLLAMA_URL=""
+OPT_DAILY_CAP=""
+OPT_MONTHLY_CAP=""
+OPT_ZDR=""
 OPT_AUTOUPDATE=""
 OPT_DAILY_BACKUP=""
 OPT_MCP_CONFIG=""
@@ -45,6 +85,15 @@ DETECTED_COMPOSE_KIND=""
 LOCAL_REPO_DIR=""
 TTY_AVAILABLE=0
 HOST_NODE_OK=0
+CURRENT_DL_TMP=""
+
+cleanup_tmp() {
+  if [ -n "$CURRENT_DL_TMP" ] && [ -e "$CURRENT_DL_TMP" ]; then
+    rm -f "$CURRENT_DL_TMP"
+  fi
+}
+
+trap cleanup_tmp EXIT INT TERM
 
 log_info() {
   printf '%s\n' "$1"
@@ -76,8 +125,48 @@ Options:
   --nuclei-hosts <hosts>     Comma-separated owned public hostnames for passive Nuclei
   --port <1-65535>           Loopback browser console port (default: 8080)
   --client-port <1-65535>    Private loopback MCP/CLI port (default: 8081)
+  --db-port <1-65535>        Loopback PostgreSQL port (default: 55432)
+  --project-name <name>      Compose project name (default: panoptes)
+  --db-name <name>           PostgreSQL database name (default: panoptes)
   --public-url <url>         Public origin URL
-  --access-mode <mode>       localhost | cloudflare-access | oidc | reverse-proxy
+  --access-mode <mode>       localhost | tailscale | cloudflare-access | reverse-proxy | oidc | gateway-jwt | vpn-lan
+  --allowed-hosts <hosts>    Comma-separated extra allowed Host headers
+  --bind <ip>                Explicit host bind address for vpn-lan mode
+  --vpn-tls-template <type>  none | caddy | nginx (internal TLS template for vpn-lan)
+  --tailscale-auth <mode>    tailscale-identity | builtin
+  --proxy-type <type>        caddy | nginx | traefik | pangolin | haproxy
+  --proxy-auth <mode>        builtin | authelia | authentik | oauth2-proxy | custom
+  --trusted-proxy-ips <cidr> Comma-separated trusted proxy peer IPv4/IPv6 CIDRs
+  --trusted-proxy-emails <e> Comma-separated approved emails for trusted-proxy / Tailscale
+  --trusted-proxy-domains <d> Comma-separated approved domains for trusted-proxy / Tailscale
+  --trusted-proxy-required-group <g> Exact required group name
+  --trusted-proxy-email-header <h>   Custom email header (for --proxy-auth custom)
+  --trusted-proxy-name-header <h>    Optional custom display name header
+  --trusted-proxy-groups-header <h>  Optional custom groups header
+  --cf-team <domain>         Cloudflare Access team domain or issuer URL
+  --cf-aud <hex64>           Cloudflare Access 64-hex application AUD tag
+  --cf-emails <emails>       Comma-separated approved Cloudflare Access emails
+  --oidc-issuer <url>        OIDC HTTPS issuer URL (origin or IdP path)
+  --oidc-client-id <id>      OIDC client ID
+  --oidc-secret-file <path>  Host file containing OIDC client secret
+  --oidc-allowed-domains <d> Comma-separated allowed email domains for OIDC
+  --oidc-allowed-emails <e>  Comma-separated allowed email addresses for OIDC
+  --oidc-label <label>       Optional OIDC button label (default: SSO)
+  --gateway-jwt-provider <p> pomerium | google-iap | aws-alb | custom-jwt
+  --gateway-jwt-header <h>   Explicit JWT header name (for custom-jwt)
+  --gateway-jwt-jwks-url <u> HTTPS JWKS URL
+  --gateway-jwt-issuer <i>   Expected JWT issuer (iss)
+  --gateway-jwt-audience <a> Expected JWT audience (aud)
+  --gateway-jwt-aws-region <r> AWS region for aws-alb
+  --gateway-jwt-aws-signer <arn> AWS ALB ARN signer pin for aws-alb
+  --gateway-jwt-emails <e>   Comma-separated approved emails for gateway-jwt
+  --gateway-jwt-domains <d>  Comma-separated approved domains for gateway-jwt
+  --ai-provider <name>       none | openrouter | anthropic | openai | gemini | ollama
+  --ai-key-file <path>       Host file containing LLM provider API key
+  --ollama-url <url>         Local Ollama endpoint URL
+  --daily-cap <usd>          Daily AI spend cap preference (0-100)
+  --monthly-cap <usd>        Monthly AI spend cap preference (0-100)
+  --zdr / --no-zdr           Zero Data Retention routing preference
   --autoupdate <mode>        latest | main | nightly | manual
   --daily-backup             Enable daily local backup timer
   --no-daily-backup          Disable daily local backup timer
@@ -145,6 +234,12 @@ parse_args() {
         ;;
       --no-mcp-config)
         OPT_MCP_CONFIG="no"
+        ;;
+      --zdr)
+        OPT_ZDR="yes"
+        ;;
+      --no-zdr)
+        OPT_ZDR="no"
         ;;
       --mode)
         shift
@@ -225,6 +320,318 @@ parse_args() {
         ;;
       --autoupdate=*)
         OPT_AUTOUPDATE="${1#*=}"
+        ;;
+      --db-port)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --db-port."; exit 2; }
+        OPT_DB_PORT="$1"
+        ;;
+      --db-port=*)
+        OPT_DB_PORT="${1#*=}"
+        ;;
+      --project-name)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --project-name."; exit 2; }
+        OPT_PROJECT_NAME="$1"
+        ;;
+      --project-name=*)
+        OPT_PROJECT_NAME="${1#*=}"
+        ;;
+      --db-name)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --db-name."; exit 2; }
+        OPT_DB_NAME="$1"
+        ;;
+      --db-name=*)
+        OPT_DB_NAME="${1#*=}"
+        ;;
+      --allowed-hosts)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --allowed-hosts."; exit 2; }
+        OPT_ALLOWED_HOSTS="$1"
+        ;;
+      --allowed-hosts=*)
+        OPT_ALLOWED_HOSTS="${1#*=}"
+        ;;
+      --bind)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --bind."; exit 2; }
+        OPT_BIND="$1"
+        ;;
+      --bind=*)
+        OPT_BIND="${1#*=}"
+        ;;
+      --vpn-tls-template)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --vpn-tls-template."; exit 2; }
+        OPT_VPN_TLS_TEMPLATE="$1"
+        ;;
+      --vpn-tls-template=*)
+        OPT_VPN_TLS_TEMPLATE="${1#*=}"
+        ;;
+      --tailscale-auth)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --tailscale-auth."; exit 2; }
+        OPT_TAILSCALE_AUTH="$1"
+        ;;
+      --tailscale-auth=*)
+        OPT_TAILSCALE_AUTH="${1#*=}"
+        ;;
+      --proxy-type)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --proxy-type."; exit 2; }
+        OPT_PROXY_TYPE="$1"
+        ;;
+      --proxy-type=*)
+        OPT_PROXY_TYPE="${1#*=}"
+        ;;
+      --proxy-auth)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --proxy-auth."; exit 2; }
+        OPT_PROXY_AUTH="$1"
+        ;;
+      --proxy-auth=*)
+        OPT_PROXY_AUTH="${1#*=}"
+        ;;
+      --trusted-proxy-ips)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --trusted-proxy-ips."; exit 2; }
+        OPT_TRUSTED_PROXY_IPS="$1"
+        ;;
+      --trusted-proxy-ips=*)
+        OPT_TRUSTED_PROXY_IPS="${1#*=}"
+        ;;
+      --trusted-proxy-emails)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --trusted-proxy-emails."; exit 2; }
+        OPT_TRUSTED_PROXY_EMAILS="$1"
+        ;;
+      --trusted-proxy-emails=*)
+        OPT_TRUSTED_PROXY_EMAILS="${1#*=}"
+        ;;
+      --trusted-proxy-domains)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --trusted-proxy-domains."; exit 2; }
+        OPT_TRUSTED_PROXY_DOMAINS="$1"
+        ;;
+      --trusted-proxy-domains=*)
+        OPT_TRUSTED_PROXY_DOMAINS="${1#*=}"
+        ;;
+      --trusted-proxy-required-group)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --trusted-proxy-required-group."; exit 2; }
+        OPT_TRUSTED_PROXY_REQUIRED_GROUP="$1"
+        ;;
+      --trusted-proxy-required-group=*)
+        OPT_TRUSTED_PROXY_REQUIRED_GROUP="${1#*=}"
+        ;;
+      --trusted-proxy-email-header)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --trusted-proxy-email-header."; exit 2; }
+        OPT_TRUSTED_PROXY_EMAIL_HEADER="$1"
+        ;;
+      --trusted-proxy-email-header=*)
+        OPT_TRUSTED_PROXY_EMAIL_HEADER="${1#*=}"
+        ;;
+      --trusted-proxy-name-header)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --trusted-proxy-name-header."; exit 2; }
+        OPT_TRUSTED_PROXY_NAME_HEADER="$1"
+        ;;
+      --trusted-proxy-name-header=*)
+        OPT_TRUSTED_PROXY_NAME_HEADER="${1#*=}"
+        ;;
+      --trusted-proxy-groups-header)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --trusted-proxy-groups-header."; exit 2; }
+        OPT_TRUSTED_PROXY_GROUPS_HEADER="$1"
+        ;;
+      --trusted-proxy-groups-header=*)
+        OPT_TRUSTED_PROXY_GROUPS_HEADER="${1#*=}"
+        ;;
+      --cf-team)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --cf-team."; exit 2; }
+        OPT_CF_TEAM="$1"
+        ;;
+      --cf-team=*)
+        OPT_CF_TEAM="${1#*=}"
+        ;;
+      --cf-aud)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --cf-aud."; exit 2; }
+        OPT_CF_AUD="$1"
+        ;;
+      --cf-aud=*)
+        OPT_CF_AUD="${1#*=}"
+        ;;
+      --cf-emails)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --cf-emails."; exit 2; }
+        OPT_CF_EMAILS="$1"
+        ;;
+      --cf-emails=*)
+        OPT_CF_EMAILS="${1#*=}"
+        ;;
+      --oidc-issuer)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --oidc-issuer."; exit 2; }
+        OPT_OIDC_ISSUER="$1"
+        ;;
+      --oidc-issuer=*)
+        OPT_OIDC_ISSUER="${1#*=}"
+        ;;
+      --oidc-client-id)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --oidc-client-id."; exit 2; }
+        OPT_OIDC_CLIENT_ID="$1"
+        ;;
+      --oidc-client-id=*)
+        OPT_OIDC_CLIENT_ID="${1#*=}"
+        ;;
+      --oidc-secret-file)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --oidc-secret-file."; exit 2; }
+        OPT_OIDC_SECRET_FILE="$1"
+        ;;
+      --oidc-secret-file=*)
+        OPT_OIDC_SECRET_FILE="${1#*=}"
+        ;;
+      --oidc-allowed-domains)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --oidc-allowed-domains."; exit 2; }
+        OPT_OIDC_ALLOWED_DOMAINS="$1"
+        ;;
+      --oidc-allowed-domains=*)
+        OPT_OIDC_ALLOWED_DOMAINS="${1#*=}"
+        ;;
+      --oidc-allowed-emails)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --oidc-allowed-emails."; exit 2; }
+        OPT_OIDC_ALLOWED_EMAILS="$1"
+        ;;
+      --oidc-allowed-emails=*)
+        OPT_OIDC_ALLOWED_EMAILS="${1#*=}"
+        ;;
+      --oidc-label)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --oidc-label."; exit 2; }
+        OPT_OIDC_LABEL="$1"
+        ;;
+      --oidc-label=*)
+        OPT_OIDC_LABEL="${1#*=}"
+        ;;
+      --gateway-jwt-provider)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --gateway-jwt-provider."; exit 2; }
+        OPT_GATEWAY_JWT_PROVIDER="$1"
+        ;;
+      --gateway-jwt-provider=*)
+        OPT_GATEWAY_JWT_PROVIDER="${1#*=}"
+        ;;
+      --gateway-jwt-header)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --gateway-jwt-header."; exit 2; }
+        OPT_GATEWAY_JWT_HEADER="$1"
+        ;;
+      --gateway-jwt-header=*)
+        OPT_GATEWAY_JWT_HEADER="${1#*=}"
+        ;;
+      --gateway-jwt-jwks-url)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --gateway-jwt-jwks-url."; exit 2; }
+        OPT_GATEWAY_JWT_JWKS_URL="$1"
+        ;;
+      --gateway-jwt-jwks-url=*)
+        OPT_GATEWAY_JWT_JWKS_URL="${1#*=}"
+        ;;
+      --gateway-jwt-issuer)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --gateway-jwt-issuer."; exit 2; }
+        OPT_GATEWAY_JWT_ISSUER="$1"
+        ;;
+      --gateway-jwt-issuer=*)
+        OPT_GATEWAY_JWT_ISSUER="${1#*=}"
+        ;;
+      --gateway-jwt-audience)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --gateway-jwt-audience."; exit 2; }
+        OPT_GATEWAY_JWT_AUDIENCE="$1"
+        ;;
+      --gateway-jwt-audience=*)
+        OPT_GATEWAY_JWT_AUDIENCE="${1#*=}"
+        ;;
+      --gateway-jwt-aws-region)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --gateway-jwt-aws-region."; exit 2; }
+        OPT_GATEWAY_JWT_AWS_REGION="$1"
+        ;;
+      --gateway-jwt-aws-region=*)
+        OPT_GATEWAY_JWT_AWS_REGION="${1#*=}"
+        ;;
+      --gateway-jwt-aws-signer)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --gateway-jwt-aws-signer."; exit 2; }
+        OPT_GATEWAY_JWT_AWS_SIGNER="$1"
+        ;;
+      --gateway-jwt-aws-signer=*)
+        OPT_GATEWAY_JWT_AWS_SIGNER="${1#*=}"
+        ;;
+      --gateway-jwt-emails)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --gateway-jwt-emails."; exit 2; }
+        OPT_GATEWAY_JWT_EMAILS="$1"
+        ;;
+      --gateway-jwt-emails=*)
+        OPT_GATEWAY_JWT_EMAILS="${1#*=}"
+        ;;
+      --gateway-jwt-domains)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --gateway-jwt-domains."; exit 2; }
+        OPT_GATEWAY_JWT_DOMAINS="$1"
+        ;;
+      --gateway-jwt-domains=*)
+        OPT_GATEWAY_JWT_DOMAINS="${1#*=}"
+        ;;
+      --ai-provider)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --ai-provider."; exit 2; }
+        OPT_AI_PROVIDER="$1"
+        ;;
+      --ai-provider=*)
+        OPT_AI_PROVIDER="${1#*=}"
+        ;;
+      --ai-key-file)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --ai-key-file."; exit 2; }
+        OPT_AI_KEY_FILE="$1"
+        ;;
+      --ai-key-file=*)
+        OPT_AI_KEY_FILE="${1#*=}"
+        ;;
+      --ollama-url)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --ollama-url."; exit 2; }
+        OPT_OLLAMA_URL="$1"
+        ;;
+      --ollama-url=*)
+        OPT_OLLAMA_URL="${1#*=}"
+        ;;
+      --daily-cap)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --daily-cap."; exit 2; }
+        OPT_DAILY_CAP="$1"
+        ;;
+      --daily-cap=*)
+        OPT_DAILY_CAP="${1#*=}"
+        ;;
+      --monthly-cap)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --monthly-cap."; exit 2; }
+        OPT_MONTHLY_CAP="$1"
+        ;;
+      --monthly-cap=*)
+        OPT_MONTHLY_CAP="${1#*=}"
         ;;
       *)
         log_err "Unknown option: $1 (run with --help for usage)."
@@ -451,15 +858,17 @@ download_file() {
   DL_URL="$1"
   DL_DEST="$2"
   DL_TMP="${DL_DEST}.tmp.$$"
+  CURRENT_DL_TMP="$DL_TMP"
   if command -v curl >/dev/null 2>&1; then
     curl -fsSL --proto '=https' --tlsv1.2 "$DL_URL" -o "$DL_TMP"
   elif command -v wget >/dev/null 2>&1; then
-    wget -qO "$DL_TMP" "$DL_URL"
+    wget --https-only --secure-protocol=TLSv1_2 -qO "$DL_TMP" "$DL_URL"
   else
     log_err "Neither curl nor wget is available to fetch Panoptes files."
     exit 1
   fi
   mv -f "$DL_TMP" "$DL_DEST"
+  CURRENT_DL_TMP=""
 }
 
 stage_one_file() {
@@ -491,10 +900,21 @@ stage_runtime_bundle() {
     scripts/autoupdate.mjs \
     scripts/backup.mjs \
     scripts/restore.mjs \
+    scripts/demo-seed.mjs \
+    scripts/panoptes-cli.mjs \
+    scripts/panoptes-dogfood.mjs \
     infra/systemd/panoptes-autoupdate.service \
     infra/systemd/panoptes-autoupdate.timer; do
     stage_one_file "$BUNDLE_FILE"
   done
+
+  if [ -n "$LOCAL_REPO_DIR" ] && [ -d "${LOCAL_REPO_DIR}/packages/db/migrations" ]; then
+    mkdir -p "${OPT_DIR}/packages/db/migrations"
+    for MIG_FILE in "${LOCAL_REPO_DIR}/packages/db/migrations"/*.sql; do
+      [ -f "$MIG_FILE" ] || continue
+      stage_one_file "packages/db/migrations/$(basename -- "$MIG_FILE")"
+    done
+  fi
 }
 
 run_compose_cmd() {
@@ -628,15 +1048,18 @@ run_posix_fallback_wizard() {
   OVERLAY_FILE="${OPT_DIR}/compose.local.yaml"
   if [ ! -e "$OVERLAY_FILE" ]; then
     {
-      cat <<'YAML'
+      cat <<YAML
 # Host-local Panoptes overlay (mode 0600).
 services:
   migrate:
     environment:
-      PANOPTES_SCANNER_DB_PASSWORD: ${PANOPTES_SCANNER_DB_PASSWORD:-}
+      PANOPTES_SCANNER_DB_PASSWORD: \${PANOPTES_SCANNER_DB_PASSWORD:-}
   api:
     environment:
+      PANOPTES_PORT: "${FB_PORT}"
       PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE: "/run/secrets/model_key_encryption_key"
+    ports: !override
+      - "127.0.0.1:${FB_PORT}:${FB_PORT}"
     secrets:
       - source: model_key_encryption_key
         target: /run/secrets/model_key_encryption_key
@@ -692,11 +1115,19 @@ host_compose_finish() {
       return 0
     fi
     run_compose_cmd "$@" pull
-    run_compose_cmd "$@" up -d --wait
+    if [ "$DETECTED_COMPOSE_KIND" = "docker-compose-plugin" ] ||
+       run_compose_cmd up --help 2>/dev/null | grep -q -- '--wait'; then
+      run_compose_cmd "$@" up -d --wait
+    else
+      run_compose_cmd "$@" up -d
+    fi
     if command -v curl >/dev/null 2>&1 && curl -fsS "http://127.0.0.1:${FINISH_PORT}/healthz" >/dev/null 2>&1; then
       log_info "[pass] Panoptes is healthy at http://127.0.0.1:${FINISH_PORT}/healthz"
     else
       log_warn "Services started; verify http://127.0.0.1:${FINISH_PORT}/healthz manually."
+    fi
+    if [ "$OPT_DEMO" -eq 1 ]; then
+      run_compose_cmd "$@" exec -T -e PANOPTES_DEMO_SEED=true api node /opt/desk/api/bin/demo-seed.js
     fi
   )
 }
@@ -713,8 +1144,49 @@ run_node_wizard_on_host() {
   [ -n "$OPT_NUCLEI_HOSTS" ] && set -- "$@" --nuclei-hosts "$OPT_NUCLEI_HOSTS"
   [ -n "$OPT_PORT" ] && set -- "$@" --port "$OPT_PORT"
   [ -n "$OPT_CLIENT_PORT" ] && set -- "$@" --client-port "$OPT_CLIENT_PORT"
+  [ -n "$OPT_DB_PORT" ] && set -- "$@" --db-port "$OPT_DB_PORT"
+  [ -n "$OPT_PROJECT_NAME" ] && set -- "$@" --project-name "$OPT_PROJECT_NAME"
+  [ -n "$OPT_DB_NAME" ] && set -- "$@" --db-name "$OPT_DB_NAME"
   [ -n "$OPT_PUBLIC_URL" ] && set -- "$@" --public-url "$OPT_PUBLIC_URL"
   [ -n "$OPT_ACCESS_MODE" ] && set -- "$@" --access-mode "$OPT_ACCESS_MODE"
+  [ -n "$OPT_ALLOWED_HOSTS" ] && set -- "$@" --allowed-hosts "$OPT_ALLOWED_HOSTS"
+  [ -n "$OPT_BIND" ] && set -- "$@" --bind "$OPT_BIND"
+  [ -n "$OPT_VPN_TLS_TEMPLATE" ] && set -- "$@" --vpn-tls-template "$OPT_VPN_TLS_TEMPLATE"
+  [ -n "$OPT_TAILSCALE_AUTH" ] && set -- "$@" --tailscale-auth "$OPT_TAILSCALE_AUTH"
+  [ -n "$OPT_PROXY_TYPE" ] && set -- "$@" --proxy-type "$OPT_PROXY_TYPE"
+  [ -n "$OPT_PROXY_AUTH" ] && set -- "$@" --proxy-auth "$OPT_PROXY_AUTH"
+  [ -n "$OPT_TRUSTED_PROXY_IPS" ] && set -- "$@" --trusted-proxy-ips "$OPT_TRUSTED_PROXY_IPS"
+  [ -n "$OPT_TRUSTED_PROXY_EMAILS" ] && set -- "$@" --trusted-proxy-emails "$OPT_TRUSTED_PROXY_EMAILS"
+  [ -n "$OPT_TRUSTED_PROXY_DOMAINS" ] && set -- "$@" --trusted-proxy-domains "$OPT_TRUSTED_PROXY_DOMAINS"
+  [ -n "$OPT_TRUSTED_PROXY_REQUIRED_GROUP" ] && set -- "$@" --trusted-proxy-required-group "$OPT_TRUSTED_PROXY_REQUIRED_GROUP"
+  [ -n "$OPT_TRUSTED_PROXY_EMAIL_HEADER" ] && set -- "$@" --trusted-proxy-email-header "$OPT_TRUSTED_PROXY_EMAIL_HEADER"
+  [ -n "$OPT_TRUSTED_PROXY_NAME_HEADER" ] && set -- "$@" --trusted-proxy-name-header "$OPT_TRUSTED_PROXY_NAME_HEADER"
+  [ -n "$OPT_TRUSTED_PROXY_GROUPS_HEADER" ] && set -- "$@" --trusted-proxy-groups-header "$OPT_TRUSTED_PROXY_GROUPS_HEADER"
+  [ -n "$OPT_CF_TEAM" ] && set -- "$@" --cf-team "$OPT_CF_TEAM"
+  [ -n "$OPT_CF_AUD" ] && set -- "$@" --cf-aud "$OPT_CF_AUD"
+  [ -n "$OPT_CF_EMAILS" ] && set -- "$@" --cf-emails "$OPT_CF_EMAILS"
+  [ -n "$OPT_OIDC_ISSUER" ] && set -- "$@" --oidc-issuer "$OPT_OIDC_ISSUER"
+  [ -n "$OPT_OIDC_CLIENT_ID" ] && set -- "$@" --oidc-client-id "$OPT_OIDC_CLIENT_ID"
+  [ -n "$OPT_OIDC_SECRET_FILE" ] && set -- "$@" --oidc-secret-file "$OPT_OIDC_SECRET_FILE"
+  [ -n "$OPT_OIDC_ALLOWED_DOMAINS" ] && set -- "$@" --oidc-allowed-domains "$OPT_OIDC_ALLOWED_DOMAINS"
+  [ -n "$OPT_OIDC_ALLOWED_EMAILS" ] && set -- "$@" --oidc-allowed-emails "$OPT_OIDC_ALLOWED_EMAILS"
+  [ -n "$OPT_OIDC_LABEL" ] && set -- "$@" --oidc-label "$OPT_OIDC_LABEL"
+  [ -n "$OPT_GATEWAY_JWT_PROVIDER" ] && set -- "$@" --gateway-jwt-provider "$OPT_GATEWAY_JWT_PROVIDER"
+  [ -n "$OPT_GATEWAY_JWT_HEADER" ] && set -- "$@" --gateway-jwt-header "$OPT_GATEWAY_JWT_HEADER"
+  [ -n "$OPT_GATEWAY_JWT_JWKS_URL" ] && set -- "$@" --gateway-jwt-jwks-url "$OPT_GATEWAY_JWT_JWKS_URL"
+  [ -n "$OPT_GATEWAY_JWT_ISSUER" ] && set -- "$@" --gateway-jwt-issuer "$OPT_GATEWAY_JWT_ISSUER"
+  [ -n "$OPT_GATEWAY_JWT_AUDIENCE" ] && set -- "$@" --gateway-jwt-audience "$OPT_GATEWAY_JWT_AUDIENCE"
+  [ -n "$OPT_GATEWAY_JWT_AWS_REGION" ] && set -- "$@" --gateway-jwt-aws-region "$OPT_GATEWAY_JWT_AWS_REGION"
+  [ -n "$OPT_GATEWAY_JWT_AWS_SIGNER" ] && set -- "$@" --gateway-jwt-aws-signer "$OPT_GATEWAY_JWT_AWS_SIGNER"
+  [ -n "$OPT_GATEWAY_JWT_EMAILS" ] && set -- "$@" --gateway-jwt-emails "$OPT_GATEWAY_JWT_EMAILS"
+  [ -n "$OPT_GATEWAY_JWT_DOMAINS" ] && set -- "$@" --gateway-jwt-domains "$OPT_GATEWAY_JWT_DOMAINS"
+  [ -n "$OPT_AI_PROVIDER" ] && set -- "$@" --ai-provider "$OPT_AI_PROVIDER"
+  [ -n "$OPT_AI_KEY_FILE" ] && set -- "$@" --ai-key-file "$OPT_AI_KEY_FILE"
+  [ -n "$OPT_OLLAMA_URL" ] && set -- "$@" --ollama-url "$OPT_OLLAMA_URL"
+  [ -n "$OPT_DAILY_CAP" ] && set -- "$@" --daily-cap "$OPT_DAILY_CAP"
+  [ -n "$OPT_MONTHLY_CAP" ] && set -- "$@" --monthly-cap "$OPT_MONTHLY_CAP"
+  [ "$OPT_ZDR" = "yes" ] && set -- "$@" --zdr
+  [ "$OPT_ZDR" = "no" ] && set -- "$@" --no-zdr
   [ -n "$OPT_AUTOUPDATE" ] && set -- "$@" --autoupdate "$OPT_AUTOUPDATE"
   [ "$OPT_DAILY_BACKUP" = "yes" ] && set -- "$@" --daily-backup
   [ "$OPT_DAILY_BACKUP" = "no" ] && set -- "$@" --no-daily-backup
@@ -738,9 +1210,26 @@ run_container_node_wizard() {
     return 1
   fi
 
+  HOST_PLATFORM=$(uname -s 2>/dev/null || printf 'Linux')
   set -- run --rm
   if [ "$OPT_NON_INTERACTIVE" -eq 0 ] && [ "$TTY_AVAILABLE" -eq 1 ]; then
     set -- "$@" -it
+  fi
+  if [ "$DETECTED_MODE" = "podman" ] && [ "$(id -u)" -ne 0 ]; then
+    set -- "$@" --userns=keep-id
+  else
+    set -- "$@" --user "$(id -u):$(id -g)"
+  fi
+  set -- "$@" -e "HOME=/tmp" -e "PANOPTES_HOST_PLATFORM=${HOST_PLATFORM}"
+  CTR_OIDC_SECRET_ARG=""
+  if [ -n "$OPT_OIDC_SECRET_FILE" ] && [ -f "$OPT_OIDC_SECRET_FILE" ]; then
+    set -- "$@" -v "${OPT_OIDC_SECRET_FILE}:/tmp/panoptes-oidc-secret:ro"
+    CTR_OIDC_SECRET_ARG="/tmp/panoptes-oidc-secret"
+  fi
+  CTR_AI_KEY_ARG=""
+  if [ -n "$OPT_AI_KEY_FILE" ] && [ -f "$OPT_AI_KEY_FILE" ]; then
+    set -- "$@" -v "${OPT_AI_KEY_FILE}:/tmp/panoptes-ai-key:ro"
+    CTR_AI_KEY_ARG="/tmp/panoptes-ai-key"
   fi
   set -- "$@" -v "${OPT_DIR}:/install" -w /install --entrypoint node "$CTR_IMAGE" \
     /install/scripts/install-wizard.mjs --dir /install --host-dir "$OPT_DIR" \
@@ -753,8 +1242,49 @@ run_container_node_wizard() {
   [ -n "$OPT_NUCLEI_HOSTS" ] && set -- "$@" --nuclei-hosts "$OPT_NUCLEI_HOSTS"
   [ -n "$OPT_PORT" ] && set -- "$@" --port "$OPT_PORT"
   [ -n "$OPT_CLIENT_PORT" ] && set -- "$@" --client-port "$OPT_CLIENT_PORT"
+  [ -n "$OPT_DB_PORT" ] && set -- "$@" --db-port "$OPT_DB_PORT"
+  [ -n "$OPT_PROJECT_NAME" ] && set -- "$@" --project-name "$OPT_PROJECT_NAME"
+  [ -n "$OPT_DB_NAME" ] && set -- "$@" --db-name "$OPT_DB_NAME"
   [ -n "$OPT_PUBLIC_URL" ] && set -- "$@" --public-url "$OPT_PUBLIC_URL"
   [ -n "$OPT_ACCESS_MODE" ] && set -- "$@" --access-mode "$OPT_ACCESS_MODE"
+  [ -n "$OPT_ALLOWED_HOSTS" ] && set -- "$@" --allowed-hosts "$OPT_ALLOWED_HOSTS"
+  [ -n "$OPT_BIND" ] && set -- "$@" --bind "$OPT_BIND"
+  [ -n "$OPT_VPN_TLS_TEMPLATE" ] && set -- "$@" --vpn-tls-template "$OPT_VPN_TLS_TEMPLATE"
+  [ -n "$OPT_TAILSCALE_AUTH" ] && set -- "$@" --tailscale-auth "$OPT_TAILSCALE_AUTH"
+  [ -n "$OPT_PROXY_TYPE" ] && set -- "$@" --proxy-type "$OPT_PROXY_TYPE"
+  [ -n "$OPT_PROXY_AUTH" ] && set -- "$@" --proxy-auth "$OPT_PROXY_AUTH"
+  [ -n "$OPT_TRUSTED_PROXY_IPS" ] && set -- "$@" --trusted-proxy-ips "$OPT_TRUSTED_PROXY_IPS"
+  [ -n "$OPT_TRUSTED_PROXY_EMAILS" ] && set -- "$@" --trusted-proxy-emails "$OPT_TRUSTED_PROXY_EMAILS"
+  [ -n "$OPT_TRUSTED_PROXY_DOMAINS" ] && set -- "$@" --trusted-proxy-domains "$OPT_TRUSTED_PROXY_DOMAINS"
+  [ -n "$OPT_TRUSTED_PROXY_REQUIRED_GROUP" ] && set -- "$@" --trusted-proxy-required-group "$OPT_TRUSTED_PROXY_REQUIRED_GROUP"
+  [ -n "$OPT_TRUSTED_PROXY_EMAIL_HEADER" ] && set -- "$@" --trusted-proxy-email-header "$OPT_TRUSTED_PROXY_EMAIL_HEADER"
+  [ -n "$OPT_TRUSTED_PROXY_NAME_HEADER" ] && set -- "$@" --trusted-proxy-name-header "$OPT_TRUSTED_PROXY_NAME_HEADER"
+  [ -n "$OPT_TRUSTED_PROXY_GROUPS_HEADER" ] && set -- "$@" --trusted-proxy-groups-header "$OPT_TRUSTED_PROXY_GROUPS_HEADER"
+  [ -n "$OPT_CF_TEAM" ] && set -- "$@" --cf-team "$OPT_CF_TEAM"
+  [ -n "$OPT_CF_AUD" ] && set -- "$@" --cf-aud "$OPT_CF_AUD"
+  [ -n "$OPT_CF_EMAILS" ] && set -- "$@" --cf-emails "$OPT_CF_EMAILS"
+  [ -n "$OPT_OIDC_ISSUER" ] && set -- "$@" --oidc-issuer "$OPT_OIDC_ISSUER"
+  [ -n "$OPT_OIDC_CLIENT_ID" ] && set -- "$@" --oidc-client-id "$OPT_OIDC_CLIENT_ID"
+  [ -n "$CTR_OIDC_SECRET_ARG" ] && set -- "$@" --oidc-secret-file "$CTR_OIDC_SECRET_ARG"
+  [ -n "$OPT_OIDC_ALLOWED_DOMAINS" ] && set -- "$@" --oidc-allowed-domains "$OPT_OIDC_ALLOWED_DOMAINS"
+  [ -n "$OPT_OIDC_ALLOWED_EMAILS" ] && set -- "$@" --oidc-allowed-emails "$OPT_OIDC_ALLOWED_EMAILS"
+  [ -n "$OPT_OIDC_LABEL" ] && set -- "$@" --oidc-label "$OPT_OIDC_LABEL"
+  [ -n "$OPT_GATEWAY_JWT_PROVIDER" ] && set -- "$@" --gateway-jwt-provider "$OPT_GATEWAY_JWT_PROVIDER"
+  [ -n "$OPT_GATEWAY_JWT_HEADER" ] && set -- "$@" --gateway-jwt-header "$OPT_GATEWAY_JWT_HEADER"
+  [ -n "$OPT_GATEWAY_JWT_JWKS_URL" ] && set -- "$@" --gateway-jwt-jwks-url "$OPT_GATEWAY_JWT_JWKS_URL"
+  [ -n "$OPT_GATEWAY_JWT_ISSUER" ] && set -- "$@" --gateway-jwt-issuer "$OPT_GATEWAY_JWT_ISSUER"
+  [ -n "$OPT_GATEWAY_JWT_AUDIENCE" ] && set -- "$@" --gateway-jwt-audience "$OPT_GATEWAY_JWT_AUDIENCE"
+  [ -n "$OPT_GATEWAY_JWT_AWS_REGION" ] && set -- "$@" --gateway-jwt-aws-region "$OPT_GATEWAY_JWT_AWS_REGION"
+  [ -n "$OPT_GATEWAY_JWT_AWS_SIGNER" ] && set -- "$@" --gateway-jwt-aws-signer "$OPT_GATEWAY_JWT_AWS_SIGNER"
+  [ -n "$OPT_GATEWAY_JWT_EMAILS" ] && set -- "$@" --gateway-jwt-emails "$OPT_GATEWAY_JWT_EMAILS"
+  [ -n "$OPT_GATEWAY_JWT_DOMAINS" ] && set -- "$@" --gateway-jwt-domains "$OPT_GATEWAY_JWT_DOMAINS"
+  [ -n "$OPT_AI_PROVIDER" ] && set -- "$@" --ai-provider "$OPT_AI_PROVIDER"
+  [ -n "$CTR_AI_KEY_ARG" ] && set -- "$@" --ai-key-file "$CTR_AI_KEY_ARG"
+  [ -n "$OPT_OLLAMA_URL" ] && set -- "$@" --ollama-url "$OPT_OLLAMA_URL"
+  [ -n "$OPT_DAILY_CAP" ] && set -- "$@" --daily-cap "$OPT_DAILY_CAP"
+  [ -n "$OPT_MONTHLY_CAP" ] && set -- "$@" --monthly-cap "$OPT_MONTHLY_CAP"
+  [ "$OPT_ZDR" = "yes" ] && set -- "$@" --zdr
+  [ "$OPT_ZDR" = "no" ] && set -- "$@" --no-zdr
   [ -n "$OPT_AUTOUPDATE" ] && set -- "$@" --autoupdate "$OPT_AUTOUPDATE"
   [ "$OPT_DAILY_BACKUP" = "yes" ] && set -- "$@" --daily-backup
   [ "$OPT_DAILY_BACKUP" = "no" ] && set -- "$@" --no-daily-backup

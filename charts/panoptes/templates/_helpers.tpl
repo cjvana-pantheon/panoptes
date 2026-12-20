@@ -116,3 +116,53 @@ Database secret name (defaults to <fullname>-db; plaintext passwords are never s
 {{- define "panoptes.databaseSecretName" -}}
 {{- default (printf "%s-db" (include "panoptes.fullname" .)) .Values.database.existingSecret }}
 {{- end }}
+
+{{/*
+Whether any gateway or OIDC access mode is active (enables optional separate MCP client port).
+*/}}
+{{- define "panoptes.hasAccessMode" -}}
+{{- if or .Values.config.access.enabled .Values.config.oidc.enabled .Values.config.trustedProxy.enabled .Values.config.gatewayJwt.enabled -}}
+true
+{{- else -}}
+false
+{{- end -}}
+{{- end }}
+
+{{/*
+Whether the API requires outbound HTTPS (TCP 443) egress for remote JWKS/OIDC discovery or explicit opt-in.
+*/}}
+{{- define "panoptes.apiNeedsExternalHttpsEgress" -}}
+{{- if or .Values.networkPolicy.allowExternalHttpsEgress.api .Values.config.access.enabled .Values.config.oidc.enabled .Values.config.gatewayJwt.enabled -}}
+true
+{{- else -}}
+false
+{{- end -}}
+{{- end }}
+
+{{/*
+Shared public-only HTTPS (TCP 443) IPv4 and IPv6 egress blocks excluding private, CGNAT, loopback, and metadata ranges.
+*/}}
+{{- define "panoptes.externalHttpsEgressRules" -}}
+- ports:
+    - protocol: TCP
+      port: 443
+  to:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+        except:
+          - 10.0.0.0/8
+          - 100.64.0.0/10
+          - 127.0.0.0/8
+          - 169.254.0.0/16
+          - 172.16.0.0/12
+          - 192.168.0.0/16
+    - ipBlock:
+        cidr: ::/0
+        except:
+          - ::1/128
+          - fc00::/7
+          - fe80::/10
+          - ::ffff:0:0/96
+          - 64:ff9b::/96
+          - 100::/64
+{{- end }}

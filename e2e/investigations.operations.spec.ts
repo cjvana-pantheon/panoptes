@@ -41,7 +41,7 @@ test('set limits, handle invalid values, save and recover after a failed request
   );
   await save.click();
   await expect(
-    page.getByRole('region', { name: 'My Codex usage' }).getByRole('alert')
+    page.getByRole('region', { name: 'My draft usage' }).getByRole('alert')
   ).toBeVisible();
   await save.click();
   await expect(page.getByText('Your usage limits were saved.')).toBeVisible();
@@ -54,7 +54,7 @@ test('set limits, handle invalid values, save and recover after a failed request
   );
   await save.click();
   await expect(
-    page.getByRole('region', { name: 'My Codex usage' }).getByRole('alert')
+    page.getByRole('region', { name: 'My draft usage' }).getByRole('alert')
   ).toContainText('The request failed');
   await expect(page.getByText('Your usage limits were saved.')).toHaveCount(0);
   await expect(attempts).toHaveValue('6');
@@ -63,7 +63,20 @@ test('set limits, handle invalid values, save and recover after a failed request
   await expect(attempts).toHaveValue('4');
   await expect(reserve).toHaveValue('36');
   await page.getByText('Connect this computer', { exact: true }).click();
-  await expect(page.getByText(/pnpm investigator --connect/)).toBeVisible();
+  await expect(page.getByText(/pnpm investigator --connect --provider openrouter/)).toBeVisible();
+  await page.getByLabel('Personal draft provider').selectOption('anthropic');
+  await page.getByLabel('Model (optional)').fill('anthropic/claude-sonnet-5.5');
+  await expect(
+    page.getByText(
+      /pnpm investigator --connect --provider anthropic --model anthropic\/claude-sonnet-5\.5/
+    )
+  ).toBeVisible();
+  await page.getByLabel('Personal draft provider').selectOption('ollama');
+  await expect(page.getByText(/pnpm investigator --connect --provider ollama/)).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Model providers' })).toHaveAttribute(
+    'href',
+    '/models'
+  );
   await expect(page.getByText(/No investigations yet/)).toBeVisible();
   await page.getByLabel('Awaiting decision only').check();
   await expect(page.getByText('No drafts need a decision.')).toBeVisible();
@@ -95,7 +108,7 @@ test('confirm a single-use local pairing in a real browser with only a public ve
           await page.goto(address);
           await expect(page).toHaveURL(desk.origin + '/investigations');
           const field = page.getByLabel('Confirmation label from this computer');
-          const login = buttons('Sign in with ChatGPT');
+          const login = buttons('Confirm pairing');
           await expect(login).toBeDisabled();
           await field.fill('123');
           await expect(login).toBeDisabled();
@@ -294,7 +307,7 @@ test('keep a hidden edit and recover the saved limit when its first readback fai
 }) => {
   await page.goto(desk.origin + '/investigations');
   const limit = page.getByLabel('Draft attempts per 24 hours');
-  const panel = page.getByRole('region', { name: 'My Codex usage' });
+  const panel = page.getByRole('region', { name: 'My draft usage' });
   const action = (name: string) => panel.getByRole('button', { name, exact: true });
   await expect(panel.getByText(/relevant case evidence/)).toBeVisible();
   await expect(panel.getByText(/excludes unrelated records/)).toBeVisible();
@@ -360,7 +373,7 @@ test('keep a hidden edit and recover the saved limit when its first readback fai
 test('drop an unsaved limit if the connection check loses access', async ({ page, desk }) => {
   await page.goto(desk.origin + '/investigations');
   const limit = page.getByLabel('Draft attempts per 24 hours');
-  const panel = page.getByRole('region', { name: 'My Codex usage' });
+  const panel = page.getByRole('region', { name: 'My draft usage' });
   const check = panel.getByRole('button', { name: 'Check connection', exact: true });
   await expect(limit).toHaveValue('5');
   await limit.fill('23');
@@ -390,7 +403,7 @@ for (const reply of [
     async ({ desk, page }) => {
       await desk.owner`update accounts set role='member' where id=${desk.accountId}`;
       await page.goto(desk.origin + '/investigations');
-      const usage = page.getByRole('region', { name: 'My Codex usage' });
+      const usage = page.getByRole('region', { name: 'My draft usage' });
       const action = (name: string) => usage.getByRole('button', { name, exact: true });
       const cap = usage.getByLabel('Draft attempts per 24 hours');
       const reserve = usage.getByLabel('Keep available (%)');
@@ -439,7 +452,7 @@ test('recover a disconnected computer after a lost reply without repeating the r
   const { actor } = await pairFixture(desk.app, desk.accountId, new Date());
   await call(desk.app, actor, 'sync', { state: 'online' });
   await page.goto(desk.origin + '/investigations');
-  const usage = page.getByRole('region', { name: 'My Codex usage' });
+  const usage = page.getByRole('region', { name: 'My draft usage' });
   const action = (name: string) => usage.getByRole('button', { name, exact: true });
   await action('Disconnect').click();
   let writes = 0;
@@ -473,7 +486,7 @@ test('honor a second tab after an interrupted pause on a paired computer', async
   const { actor } = await pairFixture(desk.app, desk.accountId, new Date());
   await call(desk.app, actor, 'sync', { state: 'online' });
   await page.goto(desk.origin + '/investigations');
-  const usage = page.getByRole('region', { name: 'My Codex usage' });
+  const usage = page.getByRole('region', { name: 'My draft usage' });
   const action = (name: string) => usage.getByRole('button', { name, exact: true });
   await expect(action('Pause drafts')).toBeEnabled();
   const other = await context.newPage();
@@ -512,7 +525,7 @@ for (const route of ['stay', 'leave before success', 'leave before loss'] as con
     desk,
   }) => {
     const { fingerprint, prefix, code } = createGrant();
-    const panel = page.getByRole('region', { name: 'My Codex usage' });
+    const panel = page.getByRole('region', { name: 'My draft usage' });
     let writes = 0,
       callbacks = 0;
     const committed = Promise.withResolvers<void>(),
@@ -544,14 +557,14 @@ for (const route of ['stay', 'leave before success', 'leave before loss'] as con
             req.url().endsWith('/investigator.configure')
           );
     try {
-      await panel.getByRole('button', { name: 'Sign in with ChatGPT' }).click();
+      await panel.getByRole('button', { name: 'Confirm pairing' }).click();
       await committed.promise;
       await expect(panel.getByRole('button', { name: 'Check connection' })).toBeDisabled();
       if (route !== 'stay') {
         await openDirectory(page);
         await page
           .getByRole('dialog', { name: 'Find a page' })
-          .getByRole('link', { name: 'Rundown', exact: true })
+          .getByRole('option', { name: 'Rundown', exact: true })
           .click();
         await expect(page.getByRole('heading', { level: 1, name: 'Rundown' })).toBeVisible();
       }
@@ -607,7 +620,7 @@ test('leave an interrupted limits read and return to the persisted settings with
     const pending = page.waitForRequest('**/capabilities/investigator.limits');
     await page.getByRole('button', { name: 'Save limits' }).click();
     await pending;
-    await expect(page.getByText('Checking saved settings…')).toBeVisible();
+    await expect(page.getByText('Checking saved settings...')).toBeVisible();
     await page.goto(origin + '/');
     await expect(page.getByRole('heading', { name: 'Rundown', level: 1 })).toBeVisible();
   } finally {
@@ -615,6 +628,6 @@ test('leave an interrupted limits read and return to the persisted settings with
   }
   await page.goBack();
   await expect(cap).toHaveValue('7');
-  await expect(page.getByText('Checking saved settings…')).toHaveCount(0);
+  await expect(page.getByText('Checking saved settings...')).toHaveCount(0);
   expect(writes).toBe(1);
 });

@@ -800,9 +800,9 @@ function awaitFlight(flight: BriefFlight, signal?: AbortSignal): Promise<BriefFl
 async function defaultProvider(
   db: Sql,
   env: Readonly<Record<string, string | undefined>>
-): Promise<ModelProvider> {
+): Promise<{ provider: ModelProvider; zdrEnforced: boolean }> {
   const active = await loadActiveModelProvider(db, env);
-  return active.provider;
+  return { provider: active.provider, zdrEnforced: active.zdrEnforced };
 }
 
 function redactedInput(rawInput: unknown): JsonValue {
@@ -1034,8 +1034,17 @@ export async function invokeRemediationBrief(
       const controller = new AbortController();
       let leaderAborted = false;
       const runSteps2And3 = async (): Promise<BriefFlightResult> => {
-        // Step 2: Outside any DB transaction, verify availability and call the capped model provider.
-        const provider = options.provider ?? (await defaultProvider(db, env));
+        // Step 2: Outside any DB transaction, verify ZDR + availability and call the capped model provider.
+        let provider: ModelProvider;
+        if (options.provider !== undefined) {
+          provider = options.provider;
+        } else {
+          const loaded = await defaultProvider(db, env);
+          if (!loaded.zdrEnforced) {
+            return { kind: 'refused', reason: 'switched_off', modelCallId: null };
+          }
+          provider = loaded.provider;
+        }
         const keyPresent = await provider.keyPresent().catch(() => false);
         const availability = await readModelAvailability(
           db,

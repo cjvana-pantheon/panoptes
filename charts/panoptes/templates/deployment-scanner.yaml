@@ -92,6 +92,16 @@ spec:
               value: {{ .Values.scanner.engines.ciem | quote }}
             - name: PANOPTES_SCANNER_DSPM_ENABLED
               value: {{ .Values.scanner.engines.dspm | quote }}
+            - name: PANOPTES_SCANNER_PROBE_ENABLED
+              value: {{ .Values.scanner.engines.probe | quote }}
+            - name: PANOPTES_SCANNER_HOSTED_DRIFT_ENABLED
+              value: {{ .Values.scanner.engines.hostedDrift | quote }}
+            - name: PANOPTES_SCANNER_CRAWL_ENABLED
+              value: {{ .Values.scanner.engines.crawl | quote }}
+            - name: PANOPTES_SCANNER_LIVENESS_ENABLED
+              value: {{ .Values.scanner.engines.liveness | quote }}
+            - name: PANOPTES_SCANNER_DESKTOP_INTEGRITY_ENABLED
+              value: {{ .Values.scanner.engines.desktopIntegrity | quote }}
             - name: PANOPTES_SCANNER_TRIVY_ENABLED
               value: {{ .Values.scanner.engines.trivy | quote }}
             - name: PANOPTES_SCANNER_TRIVY_DB_UPDATE
@@ -116,6 +126,34 @@ spec:
               value: {{ .Values.scanner.engines.k8sPosture | quote }}
             - name: PANOPTES_SCANNER_HOST_CIS_ENABLED
               value: {{ .Values.scanner.engines.hostCis | quote }}
+            {{- if .Values.scanner.allowlists.probeHosts }}
+            - name: PANOPTES_SCANNER_PROBE_HOSTS
+              value: {{ .Values.scanner.allowlists.probeHosts | quote }}
+            {{- end }}
+            {{- if .Values.scanner.allowlists.hostedDriftHosts }}
+            - name: PANOPTES_SCANNER_HOSTED_DRIFT_HOSTS
+              value: {{ .Values.scanner.allowlists.hostedDriftHosts | quote }}
+            {{- end }}
+            {{- if .Values.scanner.allowlists.crawlHosts }}
+            - name: PANOPTES_SCANNER_CRAWL_HOSTS
+              value: {{ .Values.scanner.allowlists.crawlHosts | quote }}
+            {{- end }}
+            {{- if .Values.scanner.allowlists.livenessHosts }}
+            - name: PANOPTES_SCANNER_LIVENESS_HOSTS
+              value: {{ .Values.scanner.allowlists.livenessHosts | quote }}
+            {{- end }}
+            {{- if .Values.scanner.allowlists.nucleiHosts }}
+            - name: PANOPTES_SCANNER_NUCLEI_HOSTS
+              value: {{ .Values.scanner.allowlists.nucleiHosts | quote }}
+            {{- end }}
+            {{- if .Values.scanner.allowlists.pqcTlsHosts }}
+            - name: PANOPTES_SCANNER_PQC_TLS_HOSTS
+              value: {{ .Values.scanner.allowlists.pqcTlsHosts | quote }}
+            {{- end }}
+            {{- if .Values.scanner.allowlists.hostCisHosts }}
+            - name: PANOPTES_SCANNER_HOST_CIS_HOSTS
+              value: {{ .Values.scanner.allowlists.hostCisHosts | quote }}
+            {{- end }}
             {{- if .Values.secrets.scannerGithubTokenExistingSecret }}
             - name: PANOPTES_SCANNER_GITHUB_TOKEN_FILE
               value: /run/secrets/scanner-github/{{ .Values.secrets.scannerGithubTokenKey }}
@@ -123,6 +161,30 @@ spec:
             {{- if .Values.secrets.modelKeyEncryptionExistingSecret }}
             - name: PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE
               value: /run/secrets/model-key/{{ .Values.secrets.modelKeyEncryptionKey }}
+            {{- end }}
+            {{- if .Values.secrets.modelProviders.openrouter.existingSecret }}
+            - name: PANOPTES_OPENROUTER_KEY_FILE
+              value: /run/secrets/model-provider-openrouter/{{ .Values.secrets.modelProviders.openrouter.key }}
+            {{- end }}
+            {{- if .Values.secrets.scannerAwsCredsExistingSecret }}
+            - name: PANOPTES_AWS_CREDS_FILE
+              value: /run/secrets/scanner-aws/{{ .Values.secrets.scannerAwsCredsKey }}
+            {{- end }}
+            {{- if .Values.secrets.scannerGcpSaExistingSecret }}
+            - name: PANOPTES_GCP_SA_FILE
+              value: /run/secrets/scanner-gcp/{{ .Values.secrets.scannerGcpSaKey }}
+            {{- end }}
+            {{- if .Values.secrets.scannerAzureCredsExistingSecret }}
+            - name: PANOPTES_AZURE_CREDS_FILE
+              value: /run/secrets/scanner-azure/{{ .Values.secrets.scannerAzureCredsKey }}
+            {{- end }}
+            {{- if .Values.secrets.scannerK8sKubeconfigExistingSecret }}
+            - name: PANOPTES_SCANNER_K8S_KUBECONFIG_FILE
+              value: /run/secrets/scanner-k8s/{{ .Values.secrets.scannerK8sKubeconfigKey }}
+            {{- end }}
+            {{- if .Values.secrets.scannerHostCisSshKeyExistingSecret }}
+            - name: PANOPTES_SCANNER_HOST_CIS_SSH_KEY_FILE
+              value: /run/secrets/scanner-ssh/{{ .Values.secrets.scannerHostCisSshKeyKey }}
             {{- end }}
             {{- with .Values.scanner.extraEnv }}
             {{- toYaml . | nindent 12 }}
@@ -168,6 +230,36 @@ spec:
               mountPath: /run/secrets/model-key
               readOnly: true
             {{- end }}
+            {{- if .Values.secrets.modelProviders.openrouter.existingSecret }}
+            - name: model-provider-openrouter
+              mountPath: /run/secrets/model-provider-openrouter
+              readOnly: true
+            {{- end }}
+            {{- if .Values.secrets.scannerAwsCredsExistingSecret }}
+            - name: scanner-aws-creds
+              mountPath: /run/secrets/scanner-aws
+              readOnly: true
+            {{- end }}
+            {{- if .Values.secrets.scannerGcpSaExistingSecret }}
+            - name: scanner-gcp-sa
+              mountPath: /run/secrets/scanner-gcp
+              readOnly: true
+            {{- end }}
+            {{- if .Values.secrets.scannerAzureCredsExistingSecret }}
+            - name: scanner-azure-creds
+              mountPath: /run/secrets/scanner-azure
+              readOnly: true
+            {{- end }}
+            {{- if .Values.secrets.scannerK8sKubeconfigExistingSecret }}
+            - name: scanner-k8s-kubeconfig
+              mountPath: /run/secrets/scanner-k8s
+              readOnly: true
+            {{- end }}
+            {{- if .Values.secrets.scannerHostCisSshKeyExistingSecret }}
+            - name: scanner-host-cis-ssh-key
+              mountPath: /run/secrets/scanner-ssh
+              readOnly: true
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir:
@@ -180,13 +272,49 @@ spec:
         - name: scanner-github-token
           secret:
             secretName: {{ .Values.secrets.scannerGithubTokenExistingSecret }}
-            defaultMode: 256
+            defaultMode: 288
         {{- end }}
         {{- if .Values.secrets.modelKeyEncryptionExistingSecret }}
         - name: model-key
           secret:
             secretName: {{ .Values.secrets.modelKeyEncryptionExistingSecret }}
-            defaultMode: 256
+            defaultMode: 288
+        {{- end }}
+        {{- if .Values.secrets.modelProviders.openrouter.existingSecret }}
+        - name: model-provider-openrouter
+          secret:
+            secretName: {{ .Values.secrets.modelProviders.openrouter.existingSecret }}
+            defaultMode: 288
+        {{- end }}
+        {{- if .Values.secrets.scannerAwsCredsExistingSecret }}
+        - name: scanner-aws-creds
+          secret:
+            secretName: {{ .Values.secrets.scannerAwsCredsExistingSecret }}
+            defaultMode: 288
+        {{- end }}
+        {{- if .Values.secrets.scannerGcpSaExistingSecret }}
+        - name: scanner-gcp-sa
+          secret:
+            secretName: {{ .Values.secrets.scannerGcpSaExistingSecret }}
+            defaultMode: 288
+        {{- end }}
+        {{- if .Values.secrets.scannerAzureCredsExistingSecret }}
+        - name: scanner-azure-creds
+          secret:
+            secretName: {{ .Values.secrets.scannerAzureCredsExistingSecret }}
+            defaultMode: 288
+        {{- end }}
+        {{- if .Values.secrets.scannerK8sKubeconfigExistingSecret }}
+        - name: scanner-k8s-kubeconfig
+          secret:
+            secretName: {{ .Values.secrets.scannerK8sKubeconfigExistingSecret }}
+            defaultMode: 288
+        {{- end }}
+        {{- if .Values.secrets.scannerHostCisSshKeyExistingSecret }}
+        - name: scanner-host-cis-ssh-key
+          secret:
+            secretName: {{ .Values.secrets.scannerHostCisSshKeyExistingSecret }}
+            defaultMode: 288
         {{- end }}
       {{- with .Values.scanner.nodeSelector }}
       nodeSelector:

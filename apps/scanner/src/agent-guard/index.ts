@@ -1,0 +1,72 @@
+// Public entry point for Panoptes Agent Guard (AI Agent, MCP & Instruction-File Security Scanner).
+
+export {
+  AGENT_GUARD_MAX_FILES,
+  AGENT_GUARD_MAX_FILE_BYTES,
+  AGENT_GUARD_MAX_FINDINGS,
+  AGENT_GUARD_MAX_TOTAL_BYTES,
+  AGENT_GUARD_RULES,
+  AGENT_GUARD_RULE_IDS,
+  LineIndex,
+  SEVERITY_RANK,
+  classifyFileSurface,
+  createFinding,
+  isDedicatedAgentInstructionPath,
+  isIdeHookPath,
+  isMcpConfigPath,
+  isRepoDocSurfacePath,
+  isUnicodeScanSurface,
+  normalizeRelPath,
+  redactSecretSummary,
+  sanitizeEvidenceText,
+  shortHash,
+  type AgentGuardCategory,
+  type AgentGuardFinding,
+  type AgentGuardReport,
+  type AgentGuardRuleDefinition,
+  type AgentGuardRuleId,
+  type AgentGuardSeverity,
+  type AgentGuardStats,
+  type EvidenceValue,
+  type FileSurfaceKind,
+  type McpLockSnapshot,
+  type McpToolAnnotations,
+  type McpToolFingerprint,
+} from './types.js';
+export { analyzeUnicodeText, type UnicodeAnalysisOptions } from './unicode.js';
+export { analyzePromptSmuggling, isProhibitiveOrDescriptiveContext } from './prompt-smuggling.js';
+export {
+  auditMcpFile,
+  canonicalJson,
+  diffMcpSnapshots,
+  findTextLine,
+  fingerprintMcpTools,
+  parseJsonc,
+  parseMcpLockSnapshot,
+  parseSimpleToml,
+  stripJsonc,
+  type McpAuditFileResult,
+  type RawMcpToolInput,
+} from './mcp-audit.js';
+export { auditIdeHookFile } from './ide-hooks.js';
+export {
+  AGENT_GUARD_SARIF_SCHEMA,
+  AGENT_GUARD_SARIF_VERSION,
+  AGENT_GUARD_TOOL_INFO_URI,
+  AGENT_GUARD_TOOL_NAME,
+  AGENT_GUARD_TOOL_VERSION,
+  agentGuardToSarif,
+  type AgentGuardSarifOptions,
+  type SarifLog,
+  type SarifResult,
+  type SarifRuleDescriptor,
+} from './sarif.js';
+export {
+  MCP_LOCKFILE_NAME,
+  PANOPTES_IGNORE_FILE,
+  matchesIgnoreGlob,
+  scanAgentSupplyChain,
+  scanAgentSupplyChainTree,
+  type AgentGuardScanOptions,
+  type AgentGuardTreeInput,
+} from './scan.js';

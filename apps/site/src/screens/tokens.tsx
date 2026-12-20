@@ -72,8 +72,8 @@ export function TokensScreen(): ReactNode {
         </div>
       </ScreenHeader>
       <p className="max-w-3xl text-sm leading-6 text-muted">
-        Use a separate token for each CI job or OpenTelemetry service. Pair a personal Codex runner
-        in Investigations.
+        Use a separate token for each CI job or OpenTelemetry service. Pair a personal AI draft
+        runner in Investigations.
       </p>
       <TableFrame layout="tokens" label="API tokens">
         <thead role="rowgroup">
@@ -532,6 +532,12 @@ function CreateTokenForm({
           analytics={analytics}
         />
       )}
+      {!valid ? (
+        <p className="text-xs text-muted">
+          Enter a token label, select at least one scope, and set an expiry between 1 and 365 days
+          to enable creation.
+        </p>
+      ) : null}
       <div className="flex flex-wrap justify-end gap-2">
         <Button disabled={busy} onClick={onClose}>
           Cancel

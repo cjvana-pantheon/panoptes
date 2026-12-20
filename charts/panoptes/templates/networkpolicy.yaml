@@ -94,6 +94,23 @@ spec:
         - podSelector: {}
         {{- end }}
     {{- end }}
+{{- if eq (include "panoptes.apiNeedsExternalHttpsEgress" .) "true" }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "panoptes.fullname" . }}-api-https-egress
+  labels:
+    {{- include "panoptes.componentLabels" (dict "root" . "component" "api") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "panoptes.componentSelectorLabels" (dict "root" . "component" "api") | nindent 6 }}
+  policyTypes:
+    - Egress
+  egress:
+    {{- include "panoptes.externalHttpsEgressRules" . | nindent 4 }}
+{{- end }}
 {{- if .Values.networkPolicy.allowExternalHttpsEgress.worker }}
 ---
 apiVersion: networking.k8s.io/v1
@@ -109,18 +126,7 @@ spec:
   policyTypes:
     - Egress
   egress:
-    - ports:
-        - protocol: TCP
-          port: 443
-      to:
-        - ipBlock:
-            cidr: 0.0.0.0/0
-            except:
-              - 10.0.0.0/8
-              - 127.0.0.0/8
-              - 169.254.0.0/16
-              - 172.16.0.0/12
-              - 192.168.0.0/16
+    {{- include "panoptes.externalHttpsEgressRules" . | nindent 4 }}
 {{- end }}
 {{- if and .Values.scanner.enabled .Values.networkPolicy.allowExternalHttpsEgress.scanner }}
 ---
@@ -137,17 +143,6 @@ spec:
   policyTypes:
     - Egress
   egress:
-    - ports:
-        - protocol: TCP
-          port: 443
-      to:
-        - ipBlock:
-            cidr: 0.0.0.0/0
-            except:
-              - 10.0.0.0/8
-              - 127.0.0.0/8
-              - 169.254.0.0/16
-              - 172.16.0.0/12
-              - 192.168.0.0/16
+    {{- include "panoptes.externalHttpsEgressRules" . | nindent 4 }}
 {{- end }}
 {{- end }}

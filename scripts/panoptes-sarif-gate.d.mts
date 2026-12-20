@@ -25,6 +25,19 @@ export interface NormalizedGateFinding {
   message: string;
   remediation?: string;
   dedupKey?: string;
+  codeFlows?: Array<{
+    threadFlows: Array<{
+      locations: Array<{
+        location: {
+          message: { text: string };
+          physicalLocation: {
+            artifactLocation: { uri: string };
+            region: { startLine: number };
+          };
+        };
+      }>;
+    }>;
+  }>;
 }
 
 export interface RedactedSecretSummary {
@@ -84,6 +97,19 @@ export interface SarifDocument {
       partialFingerprints: {
         primaryLocationLineHash: string;
       };
+      codeFlows?: Array<{
+        threadFlows: Array<{
+          locations: Array<{
+            location: {
+              message: { text: string };
+              physicalLocation: {
+                artifactLocation: { uri: string };
+                region: { startLine: number };
+              };
+            };
+          }>;
+        }>;
+      }>;
       properties: {
         engine: string;
         severity: GateSeverity;
@@ -101,6 +127,46 @@ export interface GateEvaluation {
   blockingCount: number;
   counts: Record<GateSeverity, number>;
   blockingFindings: NormalizedGateFinding[];
+  duplicatesRemoved?: number;
+  attackDeltaPassed?: boolean;
+  attackDeltaBlockingReasons?: string[];
+}
+
+export interface AttackDeltaGateSummary {
+  status: 'executed' | 'not_run';
+  verdict: 'block' | 'warn' | 'pass' | 'improved' | 'not_run';
+  passed: boolean;
+  newPathCount: number;
+  shortenedPathCount: number;
+  blockingShortenedPathCount?: number;
+  elevatedPathCount: number;
+  removedPathCount: number;
+  hardenedPathCount: number;
+  newToxicCombinationCount: number;
+  resolvedToxicCombinationCount: number;
+  newlyReachableCrownJewelCount: number;
+  netRiskDelta: number;
+  blockingReasons: string[];
+  newChains?: Array<{
+    severity: GateSeverity;
+    riskScore: number;
+    asciiChain: string;
+    pathId: string;
+  }>;
+  toxicCombinations?: Array<{
+    ruleId: string;
+    severity: GateSeverity;
+    title: string;
+    asciiChain: string;
+    findingId: string;
+  }>;
+}
+
+export interface AttackDeltaGateEvaluation {
+  evaluated: boolean;
+  passed: boolean;
+  blockingCount: number;
+  blockingReasons: string[];
 }
 
 export interface EngineStatusRow {
@@ -116,6 +182,10 @@ export interface CliOptions {
   engines: string[];
   rootDir: string;
   failOn: string;
+  attackDelta?: string;
+  failOnNewAttackPaths?: boolean;
+  failOnToxicCombinations?: boolean;
+  prCommentOut?: string;
   output: string;
   summaryJson: string;
   githubStepSummary: boolean;
@@ -142,8 +212,10 @@ export interface SarifGateResult {
     counts: Record<GateSeverity, number>;
     sarifOutput: string;
     engineStatuses: EngineStatusRow[];
+    attackDelta: AttackDeltaGateSummary;
     receiptId: string | null;
   };
+  markdownSummary: string;
   table: string;
 }
 
@@ -176,13 +248,39 @@ export function evaluateGate(
 ): GateEvaluation;
 export function formatSummaryTable(
   gate: GateEvaluation,
-  engineStatuses?: readonly EngineStatusRow[]
+  engineStatuses?: readonly EngineStatusRow[],
+  attackDelta?: AttackDeltaGateSummary | null
+): string;
+export function formatAttackDeltaMarkdownSection(
+  attackDelta?: AttackDeltaGateSummary | null
 ): string;
 export function formatMarkdownSummary(
   gate: GateEvaluation,
   engineStatuses?: readonly EngineStatusRow[],
-  sarifPath?: string
+  sarifPath?: string,
+  attackDelta?: AttackDeltaGateSummary | null
 ): string;
+export function parseAttackDeltaReport(
+  rawDocument: unknown,
+  rootDir?: string
+): {
+  summary: Omit<AttackDeltaGateSummary, 'passed' | 'blockingReasons'>;
+  findings: NormalizedGateFinding[];
+};
+export function evaluateAttackDeltaGate(
+  attackDeltaSummary: Pick<
+    AttackDeltaGateSummary,
+    | 'status'
+    | 'newPathCount'
+    | 'blockingShortenedPathCount'
+    | 'newlyReachableCrownJewelCount'
+    | 'newToxicCombinationCount'
+  > | null,
+  options?: {
+    failOnNewAttackPaths?: boolean;
+    failOnToxicCombinations?: boolean;
+  }
+): AttackDeltaGateEvaluation;
 export function usageText(): string;
 export function parseCliArgs(argv: readonly string[]): CliOptions;
 export function runSarifGate(

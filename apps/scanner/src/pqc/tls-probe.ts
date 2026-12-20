@@ -19,6 +19,7 @@ import {
   validateExternalUrl,
 } from '../parity/net.js';
 import { readPayload } from '../payload.js';
+import { assessHndlExposure, type HndlAssetAssessment, type HndlPolicy } from './hndl.js';
 
 export const PQC_TLS_PROBE_TIMEOUT_MS = 10_000;
 
@@ -53,8 +54,232 @@ export const HYBRID_PQC_GROUPS: ReadonlySet<string> = new Set([
   'mlkem1024',
 ]);
 
-export const PREFERRED_PQC_ECDH_CURVES = 'X25519MLKEM768:SecP256r1MLKEM768:X25519:P-256:P-384';
+export const PREFERRED_PQC_ECDH_CURVES =
+  'X25519MLKEM768:SecP384r1MLKEM1024:SecP256r1MLKEM768:X25519:P-256:P-384';
+export const STEPDOWN_PQC_ECDH_CURVES = 'X25519MLKEM768:X25519:P-256:P-384';
 export const FALLBACK_CLASSICAL_ECDH_CURVES = 'X25519:P-256:P-384';
+
+/** Standard X.509 signatureAlgorithm OIDs mapped to canonical algorithm names. */
+export const X509_SIGNATURE_ALGORITHM_OIDS: ReadonlyMap<string, string> = new Map([
+  // RSA PKCS#1 v1.5 and RSASSA-PSS
+  ['1.2.840.113549.1.1.4', 'md5WithRSAEncryption'],
+  ['1.2.840.113549.1.1.5', 'sha1WithRSAEncryption'],
+  ['1.2.840.113549.1.1.10', 'rsassaPss'],
+  ['1.2.840.113549.1.1.11', 'sha256WithRSAEncryption'],
+  ['1.2.840.113549.1.1.12', 'sha384WithRSAEncryption'],
+  ['1.2.840.113549.1.1.13', 'sha512WithRSAEncryption'],
+  ['1.2.840.113549.1.1.14', 'sha224WithRSAEncryption'],
+  // ECDSA
+  ['1.2.840.10045.4.1', 'ecdsa-with-SHA1'],
+  ['1.2.840.10045.4.3.1', 'ecdsa-with-SHA224'],
+  ['1.2.840.10045.4.3.2', 'ecdsa-with-SHA256'],
+  ['1.2.840.10045.4.3.3', 'ecdsa-with-SHA384'],
+  ['1.2.840.10045.4.3.4', 'ecdsa-with-SHA512'],
+  // EdDSA
+  ['1.3.101.112', 'Ed25519'],
+  ['1.3.101.113', 'Ed448'],
+  // DSA
+  ['1.2.840.10040.4.3', 'dsa-with-sha1'],
+  ['2.16.840.1.101.3.4.3.2', 'dsa-with-sha256'],
+  // NIST FIPS 204 ML-DSA
+  ['2.16.840.1.101.3.4.3.17', 'ML-DSA-44'],
+  ['2.16.840.1.101.3.4.3.18', 'ML-DSA-65'],
+  ['2.16.840.1.101.3.4.3.19', 'ML-DSA-87'],
+  // NIST FIPS 205 SLH-DSA
+  ['2.16.840.1.101.3.4.3.20', 'SLH-DSA-SHA2-128s'],
+  ['2.16.840.1.101.3.4.3.21', 'SLH-DSA-SHA2-128f'],
+  ['2.16.840.1.101.3.4.3.22', 'SLH-DSA-SHA2-192s'],
+  ['2.16.840.1.101.3.4.3.23', 'SLH-DSA-SHA2-192f'],
+  ['2.16.840.1.101.3.4.3.24', 'SLH-DSA-SHA2-256s'],
+  ['2.16.840.1.101.3.4.3.25', 'SLH-DSA-SHA2-256f'],
+  ['2.16.840.1.101.3.4.3.26', 'SLH-DSA-SHAKE-128s'],
+  ['2.16.840.1.101.3.4.3.27', 'SLH-DSA-SHAKE-128f'],
+  ['2.16.840.1.101.3.4.3.28', 'SLH-DSA-SHAKE-192s'],
+  ['2.16.840.1.101.3.4.3.29', 'SLH-DSA-SHAKE-192f'],
+  ['2.16.840.1.101.3.4.3.30', 'SLH-DSA-SHAKE-256s'],
+  ['2.16.840.1.101.3.4.3.31', 'SLH-DSA-SHAKE-256f'],
+  // HashML-DSA (FIPS 204 pre-hash)
+  ['2.16.840.1.101.3.4.3.32', 'HashML-DSA-44-with-SHA512'],
+  ['2.16.840.1.101.3.4.3.33', 'HashML-DSA-65-with-SHA512'],
+  ['2.16.840.1.101.3.4.3.34', 'HashML-DSA-87-with-SHA512'],
+  // Stateful hash-based signatures: HSS-LMS (RFC 8708) and XMSS / XMSS-MT (RFC 8391 / RFC 9802)
+  ['1.2.840.113549.1.9.16.3.17', 'HSS-LMS'],
+  ['1.3.6.1.5.5.7.6.34', 'XMSS'],
+  ['1.3.6.1.5.5.7.6.35', 'XMSS-MT'],
+  ['0.4.0.127.0.15.1.1.13.0', 'XMSS'],
+  ['0.4.0.127.0.15.1.1.14.0', 'XMSS-MT'],
+]);
+
+const SEVERITY_RANK: Readonly<Record<Severity, number>> = {
+  info: 0,
+  low: 1,
+  medium: 2,
+  high: 3,
+  critical: 4,
+};
+
+function maxSeverity(a: Severity, b: Severity): Severity {
+  return SEVERITY_RANK[b] > SEVERITY_RANK[a] ? b : a;
+}
+
+interface DerTlv {
+  tag: number;
+  contentStart: number;
+  contentEnd: number;
+  nextOffset: number;
+}
+
+function readDerTlv(buf: Uint8Array, offset: number, limit: number): DerTlv | null {
+  if (offset < 0 || offset + 2 > limit) return null;
+  const tag = buf[offset];
+  const lenByte = buf[offset + 1];
+  if (tag === undefined || lenByte === undefined) return null;
+
+  let contentStart: number;
+  let length: number;
+  if ((lenByte & 0x80) === 0) {
+    length = lenByte;
+    contentStart = offset + 2;
+  } else {
+    const numBytes = lenByte & 0x7f;
+    // Reject indefinite length (0) and absurdly wide length fields (> 4 bytes).
+    if (numBytes === 0 || numBytes > 4 || offset + 2 + numBytes > limit) return null;
+    const firstLen = buf[offset + 2];
+    // DER forbids non-minimal leading zero bytes in long-form length.
+    if (firstLen === undefined || firstLen === 0) return null;
+    length = 0;
+    for (let i = 0; i < numBytes; i += 1) {
+      const b = buf[offset + 2 + i];
+      if (b === undefined) return null;
+      length = length * 256 + b;
+    }
+    if (length < 0x80) return null;
+    contentStart = offset + 2 + numBytes;
+  }
+
+  const contentEnd = contentStart + length;
+  if (contentEnd > limit) return null;
+  return { tag, contentStart, contentEnd, nextOffset: contentEnd };
+}
+
+function decodeDerOid(buf: Uint8Array, start: number, end: number): string | null {
+  if (start >= end || end > buf.length) return null;
+
+  const readBase128 = (pos: number): { value: bigint; next: number } | null => {
+    let value = 0n;
+    let i = pos;
+    let bytesRead = 0;
+    while (i < end) {
+      const byte = buf[i];
+      if (byte === undefined) return null;
+      // DER forbids leading 0x80 padding in base-128 subidentifiers.
+      if (bytesRead === 0 && byte === 0x80) return null;
+      bytesRead += 1;
+      if (bytesRead > 16) return null;
+      value = (value << 7n) | BigInt(byte & 0x7f);
+      i += 1;
+      if ((byte & 0x80) === 0) {
+        return { value, next: i };
+      }
+    }
+    // Truncated continuation byte at end of OID.
+    return null;
+  };
+
+  const first = readBase128(start);
+  if (first === null) return null;
+
+  const arcs: string[] = [];
+  if (first.value < 40n) {
+    arcs.push('0', first.value.toString());
+  } else if (first.value < 80n) {
+    arcs.push('1', (first.value - 40n).toString());
+  } else {
+    arcs.push('2', (first.value - 80n).toString());
+  }
+
+  let cursor = first.next;
+  while (cursor < end) {
+    if (arcs.length >= 64) return null;
+    const nextArc = readBase128(cursor);
+    if (nextArc === null) return null;
+    arcs.push(nextArc.value.toString());
+    cursor = nextArc.next;
+  }
+
+  return arcs.join('.');
+}
+
+/**
+ * Extracts the dotted `signatureAlgorithm` OID from a DER-encoded X.509 Certificate
+ * (`Certificate` SEQUENCE -> `tbsCertificate` SEQUENCE -> `signatureAlgorithm` SEQUENCE -> OID).
+ */
+export function parseX509SignatureAlgorithmOidDer(der: Uint8Array): string | null {
+  const cert = readDerTlv(der, 0, der.length);
+  if (cert === null || cert.tag !== 0x30) return null;
+
+  const tbs = readDerTlv(der, cert.contentStart, cert.contentEnd);
+  if (tbs === null || tbs.tag !== 0x30) return null;
+
+  const sigAlg = readDerTlv(der, tbs.nextOffset, cert.contentEnd);
+  if (sigAlg === null || sigAlg.tag !== 0x30) return null;
+
+  const oidTlv = readDerTlv(der, sigAlg.contentStart, sigAlg.contentEnd);
+  if (oidTlv === null || oidTlv.tag !== 0x06) return null;
+
+  return decodeDerOid(der, oidTlv.contentStart, oidTlv.contentEnd);
+}
+
+/**
+ * Extracts and maps the X.509 `signatureAlgorithm` name from a DER-encoded certificate,
+ * returning the canonical name for known OIDs or the dotted OID string when unrecognized.
+ */
+export function parseX509SignatureAlgorithmDer(der: Uint8Array): string | null {
+  const oid = parseX509SignatureAlgorithmOidDer(der);
+  if (oid === null) return null;
+  return X509_SIGNATURE_ALGORITHM_OIDS.get(oid) ?? oid;
+}
+
+/**
+ * Extracts the signature algorithm from an `X509Certificate`, checking native Node 24+
+ * `signatureAlgorithmOid` / `signatureAlgorithm` properties and falling back to DER OID parsing.
+ */
+export function extractCertSignatureAlgorithm(
+  x509: X509Certificate,
+  rawDer?: Uint8Array
+): string | null {
+  const nativeOid =
+    typeof x509.signatureAlgorithmOid === 'string' ? x509.signatureAlgorithmOid.trim() : '';
+  if (nativeOid !== '') {
+    const mapped = X509_SIGNATURE_ALGORITHM_OIDS.get(nativeOid);
+    if (mapped !== undefined) return mapped;
+  }
+  const nativeAlg =
+    typeof x509.signatureAlgorithm === 'string' ? x509.signatureAlgorithm.trim() : '';
+  if (nativeAlg !== '' && nativeAlg.toUpperCase() !== 'UNDEFINED') {
+    return nativeAlg;
+  }
+  const fromDer = parseX509SignatureAlgorithmDer(rawDer ?? x509.raw);
+  if (fromDer !== null) return fromDer;
+  return nativeOid !== '' ? nativeOid : null;
+}
+
+function isLocalEcdhCurveError(error: unknown): boolean {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string'
+      ? error.code
+      : '';
+  const msg = error instanceof Error ? error.message : String(error);
+  if (/^ERR_(?:CRYPTO|TLS)_.*(?:CURVE|ECDH)/i.test(code)) {
+    return true;
+  }
+  if (/^ERR_(?:CRYPTO|TLS)_/i.test(code) && /curve|ecdh|group/i.test(msg)) {
+    return true;
+  }
+  return /set\s+ecdh\s+curve|ecdh\s*curve|unknown\s+curve|invalid\s+curve|unsupported\s+curve|invalid\s+ecdh/i.test(
+    msg
+  );
+}
 
 export interface TlsHandshakeReading {
   hostname: string;
@@ -82,6 +307,10 @@ export interface TlsPqcEvaluation {
   keyExchangeCode: number | null;
   cnsa2Verdict: PqcTlsVerdict;
   issues: TlsPqcIssue[];
+}
+
+export interface TlsProbeResult extends TlsHandshakeReading {
+  evaluation: TlsPqcEvaluation;
 }
 
 export function lookupKeyExchangeCode(group: string | null): number | null {
@@ -123,7 +352,10 @@ export function evaluateTlsHandshake(reading: TlsHandshakeReading): TlsPqcEvalua
     reading.certKeyBits !== null &&
     reading.certKeyBits < 2048;
   const pqcCert =
-    reading.certSigAlg !== null && /(ml-?dsa|slh-?dsa|dilithium)/i.test(reading.certSigAlg);
+    reading.certSigAlg !== null &&
+    /(ml-?dsa|slh-?dsa|dilithium|sphincs|\b(?:hss-)?lms\b|\bxmss(?:-mt)?\b)/i.test(
+      reading.certSigAlg
+    );
 
   if (legacyTls || weakCipher) {
     issues.push({
@@ -171,6 +403,31 @@ export function evaluateTlsHandshake(reading: TlsHandshakeReading): TlsPqcEvalua
     cnsa2Verdict: verdict,
     issues,
   };
+}
+
+/** Evaluates a TLS handshake reading for CNSA 2.0 readiness and Mosca HNDL urgency. */
+export function evaluateTlsHandshakeWithHndl(
+  reading: TlsHandshakeReading,
+  options: { policy?: HndlPolicy; endpointContext?: string; now?: Date } = {}
+): { evaluation: TlsPqcEvaluation; hndl: HndlAssetAssessment | null } {
+  const evaluation = evaluateTlsHandshake(reading);
+  if (evaluation.cnsa2Verdict === 'error') {
+    return { evaluation, hndl: null };
+  }
+  const report = assessHndlExposure({
+    tlsProbes: [
+      {
+        reading,
+        evaluation,
+        ...(options.endpointContext === undefined
+          ? {}
+          : { endpointContext: options.endpointContext }),
+      },
+    ],
+    ...(options.policy === undefined ? {} : { policy: options.policy }),
+    ...(options.now === undefined ? {} : { now: options.now }),
+  });
+  return { evaluation, hndl: report.assessments[0] ?? null };
 }
 
 function connectTlsOnce(options: {
@@ -241,11 +498,10 @@ function connectTlsOnce(options: {
           else if (details?.namedCurve !== undefined && certKeyAlg !== null) {
             certKeyAlg = `${certKeyAlg}-${details.namedCurve}`;
           }
-          // Extract signature algorithm OID label when present in text representation.
-          const sigMatch = /Signature Algorithm:\s*([A-Za-z0-9_-]+)/i.exec(x509.toString());
-          certSigAlg = sigMatch?.[1] ?? null;
+          certSigAlg = extractCertSignatureAlgorithm(x509, peer.raw);
         } catch {
-          // Best-effort certificate inspection.
+          // Best-effort certificate inspection: still parse DER signatureAlgorithm OID directly.
+          certSigAlg = parseX509SignatureAlgorithmDer(peer.raw);
         }
       }
       if (certKeyAlg === null && peer.asn1Curve !== undefined) {
@@ -282,6 +538,7 @@ export interface ProbeTlsOptions {
   allowPrivateAddresses?: boolean;
   timeoutMs?: number;
   resolve?: ResolveHost;
+  pqcCurveCandidates?: readonly string[];
   signal: AbortSignal;
 }
 
@@ -296,6 +553,7 @@ export async function probeTlsEndpoint(
   const port = options.port ?? 443;
   const timeoutMs = options.timeoutMs ?? PQC_TLS_PROBE_TIMEOUT_MS;
   let addresses: readonly LookupAddress[];
+  let targetHostname = hostname.trim().toLowerCase().replace(/\.$/, '');
 
   if (options.allowPrivateAddresses === true) {
     addresses = [{ address: '127.0.0.1', family: 4 }];
@@ -309,63 +567,59 @@ export async function probeTlsEndpoint(
       options.resolve
     );
     addresses = validated.addresses;
+    targetHostname = validated.url.hostname.toLowerCase().replace(/\.$/, '');
   }
 
-  try {
-    return await connectTlsOnce({
-      hostname,
-      port,
-      addresses,
-      ecdhCurve: PREFERRED_PQC_ECDH_CURVES,
-      ...(options.ca === undefined ? {} : { ca: options.ca }),
-      timeoutMs,
-      signal: options.signal,
-    });
-  } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
-    // OpenSSL builds without X25519MLKEM768 curve name reject ecdhCurve before connecting: retry classical.
-    if (/curve|ecdh|ERR_CRYPTO|ERR_TLS/i.test(msg)) {
-      try {
-        return await connectTlsOnce({
-          hostname,
-          port,
-          addresses,
-          ecdhCurve: FALLBACK_CLASSICAL_ECDH_CURVES,
-          ...(options.ca === undefined ? {} : { ca: options.ca }),
-          timeoutMs,
-          signal: options.signal,
-        });
-      } catch (fallbackError) {
-        return {
-          hostname,
-          port,
-          tlsVersion: null,
-          cipherSuite: null,
-          keyExchangeGroup: null,
-          keyExchangeCode: null,
-          certSigAlg: null,
-          certKeyAlg: null,
-          certKeyBits: null,
-          error: cutText(
-            fallbackError instanceof Error ? fallbackError.message : 'tls probe failed',
-            500
-          ),
-        };
+  const curveCandidates = options.pqcCurveCandidates ?? [
+    PREFERRED_PQC_ECDH_CURVES,
+    STEPDOWN_PQC_ECDH_CURVES,
+  ];
+  for (const ecdhCurve of curveCandidates) {
+    try {
+      return await connectTlsOnce({
+        hostname: targetHostname,
+        port,
+        addresses,
+        ecdhCurve,
+        ...(options.ca === undefined ? {} : { ca: options.ca }),
+        timeoutMs,
+        signal: options.signal,
+      });
+    } catch (error) {
+      // OpenSSL builds without newer ML-KEM group names reject ecdhCurve locally before connecting:
+      // step down to narrower PQC curve lists, and if local OpenSSL cannot offer ML-KEM at all,
+      // report honestly rather than emitting a false-positive `pqc_tls:no_pqc_kex`.
+      if (isLocalEcdhCurveError(error)) {
+        continue;
       }
+      const msg = error instanceof Error ? error.message : String(error);
+      return {
+        hostname: targetHostname,
+        port,
+        tlsVersion: null,
+        cipherSuite: null,
+        keyExchangeGroup: null,
+        keyExchangeCode: null,
+        certSigAlg: null,
+        certKeyAlg: null,
+        certKeyBits: null,
+        error: cutText(msg, 500),
+      };
     }
-    return {
-      hostname,
-      port,
-      tlsVersion: null,
-      cipherSuite: null,
-      keyExchangeGroup: null,
-      keyExchangeCode: null,
-      certSigAlg: null,
-      certKeyAlg: null,
-      certKeyBits: null,
-      error: cutText(msg, 500),
-    };
   }
+
+  return {
+    hostname: targetHostname,
+    port,
+    tlsVersion: null,
+    cipherSuite: null,
+    keyExchangeGroup: null,
+    keyExchangeCode: null,
+    certSigAlg: null,
+    certKeyAlg: null,
+    certKeyBits: null,
+    error: 'local_openssl_lacks_pqc',
+  };
 }
 
 const payloadSchema = z.object({
@@ -380,6 +634,8 @@ export interface PqcTlsProbeConfig {
   ca?: readonly string[];
   allowPrivateAddresses?: boolean;
   timeoutMs?: number;
+  policy?: HndlPolicy;
+  suppressEphemeral?: boolean;
   probe?: (hostname: string, signal: AbortSignal) => Promise<TlsHandshakeReading>;
   now?: () => Date;
 }
@@ -422,6 +678,15 @@ export function pqcTlsProbe(config: PqcTlsProbeConfig): JobHandler {
 
     const evaluation = evaluateTlsHandshake(reading);
     const at = now();
+    const hndlAssessment =
+      evaluation.cnsa2Verdict === 'error'
+        ? null
+        : (assessHndlExposure({
+            tlsProbes: [{ reading, evaluation }],
+            ...(config.policy === undefined ? {} : { policy: config.policy }),
+            now: at,
+          }).assessments[0] ?? null);
+    const suppressEphemeral = config.suppressEphemeral ?? true;
     const assetKey = `domain:${hostname}`;
     let findingsCreated = 0;
     let findingsClosed = 0;
@@ -455,6 +720,17 @@ export function pqcTlsProbe(config: PqcTlsProbeConfig): JobHandler {
       if (evaluation.cnsa2Verdict !== 'error') {
         const reported = new Set<string>();
         for (const issue of evaluation.issues) {
+          if (
+            suppressEphemeral &&
+            issue.ruleId === 'pqc_tls:no_pqc_kex' &&
+            hndlAssessment?.tier === 'ephemeral_low_risk'
+          ) {
+            continue;
+          }
+          const effectiveSeverity =
+            hndlAssessment === null
+              ? issue.severity
+              : maxSeverity(issue.severity, hndlAssessment.severity);
           const filed = await fileFinding(
             tx,
             at,
@@ -463,7 +739,7 @@ export function pqcTlsProbe(config: PqcTlsProbeConfig): JobHandler {
               rule_id: issue.ruleId,
               asset_key: assetKey,
               title: cutText(issue.title, 500),
-              severity: issue.severity,
+              severity: effectiveSeverity,
               anchor: hostname,
               location: { domain: hostname, port: reading.port },
               evidence: {
@@ -474,6 +750,24 @@ export function pqcTlsProbe(config: PqcTlsProbeConfig): JobHandler {
                 key_exchange_code: evaluation.keyExchangeCode,
                 pqc_hybrid_negotiated: evaluation.pqcHybridNegotiated,
                 cnsa2_verdict: evaluation.cnsa2Verdict,
+                ...(hndlAssessment === null
+                  ? {}
+                  : {
+                      hndl_tier: hndlAssessment.tier,
+                      hndl_urgency_score: hndlAssessment.urgencyScore,
+                      hndl_mosca_margin_years: hndlAssessment.mosca.moscaMarginYears,
+                      hndl_classification: hndlAssessment.dataClassification,
+                      hndl_data_classification: hndlAssessment.dataClassification,
+                      hndl_shelf_life_years: hndlAssessment.mosca.shelfLifeYears,
+                      ...(hndlAssessment.policyOverrideApplied === null
+                        ? {}
+                        : {
+                            hndl_policy_override: cutText(
+                              hndlAssessment.policyOverrideApplied,
+                              240
+                            ),
+                          }),
+                    }),
               },
               description: cutText(issue.description, 10_000),
               remediation: cutText(issue.remediation, 10_000),

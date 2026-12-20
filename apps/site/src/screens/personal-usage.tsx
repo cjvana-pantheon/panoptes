@@ -1,16 +1,87 @@
 import './usage.css';
-import { ShieldCheck, Gauge } from '@phosphor-icons/react';
+import { ArrowRight, Gauge, ShieldCheck } from '@phosphor-icons/react';
 import { PlanPanel, PlanMessage, Manage, planAccessDenied, useLocalPlan } from './plan.js';
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { limitsSchema } from '@panoptes/core/investigator';
 import type { PlanStatus } from '@panoptes/core/chatgpt';
 import { z } from 'zod';
-import { Button, Dialog, ErrorNotice, Field, INPUT, useApp } from '../ui.js';
+import { Button, Dialog, ErrorNotice, Field, INPUT, Link, useApp } from '../ui.js';
 import { useHistoryState, navigate } from '../navigation.js';
 import { useLoad } from '../load.js';
 import { ApiError, errorCodeOf } from '../api.js';
 import { pendingComputer, forgetComputer } from '../connection.js';
 import { clientOrigin, privateConnectionUnavailable } from '../client-origin.js';
+
+export type PersonalDraftProviderId =
+  'openrouter' | 'anthropic' | 'openai' | 'gemini' | 'ollama' | 'codex';
+
+export interface PersonalDraftProviderOption {
+  readonly id: PersonalDraftProviderId;
+  readonly label: string;
+  readonly modelPlaceholder: string;
+  readonly setupHint: string;
+}
+
+export const PERSONAL_DRAFT_PROVIDERS: readonly PersonalDraftProviderOption[] = [
+  {
+    id: 'openrouter',
+    label: 'OpenRouter',
+    modelPlaceholder: 'anthropic/claude-sonnet-5.5',
+    setupHint: 'Set OPENROUTER_API_KEY or PANOPTES_OPENROUTER_KEY_FILE on your workstation.',
+  },
+  {
+    id: 'anthropic',
+    label: 'Anthropic Claude',
+    modelPlaceholder: 'anthropic/claude-sonnet-5.5',
+    setupHint: 'Set ANTHROPIC_API_KEY or PANOPTES_ANTHROPIC_KEY_FILE on your workstation.',
+  },
+  {
+    id: 'openai',
+    label: 'OpenAI',
+    modelPlaceholder: 'openai/gpt-6.1-sol',
+    setupHint: 'Set OPENAI_API_KEY or PANOPTES_OPENAI_KEY_FILE on your workstation.',
+  },
+  {
+    id: 'gemini',
+    label: 'Google Gemini',
+    modelPlaceholder: 'google/gemini-4-hydrogen',
+    setupHint: 'Set GEMINI_API_KEY or PANOPTES_GEMINI_KEY_FILE on your workstation.',
+  },
+  {
+    id: 'ollama',
+    label: 'Ollama (local)',
+    modelPlaceholder: 'ollama/llama3.2',
+    setupHint:
+      'Connects to local Ollama at http://127.0.0.1:11434 (or --ollama-url) with no API key required.',
+  },
+  {
+    id: 'codex',
+    label: 'ChatGPT Codex CLI',
+    modelPlaceholder: '',
+    setupHint: 'Optional. Uses your local Codex CLI ChatGPT sign-in.',
+  },
+] as const;
+
+const SAFE_MODEL_FLAG_RE = /^[a-z0-9][a-z0-9._/-]{0,127}$/i;
+
+export function isValidDraftModelInput(value: string): boolean {
+  const trimmed = value.trim();
+  return trimmed === '' || SAFE_MODEL_FLAG_RE.test(trimmed);
+}
+
+export function buildInvestigatorCommand(
+  connectionSettings: string,
+  mode: '--connect' | '--watch',
+  provider: PersonalDraftProviderId,
+  model = ''
+): string {
+  const trimmedModel = model.trim();
+  const modelFlag =
+    provider !== 'codex' && trimmedModel !== '' && SAFE_MODEL_FLAG_RE.test(trimmedModel)
+      ? ` --model ${trimmedModel}`
+      : '';
+  return `${connectionSettings} pnpm investigator ${mode} --provider ${provider}${modelFlag}`;
+}
 
 type Usage = z.infer<typeof limitsSchema>;
 type Change = 'save' | 'toggle' | 'disconnect' | 'pair';
@@ -20,7 +91,7 @@ const states = {
   online: 'Connected',
   connecting: 'Signing in',
   limited: 'Holding your reserve',
-  unavailable: 'Check your Codex sign-in or plan limits',
+  unavailable: 'Check your runner credentials or plan limits',
 };
 
 function draftMode(usage: Usage, onHold: boolean) {
@@ -45,10 +116,11 @@ function UsagePrivacy() {
     <div className="usage-privacy">
       <ShieldCheck size={19} aria-hidden="true" />
       <p>
-        <strong>What OpenAI receives</strong>
-        When enabled, Codex sends OpenAI the relevant case evidence, including notes, timeline,
-        related services, actors and signals. The desk removes recognized secrets and sign-in links
-        and excludes unrelated records. Codex never changes the case. Your team reviews each draft.
+        <strong>What your AI provider receives</strong>
+        When enabled, your chosen AI provider receives the relevant case evidence, including notes,
+        timeline, related services, actors and signals. The desk removes recognized secrets and
+        sign-in links and excludes unrelated records. Drafts never change the case. Your team
+        reviews each draft.
       </p>
     </div>
   );
@@ -193,7 +265,7 @@ function SettingsRecovery({
     <>
       <div className="usage-recovery w-full text-sm">
         {busy ? (
-          <p role="status">Checking saved settings…</p>
+          <p role="status">Checking saved settings...</p>
         ) : (
           <ErrorNotice
             code={error || 'internal'}
@@ -205,17 +277,17 @@ function SettingsRecovery({
                 {current ? (
                   <>
                     <strong>
-                      Saved settings · {current.enabled ? 'Drafts enabled' : 'Drafts paused'}
+                      Saved settings &middot; {current.enabled ? 'Drafts enabled' : 'Drafts paused'}
                     </strong>
                     {current.attempt_limit} {current.attempt_limit === 1 ? 'attempt' : 'attempts'}{' '}
-                    per 24 hours. Reserve {current.reserve_percent}%. The save reply didn’t arrive.{' '}
+                    per 24 hours. Reserve {current.reserve_percent}%. The save reply did not arrive.{' '}
                     {current.pending ? 'An active draft may still finish. ' : null}
                   </>
                 ) : (
-                  <strong>{failure || 'The desk couldn’t confirm your change.'}</strong>
+                  <strong>{failure || 'The desk could not confirm your change.'}</strong>
                 )}
                 {recovery.kind === 'pair'
-                  ? 'Restart pairing on your computer if it didn’t connect. '
+                  ? 'Restart pairing on your computer if it did not connect. '
                   : null}
                 Choose <b>Check connection</b> before making another change.
               </>
@@ -331,13 +403,13 @@ export function PersonalUsage(): ReactNode {
   const heading = (
     <h2 className="mr-auto font-semibold">
       <Gauge size={20} aria-hidden="true" />
-      My Codex usage
+      My draft usage
     </h2>
   );
   const frame = {
     ref: panel,
     tabIndex: -1,
-    'aria-label': 'My Codex usage',
+    'aria-label': 'My draft usage',
     className: 'usage-panel min-w-0 rounded-lg border border-line bg-surface p-4',
   };
   const check = useRef<HTMLButtonElement>(null);
@@ -373,7 +445,9 @@ export function PersonalUsage(): ReactNode {
             saved={limits.data}
             error={checkingProfile ? null : limits.error}
             failure={
-              checkingProfile ? manual.failure || 'The desk could not check Codex. Try again.' : ''
+              checkingProfile
+                ? manual.failure || 'The desk could not check your draft connection. Try again.'
+                : ''
             }
             busy={manual.busy || limits.loading}
           />
@@ -421,7 +495,9 @@ export function PersonalUsage(): ReactNode {
     <section {...frame}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         {heading}
-        {!pairing && plan.value && (!expanded || !separate) ? <Manage /> : null}
+        {!pairing && plan.value?.available && plan.value?.direct && (!expanded || !separate) ? (
+          <Manage />
+        ) : null}
         {usage && !needsAction ? (
           <Button
             aria-expanded={expanded}
@@ -433,6 +509,16 @@ export function PersonalUsage(): ReactNode {
         ) : null}
         {checkConnection}
       </div>
+      <div className="usage-server-banner">
+        <p>
+          <strong>Server-side team drafting</strong> Configure OpenRouter, Anthropic, OpenAI, Google
+          Gemini, or local Ollama on the server with hard spend caps. No ChatGPT Codex account is
+          required.
+        </p>
+        <Link to="/models" className="usage-server-link">
+          Model providers <ArrowRight size={15} aria-hidden="true" />
+        </Link>
+      </div>
       {limitsError ? (
         <div className={missingLimits ? 'usage-recovery' : undefined}>
           <ErrorNotice
@@ -443,8 +529,8 @@ export function PersonalUsage(): ReactNode {
             internalMessage={
               missingLimits ? (
                 <>
-                  <strong>{status || 'The desk couldn’t load your usage limits.'}</strong>{' '}
-                  {status ? 'The latest values aren’t visible yet. ' : null}
+                  <strong>{status || 'The desk could not load your usage limits.'}</strong>{' '}
+                  {status ? 'The latest values are not visible yet. ' : null}
                   Choose <b>Check connection</b> to reload your limits.
                 </>
               ) : undefined
@@ -457,11 +543,11 @@ export function PersonalUsage(): ReactNode {
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <span className="font-semibold">
               {!plan.value
-                ? 'Checking connection…'
+                ? 'Checking connection...'
                 : usage.linked
                   ? plan.value.direct
                     ? 'ChatGPT plan'
-                    : 'Codex CLI'
+                    : 'Local runner'
                   : browserFirst
                     ? 'No ChatGPT plan connected'
                     : 'No computer paired'}
@@ -603,6 +689,12 @@ function UsageForm({
   const [error, setError] = useState<string | null>(null);
   const [pair, setPair] = useState(pendingComputer);
   const [code, setCode] = useState('');
+  const [draftProvider, setDraftProvider] = useState<PersonalDraftProviderId>('openrouter');
+  const [draftModel, setDraftModel] = useState('');
+  const selectedProviderMeta =
+    PERSONAL_DRAFT_PROVIDERS.find((option) => option.id === draftProvider) ??
+    PERSONAL_DRAFT_PROVIDERS[0]!;
+  const modelValid = isValidDraftModelInput(draftModel);
   const numberOk = (s: string, min: number, max: number) =>
     /^\d{1,3}$/.test(s) && Number(s) >= min && Number(s) <= max;
   const valid = numberOk(attempts, 1, 100) && numberOk(reserve, 0, 95);
@@ -656,7 +748,7 @@ function UsageForm({
         revision,
         message:
           kind === 'disconnect'
-            ? 'Disconnected. Your ChatGPT sign-in stays on your computer.'
+            ? 'Disconnected. Local provider credentials stay on your computer.'
             : kind === 'toggle'
               ? value.enabled
                 ? 'New drafts paused. An active draft may still finish.'
@@ -696,7 +788,7 @@ function UsageForm({
       <div className="usage-readout" data-mode={mode}>
         <div className="usage-connection flex flex-wrap items-center gap-x-3 gap-y-1">
           {value.linked && !direct && !checking ? (
-            <span className="font-semibold">Codex CLI</span>
+            <span className="font-semibold">Local runner</span>
           ) : null}
           <span className="font-medium">{connection}</span>
           <span className="usage-mode" data-mode={mode}>
@@ -730,13 +822,16 @@ function UsageForm({
             min="1"
             max="100"
             value={attempts}
+            aria-invalid={
+              !Number.isInteger(Number(attempts)) || Number(attempts) < 1 || Number(attempts) > 100
+            }
             onChange={(e) => setAttempts(e.target.value)}
           />
         </Field>
         <Field
           label="Keep available (%)"
           htmlFor="reserve"
-          hint="From 0 to 95. Applies to each Codex usage window."
+          hint="From 0 to 95. Applies to each ChatGPT Codex allowance window."
         >
           <input
             className={INPUT}
@@ -746,19 +841,23 @@ function UsageForm({
             max="95"
             disabled={syncing || busy !== null}
             value={reserve}
+            aria-invalid={
+              !Number.isInteger(Number(reserve)) || Number(reserve) < 0 || Number(reserve) > 95
+            }
             onChange={(e) => setReserve(e.target.value)}
           />
         </Field>
       </div>
       {!valid ? <p role="alert">Use a whole number within each range.</p> : null}
       <p className="max-w-3xl text-muted">
-        Codex checks your allowance before each draft. New drafts wait if the remaining percentage
-        is unknown or at your reserve or below. A single draft can cross your reserve.
+        For ChatGPT Codex connections, Panoptes checks your allowance before each draft and waits if
+        the remaining percentage is unknown or at your reserve or below. API and local Ollama
+        runners enforce your 24-hour attempt cap.
       </p>
       {value.linked ? (
         <p id="draft-queue-scope" className="max-w-3xl">
-          With drafts enabled, Codex can use your allowance for any eligible case in the team queue,
-          including requests from teammates.
+          With drafts enabled, your connected runner can use your allowance for any eligible case in
+          the team queue, including requests from teammates.
         </p>
       ) : null}
       <div className="flex flex-wrap gap-2">
@@ -826,7 +925,7 @@ function UsageForm({
               <p>
                 Only continue if you started the local command yourself. Pairing grants 30 days of
                 draft access, replaces your previous computer and pauses drafts until you enable
-                them. Codex will reuse your ChatGPT sign-in or open the official sign-in page.
+                them. Your chosen local AI provider credentials stay on your workstation.
               </p>
               <Field label="Confirmation label from this computer" htmlFor="confirmation">
                 <input
@@ -848,7 +947,7 @@ function UsageForm({
                 disabled={busy !== null || syncing || !valid || !/^[A-F0-9]{6}$/.test(code)}
                 onClick={() => void change('pair')}
               >
-                Sign in with ChatGPT
+                Confirm pairing
               </Button>
             ) : null}
             <Button
@@ -868,7 +967,7 @@ function UsageForm({
         <details>
           <summary className="cursor-pointer py-1 font-medium text-accent">
             {direct || browserFirst
-              ? 'Use a local Codex CLI instead'
+              ? 'Pair a local AI runner instead'
               : value.linked
                 ? 'Reconnect or move to another computer'
                 : 'Connect this computer'}
@@ -880,10 +979,64 @@ function UsageForm({
               {direct ? (
                 <p>Sign out of ChatGPT on this desk before pairing your computer.</p>
               ) : null}
+              <div className="usage-runner-picker">
+                <Field
+                  label="Personal draft provider"
+                  htmlFor="personal-draft-provider"
+                  hint={selectedProviderMeta.setupHint}
+                >
+                  <select
+                    id="personal-draft-provider"
+                    className={INPUT}
+                    value={draftProvider}
+                    onChange={(e) => {
+                      const next = e.target.value as PersonalDraftProviderId;
+                      setDraftProvider(next);
+                      setDraftModel('');
+                    }}
+                  >
+                    {PERSONAL_DRAFT_PROVIDERS.map((option) => (
+                      <option key={option.id} value={option.id}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                {draftProvider !== 'codex' ? (
+                  <Field
+                    label="Model (optional)"
+                    htmlFor="personal-draft-model"
+                    hint={
+                      modelValid
+                        ? 'Leave blank for the provider default.'
+                        : 'Use letters, digits, /, ., _, or - only.'
+                    }
+                  >
+                    <input
+                      id="personal-draft-model"
+                      type="text"
+                      className={`${INPUT} ph-no-capture font-mono`}
+                      autoComplete="off"
+                      spellCheck={false}
+                      maxLength={128}
+                      placeholder={selectedProviderMeta.modelPlaceholder}
+                      value={draftModel}
+                      aria-invalid={!modelValid}
+                      onChange={(e) => setDraftModel(e.target.value)}
+                    />
+                    {!modelValid ? (
+                      <p role="alert" className="text-xs text-danger">
+                        Invalid model identifier. The --model flag is omitted from the command below
+                        until corrected.
+                      </p>
+                    ) : null}
+                  </Field>
+                ) : null}
+              </div>
               <ol className="mt-2 list-decimal space-y-2 pl-5 leading-6">
                 <li>
-                  Open a trusted copy of this project on the computer with Codex installed. Sign in
-                  to this site in your default browser.
+                  Open a trusted copy of this project on your workstation. Sign in to this site in
+                  your default browser.
                 </li>
                 {cloudflareAccess ? (
                   <li>
@@ -896,17 +1049,27 @@ function UsageForm({
                 </li>
               </ol>
               <code className="my-2 block select-all rounded bg-sunken p-3 text-xs leading-5 [overflow-wrap:anywhere]">
-                {connectionSettings} pnpm investigator --connect
+                {buildInvestigatorCommand(
+                  connectionSettings ?? '',
+                  '--connect',
+                  draftProvider,
+                  draftModel
+                )}
               </code>
               <p>
-                Match the confirmation label, then choose Sign in with ChatGPT. Leave the terminal
-                open. Check the connection here and enable drafts when ready.
+                Match the confirmation label, then choose Confirm pairing. Leave the terminal open.
+                Check the connection here and enable drafts when ready.
               </p>
               {value.linked && !direct ? (
                 <p className="mt-2">
                   To resume a paired computer, run{' '}
                   <code className="select-all [overflow-wrap:anywhere]">
-                    {connectionSettings} pnpm investigator --watch
+                    {buildInvestigatorCommand(
+                      connectionSettings ?? '',
+                      '--watch',
+                      draftProvider,
+                      draftModel
+                    )}
                   </code>
                   .
                 </p>
@@ -933,8 +1096,8 @@ function UsageForm({
         }}
       >
         <p className="text-sm">
-          This revokes its access to drafts. A request already sent to OpenAI can still use your
-          allowance. To resume, pair the computer again.
+          This revokes its access to drafts. A request already sent to your AI provider can still
+          complete. To resume, pair the computer again.
         </p>
         <div className="flex flex-wrap gap-2">
           <Button disabled={busy !== null} onClick={() => setForget(false)}>
@@ -942,7 +1105,7 @@ function UsageForm({
           </Button>
           <Button
             busy={busy === 'disconnect'}
-            variant="primary"
+            variant="danger"
             onClick={() => void change('disconnect')}
           >
             Confirm disconnect

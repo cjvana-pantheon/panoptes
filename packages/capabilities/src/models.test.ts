@@ -1689,4 +1689,70 @@ describe('model operations', () => {
         refusal: { kind: 'disabled', reason: 'profile_held' },
       });
     }));
+
+  it('enforces zdr_enforced centrally, accepts dated snapshot model IDs, exempts $0 Ollama from cloud caps, and protects non-openrouter active_provider', () =>
+    withRuntimeTestDb(async (db) => {
+      await enable(db, 5000, 5000);
+      const adminId = await insertAccount(db, { role: 'admin' });
+      const admin: Actor = { kind: 'account', id: adminId, scopes: ['admin'] };
+
+      // 1. Dated vendor snapshot model ID does NOT hold the profile.
+      const snapshotModel = `${triage.models[0]!}-20260101`;
+      const snap = scripted([result({ modelUsed: snapshotModel }), result()]);
+      expect((await run(db, snap.provider)).ok).toBe(true);
+      expect((await calls(db)).at(-1)).toMatchObject({ state: 'settled', error_class: null });
+      expect((await run(db, snap.provider)).ok).toBe(true);
+
+      // 2. zdr_enforced = false blocks readModelAvailability, reserveModelCall, and runModelCallTracked.
+      const iv = Buffer.alloc(12, 1);
+      const ct = Buffer.alloc(32, 2);
+      const tag = Buffer.alloc(16, 3);
+      await db`
+        insert into model_provider_secrets
+          (provider, key_version, iv, ciphertext, auth_tag, key_masked, key_fingerprint, zdr_enforced)
+        values ('openrouter', 1, ${iv}, ${ct}, ${tag}, 'sk-or-v1-...1234', ${'a'.repeat(64)}, false)`;
+      const zdrBlocked = scripted([result()]);
+      expect(await run(db, zdrBlocked.provider)).toEqual({
+        ok: false,
+        refusal: { kind: 'disabled', reason: 'switched_off' },
+        charge: { sent: false },
+      });
+      expect(zdrBlocked.state.sent).toBe(0);
+      await db`update model_provider_secrets set zdr_enforced = true where provider = 'openrouter'`;
+
+      // 3. $0 local Ollama calls bypass cloud spend/provider caps in reserveModelCall.
+      await db`
+        update model_settings
+        set active_provider = 'ollama', daily_cap_micros = 0, monthly_cap_micros = 0,
+            key_usage_month_micros = 100_000_000, key_usage_day_micros = 10_000_000`;
+      const ollamaRes = await reserveModelCall(db, {
+        ...reservation(0),
+        provider: 'ollama',
+        requestedModels: ['ollama/llama3.2'],
+      });
+      expect(ollamaRes.ok).toBe(true);
+
+      // 4. Legacy models.key_set / models.key_clear do NOT overwrite active_provider != 'openrouter' status.
+      const dir = await mkdtemp(join(tmpdir(), 'panoptes-legacy-key-guard-'));
+      try {
+        const encKeyFile = join(dir, 'master.key');
+        await writeFile(encKeyFile, randomBytes(32).toString('hex') + '\n', { mode: 0o600 });
+        const env = { [MODEL_KEY_ENCRYPTION_KEY_ENV]: encKeyFile };
+        await db`update model_settings set active_provider = 'anthropic', key_present = false`;
+        const legacyKey = ['sk', 'or', 'v1', '0123456789abcdef'.repeat(4)].join('-');
+        await invokeWith(modelsCapabilities, { ...ctxFor(db, admin), env }, 'models.key_set', {
+          api_key: legacyKey,
+        });
+        const [afterSet] = await db<{ active_provider: string; key_present: boolean }[]>`
+          select active_provider, key_present from model_settings`;
+        expect(afterSet).toEqual({ active_provider: 'anthropic', key_present: false });
+        await db`update model_settings set key_present = true`;
+        await invokeWith(modelsCapabilities, { ...ctxFor(db, admin), env }, 'models.key_clear', {});
+        const [afterClear] = await db<{ active_provider: string; key_present: boolean }[]>`
+          select active_provider, key_present from model_settings`;
+        expect(afterClear).toEqual({ active_provider: 'anthropic', key_present: true });
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    }));
 });

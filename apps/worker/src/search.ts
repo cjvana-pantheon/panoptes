@@ -27,6 +27,7 @@ export async function searchStepWith(
   return processNextSecuritySearch({
     db,
     provider: active.provider,
+    zdrEnforced: active.zdrEnforced,
     now,
     ...(signal ? { signal } : {}),
   });

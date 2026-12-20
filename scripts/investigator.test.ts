@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, open, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -20,7 +21,17 @@ import {
 } from '../e2e/investigator-fixture.js';
 import { startServer } from '../apps/api/src/server.js';
 import { canStart, codexEnvironment, remainingPercent } from './codex-client.js';
-import { investigatorOrigins, promptFor, readTranscript, serviceOrigin } from './investigator.js';
+import {
+  CliArgumentError,
+  INVESTIGATOR_PROVIDERS,
+  investigatorOrigins,
+  parseInvestigatorArgs,
+  promptFor,
+  readTranscript,
+  resolveInvestigatorModel,
+  resolveLocalProviderKey,
+  serviceOrigin,
+} from './investigator.js';
 import { createGrant, devicePath, pairComputer } from './pair-computer.js';
 
 async function readFileAndMode(filePath: string): Promise<{ mode: number; text: string }> {
@@ -780,3 +791,539 @@ it('runs the isolated local CLI against the desk, checks the final attempt and r
       await rm(directory, { recursive: true, force: true });
     }
   }));
+
+describe('multi-provider local investigator runner', () => {
+  const syntheticOpenRouterKey = 'sk-or-v1-' + 'a'.repeat(64);
+  const syntheticAnthropicKey = 'sk-ant-' + 'B'.repeat(32);
+  const syntheticOpenAiKey = 'sk-proj-' + 'C'.repeat(32);
+  const syntheticGeminiKey = 'AIza' + 'D'.repeat(35);
+
+  async function startMockProviderServer() {
+    const seen: { method: string; url: string; auth: string; body: string }[] = [];
+    const brief = {
+      summary: 'The shift export was noted. Token: privatefixture',
+      rationale: 'Check who was on duty.',
+      verdict: 'needs_more_data',
+      next_step: 'ask_owner',
+      evidence: [1],
+    };
+
+    const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
+      req.on('end', () => {
+        const body = Buffer.concat(chunks).toString('utf8');
+        const url = req.url ?? '/';
+        const method = req.method ?? 'GET';
+        const auth = String(
+          req.headers.authorization ??
+            req.headers['x-api-key'] ??
+            req.headers['x-goog-api-key'] ??
+            ''
+        );
+        seen.push({ method, url, auth, body });
+
+        // Key / endpoint checks
+        if (method === 'GET' && url === '/api/v1/key') {
+          if (auth !== 'Bearer ' + syntheticOpenRouterKey) {
+            res.writeHead(401, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: { message: 'unauthorized' } }));
+            return;
+          }
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              data: { limit: 100, limit_reset: 'monthly', usage_monthly: 0.5, usage_daily: 0.1 },
+            })
+          );
+          return;
+        }
+        if (method === 'GET' && url === '/v1/models?limit=1') {
+          if (auth !== syntheticAnthropicKey) {
+            res.writeHead(401);
+            res.end();
+            return;
+          }
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ data: [{ id: 'claude-sonnet-5.5' }] }));
+          return;
+        }
+        if (method === 'GET' && url === '/v1/models') {
+          // Used by both OpenAI (with Bearer key) and Ollama (no auth required)
+          if (auth !== '' && auth !== 'Bearer ' + syntheticOpenAiKey) {
+            res.writeHead(401);
+            res.end();
+            return;
+          }
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ data: [{ id: 'gpt-6.1-sol' }, { id: 'llama3.2' }] }));
+          return;
+        }
+        if (method === 'GET' && url === '/v1beta/models?pageSize=1') {
+          if (auth !== syntheticGeminiKey) {
+            res.writeHead(401);
+            res.end();
+            return;
+          }
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ models: [{ name: 'models/gemini-4-hydrogen' }] }));
+          return;
+        }
+
+        // Generation endpoints
+        if (method === 'POST' && url === '/api/v1/chat/completions') {
+          if (auth !== 'Bearer ' + syntheticOpenRouterKey) {
+            res.writeHead(401);
+            res.end();
+            return;
+          }
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              id: 'gen-openrouter-1',
+              model: 'anthropic/claude-sonnet-5.5',
+              choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(brief) } }],
+              usage: { prompt_tokens: 41, completion_tokens: 19, cost: 0.0012 },
+            })
+          );
+          return;
+        }
+        if (method === 'POST' && url === '/v1/messages') {
+          if (auth !== syntheticAnthropicKey) {
+            res.writeHead(401);
+            res.end();
+            return;
+          }
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              id: 'msg-anthropic-1',
+              model: 'claude-sonnet-5.5',
+              stop_reason: 'tool_use',
+              content: [{ type: 'tool_use', name: 'case_brief', input: brief }],
+              usage: { input_tokens: 52, output_tokens: 23 },
+            })
+          );
+          return;
+        }
+        if (method === 'POST' && url === '/v1/chat/completions') {
+          const parsedBody = z.object({ model: z.string() }).safeParse(JSON.parse(body));
+          const isOpenAi = auth === 'Bearer ' + syntheticOpenAiKey;
+          const isOllama = auth === '';
+          if (!isOpenAi && !isOllama) {
+            res.writeHead(401);
+            res.end();
+            return;
+          }
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              id: isOpenAi ? 'chatcmpl-openai-1' : 'ollama-1',
+              model: parsedBody.success ? parsedBody.data.model : 'llama3.2',
+              choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(brief) } }],
+              usage: { prompt_tokens: isOpenAi ? 61 : 33, completion_tokens: isOpenAi ? 27 : 15 },
+            })
+          );
+          return;
+        }
+        if (
+          method === 'POST' &&
+          url.startsWith('/v1beta/models/') &&
+          url.endsWith(':generateContent')
+        ) {
+          if (auth !== syntheticGeminiKey) {
+            res.writeHead(401);
+            res.end();
+            return;
+          }
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              responseId: 'gem-1',
+              modelVersion: 'gemini-4-hydrogen',
+              candidates: [
+                { finishReason: 'STOP', content: { parts: [{ text: JSON.stringify(brief) }] } },
+              ],
+              usageMetadata: { promptTokenCount: 47, candidatesTokenCount: 21 },
+            })
+          );
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+    });
+
+    await new Promise<void>((resolveReady) => server.listen(0, '127.0.0.1', resolveReady));
+    const addr = server.address();
+    if (!addr || typeof addr === 'string') throw new Error('Expected loopback address');
+    return {
+      origin: 'http://127.0.0.1:' + addr.port,
+      seen,
+      stop: () => new Promise<void>((resolveStop) => server.close(() => resolveStop())),
+    };
+  }
+
+  it('parses provider, model, and ollama-url flags and env vars while rejecting invalid inputs', () => {
+    expect(INVESTIGATOR_PROVIDERS).toEqual([
+      'openrouter',
+      'anthropic',
+      'openai',
+      'gemini',
+      'ollama',
+      'codex',
+    ]);
+    expect(parseInvestigatorArgs(['--once'], {})).toEqual({ mode: '--once', provider: 'codex' });
+    expect(parseInvestigatorArgs(['--', '--check'], {})).toEqual({
+      mode: '--check',
+      provider: 'codex',
+    });
+    expect(parseInvestigatorArgs(['--connect', '--provider', 'openrouter'], {})).toEqual({
+      mode: '--connect',
+      provider: 'openrouter',
+      model: 'anthropic/claude-sonnet-5.5',
+    });
+    expect(
+      parseInvestigatorArgs(['--provider=anthropic', '--model=claude-haiku-5.5', '--smoke'], {})
+    ).toEqual({
+      mode: '--smoke',
+      provider: 'anthropic',
+      model: 'anthropic/claude-haiku-5.5',
+    });
+    expect(
+      parseInvestigatorArgs(['--once'], {
+        PANOPTES_INVESTIGATOR_PROVIDER: 'gemini',
+        PANOPTES_INVESTIGATOR_MODEL: 'gemini-4-hydrogen',
+      })
+    ).toEqual({
+      mode: '--once',
+      provider: 'gemini',
+      model: 'google/gemini-4-hydrogen',
+    });
+    expect(
+      parseInvestigatorArgs(
+        ['--check', '--provider', 'ollama', '--ollama-url', 'http://127.0.0.1:11434'],
+        {}
+      )
+    ).toEqual({
+      mode: '--check',
+      provider: 'ollama',
+      model: 'ollama/llama3.2',
+      ollamaUrl: 'http://127.0.0.1:11434',
+    });
+    expect(resolveInvestigatorModel('openai', 'gpt-6.1-sol')).toBe('openai/gpt-6.1-sol');
+
+    for (const [argv, env] of [
+      [['--once', '--provider', 'unknown-llm'], {}],
+      [['--once'], { PANOPTES_INVESTIGATOR_PROVIDER: 'invalid' }],
+      [['--once', '--provider', 'openrouter', '--model', 'openrouter/auto'], {}],
+      [['--once', '--provider', 'anthropic', '--model', 'openai/gpt-6.1-sol'], {}],
+      [['--once', '--provider', 'codex', '--model', 'openai/gpt-6.1-sol'], {}],
+      [['--once', '--provider', 'openrouter', '--ollama-url', 'http://127.0.0.1:11434'], {}],
+      [['--once', '--provider', 'ollama', '--ollama-url', 'http://169.254.169.254'], {}],
+      [['--once', '--provider'], {}],
+      [['--provider', 'ollama'], {}],
+      [['--once', '--watch'], {}],
+      [['--once', '--provider', 'ollama', '--provider', 'openai'], {}],
+    ] as const) {
+      expect(() => parseInvestigatorArgs(argv, env)).toThrow(CliArgumentError);
+    }
+  });
+
+  it('resolves provider keys from 0400 key files first, falls back to workstation env vars, and fails closed on broken file paths', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'investigator-keys-'));
+    try {
+      const openRouterFile = join(dir, 'openrouter.key');
+      await writeFile(openRouterFile, syntheticOpenRouterKey + '\n', { mode: 0o400 });
+      const anthropicFile = join(dir, 'anthropic.key');
+      await writeFile(anthropicFile, syntheticAnthropicKey + '\n', { mode: 0o400 });
+
+      expect(
+        await resolveLocalProviderKey('openrouter', {
+          PANOPTES_OPENROUTER_KEY_FILE: openRouterFile,
+          OPENROUTER_API_KEY: 'sk-or-v1-' + 'b'.repeat(64),
+        })
+      ).toBe(syntheticOpenRouterKey);
+      expect(
+        await resolveLocalProviderKey('anthropic', {
+          PANOPTES_ANTHROPIC_KEY_FILE: anthropicFile,
+        })
+      ).toBe(syntheticAnthropicKey);
+      // Explicit broken key file fails closed without falling back to env var.
+      expect(
+        await resolveLocalProviderKey('openrouter', {
+          PANOPTES_OPENROUTER_KEY_FILE: join(dir, 'missing.key'),
+          OPENROUTER_API_KEY: syntheticOpenRouterKey,
+        })
+      ).toBeNull();
+      // Env var fallback when key file is unset.
+      expect(
+        await resolveLocalProviderKey('openrouter', { OPENROUTER_API_KEY: syntheticOpenRouterKey })
+      ).toBe(syntheticOpenRouterKey);
+      expect(
+        await resolveLocalProviderKey('anthropic', { ANTHROPIC_API_KEY: syntheticAnthropicKey })
+      ).toBe(syntheticAnthropicKey);
+      expect(await resolveLocalProviderKey('openai', { OPENAI_API_KEY: syntheticOpenAiKey })).toBe(
+        syntheticOpenAiKey
+      );
+      expect(await resolveLocalProviderKey('gemini', { GEMINI_API_KEY: syntheticGeminiKey })).toBe(
+        syntheticGeminiKey
+      );
+      // Rejects malformed env keys and allows no-auth Ollama.
+      expect(await resolveLocalProviderKey('openai', { OPENAI_API_KEY: 'bad-key' })).toBeNull();
+      expect(await resolveLocalProviderKey('ollama', {})).toBeNull();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('verifies --check, --smoke, and invalid provider exit codes across all 5 model providers with zero secret leakage', async () => {
+    const mock = await startMockProviderServer();
+    const dir = await mkdtemp(join(tmpdir(), 'investigator-providers-'));
+    try {
+      const openRouterFile = join(dir, 'openrouter.key');
+      await writeFile(openRouterFile, syntheticOpenRouterKey + '\n', { mode: 0o400 });
+
+      const runCli = (args: string[], extraEnv: Record<string, string>) =>
+        promisify(execFile)(
+          process.execPath,
+          ['--import', 'tsx', 'scripts/investigator.ts', ...args],
+          {
+            env: {
+              PATH: process.env.PATH ?? '',
+              HOME: dir,
+              TMPDIR: dir,
+              ...extraEnv,
+            },
+            timeout: 15000,
+          }
+        );
+
+      const cases: readonly {
+        provider: 'openrouter' | 'anthropic' | 'openai' | 'gemini' | 'ollama';
+        env: Record<string, string>;
+        extraArgs?: string[];
+        secret?: string;
+      }[] = [
+        {
+          provider: 'openrouter',
+          env: {
+            PANOPTES_OPENROUTER_BASE_URL: mock.origin,
+            PANOPTES_OPENROUTER_KEY_FILE: openRouterFile,
+          },
+          secret: syntheticOpenRouterKey,
+        },
+        {
+          provider: 'anthropic',
+          env: {
+            PANOPTES_ANTHROPIC_BASE_URL: mock.origin,
+            ANTHROPIC_API_KEY: syntheticAnthropicKey,
+          },
+          secret: syntheticAnthropicKey,
+        },
+        {
+          provider: 'openai',
+          env: {
+            PANOPTES_OPENAI_BASE_URL: mock.origin,
+            OPENAI_API_KEY: syntheticOpenAiKey,
+          },
+          secret: syntheticOpenAiKey,
+        },
+        {
+          provider: 'gemini',
+          env: {
+            PANOPTES_GEMINI_BASE_URL: mock.origin,
+            GEMINI_API_KEY: syntheticGeminiKey,
+          },
+          secret: syntheticGeminiKey,
+        },
+        {
+          provider: 'ollama',
+          env: {},
+          extraArgs: ['--ollama-url', mock.origin],
+        },
+      ];
+
+      for (const entry of cases) {
+        const check = await runCli(
+          ['--check', '--provider', entry.provider, ...(entry.extraArgs ?? [])],
+          entry.env
+        );
+        expect(check.stdout).toContain(`Provider ${entry.provider} verified`);
+        expect(check.stdout).toContain('No draft requested.');
+        if (entry.secret) {
+          expect(check.stdout + check.stderr).not.toContain(entry.secret);
+        }
+
+        const smoke = await runCli(
+          ['--smoke', '--provider', entry.provider, ...(entry.extraArgs ?? [])],
+          entry.env
+        );
+        expect(smoke.stdout).toContain(`Provider ${entry.provider} synthetic brief validated.`);
+        if (entry.secret) {
+          expect(smoke.stdout + smoke.stderr).not.toContain(entry.secret);
+        }
+      }
+
+      const runCliFailure = async (args: string[], extraEnv: Record<string, string>) => {
+        try {
+          await runCli(args, extraEnv);
+        } catch (err) {
+          return z.object({ code: z.number(), stdout: z.string(), stderr: z.string() }).parse(err);
+        }
+        throw new Error('Expected CLI command to fail');
+      };
+
+      // Missing key fails cleanly with exit 1 and never leaks credentials.
+      const missingKey = await runCliFailure(['--check', '--provider', 'anthropic'], {
+        PANOPTES_ANTHROPIC_BASE_URL: mock.origin,
+      });
+      expect(missingKey.code).toBe(1);
+      expect(missingKey.stderr).toContain('Missing credentials for anthropic');
+
+      // Invalid provider fails cleanly with exit 2.
+      const invalidProvider = await runCliFailure(['--check', '--provider', 'not-a-provider'], {});
+      expect(invalidProvider.code).toBe(2);
+      expect(invalidProvider.stderr).toContain('Unsupported provider');
+    } finally {
+      await mock.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('runs --once against the desk with OpenRouter, Anthropic, OpenAI, Gemini, and local Ollama while enforcing redaction and 24-hour limits', () =>
+    withRuntimeTestDb(async (db) => {
+      const mock = await startMockProviderServer();
+      const directory = await mkdtemp(join(tmpdir(), 'investigator-multi-once-'));
+      const server = await startServer({
+        db,
+        hostname: '127.0.0.1',
+        port: 0,
+        now: () => now,
+        log: () => {},
+      });
+      const origin = 'http://127.0.0.1:' + server.port;
+      try {
+        const openRouterFile = join(directory, 'openrouter.key');
+        await writeFile(openRouterFile, syntheticOpenRouterKey + '\n', { mode: 0o400 });
+
+        const runs: readonly {
+          provider: 'openrouter' | 'anthropic' | 'openai' | 'gemini' | 'ollama';
+          env: Record<string, string>;
+          extraArgs?: string[];
+          expectedTokens: { input_tokens: number; output_tokens: number };
+          secret?: string;
+        }[] = [
+          {
+            provider: 'openrouter',
+            env: {
+              PANOPTES_OPENROUTER_BASE_URL: mock.origin,
+              PANOPTES_OPENROUTER_KEY_FILE: openRouterFile,
+            },
+            expectedTokens: { input_tokens: 41, output_tokens: 19 },
+            secret: syntheticOpenRouterKey,
+          },
+          {
+            provider: 'anthropic',
+            env: {
+              PANOPTES_ANTHROPIC_BASE_URL: mock.origin,
+              ANTHROPIC_API_KEY: syntheticAnthropicKey,
+            },
+            expectedTokens: { input_tokens: 52, output_tokens: 23 },
+            secret: syntheticAnthropicKey,
+          },
+          {
+            provider: 'openai',
+            env: {
+              PANOPTES_OPENAI_BASE_URL: mock.origin,
+              OPENAI_API_KEY: syntheticOpenAiKey,
+            },
+            expectedTokens: { input_tokens: 61, output_tokens: 27 },
+            secret: syntheticOpenAiKey,
+          },
+          {
+            provider: 'gemini',
+            env: {
+              PANOPTES_GEMINI_BASE_URL: mock.origin,
+              GEMINI_API_KEY: syntheticGeminiKey,
+            },
+            expectedTokens: { input_tokens: 47, output_tokens: 21 },
+            secret: syntheticGeminiKey,
+          },
+          {
+            provider: 'ollama',
+            env: {},
+            extraArgs: ['--ollama-url', mock.origin],
+            expectedTokens: { input_tokens: 33, output_tokens: 15 },
+          },
+        ];
+
+        for (const run of runs) {
+          const id = await account(db);
+          const { secret } = await pairFixture(db, id, now, { attempt_limit: 1 });
+          const caseId = await seedCase(
+            db,
+            `Shift export (${run.provider}). Token: privatefixture`,
+            now
+          );
+          await writeFile(devicePath(origin, directory), secret, { mode: 0o600 });
+
+          const executeOnce = () =>
+            promisify(execFile)(
+              process.execPath,
+              [
+                '--import',
+                'tsx',
+                'scripts/investigator.ts',
+                '--once',
+                '--provider',
+                run.provider,
+                ...(run.extraArgs ?? []),
+              ],
+              {
+                env: {
+                  PATH: process.env.PATH ?? '',
+                  HOME: directory,
+                  TMPDIR: directory,
+                  PANOPTES_INVESTIGATOR_ORIGIN: origin,
+                  PANOPTES_INVESTIGATOR_DIR: directory,
+                  ...run.env,
+                },
+                timeout: 15000,
+              }
+            );
+
+          const saved = await executeOnce();
+          expect(saved.stdout).toContain('Investigation draft');
+          expect(saved.stdout).toContain(run.provider);
+          expect(saved.stdout + saved.stderr).not.toMatch(/privatefixture|do-not-forward/);
+          if (run.secret) {
+            expect(saved.stdout + saved.stderr).not.toContain(run.secret);
+          }
+
+          expect(
+            await db`select input_tokens,output_tokens from investigator_runs where case_id=${caseId}`
+          ).toEqual([run.expectedTokens]);
+          const [item] =
+            await db`select proposals #>> '{brief,summary}' as summary from analysis_items where subject_id=${caseId}`;
+          expect(item?.summary).toBe('The shift export was noted. [redacted]');
+
+          // Verify 24-hour personal attempt cap still blocks a second attempt.
+          expect((await executeOnce()).stdout).toContain('personal limit reached');
+        }
+
+        // Verify no provider payload ever received withheld raw secrets.
+        const postBodies = mock.seen
+          .filter((r) => r.method === 'POST')
+          .map((r) => r.body)
+          .join('\n');
+        expect(postBodies).not.toContain('privatefixture');
+        expect(postBodies).not.toContain('do-not-forward');
+        expect(postBodies).not.toContain('192.0.2.7');
+      } finally {
+        await server.stop();
+        await mock.stop();
+        await rm(directory, { recursive: true, force: true });
+      }
+    }));
+});

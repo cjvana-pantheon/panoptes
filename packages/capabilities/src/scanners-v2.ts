@@ -746,6 +746,86 @@ export const cloudPostureAccountsList = defineCapability({
   },
 });
 
+const MAX_SCOPE_CONFIG_BYTES = 16 * 1024;
+const FORBIDDEN_SCOPE_KEY_RE =
+  /(?:^|[_.-])(password|passwd|secret|token|api_?key|private_?key|access_?key|credential|kubeconfig_data|client_key)(?:$|[_.-])/i;
+
+function containsForbiddenScopeKey(value: unknown, depth = 0): boolean {
+  if (depth > 8 || value === null || typeof value !== 'object') return false;
+  if (Array.isArray(value)) {
+    return value.some((item) => containsForbiddenScopeKey(item, depth + 1));
+  }
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (FORBIDDEN_SCOPE_KEY_RE.test(k) || containsForbiddenScopeKey(v, depth + 1)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const cloudScopeStringList = z.array(storedTextSchema(1, 120)).max(50);
+
+const cloudProviderScopeSchema = z.strictObject({
+  regions: cloudScopeStringList.optional(),
+  account_alias: storedTextSchema(1, 120).optional(),
+  account_id: storedTextSchema(1, 120).optional(),
+  project_id: storedTextSchema(1, 120).optional(),
+  subscription_id: storedTextSchema(1, 120).optional(),
+  resource_groups: cloudScopeStringList.optional(),
+  zone_ids: cloudScopeStringList.optional(),
+  resources: z.array(jsonObjectSchema).max(200).optional(),
+});
+
+const k8sScopeSchema = z.strictObject({
+  cluster: storedTextSchema(1, 120).optional(),
+  cluster_name: storedTextSchema(1, 120).optional(),
+  context: storedTextSchema(1, 120).optional(),
+  namespaces: cloudScopeStringList.optional(),
+  objects: z.array(jsonObjectSchema).max(200).optional(),
+});
+
+const sshHostScopeSchema = z.strictObject({
+  host: storedTextSchema(1, 255).optional(),
+  hostname: storedTextSchema(1, 255).optional(),
+  port: z.int().min(1).max(65535).optional(),
+  user: storedTextSchema(1, 64).optional(),
+  profile: storedTextSchema(1, 120).optional(),
+  snapshot: jsonObjectSchema.optional(),
+});
+
+function validateCloudScopeConfig(
+  provider: (typeof CLOUD_POSTURE_PROVIDERS)[number],
+  rawConfig: Record<string, unknown>
+): Record<string, unknown> {
+  const bytes = Buffer.byteLength(JSON.stringify(rawConfig), 'utf8');
+  if (bytes > MAX_SCOPE_CONFIG_BYTES) {
+    throw new PanoptesError(
+      'invalid_input',
+      'scope_config exceeds the maximum allowed size of 16 KB.'
+    );
+  }
+  if (containsForbiddenScopeKey(rawConfig)) {
+    throw new PanoptesError(
+      'invalid_input',
+      'scope_config must contain non-secret scope metadata only; credentials are never stored here.'
+    );
+  }
+  const schema =
+    provider === 'kubernetes'
+      ? k8sScopeSchema
+      : provider === 'ssh_host'
+        ? sshHostScopeSchema
+        : cloudProviderScopeSchema;
+  const parsed = schema.safeParse(rawConfig);
+  if (!parsed.success) {
+    throw new PanoptesError(
+      'invalid_input',
+      `scope_config does not match the allowed schema for provider ${provider}.`
+    );
+  }
+  return parsed.data;
+}
+
 export const cloudPostureAccountUpsert = defineCapability({
   name: 'cloudposture.account_upsert',
   title: 'Register or update a cloud posture account',
@@ -766,6 +846,7 @@ export const cloudPostureAccountUpsert = defineCapability({
   output: cloudAccountSchema,
   async handler(ctx, input) {
     await requireActiveAdmin(ctx);
+    const scopeConfig = validateCloudScopeConfig(input.provider, input.scope_config);
     const now = ctx.now();
     const actorId = ctx.actor.kind === 'account' ? ctx.actor.id : null;
     const [row] = await ctx.db`
@@ -773,7 +854,7 @@ export const cloudPostureAccountUpsert = defineCapability({
         (provider, account_key, display_name, environment, scope_config, enabled, created_by, created_at, updated_at)
       values
         (${input.provider}, ${input.account_key}, ${input.display_name.trim()}, ${input.environment},
-         ${ctx.db.json(input.scope_config)}, ${input.enabled}, ${actorId}, ${now}, ${now})
+         ${ctx.db.json(scopeConfig)}, ${input.enabled}, ${actorId}, ${now}, ${now})
       on conflict (provider, account_key) do update set
         display_name = excluded.display_name,
         environment = excluded.environment,

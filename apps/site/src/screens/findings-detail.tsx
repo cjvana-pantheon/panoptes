@@ -596,7 +596,7 @@ function RemediationBriefCard({ item }: { item: Item }): ReactNode {
         <p className={bar + ' text-sm text-muted'} role="status">
           <span
             aria-hidden="true"
-            className="inline-block size-3.5 animate-spin rounded-full border-2 border-line border-t-accent"
+            className="inline-block size-2 shrink-0 rounded-full bg-[var(--signal)]"
           />
           <span>Drafting advisory remediation brief through the capped ZDR model profile...</span>
         </p>

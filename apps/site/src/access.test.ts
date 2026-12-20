@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import * as lease from './access-lease.js';
-import { accessProblem, signOutOfAccess } from './access.js';
+import { accessProblem, gatewayMetaInfo, signOutOfAccess } from './access.js';
 import { ApiError, createApi } from './api.js';
 import { takeSigninToken } from './navigation.js';
 import { AccessProblemScreen } from './screens/signin.js';
@@ -172,5 +172,31 @@ describe('shared desk sign-in', () => {
     expect(html).toContain('Signed out');
     expect(html).toContain('Retry');
     expect(html).not.toMatch(/sign-in link|Sign out of Cloudflare Access/i);
+  });
+
+  it('allows only known gateway logout paths and ignores untrusted DOM attribute values', () => {
+    const attrs = new Map<string, string>([
+      ['content', 'gateway-access'],
+      ['data-provider', 'Pomerium'],
+      ['data-logout-url', '/.pomerium/sign_out'],
+      ['data-logout-note', 'Ends Pomerium session.'],
+    ]);
+    vi.stubGlobal('document', {
+      head: {
+        querySelector: () => ({
+          getAttribute: (name: string) => attrs.get(name) ?? null,
+        }),
+      },
+    });
+    expect(gatewayMetaInfo()).toEqual({
+      providerName: 'Pomerium',
+      logoutUrl: '/.pomerium/sign_out',
+      logoutNote: 'Ends Pomerium session.',
+    });
+
+    attrs.set('data-logout-url', 'https://untrusted.example/logout');
+    expect(gatewayMetaInfo().logoutUrl).toBeNull();
+    attrs.set('data-logout-url', '//evil.example/logout');
+    expect(gatewayMetaInfo().logoutUrl).toBeNull();
   });
 });

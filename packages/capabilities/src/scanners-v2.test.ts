@@ -217,6 +217,34 @@ describe('scanners-v2 capability contracts', () => {
       )) as { id: string; account_key: string };
       expect(account.account_key).toBe('aws-main');
 
+      // scope_config rejects unknown keys and secret-shaped fields cleanly.
+      await expectCode(
+        call(
+          'cloudposture.account_upsert',
+          {
+            provider: 'aws',
+            account_key: 'aws-bad-field',
+            display_name: 'Bad Scope',
+            scope_config: { unexpected: true },
+          },
+          admin
+        ),
+        'invalid_input'
+      );
+      await expectCode(
+        call(
+          'cloudposture.account_upsert',
+          {
+            provider: 'aws',
+            account_key: 'aws-secret-field',
+            display_name: 'Secret Scope',
+            scope_config: { api_key: 'never-store-in-scope-config' },
+          },
+          admin
+        ),
+        'invalid_input'
+      );
+
       const [resRow] = await app<{ id: string }[]>`
         insert into cloud_resources
           (cloud_account_id, provider, resource_kind, resource_uid, name, region, exposure, crown_jewel, last_seen_at)

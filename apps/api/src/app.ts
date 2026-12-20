@@ -9,6 +9,7 @@ import {
 } from '@panoptes/capabilities';
 import { ERROR_STATUS, PanoptesError, type ModelProvider } from '@panoptes/core';
 import type { Sql } from '@panoptes/db';
+import { getConnInfo } from '@hono/node-server/conninfo';
 import { type Context, Hono } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { z } from 'zod';
@@ -25,6 +26,14 @@ import {
   OidcUnavailableError,
   type OidcProvider,
 } from './oidc.js';
+import {
+  CLOUDFLARE_GATEWAY_META,
+  type AccessGateway,
+  type AccessGatewayMeta,
+  type GatewayRefusal,
+  isIpInCidrAllowlist,
+  parseCidrAllowlist,
+} from './trusted-proxy.js';
 import { serveMcp, type McpSettings } from './mcp.js';
 import { publicError, inputJsonSchema, jsonObject } from './request.js';
 import {
@@ -47,12 +56,17 @@ export interface RequestLogLine {
   status: number;
   duration_ms: number;
   // Present only when the shared desk refused this request's Access assertion.
-  reason?: AccessRefusal;
+  reason?: AccessRefusal | GatewayRefusal;
 }
 export interface AppDeps {
   cloudflare?: CloudflareAccess;
   oidc?: OidcProvider | undefined;
-  clientsOnly?: { browserOrigin: string } | undefined;
+  trustedProxy?: AccessGateway | undefined;
+  gatewayJwt?: AccessGateway | undefined;
+  gateway?: AccessGateway | undefined;
+  allowedHosts?: readonly string[] | undefined;
+  clientsOnly?:
+    { browserOrigin: string; blockedHeaders?: readonly string[] | undefined } | undefined;
   clientPort?: number | undefined;
   usage?: (UsageDestination & Partial<Pick<InternalUsage, 'http'>>) | undefined;
   plan?: LocalPlan | undefined;
@@ -65,6 +79,45 @@ export interface AppDeps {
   env?: Readonly<Record<string, string | undefined>> | undefined;
   modelProvider?: ModelProvider | undefined;
 }
+
+const DEFAULT_BLOCKED_CLIENT_HEADERS = [
+  'cf-access-jwt-assertion',
+  'x-pomerium-jwt-assertion',
+  'x-goog-iap-jwt-assertion',
+  'x-amzn-oidc-data',
+  'tailscale-user-login',
+  'remote-email',
+  'x-authentik-email',
+  'x-auth-request-email',
+  'x-forwarded-email',
+  'x-panoptes-proxy-secret',
+] as const;
+
+const LOOPBACK_PEER_CIDRS = parseCidrAllowlist('127.0.0.0/8,::1', 'loopback');
+
+function isLoopbackHostPort(hostPort: string): boolean {
+  const parsed = URL.parse(`http://${hostPort}`);
+  if (!parsed) return false;
+  const bare = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  return bare === 'localhost' || bare === '127.0.0.1' || bare === '::1';
+}
+
+function isLoopbackPeer(c: Context): boolean {
+  const hasIncoming = Boolean((c.env as { incoming?: unknown } | undefined)?.incoming);
+  let remoteAddress: string | undefined;
+  try {
+    remoteAddress = getConnInfo(c).remote.address;
+  } catch {
+    remoteAddress = undefined;
+  }
+  if (!remoteAddress) {
+    // Direct in-memory app.fetch() tests have no Node socket (c.env.incoming absent).
+    // When an HTTP socket is present, a missing remoteAddress fails closed.
+    return !hasIncoming;
+  }
+  return isIpInCidrAllowlist(remoteAddress, LOOPBACK_PEER_CIDRS);
+}
+
 // Match only fixed routes, and turn any unknown operation into one label.
 const names = new Set(registry.map((entry) => entry.name));
 function operation(path: string, method: string) {
@@ -82,11 +135,40 @@ export function createApp(deps: AppDeps) {
   const app = new Hono();
   const { db, mcp } = deps;
   const now = deps.now ?? (() => new Date());
+  const gateway = deps.gateway ?? deps.trustedProxy ?? deps.gatewayJwt;
+  const hasGateway = Boolean(deps.cloudflare || gateway);
+  const gatewayMeta: AccessGatewayMeta | undefined = deps.cloudflare
+    ? CLOUDFLARE_GATEWAY_META
+    : gateway?.meta;
+
+  const allowedHosts = new Set<string>([
+    mcp.publicUrl.host.toLowerCase(),
+    ...(deps.allowedHosts ?? []).map((host) => host.toLowerCase()),
+  ]);
+  const allowedBrowserOriginsSet = new Set<string>([mcp.publicUrl.origin]);
+  for (const host of allowedHosts) {
+    if (isLoopbackHostPort(host)) {
+      allowedBrowserOriginsSet.add(`${mcp.publicUrl.protocol}//${host}`);
+    } else {
+      allowedBrowserOriginsSet.add(`https://${host}`);
+      if (mcp.publicUrl.protocol === 'http:' && !hasGateway) {
+        allowedBrowserOriginsSet.add(`http://${host}`);
+      }
+    }
+  }
+  const allowedBrowserOrigins = [...allowedBrowserOriginsSet];
+  const blockedClientHeaders = new Set<string>([
+    ...DEFAULT_BLOCKED_CLIENT_HEADERS,
+    ...(deps.clientsOnly?.blockedHeaders ?? []).map((h) => h.toLowerCase()),
+  ]);
+
   const access = new Access({
     db,
     now,
     publicOrigin: mcp.publicUrl.origin,
+    allowedBrowserOrigins,
     cloudflare: deps.cloudflare,
+    gateway,
     trustedAddressHeader: deps.clientAddressHeader,
     env: deps.env,
   });
@@ -104,13 +186,16 @@ export function createApp(deps: AppDeps) {
         ?.split(',')
         .some((type) => type.trim().split(';')[0]?.toLowerCase() === 'text/html');
     if (
-      deps.cloudflare &&
+      hasGateway &&
       prefersHtml &&
       (unavailable || problem.code === 'unauthenticated' || problem.code === 'rate_limited') &&
       !/^\/(?:api|auth|mcp|healthz|v1|assets)(?:\/|$)/.test(c.req.path) &&
       (c.req.path === '/index.html' || /^\/[a-zA-Z0-9_/-]*$/.test(c.req.path))
     )
-      return accessPage(unavailable ? 503 : problem.code === 'rate_limited' ? 429 : 401);
+      return accessPage(
+        unavailable ? 503 : problem.code === 'rate_limited' ? 429 : 401,
+        gatewayMeta
+      );
     if (unavailable) return c.json({ error: problem }, 503);
     if (problem.code === 'unauthenticated') c.header('www-authenticate', 'Bearer');
     return c.json({ error: problem }, ERROR_STATUS[problem.code]);
@@ -132,9 +217,8 @@ export function createApp(deps: AppDeps) {
     const port = mcp.port();
     const host = (c.req.header('host') ?? new URL(c.req.url).host).toLowerCase();
     if (
-      ![mcp.publicUrl.host, 'localhost:' + port, '127.0.0.1:' + port, '[::1]:' + port].includes(
-        host
-      )
+      !allowedHosts.has(host) &&
+      !['localhost:' + port, '127.0.0.1:' + port, '[::1]:' + port].includes(host)
     ) {
       c.res = c.json(
         { error: publicError(new PanoptesError('forbidden', 'Unknown server.')) },
@@ -186,15 +270,16 @@ export function createApp(deps: AppDeps) {
     }
   });
 
-  // The browser listener never accepts service grants. The optional private
+  // The browser listener never accepts service grants when separated. The optional private
   // listener is a separate socket and serves no site, links or session routes.
-  if (deps.cloudflare || deps.clientsOnly)
+  if (hasGateway || deps.clientsOnly || (deps.oidc && deps.clientPort))
     app.use('*', async (c: Context, next) => {
       const path = c.req.path;
       const host = (c.req.header('host') ?? new URL(c.req.url).host).toLowerCase();
-      const local = ['localhost:', '127.0.0.1:', '[::1]:'].some(
+      const localHost = ['localhost:', '127.0.0.1:', '[::1]:'].some(
         (name) => host === name + mcp.port()
       );
+      const local = localHost && isLoopbackPeer(c);
       if (local && path === '/healthz' && c.req.method === 'GET') return next();
       if (deps.clientsOnly) {
         const serviceRoute =
@@ -202,17 +287,20 @@ export function createApp(deps: AppDeps) {
           path === '/v1/logs' ||
           path === '/api/v1/capabilities' ||
           path.startsWith('/api/v1/capabilities/');
+        const hasBlockedHeader = [...blockedClientHeaders].some(
+          (header) => c.req.header(header) !== undefined
+        );
         if (
           !serviceRoute ||
           !local ||
           c.req.header('cookie') !== undefined ||
-          c.req.header('cf-access-jwt-assertion') !== undefined ||
+          hasBlockedHeader ||
           c.req.header('authorization') === undefined
         )
           throw new PanoptesError('forbidden', 'A private service grant is required.');
-      } else {
+      } else if (hasGateway) {
         if (
-          host !== mcp.publicUrl.host ||
+          !allowedHosts.has(host) ||
           path === '/healthz' ||
           c.req.header('authorization') !== undefined ||
           path === '/mcp' ||
@@ -220,6 +308,12 @@ export function createApp(deps: AppDeps) {
         )
           throw new PanoptesError('forbidden', 'Use the browser origin.');
         await access.checkAssertion(c);
+      } else if (deps.oidc && deps.clientPort) {
+        if (c.req.header('authorization') !== undefined || path === '/mcp' || path === '/v1/logs')
+          throw new PanoptesError(
+            'forbidden',
+            'Use the private client listener for service grants.'
+          );
       }
       return next();
     });
@@ -248,7 +342,7 @@ export function createApp(deps: AppDeps) {
   });
 
   app.get('/auth/oidc/status', (c) => {
-    const active = !deps.cloudflare && deps.oidc !== undefined;
+    const active = !hasGateway && deps.oidc !== undefined;
     return c.json({
       enabled: active,
       label: active ? deps.oidc!.label : 'SSO',
@@ -257,7 +351,7 @@ export function createApp(deps: AppDeps) {
 
   app.get('/auth/oidc/start', async (c) => {
     access.assertNotLimited(c);
-    if (deps.cloudflare || !deps.oidc) {
+    if (hasGateway || !deps.oidc) {
       throw new PanoptesError('not_found', 'OIDC SSO is not enabled.');
     }
     const { authorizeUrl, cookieValue } = await deps.oidc.startAuthorization(now());
@@ -272,7 +366,7 @@ export function createApp(deps: AppDeps) {
     access.assertNotLimited(c);
     const stateCookie = getCookie(c, OIDC_STATE_COOKIE);
     deleteCookie(c, OIDC_STATE_COOKIE, oidcCookieOptions(c));
-    if (deps.cloudflare || !deps.oidc) {
+    if (hasGateway || !deps.oidc) {
       throw new PanoptesError('not_found', 'OIDC SSO is not enabled.');
     }
     const decision = await deps.oidc.completeCallback({
@@ -310,7 +404,7 @@ export function createApp(deps: AppDeps) {
 
   const prefix = '/api/v1';
   app.get(prefix + '/site-config', (c) => c.json({ analytics: null }));
-  if (deps.cloudflare)
+  if (hasGateway)
     app.post(prefix + '/session/access', async (c) => {
       access.assertNotLimited(c);
       access.assertBrowserWrite(c);
@@ -337,7 +431,7 @@ export function createApp(deps: AppDeps) {
   app.post(prefix + '/session', async (c) => {
     access.assertNotLimited(c);
     access.assertBrowserWrite(c);
-    if (deps.cloudflare) return access.denied(c, 'signin_link', 'forbidden');
+    if (hasGateway) return access.denied(c, 'signin_link', 'forbidden');
     if (c.req.header('authorization') !== undefined)
       throw new PanoptesError('invalid_input', 'Sign in using one method.');
     const parsed = z
@@ -373,7 +467,7 @@ export function createApp(deps: AppDeps) {
     const capabilities = registry
       .filter(
         (entry) =>
-          !(deps.cloudflare && entry.name === 'accounts.create_signin_link') &&
+          !(hasGateway && entry.name === 'accounts.create_signin_link') &&
           (!entry.accountOnly || actor.kind === 'account') &&
           permitsOperation(actor, entry)
       )
@@ -393,7 +487,7 @@ export function createApp(deps: AppDeps) {
   });
   app.post('/api/v1/capabilities/:name', async (c) => {
     const actor = await access.actor(c);
-    if (deps.cloudflare && c.req.param('name') === 'accounts.create_signin_link') {
+    if (hasGateway && c.req.param('name') === 'accounts.create_signin_link') {
       await writeAudit(db, {
         actor,
         capability: 'accounts.create_signin_link',
@@ -432,6 +526,8 @@ export function createApp(deps: AppDeps) {
     return c.json({ result });
   });
   app.all('/mcp', (c) => serveMcp(c, access, mcp));
-  app.get('*', (c) => siteResponse(deps.siteDir, c.req.path, !!deps.cloudflare, deps.clientPort));
+  app.get('*', (c) =>
+    siteResponse(deps.siteDir, c.req.path, gatewayMeta ?? false, deps.clientPort)
+  );
   return app;
 }

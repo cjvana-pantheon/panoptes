@@ -26,6 +26,7 @@ export {
   canonicalizeReturnedModel,
   readJson,
   resolveVendorModel,
+  servedModelMatchesRequested,
   unwrapJsonFence,
 } from './http-common.js';
 export {
@@ -40,6 +41,7 @@ export {
   type OllamaEndpointPolicy,
   type OllamaOptions,
   ollamaProvider,
+  resolveAndVerifyOllamaHost,
   validateOllamaEndpointUrl,
   verifyOllamaResolvedHost,
 } from './ollama.js';

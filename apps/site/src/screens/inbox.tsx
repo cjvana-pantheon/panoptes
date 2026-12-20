@@ -377,8 +377,12 @@ export function InboxScreen() {
           <TableFrame label="Notifications">
             <thead>
               <tr>
-                <th className={TH}>Notification</th>
-                <th className={TH + ' text-right'}>Status</th>
+                <th scope="col" className={TH}>
+                  Notification
+                </th>
+                <th scope="col" className={TH + ' text-right'}>
+                  Status
+                </th>
               </tr>
             </thead>
             <tbody>

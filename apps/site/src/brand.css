@@ -38,6 +38,14 @@
   --paper-fg: #0a0a0b;
   --paper-fg-2: #4a4944;
   --paper-fg-3: #6c6a64;
+  /* Paper-safe WCAG 2.2 AA (>= 4.5:1 on paper-0/paper-1/paper-2) semantic tokens for Warm Paper & print. */
+  --paper-signal: #a83708;
+  --paper-signal-hover: #8a2c05;
+  --paper-status-go: #0e6346;
+  --paper-status-warn: #7a4b00;
+  --paper-status-stop: #a61425;
+  --paper-opened: #a83708;
+  --paper-closed: #1f5c6b;
   /* The frame is ink-1 and the work area ink-0, as in the Panoptes guide for app screens.
      The desk names repeat the ink values as literals: the guide build reads them as swatches. */
   --desk-canvas: #0a0a0b;

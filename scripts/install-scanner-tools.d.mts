@@ -36,3 +36,10 @@ export function fetchWithRetry(
   attempts?: number,
   fetchImpl?: typeof fetch
 ): Promise<Response>;
+export function fetchReleaseMetadata(
+  repo: string,
+  requestedVersion: string,
+  apiHeaders: Readonly<Record<string, string>>,
+  downloadHeaders: Readonly<Record<string, string>>,
+  fetchImpl?: typeof fetch
+): Promise<{ tag_name: string; assets: ReleaseAsset[] }>;

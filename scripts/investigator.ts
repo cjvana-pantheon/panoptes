@@ -1,5 +1,8 @@
 // Run from a trusted checkout on the operator's workstation. Only this process holds the
-// service credential. The CLI uses its own sign-in and an empty working directory.
+// service credential. Supports OpenRouter, Anthropic, OpenAI, Google Gemini, local Ollama,
+// and optional ChatGPT Codex CLI. Codex uses its own sign-in and an empty working directory;
+// API and local model providers run through @panoptes/models with the same redacted evidence
+// snapshot, bounded schema validation, zero tool execution, and 24-hour draft limits.
 import { canStart, launchPairedCodex, localQuota } from './codex-client.js';
 import { devicePath, limitsSchema, pairComputer, type PairingOrigins } from './pair-computer.js';
 import { constants } from 'node:fs';
@@ -9,18 +12,77 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isCommand } from './entrypoint.mjs';
 import {
+  DEFAULT_MODEL_PROFILES,
+  INVESTIGATION_MAX_OUTPUT_TOKENS,
+  MODEL_PROVIDERS,
   assignmentSchema,
   briefSchema,
+  caseModelMessages,
   casePrompt as promptFor,
   casePrivacyFlags,
   caseToolRestrictions,
   CaseTranscript,
   DraftReplyError,
+  modelIdSchema,
+  parseCaseBrief,
+  type Brief,
   type CaseEvidence,
+  type ModelProfileSettings,
+  type ModelProviderName,
+  type ModelRefusal,
+  type ModelRequest,
 } from '@panoptes/core';
+import {
+  MODEL_PROVIDER_METADATA,
+  PROVIDER_KEY_FILE_ENV,
+  createModelProvider,
+  isValidProviderKey,
+  readProviderKeyFile,
+  validateOllamaEndpointUrl,
+} from '@panoptes/models';
 import { z } from 'zod';
 
 export { promptFor };
+
+export const INVESTIGATOR_PROVIDERS = [...MODEL_PROVIDERS, 'codex'] as const;
+export type InvestigatorProvider = (typeof INVESTIGATOR_PROVIDERS)[number];
+export const INVESTIGATOR_MODES = ['--once', '--watch', '--check', '--smoke', '--connect'] as const;
+export type InvestigatorMode = (typeof INVESTIGATOR_MODES)[number];
+
+export interface InvestigatorConfig {
+  readonly mode: InvestigatorMode;
+  readonly provider: InvestigatorProvider;
+  readonly model?: string;
+  readonly ollamaUrl?: string;
+}
+
+export class CliArgumentError extends Error {}
+
+const LOCAL_API_KEY_ENV: Readonly<Record<ModelProviderName, string>> = Object.freeze({
+  openrouter: 'OPENROUTER_API_KEY',
+  anthropic: 'ANTHROPIC_API_KEY',
+  openai: 'OPENAI_API_KEY',
+  gemini: 'GEMINI_API_KEY',
+  ollama: 'OLLAMA_API_KEY',
+});
+
+const PROVIDER_MODEL_PREFIXES: Readonly<Record<ModelProviderName, readonly string[]>> =
+  Object.freeze({
+    openrouter: [],
+    anthropic: ['anthropic'],
+    openai: ['openai'],
+    gemini: ['google', 'gemini'],
+    ollama: ['ollama'],
+  });
+
+const PROVIDER_CANONICAL_PREFIX: Readonly<Record<ModelProviderName, string>> = Object.freeze({
+  openrouter: '',
+  anthropic: 'anthropic',
+  openai: 'openai',
+  gemini: 'google',
+  ollama: 'ollama',
+});
+
 const sample: CaseEvidence = {
   severity: 'medium',
   alerts: 1,
@@ -31,6 +93,176 @@ const sample: CaseEvidence = {
     { minute: 1, action: 'sign_in', actor: 'user', outcome: 'success', count: 1 },
   ],
 };
+
+function isModelProvider(provider: InvestigatorProvider): provider is ModelProviderName {
+  return provider !== 'codex';
+}
+
+export function resolveInvestigatorModel(provider: ModelProviderName, rawModel?: string): string {
+  const trimmed = rawModel?.trim();
+  if (!trimmed) return MODEL_PROVIDER_METADATA[provider].defaultModel;
+  const lower = trimmed.toLowerCase();
+  if (provider === 'openrouter') {
+    const parsed = modelIdSchema.safeParse(lower);
+    if (!parsed.success) {
+      throw new CliArgumentError(
+        'Invalid model id. Use an exact vendor/model identifier such as anthropic/claude-sonnet-5.5.'
+      );
+    }
+    return parsed.data;
+  }
+  const candidate = lower.includes('/') ? lower : `${PROVIDER_CANONICAL_PREFIX[provider]}/${lower}`;
+  const parsed = modelIdSchema.safeParse(candidate);
+  const allowedPrefixes = PROVIDER_MODEL_PREFIXES[provider];
+  if (!parsed.success || !allowedPrefixes.some((prefix) => parsed.data.startsWith(prefix + '/'))) {
+    throw new CliArgumentError(
+      `Invalid model id for ${provider}. Use a model id under ${allowedPrefixes.join(' or ')}.`
+    );
+  }
+  return parsed.data;
+}
+
+export function parseInvestigatorArgs(
+  argv: readonly string[],
+  env: Readonly<NodeJS.ProcessEnv> = {}
+): InvestigatorConfig {
+  const args = argv.filter((arg) => arg !== '--');
+  let mode: InvestigatorMode | undefined;
+  let providerFlag: string | undefined;
+  let modelFlag: string | undefined;
+  let ollamaUrlFlag: string | undefined;
+
+  const takeValue = (flag: string, index: number, inline: string | undefined): [string, number] => {
+    if (inline !== undefined) {
+      if (inline.trim() === '') throw new CliArgumentError(`Missing value for ${flag}.`);
+      return [inline, index];
+    }
+    const next = args[index + 1];
+    if (next === undefined || next.trim() === '' || next.startsWith('--')) {
+      throw new CliArgumentError(`Missing value for ${flag}.`);
+    }
+    return [next, index + 1];
+  };
+
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === undefined) continue;
+    if ((INVESTIGATOR_MODES as readonly string[]).includes(arg)) {
+      if (mode !== undefined) {
+        throw new CliArgumentError('Specify only one mode flag.');
+      }
+      mode = arg as InvestigatorMode;
+      continue;
+    }
+    const eq = arg.indexOf('=');
+    const flag = eq === -1 ? arg : arg.slice(0, eq);
+    const inline = eq === -1 ? undefined : arg.slice(eq + 1);
+    if (flag === '--provider') {
+      if (providerFlag !== undefined) throw new CliArgumentError('Duplicate --provider flag.');
+      [providerFlag, i] = takeValue(flag, i, inline);
+      continue;
+    }
+    if (flag === '--model') {
+      if (modelFlag !== undefined) throw new CliArgumentError('Duplicate --model flag.');
+      [modelFlag, i] = takeValue(flag, i, inline);
+      continue;
+    }
+    if (flag === '--ollama-url') {
+      if (ollamaUrlFlag !== undefined) throw new CliArgumentError('Duplicate --ollama-url flag.');
+      [ollamaUrlFlag, i] = takeValue(flag, i, inline);
+      continue;
+    }
+    throw new CliArgumentError(
+      'Choose --connect, --check, --smoke (synthetic), --once, or --watch (optional: --provider, --model, --ollama-url).'
+    );
+  }
+
+  if (mode === undefined) {
+    throw new CliArgumentError(
+      'Choose --connect, --check, --smoke (synthetic), --once, or --watch (optional: --provider, --model, --ollama-url).'
+    );
+  }
+
+  const rawProvider =
+    providerFlag ??
+    (env.PANOPTES_INVESTIGATOR_PROVIDER !== undefined &&
+    env.PANOPTES_INVESTIGATOR_PROVIDER.trim() !== ''
+      ? env.PANOPTES_INVESTIGATOR_PROVIDER
+      : 'codex');
+  const normalizedProvider = rawProvider.trim().toLowerCase();
+  if (!(INVESTIGATOR_PROVIDERS as readonly string[]).includes(normalizedProvider)) {
+    throw new CliArgumentError(
+      'Unsupported provider. Choose openrouter, anthropic, openai, gemini, ollama, or codex.'
+    );
+  }
+  const provider = normalizedProvider as InvestigatorProvider;
+
+  if (ollamaUrlFlag !== undefined && provider !== 'ollama') {
+    throw new CliArgumentError('--ollama-url is only supported with --provider ollama.');
+  }
+  if (modelFlag !== undefined && provider === 'codex') {
+    throw new CliArgumentError('--model is not supported with --provider codex.');
+  }
+
+  let model: string | undefined;
+  if (isModelProvider(provider)) {
+    const rawModel =
+      modelFlag ??
+      (env.PANOPTES_INVESTIGATOR_MODEL !== undefined &&
+      env.PANOPTES_INVESTIGATOR_MODEL.trim() !== ''
+        ? env.PANOPTES_INVESTIGATOR_MODEL
+        : undefined);
+    model = resolveInvestigatorModel(provider, rawModel);
+  }
+
+  let ollamaUrl: string | undefined;
+  if (provider === 'ollama') {
+    const rawUrl =
+      ollamaUrlFlag ??
+      (env.PANOPTES_OLLAMA_BASE_URL !== undefined && env.PANOPTES_OLLAMA_BASE_URL.trim() !== ''
+        ? env.PANOPTES_OLLAMA_BASE_URL
+        : undefined);
+    if (rawUrl !== undefined) {
+      const validated = validateOllamaEndpointUrl(rawUrl, {
+        allowPrivateHost: env.PANOPTES_OLLAMA_ALLOW_LAN === 'true',
+        allowRemoteHttps: env.PANOPTES_OLLAMA_ALLOW_REMOTE_HTTPS === 'true',
+      });
+      if (validated === null) {
+        throw new CliArgumentError(
+          'Invalid Ollama endpoint URL. Use loopback http://127.0.0.1:11434 or an explicitly allowlisted Ollama endpoint.'
+        );
+      }
+      ollamaUrl = validated;
+    }
+  }
+
+  return {
+    mode,
+    provider,
+    ...(model !== undefined ? { model } : {}),
+    ...(ollamaUrl !== undefined ? { ollamaUrl } : {}),
+  };
+}
+
+/**
+ * Resolves a provider credential for the local workstation runner without persisting or logging it.
+ * Mounted/configured `PANOPTES_*_KEY_FILE` paths always take precedence; when unset, falls back
+ * to standard local workstation environment variables (`OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`,
+ * `OPENAI_API_KEY`, `GEMINI_API_KEY`, or optional `OLLAMA_API_KEY`).
+ */
+export async function resolveLocalProviderKey(
+  provider: ModelProviderName,
+  env: Readonly<NodeJS.ProcessEnv>
+): Promise<string | null> {
+  const fileEnv = PROVIDER_KEY_FILE_ENV[provider];
+  const filePath = env[fileEnv];
+  if (filePath !== undefined && filePath.trim() !== '') {
+    return readProviderKeyFile(provider, env);
+  }
+  const raw = env[LOCAL_API_KEY_ENV[provider]]?.trim();
+  if (!raw) return null;
+  return isValidProviderKey(provider, raw) ? raw : null;
+}
 
 export function serviceOrigin(value: string): string {
   const url = new URL(value);
@@ -55,6 +287,128 @@ class RunnerError extends Error {
     super(category);
   }
 }
+
+interface DraftResult {
+  readonly brief: Brief;
+  readonly input_tokens?: number;
+  readonly output_tokens?: number;
+}
+
+function failureFromRefusal(refusal: ModelRefusal): Failure {
+  switch (refusal.kind) {
+    case 'invalid_output':
+    case 'per_call_cap':
+      return 'invalid';
+    case 'provider_error':
+      if (refusal.class === 'timeout') return 'timeout';
+      if (refusal.class === 'aborted') return 'interrupted';
+      if (refusal.class === 'malformed' || refusal.class === 'too_large') return 'invalid';
+      return 'unavailable';
+    case 'disabled':
+    case 'budget_exceeded':
+    case 'key_missing':
+      return 'unavailable';
+  }
+}
+
+function briefOutputSchemaFor(signalCount: number) {
+  const evidence =
+    signalCount > 0
+      ? z.array(z.int().min(1).max(signalCount)).max(Math.min(10, signalCount))
+      : z.array(z.int().min(1).max(1)).max(0);
+  return z.strictObject({
+    ...briefSchema.shape,
+    evidence,
+  });
+}
+
+function buildLocalModelAdapter(
+  provider: ModelProviderName,
+  model: string,
+  ollamaUrl: string | undefined,
+  env: Readonly<NodeJS.ProcessEnv>,
+  fetcher?: typeof fetch
+) {
+  return createModelProvider(provider, {
+    env,
+    ...(fetcher ? { fetch: fetcher } : {}),
+    resolveKey: () => resolveLocalProviderKey(provider, env),
+    defaultModel: model,
+    ...(provider === 'ollama' && ollamaUrl !== undefined ? { endpointUrl: ollamaUrl } : {}),
+  });
+}
+
+export async function checkLocalModelProvider(
+  provider: ModelProviderName,
+  model: string,
+  ollamaUrl: string | undefined,
+  signal: AbortSignal,
+  env: Readonly<NodeJS.ProcessEnv> = process.env,
+  fetcher?: typeof fetch
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const adapter = buildLocalModelAdapter(provider, model, ollamaUrl, env, fetcher);
+  const status = await adapter.keyStatus(signal);
+  if (!status.ok) return { ok: false, error: status.error };
+  return { ok: true };
+}
+
+export async function generateWithModelProvider(
+  provider: ModelProviderName,
+  model: string,
+  ollamaUrl: string | undefined,
+  input: CaseEvidence,
+  purpose: string,
+  signal: AbortSignal,
+  env: Readonly<NodeJS.ProcessEnv> = process.env,
+  fetcher?: typeof fetch
+): Promise<DraftResult> {
+  if (signal.aborted) throw new RunnerError('interrupted');
+  const adapter = buildLocalModelAdapter(provider, model, ollamaUrl, env, fetcher);
+  const profile: ModelProfileSettings = {
+    ...DEFAULT_MODEL_PROFILES.investigation,
+    router: 'pinned',
+    models: [model],
+  };
+  const request: ModelRequest<Brief> = {
+    profile: 'investigation',
+    purpose,
+    messages: caseModelMessages(input),
+    output: { name: 'case_brief', schema: briefOutputSchemaFor(input.signals.length) },
+    maxOutputTokens: INVESTIGATION_MAX_OUTPUT_TOKENS,
+    timeoutMs: 150_000,
+  };
+  const prepared = adapter.prepare(request, profile);
+  if (!prepared.ok) throw new RunnerError(failureFromRefusal(prepared.refusal));
+  const outcome = await prepared.call.send(signal);
+  if (!outcome.ok) throw new RunnerError(failureFromRefusal(outcome.refusal));
+  if (outcome.result.output.kind !== 'object' || outcome.result.finishReason === 'tool_calls') {
+    throw new RunnerError('invalid');
+  }
+  let brief: Brief;
+  try {
+    brief = parseCaseBrief(outcome.result.output.value.data, input.signals.length);
+  } catch {
+    throw new RunnerError('invalid');
+  }
+  const inputTokens =
+    outcome.result.tokensIn !== null &&
+    outcome.result.tokensIn >= 0 &&
+    outcome.result.tokensIn <= 100_000_000
+      ? outcome.result.tokensIn
+      : undefined;
+  const outputTokens =
+    outcome.result.tokensOut !== null &&
+    outcome.result.tokensOut >= 0 &&
+    outcome.result.tokensOut <= 100_000_000
+      ? outcome.result.tokensOut
+      : undefined;
+  return {
+    brief,
+    ...(inputTokens !== undefined ? { input_tokens: inputTokens } : {}),
+    ...(outputTokens !== undefined ? { output_tokens: outputTokens } : {}),
+  };
+}
+
 function runCli(cwd: string, args: string[], stdin: string, signal: AbortSignal, ms: number) {
   return new Promise<{ out: string; err: string }>((resolve, reject) => {
     if (signal.aborted) return reject(new RunnerError('interrupted'));
@@ -206,8 +560,58 @@ async function login(dir: string, signal: AbortSignal) {
   await checkAuth(dir, signal);
 }
 
-async function one(dir: string, mode: string, signal: AbortSignal, target?: PairingOrigins) {
+async function ensureModelProviderReady(
+  provider: ModelProviderName,
+  model: string,
+  ollamaUrl: string | undefined,
+  signal: AbortSignal
+) {
+  const check = await checkLocalModelProvider(provider, model, ollamaUrl, signal, process.env);
+  if (!check.ok) {
+    if (check.error === 'key_missing') {
+      console.error(
+        `Missing credentials for ${provider}. Set ${PROVIDER_KEY_FILE_ENV[provider]} or ${LOCAL_API_KEY_ENV[provider]}.`
+      );
+    }
+    throw new RunnerError(check.error === 'timeout' ? 'timeout' : 'unavailable');
+  }
+}
+
+async function one(
+  dir: string,
+  config: InvestigatorConfig,
+  signal: AbortSignal,
+  target?: PairingOrigins
+) {
+  const { mode, provider } = config;
+  const model = isModelProvider(provider)
+    ? resolveInvestigatorModel(provider, config.model)
+    : undefined;
+
   if (mode === '--check' || mode === '--smoke') {
+    if (isModelProvider(provider) && model !== undefined) {
+      await ensureModelProviderReady(provider, model, config.ollamaUrl, signal);
+      if (mode === '--check') {
+        console.log(`Provider ${provider} verified (${model}). No draft requested.`);
+        return;
+      }
+      const r = await generateWithModelProvider(
+        provider,
+        model,
+        config.ollamaUrl,
+        sample,
+        'smoke:local',
+        signal,
+        process.env
+      );
+      console.log(`Provider ${provider} synthetic brief validated.`, {
+        model,
+        input: r.input_tokens ?? 0,
+        output: r.output_tokens ?? 0,
+        citations: r.brief.evidence.length,
+      });
+      return;
+    }
     await checkAuth(dir, signal);
     if (mode === '--check') {
       const remaining = await localQuota(dir, signal);
@@ -250,7 +654,11 @@ async function one(dir: string, mode: string, signal: AbortSignal, target?: Pair
     return z.object({ result: z.unknown() }).parse(await response.json()).result;
   }
   try {
-    await checkAuth(dir, signal);
+    if (isModelProvider(provider) && model !== undefined) {
+      await ensureModelProviderReady(provider, model, config.ollamaUrl, signal);
+    } else {
+      await checkAuth(dir, signal);
+    }
   } catch (e) {
     await post('sync', { state: 'unavailable' });
     throw e;
@@ -260,18 +668,20 @@ async function one(dir: string, mode: string, signal: AbortSignal, target?: Pair
     if (mode === '--once') console.log('Drafts paused or personal limit reached.');
     return;
   }
-  let remaining;
-  try {
-    remaining = await localQuota(dir, signal);
-  } catch (e) {
-    await post('sync', { state: 'unavailable' });
-    throw e;
-  }
-  if (!canStart(limits.reserve_percent, remaining)) {
-    await post('sync', { state: remaining === null ? 'unavailable' : 'limited' });
-    if (mode === '--once')
-      console.log('No draft started. Check your usage reserve and ChatGPT plan limits.');
-    return;
+  if (!isModelProvider(provider)) {
+    let remaining;
+    try {
+      remaining = await localQuota(dir, signal);
+    } catch (e) {
+      await post('sync', { state: 'unavailable' });
+      throw e;
+    }
+    if (!canStart(limits.reserve_percent, remaining)) {
+      await post('sync', { state: remaining === null ? 'unavailable' : 'limited' });
+      if (mode === '--once')
+        console.log('No draft started. Check your usage reserve and ChatGPT plan limits.');
+      return;
+    }
   }
   if (signal.aborted) return;
   const assignment = assignmentSchema
@@ -281,7 +691,7 @@ async function one(dir: string, mode: string, signal: AbortSignal, target?: Pair
     if (mode === '--once') console.log('No eligible case or usage settings changed.');
     return;
   }
-  let result;
+  let result: DraftResult;
   try {
     // Check that this grant and the settings used for the claim are still current.
     // The claim itself may have used the last attempt. Availability now governs
@@ -293,7 +703,18 @@ async function one(dir: string, mode: string, signal: AbortSignal, target?: Pair
       current.reserve_percent !== limits.reserve_percent
     )
       throw new RunnerError('interrupted');
-    result = await generate(dir, assignment.evidence, signal);
+    result =
+      isModelProvider(provider) && model !== undefined
+        ? await generateWithModelProvider(
+            provider,
+            model,
+            config.ollamaUrl,
+            assignment.evidence,
+            'case:' + assignment.id,
+            signal,
+            process.env
+          )
+        : await generate(dir, assignment.evidence, signal);
   } catch (e) {
     if (e instanceof Disconnected) throw e;
     await post('finish', {
@@ -306,8 +727,9 @@ async function one(dir: string, mode: string, signal: AbortSignal, target?: Pair
     .object({ outcome: z.enum(['draft', 'stale', 'failed']) })
     .parse(await post('finish', { id: assignment.id, ...result }));
   console.log('Investigation', saved.outcome, {
-    input: result.input_tokens,
-    output: result.output_tokens,
+    ...(isModelProvider(provider) ? { provider, model } : {}),
+    input: result.input_tokens ?? 0,
+    output: result.output_tokens ?? 0,
   });
 }
 
@@ -317,17 +739,19 @@ async function main() {
   const stop = new AbortController();
   process.once('SIGINT', () => stop.abort());
   process.once('SIGTERM', () => stop.abort());
-  const args = process.argv.slice(2).filter((arg) => arg !== '--');
-  const mode = args[0];
-  if (
-    args.length !== 1 ||
-    !mode ||
-    !['--once', '--watch', '--check', '--smoke', '--connect'].includes(mode)
-  ) {
-    console.error('Choose --connect, --check, --smoke (synthetic), --once, or --watch.');
+  let config: InvestigatorConfig;
+  try {
+    config = parseInvestigatorArgs(process.argv.slice(2), process.env);
+  } catch (error) {
+    console.error(
+      error instanceof CliArgumentError
+        ? error.message
+        : 'Choose --connect, --check, --smoke (synthetic), --once, or --watch.'
+    );
     process.exitCode = 2;
     return;
   }
+  const { mode, provider } = config;
   const watch = mode === '--watch' || mode === '--connect';
   let target: PairingOrigins | undefined;
   if (watch || mode === '--once') {
@@ -352,10 +776,18 @@ async function main() {
         process.exitCode = 1;
         return;
       }
-      await login(dir, stop.signal);
-      console.log(
-        'ChatGPT connected. Leave this terminal open to process drafts. Use Ctrl+C to stop.'
-      );
+      if (isModelProvider(provider)) {
+        const model = resolveInvestigatorModel(provider, config.model);
+        await ensureModelProviderReady(provider, model, config.ollamaUrl, stop.signal);
+        console.log(
+          `Provider ${provider} (${model}) connected. Leave this terminal open to process drafts. Use Ctrl+C to stop.`
+        );
+      } else {
+        await login(dir, stop.signal);
+        console.log(
+          'ChatGPT connected. Leave this terminal open to process drafts. Use Ctrl+C to stop.'
+        );
+      }
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -364,7 +796,7 @@ async function main() {
     const dir = await mkdtemp(path.join(tmpdir(), 'brief-'));
     let failed = false;
     try {
-      await one(dir, mode, stop.signal, target);
+      await one(dir, config, stop.signal, target);
     } catch (e) {
       if (e instanceof MissingPairing) {
         console.error('No pairing for these addresses. Check both origins or pair with --connect.');
@@ -380,7 +812,11 @@ async function main() {
       if (!stop.signal.aborted)
         console.error(
           'Investigator could not finish.',
-          e instanceof RunnerError ? e.category : 'Check your connection and Codex login.'
+          e instanceof RunnerError
+            ? e.category
+            : provider === 'codex'
+              ? 'Check your connection and Codex login.'
+              : `Check your connection and ${provider} credentials.`
         );
       if (!watch && !stop.signal.aborted) process.exitCode = 1;
     } finally {
@@ -393,7 +829,7 @@ async function main() {
 if (isCommand(import.meta))
   await main().catch(() => {
     console.error(
-      'Unable to connect. Check your local Codex installation, login and server address, then retry.'
+      'Unable to connect. Check your local provider configuration, credentials and server address, then retry.'
     );
     process.exitCode = 1;
   });

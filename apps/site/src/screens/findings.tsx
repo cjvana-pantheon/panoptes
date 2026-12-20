@@ -11,7 +11,7 @@ import { navigate } from '../navigation.js';
 import { Button, Field, INPUT, Link, Mark, ScreenHeader, Text, useApp } from '../ui.js';
 import { DEPLOYMENT_STATUSES, deploymentPill } from './desktop-feeds-api.js';
 import { FindingDetail, decisions } from './findings-detail.js';
-import { StatusPill } from './parity-ui.js';
+import { StatusPill, type Tone } from './parity-ui.js';
 import {
   Deadline,
   Select,
@@ -54,10 +54,62 @@ const group = z.object({
   can_apply: z.boolean(),
 });
 type Group = z.output<typeof group>;
+export const SCANNER_FAMILIES = [
+  {
+    id: 'agent-guard',
+    label: 'Agent Guard',
+    prefixes: ['agent-guard:', 'agent_guard:'],
+    tone: 'signal' as Tone,
+  },
+  {
+    id: 'intent-drift',
+    label: 'Intent Drift',
+    prefixes: ['intent-drift:', 'intent_drift:'],
+    tone: 'warn' as Tone,
+  },
+  {
+    id: 'auth-parity',
+    label: 'Auth Parity',
+    prefixes: ['auth-parity:', 'auth_parity:'],
+    tone: 'stop' as Tone,
+  },
+  {
+    id: 'attack-delta',
+    label: 'Attack Delta',
+    prefixes: ['attack-delta:', 'attack_delta:'],
+    tone: 'signal' as Tone,
+  },
+  {
+    id: 'hndl-pqc',
+    label: 'HNDL-PQC',
+    prefixes: ['hndl-pqc:', 'hndl:', 'pqc:'],
+    tone: 'warn' as Tone,
+  },
+  {
+    id: 'dogfood',
+    label: 'Dogfood PTaaS',
+    prefixes: ['pentest:panoptes-dogfood'],
+    tone: 'neutral' as Tone,
+  },
+] as const;
+
+export type ScannerFamilyId = (typeof SCANNER_FAMILIES)[number]['id'];
+
+export function scannerFamilyOf(ruleId: string): (typeof SCANNER_FAMILIES)[number] | null {
+  const lower = ruleId.toLowerCase();
+  for (const family of SCANNER_FAMILIES) {
+    if (family.prefixes.some((prefix) => lower.startsWith(prefix))) {
+      return family;
+    }
+  }
+  return null;
+}
+
 const initial = {
   q: '',
   severity: '',
   source: '',
+  family: '',
   repo: '',
   workspace: '',
   status: '',
@@ -80,6 +132,9 @@ function List(): ReactNode {
       q: z.string().max(200).optional(),
       severity: z.enum(SEVERITIES).optional(),
       source: z.enum(FINDING_SOURCES).optional(),
+      family: z
+        .enum(['agent-guard', 'intent-drift', 'auth-parity', 'attack-delta', 'hndl-pqc', 'dogfood'])
+        .optional(),
       status: z.enum(FINDING_STATUSES).optional(),
       repo: z.string().max(295).optional(),
       workspace: z.string().max(300).optional(),
@@ -92,6 +147,7 @@ function List(): ReactNode {
     q: saved.q ?? '',
     severity: saved.severity ?? '',
     source: saved.source ?? '',
+    family: saved.family ?? '',
     repo: saved.repo ?? '',
     workspace: saved.workspace ?? '',
     status: saved.status ?? '',
@@ -121,14 +177,19 @@ function List(): ReactNode {
     select(null);
     setNotice('');
   }
+  const selectedFamily = SCANNER_FAMILIES.find((entry) => entry.id === filters.family) ?? null;
   const params = Object.fromEntries(
     Object.entries(filters).filter(([key, value]) => {
       if (value === '' || value === false) return false;
+      if (key === 'family') return false;
       if (!all && key === 'status') return false;
       if (key === 'repo' && typeof value === 'string' && !REPO_PATTERN.test(value)) return false;
       return true;
     })
   );
+  if (selectedFamily && !params.q) {
+    params.q = selectedFamily.prefixes[0];
+  }
   const grouped = useRows('findings.groups', all ? null : params, group, route);
   const individual = useRows('findings.search', all ? params : null, finding, route);
   useEffect(() => {
@@ -239,6 +300,21 @@ function List(): ReactNode {
               value={filters.source}
               set={(source) => apply({ source })}
             />
+            <Field label="Scanner family" htmlFor="finding-family">
+              <select
+                id="finding-family"
+                className={INPUT}
+                value={filters.family}
+                onChange={(event) => apply({ family: event.target.value })}
+              >
+                <option value="">All scanners</option>
+                {SCANNER_FAMILIES.map((fam) => (
+                  <option key={fam.id} value={fam.id}>
+                    {fam.label}
+                  </option>
+                ))}
+              </select>
+            </Field>
             <Field label="Repository" htmlFor="finding-repo">
               <input
                 id="finding-repo"
@@ -359,6 +435,12 @@ function List(): ReactNode {
                             <Text value={item.title} />
                           </span>
                           <span className="work-meta">
+                            {(() => {
+                              const fam = scannerFamilyOf(item.rule_id);
+                              return fam ? (
+                                <StatusPill tone={fam.tone}>{fam.label}</StatusPill>
+                              ) : null;
+                            })()}
                             <span className="finding-source">{label(item.source)}</span>
                             <code className="finding-asset">{item.asset_key}</code>
                             <code className="finding-rule">{item.rule_id}</code>
@@ -400,11 +482,20 @@ function ResultLine({ size, grouped = false }: { size: number; grouped?: boolean
 
 function Empty({ filtered }: { filtered: boolean }): ReactNode {
   return (
-    <div className={card + ' text-sm text-muted'}>
-      {filtered ? 'No findings match the selected filters.' : 'No matching reports yet.'}
-      <Link to="/intake" className={actionLink}>
-        Open report intake
-      </Link>
+    <div className={card + ' flex flex-col gap-2 text-sm text-muted'}>
+      <p>
+        {filtered
+          ? 'No findings match the selected filters.'
+          : 'No matching reports yet. Run panoptes scan --engines agent-guard,intent-drift,auth-parity,attack-delta,hndl-pqc or panoptes dogfood to generate SARIF reports.'}
+      </p>
+      <div className="flex flex-wrap gap-3">
+        <Link to="/intake" className={actionLink}>
+          Open report intake
+        </Link>
+        <Link to="/repositories" className={actionLink}>
+          View scanner engines
+        </Link>
+      </div>
     </div>
   );
 }
@@ -449,6 +540,10 @@ function FindingRows({
                             </StatusPill>
                           </span>
                         ) : null}
+                        {(() => {
+                          const fam = scannerFamilyOf(item.rule_id);
+                          return fam ? <StatusPill tone={fam.tone}>{fam.label}</StatusPill> : null;
+                        })()}
                         <span className="finding-source">{label(item.source)}</span>
                         <code className="finding-asset">{item.asset_key}</code>
                         <code className="finding-rule">{item.rule_id}</code>
