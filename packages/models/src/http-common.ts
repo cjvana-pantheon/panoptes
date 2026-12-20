@@ -97,6 +97,11 @@ const NOT_CONNECTED = new Set([
 ]);
 
 export function neverConnected(error: unknown): boolean {
+  const directCode: unknown =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? (error as { code?: unknown }).code
+      : undefined;
+  if (typeof directCode === 'string' && NOT_CONNECTED.has(directCode)) return true;
   const cause: unknown = error instanceof Error ? error.cause : undefined;
   const code: unknown =
     typeof cause === 'object' && cause !== null && 'code' in cause ? cause.code : undefined;
@@ -254,6 +259,20 @@ export function resolveVendorModel(
   const matched = profile.models.filter((id) =>
     acceptedPrefixes.some((prefix) => id.startsWith(prefix + '/'))
   );
+  if (defaultModel !== undefined && defaultModel.trim() !== '') {
+    const trimmed = defaultModel.trim();
+    const candidate = trimmed.includes('/') ? trimmed : `${canonicalPrefix}/${trimmed}`;
+    const parsed = modelIdSchema.safeParse(candidate);
+    if (parsed.success && acceptedPrefixes.some((prefix) => parsed.data.startsWith(prefix + '/'))) {
+      const slash = parsed.data.indexOf('/');
+      const requestedModels = [parsed.data, ...matched.filter((id) => id !== parsed.data)];
+      return {
+        canonicalModel: parsed.data,
+        wireModel: parsed.data.slice(slash + 1),
+        requestedModels,
+      };
+    }
+  }
   if (matched.length > 0 && matched[0] !== undefined) {
     const first = matched[0];
     const slash = first.indexOf('/');
@@ -263,19 +282,31 @@ export function resolveVendorModel(
       requestedModels: matched,
     };
   }
-  if (defaultModel !== undefined && defaultModel.trim() !== '') {
-    const trimmed = defaultModel.trim();
-    const candidate = trimmed.includes('/') ? trimmed : `${canonicalPrefix}/${trimmed}`;
-    const parsed = modelIdSchema.safeParse(candidate);
-    if (!parsed.success) return null;
-    const slash = parsed.data.indexOf('/');
-    return {
-      canonicalModel: parsed.data,
-      wireModel: parsed.data.slice(slash + 1),
-      requestedModels: [parsed.data],
-    };
-  }
   return null;
+}
+
+/**
+ * Verifies that a provider-reported `modelUsed` matches an allowlisted requested model,
+ * accepting exact matches, dated/versioned snapshot suffixes (`req + '-'`), and Ollama
+ * model tags (`req + ':tag'`).
+ */
+export function servedModelMatchesRequested(
+  requestedModels: readonly string[],
+  served: string
+): boolean {
+  const normalizedServed = served.trim().toLowerCase();
+  if (normalizedServed === '') return false;
+  const baseServed = normalizedServed.replace(/:[a-z0-9._-]+$/, '');
+  return requestedModels.some((entry) => {
+    const req = entry.trim().toLowerCase();
+    if (req === '') return false;
+    const baseReq = req.replace(/:[a-z0-9._-]+$/, '');
+    return (
+      normalizedServed === req ||
+      normalizedServed.startsWith(req + '-') ||
+      (baseServed !== '' && (baseServed === baseReq || baseServed.startsWith(baseReq + '-')))
+    );
+  });
 }
 
 /**

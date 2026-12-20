@@ -57,12 +57,15 @@ async function browser(c: Context, access: Access) {
   const site = c.req.header('sec-fetch-site');
   const origin = c.req.header('origin');
   const request = new URL(c.req.url);
-  const publicOrigin = access.options.publicOrigin;
+  const allowedOrigin = (candidate: string): boolean => {
+    if (candidate === request.origin) return true;
+    if (!access.isAllowedBrowserOrigin(candidate)) return false;
+    const parsed = URL.parse(candidate);
+    return parsed !== null && parsed.host.toLowerCase() === request.host.toLowerCase();
+  };
   if (
     (site !== undefined && site !== 'same-origin') ||
-    (origin !== undefined &&
-      origin !== request.origin &&
-      (origin !== publicOrigin || request.host !== new URL(publicOrigin).host))
+    (origin !== undefined && !allowedOrigin(origin))
   )
     throw new PanoptesError('forbidden', 'A same-origin browser request is required.');
   return access.session(c);

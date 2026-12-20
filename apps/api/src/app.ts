@@ -9,6 +9,7 @@ import {
 } from '@panoptes/capabilities';
 import { ERROR_STATUS, PanoptesError, type ModelProvider } from '@panoptes/core';
 import type { Sql } from '@panoptes/db';
+import { getConnInfo } from '@hono/node-server/conninfo';
 import { type Context, Hono } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { z } from 'zod';
@@ -30,6 +31,8 @@ import {
   type AccessGateway,
   type AccessGatewayMeta,
   type GatewayRefusal,
+  isIpInCidrAllowlist,
+  parseCidrAllowlist,
 } from './trusted-proxy.js';
 import { serveMcp, type McpSettings } from './mcp.js';
 import { publicError, inputJsonSchema, jsonObject } from './request.js';
@@ -90,6 +93,31 @@ const DEFAULT_BLOCKED_CLIENT_HEADERS = [
   'x-panoptes-proxy-secret',
 ] as const;
 
+const LOOPBACK_PEER_CIDRS = parseCidrAllowlist('127.0.0.0/8,::1', 'loopback');
+
+function isLoopbackHostPort(hostPort: string): boolean {
+  const parsed = URL.parse(`http://${hostPort}`);
+  if (!parsed) return false;
+  const bare = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  return bare === 'localhost' || bare === '127.0.0.1' || bare === '::1';
+}
+
+function isLoopbackPeer(c: Context): boolean {
+  const hasIncoming = Boolean((c.env as { incoming?: unknown } | undefined)?.incoming);
+  let remoteAddress: string | undefined;
+  try {
+    remoteAddress = getConnInfo(c).remote.address;
+  } catch {
+    remoteAddress = undefined;
+  }
+  if (!remoteAddress) {
+    // Direct in-memory app.fetch() tests have no Node socket (c.env.incoming absent).
+    // When an HTTP socket is present, a missing remoteAddress fails closed.
+    return !hasIncoming;
+  }
+  return isIpInCidrAllowlist(remoteAddress, LOOPBACK_PEER_CIDRS);
+}
+
 // Match only fixed routes, and turn any unknown operation into one label.
 const names = new Set(registry.map((entry) => entry.name));
 function operation(path: string, method: string) {
@@ -117,9 +145,18 @@ export function createApp(deps: AppDeps) {
     mcp.publicUrl.host.toLowerCase(),
     ...(deps.allowedHosts ?? []).map((host) => host.toLowerCase()),
   ]);
-  const allowedBrowserOrigins = [...allowedHosts].map(
-    (host) => `${mcp.publicUrl.protocol}//${host}`
-  );
+  const allowedBrowserOriginsSet = new Set<string>([mcp.publicUrl.origin]);
+  for (const host of allowedHosts) {
+    if (isLoopbackHostPort(host)) {
+      allowedBrowserOriginsSet.add(`${mcp.publicUrl.protocol}//${host}`);
+    } else {
+      allowedBrowserOriginsSet.add(`https://${host}`);
+      if (mcp.publicUrl.protocol === 'http:' && !hasGateway) {
+        allowedBrowserOriginsSet.add(`http://${host}`);
+      }
+    }
+  }
+  const allowedBrowserOrigins = [...allowedBrowserOriginsSet];
   const blockedClientHeaders = new Set<string>([
     ...DEFAULT_BLOCKED_CLIENT_HEADERS,
     ...(deps.clientsOnly?.blockedHeaders ?? []).map((h) => h.toLowerCase()),
@@ -239,9 +276,10 @@ export function createApp(deps: AppDeps) {
     app.use('*', async (c: Context, next) => {
       const path = c.req.path;
       const host = (c.req.header('host') ?? new URL(c.req.url).host).toLowerCase();
-      const local = ['localhost:', '127.0.0.1:', '[::1]:'].some(
+      const localHost = ['localhost:', '127.0.0.1:', '[::1]:'].some(
         (name) => host === name + mcp.port()
       );
+      const local = localHost && isLoopbackPeer(c);
       if (local && path === '/healthz' && c.req.method === 'GET') return next();
       if (deps.clientsOnly) {
         const serviceRoute =

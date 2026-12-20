@@ -112,11 +112,10 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>) {
   if (header && !/^[a-z0-9-]{1,64}$/i.test(header))
     throw new Error('Invalid client address header.');
 
-  const effectivePublicUrl = env.PANOPTES_PUBLIC_URL ?? publicUrl;
-  const cloudflare = readAccessConfig(env, effectivePublicUrl);
-  const oidc = readOidcConfig(env, effectivePublicUrl);
-  const trustedProxy = readTrustedProxyConfig(env, effectivePublicUrl);
-  const gatewayJwt = readGatewayJwtConfig(env, effectivePublicUrl);
+  const cloudflare = readAccessConfig(env, publicUrl);
+  const oidc = readOidcConfig(env, publicUrl);
+  const trustedProxy = readTrustedProxyConfig(env, publicUrl);
+  const gatewayJwt = readGatewayJwtConfig(env, publicUrl);
 
   const activeModes: string[] = [];
   if (cloudflare) activeModes.push('Cloudflare Access');
@@ -217,6 +216,11 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     (hasAnyAccessMode || options.siteDir || options.planDirectory || options.publicUrl)
   )
     throw new Error('The private client listener cannot serve a browser application.');
+  if (
+    options.clientsOnly &&
+    !['127.0.0.1', '::1', 'localhost'].includes(options.hostname.toLowerCase())
+  )
+    throw new Error('The private client listener must bind to a loopback address.');
   if (options.clientPort && !hasAnyAccessMode)
     throw new Error('The private client listener requires an Access installation.');
   let port = options.port;
@@ -295,12 +299,13 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
         ...(activeGateway ? { blockedHeaders: activeGateway.assertionHeaders } : {}),
       },
       db: options.db,
-      hostname: options.hostname,
+      hostname: DEFAULT_BIND,
       port: options.clientPort,
       usage: options.usage,
       ...(options.log && { log: options.log }),
       ...(options.now && { now: options.now }),
       ...(options.env !== undefined && { env: options.env }),
+      ...(options.modelProvider !== undefined && { modelProvider: options.modelProvider }),
     });
   } catch (error) {
     await stop();

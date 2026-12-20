@@ -89,7 +89,7 @@ export async function siteResponse(
       } else {
         metaTag = '<meta name="panoptes-auth" content="cloudflare-access"' + listener + '>';
       }
-      content = Buffer.from(html.replace('<head>', '<head>' + metaTag));
+      content = Buffer.from(html.replace('<head>', () => '<head>' + metaTag));
     }
     return new Response(content, {
       headers: {

@@ -576,6 +576,7 @@ function fallbackReasonFromRefusal(refusal: ModelRefusal): SearchFallbackReason 
 export interface ProcessSearchOptions {
   readonly db: Sql;
   readonly provider: ModelProvider;
+  readonly zdrEnforced?: boolean;
   readonly now?: () => Date;
   readonly signal?: AbortSignal;
 }
@@ -651,6 +652,9 @@ export async function processNextSecuritySearch(
 
   if (claimed.attempts > SEARCH_MAX_ATTEMPTS) {
     return completeWithFallback('provider_error', claimed.model_call_id);
+  }
+  if (options.zdrEnforced === false) {
+    return completeWithFallback('switched_off', null);
   }
 
   let mode: SearchMode = 'fallback';

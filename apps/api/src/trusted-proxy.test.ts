@@ -5,7 +5,7 @@ import {
   randomUUID,
   sign as cryptoSign,
 } from 'node:crypto';
-import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import {
   createServer,
   request as httpRequest,
@@ -20,6 +20,7 @@ import { mintToken } from '@panoptes/capabilities';
 import { withRuntimeTestDb } from '@panoptes/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { accessPage } from './access-page.js';
+import { createApp } from './app.js';
 import { AccessKeysUnavailable } from './cloudflare-access.js';
 import { readConfig, parseAllowedHosts, startServer } from './server.js';
 import { siteResponse } from './static.js';
@@ -219,6 +220,8 @@ describe('strict IPv4/IPv6 CIDR parser and IPv4-mapped IPv6 normalization', () =
       '10.0.0.0/0',
       'fe80::/0',
       '::ffff:0:0/96',
+      '::ffff:0:0/80',
+      '::ffff:10.0.0.0/95',
       '::ffff:0.0.0.0/96',
       '0.0.0.0',
       '::',
@@ -272,6 +275,44 @@ describe('Trusted Forward-Auth Proxy presets, shared secret, and header injectio
       expect(() => readTrustedProxySecretFile(loose)).toThrow(/0400/);
     }
     expect(() => readTrustedProxySecretFile(link)).toThrow(/could not be read/);
+
+    // Group-readable 0440 and Kubernetes projected ..data/<key> symlinks are accepted;
+    // group-writable 0660, secrets with commas, and escaping symlinks are rejected.
+    const groupRead = join(tempDir, 'group-read-secret');
+    writeFileSync(groupRead, proxySecret + '\n', { mode: 0o440 });
+    chmodSync(groupRead, 0o440);
+    expect(readTrustedProxySecretFile(groupRead)).toBe(proxySecret);
+
+    const groupWrite = join(tempDir, 'group-write-secret');
+    writeFileSync(groupWrite, proxySecret + '\n', { mode: 0o660 });
+    chmodSync(groupWrite, 0o660);
+    if (process.platform !== 'win32') {
+      expect(() => readTrustedProxySecretFile(groupWrite)).toThrow(/0400/);
+    }
+
+    const commaSecret = join(tempDir, 'comma-secret');
+    writeFileSync(commaSecret, 'part-one,part-two-secret-012345\n', { mode: 0o400 });
+    chmodSync(commaSecret, 0o400);
+    expect(() => readTrustedProxySecretFile(commaSecret)).toThrow(/invalid secret value/);
+
+    const k8sDir = join(tempDir, 'k8s-secret');
+    const k8sSnap = join(k8sDir, '..2026_12_19_00_00_00.123456');
+    mkdirSync(k8sSnap, { recursive: true });
+    const k8sLeaf = join(k8sSnap, 'proxy_secret');
+    writeFileSync(k8sLeaf, proxySecret + '\n', { mode: 0o440 });
+    chmodSync(k8sLeaf, 0o440);
+    symlinkSync('..2026_12_19_00_00_00.123456', join(k8sDir, '..data'));
+    const k8sMount = join(k8sDir, 'proxy_secret');
+    symlinkSync('..data/proxy_secret', k8sMount);
+    expect(readTrustedProxySecretFile(k8sMount)).toBe(proxySecret);
+
+    // Escaping ..data symlink pointing outside the mount dir must still be refused.
+    const k8sEscapeDir = join(tempDir, 'k8s-escape');
+    mkdirSync(k8sEscapeDir, { recursive: true });
+    symlinkSync(tempDir, join(k8sEscapeDir, '..data'));
+    const k8sEscapeMount = join(k8sEscapeDir, 'trusted_proxy_secret');
+    symlinkSync('..data/trusted_proxy_secret', k8sEscapeMount);
+    expect(() => readTrustedProxySecretFile(k8sEscapeMount)).toThrow(/could not be read/);
 
     expect(() =>
       readTrustedProxyConfig(
@@ -810,6 +851,139 @@ describe('Cloud & Zero-Trust Gateway JWT Verifier (Pomerium, Google IAP, AWS ALB
       await gw.decide(reqInfo('127.0.0.1', { 'x-amzn-oidc-data': wrongSignerToken }), now)
     ).toEqual({ refused: 'signer' });
     expect(fetchedUrls).toHaveLength(1);
+
+    // Missing signer header is also rejected fail-closed before any fetch
+    const noSignerToken = signJwt(albClaims, esKey1);
+    expect(
+      await gw.decide(reqInfo('127.0.0.1', { 'x-amzn-oidc-data': noSignerToken }), now)
+    ).toEqual({ refused: 'signer' });
+    expect(fetchedUrls).toHaveLength(1);
+
+    // Missing iat on AWS ALB sets hasIssuedAt=false and derives conservative issuedAt (never now)
+    expect(res.identity?.hasIssuedAt).toBe(false);
+    expect(res.identity!.issuedAt.getTime()).toBeLessThan(now.getTime());
+    const withIatToken = signJwt({ ...albClaims, iat: nowSec - 20 }, esKey1, { signer: albArn });
+    const withIatRes = await gw.decide(
+      reqInfo('127.0.0.1', { 'x-amzn-oidc-data': withIatToken }),
+      now
+    );
+    expect(withIatRes.identity).toMatchObject({
+      issuedAt: new Date((nowSec - 20) * 1000),
+    });
+    expect(withIatRes.identity?.hasIssuedAt).not.toBe(false);
+
+    // Explicit email_verified: false is refused even on valid signature
+    const unverifiedToken = signJwt({ ...albClaims, email_verified: false }, esKey1, {
+      signer: albArn,
+    });
+    expect(
+      await gw.decide(reqInfo('127.0.0.1', { 'x-amzn-oidc-data': unverifiedToken }), now)
+    ).toEqual({ refused: 'claim_email' });
+  });
+
+  it('requires valid PANOPTES_GATEWAY_JWT_AWS_SIGNER for aws-alb and bounds unknown-kid 403/404 fetches without evicting valid keys', async () => {
+    const albArn =
+      'arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/panoptes-alb/0123456789abcdef';
+    // Missing or malformed AWS ALB signer ARN fails closed at startup
+    expect(() =>
+      readGatewayJwtConfig(
+        {
+          PANOPTES_GATEWAY_JWT_PROVIDER: 'aws-alb',
+          PANOPTES_GATEWAY_JWT_AWS_REGION: 'us-east-1',
+          PANOPTES_GATEWAY_JWT_DOMAINS: 'northwind.example',
+        },
+        origin
+      )
+    ).toThrow(/PANOPTES_GATEWAY_JWT_AWS_SIGNER/);
+    expect(() =>
+      readGatewayJwtConfig(
+        {
+          PANOPTES_GATEWAY_JWT_PROVIDER: 'aws-alb',
+          PANOPTES_GATEWAY_JWT_AWS_REGION: 'us-east-1',
+          PANOPTES_GATEWAY_JWT_AWS_SIGNER: 'not-an-alb-arn',
+          PANOPTES_GATEWAY_JWT_DOMAINS: 'northwind.example',
+        },
+        origin
+      )
+    ).toThrow(/PANOPTES_GATEWAY_JWT_AWS_SIGNER/);
+
+    const fetchedKids: string[] = [];
+    const gw = readGatewayJwtConfig(
+      {
+        PANOPTES_GATEWAY_JWT_PROVIDER: 'aws-alb',
+        PANOPTES_GATEWAY_JWT_AWS_REGION: 'us-east-1',
+        PANOPTES_GATEWAY_JWT_AWS_SIGNER: albArn,
+        PANOPTES_GATEWAY_JWT_DOMAINS: 'northwind.example',
+      },
+      origin,
+      {
+        resolveHost: () => Promise.resolve(['93.184.216.34']),
+        jwksRefreshCooldownMs: 60_000,
+        fetcher: (input) => {
+          const url =
+            typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          const kid = url.split('/').at(-1) ?? '';
+          fetchedKids.push(kid);
+          if (kid === esKey1.kid) {
+            return Promise.resolve(new Response(esKey1.publicKeyPem, { status: 200 }));
+          }
+          if (kid.startsWith('44444444')) {
+            return Promise.resolve(new Response('Forbidden', { status: 403 }));
+          }
+          return Promise.resolve(new Response('Not Found', { status: 404 }));
+        },
+      }
+    )!;
+
+    const claims = { sub: 'aws-sub-1', email: 'alice@northwind.example', exp: nowSec + 300 };
+    const goodToken = signJwt(claims, esKey1, { signer: albArn });
+    expect(
+      (await gw.decide(reqInfo('127.0.0.1', { 'x-amzn-oidc-data': goodToken }), now)).identity
+        ?.email
+    ).toBe('alice@northwind.example');
+    expect(fetchedKids).toEqual([esKey1.kid]);
+
+    // Unknown kid returning 403 is negative-cached on repeat without re-fetching
+    const forbiddenKid = '44444444-1111-4111-8111-111111111111';
+    const forbiddenToken = signJwt(claims, esKey1, { kid: forbiddenKid, signer: albArn });
+    expect(
+      await gw.decide(reqInfo('127.0.0.1', { 'x-amzn-oidc-data': forbiddenToken }), now)
+    ).toEqual({ refused: 'no_key' });
+    expect(
+      await gw.decide(reqInfo('127.0.0.1', { 'x-amzn-oidc-data': forbiddenToken }), now)
+    ).toEqual({ refused: 'no_key' });
+    expect(fetchedKids.filter((k) => k === forbiddenKid)).toHaveLength(1);
+
+    // Unknown kid returning 404 is negative-cached too
+    const notFoundKid = '55555555-1111-4111-8111-111111111111';
+    const notFoundToken = signJwt(claims, esKey1, { kid: notFoundKid, signer: albArn });
+    expect(
+      await gw.decide(reqInfo('127.0.0.1', { 'x-amzn-oidc-data': notFoundToken }), now)
+    ).toEqual({ refused: 'no_key' });
+    expect(
+      await gw.decide(reqInfo('127.0.0.1', { 'x-amzn-oidc-data': notFoundToken }), now)
+    ).toEqual({ refused: 'no_key' });
+    expect(fetchedKids.filter((k) => k === notFoundKid)).toHaveLength(1);
+
+    // Flooding distinct unknown kids hits per-peer and global cooldown budgets
+    const fetchesBeforeFlood = fetchedKids.length;
+    for (let i = 0; i < 20; i++) {
+      const floodKid = `66666666-1111-4111-8111-${String(i).padStart(12, '0')}`;
+      const floodToken = signJwt(claims, esKey1, { kid: floodKid, signer: albArn });
+      expect(
+        await gw.decide(reqInfo(`10.0.0.${(i % 6) + 1}`, { 'x-amzn-oidc-data': floodToken }), now)
+      ).toEqual({ refused: 'no_key' });
+    }
+    // Global budget caps unknown-kid fetches at 10 within the cooldown window (2 already spent).
+    expect(fetchedKids.length - fetchesBeforeFlood).toBeLessThanOrEqual(8);
+
+    // Genuine cached key was NEVER evicted by negative-cached unknown kids
+    const fetchesBeforeGood = fetchedKids.length;
+    expect(
+      (await gw.decide(reqInfo('127.0.0.1', { 'x-amzn-oidc-data': goodToken }), now)).identity
+        ?.email
+    ).toBe('alice@northwind.example');
+    expect(fetchedKids.length).toBe(fetchesBeforeGood);
   });
 
   it('enforces SSRF guards, redirect refusal, outage 503 signaling, and optional peer IP pinning on custom-jwt', async () => {
@@ -968,6 +1142,16 @@ describe('Server configuration, mutual exclusion, PANOPTES_ALLOWED_HOSTS, and ge
       expect(readConfig({ ...base, ...oidc, PANOPTES_ACCESS_CLIENT_PORT: '58081' })).toMatchObject({
         clientPort: 58081,
       });
+
+      // Empty PANOPTES_PUBLIC_URL falls back cleanly without failing readOidc/gateway parsers.
+      expect(
+        readConfig({
+          PANOPTES_APP_DATABASE_URL: base.PANOPTES_APP_DATABASE_URL,
+          PANOPTES_PUBLIC_URL: '',
+        })
+      ).toMatchObject({
+        publicUrl: 'http://127.0.0.1:58080',
+      });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -1022,6 +1206,16 @@ describe('Server configuration, mutual exclusion, PANOPTES_ALLOWED_HOSTS, and ge
       expect(gwHtml).toContain('data-logout-url="/authelia/logout"');
       expect(gwHtml).toContain('data-client-port="58081"');
       expect(gwRes.headers.get('cache-control')).toBe('no-store');
+
+      // Replacement patterns like $& and $' in provider metadata must not corrupt <head> injection.
+      const dollarRes = await siteResponse(siteDir, '/', {
+        kind: 'trusted-proxy',
+        providerName: "Corp $& $'",
+        logoutUrl: '/logout?x=$&',
+      });
+      const dollarHtml = await dollarRes.text();
+      expect(dollarHtml.match(/<head>/g)).toHaveLength(1);
+      expect(dollarHtml).toContain('data-provider="Corp $&amp; $\'"');
     } finally {
       rmSync(siteDir, { recursive: true, force: true });
     }
@@ -1304,5 +1498,158 @@ describe('End-to-end TCP socket + PostgreSQL gateway flows', () => {
         jwksServer.close();
         await once(jwksServer, 'close');
       }
+    }));
+
+  it('enforces real loopback TCP peer on /healthz and clientsOnly, rejects non-loopback clientsOnly bind, and gates PANOPTES_CLIENT_ADDRESS_HEADER by trusted proxy peer', () =>
+    withRuntimeTestDb(async (db) => {
+      await expect(
+        startServer({
+          db,
+          hostname: '0.0.0.0',
+          port: 0,
+          clientsOnly: { browserOrigin: 'https://desk.northwind.example' },
+          log: () => {},
+        })
+      ).rejects.toThrow(/loopback/);
+
+      const gatewayApp = createApp({
+        db,
+        log: () => {},
+        trustedProxy: readTrustedProxyConfig(
+          {
+            PANOPTES_TRUSTED_PROXY_PRESET: 'tailscale',
+            PANOPTES_TRUSTED_PROXY_DOMAINS: 'northwind.example',
+          },
+          'https://desk.northwind.example'
+        ),
+        mcp: {
+          publicUrl: new URL('https://desk.northwind.example'),
+          allowedOrigins: [],
+          port: () => 58080,
+        },
+      });
+
+      // Spoofed Host: 127.0.0.1:58080 from a remote TCP peer must NOT pass loopback-only /healthz!
+      const remoteHealth = await gatewayApp.fetch(
+        new Request('http://127.0.0.1:58080/healthz', {
+          headers: { host: '127.0.0.1:58080' },
+        }),
+        { incoming: { socket: { remoteAddress: '203.0.113.55', remotePort: 44321 } } }
+      );
+      expect(remoteHealth.status).toBe(403);
+
+      // Genuine loopback TCP peer succeeds on /healthz.
+      const localHealth = await gatewayApp.fetch(
+        new Request('http://127.0.0.1:58080/healthz', {
+          headers: { host: '127.0.0.1:58080' },
+        }),
+        { incoming: { socket: { remoteAddress: '127.0.0.1', remotePort: 44322 } } }
+      );
+      expect(localHealth.status).toBe(200);
+
+      // Spoofed Host on clientsOnly app from non-loopback peer is rejected with 403.
+      const clientsApp = createApp({
+        db,
+        clientsOnly: { browserOrigin: 'https://desk.northwind.example' },
+        log: () => {},
+        mcp: {
+          publicUrl: new URL('https://desk.northwind.example'),
+          allowedOrigins: [],
+          port: () => 58081,
+        },
+      });
+      const spoofedClient = await clientsApp.fetch(
+        new Request('http://127.0.0.1:58081/healthz', {
+          headers: { host: '127.0.0.1:58081' },
+        }),
+        { incoming: { socket: { remoteAddress: '198.51.100.9', remotePort: 50000 } } }
+      );
+      expect(spoofedClient.status).toBe(403);
+
+      const app = createApp({
+        db,
+        log: () => {},
+        allowedHosts: ['desk.northwind.example'],
+        mcp: {
+          publicUrl: new URL('http://127.0.0.1:58080'),
+          allowedOrigins: [],
+          port: () => 58080,
+        },
+        clientAddressHeader: 'x-forwarded-for',
+      });
+
+      // PANOPTES_CLIENT_ADDRESS_HEADER is ignored when TCP peer is untrusted (203.0.113.99),
+      // and honored right-to-left when TCP peer is a trusted loopback proxy (127.0.0.1).
+      const remoteSignInFail = await app.fetch(
+        new Request('http://desk.northwind.example/api/v1/session', {
+          method: 'POST',
+          headers: {
+            host: 'desk.northwind.example',
+            origin: 'https://desk.northwind.example',
+            'content-type': 'application/json',
+            'x-forwarded-for': '198.51.100.77',
+          },
+          body: JSON.stringify({ signin_token: 'bad-token' }),
+        }),
+        { incoming: { socket: { remoteAddress: '203.0.113.99', remotePort: 50001 } } }
+      );
+      expect(remoteSignInFail.status).toBe(401);
+
+      const remoteSignInFail2 = await app.fetch(
+        new Request('http://desk.northwind.example/api/v1/session', {
+          method: 'POST',
+          headers: {
+            host: 'desk.northwind.example',
+            origin: 'https://desk.northwind.example',
+            'content-type': 'application/json',
+            'x-forwarded-for': '198.51.100.222',
+          },
+          body: JSON.stringify({ signin_token: 'bad-token' }),
+        }),
+        { incoming: { socket: { remoteAddress: '203.0.113.99', remotePort: 50003 } } }
+      );
+      expect(remoteSignInFail2.status).toBe(401);
+
+      const proxySignInFail = await app.fetch(
+        new Request('http://desk.northwind.example/api/v1/session', {
+          method: 'POST',
+          headers: {
+            host: 'desk.northwind.example',
+            origin: 'https://desk.northwind.example',
+            'content-type': 'application/json',
+            'x-forwarded-for': '192.0.2.10, 198.51.100.88, 127.0.0.1',
+          },
+          body: JSON.stringify({ signin_token: 'bad-token' }),
+        }),
+        { incoming: { socket: { remoteAddress: '127.0.0.1', remotePort: 50002 } } }
+      );
+      expect(proxySignInFail.status).toBe(401);
+
+      const proxySignInFailDirect = await app.fetch(
+        new Request('http://desk.northwind.example/api/v1/session', {
+          method: 'POST',
+          headers: {
+            host: 'desk.northwind.example',
+            origin: 'https://desk.northwind.example',
+            'content-type': 'application/json',
+            'x-forwarded-for': '198.51.100.88',
+          },
+          body: JSON.stringify({ signin_token: 'bad-token' }),
+        }),
+        { incoming: { socket: { remoteAddress: '127.0.0.1', remotePort: 50004 } } }
+      );
+      expect(proxySignInFailDirect.status).toBe(401);
+
+      const failedAudits = await db<{ address: string | null }[]>`
+        select args->>'address' as address from audit_log
+        where capability = 'auth.failed' order by id asc`;
+      const addrs = failedAudits.map((r) => r.address);
+      expect(addrs).toHaveLength(4);
+      // Both untrusted requests ignored spoofed X-Forwarded-For and hashed the real peer IP.
+      expect(addrs[0]).toBe(addrs[1]);
+      // Both trusted-proxy requests resolved the same client IP right-to-left (198.51.100.88),
+      // distinct from the untrusted peer.
+      expect(addrs[2]).toBe(addrs[3]);
+      expect(addrs[0]).not.toBe(addrs[2]);
     }));
 });

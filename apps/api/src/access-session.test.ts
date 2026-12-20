@@ -180,3 +180,43 @@ it('refuses an assertion that expires while the account is locked', () =>
     expect(await db`select id from sessions`).toHaveLength(0);
     expect(await db`select id from audit_log`).toHaveLength(0);
   }));
+
+it('fails closed after access_valid_after revocation when an assertion lacks a trustworthy iat (AWS ALB)', () =>
+  withRuntimeTestDb(async (db) => {
+    const id = await add(db, operator, 'member');
+    const noIatIdentity: AccessIdentity = {
+      ...operator,
+      issuedAt: at(-86_400),
+      hasIssuedAt: false,
+    };
+    // Before any revocation (access_valid_after is null), a missing-iat ALB assertion works.
+    const opened = granted(
+      await signInWithAccess(db, () => at(10), noIatIdentity, undefined, peer)
+    );
+    expect((await accountFor(db, at(11), opened.value, noIatIdentity))?.actor.id).toBe(id);
+
+    // Once access_valid_after is stamped, missing-iat assertions fail closed on BOTH signIn and accountFor,
+    // even if issuedAt were artificially newer than access_valid_after.
+    await db`update accounts set access_valid_after = ${at(12)} where id = ${id}`;
+    expect(await accountFor(db, at(13), opened.value, noIatIdentity)).toBeNull();
+    expect(
+      await signInWithAccess(
+        db,
+        () => at(13),
+        { ...noIatIdentity, issuedAt: at(13) },
+        undefined,
+        peer
+      )
+    ).toBeNull();
+
+    // A fresh assertion WITH trustworthy iat newer than access_valid_after succeeds again.
+    const freshWithIat: AccessIdentity = {
+      ...operator,
+      issuedAt: at(14),
+      hasIssuedAt: true,
+    };
+    const reopened = granted(
+      await signInWithAccess(db, () => at(15), freshWithIat, undefined, peer)
+    );
+    expect((await accountFor(db, at(16), reopened.value, freshWithIat))?.actor.id).toBe(id);
+  }));

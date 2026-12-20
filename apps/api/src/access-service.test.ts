@@ -54,7 +54,11 @@ it('requires a single, explicit public origin and a distinct optional private po
   expect(() =>
     readConfig({ ...env, PANOPTES_ALLOWED_ORIGINS: 'https://second.example.test' })
   ).toThrow();
-  expect(() => readConfig({ ...env, PANOPTES_PUBLIC_URL: site + '/' })).toThrow();
+  expect(readConfig({ ...env, PANOPTES_PUBLIC_URL: site + '/' })).toMatchObject({
+    publicUrl: site,
+    clientPort: 58081,
+  });
+  expect(() => readConfig({ ...env, PANOPTES_PUBLIC_URL: site + '/subpath' })).toThrow();
   expect(() => readConfig({ ...env, PANOPTES_ACCESS_ISSUER: '' })).toThrow();
 });
 

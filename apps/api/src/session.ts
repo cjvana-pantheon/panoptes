@@ -83,11 +83,12 @@ export async function signInWithAccess(
   peer: string
 ) {
   const subjectHash = digest(identity.subject);
+  const hasTrustworthyIat = identity.hasIssuedAt !== false;
   return db.begin(async (tx) => {
     await tx`set local lock_timeout='5s'`;
     const [owner] = await tx`select id,display_name,email::text,role from accounts
       where email=${identity.email}::citext and disabled_at is null
-        and (access_valid_after is null or access_valid_after<${identity.issuedAt})
+        and (access_valid_after is null or (${hasTrustworthyIat} and access_valid_after<${identity.issuedAt}))
       for update`;
     if (!owner) return null;
     const account = profile.parse(owner);
@@ -133,6 +134,10 @@ export async function signInWithOidc(
     await tx`set local lock_timeout='5s'`;
     // Serialize account creation for the same normalized email without locking unrelated accounts.
     await tx`select pg_advisory_xact_lock(hashtextextended('oidc-account:' || lower(${identity.email}), 17))`;
+    if (identity.role === 'member') {
+      // Serialize potential admin demotions so concurrent sign-ins cannot demote the last admin.
+      await tx`select pg_advisory_xact_lock(hashtextextended('accounts.admin_role', 0))`;
+    }
     const [existing] = await tx<
       {
         id: string;
@@ -150,9 +155,48 @@ export async function signInWithOidc(
       if (existing.disabled_at !== null) return null;
       const desiredRole = identity.role ?? existing.role;
       if (desiredRole !== existing.role) {
-        const [updated] = await tx`update accounts set role=${desiredRole}
-          where id=${existing.id} returning id,display_name,email::text,role`;
-        account = profile.parse(updated);
+        let canDemote = true;
+        if (existing.role === 'admin' && desiredRole !== 'admin') {
+          const [otherAdmin] = await tx<{ id: string }[]>`
+            select id from accounts
+            where role = 'admin' and disabled_at is null and id <> ${existing.id}
+            limit 1`;
+          if (!otherAdmin) {
+            canDemote = false;
+          }
+        }
+        if (canDemote) {
+          const [updated] = await tx`update accounts set role=${desiredRole}
+            where id=${existing.id} returning id,display_name,email::text,role`;
+          account = profile.parse(updated);
+          await writeAudit(tx, {
+            actor: { kind: 'system' },
+            capability: 'people.update',
+            args: {
+              source: 'oidc',
+              account_id: existing.id,
+              from_role: existing.role,
+              to_role: desiredRole,
+            },
+            outcome: 'ok',
+            errorCode: null,
+          });
+        } else {
+          account = profile.parse(existing);
+          await writeAudit(tx, {
+            actor: { kind: 'system' },
+            capability: 'people.update',
+            args: {
+              source: 'oidc',
+              account_id: existing.id,
+              from_role: existing.role,
+              to_role: desiredRole,
+              reason: 'preserved_last_admin',
+            },
+            outcome: 'denied',
+            errorCode: 'conflict',
+          });
+        }
       } else {
         account = profile.parse(existing);
       }
@@ -180,9 +224,10 @@ export async function signInWithOidc(
 export async function accountFor(db: Sql, time: Date, value: string, identity?: AccessIdentity) {
   if (!cookieValue.safeParse(value).success) return null;
   if (identity && !(identity.issuedAt <= time && identity.expiresAt > time)) return null;
+  const hasTrustworthyIat = identity?.hasIssuedAt !== false;
   const binding = identity
     ? db`s.access_subject_hash=${digest(identity.subject)} and a.email=${identity.email}::citext
-          and (a.access_valid_after is null or a.access_valid_after<${identity.issuedAt})`
+          and (a.access_valid_after is null or (${hasTrustworthyIat} and a.access_valid_after<${identity.issuedAt}))`
     : db`s.access_subject_hash is null`;
   const [record] =
     await db`select a.id,a.display_name,a.email::text,a.role,s.id as session_id,s.last_seen_at

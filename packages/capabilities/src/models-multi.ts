@@ -41,6 +41,7 @@ import {
   readModelKeyEncryptionKey,
   readProviderKeyFile,
   sealModelProviderSecret,
+  servedModelMatchesRequested,
   validateOllamaEndpointUrl,
 } from '@panoptes/models';
 import { z } from 'zod';
@@ -49,6 +50,7 @@ import {
   type ModelCallInput,
   type TrackedModelOutcome,
   failModelCall,
+  isProviderZdrEnforced,
   releaseModelCall,
   settleModelCall,
 } from './models.js';
@@ -197,6 +199,9 @@ export async function runMultiModelCallTracked<T>(
   const [rawSettings] = await db`select * from model_settings`;
   const settingsRow = modelSettingsFromRow(rawSettings);
   if (!settingsRow.enabled) return unsent({ kind: 'disabled', reason: 'switched_off' });
+  if (!(await isProviderZdrEnforced(db, provider.name))) {
+    return unsent({ kind: 'disabled', reason: 'switched_off' });
+  }
   const profiles = effectiveModelProfiles(modelProfileOverridesSchema.parse(settingsRow.profiles));
   const profile = profiles[request.profile];
 
@@ -251,6 +256,9 @@ export async function runMultiModelCallTracked<T>(
       if (!locked.enabled) {
         return { ok: false, refusal: { kind: 'disabled', reason: 'switched_off' }, id: null };
       }
+      if (!(await isProviderZdrEnforced(tx, provider.name))) {
+        return { ok: false, refusal: { kind: 'disabled', reason: 'switched_off' }, id: null };
+      }
       const releases = modelHoldReleasesSchema.parse(locked.hold_releases);
       const heldRows = await tx<{ profile: ModelProfile }[]>`
         with rel as (
@@ -292,25 +300,28 @@ export async function runMultiModelCallTracked<T>(
         };
       };
 
-      const providerOver =
-        (locked.key_usage_month_micros !== null &&
-          locked.key_usage_month_micros >= locked.monthly_cap_micros) ||
-        (locked.key_usage_day_micros !== null &&
-          locked.key_usage_day_micros >= locked.daily_cap_micros);
-      if (providerOver && call.boundMicros > 0) return recordRefusal('provider');
+      const isFreeLocal = provider.name === 'ollama' && call.boundMicros === 0;
+      if (!isFreeLocal) {
+        const providerOver =
+          (locked.key_usage_month_micros !== null &&
+            locked.key_usage_month_micros >= locked.monthly_cap_micros) ||
+          (locked.key_usage_day_micros !== null &&
+            locked.key_usage_day_micros >= locked.daily_cap_micros);
+        if (providerOver) return recordRefusal('provider');
 
-      const since = windows(started);
-      const [spent] = await tx<{ day: string; month: string }[]>`
-        select coalesce(sum(coalesce(cost_micros, reserved_micros))
-            filter (where reserved_at >= ${since.day}), 0)::bigint as day,
-          coalesce(sum(coalesce(cost_micros, reserved_micros)), 0)::bigint as month
-        from model_calls
-        where state in ('reserved', 'settled') and reserved_at >= ${since.month}`;
-      if (Number(spent?.month ?? 0) + call.boundMicros > locked.monthly_cap_micros) {
-        return recordRefusal('month');
-      }
-      if (Number(spent?.day ?? 0) + call.boundMicros > locked.daily_cap_micros) {
-        return recordRefusal('day');
+        const since = windows(started);
+        const [spent] = await tx<{ day: string; month: string }[]>`
+          select coalesce(sum(coalesce(cost_micros, reserved_micros))
+              filter (where reserved_at >= ${since.day}), 0)::bigint as day,
+            coalesce(sum(coalesce(cost_micros, reserved_micros)), 0)::bigint as month
+          from model_calls
+          where state in ('reserved', 'settled') and reserved_at >= ${since.month}`;
+        if (Number(spent?.month ?? 0) + call.boundMicros > locked.monthly_cap_micros) {
+          return recordRefusal('month');
+        }
+        if (Number(spent?.day ?? 0) + call.boundMicros > locked.daily_cap_micros) {
+          return recordRefusal('day');
+        }
       }
 
       const [created] = await tx<{ id: string }[]>`
@@ -349,7 +360,7 @@ export async function runMultiModelCallTracked<T>(
     : outcome.charge.sent && outcome.charge.charge === 'reported'
       ? outcome.charge.usage
       : null;
-  const listed = (model: string) => call.requestedModels.some((entry) => entry === model);
+  const listed = (model: string) => servedModelMatchesRequested(call.requestedModels, model);
   const served = usage?.modelUsed ?? null;
   const anomaly: ModelCallError | null =
     usage !== null && usage.costMicros !== null && usage.costMicros > call.boundMicros
@@ -536,6 +547,10 @@ export const modelsProviderSelect = defineCapability({
           key_seen_at = ${now},
           key_check = null,
           key_checked_at = null,
+          key_limit_micros = null,
+          key_limit_reset = null,
+          key_usage_month_micros = null,
+          key_usage_day_micros = null,
           changed_by = ${actorId},
           changed_at = ${now}
       returning *`;
@@ -653,7 +668,11 @@ export const modelsProviderKeySet = defineCapability({
             file_key_present = ${current.file_key_present || filePresent},
             key_seen_at = ${now},
             key_check = null,
-            key_checked_at = null`;
+            key_checked_at = null,
+            key_limit_micros = null,
+            key_limit_reset = null,
+            key_usage_month_micros = null,
+            key_usage_day_micros = null`;
     }
     return {
       provider: input.provider,

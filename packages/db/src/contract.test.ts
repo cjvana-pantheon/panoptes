@@ -1801,6 +1801,86 @@ describe('database contract', () => {
       ).rejects.toMatchObject({ message: 'a model call records its outcome once' });
     }));
 
+  it('upgrades 0067 to 0068 atomically with audit hardening indexes, cloudflare provider, and alert_sink_deliveries partial unique dedup', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        const step = '0068_audit_hardening_and_indexes.sql';
+        for (const name of await readdir(MIGRATIONS_DIR)) {
+          if (name.endsWith('.sql') && name < '0068_')
+            await writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+        }
+        await migrate(owner, dir);
+        // Before 0068, cloudflare is rejected in cloud_accounts.
+        await expect(
+          owner`
+            insert into cloud_accounts (provider, account_key, display_name)
+            values ('cloudflare', 'cf-prod', 'Cloudflare Prod')`
+        ).rejects.toMatchObject({ code: '23514' });
+
+        await writeFile(join(dir, step), await readFile(join(MIGRATIONS_DIR, step)));
+        const bad = join(dir, '0069_rollback_test.sql');
+        await writeFile(bad, 'select 1/0');
+        await expect(migrate(owner, dir)).rejects.toThrow('Failed to apply 0069_rollback_test.sql');
+        await rm(bad);
+
+        expect(await migrate(owner, dir)).toEqual([step]);
+        expect(await migrate(owner, dir)).toEqual([]);
+
+        // Verify all 0068 indexes exist.
+        const idxRows = await owner<{ indexname: string }[]>`
+          select indexname from pg_indexes where schemaname = 'public'`;
+        const idxNames = new Set(idxRows.map((r) => r.indexname));
+        for (const expectedIdx of [
+          'findings_engagement_id_idx',
+          'ctem_risk_scores_composite_finding_idx',
+          'pqc_tls_probes_host_port_probed_idx',
+          'pqc_tls_probes_probed_idx',
+          'posture_checks_checked_idx',
+          'alert_sink_deliveries_delivered_idx',
+          'sbom_snapshots_created_idx',
+          'pqc_crypto_assets_observed_idx',
+          'pqc_crypto_assets_finding_idx',
+          'cloud_resources_last_seen_idx',
+          'alert_sink_deliveries_sent_dedup_uidx',
+          'alert_sink_deliveries_queued_dedup_uidx',
+        ]) {
+          expect(idxNames.has(expectedIdx), expectedIdx).toBe(true);
+        }
+
+        // Verify cloudflare is allowed in cloud_accounts and cloud_resources.
+        const [cfAcct] = await owner<{ id: string }[]>`
+          insert into cloud_accounts (provider, account_key, display_name)
+          values ('cloudflare', 'cf-prod', 'Cloudflare Prod')
+          returning id`;
+        await owner`
+          insert into cloud_resources
+            (cloud_account_id, provider, resource_kind, resource_uid, name)
+          values (${cfAcct!.id}, 'cloudflare', 'storage_bucket', 'r2:acme-bucket', 'acme-bucket')`;
+
+        // Verify partial unique dedup allows queued -> sent transition and blocks duplicate sent or duplicate queued.
+        const [sink] = await owner<{ id: string }[]>`
+          insert into alert_sinks (kind, name, enabled)
+          values ('slack', 'Dedup Slack', true)
+          returning id`;
+        await owner`
+          insert into alert_sink_deliveries (sink_id, subject_kind, dedup_key, status)
+          values (${sink!.id}, 'test', 'dedup:test:1', 'queued')`;
+        await expect(
+          owner`
+            insert into alert_sink_deliveries (sink_id, subject_kind, dedup_key, status)
+            values (${sink!.id}, 'test', 'dedup:test:1', 'queued')`
+        ).rejects.toMatchObject({ code: '23505' });
+        await owner`
+          insert into alert_sink_deliveries (sink_id, subject_kind, dedup_key, status)
+          values (${sink!.id}, 'test', 'dedup:test:1', 'sent')`;
+        await expect(
+          owner`
+            insert into alert_sink_deliveries (sink_id, subject_kind, dedup_key, status)
+            values (${sink!.id}, 'test', 'dedup:test:1', 'sent')`
+        ).rejects.toMatchObject({ code: '23505' });
+      });
+    }));
+
   it('removes a failed isolated database and preserves the original callback error', async () => {
     let name = '';
     await expect(

@@ -449,7 +449,28 @@ describe('on-demand cached AI remediation brief capabilities (DB-backed)', () =>
       expect(off.refusal_message).toContain('disabled');
       expect(offStub.calls).toHaveLength(0);
 
-      // 2. Enabled, but key missing.
+      // 2. Enabled, but zdr_enforced = false on active provider refuses with switched_off and 0 calls.
+      await enableModels(owner);
+      await owner`
+        insert into model_provider_secrets
+          (provider, key_version, iv, ciphertext, auth_tag, key_masked, key_fingerprint, zdr_enforced)
+        values
+          ('openrouter', 1, ${Buffer.alloc(12, 1)}, ${Buffer.alloc(32, 2)}, ${Buffer.alloc(16, 3)},
+           'sk-or-v1-...1234', ${'c'.repeat(64)}, false)`;
+      const zdrOffStub = scriptedProvider({});
+      const zdrOff = await invokeRemediationBrief(
+        { db: app, actor: admin, now: () => NOW, provider: zdrOffStub.provider },
+        { finding_id: findingId }
+      );
+      expect(zdrOff).toMatchObject({
+        status: 'refused',
+        refusal_reason: 'switched_off',
+        brief: null,
+      });
+      expect(zdrOffStub.calls).toHaveLength(0);
+      await owner`delete from model_provider_secrets where provider = 'openrouter'`;
+
+      // 3. Enabled, but key missing.
       await enableModels(owner);
       const noKeyStub = scriptedProvider({ keyPresent: false });
       const noKey = await invokeRemediationBrief(

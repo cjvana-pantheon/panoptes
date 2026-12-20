@@ -455,4 +455,29 @@ describe('source-aware audit redaction', () => {
     // Idempotent on second pass.
     expect(redactSourceForAudit(result.text).text).toBe(result.text);
   });
+
+  it('redacts variable-length Gemini keys with trailing hyphens and gemini_key / ollama_key assignments', () => {
+    const geminiShort = 'AIza' + 'SyA0123456789abcdef0123456789-';
+    const geminiLong = 'AIza' + 'SyB0123456789abcdefghijklmnopqrstuvwxyz0123456789-_';
+    const scrubbed = scrubKeyShapes(`keys: ${geminiShort} and ${geminiLong}`);
+    expect(scrubbed.text).toBe('keys: [redacted] and [redacted]');
+    expect(scrubbed.replaced).toBe(2);
+
+    const src = [
+      `const gemini_key = "${geminiShort}";`,
+      'const ollama_key = "ollama-bearer-token-987654";',
+      'GEMINI_KEY=plain_unquoted_gemini_val',
+      'OLLAMA_KEY=plain_unquoted_ollama_val',
+    ].join('\n');
+    const redacted = redactSourceForAudit(src);
+    for (const leaked of [
+      geminiShort,
+      'ollama-bearer-token-987654',
+      'plain_unquoted_gemini_val',
+      'plain_unquoted_ollama_val',
+    ]) {
+      expect(redacted.text, leaked).not.toContain(leaked);
+    }
+    expect(redacted.replaced).toBeGreaterThanOrEqual(4);
+  });
 });

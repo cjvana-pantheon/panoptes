@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -118,6 +118,65 @@ describe('master encryption key file reading', () => {
     const nonCanonical = Buffer.alloc(32, 1).toString('base64');
     const mutated = nonCanonical.slice(0, 42) + 'B=';
     expect(parseModelKeyEncryptionKey(Buffer.from(mutated, 'utf8'))).toBeNull();
+  });
+
+  it('supports Kubernetes 0440 group-read and ..data/<key> symlinks while rejecting world-readable, group-writable, and escaping symlinks', async () => {
+    const raw = randomBytes(32);
+
+    const groupRead = join(dir, 'group-read.key');
+    await writeFile(groupRead, raw.toString('hex') + '\n', { mode: 0o440 });
+    await chmod(groupRead, 0o440);
+    const readGroup = await readModelKeyEncryptionKey({
+      [MODEL_KEY_ENCRYPTION_KEY_ENV]: groupRead,
+    });
+    expect(readGroup?.equals(raw)).toBe(true);
+
+    const worldRead = join(dir, 'world-read.key');
+    await writeFile(worldRead, raw.toString('hex') + '\n', { mode: 0o644 });
+    await chmod(worldRead, 0o644);
+    if (process.platform !== 'win32') {
+      expect(
+        await readModelKeyEncryptionKey({ [MODEL_KEY_ENCRYPTION_KEY_ENV]: worldRead })
+      ).toBeNull();
+    }
+
+    const groupWrite = join(dir, 'group-write.key');
+    await writeFile(groupWrite, raw.toString('hex') + '\n', { mode: 0o660 });
+    await chmod(groupWrite, 0o660);
+    if (process.platform !== 'win32') {
+      expect(
+        await readModelKeyEncryptionKey({ [MODEL_KEY_ENCRYPTION_KEY_ENV]: groupWrite })
+      ).toBeNull();
+    }
+
+    // Valid Kubernetes projected volume layout: mount/master.key -> ..data/master.key -> ..<ts>/master.key
+    const k8sDir = join(dir, 'k8s-mount');
+    const k8sSnap = join(k8sDir, '..2026_12_19_00_00_00.654321');
+    await mkdir(k8sSnap, { recursive: true });
+    const k8sLeaf = join(k8sSnap, 'master.key');
+    await writeFile(k8sLeaf, raw.toString('hex') + '\n', { mode: 0o440 });
+    await chmod(k8sLeaf, 0o440);
+    await symlink('..2026_12_19_00_00_00.654321', join(k8sDir, '..data'));
+    const k8sMount = join(k8sDir, 'master.key');
+    await symlink('..data/master.key', k8sMount);
+    const readK8s = await readModelKeyEncryptionKey({ [MODEL_KEY_ENCRYPTION_KEY_ENV]: k8sMount });
+    expect(readK8s?.equals(raw)).toBe(true);
+
+    // Arbitrary symlink and escaping ..data symlink are both refused.
+    const arbitraryLink = join(dir, 'arbitrary.key');
+    await symlink(groupRead, arbitraryLink);
+    expect(
+      await readModelKeyEncryptionKey({ [MODEL_KEY_ENCRYPTION_KEY_ENV]: arbitraryLink })
+    ).toBeNull();
+
+    const escapeDir = join(dir, 'k8s-escape');
+    await mkdir(escapeDir, { recursive: true });
+    await symlink(dir, join(escapeDir, '..data'));
+    const escapeMount = join(escapeDir, 'group-read.key');
+    await symlink('..data/group-read.key', escapeMount);
+    expect(
+      await readModelKeyEncryptionKey({ [MODEL_KEY_ENCRYPTION_KEY_ENV]: escapeMount })
+    ).toBeNull();
   });
 });
 

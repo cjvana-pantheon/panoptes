@@ -20,17 +20,15 @@ import {
 } from 'node:crypto';
 import type { LookupAddress } from 'node:dns';
 import { lookup } from 'node:dns/promises';
-import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
 import { request as httpsRequest } from 'node:https';
 import { isIP, type LookupFunction } from 'node:net';
-import path from 'node:path';
 import { z } from 'zod';
 import {
   AccessKeysUnavailable,
   type AccessIdentity,
   type AccessRefusal,
 } from './cloudflare-access.js';
-import { isPrivateOidcIp, type ResolveHostFn } from './oidc.js';
+import { isPrivateOidcIp, readSecretFileBytesSync, type ResolveHostFn } from './oidc.js';
 
 export interface AccessGatewayMeta {
   readonly kind: 'cloudflare' | 'trusted-proxy' | 'gateway-jwt';
@@ -93,6 +91,8 @@ export interface AccessGateway {
   readonly meta: AccessGatewayMeta;
   /** Lowercased assertion header names blocked on the private clientsOnly listener. */
   readonly assertionHeaders: readonly string[];
+  /** Configured trusted proxy peer CIDRs when peer pinning is active. */
+  readonly trustedProxyCidrs?: readonly CidrEntry[] | undefined;
   decide: (req: GatewayRequestInfo, now: Date) => Promise<GatewayDecision>;
   verify: (req: GatewayRequestInfo, now: Date) => Promise<AccessIdentity | null>;
 }
@@ -134,7 +134,13 @@ const JWKS_CACHE_MS = 10 * 60_000;
 const DEFAULT_JWKS_COOLDOWN_MS = 30_000;
 const DEFAULT_CLOCK_SKEW_SECONDS = 30;
 const PROXY_SESSION_LIFETIME_MS = 12 * 60 * 60 * 1000;
+const AWS_ALB_MAX_SESSION_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_AWS_KEY_CACHE = 64;
+const MAX_AWS_NEGATIVE_KEY_CACHE = 256;
+const MAX_AWS_PENDING_KEYS = 8;
+const MAX_AWS_KEY_FETCHES_PER_WINDOW = 10;
+const MAX_AWS_PEER_FETCHES_PER_WINDOW = 3;
+const MAX_AWS_PEER_BUCKETS = 256;
 
 const HEADER_NAME_PATTERN = /^[a-z0-9-]{1,64}$/i;
 const RESERVED_HEADERS = new Set([
@@ -344,8 +350,12 @@ export function parseCidrAllowlist(
       if (prefix === 128 && v6Raw === 0n) {
         throw new Error(`${envName} refuses unspecified :: address.`);
       }
-      // Normalize ::ffff:0:0/96 mapped IPv4 prefixes into IPv4 entries.
-      if (v6Raw >> 32n === 0xffffn && prefix >= 96) {
+      // Normalize ::ffff:0:0/96 mapped IPv4 prefixes into IPv4 entries; reject prefix < 96
+      // which would otherwise silently mask down to an overly broad IPv6 prefix like ::/80.
+      if (v6Raw >> 32n === 0xffffn) {
+        if (prefix < 96) {
+          throw new Error(`${envName} refuses IPv4-mapped IPv6 CIDR with prefix length < 96.`);
+        }
         const mappedPrefix = prefix - 96;
         if (mappedPrefix === 0) {
           throw new Error(`${envName} refuses wildcard ::ffff:0:0/96 CIDR.`);
@@ -410,46 +420,24 @@ function constantTimeEqualString(a: string, b: string): boolean {
   return digestMatch && exactMatch;
 }
 
-/** Reads a trusted-proxy shared secret from an owner-only (0400) regular file without following symlinks. */
+/** Reads a trusted-proxy shared secret from a restricted (0400/0440) file without following arbitrary symlinks. */
 export function readTrustedProxySecretFile(filePath: string): string {
-  if (!filePath || filePath.includes('\0') || !path.isAbsolute(filePath)) {
-    throw new Error('PANOPTES_TRUSTED_PROXY_SECRET_FILE must be an absolute path.');
+  const raw = readSecretFileBytesSync(
+    filePath,
+    MAX_SECRET_FILE_BYTES,
+    'PANOPTES_TRUSTED_PROXY_SECRET_FILE'
+  )
+    .toString('utf8')
+    .replace(/\r?\n$/, '');
+  if (
+    raw.length === 0 ||
+    raw.length > MAX_IDENTITY_HEADER_BYTES ||
+    CONTROL_CHAR_PATTERN.test(raw) ||
+    raw.includes(',')
+  ) {
+    throw new Error('PANOPTES_TRUSTED_PROXY_SECRET_FILE contains an invalid secret value.');
   }
-  let fd: number | undefined;
-  try {
-    fd = openSync(filePath, constants.O_RDONLY | constants.O_NOFOLLOW);
-    const stats = fstatSync(fd);
-    if (!stats.isFile() || stats.size === 0 || stats.size > MAX_SECRET_FILE_BYTES) {
-      throw new Error('PANOPTES_TRUSTED_PROXY_SECRET_FILE must be a non-empty regular file.');
-    }
-    if (process.platform !== 'win32' && (stats.mode & 0o077) !== 0) {
-      throw new Error(
-        'PANOPTES_TRUSTED_PROXY_SECRET_FILE must have owner-only permissions (0400).'
-      );
-    }
-    const raw = readFileSync(fd, 'utf8').replace(/\r?\n$/, '');
-    if (
-      raw.length === 0 ||
-      raw.length > MAX_IDENTITY_HEADER_BYTES ||
-      CONTROL_CHAR_PATTERN.test(raw)
-    ) {
-      throw new Error('PANOPTES_TRUSTED_PROXY_SECRET_FILE contains an invalid secret value.');
-    }
-    return raw;
-  } catch (error) {
-    if (error instanceof Error && error.message.startsWith('PANOPTES_TRUSTED_PROXY_SECRET_FILE')) {
-      throw error;
-    }
-    throw new Error('PANOPTES_TRUSTED_PROXY_SECRET_FILE could not be read.', { cause: error });
-  } finally {
-    if (fd !== undefined) {
-      try {
-        closeSync(fd);
-      } catch {
-        // Ignore close errors.
-      }
-    }
-  }
+  return raw;
 }
 
 function parseCommaList(raw: string | undefined): string[] {
@@ -924,6 +912,7 @@ export function readTrustedProxyConfig(
       logoutNote: defaultLogoutNote,
     },
     assertionHeaders,
+    trustedProxyCidrs: trustedCidrs,
     decide,
     async verify(req, now) {
       return (await decide(req, now)).identity ?? null;
@@ -1395,12 +1384,12 @@ export function readGatewayJwtConfig(
     }
     awsRegion = region;
     const signer = env.PANOPTES_GATEWAY_JWT_AWS_SIGNER?.trim();
-    if (signer) {
-      if (!AWS_ALB_ARN_PATTERN.test(signer)) {
-        throw new Error('PANOPTES_GATEWAY_JWT_AWS_SIGNER must be a valid AWS ALB ARN.');
-      }
-      awsSigner = signer;
+    if (!signer || !AWS_ALB_ARN_PATTERN.test(signer)) {
+      throw new Error(
+        'AWS ALB Gateway JWT requires PANOPTES_GATEWAY_JWT_AWS_SIGNER matching a valid AWS ALB ARN.'
+      );
     }
+    awsSigner = signer;
     expectedIssuer = env.PANOPTES_GATEWAY_JWT_ISSUER?.trim() || undefined;
     expectedAudience = env.PANOPTES_GATEWAY_JWT_AUDIENCE?.trim() || undefined;
     defaultLabel = 'AWS ALB OIDC';
@@ -1496,21 +1485,97 @@ export function readGatewayJwtConfig(
     return { key: compatible[0]! };
   }
 
-  // Bounded PEM public-key cache for AWS ALB (keyed by validated UUID kid).
-  const awsKeyCache = new Map<string, { key: KeyObject | null; fetchedAt: number }>();
+  // Separate bounded positive & negative caches for AWS ALB PEM keys (keyed by validated UUID kid)
+  // so attacker-chosen unknown kids can never evict genuine signing keys or amplify outbound fetches.
+  const awsKeyCache = new Map<string, { key: KeyObject; fetchedAt: number }>();
+  const awsNegativeKeyCache = new Map<string, number>();
   const awsPendingKeys = new Map<string, Promise<KeyObject | null>>();
+  const awsGlobalFetchTimes: number[] = [];
+  const awsPeerFetchTimes = new Map<string, number[]>();
+  const awsFetchWindowMs = Math.max(1, jwksCooldownMs);
 
-  async function getAwsAlbPublicKey(kid: string, nowMs: number): Promise<KeyObject | null> {
+  function pruneWindow(times: number[], nowMs: number): number[] {
+    const cutoff = nowMs - awsFetchWindowMs;
+    let firstValid = 0;
+    while (firstValid < times.length && times[firstValid]! <= cutoff) {
+      firstValid += 1;
+    }
+    return firstValid > 0 ? times.slice(firstValid) : times;
+  }
+
+  function reserveAwsKeyFetchSlot(peerKey: string, nowMs: number): boolean {
+    const cutoff = nowMs - awsFetchWindowMs;
+    while (awsGlobalFetchTimes.length > 0 && awsGlobalFetchTimes[0]! <= cutoff) {
+      awsGlobalFetchTimes.shift();
+    }
+    if (awsGlobalFetchTimes.length >= MAX_AWS_KEY_FETCHES_PER_WINDOW) {
+      return false;
+    }
+    const existingPeer = awsPeerFetchTimes.get(peerKey);
+    const peerTimes = existingPeer ? pruneWindow(existingPeer, nowMs) : [];
+    if (peerTimes.length >= MAX_AWS_PEER_FETCHES_PER_WINDOW) {
+      awsPeerFetchTimes.delete(peerKey);
+      awsPeerFetchTimes.set(peerKey, peerTimes);
+      return false;
+    }
+    peerTimes.push(nowMs);
+    awsPeerFetchTimes.delete(peerKey);
+    awsPeerFetchTimes.set(peerKey, peerTimes);
+    if (awsPeerFetchTimes.size > MAX_AWS_PEER_BUCKETS) {
+      const oldestPeer = awsPeerFetchTimes.keys().next().value;
+      if (oldestPeer !== undefined) awsPeerFetchTimes.delete(oldestPeer);
+    }
+    awsGlobalFetchTimes.push(nowMs);
+    return true;
+  }
+
+  function cacheAwsKey(kid: string, key: KeyObject, fetchedAt: number): void {
+    awsNegativeKeyCache.delete(kid);
+    awsKeyCache.delete(kid);
+    awsKeyCache.set(kid, { key, fetchedAt });
+    if (awsKeyCache.size > MAX_AWS_KEY_CACHE) {
+      const oldest = awsKeyCache.keys().next().value;
+      if (oldest !== undefined) awsKeyCache.delete(oldest);
+    }
+  }
+
+  function cacheAwsNegativeKey(kid: string, fetchedAt: number): void {
+    awsNegativeKeyCache.delete(kid);
+    awsNegativeKeyCache.set(kid, fetchedAt);
+    if (awsNegativeKeyCache.size > MAX_AWS_NEGATIVE_KEY_CACHE) {
+      const oldest = awsNegativeKeyCache.keys().next().value;
+      if (oldest !== undefined) awsNegativeKeyCache.delete(oldest);
+    }
+  }
+
+  async function getAwsAlbPublicKey(
+    kid: string,
+    nowMs: number,
+    peerKey: string
+  ): Promise<KeyObject | null> {
     const cached = awsKeyCache.get(kid);
     if (cached) {
-      const ttl = cached.key ? JWKS_CACHE_MS : jwksCooldownMs;
-      if (nowMs - cached.fetchedAt < ttl) {
+      if (nowMs - cached.fetchedAt < JWKS_CACHE_MS) {
         return cached.key;
       }
       awsKeyCache.delete(kid);
     }
+    const negFetchedAt = awsNegativeKeyCache.get(kid);
+    if (negFetchedAt !== undefined) {
+      if (nowMs - negFetchedAt < jwksCooldownMs) {
+        return null;
+      }
+      awsNegativeKeyCache.delete(kid);
+    }
     const pending = awsPendingKeys.get(kid);
     if (pending) return pending;
+
+    if (awsPendingKeys.size >= MAX_AWS_PENDING_KEYS) {
+      return null;
+    }
+    if (!reserveAwsKeyFetchSlot(peerKey, nowMs)) {
+      return null;
+    }
 
     const baseUrl =
       options.awsKeyBaseUrlOverride ?? `https://public-keys.auth.elb.${awsRegion}.amazonaws.com`;
@@ -1525,8 +1590,8 @@ export function readGatewayJwtConfig(
           resolveHost,
           fetcher: options.fetcher,
         });
-        if (res.status === 404) {
-          cacheAwsKey(kid, null, nowMs);
+        if (res.status === 404 || res.status === 403) {
+          cacheAwsNegativeKey(kid, nowMs);
           return null;
         }
         if (res.status !== 200) throw new AccessKeysUnavailable();
@@ -1557,15 +1622,6 @@ export function readGatewayJwtConfig(
 
     awsPendingKeys.set(kid, fetchPromise);
     return fetchPromise;
-  }
-
-  function cacheAwsKey(kid: string, key: KeyObject | null, fetchedAt: number): void {
-    awsKeyCache.delete(kid);
-    awsKeyCache.set(kid, { key, fetchedAt });
-    if (awsKeyCache.size > MAX_AWS_KEY_CACHE) {
-      const oldest = awsKeyCache.keys().next().value;
-      if (oldest !== undefined) awsKeyCache.delete(oldest);
-    }
   }
 
   const decide = async (req: GatewayRequestInfo, now: Date): Promise<GatewayDecision> => {
@@ -1615,7 +1671,7 @@ export function readGatewayJwtConfig(
       if (!UUID_PATTERN.test(kid)) {
         return { refused: 'kid' };
       }
-      if (awsSigner !== undefined && signer !== awsSigner) {
+      if (!awsSigner || signer !== awsSigner) {
         return { refused: 'signer' };
       }
     }
@@ -1625,7 +1681,8 @@ export function readGatewayJwtConfig(
     const signingInput = `${headerSeg}.${payloadSeg}`;
 
     if (provider === 'aws-alb') {
-      const pubKey = await getAwsAlbPublicKey(kid, now.getTime());
+      const peerKey = req.remoteAddress?.trim() || 'unknown';
+      const pubKey = await getAwsAlbPublicKey(kid, now.getTime(), peerKey);
       if (!pubKey) return { refused: 'no_key' };
       if (!verifyJwsWithPublicKey(signingInput, sigBuf, allowedAlg, pubKey)) {
         return { refused: 'signature' };
@@ -1678,6 +1735,7 @@ export function readGatewayJwtConfig(
     }
 
     let issuedAt: Date;
+    let hasIssuedAt = true;
     if (claims.iat !== undefined) {
       const iatParsed = timestampSchema.safeParse(claims.iat);
       if (!iatParsed.success) return { refused: 'claim_iat' };
@@ -1687,7 +1745,13 @@ export function readGatewayJwtConfig(
       issuedAt = new Date(Math.min(iatParsed.data * 1000, now.getTime()));
     } else if (provider === 'aws-alb') {
       // AWS ALB OIDC assertions frequently omit iat and include only exp.
-      issuedAt = now;
+      // Never synthesize issuedAt = now (which would bypass access_valid_after revocation):
+      // derive a conservative lower bound AND mark hasIssuedAt = false so session.ts fails closed
+      // whenever accounts.access_valid_after is set.
+      hasIssuedAt = false;
+      issuedAt = new Date(
+        Math.max(0, Math.min(now.getTime(), expParsed.data * 1000 - AWS_ALB_MAX_SESSION_MS))
+      );
     } else {
       return { refused: 'claim_iat' };
     }
@@ -1699,6 +1763,10 @@ export function readGatewayJwtConfig(
       CONTROL_CHAR_PATTERN.test(claims.sub)
     ) {
       return { refused: 'claim_sub' };
+    }
+
+    if (claims.email_verified === false) {
+      return { refused: 'claim_email' };
     }
 
     const parsedEmail = emailSchema.safeParse(claims.email);
@@ -1717,6 +1785,7 @@ export function readGatewayJwtConfig(
         subject: claims.sub,
         issuedAt,
         expiresAt: new Date(expParsed.data * 1000),
+        ...(hasIssuedAt ? {} : { hasIssuedAt: false }),
       },
     };
   };
@@ -1729,6 +1798,7 @@ export function readGatewayJwtConfig(
       logoutNote: defaultLogoutNote,
     },
     assertionHeaders: [headerName],
+    ...(trustedIps !== undefined ? { trustedProxyCidrs: trustedIps } : {}),
     decide,
     async verify(req, now) {
       return (await decide(req, now)).identity ?? null;

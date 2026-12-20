@@ -1,4 +1,6 @@
 import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -24,8 +26,10 @@ import {
   openModelProviderSecret,
   openOpaqueSecret,
   readProviderKeyFile,
+  resolveAndVerifyOllamaHost,
   sealModelProviderSecret,
   sealOpaqueSecret,
+  servedModelMatchesRequested,
   unwrapJsonFence,
   validateOllamaEndpointUrl,
   verifyOllamaResolvedHost,
@@ -393,6 +397,155 @@ describe('Ollama local/self-hosted adapter & SSRF guard', () => {
     expect(
       validateOllamaEndpointUrl('https://127.0.0.2:11434', { allowRemoteHttps: true })
     ).toBeNull();
+
+    // AWS IPv6 IMDS (fd00:ec2::254 and fd00:ec2::/32) is ALWAYS blocked even with allowPrivateHost!
+    expect(
+      validateOllamaEndpointUrl('http://[fd00:ec2::254]:11434', { allowPrivateHost: true })
+    ).toBeNull();
+    expect(
+      validateOllamaEndpointUrl('http://[fd00:ec2::1]:11434', { allowPrivateHost: true })
+    ).toBeNull();
+    expect(
+      await verifyOllamaResolvedHost('http://ollama.local:11434', { allowPrivateHost: true }, () =>
+        Promise.resolve(['fd00:ec2::254'])
+      )
+    ).toBe(false);
+    expect(
+      await resolveAndVerifyOllamaHost(
+        'http://ollama.local:11434',
+        { allowPrivateHost: true },
+        () => Promise.resolve(['fd00:ec2::1'])
+      )
+    ).toBeNull();
+  });
+
+  it('pins live Ollama HTTP transport to verified DNS addresses (no TOCTOU re-resolution) and strips arbitrary tags', async () => {
+    let requestHits = 0;
+    let redirectMode = false;
+    const server = createServer((req, res) => {
+      requestHits += 1;
+      if (redirectMode) {
+        res.writeHead(302, { location: 'http://169.254.169.254/latest/meta-data/' });
+        res.end();
+        return;
+      }
+      if (req.url === '/api/tags') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ models: [{ name: 'llama3.2:3b' }] }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          id: 'ollama-live-1',
+          model: 'llama3.2:3b',
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: {
+                content: '{"verdict":"benign","summary":"Live pinned loopback answer."}',
+              },
+            },
+          ],
+          usage: { prompt_tokens: 42, completion_tokens: 12 },
+        })
+      );
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const addr = server.address();
+    if (!addr || typeof addr === 'string') throw new Error('Expected TCP port');
+
+    try {
+      let resolveCalls = 0;
+      const adapter = ollamaProvider({
+        env: { PANOPTES_OLLAMA_BASE_URL: `http://localhost:${addr.port}` },
+        resolveKey: () => Promise.resolve(OLLAMA_NO_AUTH_SENTINEL),
+        defaultModel: 'ollama/llama3.2',
+        // First resolution returns loopback 127.0.0.1; any second resolution would return IMDS
+        // and fail verification if there were a TOCTOU re-lookup.
+        resolveHost: () => {
+          resolveCalls += 1;
+          return Promise.resolve(resolveCalls === 1 ? ['127.0.0.1'] : ['169.254.169.254']);
+        },
+      });
+
+      const prepared = adapter.prepare(sampleRequest(), DEFAULT_MODEL_PROFILES.investigation);
+      expect(prepared.ok).toBe(true);
+      if (!prepared.ok) return;
+      const outcome = await prepared.call.send();
+      expect(outcome.ok).toBe(true);
+      if (!outcome.ok) return;
+      expect(resolveCalls).toBe(1);
+      expect(requestHits).toBe(1);
+      expect(outcome.result.modelUsed).toBe('ollama/llama3.2');
+      expect(outcome.result.costMicros).toBe(0);
+
+      // 3xx redirects on live Ollama transport are refused without following.
+      redirectMode = true;
+      const redirectAdapter = ollamaProvider({
+        env: { PANOPTES_OLLAMA_BASE_URL: `http://127.0.0.1:${addr.port}` },
+        resolveKey: () => Promise.resolve(OLLAMA_NO_AUTH_SENTINEL),
+        defaultModel: 'ollama/llama3.2',
+      });
+      const redirPrepared = redirectAdapter.prepare(
+        sampleRequest(),
+        DEFAULT_MODEL_PROFILES.investigation
+      );
+      expect(redirPrepared.ok).toBe(true);
+      if (!redirPrepared.ok) return;
+      const redirOutcome = await redirPrepared.call.send();
+      expect(redirOutcome.ok).toBe(false);
+    } finally {
+      server.close();
+      await once(server, 'close');
+    }
+  });
+
+  it('honors validated defaultModel before profile.models and accepts vendor snapshot prefixes', () => {
+    // Validated vendor defaultModel takes precedence over profile.models.
+    const anthropicCustom = anthropicProvider({
+      env: {},
+      defaultModel: 'anthropic/claude-opus-4-1',
+      resolveKey: () => Promise.resolve(FAKE_ANTHROPIC_KEY),
+    });
+    const prepCustom = anthropicCustom.prepare(
+      sampleRequest(),
+      DEFAULT_MODEL_PROFILES.investigation
+    );
+    expect(prepCustom.ok).toBe(true);
+    if (prepCustom.ok) {
+      expect(prepCustom.call.requestedModels[0]).toBe('anthropic/claude-opus-4-1');
+    }
+
+    // Cross-vendor defaultModel is ignored so profile's vendor model is used instead.
+    const anthropicCross = anthropicProvider({
+      env: {},
+      defaultModel: 'openai/gpt-4o',
+      resolveKey: () => Promise.resolve(FAKE_ANTHROPIC_KEY),
+    });
+    const prepCross = anthropicCross.prepare(sampleRequest(), DEFAULT_MODEL_PROFILES.investigation);
+    expect(prepCross.ok).toBe(true);
+    if (prepCross.ok) {
+      expect(prepCross.call.requestedModels[0]).toMatch(/^anthropic\//);
+    }
+
+    // servedModelMatchesRequested matches exact IDs, dated snapshots, and Ollama tags.
+    expect(
+      servedModelMatchesRequested(
+        ['anthropic/claude-sonnet-4-5'],
+        'anthropic/claude-sonnet-4-5-20250929'
+      )
+    ).toBe(true);
+    expect(servedModelMatchesRequested(['openai/gpt-4o'], 'openai/gpt-4o-2024-08-06')).toBe(true);
+    expect(
+      servedModelMatchesRequested(['google/gemini-2.5-flash'], 'google/gemini-2.5-flash-001')
+    ).toBe(true);
+    expect(servedModelMatchesRequested(['ollama/llama3.2'], 'ollama/llama3.2:3b')).toBe(true);
+    expect(servedModelMatchesRequested(['openai/gpt-4o'], 'openai/gpt-3.5-turbo')).toBe(false);
+    expect(servedModelMatchesRequested(['anthropic/claude-sonnet-4-5'], 'vendor/other')).toBe(
+      false
+    );
   });
 
   it('accounts $0.00 cost while recording exact token counts and validating output schema', async () => {

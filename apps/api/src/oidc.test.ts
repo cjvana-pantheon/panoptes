@@ -1,5 +1,5 @@
 import { createHash, generateKeyPairSync, type KeyObject, sign as cryptoSign } from 'node:crypto';
-import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -262,6 +262,25 @@ describe('OIDC SSO config and SSRF validation', () => {
       expect(() => readOidcSecretFile(linkFile)).toThrow(/could not be read/);
     }
     expect(readOidcSecretFile(secretFile)).toBe('oidc-secret-northwind-0001');
+
+    // Kubernetes Secret volume 0440 + ..data/<key> projected symlink is accepted; 0660 rejected.
+    const k8sDir = join(tempDir, 'k8s-oidc');
+    const k8sSnap = join(k8sDir, '..2026_12_19_00_00_00.111111');
+    mkdirSync(k8sSnap, { recursive: true });
+    const k8sLeaf = join(k8sSnap, 'client-secret');
+    writeFileSync(k8sLeaf, 'k8s-oidc-secret-value-0001\n', { mode: 0o440 });
+    chmodSync(k8sLeaf, 0o440);
+    symlinkSync('..2026_12_19_00_00_00.111111', join(k8sDir, '..data'));
+    const k8sMount = join(k8sDir, 'client-secret');
+    symlinkSync('..data/client-secret', k8sMount);
+    expect(readOidcSecretFile(k8sMount)).toBe('k8s-oidc-secret-value-0001');
+
+    const groupWrite = join(tempDir, 'group-write-oidc');
+    writeFileSync(groupWrite, 'oidc-group-write\n', { mode: 0o660 });
+    chmodSync(groupWrite, 0o660);
+    if (process.platform !== 'win32') {
+      expect(() => readOidcSecretFile(groupWrite)).toThrow(/0400/);
+    }
   });
 
   it('enforces HTTPS and blocks SSRF private/loopback/metadata addresses by default', () => {
@@ -630,10 +649,86 @@ describe('OIDC SSO end-to-end HTTP + PostgreSQL flows', () => {
       );
       expect(cb4.status).toBe(302);
       expect(idp.jwksHits).toBeGreaterThan(hitsBeforeRotation);
-      // Confirm Alice was elevated to admin on re-login with admin group.
+      // Confirm Alice was elevated to admin on re-login with admin group, and audit_log recorded it.
       const [aliceRow] = await db<{ role: string }[]>`
         select role from accounts where email = 'alice@northwind.example'::citext`;
       expect(aliceRow?.role).toBe('admin');
+      const roleAudits = await db<{ outcome: string; args: Record<string, unknown> }[]>`
+        select outcome, args from audit_log where capability = 'people.update' order by id asc`;
+      expect(roleAudits).toContainEqual({
+        outcome: 'ok',
+        args: expect.objectContaining({
+          source: 'oidc',
+          from_role: 'member',
+          to_role: 'admin',
+        }) as unknown,
+      });
+
+      // 6. Preserve last active admin on OIDC role sync: demote Morgan (2 admins -> ok), then
+      // attempt to demote Alice (only remaining active admin -> preserved + denied audit row!).
+      const flow5 = await startFlow();
+      idp.setTokenPlan({
+        key: rsaKey2,
+        claims: {
+          iss: idp.issuer,
+          sub: 'oidc-admin-1',
+          aud: 'panoptes-demo-client',
+          iat: nowSec - 5,
+          exp: nowSec + 300,
+          nonce: flow5.nonce,
+          email: 'sec-lead@northwind.example',
+          email_verified: true,
+          groups: ['security-ops'],
+        },
+      });
+      const cb5 = await fetch(
+        `${origin}/auth/oidc/callback?code=auth-code-5&state=${encodeURIComponent(flow5.state)}`,
+        {
+          headers: { cookie: `${OIDC_STATE_COOKIE}=${flow5.stateCookie}` },
+          redirect: 'manual',
+        }
+      );
+      expect(cb5.status).toBe(302);
+      const [morganAfter] = await db<{ role: string }[]>`
+        select role from accounts where email = 'sec-lead@northwind.example'::citext`;
+      expect(morganAfter?.role).toBe('member');
+
+      const flow6 = await startFlow();
+      idp.setTokenPlan({
+        key: rsaKey2,
+        claims: {
+          iss: idp.issuer,
+          sub: 'oidc-user-1',
+          aud: 'panoptes-demo-client',
+          iat: nowSec - 5,
+          exp: nowSec + 300,
+          nonce: flow6.nonce,
+          email: 'alice@northwind.example',
+          email_verified: true,
+          groups: ['engineering'],
+        },
+      });
+      const cb6 = await fetch(
+        `${origin}/auth/oidc/callback?code=auth-code-6&state=${encodeURIComponent(flow6.state)}`,
+        {
+          headers: { cookie: `${OIDC_STATE_COOKIE}=${flow6.stateCookie}` },
+          redirect: 'manual',
+        }
+      );
+      expect(cb6.status).toBe(302);
+      const [aliceStillAdmin] = await db<{ role: string }[]>`
+        select role from accounts where email = 'alice@northwind.example'::citext`;
+      expect(aliceStillAdmin?.role).toBe('admin');
+      const deniedDemotion = await db<{ outcome: string; args: Record<string, unknown> }[]>`
+        select outcome, args from audit_log
+        where capability = 'people.update' and outcome = 'denied'`;
+      expect(deniedDemotion).toContainEqual({
+        outcome: 'denied',
+        args: expect.objectContaining({
+          source: 'oidc',
+          reason: 'preserved_last_admin',
+        }) as unknown,
+      });
     });
   });
 
@@ -808,6 +903,31 @@ describe('OIDC SSO end-to-end HTTP + PostgreSQL flows', () => {
       );
       expect(resDisabled.status).toBe(403);
 
+      // 8. Mismatched azp on single-element aud must be rejected per OIDC Core 3.1.3.7
+      const fAzp = await startFlow();
+      idp.setTokenPlan({
+        key: rsaKey1,
+        claims: {
+          iss: idp.issuer,
+          sub: 'u-azp',
+          aud: 'panoptes-demo-client',
+          azp: 'another-client-id',
+          iat: nowSec - 5,
+          exp: nowSec + 300,
+          nonce: fAzp.nonce,
+          email: 'bob@northwind.example',
+          email_verified: true,
+        },
+      });
+      const resAzp = await fetch(
+        `${origin}/auth/oidc/callback?code=c8&state=${encodeURIComponent(fAzp.state)}`,
+        {
+          headers: { cookie: `${OIDC_STATE_COOKIE}=${fAzp.stateCookie}` },
+          redirect: 'manual',
+        }
+      );
+      expect(resAzp.status).toBe(401);
+
       // Verify audit log recorded fixed reason codes with zero token/claim leakage
       const auditRows = await db<{ args: Record<string, unknown> }[]>`
         select args from audit_log where capability = 'auth.failed' order by id asc`;
@@ -820,6 +940,7 @@ describe('OIDC SSO end-to-end HTTP + PostgreSQL flows', () => {
         'email_unverified',
         'not_allowed',
         'account_disabled',
+        'claim_azp',
       ]);
     });
   });

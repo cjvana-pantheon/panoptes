@@ -2,8 +2,11 @@
 // Enforces zero cloud egress by default (loopback only, optional explicit LAN private RFC1918
 // allowlist, unconditional link-local/metadata SSRF blocking), zero-cost ($0.00) local spend
 // accounting with exact token recording, and strict schema validation.
+import type { LookupAddress } from 'node:dns';
 import { lookup } from 'node:dns/promises';
-import { BlockList, isIP } from 'node:net';
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
+import { BlockList, isIP, type LookupFunction } from 'node:net';
 import {
   MODEL_CALL_TIMEOUT_DEFAULT_MS,
   type ModelCharge,
@@ -91,6 +94,9 @@ for (const [network, prefix] of [
   ['2002::', 16],
   ['3fff::', 20],
   ['5f00::', 16],
+  // AWS IPv6 IMDS (fd00:ec2::254) and EC2 internal ULA block must be blocked before PRIVATE_LAN_V6.
+  ['fd00:ec2::254', 128],
+  ['fd00:ec2::', 32],
   ['fe80::', 10],
   ['fec0::', 10],
   ['ff00::', 8],
@@ -205,33 +211,227 @@ export function validateOllamaEndpointUrl(
   return url.protocol === 'https:' && policy.allowRemoteHttps === true ? url.origin : null;
 }
 
-/** Resolves DNS for a non-IP Ollama hostname and ensures no resolved address is cloud-metadata or disallowed. */
-export async function verifyOllamaResolvedHost(
+/**
+ * Resolves DNS for an Ollama endpoint, verifies every resolved IP against SSRF policy, and
+ * returns the exact validated addresses for DNS-pinned socket connection (preventing TOCTOU
+ * DNS rebinding). Returns null if resolution fails or any address violates policy.
+ */
+export async function resolveAndVerifyOllamaHost(
   endpointOrigin: string,
   policy: OllamaEndpointPolicy = {},
   resolveHost: (hostname: string) => Promise<readonly string[]> = async (hostname) =>
     (await lookup(hostname, { all: true, verbatim: true })).map((entry) => entry.address)
-): Promise<boolean> {
+): Promise<readonly LookupAddress[] | null> {
   const parsed = new URL(endpointOrigin);
   const host = bareHost(parsed);
-  if (isLoopbackHost(host) || isIP(host) !== 0) return true;
+  const literalFamily = isIP(host);
+  if (literalFamily === 4 || literalFamily === 6) {
+    if (isLoopbackHost(host)) {
+      return [{ address: host, family: literalFamily }];
+    }
+    if (isAlwaysBlockedIp(host) || isLoopbackIp(host)) return null;
+    if (isPrivateLanIp(host)) {
+      return policy.allowPrivateHost === true ? [{ address: host, family: literalFamily }] : null;
+    }
+    return parsed.protocol === 'https:' && policy.allowRemoteHttps === true
+      ? [{ address: host, family: literalFamily }]
+      : null;
+  }
+  if (host === 'localhost') {
+    try {
+      const resolved = await resolveHost(host);
+      const loopbackAddrs: LookupAddress[] = [];
+      for (const addr of resolved) {
+        const fam = isIP(addr);
+        if ((fam === 4 || fam === 6) && isLoopbackIp(addr)) {
+          loopbackAddrs.push({ address: addr, family: fam });
+        }
+      }
+      return loopbackAddrs.length > 0 ? loopbackAddrs : [{ address: '127.0.0.1', family: 4 }];
+    } catch {
+      return [{ address: '127.0.0.1', family: 4 }];
+    }
+  }
   let addresses: readonly string[];
   try {
     addresses = await resolveHost(host);
   } catch {
-    return false;
+    return null;
   }
-  if (addresses.length === 0) return false;
+  if (addresses.length === 0) return null;
+  const validated: LookupAddress[] = [];
   for (const addr of addresses) {
-    if (isAlwaysBlockedIp(addr) || isLoopbackIp(addr)) return false;
+    const family = isIP(addr);
+    if ((family !== 4 && family !== 6) || isAlwaysBlockedIp(addr) || isLoopbackIp(addr)) {
+      return null;
+    }
     if (isPrivateLanIp(addr)) {
-      if (policy.allowPrivateHost !== true) return false;
+      if (policy.allowPrivateHost !== true) return null;
+      validated.push({ address: addr, family });
       continue;
     }
     // Non-private public IP resolution requires HTTPS and explicit remote opt-in.
-    if (parsed.protocol !== 'https:' || policy.allowRemoteHttps !== true) return false;
+    if (parsed.protocol !== 'https:' || policy.allowRemoteHttps !== true) return null;
+    validated.push({ address: addr, family });
   }
-  return true;
+  return validated;
+}
+
+/** Resolves DNS for a non-IP Ollama hostname and ensures no resolved address is cloud-metadata or disallowed. */
+export async function verifyOllamaResolvedHost(
+  endpointOrigin: string,
+  policy: OllamaEndpointPolicy = {},
+  resolveHost?: (hostname: string) => Promise<readonly string[]>
+): Promise<boolean> {
+  return (await resolveAndVerifyOllamaHost(endpointOrigin, policy, resolveHost)) !== null;
+}
+
+function pinnedLookup(addresses: readonly LookupAddress[]): LookupFunction {
+  return function lookupPinned(_hostname, options, callback): void {
+    const wantAll = options.all === true;
+    const requestedFamily = typeof options.family === 'number' ? options.family : 0;
+    const chosen =
+      requestedFamily === 4 || requestedFamily === 6
+        ? addresses.filter((entry) => entry.family === requestedFamily)
+        : addresses;
+    if (chosen.length === 0) {
+      const err = Object.assign(new Error('no validated Ollama address available'), {
+        code: 'ENOTFOUND',
+      });
+      if (wantAll) {
+        (callback as (e: NodeJS.ErrnoException | null, a: LookupAddress[]) => void)(err, []);
+      } else {
+        (callback as (e: NodeJS.ErrnoException | null, a: string, f: number) => void)(err, '', 4);
+      }
+      return;
+    }
+    if (wantAll) {
+      (callback as (e: NodeJS.ErrnoException | null, a: LookupAddress[]) => void)(null, [
+        ...chosen,
+      ]);
+      return;
+    }
+    const first = chosen[0]!;
+    (callback as (e: NodeJS.ErrnoException | null, a: string, f: number) => void)(
+      null,
+      first.address,
+      first.family
+    );
+  };
+}
+
+function pinnedOllamaRequest(
+  rawUrl: string,
+  addresses: readonly LookupAddress[],
+  init: {
+    readonly method: 'GET' | 'POST';
+    readonly headers: Readonly<Record<string, string>>;
+    readonly body?: string;
+    readonly signal: AbortSignal;
+    readonly maxBytes: number;
+  }
+): Promise<Response> {
+  const url = new URL(rawUrl);
+  const host = bareHost(url);
+  const isHttps = url.protocol === 'https:';
+  const defaultPort = isHttps ? 443 : 80;
+  const port = url.port !== '' ? Number(url.port) : defaultPort;
+  const bodyBuf = init.body !== undefined ? Buffer.from(init.body, 'utf8') : undefined;
+  const reqHeaders: Record<string, string> = {
+    host: url.host,
+    ...init.headers,
+    ...(bodyBuf !== undefined ? { 'content-length': String(bodyBuf.byteLength) } : {}),
+  };
+
+  return new Promise<Response>((resolvePromise, rejectPromise) => {
+    const onResponse = (res: import('node:http').IncomingMessage) => {
+      const status = res.statusCode ?? 0;
+      const respHeaders = new Headers();
+      for (const [k, v] of Object.entries(res.headers)) {
+        if (typeof v === 'string') respHeaders.append(k, v);
+        else if (Array.isArray(v)) {
+          for (const item of v) respHeaders.append(k, item);
+        }
+      }
+      if (status >= 300 && status < 400) {
+        res.destroy();
+        resolvePromise(new Response(null, { status, headers: respHeaders }));
+        return;
+      }
+      const clHeader = respHeaders.get('content-length');
+      if (clHeader !== null && Number(clHeader) > init.maxBytes) {
+        res.destroy();
+        rejectPromise(new BodyError('too_large'));
+        return;
+      }
+      const chunks: Buffer[] = [];
+      let total = 0;
+      let settled = false;
+      const fail = (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        rejectPromise(err instanceof Error ? err : new Error('Ollama response failed'));
+      };
+      res.on('data', (chunk: Buffer) => {
+        if (settled) return;
+        total += chunk.length;
+        if (total > init.maxBytes) {
+          res.destroy();
+          fail(new BodyError('too_large'));
+          return;
+        }
+        chunks.push(chunk);
+      });
+      res.on('end', () => {
+        if (settled) return;
+        settled = true;
+        const payload = Buffer.concat(chunks);
+        const allowBody = status >= 200 && status !== 204 && status !== 304;
+        resolvePromise(
+          new Response(allowBody ? payload : null, {
+            status: status >= 200 && status <= 599 ? status : 502,
+            headers: respHeaders,
+          })
+        );
+      });
+      res.on('error', fail);
+    };
+
+    const baseOpts = {
+      hostname: host,
+      port,
+      path: `${url.pathname}${url.search}`,
+      method: init.method,
+      headers: reqHeaders,
+      agent: false,
+      lookup: pinnedLookup(addresses),
+      signal: init.signal,
+    };
+
+    const req = isHttps
+      ? httpsRequest(
+          {
+            ...baseOpts,
+            protocol: 'https:',
+            servername: host,
+            rejectUnauthorized: true,
+          },
+          onResponse
+        )
+      : httpRequest(
+          {
+            ...baseOpts,
+            protocol: 'http:',
+          },
+          onResponse
+        );
+
+    req.on('error', (error) => rejectPromise(error));
+    if (bodyBuf !== undefined) {
+      req.write(bodyBuf);
+    }
+    req.end();
+  });
 }
 
 const ollamaChatSchema = z.object({
@@ -270,7 +470,7 @@ export interface OllamaOptions {
 
 export function ollamaProvider(options: OllamaOptions): ModelProvider {
   const { env } = options;
-  const fetcher = options.fetch ?? fetch;
+  const customFetch = options.fetch;
   const readKey = options.resolveKey ?? (() => readProviderKeyFile('ollama', env));
   const policy: OllamaEndpointPolicy = {
     allowPrivateHost: options.policy?.allowPrivateHost ?? env.PANOPTES_OLLAMA_ALLOW_LAN === 'true',
@@ -306,8 +506,8 @@ export function ollamaProvider(options: OllamaOptions): ModelProvider {
 
     const base = resolveBase();
     if (base === null) return unsent(providerError('invalid_setting'));
-    const dnsOk = await verifyOllamaResolvedHost(base, policy, options.resolveHost);
-    if (!dnsOk) return unsent(providerError('invalid_setting'));
+    const pinnedAddresses = await resolveAndVerifyOllamaHost(base, policy, options.resolveHost);
+    if (pinnedAddresses === null) return unsent(providerError('invalid_setting'));
 
     let key: string | null;
     try {
@@ -322,6 +522,7 @@ export function ollamaProvider(options: OllamaOptions): ModelProvider {
     }
 
     const deadline = AbortSignal.timeout(request.timeoutMs ?? MODEL_CALL_TIMEOUT_DEFAULT_MS);
+    const combinedSignal = signal ? AbortSignal.any([deadline, signal]) : deadline;
     const stopped = (status: number | null): ModelOutcome<T> | null =>
       deadline.aborted
         ? unknown('timeout', null)
@@ -333,14 +534,24 @@ export function ollamaProvider(options: OllamaOptions): ModelProvider {
 
     let response: Response;
     try {
-      response = await fetcher(base + '/v1/chat/completions', {
-        method: 'POST',
-        headers,
-        body,
-        redirect: 'manual',
-        signal: signal ? AbortSignal.any([deadline, signal]) : deadline,
-      });
+      response =
+        customFetch !== undefined
+          ? await customFetch(base + '/v1/chat/completions', {
+              method: 'POST',
+              headers,
+              body,
+              redirect: 'manual',
+              signal: combinedSignal,
+            })
+          : await pinnedOllamaRequest(base + '/v1/chat/completions', pinnedAddresses, {
+              method: 'POST',
+              headers,
+              body,
+              signal: combinedSignal,
+              maxBytes: MAX_RESPONSE_BYTES,
+            });
     } catch (error) {
+      if (error instanceof BodyError) return unknown(error.kind, 200);
       return (
         stopped(null) ??
         (neverConnected(error)
@@ -380,10 +591,15 @@ export function ollamaProvider(options: OllamaOptions): ModelProvider {
     }
     const data = parsed.data;
     const rawReturnedModel =
-      typeof data.model === 'string' ? data.model.replace(/:latest$/i, '') : data.model;
+      typeof data.model === 'string'
+        ? data.model.trim().replace(/:[A-Za-z0-9._-]+$/, '')
+        : data.model;
+    const modelUsed =
+      data.model === undefined
+        ? canonicalModel
+        : canonicalizeReturnedModel(rawReturnedModel, 'ollama', canonicalModel);
     const usage: ModelUsage = {
-      modelUsed:
-        canonicalizeReturnedModel(rawReturnedModel, 'ollama', canonicalModel) ?? canonicalModel,
+      modelUsed,
       tokensIn: parseUsageCount(data.usage?.prompt_tokens),
       tokensOut: parseUsageCount(data.usage?.completion_tokens),
       tokensCached: 0,
@@ -408,12 +624,10 @@ export function ollamaProvider(options: OllamaOptions): ModelProvider {
       if (messageTextSize(request.messages) > MAX_REQUEST_BYTES) {
         return { ok: false, refusal: providerError('too_large') };
       }
-      const resolved = resolveVendorModel(
-        'ollama',
-        ['ollama'],
-        profile,
-        options.defaultModel ?? env.PANOPTES_OLLAMA_MODEL ?? OLLAMA_DEFAULT_MODEL
-      );
+      const explicitDefault = options.defaultModel ?? env.PANOPTES_OLLAMA_MODEL;
+      const resolved =
+        resolveVendorModel('ollama', ['ollama'], profile, explicitDefault) ??
+        resolveVendorModel('ollama', ['ollama'], profile, OLLAMA_DEFAULT_MODEL);
       if (resolved === null) {
         return { ok: false, refusal: providerError('no_allowed_model') };
       }
@@ -445,8 +659,8 @@ export function ollamaProvider(options: OllamaOptions): ModelProvider {
     async keyStatus(signal?: AbortSignal): Promise<ModelKeyStatus> {
       const base = resolveBase();
       if (base === null) return { ok: false, error: 'invalid_setting' };
-      const dnsOk = await verifyOllamaResolvedHost(base, policy, options.resolveHost);
-      if (!dnsOk) return { ok: false, error: 'invalid_setting' };
+      const pinnedAddresses = await resolveAndVerifyOllamaHost(base, policy, options.resolveHost);
+      if (pinnedAddresses === null) return { ok: false, error: 'invalid_setting' };
       let key: string | null;
       try {
         key = await readKey();
@@ -458,14 +672,23 @@ export function ollamaProvider(options: OllamaOptions): ModelProvider {
         headers.Authorization = 'Bearer ' + key;
       }
       const deadline = AbortSignal.timeout(KEY_CHECK_TIMEOUT_MS);
+      const combinedSignal = signal ? AbortSignal.any([deadline, signal]) : deadline;
       const stopped = () => deadline.aborted || signal?.aborted === true;
       try {
-        const response = await fetcher(base + '/v1/models', {
-          method: 'GET',
-          headers,
-          redirect: 'manual',
-          signal: signal ? AbortSignal.any([deadline, signal]) : deadline,
-        });
+        const response =
+          customFetch !== undefined
+            ? await customFetch(base + '/v1/models', {
+                method: 'GET',
+                headers,
+                redirect: 'manual',
+                signal: combinedSignal,
+              })
+            : await pinnedOllamaRequest(base + '/v1/models', pinnedAddresses, {
+                method: 'GET',
+                headers,
+                signal: combinedSignal,
+                maxBytes: MAX_ERROR_BYTES * 8,
+              });
         if (response.status !== 200) {
           await response.body?.cancel().catch(() => undefined);
           const kind = statusToProviderError(response.status);

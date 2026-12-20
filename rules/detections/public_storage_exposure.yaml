@@ -1,10 +1,10 @@
 key: 'public_storage_exposure'
 title: 'Public cloud storage exposure'
-description: 'A successful configuration change or share event targeted a cloud storage bucket or container.'
+description: 'A successful public or external share event targeted a cloud storage bucket or container.'
 severity: 'high'
 events:
   {
-    'actions': ['cloud_config_changed', 'share_created'],
+    'actions': ['share_created'],
     'where':
       [
         { 'field': 'outcome', 'equals': 'success' },
@@ -26,7 +26,7 @@ tests:
         [
           {
             'at': '0s',
-            'action': 'cloud_config_changed',
+            'action': 'share_created',
             'outcome': 'success',
             'actor': { 'kind': 'user', 'id': 'infra-user' },
             'target': { 'kind': 'storage_bucket', 'id': 'acme-ledger-archive' },
@@ -40,14 +40,14 @@ tests:
         [
           {
             'at': '0s',
-            'action': 'cloud_config_changed',
+            'action': 'share_created',
             'outcome': 'success',
             'actor': { 'kind': 'user', 'id': 'infra-user' },
             'target': { 'kind': 'vm_instance', 'id': 'i-0123456789abcdef0' },
           },
           {
             'at': '1m',
-            'action': 'cloud_config_changed',
+            'action': 'share_created',
             'outcome': 'denied',
             'actor': { 'kind': 'user', 'id': 'infra-user' },
             'target': { 'kind': 'storage_bucket', 'id': 'acme-ledger-archive' },

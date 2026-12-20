@@ -19,7 +19,14 @@ import {
   type CloudflareAccess,
 } from './cloudflare-access.js';
 import type { OidcRefusal } from './oidc.js';
-import { GATEWAY_REFUSALS, type AccessGateway, type GatewayRefusal } from './trusted-proxy.js';
+import {
+  GATEWAY_REFUSALS,
+  type AccessGateway,
+  type CidrEntry,
+  type GatewayRefusal,
+  isIpInCidrAllowlist,
+  parseCidrAllowlist,
+} from './trusted-proxy.js';
 import { cookieName, accountFor } from './session.js';
 import { requireJson } from './request.js';
 
@@ -31,8 +38,11 @@ export interface AccessOptions {
   cloudflare?: CloudflareAccess | undefined;
   gateway?: AccessGateway | undefined;
   trustedAddressHeader?: string | undefined;
+  trustedProxyCidrs?: readonly CidrEntry[] | undefined;
   env?: Readonly<Record<string, string | undefined>> | undefined;
 }
+
+const LOOPBACK_PEER_CIDRS = parseCidrAllowlist('127.0.0.0/8,::1', 'loopback');
 
 // The verifier is injected. Accept only a listed code from it, whatever it returns.
 const refusals = new Set<unknown>(ACCESS_REFUSALS);
@@ -68,6 +78,7 @@ export class Access {
   readonly #refused = new WeakMap<Context, AccessRefusal | GatewayRefusal>();
   readonly #salt = randomBytes(32);
   readonly #allowedBrowserOrigins: ReadonlySet<string>;
+  readonly #trustedProxyCidrs: readonly CidrEntry[];
   readonly options: AccessOptions;
   constructor(options: AccessOptions) {
     this.options = options;
@@ -75,23 +86,54 @@ export class Access {
       options.publicOrigin,
       ...(options.allowedBrowserOrigins ?? []),
     ]);
+    this.#trustedProxyCidrs =
+      options.gateway?.trustedProxyCidrs ?? options.trustedProxyCidrs ?? LOOPBACK_PEER_CIDRS;
   }
 
   hasAccessGateway(): boolean {
     return Boolean(this.options.cloudflare || this.options.gateway);
   }
 
+  isAllowedBrowserOrigin(origin: string): boolean {
+    return this.#allowedBrowserOrigins.has(origin);
+  }
+
   // Keep request logs free of addresses. Even the local audit uses only a process-local tag.
   peer(c: Context) {
+    let remoteAddress: string | undefined;
+    try {
+      remoteAddress = getConnInfo(c).remote.address;
+    } catch {
+      remoteAddress = undefined;
+    }
     const header = this.options.trustedAddressHeader;
-    const fromProxy = header ? c.req.header(header) : undefined;
-    let address = fromProxy && isIP(fromProxy) ? fromProxy : '';
-    if (!address) {
-      try {
-        address = getConnInfo(c).remote.address ?? 'unknown';
-      } catch {
-        address = 'unknown';
+    let address = '';
+    if (
+      header &&
+      remoteAddress !== undefined &&
+      isIpInCidrAllowlist(remoteAddress, this.#trustedProxyCidrs)
+    ) {
+      const fromProxy = c.req.header(header);
+      if (fromProxy) {
+        if (header === 'x-forwarded-for') {
+          // Walk right-to-left skipping trusted proxy hops so client-injected left entries cannot spoof rate limits.
+          const parts = fromProxy.split(',').map((entry) => entry.trim());
+          for (let i = parts.length - 1; i >= 0; i -= 1) {
+            const candidate = parts[i]!;
+            if (!isIP(candidate)) break;
+            if (!isIpInCidrAllowlist(candidate, this.#trustedProxyCidrs)) {
+              address = candidate;
+              break;
+            }
+          }
+        } else {
+          const trimmed = fromProxy.trim();
+          if (isIP(trimmed)) address = trimmed;
+        }
       }
+    }
+    if (!address) {
+      address = remoteAddress ?? 'unknown';
     }
     return createHmac('sha256', this.#salt)
       .update(address.replace(/^::ffff:/i, ''))
