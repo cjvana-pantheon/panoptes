@@ -92,7 +92,7 @@ function RunHeader({ run: r }: { run: Run }) {
       </h3>
       <div className="investigation-run-state">
         <StatusPill tone={r.runner_kind === 'model_provider' ? 'go' : 'neutral'}>
-          {r.runner_kind === 'model_provider' ? 'Server model' : 'Local Codex'}
+          {r.runner_kind === 'model_provider' ? 'Server AI' : 'Local runner'}
         </StatusPill>
         {r.model_call_id ? (
           <span className="font-mono text-xs text-muted">call {shortId(r.model_call_id)}</span>
@@ -315,7 +315,7 @@ export function InvestigationsScreen(): ReactNode {
                 <h3>No investigations yet</h3>
                 <p>
                   {data.queued
-                    ? 'Queued cases need an enabled connection with available plan usage.'
+                    ? 'Queued cases need an enabled server model provider or paired local runner.'
                     : 'New cases enter the queue automatically. You can also request a review from an open case.'}
                 </p>
                 <Link to="/cases">
@@ -441,10 +441,10 @@ export function RequestReview({
   return (
     <div className="investigation-request">
       <p>
-        A new request sets aside drafts awaiting review for this case. A team member’s enabled
-        ChatGPT connection can send OpenAI selected case details, linked activity, services, actors,
-        timeline entries, human notes and signed conclusions. Check for private details first.
-        Redaction can miss them.
+        A new request sets aside drafts awaiting review for this case. An enabled server model
+        provider or paired local AI runner can send selected case details, linked activity,
+        services, actors, timeline entries, human notes and signed conclusions to the configured AI
+        provider. Check for private details first. Redaction can miss them.
       </p>
       <div>
         <Button busy={busy} onClick={() => void request()}>

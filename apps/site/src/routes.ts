@@ -156,11 +156,12 @@ const aliases: Record<string, string> = {
   providers:
     'github stripe netlify supabase cloudflare feeds dependabot dependency alerts aws gcp azure gitlab vercel okta auth0 google workspace sentry datadog sinks discord slack pagerduty linear jira webhook',
   models:
-    'openrouter anthropic openai gemini ollama ai budget spend auto pinned cap ledger zdr local',
+    'openrouter anthropic claude openai gemini ollama ai budget spend auto pinned cap ledger zdr local provider drafts',
   'threat-model':
     'mitre attack detection coverage matrix blind spots stride purple team tabletop ctem blast radius llm mcp guardrails',
   cases: 'incidents timeline',
-  investigations: 'codex chatgpt drafts usage limits',
+  investigations:
+    'codex chatgpt claude anthropic openrouter openai gemini ollama drafts usage limits provider',
   tokens: 'credentials permissions',
   people: 'users accounts sign in',
   events: 'search filters saved views',

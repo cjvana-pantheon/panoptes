@@ -114,7 +114,7 @@ const test = base.extend<{ mode: Mode; install: Install }>({
 });
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
-const panel = (page: Page) => page.getByRole('region', { name: 'My Codex usage' });
+const panel = (page: Page) => page.getByRole('region', { name: 'My draft usage' });
 const prompt = (page: Page) => page.getByRole('dialog', { name: 'Sign in with ChatGPT' });
 const welcome = (page: Page) =>
   page.getByRole('dialog', { name: 'Your ChatGPT plan is connected' });
@@ -163,7 +163,7 @@ test('open ChatGPT explicitly, resume after reload and keep personal limits and 
   await expect(panel(page)).toContainText('No ChatGPT plan connected');
   await expect(panel(page)).toContainText('related services, actors and signals');
   await expect(panel(page)).toContainText('excludes unrelated records');
-  const cli = page.getByText('Use a local Codex CLI instead');
+  const cli = page.getByText('Pair a local AI runner instead');
   await cli.click();
   await expect(page.getByText(/pnpm investigator --connect/)).toBeVisible();
   await cli.click();
@@ -355,7 +355,7 @@ test('keep a new CLI request pending until the active profile signs out explicit
   await button(page, 'Sign out of ChatGPT').click();
   await button(page, 'Confirm sign out').click();
   await expect(compare).toBeEnabled();
-  await expect(start(page)).toBeDisabled();
+  await expect(button(page, 'Confirm pairing')).toBeDisabled();
   expect(install.setup.logouts).toBe(1);
   await button(page, 'Cancel pairing').click();
   await expect(compare).toHaveCount(0);
@@ -431,7 +431,7 @@ test('keep a paired computer through cancellation, denial and expiry, then repla
 }) => {
   await pairFixture(install.db, install.account, new Date());
   await visit(page, install);
-  const paired = panel(page).getByText('Codex CLI', { exact: true });
+  const paired = panel(page).getByText('Local runner', { exact: true });
   await expect(paired).toBeVisible();
   await follow(page, 'Manage usage');
   await expect(panel(page)).toContainText('Your computer stays paired until sign-in succeeds');
@@ -977,7 +977,7 @@ for (const phase of ['request', 'response', 'interrupted response'] as const) {
         await expect(panel(other)).toContainText('No ChatGPT plan connected');
         await expect(panel(other)).not.toContainText('80% remaining');
         await expect(panel(other)).not.toContainText('Usage could not refresh');
-        await expect(panel(other).getByText('Codex CLI', { exact: true })).toHaveCount(0);
+        await expect(panel(other).getByText('Local runner', { exact: true })).toHaveCount(0);
         await expect(button(other, 'Disconnect')).toHaveCount(0);
         await expect(button(other, 'Sign out of ChatGPT')).toHaveCount(0);
         expect(requests).toBe(phase === 'request' ? 1 : phase === 'response' ? 2 : 3);
@@ -1272,7 +1272,7 @@ test('distinguish a missing reserve from an explicit zero after saving managed l
   await expect(panel(page).getByText('Your usage limits were saved.', { exact: true })).toHaveCount(
     1
   );
-  const privacy = panel(page).getByText('What OpenAI receives', { exact: true });
+  const privacy = panel(page).getByText('What your AI provider receives', { exact: true });
   await expect(privacy).toHaveCount(1);
   await expect(privacy).toBeVisible();
   await expect(panel(page)).toContainText('Your usage limit or reserve');
@@ -1411,7 +1411,7 @@ test('show an unavailable reserve after a failed check of collapsed settings', a
   install,
 }) => {
   await connected(page, install);
-  const disclosure = panel(page).getByText('What OpenAI receives', { exact: true });
+  const disclosure = panel(page).getByText('What your AI provider receives', { exact: true });
   await button(page, 'Hide settings').click();
   await expect(disclosure).toBeHidden();
   await page.route(usageRead, (route) => route.abort(), { times: 1 });
@@ -1540,7 +1540,7 @@ for (const replacement of [false, true]) {
         const inspections = install.setup.inspections;
         release.resolve();
         await expect(panel(page)).toContainText('Usage could not refresh', { timeout: 15000 });
-        await expect(panel(page).getByText('Codex CLI', { exact: true })).toHaveCount(0);
+        await expect(panel(page).getByText('Local runner', { exact: true })).toHaveCount(0);
         await expect(button(page, 'Disconnect')).toHaveCount(0);
         await expect(button(page, 'Pause drafts')).toHaveCount(0);
         await expect(attempts(page)).toHaveCount(0);

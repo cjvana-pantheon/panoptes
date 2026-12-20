@@ -776,7 +776,7 @@ function Shell({
             className={accountAction}
           >
             <Gauge size={18} className="shrink-0 text-muted" aria-hidden="true" />
-            My Codex usage
+            My draft usage
             <CaretRight className="ml-auto shrink-0 text-muted" size={14} aria-hidden="true" />
           </Link>
           <button

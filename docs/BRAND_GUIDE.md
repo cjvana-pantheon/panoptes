@@ -74,14 +74,14 @@ On setup, sign-in, and operational pages, replace marketing headlines with the e
 
 Words carry real operational risk in an incident case, a release gate, or a security README. Whenever coverage is partial or an engine is disabled, put that limit in the same sentence as the summary.
 
-| Claim to avoid               | Publishable Panoptes wording                                                                         | What to verify                                                           |
-| ---------------------------- | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| "100% secure and covered."   | "4 watched branches completed inventory and code scans."                                             | Count distinct branches and state the UTC timestamp.                     |
-| "100% compliant with SOC 2." | "24 of 26 mapped SOC 2 controls passed automated evidence checks; 2 require manual review."          | Cite framework version, automated vs manual controls, and UTC timestamp. |
-| "Safe to deploy."            | "Commit 8ba036c passed policy version 3 with 0 blocking findings."                                   | Confirm full SHA, policy version, and required receipts.                 |
-| "No vulnerabilities found."  | "0 findings in this completed scan. 2 engines were off."                                             | Distinguish clean scan results from disabled or failed engines.          |
-| "AI resolved the incident."  | "Investigation draft ready for review. Verdict: needs more data."                                    | Only a signed-in person closes a case or accepts a conclusion.           |
-| "Zero data ever leaves."     | "All engines and models start off. Enabling OpenRouter sends redacted case evidence under your cap." | Enumerate every enabled outbound connection honestly.                    |
+| Claim to avoid               | Publishable Panoptes wording                                                                                         | What to verify                                                           |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| "100% secure and covered."   | "4 watched branches completed inventory and code scans."                                                             | Count distinct branches and state the UTC timestamp.                     |
+| "100% compliant with SOC 2." | "24 of 26 mapped SOC 2 controls passed automated evidence checks; 2 require manual review."                          | Cite framework version, automated vs manual controls, and UTC timestamp. |
+| "Safe to deploy."            | "Commit 8ba036c passed policy version 3 with 0 blocking findings."                                                   | Confirm full SHA, policy version, and required receipts.                 |
+| "No vulnerabilities found."  | "0 findings in this completed scan. 2 engines were off."                                                             | Distinguish clean scan results from disabled or failed engines.          |
+| "AI resolved the incident."  | "Investigation draft ready for review. Verdict: needs more data."                                                    | Only a signed-in person closes a case or accepts a conclusion.           |
+| "Zero data ever leaves."     | "All engines and models start off. Enabling an external model provider sends redacted case evidence under your cap." | Enumerate every enabled outbound connection honestly.                    |
 
 Never use fear, uncertainty, and doubt (FUD), superlatives ("unhackable", "military-grade", "next-gen"), unverified certifications, or competitor attacks. Link every consequential statement to its receipt, policy, or boundary document.
 

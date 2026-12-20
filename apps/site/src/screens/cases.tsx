@@ -605,9 +605,7 @@ function CaseInvestigatorMeta({
             <li key={run.id} className="flex flex-col gap-1 py-2 first:pt-1 last:pb-0">
               <div className="flex flex-wrap items-center gap-2">
                 <StatusPill tone={run.runner_kind === 'model_provider' ? 'go' : 'neutral'}>
-                  {run.runner_kind === 'model_provider'
-                    ? 'Server draft (model_provider)'
-                    : 'Local draft (codex)'}
+                  {run.runner_kind === 'model_provider' ? 'Server AI' : 'Local runner'}
                 </StatusPill>
                 <span className="text-muted">{label(run.outcome)}</span>
                 {run.model_call_id ? (

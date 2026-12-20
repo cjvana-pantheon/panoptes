@@ -127,7 +127,9 @@ test('Access keeps a deep link and one session, and team changes never issue lin
     ['Restore access', 'Make member'],
   ] as const) {
     await button(page, action).click();
-    await expect(dialog).toContainText('Cloudflare Access');
+    await expect(dialog).toContainText(
+      action === 'Restore access' ? 'Cloudflare Access' : 'external access gateway policy'
+    );
     await expect(dialog).not.toContainText('sign-in link');
     await button(page, 'Confirm').click();
     await expect(button(page, next)).toBeVisible();

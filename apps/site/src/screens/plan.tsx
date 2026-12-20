@@ -348,9 +348,7 @@ export function PlanPanel({
             ? enabled && !s.problem
               ? 'Using ChatGPT plan'
               : 'ChatGPT plan connected'
-            : paired
-              ? 'Switch to ChatGPT'
-              : 'Use your ChatGPT plan'}
+            : 'ChatGPT Codex (optional)'}
         </h3>
         <Manage />
       </div>
@@ -423,7 +421,9 @@ export function PlanPanel({
         </>
       ) : (
         <p className="text-muted">
-          Codex uses your ChatGPT allowance for drafts. Sign in only on a trusted installation.
+          Optional direct sign-in for ChatGPT Codex plans. You can also configure OpenRouter,
+          Anthropic, OpenAI, Google Gemini, or local Ollama in Model providers or pair a local
+          runner. Sign in only on a trusted installation.
           {paired
             ? ' Your computer stays paired until sign-in succeeds.'
             : ' This desk keeps its own Codex profile.'}{' '}

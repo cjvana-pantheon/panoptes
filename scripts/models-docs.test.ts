@@ -51,27 +51,27 @@ it('documents the default caps, the fixed endpoint and the Auto caveat with its 
   expect(guide).toContain('(https://openrouter.ai/docs/guides/routing/routers/auto-router)');
 });
 
-it('keeps the personal plan rule and adds the installation key beside it', () => {
+it('keeps workstation runner and installation model credentials separate', () => {
   for (const [path, kept, added] of [
     [
       'AGENTS.md',
-      'Keep personal plan credentials with the local Codex client.',
+      "Keep personal workstation runner credentials (API keys, local Ollama, or optional ChatGPT Codex sign-in) on the operator's workstation.",
       'is an installation credential held in a server-side secret file and is off by default',
     ],
     [
       'docs/investigations.md',
-      'Neither path needs an OpenAI API key.',
-      'is a separate installation credential, off by default, and personal Codex drafts never use it',
+      'No ChatGPT Codex account is required.',
+      'Server-side model keys are separate installation credentials, off by default, and personal workstation runners never use them.',
     ],
     [
       'docs/shared-access.md',
-      'Personal plan access stays on the paired computer.',
-      'is an installation credential held in a server-side secret file, off by default',
+      'Personal runner credentials stay on the paired computer.',
+      'credentials live in `0400` secret files or the AES-256-GCM encrypted vault, start off by default, and belong to no person',
     ],
     [
       'docs/configuration.md',
-      'There is no API key setting for account-based [case drafts](./investigations.md).',
-      'The only model credential the installation accepts is the optional OpenRouter key file',
+      'keep their credentials on the operator',
+      'Panoptes supports all 5 providers (**OpenRouter**, **Anthropic**, **OpenAI**, **Google Gemini**, and **local Ollama**).',
     ],
   ] as const) {
     const text = read(path);

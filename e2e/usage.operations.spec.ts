@@ -56,7 +56,7 @@ test('open usage sharing from the account menu and dismiss it by keyboard, point
   await expect(title(page, 'Rundown')).toBeVisible();
   await account(page).focus();
   await page.keyboard.press('Enter');
-  const plan = page.getByRole('link', { name: 'My Codex usage' });
+  const plan = page.getByRole('link', { name: 'My draft usage' });
   await expect(plan).toBeFocused();
   await page.keyboard.press('Tab');
   await expect(disclosure(page)).toBeFocused();

@@ -168,7 +168,7 @@ test('filter, recover from zero results, use keyboard shortcuts and manage a con
   await page.getByRole('button', { name: /^Account menu for / }).click();
   await button(page, 'Close').click();
   await page.getByRole('button', { name: /^Account menu for / }).click();
-  await page.getByRole('link', { name: 'My Codex usage' }).click();
+  await page.getByRole('link', { name: 'My draft usage' }).click();
   await expect(button(page, 'Hide settings')).toBeVisible();
   await expect(page.getByLabel('Draft attempts per 24 hours')).toBeVisible();
   await fits(page);

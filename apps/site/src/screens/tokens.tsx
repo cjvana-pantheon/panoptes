@@ -72,8 +72,8 @@ export function TokensScreen(): ReactNode {
         </div>
       </ScreenHeader>
       <p className="max-w-3xl text-sm leading-6 text-muted">
-        Use a separate token for each CI job or OpenTelemetry service. Pair a personal Codex runner
-        in Investigations.
+        Use a separate token for each CI job or OpenTelemetry service. Pair a personal AI draft
+        runner in Investigations.
       </p>
       <TableFrame layout="tokens" label="API tokens">
         <thead role="rowgroup">

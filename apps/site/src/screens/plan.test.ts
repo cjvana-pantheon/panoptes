@@ -4,6 +4,11 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { emptyPlan, planStatus, type PlanStatus } from '@panoptes/core/chatgpt';
 import { createApi } from '../api.js';
 import { captureComputer, forgetComputer, pendingComputer } from '../connection.js';
+import {
+  PERSONAL_DRAFT_PROVIDERS,
+  buildInvestigatorCommand,
+  isValidDraftModelInput,
+} from './personal-usage.js';
 import { PlanPanel } from './plan.js';
 
 const attempt = '8cbd1051-a62b-4c3b-9ddc-c6db4a5d0c31';
@@ -50,9 +55,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('renders no direct action on an installation without Codex and one sign-in on an available one', () => {
+it('renders no direct action on an installation without Codex and one optional sign-in on an available one', () => {
   expect(markup(emptyPlan)).toBe('');
   expect(markup(null)).toContain('Checking Codex sign-in');
+  expect(markup(local)).toContain('ChatGPT Codex (optional)');
   expect(markup(local)).toContain('Sign in with ChatGPT');
   expect(markup(local, false, true)).toContain('Save or discard');
   expect(markup(connected)).not.toContain('Sign in with ChatGPT');
@@ -177,4 +183,36 @@ it('accepts only an explicit local CLI pairing and clears it on cancellation or 
     captureComputer('/investigations', value);
     expect(pendingComputer()).toBeNull();
   }
+});
+
+it('builds provider-agnostic local investigator commands across all 6 providers and rejects unsafe model characters', () => {
+  expect(PERSONAL_DRAFT_PROVIDERS.map((p) => p.id)).toEqual([
+    'openrouter',
+    'anthropic',
+    'openai',
+    'gemini',
+    'ollama',
+    'codex',
+  ]);
+  const env = 'PANOPTES_INVESTIGATOR_ORIGIN=http://127.0.0.1:58080';
+  expect(buildInvestigatorCommand(env, '--connect', 'openrouter')).toBe(
+    env + ' pnpm investigator --connect --provider openrouter'
+  );
+  expect(
+    buildInvestigatorCommand(env, '--connect', 'anthropic', 'anthropic/claude-sonnet-5.5')
+  ).toBe(
+    env + ' pnpm investigator --connect --provider anthropic --model anthropic/claude-sonnet-5.5'
+  );
+  expect(buildInvestigatorCommand(env, '--watch', 'ollama', 'llama3.2')).toBe(
+    env + ' pnpm investigator --watch --provider ollama --model llama3.2'
+  );
+  expect(buildInvestigatorCommand(env, '--connect', 'codex', 'ignored-model')).toBe(
+    env + ' pnpm investigator --connect --provider codex'
+  );
+  // Shell metacharacters are rejected and never interpolated into the copyable command.
+  expect(isValidDraftModelInput('anthropic/claude-sonnet-5.5')).toBe(true);
+  expect(isValidDraftModelInput('model; rm -rf /')).toBe(false);
+  expect(buildInvestigatorCommand(env, '--connect', 'openai', 'gpt-6; whoami')).toBe(
+    env + ' pnpm investigator --connect --provider openai'
+  );
 });

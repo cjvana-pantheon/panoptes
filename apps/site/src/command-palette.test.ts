@@ -119,6 +119,19 @@ describe('Command palette fuzzy and substring route filtering', () => {
 
     expect(slugs('ChatGPT')).toEqual(['investigations']);
     expect(slugs('codex')).toEqual(['investigations']);
+    for (const term of [
+      'claude',
+      'anthropic',
+      'openrouter',
+      'openai',
+      'gemini',
+      'ollama',
+      'drafts',
+      'provider',
+    ]) {
+      expect(slugs(term)).toContain('investigations');
+      expect(slugs(term)).toContain('models');
+    }
     expect(slugs('Dependabot')).toEqual(['providers']);
     expect(slugs('dependency alerts')).toEqual(['providers']);
     expect(slugs('Alerts')).toEqual(['alerts']);

@@ -107,7 +107,7 @@ test('explain the team queue to a member before enabling personal usage', async 
 }) => {
   await desk.owner`update accounts set role='member' where id=${desk.accountId}`;
   await page.goto(desk.origin + '/investigations');
-  const panel = page.getByRole('region', { name: 'My Codex usage' });
+  const panel = page.getByRole('region', { name: 'My draft usage' });
   const control = (name: string) => panel.getByRole('button', { name, exact: true });
   const notice = panel.getByText(/your allowance for any eligible case in the team queue/);
   const enable = control('Enable drafts');

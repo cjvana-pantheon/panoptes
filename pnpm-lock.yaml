@@ -145,6 +145,9 @@ importers:
       '@panoptes/db':
         specifier: workspace:*
         version: link:packages/db
+      '@panoptes/models':
+        specifier: workspace:*
+        version: link:packages/models
       '@playwright/test':
         specifier: 1.66.0
         version: 1.66.0

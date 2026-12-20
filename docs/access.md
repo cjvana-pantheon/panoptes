@@ -2,7 +2,7 @@
 
 [Operator guides](./README.md) / Access and permissions
 
-Use **Team access** for a person and **API tokens** for a job. A desk account belongs to one installation of Panoptes. An identity imported from an application has no sign-in rights here. Connecting ChatGPT is optional and separate from signing in.
+Use **Team access** for a person and **API tokens** for a job. A desk account belongs to one installation of Panoptes. An identity imported from an application has no sign-in rights here. Connecting an AI draft provider or optional ChatGPT Codex is separate from signing in.
 
 ## Choose a role
 
@@ -22,7 +22,7 @@ Start with **Member** for someone who reviews reports and handles tickets. Membe
 
 A member session has `read`, `triage` and `run`. An administrator session has `admin`, which includes the other scopes. Individual operations can also require a specific owner, a current revision or a separate reviewer. A service or control assignment leaves the account role unchanged.
 
-Before choosing **Enable drafts**, review your [personal Codex limits](investigations.md#set-usage-limits). Your allowance can cover any eligible case in the team queue, including requests from teammates.
+Before choosing **Enable drafts**, review your [personal draft limits](investigations.md#set-usage-limits). Your connected runner can cover any eligible case in the team queue, including requests from teammates.
 
 ## Page access
 
@@ -72,7 +72,7 @@ If Tab skips buttons in Safari on your Mac, use **Option-Tab** to reach them.
 
 On an installation configured with [OIDC single sign-on](oidc-sso.md), approved users sign in with **Sign in with `<label>`** on `/signin`, subject to the configured domain/email allowlists and optional admin group mapping. Suspended accounts remain blocked even with a valid IdP assertion.
 
-On a [shared desk](shared-access.md), confirm that the person controls the approved email address. Add an account in **Team access**. Have the operator update the exact address list at the origin and the Cloudflare policy. Both checks and an active desk account are required. The application exchange uses the verified identity. Creating an account sends no email.
+On a [shared desk](shared-access.md) behind any supported [external access gateway](access-gateways.md) (Tailscale Serve, Authelia, Authentik, oauth2-proxy, Pomerium, Google Cloud IAP, AWS ALB, custom proxy/JWKS, or Cloudflare Access), confirm that the person controls the approved email address. Add an account in **Team access**. Have the operator update the exact address or domain allowlist at the origin and on the gateway policy. Both checks and an active desk account are required. The application exchange uses the verified identity. Creating an account sends no email.
 
 ### On a local desk
 
@@ -87,7 +87,7 @@ If copying fails, allow clipboard access on a secure origin or localhost. For a 
 
 ### Change or remove access
 
-On a shared desk, each change below invalidates earlier application assertions. Cloudflare can issue another assertion from an active session. To require the person to authenticate again, revoke their Access sessions as well. The link instructions in the table apply only to local installations. When removing access, suspend the account, remove both allowlist entries and revoke the person's Access sessions. Check [the handoff](shared-access.md#change-access) before closing the request.
+On a shared desk behind an external access gateway, each change below invalidates earlier desk sessions and assertions. Gateways can still issue another assertion from an active upstream session, so revoke the person's upstream gateway or IdP sessions separately when removing access. The link instructions in the table apply only to local installations. When removing access, suspend the account, remove both allowlist entries and revoke upstream gateway sessions. Check [the handoff](shared-access.md#change-access) before closing the request.
 
 Another administrator manages your row. Before changing another person's access, check **Sessions** and **Tokens** and identify jobs that rely on those tokens. These counts include current sessions and unexpired, unrevoked tokens.
 
@@ -141,6 +141,6 @@ Open **Audit log**. Start with **Actor** set to **Anyone** and **Outcome** set t
 | When did a session start or end through sign-out? | `auth.signin` or `auth.signout`                    |
 | Was authentication refused or rate limited?       | `auth.failed` or `auth.rate_limited`               |
 
-Check **Time**, **Actor**, **Outcome**, **Target** and **Arguments** together. **Ok** means the recorded operation succeeded. **Denied** indicates an access refusal. **Error** includes invalid input and conflicts. Arguments can be redacted or shortened. Treat the remaining details as private. On a shared desk, an `auth.failed` entry for a refused Access assertion has a `reason` with one fixed [code](shared-access.md#find-why-access-was-refused).
+Check **Time**, **Actor**, **Outcome**, **Target** and **Arguments** together. **Ok** means the recorded operation succeeded. **Denied** indicates an access refusal. **Error** includes invalid input and conflicts. Arguments can be redacted or shortened. Treat the remaining details as private. On a shared desk, an `auth.failed` entry for a refused gateway assertion has a `reason` with one fixed code ([shared desk refusal codes](shared-access.md#find-why-access-was-refused) and [gateway refusal codes](access-gateways.md#troubleshooting-gateway-refusals)).
 
 If an entry seems missing, reset **Capability** to **Any capability** and use **Anyone**. **Only me** filters to your account ID. Token calls use a separate actor and authentication failures can appear under **The platform**. Choose **Refresh** if the operation list failed to load. Use **Next page** for older entries. The log includes audited writes, refused and failed operations and authentication events. Routine successful reads stay out of the log.

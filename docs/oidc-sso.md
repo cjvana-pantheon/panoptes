@@ -16,7 +16,7 @@ https://<your-panoptes-origin>/auth/oidc/callback
 
 ## Configuration settings
 
-All `PANOPTES_OIDC_*` variables apply to the API service only. Leave all of them blank or unset to keep OIDC disabled. OIDC SSO cannot be enabled at the same time as [Cloudflare Access](./shared-access.md).
+All `PANOPTES_OIDC_*` variables apply to the API service only. Leave all of them blank or unset to keep OIDC disabled. OIDC SSO cannot be enabled at the same time as any other external access gateway ([Cloudflare Access](./shared-access.md), [Trusted Proxy, or Gateway JWT](./access-gateways.md)).
 
 | Setting                            | Required   | Accepted input and security boundary                                                                                                                                                      |
 | ---------------------------------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

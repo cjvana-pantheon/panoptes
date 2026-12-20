@@ -2,19 +2,19 @@
 
 [Documentation](./README.md) / [Configuration](./configuration.md) / [Agent guide](./agents.md)
 
-The installation can call language models through [OpenRouter](https://openrouter.ai) with its own key and a spending cap that the desk enforces. This is off by default. When enabled by an administrator with a key supplied either through a mounted secret file or encrypted UI storage in **Settings -> Models & budget**, three features use this provider through the spend ledger:
+The installation can call language models across **5 supported providers** -- **[OpenRouter](https://openrouter.ai)**, **Anthropic** (direct Claude API), **OpenAI** (direct API with `store: false`), **Google Gemini** (direct API), and **local/self-hosted Ollama** (zero cloud egress, no API key required) -- with hard daily and monthly spending caps enforced by the desk. Model use is **off by default**. When enabled by an administrator with a provider configured either through a `0400` mounted secret file (`PANOPTES_OPENROUTER_KEY_FILE`, `PANOPTES_ANTHROPIC_KEY_FILE`, `PANOPTES_OPENAI_KEY_FILE`, `PANOPTES_GEMINI_KEY_FILE`, `PANOPTES_OLLAMA_BASE_URL` / optional `PANOPTES_OLLAMA_KEY_FILE`) or encrypted UI storage in **Settings -> Models & budget**, three features use the active provider through the spend ledger:
 
 - **Server-side case investigations** (`investigation` profile, pinned with a fallback list by default): the worker drafts read-only assessments for queued open cases. Human analysts still review and decide every draft through [Investigations](./investigations.md#server-side-drafts).
 - **Plain-language security search** (`search` profile, Auto router with allow-list by default): signed-in users ask a question with `search.ask` and read grounded results with `search.get`. The model receives only closed desk vocabulary metadata and the redacted question, never secrets or case bodies, and returns a strictly validated filter plan (never raw SQL). When model use is off, unconfigured, held or over budget, `search.ask` degrades immediately to a deterministic keyword fallback without calling any model.
 - **Deep security audits** (`audit_review` profile, pinned by default): optional administrator-launched [deep security audits](./deep-audit.md) run budgeted, source-redacted unit and PR diff reviews when both `model_settings.enabled` and `PANOPTES_SCANNER_DEEP_AUDIT_ENABLED` are turned on.
 
-This path is separate from [personal Codex case drafts](./investigations.md). Personal Codex drafts run under a person's own ChatGPT sign-in and never use the installation key described here.
+This server-side path is separate from [personal workstation draft runners](./investigations.md) (`pnpm investigator --provider <openrouter|anthropic|openai|gemini|ollama|codex>`) and optional direct ChatGPT Codex sign-in. Personal workstation runners use the operator's own credentials and never read the installation credentials described here.
 
 ## What leaves the installation
 
-Nothing leaves until an administrator turned model use on and the service can read a key file. Neither is true after setup. From then on the worker asks OpenRouter about the key every 15 minutes, as described below, and a model request leaves only when an enabled feature (server investigations, plain-language search, or an administrator-launched [deep audit](./deep-audit.md)) asks for a call.
+Nothing leaves until an administrator turns model use on and configures a provider (key file, encrypted UI key, or local Ollama endpoint). Neither is true after setup. When **local Ollama** is selected on loopback (`http://127.0.0.1:11434`), zero cloud egress occurs. When a cloud provider is active, the worker checks key status every 15 minutes and sends model requests only when an enabled feature (server investigations, plain-language search, or an administrator-launched [deep audit](./deep-audit.md)) asks for a call.
 
-When a call is made, the service sends one HTTPS request to `https://openrouter.ai/api/v1/chat/completions`. OpenRouter forwards it to one model provider. The request holds:
+Each cloud provider talks exclusively to its fixed HTTPS origin: `https://openrouter.ai/api/v1/chat/completions`, `https://api.anthropic.com/v1/messages`, `https://api.openai.com/v1/chat/completions` (`store: false`), or `https://generativelanguage.googleapis.com/v1beta/models/<model>:generateContent` (`x-goog-api-key` header, never in URL query strings). Local Ollama calls `<PANOPTES_OLLAMA_BASE_URL>/v1/chat/completions` behind strict SSRF and DNS guards. Every request holds:
 
 - The messages for that call, after redaction. What redaction does depends on how the feature passes each piece of text. Text marked as coming from outside the desk passes through the same redaction as case drafts, which withholds credential clauses, structured fragments, long opaque values and anything over 20,000 characters. Repository code sent by [deep audit](./deep-audit.md) uses `untrustedSource`, which passes through `redactSourceForAudit` to preserve source readability while deterministically scrubbing private keys, JWTs, API keys, hardcoded passwords, database URL credentials and webhook URLs. Text the feature passes as its own is scrubbed for key-shaped strings. Redaction can miss private details. Choose what a feature sends as if redaction did not exist.
 - The model or router, the profile's model list and price ceilings, an output limit and, when a feature asks for structured output, a JSON Schema. The schema is sent as written.
@@ -149,16 +149,16 @@ These three lines were not run while this feature was built. Their result was ch
 4. As a signed-in administrator, call `models.settings_set` with the revision you read, `"enabled": true` and both caps. Turning model use on always requires both caps in the same request, so the amount is a decision made at that moment. A token cannot make this change, whatever its scope.
 5. `models.status_get` then shows `key_check: "ok"` with the key's limit and usage. The first check runs on the worker's next pass, within about a minute, unless a check already ran in the last 15 minutes, for example because model use was turned off and on again. In that case the earlier result stays until 15 minutes after that check. Later checks, and the retry after a failed check, come 15 minutes apart. Check that `key_limit_micros` matches the limit you set at OpenRouter. `null` means the key has no limit: stop and fix the key.
 
-Use **Settings -> Models & budget** (`/models`) to add, rotate or remove an encrypted UI-managed OpenRouter API key, inspect provider status, monthly spend, profile routing (`auto` vs `pinned`) and holds, or to enable model use and save daily and monthly caps as a signed-in administrator. The compact spend meter in the top bar links directly to this screen.
+Use **Settings -> Models & budget** (`/models`) to select the active provider (**OpenRouter**, **Anthropic**, **OpenAI**, **Google Gemini**, or **Ollama**), add, rotate or remove encrypted UI-managed API keys or configure a local Ollama endpoint, test provider connectivity, inspect monthly spend, profile routing (`auto` vs `pinned`) and holds, or enable model use and save daily and monthly caps as a signed-in administrator. The compact spend meter in the top bar links directly to this screen.
 
 ### Manage the OpenRouter key from the UI
 
-When `PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE` points to a readable 32-byte server-side host key file (32 raw bytes, 64 hex characters or 44 canonical base64 characters, never passed directly as an environment value) inside `api`, `worker` and optional `scanner`:
+When `PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE` points to a readable 32-byte server-side host key file (32 raw bytes, 64 hex characters or 44 canonical base64 characters, mode `0400`, never passed directly as an environment value) inside `api`, `worker` and optional `scanner`, the encrypted UI vault covers **all 5 supported providers** (OpenRouter, Anthropic, OpenAI, Google Gemini, and optional authenticated Ollama):
 
-1. Signed-in administrators can paste, rotate or remove an OpenRouter key (`sk-or-v1-...`) directly in **Settings -> Models & budget** (`models.key_set` / `models.key_clear`, admin account sessions only, never exposed over MCP).
-2. The API encrypts the key with AES-256-GCM using a fresh 96-bit IV and AAD bound to `panoptes:model_provider_secret:v1:openrouter`, storing only ciphertext, IV, auth tag, masked preview (`sk-or-v1-...xxxx`) and scrypt fingerprint in `model_provider_secrets`. Plaintext keys are never returned, logged, written to `audit_log` (`api_key`, `provider_key` and `openrouter_key` fields and `sk-or-v1-...` values are redacted) or included in backups.
-3. If both a mounted secret file (`PANOPTES_OPENROUTER_KEY_FILE`) and an encrypted UI key exist, the mounted secret file takes precedence. Both the worker and optional scanner resolve the key through the shared `resolveOpenRouterKey` helper.
-4. Always also set a monthly hard spending limit on the key in OpenRouter as an independent guard alongside the desk's caps.
+1. Signed-in administrators can select the active provider (`models.provider_select`), paste, rotate or remove provider keys (`models.provider_key_set` / `models.provider_key_clear`, plus backwards-compatible `models.key_set` / `models.key_clear` for OpenRouter), and run live key checks (`models.provider_test`) directly in **Settings -> Models & budget** (admin account sessions only, never exposed over MCP).
+2. The API encrypts each key with AES-256-GCM using a fresh 96-bit IV and context-bound AAD (`panoptes:model_provider_secret:v1:<provider>`), storing only ciphertext, IV, auth tag, masked preview (`sk-or-v1-...xxxx`, `sk-ant-...xxxx`, `sk-...xxxx`, `AIza...xxxx`, or `local-no-auth`) and scrypt fingerprint in `model_provider_secrets`. Plaintext keys are never returned, logged, written to `audit_log` or included in backups.
+3. If both a mounted secret file (`PANOPTES_OPENROUTER_KEY_FILE`, `PANOPTES_ANTHROPIC_KEY_FILE`, `PANOPTES_OPENAI_KEY_FILE`, `PANOPTES_GEMINI_KEY_FILE`, or `PANOPTES_OLLAMA_KEY_FILE`) and an encrypted UI key exist for a provider, the mounted secret file always takes precedence.
+4. For cloud API keys, always also set a monthly hard spending limit with the provider as an independent guard alongside the desk's caps. Local Ollama incurs `$0.00` cloud spend while still tracking token counts in the ledger.
 
 Administrators can also run the same signed-in request from the browser console:
 
@@ -193,14 +193,19 @@ To turn model use off, send `{ revision: current.result.revision, enabled: false
 
 ## Watch spend
 
-| Operation              | Returns                                                                                                                                                   |
-| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `models.status_get`    | On or off, key presence and source (`secret_file`, `ui_encrypted`, `none`), safe masked metadata, last key check with limit and usage, and held profiles. |
-| `models.key_set`       | Admin account-only (`mcp: false`). Encrypts and stores an OpenRouter key in `model_provider_secrets` and returns masked metadata only.                    |
-| `models.key_clear`     | Admin account-only (`mcp: false`). Deletes the UI-stored OpenRouter key and refreshes key presence.                                                       |
-| `models.usage_summary` | Spend, in-flight amount, cap and remaining budget for the UTC day and month, with counts and tokens per profile.                                          |
-| `models.usage_list`    | The ledger, newest first, filtered by state or profile.                                                                                                   |
-| `models.settings_get`  | The switch, the caps, the effective profiles and who last changed them.                                                                                   |
+| Operation                   | Returns                                                                                                                                                             |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `models.status_get`         | Active provider, on or off state, key presence and source (`secret_file`, `ui_encrypted`, `none`), safe masked metadata, last key check, and held profiles.         |
+| `models.providers_list`     | Masked configuration, key source, endpoint URL, ZDR flag, and default model across all 5 providers (OpenRouter, Anthropic, OpenAI, Google Gemini, Ollama).          |
+| `models.provider_select`    | Admin account-only (`mcp: false`). Switches the active server model provider.                                                                                       |
+| `models.provider_key_set`   | Admin account-only (`mcp: false`). Encrypts and stores a provider API key or Ollama endpoint settings in `model_provider_secrets` and returns masked metadata only. |
+| `models.provider_key_clear` | Admin account-only (`mcp: false`). Deletes a UI-stored provider key and refreshes key presence.                                                                     |
+| `models.provider_test`      | Admin account-only (`mcp: false`). Tests credentials/reachability for a configured provider without spending model tokens.                                          |
+| `models.key_set`            | Admin account-only (`mcp: false`). Backwards-compatible OpenRouter key setter; returns masked metadata only.                                                        |
+| `models.key_clear`          | Admin account-only (`mcp: false`). Backwards-compatible OpenRouter key remover.                                                                                     |
+| `models.usage_summary`      | Spend, in-flight amount, cap and remaining budget for the UTC day and month, with counts and tokens per profile.                                                    |
+| `models.usage_list`         | The ledger, newest first, filtered by state or profile.                                                                                                             |
+| `models.settings_get`       | The switch, active provider, caps, effective profiles and who last changed them.                                                                                    |
 
 All four need `read`. Each change of the key check's outcome, and each time OpenRouter's usage figure crosses the monthly or the daily cap, leaves a `models.key_check` entry in the audit log. Every settings change is audited with the administrator's account.
 
@@ -218,7 +223,7 @@ A [restored](./recovery.md) installation starts with model use off, the default 
 
 ## Local rehearsal
 
-`PANOPTES_OPENROUTER_BASE_URL` exists for tests and local rehearsal against a stand-in. The worker accepts it only for plain HTTP on `127.0.0.1` or `[::1]`. With any other value it refuses every model call and records `invalid_setting`. Compose never forwards this setting into a container.
+`PANOPTES_OPENROUTER_BASE_URL`, `PANOPTES_ANTHROPIC_BASE_URL`, `PANOPTES_OPENAI_BASE_URL`, and `PANOPTES_GEMINI_BASE_URL` exist for tests and local rehearsal against a stand-in. Each adapter accepts them only for plain HTTP on `127.0.0.1` or `[::1]`; any other value refuses every call and records `invalid_setting`. Compose never forwards them into a container. For local Ollama, `PANOPTES_OLLAMA_BASE_URL` defaults to `http://127.0.0.1:11434`.
 
 ## Limits to know
 

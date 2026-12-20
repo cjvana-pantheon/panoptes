@@ -96,7 +96,7 @@ helm upgrade --install panoptes ./charts/panoptes \
 When connecting autonomous agents or CI jobs via REST (`/api/v1/capabilities/*`) or Streamable HTTP MCP (`/mcp`), keep bearer traffic off the public browser Ingress:
 
 - Enable `service.mcp.enabled: true` to create a dedicated `ClusterIP` Service (`<release>-panoptes-mcp`).
-- When using [Cloudflare Access](shared-access.md), also set `config.access.enabled: true` and `api.mcpPort.enabled: true` so the API binds the dedicated bearer/MCP listener on port `58081` (`PANOPTES_ACCESS_CLIENT_PORT`).
+- When using any external access gateway ([universal access gateways](access-gateways.md), [shared desk](shared-access.md)) or [OIDC SSO](oidc-sso.md), also set `config.access.enabled: true` and `api.mcpPort.enabled: true` so the API binds the dedicated bearer/MCP listener on port `58081` (`PANOPTES_ACCESS_CLIENT_PORT`).
 - Scope allowed caller namespaces via `networkPolicy.mcpClientNamespaceSelector`.
 
 ## 4. Security hardening defaults
