@@ -6,7 +6,7 @@ import type { Sql } from '@panoptes/db';
 import { getRequestListener } from '@hono/node-server';
 import { z } from 'zod';
 import { readAccessConfig, type CloudflareAccess } from './cloudflare-access.js';
-import { readOidcConfig, type OidcProvider } from './oidc.js';
+import { readOidcConfig, type OidcConfigOptions, type OidcProvider } from './oidc.js';
 import {
   readGatewayJwtConfig,
   readTrustedProxyConfig,
@@ -192,6 +192,7 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>) {
 export interface ServerOptions {
   cloudflare?: CloudflareAccess;
   oidc?: OidcProvider | undefined;
+  oidcOptions?: OidcConfigOptions | undefined;
   trustedProxy?: AccessGateway | undefined;
   gatewayJwt?: AccessGateway | undefined;
   gateway?: AccessGateway | undefined;

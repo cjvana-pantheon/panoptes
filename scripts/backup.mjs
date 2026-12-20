@@ -20,6 +20,8 @@ export const omitted = [
   'signin_links',
   'sessions',
   'webauthn_challenges',
+  'oidc_settings',
+  'oidc_client_secrets',
   'investigator_preferences',
   'model_settings',
   'model_provider_secrets',

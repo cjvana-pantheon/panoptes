@@ -1,18 +1,30 @@
-import { createHash, generateKeyPairSync, type KeyObject, sign as cryptoSign } from 'node:crypto';
+import {
+  createHash,
+  generateKeyPairSync,
+  type KeyObject,
+  randomBytes,
+  sign as cryptoSign,
+} from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { mintToken } from '@panoptes/capabilities';
 import { withRuntimeTestDb } from '@panoptes/db';
+import { MODEL_KEY_ENCRYPTION_KEY_ENV } from '@panoptes/models';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createApp } from './app.js';
+import type { CloudflareAccess } from './cloudflare-access.js';
 import {
   isPrivateOidcIp,
   OIDC_STATE_COOKIE,
   readOidcConfig,
   readOidcSecretFile,
+  testOidcDiscovery,
   type OidcConfigOptions,
 } from './oidc.js';
 import { readConfig, startServer } from './server.js';
+import { cookieName } from './session.js';
 
 type SigningAlg = 'RS256' | 'ES256' | 'EdDSA';
 
@@ -66,11 +78,11 @@ interface MockTokenPlan {
   status?: number;
 }
 
-async function startMockOidcIdp(initialKeys: TestKey[]) {
+async function startMockOidcIdp(initialKeys: TestKey[], advertisedIssuerOverride?: string) {
   let activeKeys = [...initialKeys];
   let tokenPlan: MockTokenPlan = {};
   let expectedClientId = 'panoptes-demo-client';
-  let expectedClientSecret = 'oidc-secret-northwind-0001';
+  let expectedClientSecret: string | null = 'oidc-secret-northwind-0001';
   let lastAuthorizeParams: URLSearchParams | null = null;
   let tokenHits = 0;
   let jwksHits = 0;
@@ -83,10 +95,11 @@ async function startMockOidcIdp(initialKeys: TestKey[]) {
     return Buffer.concat(chunks).toString('utf8');
   }
 
+  let localOrigin = '';
   let issuer = '';
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     void (async () => {
-      const url = new URL(req.url ?? '/', issuer);
+      const url = new URL(req.url ?? '/', localOrigin);
       if (req.method === 'GET' && url.pathname === '/.well-known/openid-configuration') {
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(
@@ -108,10 +121,14 @@ async function startMockOidcIdp(initialKeys: TestKey[]) {
       if (req.method === 'POST' && url.pathname === '/token') {
         tokenHits++;
         const form = new URLSearchParams(await readBody(req));
+        const secretOk =
+          expectedClientSecret === null
+            ? form.get('client_secret') === null
+            : form.get('client_secret') === expectedClientSecret;
         if (
           form.get('grant_type') !== 'authorization_code' ||
           form.get('client_id') !== expectedClientId ||
-          form.get('client_secret') !== expectedClientSecret
+          !secretOk
         ) {
           res.writeHead(401, { 'content-type': 'application/json' });
           res.end(JSON.stringify({ error: 'invalid_client' }));
@@ -157,17 +174,19 @@ async function startMockOidcIdp(initialKeys: TestKey[]) {
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Failed to bind mock OIDC server');
-  issuer = `http://127.0.0.1:${address.port}`;
+  localOrigin = `http://127.0.0.1:${address.port}`;
+  issuer = advertisedIssuerOverride ?? localOrigin;
 
   return {
     issuer,
+    localOrigin,
     setKeys(next: TestKey[]) {
       activeKeys = [...next];
     },
     setTokenPlan(next: MockTokenPlan) {
       tokenPlan = next;
     },
-    setExpectedClient(id: string, secret: string) {
+    setExpectedClient(id: string, secret: string | null) {
       expectedClientId = id;
       expectedClientSecret = secret;
     },
@@ -942,6 +961,832 @@ describe('OIDC SSO end-to-end HTTP + PostgreSQL flows', () => {
         'account_disabled',
         'claim_azp',
       ]);
+    });
+  });
+});
+
+describe('Live database-backed OIDC SSO, hot-reload, multi-replica, and discovery test', () => {
+  const rsaKey = makeKey('live-rsa-1', 'RS256');
+  const publicIssuer = 'https://id.northwind.example';
+  let tempDir: string;
+  let vaultKeyFile: string;
+  let envSecretFile: string;
+  let liveIdp: Awaited<ReturnType<typeof startMockOidcIdp>>;
+
+  beforeAll(async () => {
+    tempDir = mkdtempSync(join(tmpdir(), 'panoptes-oidc-live-'));
+    vaultKeyFile = join(tempDir, 'vault.key');
+    writeFileSync(vaultKeyFile, randomBytes(32).toString('hex') + '\n', { mode: 0o400 });
+    chmodSync(vaultKeyFile, 0o400);
+
+    envSecretFile = join(tempDir, 'env-oidc-secret');
+    writeFileSync(envSecretFile, 'env-oidc-secret-value-0001\n', { mode: 0o400 });
+    chmodSync(envSecretFile, 0o400);
+
+    liveIdp = await startMockOidcIdp([rsaKey], publicIssuer);
+  });
+
+  afterAll(async () => {
+    await liveIdp.close();
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  function makeLiveOidcOptions(): OidcConfigOptions {
+    return {
+      resolveHost: () => Promise.resolve(['93.184.216.34']),
+      fetcher: (input, init) => {
+        const raw =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        const parsed = new URL(raw);
+        if (parsed.origin !== publicIssuer) {
+          throw new Error(`Unexpected mock OIDC fetch origin: ${parsed.origin}`);
+        }
+        return fetch(`${liveIdp.localOrigin}${parsed.pathname}${parsed.search}`, init);
+      },
+      jwksRefreshCooldownMs: 0,
+    };
+  }
+
+  async function seedBrowserSession(
+    db: Parameters<Parameters<typeof withRuntimeTestDb>[0]>[0],
+    role: 'admin' | 'member',
+    email: string,
+    clock: Date
+  ): Promise<{ accountId: string; sessionCookie: string }> {
+    const [acct] = await db<{ id: string }[]>`
+      insert into accounts (role, email, display_name)
+      values (${role}, ${email}, ${role === 'admin' ? 'Admin Operator' : 'Team Member'})
+      returning id`;
+    const rawToken = randomBytes(32).toString('base64url');
+    const tokenHash = createHash('sha256').update(rawToken, 'utf8').digest('hex');
+    const expiresAt = new Date(clock.getTime() + 12 * 3600_000);
+    await db`
+      insert into sessions (account_id, token_hash, created_at, expires_at, last_seen_at)
+      values (${acct!.id}, ${tokenHash}, ${clock}, ${expiresAt}, ${clock})`;
+    return { accountId: acct!.id, sessionCookie: `${cookieName}=${rawToken}` };
+  }
+
+  it('hot-reloads DB-backed OIDC across status, auth/methods, start, callback, public PKCE, and clear with zero restart', async () => {
+    await withRuntimeTestDb(async (db) => {
+      const clock = new Date('2026-12-20T12:00:00Z');
+      const nowSec = Math.floor(clock.getTime() / 1000);
+      const { sessionCookie: adminCookie } = await seedBrowserSession(
+        db,
+        'admin',
+        'admin@northwind.example',
+        clock
+      );
+      const { sessionCookie: memberCookie } = await seedBrowserSession(
+        db,
+        'member',
+        'member@northwind.example',
+        clock
+      );
+      const [adminRow] = await db<{ id: string }[]>`
+        select id from accounts where email = 'admin@northwind.example'::citext`;
+      const minted = mintToken();
+      await db`
+        insert into api_tokens (name, owner_account_id, prefix, token_hash, scopes, expires_at)
+        values ('Admin Token', ${adminRow!.id}, ${minted.prefix}, ${minted.hash},
+                array['admin'], ${new Date(clock.getTime() + 86_400_000)})`;
+
+      const server = await startServer({
+        db,
+        hostname: '127.0.0.1',
+        port: 0,
+        now: () => clock,
+        log: () => undefined,
+        env: { [MODEL_KEY_ENCRYPTION_KEY_ENV]: vaultKeyFile },
+        oidcOptions: makeLiveOidcOptions(),
+      });
+      const origin = `http://127.0.0.1:${server.port}`;
+
+      try {
+        // 1. Starts disabled with zero PANOPTES_OIDC_* env vars.
+        expect(await (await fetch(`${origin}/auth/oidc/status`)).json()).toEqual({
+          enabled: false,
+          label: 'SSO',
+        });
+        expect(await (await fetch(`${origin}/api/v1/auth/methods`)).json()).toMatchObject({
+          oidc: { enabled: false, label: 'SSO' },
+        });
+        expect((await fetch(`${origin}/auth/oidc/start`, { redirect: 'manual' })).status).toBe(404);
+
+        // 2. Member is refused 403 on oidc.config_{get,save,clear} and /api/v1/auth/oidc/test.
+        const memberHeaders = {
+          cookie: memberCookie,
+          origin,
+          'content-type': 'application/json',
+        };
+        for (const cap of ['oidc.config_get', 'oidc.config_save', 'oidc.config_clear']) {
+          const res = await fetch(`${origin}/api/v1/capabilities/${cap}`, {
+            method: 'POST',
+            headers: memberHeaders,
+            body: JSON.stringify({}),
+          });
+          expect(res.status, cap).toBe(403);
+        }
+        expect(
+          (
+            await fetch(`${origin}/api/v1/auth/oidc/test`, {
+              method: 'POST',
+              headers: memberHeaders,
+              body: JSON.stringify({ issuer: publicIssuer }),
+            })
+          ).status
+        ).toBe(403);
+
+        // Bearer admin token is refused on accountOnly capabilities and browser-session test endpoint.
+        expect(
+          (
+            await fetch(`${origin}/api/v1/capabilities/oidc.config_get`, {
+              method: 'POST',
+              headers: {
+                authorization: `Bearer ${minted.token}`,
+                'content-type': 'application/json',
+              },
+              body: JSON.stringify({}),
+            })
+          ).status
+        ).toBe(403);
+        expect(
+          (
+            await fetch(`${origin}/api/v1/auth/oidc/test`, {
+              method: 'POST',
+              headers: {
+                authorization: `Bearer ${minted.token}`,
+                origin,
+                'content-type': 'application/json',
+              },
+              body: JSON.stringify({ issuer: publicIssuer }),
+            })
+          ).status
+        ).toBe(400);
+
+        // Missing Origin header on POST /api/v1/auth/oidc/test fails assertBrowserWrite with 403.
+        const adminHeaders = {
+          cookie: adminCookie,
+          origin,
+          'content-type': 'application/json',
+        };
+        expect(
+          (
+            await fetch(`${origin}/api/v1/auth/oidc/test`, {
+              method: 'POST',
+              headers: { cookie: adminCookie, 'content-type': 'application/json' },
+              body: JSON.stringify({ issuer: publicIssuer }),
+            })
+          ).status
+        ).toBe(403);
+
+        // 3. Admin tests live discovery against the HTTPS IdP before enabling.
+        const testOk = await fetch(`${origin}/api/v1/auth/oidc/test`, {
+          method: 'POST',
+          headers: adminHeaders,
+          body: JSON.stringify({ issuer: publicIssuer }),
+        });
+        expect(testOk.status).toBe(200);
+        expect(await testOk.json()).toEqual({
+          ok: true,
+          issuer: publicIssuer,
+          authorization_endpoint: `${publicIssuer}/authorize`,
+          token_endpoint: `${publicIssuer}/token`,
+          jwks_uri: `${publicIssuer}/jwks`,
+        });
+
+        // 4. Admin saves confidential DB OIDC config (enabled: true) -> live hot-reload with ZERO restart!
+        const liveSecret = 'live-oidc-client-secret-778899';
+        liveIdp.setExpectedClient('panoptes-live-client', liveSecret);
+        const saveRes = await fetch(`${origin}/api/v1/capabilities/oidc.config_save`, {
+          method: 'POST',
+          headers: adminHeaders,
+          body: JSON.stringify({
+            enabled: true,
+            issuer: publicIssuer,
+            client_id: 'panoptes-live-client',
+            client_secret: liveSecret,
+            label: 'Northwind Live SSO',
+            allowed_domains: ['northwind.example'],
+            admin_groups: ['panoptes-admins'],
+          }),
+        });
+        expect(saveRes.status).toBe(200);
+        const saveBody = (await saveRes.json()) as {
+          result: {
+            source: string;
+            enabled: boolean;
+            has_client_secret: boolean;
+            secret_masked: string;
+            callback_url: string;
+          };
+        };
+        expect(saveBody.result).toMatchObject({
+          source: 'ui',
+          enabled: true,
+          has_client_secret: true,
+          secret_masked: 'live...8899',
+          callback_url: `${origin}/auth/oidc/callback`,
+        });
+        expect(JSON.stringify(saveBody)).not.toContain(liveSecret);
+
+        // Discovery test without explicit issuer falls back to saved DB issuer.
+        const testFallback = await fetch(`${origin}/api/v1/auth/oidc/test`, {
+          method: 'POST',
+          headers: adminHeaders,
+          body: JSON.stringify({}),
+        });
+        expect(testFallback.status).toBe(200);
+        expect(await testFallback.json()).toMatchObject({ ok: true, issuer: publicIssuer });
+
+        // /auth/oidc/status AND /api/v1/auth/methods IMMEDIATELY reflect the live DB config!
+        expect(await (await fetch(`${origin}/auth/oidc/status`)).json()).toEqual({
+          enabled: true,
+          label: 'Northwind Live SSO',
+        });
+        expect(await (await fetch(`${origin}/api/v1/auth/methods`)).json()).toMatchObject({
+          oidc: { enabled: true, label: 'Northwind Live SSO' },
+        });
+
+        // /auth/oidc/start immediately redirects to the IdP and /auth/oidc/callback signs in!
+        const startRes = await fetch(`${origin}/auth/oidc/start`, { redirect: 'manual' });
+        expect(startRes.status).toBe(302);
+        const authUrl = new URL(startRes.headers.get('location')!);
+        expect(`${authUrl.origin}${authUrl.pathname}`).toBe(`${publicIssuer}/authorize`);
+        liveIdp.recordAuthorize(authUrl);
+        const stateCookie = extractCookie(startRes.headers.getSetCookie(), OIDC_STATE_COOKIE)!;
+        liveIdp.setTokenPlan({
+          key: rsaKey,
+          claims: {
+            iss: publicIssuer,
+            sub: 'live-user-1',
+            aud: 'panoptes-live-client',
+            iat: nowSec - 5,
+            exp: nowSec + 300,
+            nonce: authUrl.searchParams.get('nonce'),
+            email: 'dana@northwind.example',
+            email_verified: true,
+            name: 'Dana Lin',
+            groups: ['engineering'],
+          },
+        });
+        const cbRes = await fetch(
+          `${origin}/auth/oidc/callback?code=live-code-1&state=${encodeURIComponent(authUrl.searchParams.get('state')!)}`,
+          {
+            headers: { cookie: `${OIDC_STATE_COOKIE}=${stateCookie}` },
+            redirect: 'manual',
+          }
+        );
+        expect(cbRes.status).toBe(302);
+        expect(cbRes.headers.get('location')).toBe('/');
+        expect(extractCookie(cbRes.headers.getSetCookie(), 'panoptes_session')).toBeTruthy();
+
+        // 5. Switch to public PKCE client (clear_client_secret: true) -> token exchange succeeds without client_secret!
+        liveIdp.setExpectedClient('panoptes-pkce-public', null);
+        const pkceSave = await fetch(`${origin}/api/v1/capabilities/oidc.config_save`, {
+          method: 'POST',
+          headers: adminHeaders,
+          body: JSON.stringify({
+            enabled: true,
+            issuer: publicIssuer,
+            client_id: 'panoptes-pkce-public',
+            clear_client_secret: true,
+            label: 'Public PKCE SSO',
+            allowed_domains: ['northwind.example'],
+          }),
+        });
+        expect(pkceSave.status).toBe(200);
+        expect(await (await fetch(`${origin}/auth/oidc/status`)).json()).toEqual({
+          enabled: true,
+          label: 'Public PKCE SSO',
+        });
+
+        const pkceStart = await fetch(`${origin}/auth/oidc/start`, { redirect: 'manual' });
+        expect(pkceStart.status).toBe(302);
+        const pkceUrl = new URL(pkceStart.headers.get('location')!);
+        liveIdp.recordAuthorize(pkceUrl);
+        const pkceCookie = extractCookie(pkceStart.headers.getSetCookie(), OIDC_STATE_COOKIE)!;
+        liveIdp.setTokenPlan({
+          key: rsaKey,
+          claims: {
+            iss: publicIssuer,
+            sub: 'pkce-user-1',
+            aud: 'panoptes-pkce-public',
+            iat: nowSec - 5,
+            exp: nowSec + 300,
+            nonce: pkceUrl.searchParams.get('nonce'),
+            email: 'jordan@northwind.example',
+            email_verified: true,
+            name: 'Jordan Patel',
+          },
+        });
+        const pkceCb = await fetch(
+          `${origin}/auth/oidc/callback?code=pkce-code-1&state=${encodeURIComponent(pkceUrl.searchParams.get('state')!)}`,
+          {
+            headers: { cookie: `${OIDC_STATE_COOKIE}=${pkceCookie}` },
+            redirect: 'manual',
+          }
+        );
+        expect(pkceCb.status).toBe(302);
+        expect(pkceCb.headers.get('location')).toBe('/');
+
+        // 6. Clearing OIDC config disables it IMMEDIATELY with zero restart.
+        const clearRes = await fetch(`${origin}/api/v1/capabilities/oidc.config_clear`, {
+          method: 'POST',
+          headers: adminHeaders,
+          body: JSON.stringify({}),
+        });
+        expect(clearRes.status).toBe(200);
+        expect(await clearRes.json()).toEqual({ result: { cleared: true } });
+
+        expect(await (await fetch(`${origin}/auth/oidc/status`)).json()).toEqual({
+          enabled: false,
+          label: 'SSO',
+        });
+        expect(await (await fetch(`${origin}/api/v1/auth/methods`)).json()).toMatchObject({
+          oidc: { enabled: false, label: 'SSO' },
+        });
+        expect((await fetch(`${origin}/auth/oidc/start`, { redirect: 'manual' })).status).toBe(404);
+      } finally {
+        await server.stop(500);
+      }
+    });
+  });
+
+  it('completes OIDC start on Replica A and callback on Replica B across independent createApp instances sharing Postgres', async () => {
+    await withRuntimeTestDb(async (db) => {
+      const clock = new Date('2026-12-20T13:00:00Z');
+      const nowSec = Math.floor(clock.getTime() / 1000);
+      const { sessionCookie: adminCookie } = await seedBrowserSession(
+        db,
+        'admin',
+        'replica-admin@northwind.example',
+        clock
+      );
+
+      const publicOrigin = 'https://desk.northwind.example';
+      const mcp = {
+        publicUrl: new URL(publicOrigin),
+        allowedOrigins: [] as readonly string[],
+        port: () => 443,
+      };
+      const sharedEnv = {
+        PANOPTES_PUBLIC_URL: publicOrigin,
+        [MODEL_KEY_ENCRYPTION_KEY_ENV]: vaultKeyFile,
+      };
+
+      const replicaA = createApp({
+        db,
+        mcp,
+        now: () => clock,
+        log: () => undefined,
+        env: sharedEnv,
+        oidcOptions: makeLiveOidcOptions(),
+      });
+      const replicaB = createApp({
+        db,
+        mcp,
+        now: () => clock,
+        log: () => undefined,
+        env: sharedEnv,
+        oidcOptions: makeLiveOidcOptions(),
+      });
+
+      const secret = 'multi-replica-oidc-secret-2026';
+      liveIdp.setExpectedClient('panoptes-k8s-client', secret);
+
+      // Save configuration on Replica A.
+      const saveRes = await replicaA.fetch(
+        new Request(`${publicOrigin}/api/v1/capabilities/oidc.config_save`, {
+          method: 'POST',
+          headers: {
+            host: 'desk.northwind.example',
+            origin: publicOrigin,
+            cookie: adminCookie,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({
+            enabled: true,
+            issuer: publicIssuer,
+            client_id: 'panoptes-k8s-client',
+            client_secret: secret,
+            label: 'Cluster SSO',
+            allowed_domains: ['northwind.example'],
+          }),
+        })
+      );
+      expect(saveRes.status).toBe(200);
+
+      // Start OIDC login on Replica A.
+      const startRes = await replicaA.fetch(
+        new Request(`${publicOrigin}/auth/oidc/start`, {
+          headers: { host: 'desk.northwind.example' },
+        })
+      );
+      expect(startRes.status).toBe(302);
+      const authUrl = new URL(startRes.headers.get('location')!);
+      liveIdp.recordAuthorize(authUrl);
+      const stateCookie = extractCookie(startRes.headers.getSetCookie(), OIDC_STATE_COOKIE)!;
+      expect(stateCookie).toBeTruthy();
+
+      liveIdp.setTokenPlan({
+        key: rsaKey,
+        claims: {
+          iss: publicIssuer,
+          sub: 'k8s-user-1',
+          aud: 'panoptes-k8s-client',
+          iat: nowSec - 5,
+          exp: nowSec + 300,
+          nonce: authUrl.searchParams.get('nonce'),
+          email: 'replica-user@northwind.example',
+          email_verified: true,
+          name: 'Samira Ortiz',
+        },
+      });
+
+      // Deliver callback + state cookie from Replica A to Replica B!
+      const cbRes = await replicaB.fetch(
+        new Request(
+          `${publicOrigin}/auth/oidc/callback?code=k8s-code-1&state=${encodeURIComponent(authUrl.searchParams.get('state')!)}`,
+          {
+            headers: {
+              host: 'desk.northwind.example',
+              cookie: `${OIDC_STATE_COOKIE}=${stateCookie}`,
+            },
+          }
+        )
+      );
+      expect(cbRes.status).toBe(302);
+      expect(cbRes.headers.get('location')).toBe('/');
+      const sessionVal = extractCookie(cbRes.headers.getSetCookie(), 'panoptes_session');
+      expect(sessionVal).toBeTruthy();
+
+      // Verify Replica B issued a valid session readable on Replica A.
+      const sessionCheck = await replicaA.fetch(
+        new Request(`${publicOrigin}/api/v1/session`, {
+          headers: {
+            host: 'desk.northwind.example',
+            cookie: `panoptes_session=${sessionVal}`,
+          },
+        })
+      );
+      expect(sessionCheck.status).toBe(200);
+      expect(await sessionCheck.json()).toMatchObject({
+        account: { email: 'replica-user@northwind.example', display_name: 'Samira Ortiz' },
+      });
+
+      // Also verify multi-replica compatibility for public PKCE clients without a host vault key!
+      const replicaNoVaultA = createApp({
+        db,
+        mcp,
+        now: () => clock,
+        log: () => undefined,
+        env: { PANOPTES_PUBLIC_URL: publicOrigin },
+        oidcOptions: makeLiveOidcOptions(),
+      });
+      const replicaNoVaultB = createApp({
+        db,
+        mcp,
+        now: () => clock,
+        log: () => undefined,
+        env: { PANOPTES_PUBLIC_URL: publicOrigin },
+        oidcOptions: makeLiveOidcOptions(),
+      });
+      liveIdp.setExpectedClient('panoptes-k8s-public', null);
+      const pubSave = await replicaNoVaultA.fetch(
+        new Request(`${publicOrigin}/api/v1/capabilities/oidc.config_save`, {
+          method: 'POST',
+          headers: {
+            host: 'desk.northwind.example',
+            origin: publicOrigin,
+            cookie: adminCookie,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({
+            enabled: true,
+            issuer: publicIssuer,
+            client_id: 'panoptes-k8s-public',
+            clear_client_secret: true,
+            label: 'Cluster PKCE',
+            allowed_domains: ['northwind.example'],
+          }),
+        })
+      );
+      expect(pubSave.status).toBe(200);
+
+      const pubStart = await replicaNoVaultA.fetch(
+        new Request(`${publicOrigin}/auth/oidc/start`, {
+          headers: { host: 'desk.northwind.example' },
+        })
+      );
+      expect(pubStart.status).toBe(302);
+      const pubAuthUrl = new URL(pubStart.headers.get('location')!);
+      liveIdp.recordAuthorize(pubAuthUrl);
+      const pubStateCookie = extractCookie(pubStart.headers.getSetCookie(), OIDC_STATE_COOKIE)!;
+      liveIdp.setTokenPlan({
+        key: rsaKey,
+        claims: {
+          iss: publicIssuer,
+          sub: 'k8s-public-user-2',
+          aud: 'panoptes-k8s-public',
+          iat: nowSec - 5,
+          exp: nowSec + 300,
+          nonce: pubAuthUrl.searchParams.get('nonce'),
+          email: 'pkce-replica@northwind.example',
+          email_verified: true,
+          name: 'Taylor Brooks',
+        },
+      });
+      const pubCb = await replicaNoVaultB.fetch(
+        new Request(
+          `${publicOrigin}/auth/oidc/callback?code=k8s-pub-code&state=${encodeURIComponent(pubAuthUrl.searchParams.get('state')!)}`,
+          {
+            headers: {
+              host: 'desk.northwind.example',
+              cookie: `${OIDC_STATE_COOKIE}=${pubStateCookie}`,
+            },
+          }
+        )
+      );
+      expect(pubCb.status).toBe(302);
+      expect(pubCb.headers.get('location')).toBe('/');
+    });
+  });
+
+  it('blocks SSRF targets on POST /api/v1/auth/oidc/test and enforces env precedence, gateway exclusion, and clientsOnly', async () => {
+    await withRuntimeTestDb(async (db) => {
+      const clock = new Date('2026-12-20T14:00:00Z');
+      const { sessionCookie: adminCookie } = await seedBrowserSession(
+        db,
+        'admin',
+        'sec-admin@northwind.example',
+        clock
+      );
+
+      // 1. SSRF checks on POST /api/v1/auth/oidc/test (no allowInsecureLoopback; real SSRF guard).
+      const origin = 'https://desk.northwind.example';
+      const mcp = {
+        publicUrl: new URL(origin),
+        allowedOrigins: [] as readonly string[],
+        port: () => 443,
+      };
+      const ssrfApp = createApp({
+        db,
+        mcp,
+        now: () => clock,
+        log: () => undefined,
+        env: { PANOPTES_PUBLIC_URL: origin },
+        oidcOptions: {
+          resolveHost: () => Promise.resolve(['169.254.169.254']),
+        },
+      });
+
+      for (const badIssuer of [
+        'http://id.northwind.example',
+        'http://127.0.0.1:8080',
+        'https://127.0.0.1',
+        'https://[::1]',
+        'https://169.254.169.254',
+        'https://10.0.0.1',
+        'https://172.16.0.5',
+        'https://192.168.1.10',
+        'https://localhost',
+        'https://idp.internal',
+        'https://rebind.northwind.example',
+      ]) {
+        const res = await ssrfApp.fetch(
+          new Request(`${origin}/api/v1/auth/oidc/test`, {
+            method: 'POST',
+            headers: {
+              host: 'desk.northwind.example',
+              origin,
+              cookie: adminCookie,
+              'content-type': 'application/json',
+            },
+            body: JSON.stringify({ issuer: badIssuer }),
+          })
+        );
+        expect(res.status, badIssuer).toBe(200);
+        const payload = (await res.json()) as { ok: boolean; error?: string };
+        expect(payload.ok, badIssuer).toBe(false);
+        expect(payload.error, badIssuer).toBeTruthy();
+      }
+
+      // Direct unit check on testOidcDiscovery rejecting DNS rebinding to RFC1918.
+      const rebindRes = await testOidcDiscovery('https://rebind.northwind.example', {
+        resolveHost: () => Promise.resolve(['10.20.30.40']),
+      });
+      expect(rebindRes.ok).toBe(false);
+      expect(rebindRes.error).toContain('safety policy');
+
+      // 2. Env OIDC precedence at HTTP layer: source='env', save/clear return 409.
+      const envOidcProvider = readOidcConfig(
+        {
+          PANOPTES_OIDC_ISSUER: publicIssuer,
+          PANOPTES_OIDC_CLIENT_ID: 'env-demo-client',
+          PANOPTES_OIDC_CLIENT_SECRET_FILE: envSecretFile,
+          PANOPTES_OIDC_ALLOWED_DOMAINS: 'northwind.example',
+          PANOPTES_OIDC_LABEL: 'Env Managed SSO',
+        },
+        origin
+      );
+      const envApp = createApp({
+        db,
+        mcp,
+        now: () => clock,
+        log: () => undefined,
+        oidc: envOidcProvider,
+        env: { PANOPTES_PUBLIC_URL: origin },
+      });
+      const envGet = await envApp.fetch(
+        new Request(`${origin}/api/v1/capabilities/oidc.config_get`, {
+          method: 'POST',
+          headers: {
+            host: 'desk.northwind.example',
+            origin,
+            cookie: adminCookie,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({}),
+        })
+      );
+      expect(envGet.status).toBe(200);
+      expect(await envGet.json()).toMatchObject({
+        result: {
+          source: 'env',
+          locked_by_env: true,
+          issuer: publicIssuer,
+          client_id: 'env-demo-client',
+          label: 'Env Managed SSO',
+          has_client_secret: true,
+          secret_masked: null,
+        },
+      });
+      expect(
+        (
+          await envApp.fetch(
+            new Request(`${origin}/api/v1/capabilities/oidc.config_save`, {
+              method: 'POST',
+              headers: {
+                host: 'desk.northwind.example',
+                origin,
+                cookie: adminCookie,
+                'content-type': 'application/json',
+              },
+              body: JSON.stringify({
+                enabled: true,
+                issuer: publicIssuer,
+                client_id: 'override',
+                allowed_domains: ['northwind.example'],
+              }),
+            })
+          )
+        ).status
+      ).toBe(409);
+      expect(
+        (
+          await envApp.fetch(
+            new Request(`${origin}/api/v1/capabilities/oidc.config_clear`, {
+              method: 'POST',
+              headers: {
+                host: 'desk.northwind.example',
+                origin,
+                cookie: adminCookie,
+                'content-type': 'application/json',
+              },
+              body: JSON.stringify({}),
+            })
+          )
+        ).status
+      ).toBe(409);
+
+      // 3. Gateway mutual exclusion: even with a DB oidc_settings row present, hasGateway disables /auth/oidc/*,
+      // blocks /api/v1/auth/oidc/test (403), and blocks oidc.config_save (409).
+      await db`
+        insert into oidc_settings (singleton, enabled, issuer, client_id, label, allowed_domains, state_cookie_key)
+        values (true, true, ${publicIssuer}, 'db-client', 'DB SSO', array['northwind.example'], ${'c'.repeat(64)})`;
+
+      const mockCloudflare: CloudflareAccess = {
+        verify: () =>
+          Promise.resolve({
+            email: 'sec-admin@northwind.example',
+            subject: 'cf-sub-1',
+            issuedAt: clock,
+            expiresAt: new Date(clock.getTime() + 3600_000),
+          }),
+        decide: () =>
+          Promise.resolve({
+            identity: {
+              email: 'sec-admin@northwind.example',
+              subject: 'cf-sub-1',
+              issuedAt: clock,
+              expiresAt: new Date(clock.getTime() + 3600_000),
+            },
+          }),
+      };
+      const gwApp = createApp({
+        db,
+        mcp,
+        now: () => clock,
+        log: () => undefined,
+        cloudflare: mockCloudflare,
+        env: { PANOPTES_PUBLIC_URL: origin },
+      });
+      // Establish a gateway-bound session for sec-admin.
+      const gwExchange = await gwApp.fetch(
+        new Request(`${origin}/api/v1/session/access`, {
+          method: 'POST',
+          headers: {
+            host: 'desk.northwind.example',
+            origin,
+            'content-type': 'application/json',
+            'cf-access-jwt-assertion': 'valid-assertion',
+          },
+          body: JSON.stringify({}),
+        })
+      );
+      expect(gwExchange.status).toBe(200);
+      const gwSessionCookie = `${cookieName}=${extractCookie(gwExchange.headers.getSetCookie(), cookieName)!}`;
+      const gwHeaders = {
+        host: 'desk.northwind.example',
+        origin,
+        cookie: gwSessionCookie,
+        'cf-access-jwt-assertion': 'valid-assertion',
+        'content-type': 'application/json',
+      };
+
+      const gwStatus = await gwApp.fetch(
+        new Request(`${origin}/auth/oidc/status`, {
+          headers: { host: 'desk.northwind.example', 'cf-access-jwt-assertion': 'valid-assertion' },
+        })
+      );
+      expect(await gwStatus.json()).toEqual({ enabled: false, label: 'SSO' });
+      expect(
+        (
+          await gwApp.fetch(
+            new Request(`${origin}/auth/oidc/start`, {
+              headers: {
+                host: 'desk.northwind.example',
+                'cf-access-jwt-assertion': 'valid-assertion',
+              },
+            })
+          )
+        ).status
+      ).toBe(404);
+      expect(
+        (
+          await gwApp.fetch(
+            new Request(`${origin}/api/v1/auth/oidc/test`, {
+              method: 'POST',
+              headers: gwHeaders,
+              body: JSON.stringify({ issuer: publicIssuer }),
+            })
+          )
+        ).status
+      ).toBe(403);
+      expect(
+        (
+          await gwApp.fetch(
+            new Request(`${origin}/api/v1/capabilities/oidc.config_save`, {
+              method: 'POST',
+              headers: gwHeaders,
+              body: JSON.stringify({
+                enabled: true,
+                issuer: publicIssuer,
+                client_id: 'blocked',
+                allowed_domains: ['northwind.example'],
+              }),
+            })
+          )
+        ).status
+      ).toBe(409);
+
+      // 4. clientsOnly listener rejects /api/v1/auth/oidc/test with 403.
+      const clientsApp = createApp({
+        db,
+        mcp: {
+          publicUrl: new URL('http://127.0.0.1:58081'),
+          allowedOrigins: [],
+          port: () => 58081,
+        },
+        clientsOnly: { browserOrigin: origin },
+        now: () => clock,
+        log: () => undefined,
+      });
+      expect(
+        (
+          await clientsApp.fetch(
+            new Request('http://127.0.0.1:58081/api/v1/auth/oidc/test', {
+              method: 'POST',
+              headers: {
+                host: '127.0.0.1:58081',
+                authorization: 'Bearer fake',
+                'content-type': 'application/json',
+              },
+              body: JSON.stringify({ issuer: publicIssuer }),
+            })
+          )
+        ).status
+      ).toBe(403);
     });
   });
 });

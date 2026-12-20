@@ -48,6 +48,7 @@ import { suppressionsCapabilities } from './suppressions.js';
 import { remediationBriefCapabilities } from './remediation-brief.js';
 import { scannersV2Capabilities } from './scanners-v2.js';
 import { alertSinksCapabilities } from './alert-sinks.js';
+import { oidcConfigCapabilities } from './oidc-config.js';
 import { modelsMultiCapabilities } from './models-multi.js';
 import { complianceV2Capabilities } from './compliance-v2.js';
 import { ctemThreatCapabilities } from './ctem-threat.js';
@@ -135,6 +136,7 @@ export * from './suppressions-match.js';
 export * from './remediation-brief.js';
 export * from './scanners-v2.js';
 export * from './alert-sinks.js';
+export * from './oidc-config.js';
 export * from './models-multi.js';
 export * from './compliance-v2.js';
 export * from './ctem-threat.js';
@@ -214,6 +216,7 @@ export const registry: readonly Capability<unknown, unknown>[] = Object.freeze([
   ...remediationBriefCapabilities,
   ...scannersV2Capabilities,
   ...alertSinksCapabilities,
+  ...oidcConfigCapabilities,
   ...modelsMultiCapabilities,
   ...complianceV2Capabilities,
   ...ctemThreatCapabilities,

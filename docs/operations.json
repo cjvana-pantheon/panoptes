@@ -20513,6 +20513,170 @@
       }
     },
     {
+      "name": "oidc.config_clear",
+      "title": "Clear OIDC SSO configuration",
+      "description": "Deletes database-backed OpenID Connect SSO configuration and any encrypted client secret. Refuses when OIDC is managed by environment variables. Signed-in administrators only; never exposed over MCP.",
+      "scope": "admin",
+      "write": true,
+      "account_only": true,
+      "roles": ["admin"],
+      "mcp": false,
+      "mcp_name": null,
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": { "cleared": { "type": "boolean" } },
+        "required": ["cleared"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "oidc.config_get",
+      "title": "Get OIDC SSO configuration",
+      "description": "Returns effective OpenID Connect SSO configuration, environment-lock status, upstream gateway status, host secret-vault readiness, masked client secret preview, and callback URL. Signed-in administrators only; never exposes plaintext secrets or state cookie keys and is never exposed over MCP.",
+      "scope": "admin",
+      "write": false,
+      "account_only": true,
+      "roles": ["admin"],
+      "mcp": false,
+      "mcp_name": null,
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "source": { "type": "string", "enum": ["env", "ui", "none"] },
+          "locked_by_env": { "type": "boolean" },
+          "gateway_active": { "type": "boolean" },
+          "vault_configured": { "type": "boolean" },
+          "enabled": { "type": "boolean" },
+          "issuer": { "type": "string" },
+          "client_id": { "type": "string" },
+          "label": { "type": "string" },
+          "allowed_domains": { "type": "array", "items": { "type": "string" } },
+          "allowed_emails": { "type": "array", "items": { "type": "string" } },
+          "admin_groups": { "type": "array", "items": { "type": "string" } },
+          "scopes": { "type": "string" },
+          "has_client_secret": { "type": "boolean" },
+          "secret_masked": { "type": ["string", "null"] },
+          "callback_url": { "type": "string" },
+          "updated_at": { "type": ["string", "null"] }
+        },
+        "required": [
+          "source",
+          "locked_by_env",
+          "gateway_active",
+          "vault_configured",
+          "enabled",
+          "issuer",
+          "client_id",
+          "label",
+          "allowed_domains",
+          "allowed_emails",
+          "admin_groups",
+          "scopes",
+          "has_client_secret",
+          "secret_masked",
+          "callback_url",
+          "updated_at"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "oidc.config_save",
+      "title": "Save OIDC SSO configuration",
+      "description": "Validates and saves live database-backed OpenID Connect SSO settings with optional AES-256-GCM encrypted client secret storage under the host vault key file. Refuses when OIDC is managed by environment variables or when an upstream access gateway is active. Signed-in administrators only; never exposed over MCP.",
+      "scope": "admin",
+      "write": true,
+      "account_only": true,
+      "roles": ["admin"],
+      "mcp": false,
+      "mcp_name": null,
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "enabled": { "type": "boolean" },
+          "issuer": { "type": "string", "minLength": 1, "maxLength": 2048 },
+          "client_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "client_secret": { "type": "string", "minLength": 1, "maxLength": 2048 },
+          "clear_client_secret": { "type": "boolean" },
+          "label": { "type": "string", "minLength": 1, "maxLength": 48 },
+          "allowed_domains": {
+            "maxItems": 200,
+            "type": "array",
+            "items": { "type": "string", "minLength": 1, "maxLength": 253 }
+          },
+          "allowed_emails": {
+            "maxItems": 500,
+            "type": "array",
+            "items": { "type": "string", "minLength": 3, "maxLength": 254 }
+          },
+          "admin_groups": {
+            "maxItems": 100,
+            "type": "array",
+            "items": { "type": "string", "minLength": 1, "maxLength": 128 }
+          },
+          "scopes": { "type": "string", "minLength": 1, "maxLength": 512 }
+        },
+        "required": ["enabled", "issuer", "client_id"],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "source": { "type": "string", "enum": ["env", "ui", "none"] },
+          "locked_by_env": { "type": "boolean" },
+          "gateway_active": { "type": "boolean" },
+          "vault_configured": { "type": "boolean" },
+          "enabled": { "type": "boolean" },
+          "issuer": { "type": "string" },
+          "client_id": { "type": "string" },
+          "label": { "type": "string" },
+          "allowed_domains": { "type": "array", "items": { "type": "string" } },
+          "allowed_emails": { "type": "array", "items": { "type": "string" } },
+          "admin_groups": { "type": "array", "items": { "type": "string" } },
+          "scopes": { "type": "string" },
+          "has_client_secret": { "type": "boolean" },
+          "secret_masked": { "type": ["string", "null"] },
+          "callback_url": { "type": "string" },
+          "updated_at": { "type": ["string", "null"] }
+        },
+        "required": [
+          "source",
+          "locked_by_env",
+          "gateway_active",
+          "vault_configured",
+          "enabled",
+          "issuer",
+          "client_id",
+          "label",
+          "allowed_domains",
+          "allowed_emails",
+          "admin_groups",
+          "scopes",
+          "has_client_secret",
+          "secret_masked",
+          "callback_url",
+          "updated_at"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "overview.get",
       "title": "Review security operations",
       "description": "Shows work that needs attention, the daily history in UTC and recent report streams. Priorities use overdue status, severity and age.",

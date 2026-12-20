@@ -159,6 +159,37 @@ const webauthnChallengeRecord = direct(
 export const webauthnChallengeSchema = webauthnChallengeRecord.schema;
 export type WebauthnChallenge = z.output<typeof webauthnChallengeSchema>;
 
+const oidcSettingsRecord = direct(
+  z.object({
+    singleton: flag,
+    enabled: flag,
+    issuer: text,
+    client_id: text,
+    label: text,
+    allowed_domains: z.array(text),
+    allowed_emails: z.array(text),
+    admin_groups: z.array(text),
+    scopes: text,
+    state_cookie_key: text,
+    updated_by_account_id: uuid.nullable(),
+    updated_at: time,
+  })
+);
+export const oidcSettingsSchema = oidcSettingsRecord.schema;
+export type OidcSettingsRow = z.output<typeof oidcSettingsSchema>;
+
+const oidcClientSecretRecord = direct(
+  z.object({
+    singleton: flag,
+    ciphertext: text,
+    secret_masked: text,
+    secret_fingerprint: text,
+    updated_at: time,
+  })
+);
+export const oidcClientSecretSchema = oidcClientSecretRecord.schema;
+export type OidcClientSecretRow = z.output<typeof oidcClientSecretSchema>;
+
 const sessionRecord = direct(
   z.object({
     id: uuid,
@@ -711,6 +742,8 @@ export const TABLE_RECORDS = {
   account_passwords: accountPasswordRecord,
   account_passkeys: accountPasskeyRecord,
   webauthn_challenges: webauthnChallengeRecord,
+  oidc_settings: oidcSettingsRecord,
+  oidc_client_secrets: oidcClientSecretRecord,
   signin_links: signinLinkRecord,
   sessions: sessionRecord,
   api_tokens: apiTokenRecord,

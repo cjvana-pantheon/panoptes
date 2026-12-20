@@ -103,6 +103,8 @@ function finish(version) {
     do $$ begin
       if exists(select * from public.sessions) or exists(select * from public.signin_links)
         or exists(select * from public.webauthn_challenges)
+        or exists(select * from public.oidc_settings)
+        or exists(select * from public.oidc_client_secrets)
         or exists(select * from public.api_tokens where revoked_at is null)
         or exists(select * from public.investigator_preferences)
         or exists(select * from public.model_provider_secrets)

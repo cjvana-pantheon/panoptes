@@ -467,6 +467,8 @@ describe('database contract', () => {
         'intel_matches',
         'inventory_items',
         'model_provider_secrets',
+        'oidc_client_secrets',
+        'oidc_settings',
         'pqc_crypto_assets',
         'reference_list_entries',
         'repos',
@@ -934,6 +936,8 @@ describe('database contract', () => {
         'account_passwords',
         'account_passkeys',
         'webauthn_challenges',
+        'oidc_settings',
+        'oidc_client_secrets',
         'sessions',
         'signin_links',
         'api_tokens',
@@ -2000,6 +2004,115 @@ describe('database contract', () => {
             sc_pw: false,
             sc_pk: false,
             sc_ch: false,
+          },
+        ]);
+      });
+    }));
+
+  it('upgrades 0069 to 0070 atomically with OIDC settings, encrypted client secret, cascade delete, and least-privilege grants', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        const step = '0070_oidc_settings.sql';
+        for (const name of await readdir(MIGRATIONS_DIR)) {
+          if (name.endsWith('.sql') && name < '0070_')
+            await writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+        }
+        await migrate(owner, dir);
+        expect(
+          await owner`
+            select to_regclass('oidc_settings') as settings,
+                   to_regclass('oidc_client_secrets') as secrets`
+        ).toEqual([{ settings: null, secrets: null }]);
+
+        await writeFile(join(dir, step), await readFile(join(MIGRATIONS_DIR, step)));
+        const bad = join(dir, '0071_rollback_test.sql');
+        await writeFile(bad, 'select 1/0');
+        await expect(migrate(owner, dir)).rejects.toThrow('Failed to apply 0071_rollback_test.sql');
+        expect(
+          await owner`
+            select to_regclass('oidc_settings') as settings,
+                   to_regclass('oidc_client_secrets') as secrets`
+        ).toEqual([{ settings: null, secrets: null }]);
+        await rm(bad);
+
+        expect(await migrate(owner, dir)).toEqual([step]);
+        expect(await migrate(owner, dir)).toEqual([]);
+
+        const [acct] = await owner<{ id: string }[]>`
+          insert into accounts (role, email, display_name)
+          values ('admin', 'oidc-migration@example.test', 'OIDC Admin')
+          returning id`;
+        if (!acct) throw new Error('Expected admin account');
+
+        const stateKey = 'a'.repeat(64);
+        const validCiphertext = `v1.${'A'.repeat(16)}.${'B'.repeat(22)}.${'C'.repeat(24)}`;
+        const validFp = 'b'.repeat(64);
+
+        await owner`
+          insert into oidc_settings
+            (singleton, enabled, issuer, client_id, label, allowed_domains, state_cookie_key, updated_by_account_id)
+          values
+            (true, true, 'https://id.northwind.example', 'panoptes-web', 'Northwind SSO',
+             array['northwind.example'], ${stateKey}, ${acct.id})`;
+        await owner`
+          insert into oidc_client_secrets
+            (singleton, ciphertext, secret_masked, secret_fingerprint)
+          values
+            (true, ${validCiphertext}, 'oidc...0001', ${validFp})`;
+
+        // Singleton constraint blocks a second row.
+        await expect(
+          owner`
+            insert into oidc_settings (singleton, enabled, issuer, client_id, state_cookie_key)
+            values (false, false, 'https://id.northwind.example', 'client', ${stateKey})`
+        ).rejects.toMatchObject({ code: '23514' });
+
+        // Check constraints reject http:// issuer, empty allowlists when enabled, bad state key, and bad secret envelope.
+        for (const badWrite of [
+          owner`update oidc_settings set issuer = 'http://id.northwind.example'`,
+          owner`update oidc_settings set allowed_domains = '{}', allowed_emails = '{}', enabled = true`,
+          owner`update oidc_settings set state_cookie_key = 'not-hex'`,
+          owner`update oidc_settings set label = '<script>'`,
+          owner`update oidc_client_secrets set ciphertext = 'plaintext-secret'`,
+          owner`update oidc_client_secrets set secret_fingerprint = 'short'`,
+        ]) {
+          await expect(badWrite).rejects.toMatchObject({ code: '23514' });
+        }
+
+        // Deleting oidc_settings cascades to oidc_client_secrets.
+        await owner`delete from oidc_settings where singleton = true`;
+        expect(await owner`select 1 from oidc_client_secrets`).toHaveLength(0);
+
+        // Least-privilege role grants for panoptes_app and panoptes_scanner.
+        expect(
+          await owner`
+            select
+              has_table_privilege('panoptes_app', 'public.oidc_settings', 'SELECT') as set_sel,
+              has_table_privilege('panoptes_app', 'public.oidc_settings', 'INSERT') as set_ins,
+              has_table_privilege('panoptes_app', 'public.oidc_settings', 'UPDATE') as set_upd,
+              has_table_privilege('panoptes_app', 'public.oidc_settings', 'DELETE') as set_del,
+              has_table_privilege('panoptes_app', 'public.oidc_settings', 'TRUNCATE') as set_trunc,
+              has_table_privilege('panoptes_app', 'public.oidc_client_secrets', 'SELECT') as sec_sel,
+              has_table_privilege('panoptes_app', 'public.oidc_client_secrets', 'INSERT') as sec_ins,
+              has_table_privilege('panoptes_app', 'public.oidc_client_secrets', 'UPDATE') as sec_upd,
+              has_table_privilege('panoptes_app', 'public.oidc_client_secrets', 'DELETE') as sec_del,
+              has_table_privilege('panoptes_app', 'public.oidc_client_secrets', 'TRUNCATE') as sec_trunc,
+              has_table_privilege('panoptes_scanner', 'public.oidc_settings', 'SELECT') as sc_set,
+              has_table_privilege('panoptes_scanner', 'public.oidc_client_secrets', 'SELECT') as sc_sec`
+        ).toEqual([
+          {
+            set_sel: true,
+            set_ins: true,
+            set_upd: true,
+            set_del: true,
+            set_trunc: false,
+            sec_sel: true,
+            sec_ins: true,
+            sec_upd: true,
+            sec_del: true,
+            sec_trunc: false,
+            sc_set: false,
+            sc_sec: false,
           },
         ]);
       });

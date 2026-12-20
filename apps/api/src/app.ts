@@ -1,6 +1,9 @@
 import type { InternalUsage } from '@panoptes/analytics/posthog';
 import {
   hashPassword,
+  isEnvOidcConfigured,
+  isGatewayEnvActive,
+  loadRuntimeOidcSettings,
   permitsOperation,
   invoke,
   invokeRemediationBrief,
@@ -27,6 +30,9 @@ import {
   OIDC_STATE_COOKIE,
   OIDC_STATE_TTL_SECONDS,
   OidcUnavailableError,
+  createOidcServiceFromConfig,
+  testOidcDiscovery,
+  type OidcConfigOptions,
   type OidcProvider,
 } from './oidc.js';
 import {
@@ -73,6 +79,7 @@ export interface RequestLogLine {
 export interface AppDeps {
   cloudflare?: CloudflareAccess;
   oidc?: OidcProvider | undefined;
+  oidcOptions?: OidcConfigOptions | undefined;
   trustedProxy?: AccessGateway | undefined;
   gatewayJwt?: AccessGateway | undefined;
   gateway?: AccessGateway | undefined;
@@ -381,20 +388,102 @@ export function createApp(deps: AppDeps) {
     secure: access.cookieOptions(c).secure,
   });
 
-  app.get('/auth/oidc/status', (c) => {
-    const active = !hasGateway && deps.oidc !== undefined;
+  let cachedDbOidc: { key: string; provider: OidcProvider } | null = null;
+
+  async function resolveOidc(): Promise<OidcProvider | undefined> {
+    const effectiveEnv = deps.env ?? process.env;
+    if (hasGateway || isGatewayEnvActive(effectiveEnv)) return undefined;
+    if (deps.oidc) return deps.oidc;
+    if (isEnvOidcConfigured(effectiveEnv)) return undefined;
+    const settings = await loadRuntimeOidcSettings(db, effectiveEnv);
+    if (!settings || !settings.enabled) {
+      cachedDbOidc = null;
+      return undefined;
+    }
+    if (settings.secretDecryptionFailed) {
+      cachedDbOidc = null;
+      throw new OidcUnavailableError();
+    }
+    if (cachedDbOidc && cachedDbOidc.key === settings.cacheKey) {
+      return cachedDbOidc.provider;
+    }
+    let provider: OidcProvider;
+    try {
+      provider = createOidcServiceFromConfig(
+        {
+          issuer: settings.issuer,
+          clientId: settings.clientId,
+          ...(settings.clientSecret !== undefined ? { clientSecret: settings.clientSecret } : {}),
+          stateCookieKey: settings.stateCookieKey,
+          label: settings.label,
+          allowedDomains: settings.allowedDomains,
+          allowedEmails: settings.allowedEmails,
+          adminGroups: settings.adminGroups,
+          scopes: settings.scopes,
+          publicUrl: mcp.publicUrl.origin,
+        },
+        deps.oidcOptions
+      );
+    } catch {
+      cachedDbOidc = null;
+      throw new OidcUnavailableError();
+    }
+    cachedDbOidc = { key: settings.cacheKey, provider };
+    return provider;
+  }
+
+  async function resolveOidcForStatus(): Promise<OidcProvider | undefined> {
+    try {
+      return await resolveOidc();
+    } catch (error) {
+      if (error instanceof OidcUnavailableError) return undefined;
+      throw error;
+    }
+  }
+
+  function oidcCapabilityEnv(): Readonly<Record<string, string | undefined>> {
+    const base = deps.env ?? process.env;
+    const overrides: Record<string, string | undefined> = {};
+    if (!base.PANOPTES_PUBLIC_URL?.trim()) {
+      overrides.PANOPTES_PUBLIC_URL = mcp.publicUrl.origin;
+    }
+    if (deps.oidc && !base.PANOPTES_OIDC_ISSUER?.trim()) {
+      overrides.PANOPTES_OIDC_ISSUER = deps.oidc.issuer;
+      overrides.PANOPTES_OIDC_LABEL = deps.oidc.label;
+      if (deps.oidc.summary) {
+        overrides.PANOPTES_OIDC_CLIENT_ID = deps.oidc.summary.clientId;
+        overrides.PANOPTES_OIDC_ALLOWED_DOMAINS = deps.oidc.summary.allowedDomains.join(',');
+        overrides.PANOPTES_OIDC_ALLOWED_EMAILS = deps.oidc.summary.allowedEmails.join(',');
+        overrides.PANOPTES_OIDC_ADMIN_GROUPS = deps.oidc.summary.adminGroups.join(',');
+        overrides.PANOPTES_OIDC_SCOPES = deps.oidc.summary.scopes;
+        if (deps.oidc.summary.hasClientSecret) {
+          overrides.PANOPTES_OIDC_CLIENT_SECRET_FILE = 'configured';
+        }
+      }
+    }
+    if (hasGateway && !isGatewayEnvActive(base)) {
+      if (deps.cloudflare) overrides.PANOPTES_ACCESS_ISSUER = 'configured';
+      else if (deps.trustedProxy) overrides.PANOPTES_TRUSTED_PROXY_PRESET = 'configured';
+      else overrides.PANOPTES_GATEWAY_JWT_PROVIDER = 'configured';
+    }
+    return Object.keys(overrides).length > 0 ? { ...base, ...overrides } : base;
+  }
+
+  app.get('/auth/oidc/status', async (c) => {
+    const activeOidc = await resolveOidcForStatus();
     return c.json({
-      enabled: active,
-      label: active ? deps.oidc!.label : 'SSO',
+      enabled: activeOidc !== undefined,
+      label: activeOidc ? activeOidc.label : 'SSO',
     });
   });
 
   app.get('/auth/oidc/start', async (c) => {
     access.assertNotLimited(c);
-    if (hasGateway || !deps.oidc) {
+    const activeOidc = await resolveOidc();
+    if (!activeOidc) {
       throw new PanoptesError('not_found', 'OIDC SSO is not enabled.');
     }
-    const { authorizeUrl, cookieValue } = await deps.oidc.startAuthorization(now());
+    const { authorizeUrl, cookieValue } = await activeOidc.startAuthorization(now());
     setCookie(c, OIDC_STATE_COOKIE, cookieValue, {
       ...oidcCookieOptions(c),
       maxAge: OIDC_STATE_TTL_SECONDS,
@@ -406,10 +495,11 @@ export function createApp(deps: AppDeps) {
     access.assertNotLimited(c);
     const stateCookie = getCookie(c, OIDC_STATE_COOKIE);
     deleteCookie(c, OIDC_STATE_COOKIE, oidcCookieOptions(c));
-    if (hasGateway || !deps.oidc) {
+    const activeOidc = await resolveOidc();
+    if (!activeOidc) {
       throw new PanoptesError('not_found', 'OIDC SSO is not enabled.');
     }
-    const decision = await deps.oidc.completeCallback({
+    const decision = await activeOidc.completeCallback({
       code: c.req.query('code'),
       state: c.req.query('state'),
       error: c.req.query('error'),
@@ -514,18 +604,105 @@ export function createApp(deps: AppDeps) {
     return { requestOrigin, requestAllowedOrigins, rpId };
   }
 
+  const oidcTestLimits = new Map<string, { end: number; count: number }>();
+
+  function assertOidcTestNotLimited(c: Context) {
+    const tag = access.peer(c);
+    const currentMs = now().getTime();
+    const existing = oidcTestLimits.get(tag);
+    const bucket =
+      existing && existing.end > currentMs ? existing : { count: 0, end: currentMs + 60_000 };
+    bucket.count += 1;
+    oidcTestLimits.delete(tag);
+    oidcTestLimits.set(tag, bucket);
+    if (oidcTestLimits.size > 10_000) {
+      const oldest = oidcTestLimits.keys().next().value;
+      if (oldest !== undefined) oidcTestLimits.delete(oldest);
+    }
+    if (bucket.count > 30) {
+      throw new PanoptesError('rate_limited', 'Please wait.');
+    }
+  }
+
   app.get(prefix + '/site-config', (c) => c.json({ analytics: null }));
-  app.get(prefix + '/auth/methods', (c) =>
-    c.json({
+  app.get(prefix + '/auth/methods', async (c) => {
+    const activeOidc = await resolveOidcForStatus();
+    return c.json({
       password: localAuthEnabled,
       passkey: localAuthEnabled,
       gateway: hasGateway,
       oidc: {
-        enabled: !hasGateway && deps.oidc !== undefined,
-        label: !hasGateway && deps.oidc ? deps.oidc.label : 'SSO',
+        enabled: activeOidc !== undefined,
+        label: activeOidc ? activeOidc.label : 'SSO',
       },
-    })
-  );
+    });
+  });
+
+  app.post(prefix + '/auth/oidc/test', async (c) => {
+    if (deps.clientsOnly) {
+      throw new PanoptesError('forbidden', 'A private service grant is required.');
+    }
+    const session = await access.session(c);
+    if (session.account.role !== 'admin') {
+      await writeAudit(db, {
+        actor: session.actor,
+        capability: 'oidc.config_test',
+        args: {},
+        outcome: 'denied',
+        errorCode: 'forbidden',
+      });
+      throw new PanoptesError('forbidden', 'Administrator access is required.');
+    }
+    if (hasGateway || isGatewayEnvActive(deps.env ?? process.env)) {
+      throw new PanoptesError(
+        'forbidden',
+        'OIDC is disabled while an upstream access gateway is active.'
+      );
+    }
+    assertOidcTestNotLimited(c);
+    let bodyObj: Record<string, unknown> = {};
+    if (c.req.raw.body) {
+      let raw: Buffer;
+      try {
+        raw = await boundedBody(c, 4096);
+      } catch {
+        throw new PanoptesError('invalid_input', 'Expected a bounded JSON object.');
+      }
+      if (raw.length > 0) {
+        let decoded: unknown;
+        try {
+          decoded = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw));
+        } catch {
+          throw new PanoptesError('invalid_input', 'Expected a bounded JSON object.');
+        }
+        if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) {
+          throw new PanoptesError('invalid_input', 'Expected a bounded JSON object.');
+        }
+        bodyObj = decoded as Record<string, unknown>;
+      }
+    }
+    const parsed = z
+      .strictObject({
+        issuer: z.string().max(2048).optional(),
+      })
+      .safeParse(bodyObj);
+    if (!parsed.success) {
+      throw new PanoptesError('invalid_input', 'Invalid OIDC discovery test payload.');
+    }
+    let targetIssuer = parsed.data.issuer?.trim();
+    if (!targetIssuer) {
+      const effectiveEnv = deps.env ?? process.env;
+      targetIssuer =
+        deps.oidc?.issuer ??
+        effectiveEnv.PANOPTES_OIDC_ISSUER?.trim() ??
+        (await loadRuntimeOidcSettings(db, effectiveEnv))?.issuer;
+    }
+    if (!targetIssuer) {
+      return c.json({ ok: false, error: 'No OIDC issuer URL is configured.' });
+    }
+    const result = await testOidcDiscovery(targetIssuer, deps.oidcOptions);
+    return c.json(result);
+  });
   if (hasGateway)
     app.post(prefix + '/session/access', async (c) => {
       access.assertNotLimited(c);
@@ -1061,15 +1238,21 @@ export function createApp(deps: AppDeps) {
       );
       return c.json({ result });
     }
+    const capabilityName = c.req.param('name');
+    const isOidcConfigCap =
+      capabilityName === 'oidc.config_get' ||
+      capabilityName === 'oidc.config_save' ||
+      capabilityName === 'oidc.config_clear';
+    const invokeEnv = isOidcConfigCap ? oidcCapabilityEnv() : deps.env;
     const result = await invoke(
       {
         db,
         actor,
         now,
         signal: c.req.raw.signal,
-        ...(deps.env !== undefined && { env: deps.env }),
+        ...(invokeEnv !== undefined && { env: invokeEnv }),
       },
-      c.req.param('name'),
+      capabilityName,
       args
     );
     return c.json({ result });

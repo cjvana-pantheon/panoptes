@@ -2,7 +2,7 @@
 
 [Operator handbook](./README.md) / [Access and permissions](./access.md) / [Configuration](./configuration.md)
 
-Panoptes supports standard OpenID Connect (OIDC) Authorization Code Flow with PKCE (`S256`) and JWKS signature verification using built-in Node.js `node:crypto` and `fetch`. OIDC SSO is **off by default** and requires explicit allowlists and a server-side `0400` client secret file before starting.
+Panoptes supports standard OpenID Connect (OIDC) Authorization Code Flow with PKCE (`S256`) and JWKS signature verification using built-in Node.js `node:crypto` and `fetch`. OIDC SSO is **off by default** and can be configured either via environment variables (read-only precedence, requiring a `0400`/`0440` client secret file) or live at runtime in PostgreSQL (`oidc.config_get`, `oidc.config_save`, `oidc.config_clear`, and `POST /api/v1/auth/oidc/test`) with zero pod restarts.
 
 ## Supported identity providers
 
@@ -28,6 +28,14 @@ All `PANOPTES_OIDC_*` variables apply to the API service only. Leave all of them
 | `PANOPTES_OIDC_LABEL`              | Optional   | Button label shown on `/signin` as **Sign in with `<label>`**. Defaults to `SSO`. 1 to 48 printable ASCII characters.                                                                     |
 | `PANOPTES_OIDC_ADMIN_GROUPS`       | Optional   | Comma-separated OIDC `groups` claim values that grant the Panoptes `admin` role. Users outside these groups receive the `member` role. When unset, existing account roles stay unchanged. |
 | `PANOPTES_OIDC_SCOPES`             | Optional   | Space-separated OIDC scopes. Defaults to `openid email profile`. Must include `openid`.                                                                                                   |
+
+### Live database-backed configuration (zero restarts)
+
+When no `PANOPTES_OIDC_ISSUER` environment variable and no upstream access gateway (`PANOPTES_ACCESS_ISSUER`, `PANOPTES_TRUSTED_PROXY_PRESET`, `PANOPTES_GATEWAY_JWT_PROVIDER`) is configured, signed-in administrators can configure, test, enable, and disable OIDC SSO live via the admin-only browser-session capabilities `oidc.config_get`, `oidc.config_save`, and `oidc.config_clear`, plus the SSRF-guarded discovery test endpoint `POST /api/v1/auth/oidc/test`:
+
+- **Hot reload across all replicas:** Changes written to `oidc_settings` take effect immediately on `/auth/oidc/status`, `/api/v1/auth/methods`, `/auth/oidc/start`, and `/auth/oidc/callback` without restarting API pods. A shared 32-byte `state_cookie_key` (derived via HKDF-SHA256, mixed with the host vault key when present) allows `/auth/oidc/start` on one API replica and `/auth/oidc/callback` on another replica to seal and open `panoptes_oidc_state` cookies seamlessly.
+- **Encrypted optional client secret:** Confidential OIDC clients encrypt `client_secret` at rest in `oidc_client_secrets` using AES-256-GCM under `PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE` with AAD `panoptes:oidc_client_secret:v1`. Public PKCE (`S256`) clients omit `client_secret` and work even when `PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE` is not set.
+- **Environment precedence and backup exclusion:** If `PANOPTES_OIDC_ISSUER` is set in the environment, `oidc.config_get` reports `source: "env"` (`locked_by_env: true`) and `oidc.config_save` / `oidc.config_clear` fail closed with HTTP `409`. Both `oidc_settings` and `oidc_client_secrets` are excluded from logical backups (`scripts/backup.mjs`) and have zero privileges for `panoptes_scanner`.
 
 ### Create the client secret file
 

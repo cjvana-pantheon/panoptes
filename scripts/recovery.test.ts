@@ -160,6 +160,10 @@ it.runIf(process.env.PANOPTES_TEST_RECOVERY === '1')(
         select id,'recovery_cred_id_1234',${recoverySpki},-8,3,array['internal'],'Laptop Passkey' from accounts`;
         await owner`insert into webauthn_challenges(challenge,kind,account_id,expires_at)
         select ${'c'.repeat(43)},'register',id,now()+interval '5 minutes' from accounts`;
+        await owner`insert into oidc_settings(singleton,enabled,issuer,client_id,label,allowed_domains,state_cookie_key,updated_by_account_id)
+        select true,true,'https://id.northwind.example','placeholder-oidc-client','Northwind SSO',array['northwind.example'],repeat('9',64),id from accounts`;
+        await owner`insert into oidc_client_secrets(singleton,ciphertext,secret_masked,secret_fingerprint)
+        values(true,${`v1.${'A'.repeat(16)}.${'B'.repeat(22)}.placeholderOidcSecretCiphertext`},'oidc...9999',repeat('8',64))`;
         await owner`insert into api_tokens(owner_account_id,name,token_hash,prefix,scopes,expires_at)
         select id,'Example','placeholder-grant-hash','disabled',array['investigate'],now()+interval '1 day'
         from accounts`;
@@ -372,6 +376,8 @@ it.runIf(process.env.PANOPTES_TEST_RECOVERY === '1')(
           expect(await app`select * from sessions`).toHaveLength(0);
           expect(await app`select * from signin_links`).toHaveLength(0);
           expect(await app`select * from webauthn_challenges`).toHaveLength(0);
+          expect(await app`select * from oidc_settings`).toHaveLength(0);
+          expect(await app`select * from oidc_client_secrets`).toHaveLength(0);
           expect(await app`select password_hash from account_passwords`).toEqual([
             { password_hash: recoveryPwHash },
           ]);

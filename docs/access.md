@@ -156,6 +156,7 @@ Open **Audit log**. Start with **Actor** set to **Anyone** and **Outcome** set t
 | Who created the account or issued a link?         | `accounts.create` or `accounts.create_signin_link`                                                        |
 | Who reset local credentials for an account?       | `accounts.reset_credentials`                                                                              |
 | Who changed their local password or passkeys?     | `account.password_set`, `account.password_clear`, `account.passkey_register`, or `account.passkey_delete` |
+| Who changed live OIDC SSO settings?               | `oidc.config_save` or `oidc.config_clear`                                                                 |
 | Who changed the role or revoked access?           | `people.update`                                                                                           |
 | Who issued or revoked a job token?                | `tokens.create` or `tokens.revoke`                                                                        |
 | When did a session start or end through sign-out? | `auth.signin` or `auth.signout`                                                                           |
