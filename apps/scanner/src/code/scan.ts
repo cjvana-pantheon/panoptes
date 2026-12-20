@@ -39,6 +39,7 @@ import {
 import { codeAnchor, fingerprint } from '@panoptes/core';
 import type { TransactionSql } from '@panoptes/db';
 import { z } from 'zod';
+import { type AuthParityReport, scanAuthParity } from '../auth-parity/scan.js';
 import { closeFinding, cutText } from '../close.js';
 import { type GraphBuildResult, buildGraph, errorTag } from '../graph/build.js';
 import { hostnamesIn, recordDiscoveredHosts } from '../hosts/discover.js';
@@ -344,6 +345,7 @@ export function codeScan(config: ScanConfig): JobHandler {
         ai,
         mcpTools,
         checkHits,
+        authParity,
         reports,
         opengrepNotShipped,
         unsafeByFile,
@@ -751,6 +753,9 @@ export function codeScan(config: ScanConfig): JobHandler {
         opengrep_hits: opengrepHits.length,
         gitleaks_hits: secretHits.length,
         check_hits: checkHits.length,
+        auth_parity_routes: authParity?.summary.totalRoutes ?? 0,
+        auth_parity_proxy_rules: authParity?.summary.proxyRulesCount ?? 0,
+        auth_parity_findings: authParity?.findings.length ?? 0,
         opengrep_ok: outcomes.opengrep === 'ok' ? 1 : 0,
         gitleaks_ok: outcomes.gitleaks === 'ok' ? 1 : 0,
         opengrep_not_shipped: opengrepNotShipped,
@@ -794,6 +799,8 @@ export interface ScannedTree {
   /** Discovered MCP tools for repos.ai_state.<branch>.mcp_tools. */
   mcpTools: McpToolInventory[];
   checkHits: Awaited<ReturnType<typeof runChecks>>;
+  /** Whole-tree auth-parity & route-outlier report (null on partial PR diff scans). */
+  authParity: AuthParityReport | null;
   reports: Report[];
   opengrepNotShipped: number;
   unsafeByFile: Map<string, number>;
@@ -911,6 +918,20 @@ export async function scanTree(
   });
   const checkHits =
     keepCheck === undefined ? ranChecks : ranChecks.filter((hit) => keepCheck(hit.check));
+  if (ctx.signal.aborted) throw new Error('the scan was stopped');
+
+  // Whole-tree auth-parity & route-outlier matrix pass (skipped on partial PR diff scans).
+  const authParity =
+    keepCheck === undefined
+      ? await scanAuthParity(tree, {
+          allowedPaths: known,
+          read: readTree,
+          signal: ctx.signal,
+          ...(config.checkSettings?.publicFunctions === undefined
+            ? {}
+            : { publicEdgeFunctions: config.checkSettings.publicFunctions }),
+        })
+      : null;
   if (ctx.signal.aborted) throw new Error('the scan was stopped');
 
   // Optional third-party code/repo engines (Trivy, Kingfisher, OSV-Scanner, Zizmor, Actionlint).
@@ -1092,6 +1113,43 @@ export async function scanTree(
       suppression: null,
     });
   }
+  if (authParity !== null) {
+    for (const hit of authParity.findings.slice(0, ENGINE_FINDINGS_MAX)) {
+      reports.push({
+        namespace: 'panoptes',
+        rule_id: `panoptes:${hit.ruleId}`,
+        title: cutText(hit.title, 500),
+        severity: hit.severity,
+        anchor: cutText(hit.anchor, 2_000),
+        location: {
+          path: cutText(hit.file, 1_000),
+          start_line: hit.line,
+          end_line: hit.line,
+        },
+        evidence: {
+          engine: 'auth-parity',
+          rule: hit.ruleId,
+          cwe: hit.cwe,
+          path: cutText(hit.file, 1_000),
+          line: hit.line,
+          peer_count: hit.peerEvidence.length,
+          ...Object.fromEntries(
+            Object.entries(hit.evidence).map(([key, value]) => [
+              key,
+              typeof value === 'string' ? cutText(value, 1_000) : value,
+            ])
+          ),
+        },
+        description: cutText(hit.message, FIELD_TEXT_MAX),
+        remediation: cutText(hit.remediation, FIELD_TEXT_MAX),
+        path: hit.file,
+        line: hit.line,
+        markIds: [hit.ruleId, `panoptes:${hit.ruleId}`],
+        confirm: pathTier(hit.file) === undefined,
+        suppression: null,
+      });
+    }
+  }
   for (const hit of optionalResult.findings.slice(0, ENGINE_FINDINGS_MAX)) {
     if (hit.namespace === 'nuclei_passive') continue;
     reports.push({
@@ -1159,6 +1217,7 @@ export async function scanTree(
     ai,
     mcpTools,
     checkHits,
+    authParity,
     reports,
     opengrepNotShipped,
     unsafeByFile,
