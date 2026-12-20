@@ -1,9 +1,4 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: light)" srcset="brand/panoptes-wordmark-light.svg">
-    <img src="brand/panoptes-wordmark.svg" alt="Panoptes" width="280" height="64">
-  </picture>
-</p>
+[![Panoptes - Every scanner reports. Few tell you what connects. Argus Panoptes with an orange sight line, eye brackets and a graduated dial.](docs/panoptes-banner.png)](docs/argus-panoptes.png)
 
 <p align="center">
   <strong>All-seeing security operations, self-hosted on your terms.</strong>
@@ -19,11 +14,9 @@
 
 ---
 
-**Every scanner reports. Few tell you what connects.**
-
 Panoptes is an MIT-licensed, self-hosted, strictly defensive security operations platform built on PostgreSQL 17 and Docker Compose. It runs deterministic multi-engine code, secret, SBOM, IaC, cloud/Kubernetes/host posture, and post-quantum cryptography (PQC) checks on your own infrastructure, connects findings to services, attack paths, compliance controls, and incidents, and offers optional spend-capped AI drafts that humans review and decide.
 
-> **Why the name Panoptes?** Panoptes takes its name from **Argus Panoptes** ("all-seeing"), the hundred-eyed watchman of Greek mythology. The name reflects the platform's goal: continuous, wide-spectrum visibility across code, dependencies, secrets, cloud accounts, databases, and post-quantum cryptography from your own infrastructure, while keeping humans in charge of every decision.
+> **Why the name Panoptes?** Panoptes takes its name from **[Argus Panoptes](docs/argus-panoptes.png)** ("all-seeing"), the hundred-eyed watchman of Greek mythology. The name reflects the platform's goal: continuous, wide-spectrum visibility across code, dependencies, secrets, cloud accounts, databases, and post-quantum cryptography from your own infrastructure, while keeping humans in charge of every decision.
 
 [Operator handbook](docs/README.md) | [Auto-updates](docs/auto-updates.md) | [Agent guide](docs/agents.md) | [Agent engineering handbook](docs/agents/README.md) | [Brand guide](docs/BRAND_GUIDE.md) | [Design guide](docs/DESIGN_GUIDE.md) | [Change instructions](AGENTS.md)
 

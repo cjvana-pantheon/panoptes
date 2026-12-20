@@ -173,7 +173,12 @@ const GUIDE_GROUPS = [
   },
 ];
 
-const EXTRA_PNG_ASSETS = ['docs/overview.png', 'docs/component-map.png'];
+const EXTRA_PNG_ASSETS = [
+  'docs/panoptes-banner.png',
+  'docs/argus-panoptes.png',
+  'docs/overview.png',
+  'docs/component-map.png',
+];
 
 export function escapeHtml(value) {
   return String(value ?? '')

@@ -34,6 +34,8 @@ Select checks proportional to the change, and re-run every invalidated check aft
 - Playwright browser workers run concurrently (up to 6 workers); give every browser test its own isolated fixture so parallel runs never collide.
 - Keep Git hooks (`husky`, `lint-staged`, `commitlint`) intact. Never commit with `--no-verify`.
 
+The portal builds `overview.html` from the repository README. For local PNGs, include both inline images and linked originals in `EXTRA_PNG_ASSETS` in [the Pages builder](../../scripts/build-pages-site.mjs). Verify local paths and copied files with `pnpm exec vitest run scripts/build-pages-site.test.ts` after `pnpm run brand`.
+
 ## Parallel CI verification, Buttonmash chaos, and nightly qualification
 
 Panoptes enforces fast parallel verification across eight least-privilege, 40-char SHA-pinned GitHub Actions workflows:

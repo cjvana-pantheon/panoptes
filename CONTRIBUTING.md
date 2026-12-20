@@ -63,6 +63,8 @@ IMAGE=assembly blender --background --factory-startup --disable-autoexec -noaudi
 IMAGE=assembly-small blender --background --factory-startup --disable-autoexec -noaudio --python-exit-code 1 --python /path/to/brand/assembly.py
 ```
 
+The [README](README.md) also supplies the Pages overview. Keep its [banner](docs/panoptes-banner.png) and [full-size Argus portrait](docs/argus-panoptes.png) in `docs/`. The portrait includes the sight line, eye brackets, dial and caption so it renders without site styles. After `pnpm run brand`, run `node scripts/build-pages-site.mjs` and open the banner in `dist/pages/overview.html` to check the full-size image.
+
 ## CI, GHAS, and license discipline
 
 Public workflows run on GitHub-hosted `ubuntu-latest` runners (`.github/workflows/verify.yml`, `buttonmash.yml`, `nightly.yml`, `codeql.yml`, `dependency-review.yml`, `pages.yml`, `scorecard.yml`, `release-ghcr.yml`). See [docs/agents/testing-ci-and-release.md](docs/agents/testing-ci-and-release.md), [Kubernetes Helm chart](docs/kubernetes.md), [GitHub Action and SARIF gate](docs/github-action.md), and [the runner notes](docs/runners.md) for automation details.
