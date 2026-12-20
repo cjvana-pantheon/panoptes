@@ -284,7 +284,9 @@ test('MITRE & threat model (/threat-model) and Pentests & retests (/pentests) wo
 
   await button(page, 'Request safe retest').click();
   const retestDialog = page.getByRole('dialog', { name: 'Request safe proof-of-fix retest' });
-  await retestDialog.getByLabel('Finding UUID').fill(finding.id);
+  const findingSelect = retestDialog.getByLabel('Finding');
+  await expect(findingSelect).toBeEnabled();
+  await findingSelect.selectOption(finding.id);
   await retestDialog.getByLabel('Verification mode').selectOption('manual_attestation');
   await retestDialog.getByRole('button', { name: 'Request safe retest', exact: true }).click();
   await expect(retestDialog).toBeHidden();
@@ -299,6 +301,22 @@ test('MITRE & threat model (/threat-model) and Pentests & retests (/pentests) wo
   await expect(verdictDialog).toBeHidden();
   await expect(page.getByText('Verified fixed', { exact: true }).first()).toBeVisible();
   await expectNoAxeViolations(page, 'pentests-retests');
+  await fits(page);
+
+  // 3. /assets: parent asset selector lists known assets and filters/clears cleanly.
+  await page.goto(desk.origin + '/assets');
+  await expect(heading(page, 'Assets')).toBeVisible();
+  const parentSelect = page.getByLabel('Parent asset');
+  await expect(parentSelect).toBeVisible();
+  await parentSelect.selectOption('repo:demo/api-service');
+  await button(page, 'Filter').click();
+  await expect(button(page, 'Clear')).toBeVisible();
+  await button(page, 'Clear').click();
+  await expect(parentSelect).toHaveValue('');
+  await expect(
+    page.locator('tbody').getByText('repo:demo/api-service', { exact: true })
+  ).toBeVisible();
+  await expectNoAxeViolations(page, 'assets-parent-selector');
   await fits(page);
 
   assertCleanBrowser();

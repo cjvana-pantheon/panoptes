@@ -38,7 +38,9 @@ import {
   PentestsScreen,
   buildLocalAttestation,
   detectPentestReportFormat,
+  formatRetestFindingLabel,
   formatSlaCountdown,
+  retestFindingSchema,
   retestTone,
 } from './pentests.js';
 import {
@@ -457,6 +459,24 @@ describe('PTaaS Pentests & Retests screen (/pentests)', () => {
     expect(html).toContain('Import report');
     expect(html).toContain('New engagement');
     expect(html).toContain('Proof-of-fix retests');
+  });
+
+  it('parses findings.search rows and formats accessible retest finding labels', () => {
+    const parsed = retestFindingSchema.parse({
+      id: '12345678-1111-4111-8111-111111111111',
+      title: { untrusted: true, text: 'Unparameterized billing query' },
+      severity: 'critical',
+      extra_field_ignored: true,
+    });
+    expect(formatRetestFindingLabel(parsed)).toBe(
+      '[critical] Unparameterized billing query (12345678)'
+    );
+    expect(
+      formatRetestFindingLabel({
+        ...parsed,
+        title: { untrusted: true, text: '   ' },
+      })
+    ).toBe('[critical] Untitled finding (12345678)');
   });
 });
 
