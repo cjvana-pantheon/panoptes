@@ -27,7 +27,7 @@ Before writing JSX or CSS in `apps/site/`:
 
 ## Core UI invariants agents frequently break
 
-Check these eleven invariants on every frontend PR:
+Check these twelve invariants on every frontend PR:
 
 1. **Focus stability on filter reset (`apps/site/src/screens/filter-reset.ts`):** Keep focus management above forms that remount. Clearing filters by keyboard or touch must keep focus in the filter bar and never fire duplicate API calls during a pending refresh.
 2. **Stale-response protection:** When a user updates filters or switches tabs/accounts while an earlier fetch is in flight, ignore stale responses and abort abandoned read exports cleanly (`AbortController`).
@@ -40,6 +40,7 @@ Check these eleven invariants on every frontend PR:
 9. **Privacy capture hygiene:** Mark sensitive drawers, secret configuration panels, evidence panes, and operator details with `.ph-no-capture` so optional analytics never capture sensitive UI content.
 10. **Command palette and keyboard shortcut boundaries (`apps/site/src/command-palette.tsx`):** Keep `Cmd+K` / `Ctrl+K` working even while focused inside an input (restoring focus on `Escape`), ignore plain `?` while focused inside editable controls (`isEditableTarget`), preserve `<nav aria-label="Pages">` real `<a href>` links across all 7 canonical sidebar areas alongside `role="listbox"` / `role="option"` quick actions, and keep the optional paper appearance toggle session-only so initial loads honor dark-only chrome (`color-scheme: dark`).
 11. **Safe Markdown copy and executive print exports (`apps/site/src/screens/parity-ui.tsx`, `parity-v2.css`):** Route one-click Markdown summary copy actions on `/pqc` and `/cloud-posture` through `copyTextSafely` so headless Chromium and permission-denied browsers never log console errors or unhandled rejections, announce outcomes cleanly via `role="status"`, and verify `@media print` across `/pqc`, `/cloud-posture`, `/threat-model`, `/pentests`, and `/controls` renders high-contrast `--paper-0` / `--paper-fg` summaries with chrome and toolbars hidden.
+12. **Client-side filter-drafting helpers (`apps/site/src/screens/events.tsx`):** Wrap local natural-language filter drafters such as **Draft hunt filters** in `<div role="region" aria-label="Draft hunt filters">` with the prompt `<textarea>` isolated inside `<fieldset disabled={busy}>` and an explicit `<Button type="button">` (handling `Enter` without `Shift` directly) rather than a data-submission `<form>`, while preserving `aria-invalid`, `aria-errormessage`, `role="alert"` on refusal, and zero API calls until the operator chooses **Run hunt**.
 
 ## Playwright viewport, accessibility, and handbook verification
 

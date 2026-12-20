@@ -473,8 +473,8 @@ function HuntForm(): ReactNode {
     setQuestion(text);
     setFeedback(null);
   }
-  function applyQuestion(event: FormEvent) {
-    event.preventDefault();
+  function applyQuestion(event?: FormEvent) {
+    event?.preventDefault();
     if (busy) return;
     const suggestion = draftFromQuestion(question);
     if (!suggestion.ok) {
@@ -558,33 +558,40 @@ function HuntForm(): ReactNode {
           setIncomplete(false);
         }}
       />
-      <form aria-label="Draft hunt filters" onSubmit={applyQuestion} className="event-question">
+      <div role="region" aria-label="Draft hunt filters" className="event-question">
         <label htmlFor={`${id}-question`} className="text-sm font-semibold">
           Describe the events to count
         </label>
         <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center">
-          <textarea
-            id={`${id}-question`}
-            ref={entry}
-            rows={2}
-            className={`${INPUT} ph-no-capture resize-y py-2`}
-            value={question}
+          <fieldset className="m-0 flex w-full min-w-0 flex-1 border-0 p-0" disabled={busy}>
+            <textarea
+              id={`${id}-question`}
+              ref={entry}
+              rows={2}
+              className={`${INPUT} ph-no-capture resize-y py-2`}
+              value={question}
+              disabled={busy}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="Count exports by actor in the last 7 days"
+              aria-describedby={`${id}-hint`}
+              aria-invalid={feedback?.error ?? false}
+              aria-errormessage={feedback?.error ? `${id}-feedback` : undefined}
+              onChange={(event) => editQuestion(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  applyQuestion();
+                }
+              }}
+            />
+          </fieldset>
+          <Button
+            type="button"
+            className="shrink-0"
             disabled={busy}
-            autoComplete="off"
-            spellCheck={false}
-            placeholder="Count exports by actor in the last 7 days"
-            aria-describedby={`${id}-hint`}
-            aria-invalid={feedback?.error ?? false}
-            aria-errormessage={feedback?.error ? `${id}-feedback` : undefined}
-            onChange={(event) => editQuestion(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-                event.preventDefault();
-                event.currentTarget.form?.requestSubmit();
-              }
-            }}
-          />
-          <Button type="submit" className="shrink-0" disabled={busy}>
+            onClick={() => applyQuestion()}
+          >
             Apply filters
           </Button>
         </div>
@@ -618,7 +625,7 @@ function HuntForm(): ReactNode {
             {feedback.message}
           </p>
         ) : null}
-      </form>
+      </div>
       <form onSubmit={(event) => void submit(event)} className="flex flex-col gap-4">
         <div className="event-query">
           <Field label="From" htmlFor={`${id}-since`}>
