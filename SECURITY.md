@@ -53,8 +53,8 @@ The public repository enforces automated security controls on every change:
 
 - **CodeQL** (`.github/workflows/codeql.yml` with `.github/codeql/codeql-config.yml`) scanning JavaScript/TypeScript and GitHub Actions with `security-extended` queries (excluding immutable SHA-256-pinned `vendor/**` bundles).
 - **Dependency Review** (`.github/workflows/dependency-review.yml`) blocking PRs with high/critical vulnerabilities or copyleft/AGPL/GPL license regressions.
-- **OpenSSF Scorecard** (`.github/workflows/scorecard.yml`) auditing pinned 40-character Action SHAs, minimal token permissions, and repository posture.
+- **OpenSSF Scorecard** (`.github/workflows/scorecard.yml`) auditing pinned 40-character Action SHAs, SHA-256-pinned standalone `pnpm` downloads, `fast-check` property-based security fuzz suites, minimal token permissions, Repository Rulesets, and immutable releases.
 - **Dependabot** ([.github/dependabot.yml](.github/dependabot.yml)) proposing weekly grouped updates for npm/pnpm workspaces, GitHub Actions, Docker, and Compose alongside immediate security alerts.
-- **Signed GHCR releases** with multi-arch images (`linux/amd64`, `linux/arm64`), CycloneDX SBOMs, and SLSA Build Provenance attestations verifiable via `gh attestation verify`.
+- **Signed immutable releases** with multi-arch GHCR images (`linux/amd64`, `linux/arm64`), CycloneDX SBOMs, and SLSA Build Provenance attestations for both OCI images and release assets (including attached `panoptes-release.sigstore.json` bundles verifiable via `gh attestation verify`).
 
 For unattended upgrades with verified pre-update backups and automatic rollback, see [automatic GHCR updates](docs/auto-updates.md). Review changes and run [the build and recovery checks](CONTRIBUTING.md) before upgrading production installations. A passing automated check does not establish that an installation is secure.

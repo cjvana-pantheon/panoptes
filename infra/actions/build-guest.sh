@@ -57,27 +57,23 @@ as_runner mkdir -p "$node"
 as_runner tar xJf /tmp/node.tar.xz --strip-components=1 -C "$node"
 as_runner touch "$node.complete"
 for name in node npm npx;do ln -s "$node/bin/$name" "/usr/local/bin/$name";done
-# Keep npm lifecycle scripts off. Link the same native executable shipped
-# by the pinned pnpm distribution, beside its bundled node-gyp payload.
+# Download the standalone Linux pnpm release archive verified by exact SHA-256
+# digest, avoiding unpinned npm installs and lifecycle scripts.
 prepare_manager() {
-    local prefix="$1" pin="$2" package native
-    package="$prefix/lib/node_modules/pnpm"
-    npm install --global --prefix "$prefix" --no-audit --no-fund --ignore-scripts "$pin"
-    native="$package/node_modules/@pnpm/exe.linux-x64"
-    if [[ ! -f "$native/pnpm" ]]; then
-        native="$prefix/lib/node_modules/@pnpm/exe.linux-x64"
-    fi
-    if [[ -f "$native/pnpm" ]]; then
-        jq -e --arg version "${pin#pnpm@}" \
-            '.name == "@pnpm/exe.linux-x64" and .version == $version' "$native/package.json" >/dev/null
-        test -x "$native/pnpm"
-        ln -f "$native/pnpm" "$package/pnpm"
-    fi
-    [[ "$(as_runner env COREPACK_ENABLE_NETWORK=0 "$prefix/bin/pnpm" --version)" == "${pin#pnpm@}" ]]
+    local prefix="$1" version="$2" digest="$3" archive dir
+    archive="/tmp/pnpm-$version-linux-x64.tar.gz"
+    dir="$prefix/lib/pnpm"
+    fetch "https://github.com/pnpm/pnpm/releases/download/v$version/pnpm-linux-x64.tar.gz" \
+        "$archive" "$digest"
+    install -d "$dir" "$prefix/bin"
+    tar xzf "$archive" -C "$dir"
+    rm -f "$archive"
+    ln -sf "$dir/pnpm" "$prefix/bin/pnpm"
+    [[ "$(as_runner env COREPACK_ENABLE_NETWORK=0 "$prefix/bin/pnpm" --version)" == "$version" ]]
 }
-prepare_manager /usr/local "$PACKAGE_MANAGER"
+prepare_manager /usr/local "$PNPM_VERSION" "$PNPM_DIGEST"
 # Historical comparison only. Workflows always use the workspace manager.
-prepare_manager /opt/reference pnpm@12.26.0
+prepare_manager /opt/reference 12.26.0 1b27412c9d86763b5722a6e563c34f894e9ddcfa8f613d8778a476633b4e4402
 printf '%s\n' '{"packageManager":"pnpm@12.26.0","private":true}' >/opt/reference/package.json
 install -m 0755 /run/evs-media/toolchain.sh /usr/local/bin/desk-tools
 printf '%s\n' '#!/bin/bash' 'touch /run/desk-run/busy' >/usr/local/bin/desk-started.sh

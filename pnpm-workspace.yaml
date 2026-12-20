@@ -10,5 +10,6 @@ overrides:
 
 catalog:
   '@types/node': ^24.19.4
+  fast-check: 5.0.1
   typescript: ~6.0.3
   vitest: ^5.1.2
