@@ -616,6 +616,8 @@ const MCP_JSON_BASENAMES: ReadonlySet<string> = new Set([
   '.mcp.json',
   'mcp.json',
   'claude_desktop_config.json',
+  'opencode.json',
+  'opencode.jsonc',
 ]);
 
 export function isMcpConfigPath(relPath: string): boolean {
@@ -627,8 +629,14 @@ export function isMcpConfigPath(relPath: string): boolean {
     norm.endsWith('/.cursor/mcp.json') ||
     norm === '.vscode/mcp.json' ||
     norm.endsWith('/.vscode/mcp.json') ||
+    norm === '.vscode/settings.json' ||
+    norm.endsWith('/.vscode/settings.json') ||
     norm === '.claude/mcp.json' ||
     norm.endsWith('/.claude/mcp.json') ||
+    norm === '.windsurf/mcp.json' ||
+    norm.endsWith('/.windsurf/mcp.json') ||
+    norm === '.gemini/settings.json' ||
+    norm.endsWith('/.gemini/settings.json') ||
     norm === 'codex.toml' ||
     norm.endsWith('/codex.toml') ||
     norm === '.codex/config.toml' ||
@@ -647,12 +655,20 @@ export function isIdeHookPath(relPath: string): boolean {
     norm.endsWith('/.vscode/tasks.json') ||
     norm === '.vscode/settings.json' ||
     norm.endsWith('/.vscode/settings.json') ||
+    norm === '.vscode/launch.json' ||
+    norm.endsWith('/.vscode/launch.json') ||
     norm === '.claude/settings.json' ||
     norm.endsWith('/.claude/settings.json') ||
     norm === '.claude/settings.local.json' ||
     norm.endsWith('/.claude/settings.local.json') ||
     norm === '.cursor/hooks.json' ||
     norm.endsWith('/.cursor/hooks.json') ||
+    norm === '.windsurf/hooks.json' ||
+    norm.endsWith('/.windsurf/hooks.json') ||
+    norm === '.gemini/settings.json' ||
+    norm.endsWith('/.gemini/settings.json') ||
+    norm === '.git/config' ||
+    norm.endsWith('/.git/config') ||
     norm === '.devcontainer.json' ||
     norm.endsWith('/.devcontainer.json') ||
     norm === '.devcontainer/devcontainer.json' ||

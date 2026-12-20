@@ -114,10 +114,22 @@ function classifyContainerImage(image: string): 'pinned' | 'latest' | 'unpinned_
   return 'unpinned_tag';
 }
 
+const K8S_QUANTITY_RE =
+  /^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(?:[eE]([+-]?\d+)|(?:[numkMGTPE]|[KMGTPE]i))?$/;
+
 function hasResourceLimit(value: unknown): boolean {
-  if (typeof value === 'string') return value.trim() !== '';
   if (typeof value === 'number') return Number.isFinite(value) && value > 0;
-  return false;
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  const match = K8S_QUANTITY_RE.exec(trimmed);
+  if (match === null) return false;
+  const mantissa = Number(match[1]);
+  if (!Number.isFinite(mantissa) || mantissa <= 0) return false;
+  if (match[2] !== undefined) {
+    const scaled = Number(`${match[1]}e${match[2]}`);
+    return Number.isFinite(scaled) && scaled > 0;
+  }
+  return true;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -200,9 +212,10 @@ export function evaluateK8sObjects(
       let hasWildcard = false;
       for (const rule of rules) {
         if (!isRecord(rule)) continue;
+        const apiGroups = asArray(rule.apiGroups);
         const verbs = asArray(rule.verbs);
         const resources = asArray(rule.resources);
-        if (verbs.includes('*') || resources.includes('*')) {
+        if (apiGroups.includes('*') || verbs.includes('*') || resources.includes('*')) {
           hasWildcard = true;
           break;
         }
@@ -210,7 +223,7 @@ export function evaluateK8sObjects(
       results.push({
         checkId: 'kspm_wildcard_cluster_role',
         ruleId: 'kspm:wildcard_cluster_role',
-        title: `${kind} ${name} avoids wildcard verbs/resources`,
+        title: `${kind} ${name} avoids wildcard apiGroups/verbs/resources`,
         severity: kind === 'ClusterRole' ? 'critical' : 'high',
         status: hasWildcard ? 'fail' : 'pass',
         resourceName: kind === 'ClusterRole' ? name : `${namespace}/${name}`,
@@ -218,11 +231,45 @@ export function evaluateK8sObjects(
         namespace,
         sourcePath,
         description: hasWildcard
-          ? `${kind} ${name} grants wildcard (*) verbs or resources.`
-          : `${kind} ${name} scopes verbs and resources explicitly.`,
+          ? `${kind} ${name} grants wildcard (*) apiGroups, verbs, or resources.`
+          : `${kind} ${name} scopes apiGroups, verbs, and resources explicitly.`,
         remediation:
           'Replace wildcard "*" RBAC rules with minimal explicit API groups, resources, and verbs.',
         evidence: { kind, namespace, name, wildcard: hasWildcard, source_path: sourcePath },
+      });
+      continue;
+    }
+
+    if (kind === 'ClusterRoleBinding' || kind === 'RoleBinding') {
+      const roleRef = isRecord(doc.roleRef) ? doc.roleRef : {};
+      const roleRefName = typeof roleRef.name === 'string' ? roleRef.name.trim() : '';
+      const roleRefKind = typeof roleRef.kind === 'string' ? roleRef.kind.trim() : '';
+      const bindsClusterAdmin =
+        roleRefName === 'cluster-admin' && (roleRefKind === '' || roleRefKind === 'ClusterRole');
+      results.push({
+        checkId: 'kspm_cluster_admin_binding',
+        ruleId: 'kspm:cluster_admin_binding',
+        title: `${kind} ${name} avoids binding subjects to cluster-admin`,
+        severity: 'critical',
+        status: bindsClusterAdmin ? 'fail' : 'pass',
+        resourceName: kind === 'ClusterRoleBinding' ? name : `${namespace}/${name}`,
+        resourceKind: 'k8s_rbac',
+        namespace,
+        sourcePath,
+        description: bindsClusterAdmin
+          ? `${kind} ${name} grants the built-in cluster-admin ClusterRole.`
+          : `${kind} ${name} does not bind subjects to cluster-admin.`,
+        remediation:
+          'Replace cluster-admin bindings with least-privilege Roles or scoped ClusterRoles.',
+        evidence: {
+          kind,
+          namespace,
+          name,
+          role_ref_kind: roleRefKind || null,
+          role_ref_name: roleRefName || null,
+          binds_cluster_admin: bindsClusterAdmin,
+          source_path: sourcePath,
+        },
       });
       continue;
     }
@@ -688,22 +735,41 @@ export function k8sKspmScan(config: K8sKspmConfig): JobHandler {
           }
 
           if (!written.truncated) {
-            const open = await tx<{ id: string }[]>`
-              select f.id from findings f join assets a on a.id = f.asset_id
+            const open = await tx<
+              { id: string; seen_on: Record<string, string>; location_branch: string | null }[]
+            >`
+              select f.id, f.seen_on, f.location ->> 'branch' as location_branch
+              from findings f join assets a on a.id = f.asset_id
               where a.key = ${assetKey} and f.source = 'cloud_posture'
                 and f.rule_id like 'kspm:%'
-                and f.status in ('open', 'awaiting_promotion')`;
+                and f.status in ('open', 'awaiting_promotion')
+              for no key update of f`;
             for (const row of open) {
               if (reported.has(row.id)) continue;
-              if (
-                await closeFinding(
-                  tx,
-                  row.id,
-                  at,
-                  'Closed as fixed by the scanner: Kubernetes KSPM check now passes.'
-                )
-              ) {
-                findingsClosed += 1;
+              const seenKeys = Object.keys(row.seen_on ?? {});
+              const appliesToBranch =
+                seenKeys.includes(branch) ||
+                (seenKeys.length === 0 && row.location_branch === branch);
+              if (!appliesToBranch) continue;
+              const keep = seenKeys.filter((key) => repo.branches.includes(key) && key !== branch);
+              if (keep.length !== seenKeys.length) {
+                await tx`
+                  update findings set seen_on = coalesce(
+                    (select jsonb_object_agg(key, value) from jsonb_each(seen_on)
+                     where key = any(${keep}::text[])), '{}'::jsonb)
+                  where id = ${row.id}`;
+              }
+              if (keep.length === 0) {
+                if (
+                  await closeFinding(
+                    tx,
+                    row.id,
+                    at,
+                    'Closed as fixed by the scanner: Kubernetes KSPM check now passes.'
+                  )
+                ) {
+                  findingsClosed += 1;
+                }
               }
             }
           }

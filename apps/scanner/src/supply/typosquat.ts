@@ -8,6 +8,7 @@ import type { LockfileEcosystem } from './lockfile-diff.js';
 export type TyposquatReason =
   | 'damerau_levenshtein'
   | 'delimiter_confusion'
+  | 'homoglyph_confusion'
   | 'scope_confusion'
   | 'combosquat_affix'
   | 'action_owner_typosquat'
@@ -32,7 +33,8 @@ export interface TyposquatOptions {
 }
 
 const MAX_COMPARE_LENGTH = 128;
-const MIN_EDIT_DISTANCE_LEN = 4;
+const MIN_EDIT_DISTANCE_LEN = 5;
+const MIN_TRANSPOSITION_ONLY_LEN = 4;
 
 /** Known official npm scopes whose legitimate scoped packages should not be flagged as unscoped spoofs. */
 const KNOWN_OFFICIAL_SCOPES: ReadonlySet<string> = new Set([
@@ -83,59 +85,39 @@ const KNOWN_OFFICIAL_SCOPES: ReadonlySet<string> = new Set([
 ]);
 
 const COMBOSQUAT_SUFFIXES: readonly string[] = [
-  '-js',
-  '_js',
-  '-node',
-  '_node',
-  '-nodejs',
-  '_nodejs',
-  '-utils',
-  '_utils',
-  '-util',
-  '_util',
-  '-cli',
-  '_cli',
-  '-sdk',
-  '_sdk',
   '-official',
   '_official',
   '-auth',
   '_auth',
-  '-lib',
-  '_lib',
-  '-pkg',
-  '_pkg',
-  '-core',
-  '_core',
-  '-api',
-  '_api',
-  '-client',
-  '_client',
-  '-helper',
-  '_helper',
-  '-helpers',
-  '_helpers',
-  '-wrapper',
-  '_wrapper',
   '-fix',
   '_fix',
   '-pro',
   '_pro',
-  '-dev',
-  '_dev',
+  '-plus',
+  '_plus',
+  '-secure',
+  '_secure',
+  '-patched',
+  '_patched',
+  '-verified',
+  '_verified',
+  '-real',
+  '_real',
+  '-safe',
+  '_safe',
 ];
 
 const COMBOSQUAT_PREFIXES: readonly string[] = [
   'official-',
   'official_',
-  'node-',
-  'node_',
-  'py-',
-  'py_',
-  'python-',
-  'python_',
-  'rust-',
-  'rust_',
+  'real-',
+  'real_',
+  'secure-',
+  'secure_',
+  'verified-',
+  'verified_',
+  'patched-',
+  'patched_',
 ];
 
 export const TOP_NPM_PACKAGES: readonly string[] = [
@@ -610,54 +592,58 @@ const LEGITIMATE_SIBLINGS: Readonly<Record<LockfileEcosystem, ReadonlySet<string
     'sqlalchemy-utils',
     'uvicorn-worker',
     'fastapi-users',
+    'psycopg',
+    'slack',
     'pip',
     'six',
     'uv',
   ]),
-  cargo: new Set([
-    ...TOP_CARGO_PACKAGES.map((p) => p.toLowerCase()),
-    'serde_bytes',
-    'serde_repr',
-    'serde_with',
-    'serde_urlencoded',
-    'tokio-stream',
-    'tokio-rustls',
-    'tokio-native-tls',
-    'tokio-tungstenite',
-    'futures-util',
-    'futures-core',
-    'futures-channel',
-    'hyper-util',
-    'hyper-tls',
-    'hyper-rustls',
-    'axum-extra',
-    'clap_builder',
-    'clap_lex',
-    'clap_complete',
-    'tracing-core',
-    'tracing-futures',
-    'tracing-log',
-    'rand_chacha',
-    'rand_distr',
-    'http-body',
-    'http-body-util',
-    'sqlx-core',
-    'sqlx-postgres',
-    'sqlx-macros',
-    'rustls-webpki',
-    'rustls-pemfile',
-    'proc-macro-crate',
-    'log',
-    'nom',
-    'syn',
-    'cc',
-    'nix',
-    'hex',
-    'url',
-    'csv',
-    'tar',
-    'zip',
-  ]),
+  cargo: new Set(
+    [
+      ...TOP_CARGO_PACKAGES,
+      'serde_bytes',
+      'serde_repr',
+      'serde_with',
+      'serde_urlencoded',
+      'tokio-stream',
+      'tokio-rustls',
+      'tokio-native-tls',
+      'tokio-tungstenite',
+      'futures-util',
+      'futures-core',
+      'futures-channel',
+      'hyper-util',
+      'hyper-tls',
+      'hyper-rustls',
+      'axum-extra',
+      'clap_builder',
+      'clap_lex',
+      'clap_complete',
+      'tracing-core',
+      'tracing-futures',
+      'tracing-log',
+      'rand_chacha',
+      'rand_distr',
+      'http-body',
+      'http-body-util',
+      'sqlx-core',
+      'sqlx-postgres',
+      'sqlx-macros',
+      'rustls-webpki',
+      'rustls-pemfile',
+      'proc-macro-crate',
+      'log',
+      'nom',
+      'syn',
+      'cc',
+      'nix',
+      'hex',
+      'url',
+      'csv',
+      'tar',
+      'zip',
+    ].map((p) => p.toLowerCase().replace(/[-_]+/g, '-'))
+  ),
   'github-actions': new Set(TOP_GITHUB_ACTIONS.map((a) => a.toLowerCase())),
 };
 
@@ -727,11 +713,36 @@ export function damerauLevenshtein(a: string, b: string): number {
 function normalizeName(ecosystem: LockfileEcosystem, raw: string): string {
   const lower = raw.trim().toLowerCase();
   if (ecosystem === 'pypi') return lower.replace(/[-_.]+/g, '-');
+  if (ecosystem === 'cargo') return lower.replace(/[-_]+/g, '-');
   return lower;
 }
 
 function stripDelimiters(name: string): string {
   return name.replace(/[-_.]/g, '');
+}
+
+/**
+ * Collapses multi-character ASCII visual confusables (`rn`<->`m`, `vv`<->`w`, `cl`<->`d`) into a
+ * canonical skeleton to catch homoglyph spoofs like `rnoment`, `vvebpack`, and `loclash`.
+ */
+function visualHomoglyphSkeleton(name: string): string {
+  return name.replaceAll('rn', 'm').replaceAll('vv', 'w').replaceAll('cl', 'd');
+}
+
+function isAdjacentTransposition(a: string, b: string): boolean {
+  if (a.length !== b.length || a.length < 2) return false;
+  let diffIdx = -1;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] === b[i]) continue;
+    if (diffIdx === -1) {
+      diffIdx = i;
+      if (i + 1 >= a.length || a[i] !== b[i + 1] || a[i + 1] !== b[i]) return false;
+      i += 1;
+    } else {
+      return false;
+    }
+  }
+  return diffIdx !== -1;
 }
 
 function splitNpmScope(name: string): { scope: string | null; pkg: string } {
@@ -768,24 +779,88 @@ function detectActionTyposquat(
     const tRepo = tParts[1] ?? '';
     if (tOwner === '' || tRepo === '') continue;
 
-    // Exact same repo name under a lookalike misspelled owner (e.g. actinos/checkout vs actions/checkout).
-    if (candRepo === tRepo && candOwner.length >= MIN_EDIT_DISTANCE_LEN) {
-      const ownerDist = damerauLevenshtein(candOwner, tOwner);
-      if (ownerDist === 1) {
+    // Exact same repo name under a lookalike/combosquat/homoglyph owner
+    // (e.g. `actinos/checkout`, `actions-official/checkout`, `clocker/login-action`).
+    if (candRepo === tRepo && candOwner !== tOwner) {
+      if (candOwner.length >= MIN_EDIT_DISTANCE_LEN && tOwner.length >= MIN_EDIT_DISTANCE_LEN) {
+        const ownerDist = damerauLevenshtein(candOwner, tOwner);
+        if (ownerDist === 1) {
+          return {
+            ecosystem: 'github-actions',
+            candidate: candidateRaw,
+            target: entry.name,
+            reason: 'action_owner_typosquat',
+            distance: ownerDist,
+            confidence: 'high',
+            fromRepoCorpus: entry.fromRepo,
+            detail: `action owner "${candOwner}" is edit distance 1 from "${tOwner}" for repo "${tRepo}"`,
+          };
+        }
+        if (visualHomoglyphSkeleton(candOwner) === visualHomoglyphSkeleton(tOwner)) {
+          return {
+            ecosystem: 'github-actions',
+            candidate: candidateRaw,
+            target: entry.name,
+            reason: 'action_owner_typosquat',
+            distance: 1,
+            confidence: 'high',
+            fromRepoCorpus: entry.fromRepo,
+            detail: `action owner "${candOwner}" is an ASCII visual homoglyph of "${tOwner}" for repo "${tRepo}"`,
+          };
+        }
+      } else if (
+        candOwner.length === MIN_TRANSPOSITION_ONLY_LEN &&
+        tOwner.length === MIN_TRANSPOSITION_ONLY_LEN &&
+        isAdjacentTransposition(candOwner, tOwner)
+      ) {
         return {
           ecosystem: 'github-actions',
           candidate: candidateRaw,
           target: entry.name,
           reason: 'action_owner_typosquat',
-          distance: ownerDist,
+          distance: 1,
           confidence: 'high',
           fromRepoCorpus: entry.fromRepo,
-          detail: `action owner "${candOwner}" is edit distance 1 from "${tOwner}" for repo "${tRepo}"`,
+          detail: `action owner "${candOwner}" transposes "${tOwner}" for repo "${tRepo}"`,
         };
+      }
+
+      if (tOwner.length >= MIN_TRANSPOSITION_ONLY_LEN) {
+        for (const suffix of COMBOSQUAT_SUFFIXES) {
+          if (candOwner === `${tOwner}${suffix}`) {
+            return {
+              ecosystem: 'github-actions',
+              candidate: candidateRaw,
+              target: entry.name,
+              reason: 'action_owner_typosquat',
+              distance: 1,
+              confidence: 'high',
+              fromRepoCorpus: entry.fromRepo,
+              detail: `action owner "${candOwner}" appends combosquat suffix "${suffix}" to "${tOwner}" for repo "${tRepo}"`,
+            };
+          }
+        }
+        for (const prefix of COMBOSQUAT_PREFIXES) {
+          if (candOwner === `${prefix}${tOwner}`) {
+            return {
+              ecosystem: 'github-actions',
+              candidate: candidateRaw,
+              target: entry.name,
+              reason: 'action_owner_typosquat',
+              distance: 1,
+              confidence: 'high',
+              fromRepoCorpus: entry.fromRepo,
+              detail: `action owner "${candOwner}" prepends combosquat prefix "${prefix}" to "${tOwner}" for repo "${tRepo}"`,
+            };
+          }
+        }
       }
     }
 
-    // Same owner with misspelled repo name or combosquat repo name.
+    // Exempt same-owner repo siblings from the repository's own action corpus (e.g. myorg/deploy-v2 vs myorg/deploy-v1).
+    if (entry.fromRepo && candOwner === tOwner) continue;
+
+    // Same canonical owner with misspelled repo name or combosquat repo name.
     if (candOwner === tOwner && candRepo.length >= MIN_EDIT_DISTANCE_LEN) {
       const repoDist = damerauLevenshtein(candRepo, tRepo);
       if (repoDist === 1) {
@@ -798,6 +873,21 @@ function detectActionTyposquat(
           confidence: 'high',
           fromRepoCorpus: entry.fromRepo,
           detail: `action repo "${candRepo}" is edit distance 1 from "${tRepo}" under owner "${tOwner}"`,
+        };
+      }
+      if (
+        tRepo.length >= MIN_EDIT_DISTANCE_LEN &&
+        visualHomoglyphSkeleton(candRepo) === visualHomoglyphSkeleton(tRepo)
+      ) {
+        return {
+          ecosystem: 'github-actions',
+          candidate: candidateRaw,
+          target: entry.name,
+          reason: 'action_repo_typosquat',
+          distance: 1,
+          confidence: 'high',
+          fromRepoCorpus: entry.fromRepo,
+          detail: `action repo "${candRepo}" is an ASCII visual homoglyph of "${tRepo}" under owner "${tOwner}"`,
         };
       }
       for (const suffix of COMBOSQUAT_SUFFIXES) {
@@ -1001,20 +1091,74 @@ export function detectTyposquat(
     }
   }
 
-  // 4. Damerau-Levenshtein edit distance check (guard short names <= 3 chars to avoid noise).
-  if (candSplit.pkg.length < MIN_EDIT_DISTANCE_LEN) return null;
+  // 3b. ASCII visual homoglyph skeleton check (`rn`<->`m`, `vv`<->`w`, `cl`<->`d`).
+  if (candSplit.pkg.length >= MIN_EDIT_DISTANCE_LEN) {
+    const candSkeleton = visualHomoglyphSkeleton(candSplit.pkg);
+    for (const target of targets) {
+      const tSplit =
+        ecosystem === 'npm' ? splitNpmScope(target.norm) : { scope: null, pkg: target.norm };
+      if (candSplit.scope !== tSplit.scope) continue;
+      if (target.fromRepo && candSplit.scope !== null && candSplit.scope === tSplit.scope) continue;
+      if (tSplit.pkg.length < MIN_EDIT_DISTANCE_LEN || candSplit.pkg === tSplit.pkg) continue;
+      if (candSkeleton === visualHomoglyphSkeleton(tSplit.pkg)) {
+        return {
+          ecosystem,
+          candidate: candidateRaw,
+          target: target.name,
+          reason: 'homoglyph_confusion',
+          distance: 1,
+          confidence: 'high',
+          fromRepoCorpus: target.fromRepo,
+          detail: `"${candidateRaw}" is an ASCII visual homoglyph of "${target.name}"`,
+        };
+      }
+    }
+  }
+
+  // 4. Damerau-Levenshtein edit distance check (len >= 5; adjacent transposition only at len 4).
+  if (candSplit.pkg.length < MIN_TRANSPOSITION_ONLY_LEN) return null;
 
   let bestMatch: TyposquatMatch | null = null;
   for (const target of targets) {
     const tSplit =
       ecosystem === 'npm' ? splitNpmScope(target.norm) : { scope: null, pkg: target.norm };
     if (candSplit.scope !== tSplit.scope) continue;
-    if (tSplit.pkg.length < MIN_EDIT_DISTANCE_LEN) continue;
+    // Exempt same-scope sibling packages from the repository's own dependency corpus
+    // (e.g. `@esbuild/linux-arm64` vs `@esbuild/linux-arm`).
+    if (target.fromRepo && candSplit.scope !== null && candSplit.scope === tSplit.scope) continue;
+    if (tSplit.pkg.length < MIN_TRANSPOSITION_ONLY_LEN) continue;
+
+    const minLen = Math.min(candSplit.pkg.length, tSplit.pkg.length);
+    if (minLen < MIN_EDIT_DISTANCE_LEN) {
+      if (
+        candSplit.pkg.length === MIN_TRANSPOSITION_ONLY_LEN &&
+        tSplit.pkg.length === MIN_TRANSPOSITION_ONLY_LEN &&
+        isAdjacentTransposition(candSplit.pkg, tSplit.pkg)
+      ) {
+        const match: TyposquatMatch = {
+          ecosystem,
+          candidate: candidateRaw,
+          target: target.name,
+          reason: 'damerau_levenshtein',
+          distance: 1,
+          confidence: 'high',
+          fromRepoCorpus: target.fromRepo,
+          detail: `"${candidateRaw}" transposes adjacent characters of "${target.name}"`,
+        };
+        if (bestMatch === null || match.distance < bestMatch.distance) {
+          bestMatch = match;
+          if (!target.fromRepo) break;
+        }
+      }
+      continue;
+    }
 
     // Fast length-difference prune before DP.
     const lenDiff = Math.abs(candSplit.pkg.length - tSplit.pkg.length);
-    const minLen = Math.min(candSplit.pkg.length, tSplit.pkg.length);
-    const maxAllowedDist = minLen >= 9 && candSplit.pkg[0] === tSplit.pkg[0] ? 2 : 1;
+    const sameEndpoints =
+      candSplit.pkg[0] === tSplit.pkg[0] &&
+      candSplit.pkg[candSplit.pkg.length - 1] === tSplit.pkg[tSplit.pkg.length - 1];
+    const maxAllowedDist = minLen >= 10 && sameEndpoints ? 2 : 1;
     if (lenDiff > maxAllowedDist) continue;
 
     const dist = damerauLevenshtein(candSplit.pkg, tSplit.pkg);

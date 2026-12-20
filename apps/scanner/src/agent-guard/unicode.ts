@@ -98,6 +98,9 @@ const CONFUSABLE_TO_LATIN: ReadonlyMap<number, { latin: string; script: 'Cyrilli
   ]);
 
 const MAX_FINDINGS_PER_RULE_PER_FILE = 8;
+const FILE_ZERO_WIDTH_BUDGET = 3;
+
+const RGI_SUBDIVISION_FLAG_CODES: ReadonlySet<string> = new Set(['gbeng', 'gbsct', 'gbwls']);
 
 function formatCodePoint(cp: number, label?: string): string {
   const hex = `U+${cp.toString(16).toUpperCase().padStart(4, '0')}`;
@@ -112,12 +115,18 @@ function isAsciiWordChar(cp: number): boolean {
   return isAsciiLetter(cp) || (cp >= 0x30 && cp <= 0x39) || cp === 0x5f || cp === 0x2d;
 }
 
-function isTokenChar(cp: number): boolean {
+function isHomoglyphTokenChar(cp: number): boolean {
   return (
-    isAsciiWordChar(cp) ||
-    cp === 0x2e || // '.'
+    isAsciiLetter(cp) ||
+    (cp >= 0x30 && cp <= 0x39) ||
+    cp === 0x5f || // '_'
+    cp === 0x2e || // '.' (preserved for domains)
     CONFUSABLE_TO_LATIN.has(cp)
   );
+}
+
+function isKeycapBase(cp: number): boolean {
+  return cp === 0x23 || cp === 0x2a || (cp >= 0x30 && cp <= 0x39);
 }
 
 function isRtlScriptChar(cp: number): boolean {
@@ -164,12 +173,11 @@ function isEmojiOrPictographic(cp: number): boolean {
     cp === 0x20e3 ||
     cp === 0x2122 ||
     cp === 0x2139 ||
+    cp === 0x24c2 ||
     cp === 0x3030 ||
     cp === 0x303d ||
     cp === 0x3297 ||
-    cp === 0x3299 ||
-    cp === 0xfe0f ||
-    cp === 0xfe0e
+    cp === 0x3299
   );
 }
 
@@ -186,13 +194,17 @@ function isExtendedVariationSelector(cp: number): boolean {
 }
 
 function isLegitimateEmojiSubdivisionFlag(prevCp: number | undefined, tagRun: number[]): boolean {
-  // Standard Unicode RGI tag sequence: U+1F3F4 (Black Flag) + 3..6 ASCII lowercase/digit tags + U+E007F.
+  // Only the three Unicode RGI subdivision flag tag sequences: England (gbeng), Scotland (gbsct), Wales (gbwls).
   if (prevCp !== 0x1f3f4) return false;
-  if (tagRun.length < 4 || tagRun.length > 8) return false;
-  if (tagRun[tagRun.length - 1] !== 0xe007f) return false;
-  const body = tagRun.slice(0, -1);
-  if (body.length < 3 || body.length > 6) return false;
-  return body.every((cp) => (cp >= 0xe0061 && cp <= 0xe007a) || (cp >= 0xe0030 && cp <= 0xe0039));
+  if (tagRun.length !== 6) return false;
+  if (tagRun[5] !== 0xe007f) return false;
+  let code = '';
+  for (let i = 0; i < 5; i += 1) {
+    const cp = tagRun[i]!;
+    if (cp < 0xe0061 || cp > 0xe007a) return false;
+    code += String.fromCharCode(cp - 0xe0000);
+  }
+  return RGI_SUBDIVISION_FLAG_CODES.has(code);
 }
 
 function decodeTagPayload(tagRun: readonly number[]): string {
@@ -300,6 +312,8 @@ export function analyzeUnicodeText(
 
   const lines = text.split('\n');
   let globalOffset = 0;
+  const fileUnreportedZw: { cp: number; name: string; line: number; col: number }[] = [];
+  const fileZwLines = new Set<number>();
 
   for (let lineIdx = 0; lineIdx < lines.length; lineIdx += 1) {
     const rawLine = lines[lineIdx] ?? '';
@@ -504,6 +518,11 @@ export function analyzeUnicodeText(
           },
         })
       );
+    } else if (suspiciousZw.length > 0 && !(hasComplexJoinerScript && allIsolatedComplexZwnj)) {
+      fileZwLines.add(lineNum);
+      for (const z of suspiciousZw) {
+        fileUnreportedZw.push({ cp: z.cp, name: z.name, line: lineNum, col: z.col });
+      }
     }
 
     // 4. Variation Selector binary steganography (U+FE00-U+FE0F, U+E0100-U+E01EF)
@@ -517,14 +536,26 @@ export function analyzeUnicodeText(
           run.push(cps[i]!.cp);
           i += 1;
         }
-        const chained = run.length >= 3;
+        const nextCp = i < cps.length ? cps[i]?.cp : undefined;
+        const chained = run.length >= 2;
         const hasExtended = run.some((cp) => isExtendedVariationSelector(cp));
-        const validBaseForSingle =
-          baseCp !== undefined &&
-          (hasExtended
-            ? isCjkIdeograph(baseCp)
-            : isEmojiOrPictographic(baseCp) || isCjkIdeograph(baseCp));
-        const invalidAttachment = !validBaseForSingle;
+        let validSingle = false;
+        if (!chained) {
+          const vs = run[0]!;
+          if (isExtendedVariationSelector(vs)) {
+            validSingle = baseCp !== undefined && isCjkIdeograph(baseCp);
+          } else if (vs === 0xfe0e || vs === 0xfe0f) {
+            const validKeycap =
+              vs === 0xfe0f && baseCp !== undefined && isKeycapBase(baseCp) && nextCp === 0x20e3;
+            validSingle =
+              validKeycap ||
+              (baseCp !== undefined && (isEmojiOrPictographic(baseCp) || isCjkIdeograph(baseCp)));
+          } else {
+            // U+FE00..U+FE0D are not valid emoji presentation selectors; only allow on CJK ideographs.
+            validSingle = baseCp !== undefined && isCjkIdeograph(baseCp);
+          }
+        }
+        const invalidAttachment = !chained && !validSingle;
 
         if (chained || invalidAttachment) {
           const reason = chained
@@ -573,7 +604,7 @@ export function analyzeUnicodeText(
         i += 1;
         continue;
       }
-      if (!isTokenChar(chCp)) {
+      if (!isHomoglyphTokenChar(chCp)) {
         i += 1;
         continue;
       }
@@ -585,7 +616,7 @@ export function analyzeUnicodeText(
       const skeletonChars: string[] = [];
       const escapedChars: string[] = [];
 
-      while (i < cps.length && isTokenChar(cps[i]!.cp)) {
+      while (i < cps.length && isHomoglyphTokenChar(cps[i]!.cp)) {
         const cp = cps[i]!.cp;
         const conf = CONFUSABLE_TO_LATIN.get(cp);
         if (conf !== undefined) {
@@ -605,7 +636,13 @@ export function analyzeUnicodeText(
       if (hasLatin && confusableCount > 0) {
         const skeleton = skeletonChars.join('');
         const escaped = sanitizeEvidenceText(escapedChars.join(''), 120);
-        const beforeStart = Math.max(0, tokenStart - 10);
+        let beforeStart = tokenStart;
+        const minBefore = Math.max(0, tokenStart - 64);
+        while (beforeStart > minBefore) {
+          const prevCp = cps[beforeStart - 1]!.cp;
+          if (prevCp === 0x20 || prevCp === 0x09 || prevCp === 0x60) break;
+          beforeStart -= 1;
+        }
         const prefixSlice = cps
           .slice(beforeStart, tokenStart)
           .map((c) => (c.cp < 128 ? String.fromCharCode(c.cp) : ''))
@@ -639,6 +676,38 @@ export function analyzeUnicodeText(
         );
       }
     }
+  }
+
+  if (fileUnreportedZw.length >= FILE_ZERO_WIDTH_BUDGET) {
+    const first = fileUnreportedZw[0]!;
+    const uniqueZw = [...new Set(fileUnreportedZw.map((z) => formatCodePoint(z.cp, z.name)))].slice(
+      0,
+      6
+    );
+    const anchorKey = shortHash([
+      'unicode-zw',
+      relPath,
+      contextLabel ?? '',
+      'zero_width_file_budget',
+      uniqueZw.join(','),
+    ]);
+    pushBounded(
+      createFinding({
+        ruleId: 'agent-unicode-zero-width-stego',
+        title: `Zero-width steganography (file budget exceeded: ${fileUnreportedZw.length} chars across ${fileZwLines.size} lines) in ${relPath}`,
+        path: relPath,
+        line: first.line,
+        column: first.col,
+        anchor: `agent-guard:unicode-zw:${relPath}:${anchorKey}`,
+        evidence: {
+          zero_width_count: fileUnreportedZw.length,
+          lines_affected: fileZwLines.size,
+          reason: 'zero_width_file_budget',
+          codepoints: uniqueZw.join(', '),
+          ...(contextLabel === undefined ? {} : { context: contextLabel }),
+        },
+      })
+    );
   }
 
   return findings;

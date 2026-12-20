@@ -45,6 +45,7 @@ export {
   renderAuthParityMarkdown,
   isAuthParityCandidatePath,
   type AuthParityOptions,
+  type ScanAuthParityOptions,
   type AuthParitySummary,
   type AuthParityReport,
   type SarifLog,

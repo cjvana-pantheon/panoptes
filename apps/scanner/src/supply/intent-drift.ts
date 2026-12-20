@@ -381,7 +381,7 @@ function typosquatFinding(
     package: match.candidate,
     file,
     line,
-    anchor: `${match.ecosystem}/${match.candidate}@${version}#typosquat:${match.target}`,
+    anchor: `${file}:${match.ecosystem}/${match.candidate}@${version}#typosquat:${match.target}`,
     cwes: ['CWE-1357', 'CWE-506'],
     evidence: {
       ecosystem: match.ecosystem,
@@ -715,6 +715,7 @@ export function intentDriftToSarif(report: IntentDriftReport): SarifLog {
 
 export interface PullChangedFileInput {
   path: string;
+  previousPath?: string | null;
   status: string;
   patch: string | null;
   afterText: string;
@@ -731,8 +732,18 @@ export interface PullBaseInventoryItem {
 export interface PullIntentDriftOptions {
   files: readonly PullChangedFileInput[];
   baseInventory?: readonly PullBaseInventoryItem[];
+  /** Whether the PR's base branch is watched/indexed in `baseInventory`. */
+  baseWatched?: boolean;
   allowedRegistryHosts?: readonly string[];
   trustedActionOwners?: readonly string[];
+  typosquatAllowlist?: readonly string[];
+}
+
+export interface PullIntentDriftReport extends IntentDriftReport {
+  /** True when one or more modified/renamed lockfiles or workflows lacked exact before content. */
+  incomplete: boolean;
+  /** File paths whose before content was missing or could not be parsed cleanly. */
+  missingBeforeFiles: readonly string[];
 }
 
 function mapInventoryEcosystem(raw: string): LockfileEcosystem | null {
@@ -743,32 +754,57 @@ function mapInventoryEcosystem(raw: string): LockfileEcosystem | null {
   return null;
 }
 
+function normalizeInventoryName(eco: LockfileEcosystem, raw: string): string {
+  const lower = raw.trim().toLowerCase();
+  if (eco === 'pypi') return lower.replace(/[-_.]+/g, '-');
+  if (eco === 'cargo') return lower.replace(/[-_]+/g, '-');
+  if (eco === 'github-actions') {
+    const parts = lower.split('/');
+    if (parts.length >= 2) return `${parts[0] ?? ''}/${parts[1] ?? ''}`;
+  }
+  return lower;
+}
+
 /**
  * Runs a zero-network, deterministic Intent-Drift pass over the lockfiles and GitHub Actions
- * workflows modified by a pull request. Reconstructs before snapshots from unified diffs when
- * available, and falls back to base-branch inventory rows when GitHub omits large lockfile patches.
+ * workflows modified by a pull request. Prefers caller-supplied `beforeText` (fetched from the
+ * base commit) or reverses unified diff patches when available, and falls back to multi-version,
+ * ecosystem-normalized base-branch inventory rows without flooding unwatched bases.
  */
-export function scanPullIntentDrift(options: PullIntentDriftOptions): IntentDriftReport {
+export function scanPullIntentDrift(options: PullIntentDriftOptions): PullIntentDriftReport {
   const existingByEco: Record<LockfileEcosystem, Set<string>> = {
     npm: new Set(),
     cargo: new Set(),
     pypi: new Set(),
     'github-actions': new Set(),
   };
-  const baseByFile = new Map<string, Map<string, string>>();
+
+  interface BaseInventoryEntry {
+    rawName: string;
+    versions: Set<string>;
+  }
+  const baseByFile = new Map<string, Map<string, BaseInventoryEntry>>();
 
   for (const row of options.baseInventory ?? []) {
     const eco = mapInventoryEcosystem(row.ecosystem);
-    if (eco !== null) existingByEco[eco].add(row.package);
+    if (eco === null) continue;
+    existingByEco[eco].add(row.package);
     let fileMap = baseByFile.get(row.sourcePath);
     if (fileMap === undefined) {
-      fileMap = new Map<string, string>();
+      fileMap = new Map<string, BaseInventoryEntry>();
       baseByFile.set(row.sourcePath, fileMap);
     }
-    fileMap.set(row.package, row.version);
+    const normName = normalizeInventoryName(eco, row.package);
+    let entry = fileMap.get(normName);
+    if (entry === undefined) {
+      entry = { rawName: row.package, versions: new Set<string>() };
+      fileMap.set(normName, entry);
+    }
+    entry.versions.add(row.version);
   }
 
   const deltas: DependencyDelta[] = [];
+  const missingBeforeFiles: string[] = [];
 
   for (const file of options.files) {
     const kind = detectLockfileKind(file.path);
@@ -776,7 +812,7 @@ export function scanPullIntentDrift(options: PullIntentDriftOptions): IntentDrif
     const eco = ecosystemForLockfileKind(kind);
 
     let beforeText: string | null = null;
-    if (file.beforeText !== undefined) {
+    if (file.beforeText !== undefined && file.beforeText !== null) {
       beforeText = file.beforeText;
     } else if (file.status === 'added') {
       beforeText = '';
@@ -791,13 +827,15 @@ export function scanPullIntentDrift(options: PullIntentDriftOptions): IntentDrif
         for (const pkg of beforePkgs) existingByEco[eco].add(pkg.name);
         deltas.push(...diffLockfiles(kind, beforeText, file.afterText, file.path));
       } catch {
-        // Malformed lockfile or partial patch reconstruction is skipped cleanly.
+        // Malformed lockfile or partial patch reconstruction is flagged incomplete so open findings do not close.
+        missingBeforeFiles.push(file.path);
       }
       continue;
     }
 
-    // Fallback when patch was omitted by GitHub (large lockfile): compare against base inventory
-    // so only genuinely newly added or bumped packages are evaluated (zero pre-existing noise).
+    // Exact before snapshot is unavailable: record as incomplete so callers withhold auto-closure.
+    missingBeforeFiles.push(file.path);
+
     let afterPkgs: LockedPackage[];
     try {
       afterPkgs = parseLockfile(kind, file.afterText, file.path);
@@ -805,80 +843,90 @@ export function scanPullIntentDrift(options: PullIntentDriftOptions): IntentDrif
       continue;
     }
 
-    const baseVersions = baseByFile.get(file.path);
-    if (baseVersions !== undefined && baseVersions.size > 0) {
+    const baseVersions =
+      file.status === 'renamed' &&
+      file.previousPath !== undefined &&
+      file.previousPath !== null &&
+      file.previousPath !== ''
+        ? (baseByFile.get(file.previousPath) ?? baseByFile.get(file.path))
+        : baseByFile.get(file.path);
+
+    if (options.baseWatched !== false && baseVersions !== undefined && baseVersions.size > 0) {
+      const afterByNorm = new Map<string, { idx: number; pkg: LockedPackage }[]>();
+      afterPkgs.forEach((pkg, idx) => {
+        const norm = normalizeInventoryName(eco, pkg.name);
+        const list = afterByNorm.get(norm) ?? [];
+        list.push({ idx, pkg });
+        afterByNorm.set(norm, list);
+      });
+      const matchedAfterIdx = new Set<number>();
       const syntheticBefore: LockedPackage[] = [];
-      for (const [pkgName, version] of baseVersions) {
-        const afterMatch = afterPkgs.find((p) => p.name === pkgName && p.version === version);
-        if (afterMatch !== undefined) {
-          syntheticBefore.push(afterMatch);
-        } else {
-          syntheticBefore.push({
-            ecosystem: eco,
-            name: pkgName,
-            version,
-            integrity: null,
-            integrities: [],
-            resolvedUrl: null,
-            sourceHost: null,
-            isGitOrUrl: false,
-            hasInstallScript: null,
-            dev: false,
-            optional: false,
-            direct: false,
-            peerSignature: null,
-            hasAttestation: null,
-            file: file.path,
-          });
+
+      for (const [normName, entry] of baseVersions) {
+        const candidates = afterByNorm.get(normName) ?? [];
+        for (const version of entry.versions) {
+          const match = candidates.find(
+            (cand) =>
+              !matchedAfterIdx.has(cand.idx) &&
+              (cand.pkg.version === version ||
+                (eco === 'github-actions' &&
+                  (cand.pkg.action?.ref === version ||
+                    cand.pkg.action?.versionComment === version)))
+          );
+          if (match !== undefined) {
+            matchedAfterIdx.add(match.idx);
+            syntheticBefore.push(match.pkg);
+          } else {
+            const nameForBefore =
+              candidates[0]?.pkg.name ?? (eco === 'pypi' ? normName : entry.rawName);
+            syntheticBefore.push({
+              ecosystem: eco,
+              name: nameForBefore,
+              version,
+              integrity: null,
+              integrities: [],
+              resolvedUrl: null,
+              sourceHost: null,
+              isGitOrUrl: false,
+              hasInstallScript: null,
+              dev: false,
+              optional: false,
+              direct: false,
+              peerSignature: null,
+              hasAttestation: null,
+              file: file.path,
+            });
+          }
         }
       }
       deltas.push(...diffParsedLockfiles(kind, syntheticBefore, afterPkgs, file.path));
-    } else {
-      // Base branch not yet indexed and patch omitted: evaluate only newly added packages cleanly
-      // for high-confidence signals (non-canonical registry URLs & typosquats; never noisy upgrades).
-      if (eco === 'github-actions' && file.patch !== null) {
-        const addedLinesText = file.patch
-          .replaceAll('\r\n', '\n')
-          .split('\n')
-          .filter((l) => l.startsWith('+') && !l.startsWith('+++'))
-          .map((l) => l.slice(1))
-          .join('\n');
-        const removedLinesText = file.patch
-          .replaceAll('\r\n', '\n')
-          .split('\n')
-          .filter((l) => l.startsWith('-') && !l.startsWith('---'))
-          .map((l) => l.slice(1))
-          .join('\n');
-        try {
-          deltas.push(
-            ...diffLockfiles('github-workflow', removedLinesText, addedLinesText, file.path)
-          );
-        } catch {
-          // Ignore malformed patch excerpt.
-        }
-        continue;
-      }
-      for (const pkg of afterPkgs) {
-        if (eco === 'github-actions') continue;
-        deltas.push({
-          ecosystem: eco,
-          lockfileKind: kind,
-          file: file.path,
-          name: pkg.name,
-          kind: 'added',
-          semverJump: pkg.isGitOrUrl ? 'git_or_url' : 'major',
-          before: null,
-          after: pkg,
-          integrityChanged: false,
-          sourceChanged: false,
-          installScriptAddedInLockfile: false,
-          peerOrTransitiveChanged: false,
-        });
+    } else if (eco === 'github-actions' && file.patch !== null) {
+      // Bounded fallback for workflow files with un-reconstructable patches: diff only patch lines.
+      const addedLinesText = file.patch
+        .replaceAll('\r\n', '\n')
+        .split('\n')
+        .filter((l) => l.startsWith('+') && !l.startsWith('+++'))
+        .map((l) => l.slice(1))
+        .join('\n');
+      const removedLinesText = file.patch
+        .replaceAll('\r\n', '\n')
+        .split('\n')
+        .filter((l) => l.startsWith('-') && !l.startsWith('---'))
+        .map((l) => l.slice(1))
+        .join('\n');
+      try {
+        deltas.push(
+          ...diffLockfiles('github-workflow', removedLinesText, addedLinesText, file.path)
+        );
+      } catch {
+        // Ignore malformed patch excerpt.
       }
     }
+    // When baseRef is unwatched or baseInventory has no entries for a modified file, do not emit
+    // every pre-existing package in afterPkgs as `added` (avoids flooding 500 false findings).
   }
 
-  return scanIntentDrift({
+  const report = scanIntentDrift({
     deltas,
     existingDependencies: {
       npm: [...existingByEco.npm],
@@ -892,5 +940,21 @@ export function scanPullIntentDrift(options: PullIntentDriftOptions): IntentDrif
     ...(options.trustedActionOwners === undefined
       ? {}
       : { trustedActionOwners: options.trustedActionOwners }),
+    ...(options.typosquatAllowlist === undefined
+      ? {}
+      : {
+          typosquatAllowlist: {
+            npm: options.typosquatAllowlist,
+            cargo: options.typosquatAllowlist,
+            pypi: options.typosquatAllowlist,
+            'github-actions': options.typosquatAllowlist,
+          },
+        }),
   });
+
+  return {
+    ...report,
+    incomplete: missingBeforeFiles.length > 0,
+    missingBeforeFiles,
+  };
 }

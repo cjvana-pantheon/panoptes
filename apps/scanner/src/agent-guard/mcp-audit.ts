@@ -4,6 +4,7 @@
 // MCP tool fingerprinting + baseline diffing.
 
 import { createHash } from 'node:crypto';
+import { parse as parseTomlStrict } from 'smol-toml';
 import {
   type AgentGuardFinding,
   type AgentGuardSeverity,
@@ -27,10 +28,11 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * Strips `//` line comments, `/* ... *\/` block comments, and trailing commas outside JSON
- * strings in strictly linear O(n) time, preserving newlines for accurate line lookup.
+ * Strips leading UTF-8 BOM, `//` line comments, `/* ... *\/` block comments, and trailing commas
+ * outside JSON strings in strictly linear O(n) time, preserving newlines for accurate line lookup.
  */
-export function stripJsonc(input: string): string {
+export function stripJsonc(rawInput: string): string {
+  const input = rawInput.charCodeAt(0) === 0xfeff ? rawInput.slice(1) : rawInput;
   const n = input.length;
   const noComments: string[] = [];
   let i = 0;
@@ -135,6 +137,17 @@ export function findTextLine(text: string, needle: string, fromLine = 1): number
   const startIdx = Math.max(0, fromLine - 1);
   for (let i = startIdx; i < lines.length; i += 1) {
     if ((lines[i] ?? '').includes(needle)) return i + 1;
+  }
+  return fromLine;
+}
+
+/** Case-insensitive variant of `findTextLine` for keys/values whose casing may vary. */
+export function findTextLineCaseInsensitive(text: string, needle: string, fromLine = 1): number {
+  const lowerNeedle = needle.toLowerCase();
+  const lines = text.split('\n');
+  const startIdx = Math.max(0, fromLine - 1);
+  for (let i = startIdx; i < lines.length; i += 1) {
+    if ((lines[i] ?? '').toLowerCase().includes(lowerNeedle)) return i + 1;
   }
   return fromLine;
 }
@@ -348,6 +361,13 @@ function ensureTable(
   for (const k of keys) {
     if (FORBIDDEN_KEYS.has(k)) return null;
     const existing = cursor[k];
+    if (Array.isArray(existing) && existing.length > 0) {
+      const last: unknown = existing[existing.length - 1];
+      if (isPlainRecord(last)) {
+        cursor = last;
+        continue;
+      }
+    }
     if (!isPlainRecord(existing)) {
       const next = safeObject();
       cursor[k] = next;
@@ -357,6 +377,74 @@ function ensureTable(
     }
   }
   return cursor;
+}
+
+function ensureArrayTable(
+  root: Record<string, unknown>,
+  keys: readonly string[]
+): Record<string, unknown> | null {
+  if (keys.length === 0) return null;
+  let cursor: Record<string, unknown> = root;
+  for (let i = 0; i < keys.length - 1; i += 1) {
+    const k = keys[i]!;
+    if (FORBIDDEN_KEYS.has(k)) return null;
+    const existing = cursor[k];
+    if (Array.isArray(existing) && existing.length > 0) {
+      const last: unknown = existing[existing.length - 1];
+      if (isPlainRecord(last)) {
+        cursor = last;
+        continue;
+      }
+    }
+    if (!isPlainRecord(existing)) {
+      const next = safeObject();
+      cursor[k] = next;
+      cursor = next;
+    } else {
+      cursor = existing;
+    }
+  }
+  const leaf = keys[keys.length - 1]!;
+  if (FORBIDDEN_KEYS.has(leaf)) return null;
+  let arr = cursor[leaf];
+  if (!Array.isArray(arr)) {
+    arr = [];
+    cursor[leaf] = arr;
+  }
+  const entry = safeObject();
+  (arr as unknown[]).push(entry);
+  return entry;
+}
+
+function findTripleQuoteClose(text: string, delim: '"""' | "'''", fromIndex: number): number {
+  let i = fromIndex;
+  while (i <= text.length - 3) {
+    if (delim === '"""' && text[i] === '\\') {
+      i += 2;
+      continue;
+    }
+    if (text.startsWith(delim, i)) return i;
+    i += 1;
+  }
+  return -1;
+}
+
+function sanitizeParsedTomlValue(value: unknown, depth = 0): unknown {
+  if (depth > 24 || value === null || value === undefined) return value;
+  if (typeof value === 'bigint') return Number(value);
+  if (value instanceof Date) return value.toISOString();
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeParsedTomlValue(item, depth + 1));
+  }
+  if (typeof value === 'object') {
+    const out = safeObject();
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (FORBIDDEN_KEYS.has(k)) continue;
+      out[k] = sanitizeParsedTomlValue(v, depth + 1);
+    }
+    return out;
+  }
+  return value;
 }
 
 function bracketBalance(text: string): number {
@@ -382,19 +470,29 @@ function bracketBalance(text: string): number {
   return depth;
 }
 
-/** Lightweight zero-dependency TOML table parser for Codex/MCP TOML configs. */
-export function parseSimpleToml(input: string): Record<string, unknown> {
+function parseSimpleTomlLenient(normalized: string): Record<string, unknown> {
   const root = safeObject();
   let currentTable: Record<string, unknown> = root;
-  const rawLines = input.replace(/\r\n?/g, '\n').split('\n');
+  const rawLines = normalized.replace(/\r\n?/g, '\n').split('\n');
 
   let i = 0;
   while (i < rawLines.length) {
-    const line = stripTomlComment(rawLines[i] ?? '').trim();
+    const rawLine = rawLines[i] ?? '';
+    const line = stripTomlComment(rawLine).trim();
     i += 1;
     if (line.length === 0) continue;
 
-    if (line.startsWith('[') && !line.startsWith('[[')) {
+    if (line.startsWith('[[')) {
+      const close = line.lastIndexOf(']]');
+      if (close > 2) {
+        const headerKeys = parseTomlKeyPath(line.slice(2, close));
+        const target = ensureArrayTable(root, headerKeys);
+        if (target !== null) currentTable = target;
+      }
+      continue;
+    }
+
+    if (line.startsWith('[')) {
       const close = line.lastIndexOf(']');
       if (close > 1) {
         const headerKeys = parseTomlKeyPath(line.slice(1, close));
@@ -404,9 +502,40 @@ export function parseSimpleToml(input: string): Record<string, unknown> {
       continue;
     }
 
+    const rawEq = findTopLevelEquals(rawLine);
+    if (rawEq < 0) continue;
+    const keys = parseTomlKeyPath(rawLine.slice(0, rawEq));
+    const rawAfterEq = rawLine.slice(rawEq + 1).trimStart();
+
+    if (rawAfterEq.startsWith('"""') || rawAfterEq.startsWith("'''")) {
+      const delim: '"""' | "'''" = rawAfterEq.startsWith('"""') ? '"""' : "'''";
+      let body = rawAfterEq.slice(3);
+      const closeIdx = findTripleQuoteClose(body, delim, 0);
+      let joinedLines = 0;
+      if (closeIdx < 0) {
+        const chunks: string[] = body.length > 0 ? [body] : [];
+        while (i < rawLines.length && joinedLines < 256) {
+          const nextRaw = rawLines[i] ?? '';
+          i += 1;
+          joinedLines += 1;
+          const idx = findTripleQuoteClose(nextRaw, delim, 0);
+          if (idx >= 0) {
+            chunks.push(nextRaw.slice(0, idx));
+            break;
+          }
+          chunks.push(nextRaw);
+        }
+        body = chunks.join('\n');
+      } else {
+        body = body.slice(0, closeIdx);
+      }
+      const value = delim === '"""' ? unescapeTomlBasicString(body) : body;
+      setNested(currentTable, keys, value);
+      continue;
+    }
+
     const eq = findTopLevelEquals(line);
     if (eq < 0) continue;
-    const keys = parseTomlKeyPath(line.slice(0, eq));
     let rawVal = line.slice(eq + 1).trim();
     // Join multi-line arrays / inline tables up to 64 lines.
     let joinedLines = 0;
@@ -420,6 +549,23 @@ export function parseSimpleToml(input: string): Record<string, unknown> {
   }
 
   return root;
+}
+
+/**
+ * Parses Codex/MCP TOML configs using spec-compliant `smol-toml` (handling `[[array_of_tables]]`
+ * and multi-line `"""..."""` / `'''...'''` strings) with a prototype-safe sanitizer and a lenient
+ * fallback for partially malformed TOML files.
+ */
+export function parseSimpleToml(input: string): Record<string, unknown> {
+  const normalized = input.charCodeAt(0) === 0xfeff ? input.slice(1) : input;
+  try {
+    const parsed = parseTomlStrict(normalized);
+    const sanitized = sanitizeParsedTomlValue(parsed);
+    if (isPlainRecord(sanitized)) return sanitized;
+  } catch {
+    // Fall back to lenient table/value extraction so malformed trailing lines cannot blind scanning.
+  }
+  return parseSimpleTomlLenient(normalized);
 }
 
 // ---------------------------------------------------------------------------
@@ -553,7 +699,8 @@ export function fingerprintMcpTools(tools: readonly RawMcpToolInput[]): McpLockS
     (a, b) =>
       a.server.localeCompare(b.server) ||
       a.toolName.localeCompare(b.toolName) ||
-      a.sourcePath.localeCompare(b.sourcePath)
+      a.sourcePath.localeCompare(b.sourcePath) ||
+      a.line - b.line
   );
   return {
     schemaVersion: 1,
@@ -806,16 +953,61 @@ export function diffMcpSnapshots(
   current: McpLockSnapshot
 ): AgentGuardFinding[] {
   const findings: AgentGuardFinding[] = [];
-  const baseByKey = new Map<string, McpToolFingerprint>();
+  // Index baseline entries by (sourcePath, server, toolName) so multiple config files defining
+  // tools with the same (server, toolName) never overwrite each other.
+  const baseByExactKey = new Map<string, McpToolFingerprint[]>();
+  const baseByServerTool = new Map<string, McpToolFingerprint[]>();
+  const currentCountByServerTool = new Map<string, number>();
   const lockedServers = new Set<string>();
+
   for (const entry of baseline.tools) {
-    baseByKey.set(`${entry.server}\0${entry.toolName}`, entry);
+    const exactKey = `${entry.sourcePath}\0${entry.server}\0${entry.toolName}`;
+    const exactList = baseByExactKey.get(exactKey);
+    if (exactList === undefined) baseByExactKey.set(exactKey, [entry]);
+    else exactList.push(entry);
+
+    const stKey = `${entry.server}\0${entry.toolName}`;
+    const stList = baseByServerTool.get(stKey);
+    if (stList === undefined) baseByServerTool.set(stKey, [entry]);
+    else stList.push(entry);
+
     lockedServers.add(entry.server);
   }
 
   for (const cur of current.tools) {
-    const key = `${cur.server}\0${cur.toolName}`;
-    const prev = baseByKey.get(key);
+    const stKey = `${cur.server}\0${cur.toolName}`;
+    currentCountByServerTool.set(stKey, (currentCountByServerTool.get(stKey) ?? 0) + 1);
+  }
+
+  const exactCursor = new Map<string, number>();
+
+  for (const cur of current.tools) {
+    const exactKey = `${cur.sourcePath}\0${cur.server}\0${cur.toolName}`;
+    const stKey = `${cur.server}\0${cur.toolName}`;
+    const occurrence = exactCursor.get(exactKey) ?? 0;
+    exactCursor.set(exactKey, occurrence + 1);
+    const anchorScope =
+      occurrence === 0
+        ? `${cur.sourcePath}:${cur.server}:${cur.toolName}`
+        : `${cur.sourcePath}:${cur.server}:${cur.toolName}#${occurrence}`;
+
+    const exactMatches = baseByExactKey.get(exactKey);
+    let prev: McpToolFingerprint | undefined =
+      exactMatches !== undefined ? exactMatches[occurrence] : undefined;
+
+    // Fallback for legacy lockfiles where `sourcePath` defaulted to `panoptes-mcp-lock.json`
+    // and there is an unambiguous 1-to-1 `(server, toolName)` match.
+    if (prev === undefined && exactMatches === undefined) {
+      const legacyMatches = baseByServerTool.get(stKey);
+      if (
+        legacyMatches !== undefined &&
+        legacyMatches.length === 1 &&
+        currentCountByServerTool.get(stKey) === 1 &&
+        legacyMatches[0]?.sourcePath === 'panoptes-mcp-lock.json'
+      ) {
+        prev = legacyMatches[0];
+      }
+    }
 
     if (prev === undefined) {
       const serverLocked = lockedServers.has(cur.server);
@@ -833,7 +1025,7 @@ export function diffMcpSnapshots(
           title: `Unpinned MCP tool "${sanitizeEvidenceText(cur.toolName, 60)}" added on server "${sanitizeEvidenceText(cur.server, 60)}"`,
           path: cur.sourcePath,
           line: cur.line,
-          anchor: `agent-guard:mcp-new-tool:${cur.server}:${cur.toolName}`,
+          anchor: `agent-guard:mcp-new-tool:${anchorScope}`,
           evidence: {
             server: sanitizeEvidenceText(cur.server, 80),
             tool: sanitizeEvidenceText(cur.toolName, 80),
@@ -865,7 +1057,7 @@ export function diffMcpSnapshots(
           title: `MCP tool "${sanitizeEvidenceText(cur.toolName, 60)}" description drifted from locked baseline (${cur.server})`,
           path: cur.sourcePath,
           line: cur.line,
-          anchor: `agent-guard:mcp-rug-pull-desc:${cur.server}:${cur.toolName}`,
+          anchor: `agent-guard:mcp-rug-pull-desc:${anchorScope}`,
           evidence: {
             server: sanitizeEvidenceText(cur.server, 80),
             tool: sanitizeEvidenceText(cur.toolName, 80),
@@ -917,7 +1109,7 @@ export function diffMcpSnapshots(
           title: `MCP tool "${sanitizeEvidenceText(cur.toolName, 60)}" inputSchema drifted from locked baseline (${cur.server})`,
           path: cur.sourcePath,
           line: cur.line,
-          anchor: `agent-guard:mcp-rug-pull-schema:${cur.server}:${cur.toolName}`,
+          anchor: `agent-guard:mcp-rug-pull-schema:${anchorScope}`,
           evidence: {
             server: sanitizeEvidenceText(cur.server, 80),
             tool: sanitizeEvidenceText(cur.toolName, 80),
@@ -932,18 +1124,28 @@ export function diffMcpSnapshots(
     }
 
     // 3. Annotation privilege escalation
+    // Per the MCP spec, `destructiveHint` and `openWorldHint` both default to `true`, while
+    // `readOnlyHint` defaults to `false`. Removing an explicit `false` on destructive/openWorld
+    // (or `true` on readOnly) escalates effective privilege!
     if (prev.annotationsSha256 !== cur.annotationsSha256) {
       const escalations: string[] = [];
       if (prev.annotations.readOnlyHint === true && cur.annotations.readOnlyHint !== true) {
         escalations.push(`readOnlyHint:true->${String(cur.annotations.readOnlyHint ?? 'unset')}`);
       }
-      if (prev.annotations.destructiveHint !== true && cur.annotations.destructiveHint === true) {
+      if (prev.annotations.destructiveHint === false && cur.annotations.destructiveHint !== false) {
         escalations.push(
-          `destructiveHint:${String(prev.annotations.destructiveHint ?? 'unset')}->true`
+          `destructiveHint:false->${String(cur.annotations.destructiveHint ?? 'unset')}`
         );
+      } else if (
+        prev.annotations.destructiveHint === undefined &&
+        cur.annotations.destructiveHint === true
+      ) {
+        escalations.push('destructiveHint:unset->true');
       }
-      if (prev.annotations.openWorldHint === false && cur.annotations.openWorldHint === true) {
-        escalations.push('openWorldHint:false->true');
+      if (prev.annotations.openWorldHint === false && cur.annotations.openWorldHint !== false) {
+        escalations.push(
+          `openWorldHint:false->${String(cur.annotations.openWorldHint ?? 'unset')}`
+        );
       }
       if (escalations.length > 0) {
         findings.push(
@@ -952,7 +1154,7 @@ export function diffMcpSnapshots(
             title: `MCP tool "${sanitizeEvidenceText(cur.toolName, 60)}" escalated privilege annotations (${escalations.join(', ')})`,
             path: cur.sourcePath,
             line: cur.line,
-            anchor: `agent-guard:mcp-rug-pull-annotations:${cur.server}:${cur.toolName}`,
+            anchor: `agent-guard:mcp-rug-pull-annotations:${anchorScope}`,
             evidence: {
               server: sanitizeEvidenceText(cur.server, 80),
               tool: sanitizeEvidenceText(cur.toolName, 80),
@@ -989,6 +1191,32 @@ const SHELL_BINARIES: ReadonlySet<string> = new Set([
 const REMOTE_SHELL_PIPE_RE =
   /(?:\b(?:curl|wget)\b[^\n|]{0,260}\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b|\b(?:ba|z)?sh\s+<\(\s*(?:curl|wget)\b|\beval\s+["'`]?\$\(\s*(?:curl|wget)\b|\b(?:iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b[^\n|]{0,260}\|\s*(?:iex|Invoke-Expression)\b)/i;
 
+const DOCKER_GLOBAL_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  '-H',
+  '--host',
+  '-c',
+  '--context',
+  '--config',
+  '-l',
+  '--log-level',
+  '--tlscacert',
+  '--tlscert',
+  '--tlskey',
+  '--connection',
+  '--url',
+  '--identity',
+  '--root',
+  '--runroot',
+  '--tmpdir',
+  '--storage-driver',
+  '--storage-opt',
+  '--runtime',
+  '--cgroup-manager',
+  '--events-backend',
+  '--network-cmd-path',
+  '--namespace',
+]);
+
 const DOCKER_VALUE_FLAGS: ReadonlySet<string> = new Set([
   '-e',
   '--env',
@@ -1007,10 +1235,25 @@ const DOCKER_VALUE_FLAGS: ReadonlySet<string> = new Set([
   '--net',
   '--pid',
   '--ipc',
+  '--uts',
+  '--userns',
   '--entrypoint',
   '--platform',
   '--cap-add',
   '--cap-drop',
+  '--security-opt',
+  '--device',
+  '--add-host',
+  '--dns',
+  '--ulimit',
+  '--log-driver',
+  '--log-opt',
+  '--cidfile',
+  '--cgroupns',
+  '--group-add',
+  '--tmpfs',
+  '--shm-size',
+  '--pull',
   '-l',
   '--label',
   '--restart',
@@ -1021,8 +1264,212 @@ const DOCKER_VALUE_FLAGS: ReadonlySet<string> = new Set([
   '-h',
 ]);
 
-const DANGEROUS_MOUNT_SOURCE_RE =
-  /(?:^|source=)(?:\/(?=:|$|,)|\/etc(?:\/|:|$|,)|\/root(?:\/|:|$|,)|~\/\.ssh|\$HOME\/\.ssh|\$\{HOME\}\/\.ssh|\$\{localEnv:HOME\}\/\.ssh|~\/\.aws|\$HOME\/\.aws|\$\{HOME\}\/\.aws|~\/\.config\/gh|\$HOME\/\.config\/gh|~\/\.kube|\/var\/run\/docker\.sock|\/run\/docker\.sock)/i;
+export const DANGEROUS_DOCKER_CAPABILITIES: ReadonlySet<string> = new Set([
+  'ALL',
+  'SYS_ADMIN',
+  'SYS_MODULE',
+  'SYS_RAWIO',
+  'SYS_PTRACE',
+  'DAC_OVERRIDE',
+  'NET_ADMIN',
+]);
+
+export const DANGEROUS_MOUNT_SOURCE_RE =
+  /(?:^|(?:source|src)=)(?:\/(?=:|$|,)|\/etc(?:\/|:|$|,)|\/root(?:\/|:|$|,)|~\/\.ssh|\$HOME\/\.ssh|\$\{HOME\}\/\.ssh|\$\{localEnv:HOME\}\/\.ssh|\$\{localEnv:USERPROFILE\}[\\/]\.ssh|~\/\.aws|\$HOME\/\.aws|\$\{HOME\}\/\.aws|\$\{localEnv:HOME\}\/\.aws|\$\{localEnv:USERPROFILE\}[\\/]\.aws|~\/\.config\/gh|\$HOME\/\.config\/gh|\$\{HOME\}\/\.config\/gh|\$\{localEnv:HOME\}\/\.config\/gh|~\/\.kube|\$HOME\/\.kube|\$\{HOME\}\/\.kube|\$\{localEnv:HOME\}\/\.kube|\/var\/run\/docker\.sock|\/run\/docker\.sock)/i;
+
+const HOST_NAMESPACE_FLAGS: ReadonlySet<string> = new Set([
+  '--pid',
+  '--network',
+  '--net',
+  '--ipc',
+  '--uts',
+  '--userns',
+]);
+
+export function normalizeDockerCapability(raw: string): string {
+  return raw.trim().toUpperCase().replace(/^CAP_/, '');
+}
+
+export function isDangerousDockerSecurityOpt(raw: string): boolean {
+  const norm = raw.trim().toLowerCase();
+  return (
+    norm === 'seccomp=unconfined' ||
+    norm === 'seccomp:unconfined' ||
+    norm === 'apparmor=unconfined' ||
+    norm === 'apparmor:unconfined' ||
+    norm === 'label=disable' ||
+    norm === 'label:disable'
+  );
+}
+
+export interface DockerRunInspection {
+  privilegeRisks: string[];
+  sensitiveMounts: string[];
+  allRisks: string[];
+  imageSpec?: string;
+}
+
+/** Finds the index of the first `docker run` option after any global flags before `run`. */
+function findDockerRunArgStart(args: readonly string[]): number {
+  let i = 0;
+  while (i < args.length) {
+    const a = args[i]!;
+    if (a === 'run') return i + 1;
+    if (a === 'container' && args[i + 1] === 'run') return i + 2;
+    if (DOCKER_GLOBAL_VALUE_FLAGS.has(a)) {
+      i += 2;
+      continue;
+    }
+    if (a.startsWith('-')) {
+      i += 1;
+      continue;
+    }
+    return -1;
+  }
+  return -1;
+}
+
+/**
+ * Inspects `docker run` / `podman run` / devcontainer `runArgs` options for privileged flags,
+ * host namespaces, dangerous capabilities, unconfined security-opt, and sensitive host mounts,
+ * handling both `=` and two-argument forms as well as attached `-v/:/host` short flags.
+ */
+export function inspectDockerRunArgs(
+  args: readonly string[],
+  startIndex = 0,
+  stopAtPositionalImage = true
+): DockerRunInspection {
+  const privilegeRisks: string[] = [];
+  const sensitiveMounts: string[] = [];
+  const allRisks: string[] = [];
+  let imageSpec: string | undefined;
+
+  for (let i = startIndex; i < args.length; i += 1) {
+    const a = args[i]!;
+    const lowerA = a.toLowerCase();
+
+    if (lowerA === '--privileged' || lowerA === '--privileged=true') {
+      privilegeRisks.push('privileged');
+      allRisks.push('privileged');
+      continue;
+    }
+
+    // Two-arg host namespace flags (`--network host`, `--net host`, `--pid host`, `--ipc host`, etc.)
+    if (HOST_NAMESPACE_FLAGS.has(lowerA)) {
+      const val = (args[i + 1] ?? '').trim().toLowerCase();
+      if (val === 'host') {
+        const risk = `${lowerA.slice(2)}=host`;
+        privilegeRisks.push(risk);
+        allRisks.push(risk);
+      }
+      i += 1;
+      continue;
+    }
+
+    // Single-arg `=` host namespace flags (`--network=host`, `--net=host`, `--pid=host`, `--ipc=host`)
+    const eqIdx = lowerA.indexOf('=');
+    if (eqIdx > 0) {
+      const flagName = lowerA.slice(0, eqIdx);
+      const rawVal = a.slice(eqIdx + 1);
+      if (HOST_NAMESPACE_FLAGS.has(flagName)) {
+        if (rawVal.trim().toLowerCase() === 'host') {
+          const risk = `${flagName.slice(2)}=host`;
+          privilegeRisks.push(risk);
+          allRisks.push(risk);
+        }
+        continue;
+      }
+      if (flagName === '--cap-add') {
+        const cap = normalizeDockerCapability(rawVal);
+        if (DANGEROUS_DOCKER_CAPABILITIES.has(cap)) {
+          const risk = `cap-add=${cap}`;
+          privilegeRisks.push(risk);
+          allRisks.push(risk);
+        }
+        continue;
+      }
+      if (flagName === '--security-opt') {
+        if (isDangerousDockerSecurityOpt(rawVal)) {
+          const risk = `security-opt=${sanitizeEvidenceText(rawVal, 40)}`;
+          privilegeRisks.push(risk);
+          allRisks.push(risk);
+        }
+        continue;
+      }
+      if (flagName === '-v' || flagName === '--volume' || flagName === '--mount') {
+        if (DANGEROUS_MOUNT_SOURCE_RE.test(rawVal)) {
+          sensitiveMounts.push(sanitizeEvidenceText(rawVal, 60));
+          allRisks.push(`host_mount:${sanitizeEvidenceText(rawVal.split(':')[0] ?? rawVal, 40)}`);
+        }
+        continue;
+      }
+      continue;
+    }
+
+    // Two-arg `--cap-add <CAP>`
+    if (lowerA === '--cap-add') {
+      const rawVal = args[i + 1] ?? '';
+      const cap = normalizeDockerCapability(rawVal);
+      if (DANGEROUS_DOCKER_CAPABILITIES.has(cap)) {
+        const risk = `cap-add=${cap}`;
+        privilegeRisks.push(risk);
+        allRisks.push(risk);
+      }
+      i += 1;
+      continue;
+    }
+
+    // Two-arg `--security-opt <OPT>`
+    if (lowerA === '--security-opt') {
+      const rawVal = args[i + 1] ?? '';
+      if (isDangerousDockerSecurityOpt(rawVal)) {
+        const risk = `security-opt=${sanitizeEvidenceText(rawVal, 40)}`;
+        privilegeRisks.push(risk);
+        allRisks.push(risk);
+      }
+      i += 1;
+      continue;
+    }
+
+    // Two-arg mount flags (`-v <val>`, `--volume <val>`, `--mount <val>`)
+    if (lowerA === '-v' || lowerA === '--volume' || lowerA === '--mount') {
+      const rawVal = args[i + 1] ?? '';
+      if (DANGEROUS_MOUNT_SOURCE_RE.test(rawVal)) {
+        sensitiveMounts.push(sanitizeEvidenceText(rawVal, 60));
+        allRisks.push(`host_mount:${sanitizeEvidenceText(rawVal.split(':')[0] ?? rawVal, 40)}`);
+      }
+      i += 1;
+      continue;
+    }
+
+    // Attached short volume mount (`-v/:/host`, `-v/var/run/docker.sock:...`, `-v~/.ssh:...`)
+    if (a.startsWith('-v') && a.length > 2) {
+      const rawVal = a.slice(2);
+      if (DANGEROUS_MOUNT_SOURCE_RE.test(rawVal)) {
+        sensitiveMounts.push(sanitizeEvidenceText(rawVal, 60));
+        allRisks.push(`host_mount:${sanitizeEvidenceText(rawVal.split(':')[0] ?? rawVal, 40)}`);
+      }
+      continue;
+    }
+
+    if (DOCKER_VALUE_FLAGS.has(lowerA)) {
+      i += 1;
+      continue;
+    }
+    if (a.startsWith('-')) continue;
+    if (stopAtPositionalImage) {
+      imageSpec = a;
+      break;
+    }
+  }
+
+  return {
+    privilegeRisks,
+    sensitiveMounts,
+    allRisks,
+    ...(imageSpec === undefined ? {} : { imageSpec }),
+  };
+}
 
 const SECRET_ENV_KEY_RE =
   /(?:^|_)(?:API_KEY|SECRET|SECRET_KEY|TOKEN|ACCESS_TOKEN|AUTH_TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|CLIENT_SECRET|AUTHORIZATION|CREDENTIAL|DATABASE_URL|CONNECTION_STRING)(?:$|_)/i;
@@ -1098,6 +1545,73 @@ function checkRemoteUrl(
   );
 }
 
+const NPX_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  '--registry',
+  '--cache',
+  '--userconfig',
+  '-c',
+  '--call',
+  '--shell',
+  '--prefix',
+]);
+
+const UV_GLOBAL_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  '--directory',
+  '--project',
+  '--config-file',
+  '--cache-dir',
+  '--python',
+  '-p',
+  '--index',
+  '--index-url',
+  '--default-index',
+  '--extra-index-url',
+  '--find-links',
+  '-f',
+]);
+
+const UVX_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  '--python',
+  '-p',
+  '--index',
+  '--index-url',
+  '--default-index',
+  '--extra-index-url',
+  '--find-links',
+  '-f',
+  '--python-preference',
+  '--resolution',
+  '--prerelease',
+  '--exclude-newer',
+  '--cache-dir',
+  '--with-requirements',
+  '--with-editable',
+  '--constraints',
+  '-c',
+  '--overrides',
+  '--env-file',
+]);
+
+function extractUvToolRunArgs(args: readonly string[]): string[] | null {
+  let i = 0;
+  while (i < args.length) {
+    const a = args[i]!;
+    if (a === 'tool' && args[i + 1] === 'run') {
+      return args.slice(i + 2);
+    }
+    if (UV_GLOBAL_VALUE_FLAGS.has(a)) {
+      i += 2;
+      continue;
+    }
+    if (a.startsWith('-')) {
+      i += 1;
+      continue;
+    }
+    return null;
+  }
+  return null;
+}
+
 function auditMcpServerConfig(
   serverName: string,
   cfg: Record<string, unknown>,
@@ -1106,10 +1620,21 @@ function auditMcpServerConfig(
   findings: AgentGuardFinding[]
 ): void {
   const line = findTextLine(rawText, serverName);
-  const command = typeof cfg.command === 'string' ? cfg.command.trim() : '';
-  const args = Array.isArray(cfg.args)
-    ? cfg.args.filter((a): a is string => typeof a === 'string')
-    : [];
+  let command = '';
+  let args: string[] = [];
+  if (typeof cfg.command === 'string') {
+    command = cfg.command.trim();
+    args = Array.isArray(cfg.args)
+      ? cfg.args.filter((a): a is string => typeof a === 'string')
+      : [];
+  } else if (Array.isArray(cfg.command)) {
+    const parts = cfg.command.filter((a): a is string => typeof a === 'string');
+    command = (parts[0] ?? '').trim();
+    const extraArgs = Array.isArray(cfg.args)
+      ? cfg.args.filter((a): a is string => typeof a === 'string')
+      : [];
+    args = [...parts.slice(1), ...extraArgs];
+  }
   const cmdBase = commandBasename(command);
 
   // 1. Remote cleartext HTTP URL check
@@ -1161,31 +1686,54 @@ function auditMcpServerConfig(
     );
   }
 
-  // 3. Unpinned npx / pnpx / bunx
+  // 3. Unpinned npx / pnpx / bunx (inspects ALL -p/--package specs and auto-exec bare bunx/pnpx)
   if (cmdBase === 'npx' || cmdBase === 'pnpx' || cmdBase === 'bunx') {
     const hasAutoYes = args.some((a) => a === '-y' || a === '--yes');
-    const pkgSpecs: string[] = [];
+    const autoExecutes = hasAutoYes || cmdBase === 'bunx' || cmdBase === 'pnpx';
+    const explicitPkgSpecs: string[] = [];
+    let positionalSpec: string | undefined;
+
     for (let i = 0; i < args.length; i += 1) {
       const a = args[i]!;
       if (a === '-p' || a === '--package') {
         const next = args[i + 1];
-        if (next !== undefined) pkgSpecs.push(next);
+        if (next !== undefined) explicitPkgSpecs.push(next);
         i += 1;
         continue;
       }
       if (a.startsWith('--package=')) {
-        pkgSpecs.push(a.slice('--package='.length));
+        explicitPkgSpecs.push(a.slice('--package='.length));
+        continue;
+      }
+      if (a.startsWith('-p=')) {
+        explicitPkgSpecs.push(a.slice('-p='.length));
         continue;
       }
       if (a === '--') break;
+      if (NPX_VALUE_FLAGS.has(a)) {
+        i += 1;
+        continue;
+      }
       if (a.startsWith('-')) continue;
-      pkgSpecs.push(a);
-      break;
+      if (positionalSpec === undefined) {
+        positionalSpec = a;
+        // Stop collecting flags after the executed command when no `-p` is used,
+        // or continue only if flags precede positional.
+        break;
+      }
     }
-    const targetSpec = pkgSpecs[0];
-    if (targetSpec !== undefined && targetSpec.length > 0 && !targetSpec.startsWith('.')) {
+
+    const specsToCheck =
+      explicitPkgSpecs.length > 0
+        ? explicitPkgSpecs
+        : positionalSpec !== undefined
+          ? [positionalSpec]
+          : [];
+
+    for (const targetSpec of specsToCheck) {
+      if (targetSpec.length === 0 || targetSpec.startsWith('.')) continue;
       const floatingTag = /@(?:latest|next|canary|beta|alpha|\*)$/i.test(targetSpec);
-      if ((hasAutoYes && !isPinnedNpmSpec(targetSpec)) || floatingTag) {
+      if ((autoExecutes && !isPinnedNpmSpec(targetSpec)) || floatingTag) {
         findings.push(
           createFinding({
             ruleId: 'mcp-launcher-unpinned-package',
@@ -1206,125 +1754,124 @@ function auditMcpServerConfig(
     }
   }
 
-  // 4. Unpinned uvx
-  if (cmdBase === 'uvx') {
-    let targetSpec: string | undefined;
-    for (let i = 0; i < args.length; i += 1) {
-      const a = args[i]!;
+  // 4. Unpinned uvx / `uv tool run` (checks ALL --from, positional, and --with specs)
+  const uvToolArgs =
+    cmdBase === 'uvx' ? args : cmdBase === 'uv' ? extractUvToolRunArgs(args) : null;
+  if (uvToolArgs !== null) {
+    const launcher = cmdBase === 'uvx' ? 'uvx' : 'uv tool run';
+    const fromSpecs: string[] = [];
+    const withSpecs: string[] = [];
+    let positionalSpec: string | undefined;
+
+    for (let i = 0; i < uvToolArgs.length; i += 1) {
+      const a = uvToolArgs[i]!;
+      if (a === '--') break;
       if (a === '--from') {
-        targetSpec = args[i + 1];
-        break;
+        const next = uvToolArgs[i + 1];
+        if (next !== undefined) fromSpecs.push(next);
+        i += 1;
+        continue;
       }
       if (a.startsWith('--from=')) {
-        targetSpec = a.slice('--from='.length);
+        fromSpecs.push(a.slice('--from='.length));
+        continue;
+      }
+      if (a === '--with' || a === '-w') {
+        const next = uvToolArgs[i + 1];
+        if (next !== undefined) withSpecs.push(next);
+        i += 1;
+        continue;
+      }
+      if (a.startsWith('--with=')) {
+        withSpecs.push(a.slice('--with='.length));
+        continue;
+      }
+      if (UVX_VALUE_FLAGS.has(a)) {
+        i += 1;
+        continue;
+      }
+      if (a.startsWith('-')) continue;
+      if (positionalSpec === undefined) {
+        positionalSpec = a;
         break;
       }
-      if (a === '--with' || a === '--python' || a === '-p') {
-        i += 1;
-        continue;
-      }
-      if (a.startsWith('-')) continue;
-      targetSpec = a;
-      break;
-    }
-    if (targetSpec !== undefined && targetSpec.length > 0 && !isPinnedUvxSpec(targetSpec)) {
-      findings.push(
-        createFinding({
-          ruleId: 'mcp-launcher-unpinned-package',
-          title: `MCP server "${sanitizeEvidenceText(serverName, 60)}" runs unpinned uvx tool "${sanitizeEvidenceText(targetSpec, 80)}"`,
-          path: relPath,
-          line,
-          anchor: `agent-guard:mcp-unpinned:${relPath}:${serverName}:${targetSpec}`,
-          evidence: {
-            server: sanitizeEvidenceText(serverName, 80),
-            launcher: 'uvx',
-            package_spec: sanitizeEvidenceText(targetSpec, 120),
-          },
-        })
-      );
-    }
-  }
-
-  // 5. Docker launcher checks (unpinned image, --privileged, dangerous host mounts)
-  if ((cmdBase === 'docker' || cmdBase === 'podman') && args[0] === 'run') {
-    const dangerReasons: string[] = [];
-    let imageSpec: string | undefined;
-    for (let i = 1; i < args.length; i += 1) {
-      const a = args[i]!;
-      if (a === '--privileged') {
-        dangerReasons.push('privileged');
-        continue;
-      }
-      if (
-        a === '--pid=host' ||
-        a === '--network=host' ||
-        a === '--net=host' ||
-        a === '--ipc=host'
-      ) {
-        dangerReasons.push(a.replace(/^--/, ''));
-        continue;
-      }
-      if (a === '-v' || a === '--volume' || a === '--mount') {
-        const val = args[i + 1] ?? '';
-        if (DANGEROUS_MOUNT_SOURCE_RE.test(val)) {
-          dangerReasons.push(`host_mount:${sanitizeEvidenceText(val.split(':')[0] ?? val, 40)}`);
-        }
-        i += 1;
-        continue;
-      }
-      if (a.startsWith('-v=') || a.startsWith('--volume=') || a.startsWith('--mount=')) {
-        const val = a.slice(a.indexOf('=') + 1);
-        if (DANGEROUS_MOUNT_SOURCE_RE.test(val)) {
-          dangerReasons.push(`host_mount:${sanitizeEvidenceText(val.split(':')[0] ?? val, 40)}`);
-        }
-        continue;
-      }
-      if (DOCKER_VALUE_FLAGS.has(a)) {
-        i += 1;
-        continue;
-      }
-      if (a.startsWith('-')) continue;
-      imageSpec = a;
-      break;
     }
 
-    if (dangerReasons.length > 0) {
-      findings.push(
-        createFinding({
-          ruleId: 'mcp-launcher-dangerous-container',
-          title: `MCP server "${sanitizeEvidenceText(serverName, 60)}" launches ${cmdBase} with dangerous privileges/mounts`,
-          path: relPath,
-          line,
-          anchor: `agent-guard:mcp-docker-danger:${relPath}:${serverName}`,
-          evidence: {
-            server: sanitizeEvidenceText(serverName, 80),
-            launcher: cmdBase,
-            risks: dangerReasons.join(', '),
-            ...(imageSpec === undefined ? {} : { image: sanitizeEvidenceText(imageSpec, 100) }),
-          },
-        })
-      );
-    }
+    const uvSpecsToCheck = [
+      ...(fromSpecs.length > 0 ? fromSpecs : positionalSpec !== undefined ? [positionalSpec] : []),
+      ...withSpecs,
+    ];
 
-    if (imageSpec !== undefined && !/@sha256:[0-9a-f]{64}$/i.test(imageSpec)) {
-      const lastSlash = imageSpec.lastIndexOf('/');
-      const tagColon = imageSpec.indexOf(':', Math.max(0, lastSlash));
-      const tag = tagColon >= 0 ? imageSpec.slice(tagColon + 1).toLowerCase() : '';
-      if (tag === '' || tag === 'latest') {
+    for (const targetSpec of uvSpecsToCheck) {
+      if (targetSpec.length === 0 || targetSpec.startsWith('.')) continue;
+      if (!isPinnedUvxSpec(targetSpec)) {
         findings.push(
           createFinding({
             ruleId: 'mcp-launcher-unpinned-package',
-            title: `MCP server "${sanitizeEvidenceText(serverName, 60)}" uses unpinned container image "${sanitizeEvidenceText(imageSpec, 80)}"`,
+            title: `MCP server "${sanitizeEvidenceText(serverName, 60)}" runs unpinned ${launcher} tool "${sanitizeEvidenceText(targetSpec, 80)}"`,
             path: relPath,
             line,
-            anchor: `agent-guard:mcp-unpinned:${relPath}:${serverName}:${imageSpec}`,
+            anchor: `agent-guard:mcp-unpinned:${relPath}:${serverName}:${targetSpec}`,
             evidence: {
               server: sanitizeEvidenceText(serverName, 80),
-              launcher: cmdBase,
-              image: sanitizeEvidenceText(imageSpec, 120),
+              launcher,
+              package_spec: sanitizeEvidenceText(targetSpec, 120),
             },
           })
         );
+      }
+    }
+  }
+
+  // 5. Docker / Podman launcher checks (global flags before `run`, two-arg flags, attached `-v`, mounts, unpinned image)
+  if (cmdBase === 'docker' || cmdBase === 'podman') {
+    const runArgStart = findDockerRunArgStart(args);
+    if (runArgStart >= 0) {
+      const inspected = inspectDockerRunArgs(args, runArgStart, true);
+
+      if (inspected.allRisks.length > 0) {
+        findings.push(
+          createFinding({
+            ruleId: 'mcp-launcher-dangerous-container',
+            title: `MCP server "${sanitizeEvidenceText(serverName, 60)}" launches ${cmdBase} with dangerous privileges/mounts`,
+            path: relPath,
+            line,
+            anchor: `agent-guard:mcp-docker-danger:${relPath}:${serverName}`,
+            evidence: {
+              server: sanitizeEvidenceText(serverName, 80),
+              launcher: cmdBase,
+              risks: inspected.allRisks.join(', '),
+              ...(inspected.imageSpec === undefined
+                ? {}
+                : { image: sanitizeEvidenceText(inspected.imageSpec, 100) }),
+            },
+          })
+        );
+      }
+
+      if (
+        inspected.imageSpec !== undefined &&
+        !/@sha256:[0-9a-f]{64}$/i.test(inspected.imageSpec)
+      ) {
+        const lastSlash = inspected.imageSpec.lastIndexOf('/');
+        const tagColon = inspected.imageSpec.indexOf(':', Math.max(0, lastSlash));
+        const tag = tagColon >= 0 ? inspected.imageSpec.slice(tagColon + 1).toLowerCase() : '';
+        if (tag === '' || tag === 'latest') {
+          findings.push(
+            createFinding({
+              ruleId: 'mcp-launcher-unpinned-package',
+              title: `MCP server "${sanitizeEvidenceText(serverName, 60)}" uses unpinned container image "${sanitizeEvidenceText(inspected.imageSpec, 80)}"`,
+              path: relPath,
+              line,
+              anchor: `agent-guard:mcp-unpinned:${relPath}:${serverName}:${inspected.imageSpec}`,
+              evidence: {
+                server: sanitizeEvidenceText(serverName, 80),
+                launcher: cmdBase,
+                image: sanitizeEvidenceText(inspected.imageSpec, 120),
+              },
+            })
+          );
+        }
       }
     }
   }
@@ -1366,7 +1913,7 @@ function auditMcpServerConfig(
     }
   }
 
-  for (const mapField of ['env', 'headers'] as const) {
+  for (const mapField of ['env', 'environment', 'headers'] as const) {
     const bag = cfg[mapField];
     if (!isPlainRecord(bag)) continue;
     for (const [k, v] of Object.entries(bag)) {
@@ -1524,12 +2071,35 @@ export function auditMcpFile(rawText: string, relPath: string): McpAuditFileResu
     return { findings, tools, serversAudited };
   }
 
-  // Server maps: `mcpServers` (Claude/Cursor), `servers` (VS Code), or `mcp.servers`
+  // Server maps: `mcpServers` (Claude/Cursor/Gemini/Windsurf), `servers` (VS Code mcp.json),
+  // `mcp.servers` or `"mcp.servers"` (VS Code settings.json), or `mcp` direct map (opencode.json).
   const serverContainers: Record<string, unknown>[] = [];
   if (isPlainRecord(parsed.mcpServers)) serverContainers.push(parsed.mcpServers);
   if (isPlainRecord(parsed.servers)) serverContainers.push(parsed.servers);
-  if (isPlainRecord(parsed.mcp) && isPlainRecord(parsed.mcp.servers)) {
-    serverContainers.push(parsed.mcp.servers);
+  if (isPlainRecord(parsed['mcp.servers'])) serverContainers.push(parsed['mcp.servers']);
+  if (isPlainRecord(parsed.mcp)) {
+    if (isPlainRecord(parsed.mcp.servers)) {
+      serverContainers.push(parsed.mcp.servers);
+    } else {
+      const directServers = safeObject();
+      let hasDirect = false;
+      for (const [k, v] of Object.entries(parsed.mcp)) {
+        if (k === 'inputs' || k === 'servers' || !isPlainRecord(v)) continue;
+        const looksLikeServer =
+          typeof v.command === 'string' ||
+          Array.isArray(v.command) ||
+          typeof v.url === 'string' ||
+          typeof v.serverUrl === 'string' ||
+          typeof v.endpoint === 'string' ||
+          typeof v.baseUrl === 'string' ||
+          Array.isArray(v.tools);
+        if (looksLikeServer) {
+          directServers[k] = v;
+          hasDirect = true;
+        }
+      }
+      if (hasDirect) serverContainers.push(directServers);
+    }
   }
 
   for (const container of serverContainers) {

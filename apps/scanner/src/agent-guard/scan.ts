@@ -181,8 +181,9 @@ export function matchesIgnoreGlob(relPath: string, rawPattern: string): boolean 
 }
 
 function parseIgnoreFile(raw: string): string[] {
+  const normalized = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
   const patterns: string[] = [];
-  for (const line of raw.replace(/\r\n?/g, '\n').split('\n')) {
+  for (const line of normalized.replace(/\r\n?/g, '\n').split('\n')) {
     const trimmed = line.trim();
     if (trimmed.length === 0 || trimmed.startsWith('#')) continue;
     // Ignore negation lines for fail-closed simplicity; keep positive path patterns bounded.
@@ -389,24 +390,70 @@ export async function scanAgentSupplyChainTree(
   });
 }
 
+function isInsideRoot(realRoot: string, candidate: string): boolean {
+  const prefix = realRoot.endsWith(path.sep) ? realRoot : `${realRoot}${path.sep}`;
+  return candidate.startsWith(prefix);
+}
+
+function isCandidateScanFile(relPath: string, baselinePath: string): boolean {
+  return (
+    relPath === baselinePath ||
+    relPath === PANOPTES_IGNORE_FILE ||
+    classifyFileSurface(relPath) !== null
+  );
+}
+
 /**
- * Reads a regular file safely inside `realRoot` using a single `O_NOFOLLOW` file descriptor
- * (preventing symlink traversal and TOCTOU races) and refusing files over `maxFileBytes`.
+ * Reads a regular file safely inside `realRoot`:
+ * 1. Verifies every intermediate directory component via `lstat` (rejecting intermediate symlinks)
+ *    and checks `realpath` containment inside `realRoot`.
+ * 2. Opens the leaf with `O_NOFOLLOW` so leaf symlinks cannot escape.
+ * 3. Re-verifies `realpath` containment and `(dev, ino)` identity against the open file descriptor
+ *    to close intermediate-directory TOCTOU races, and enforces `maxFileBytes`.
  */
-async function readSafeFile(
+export async function readSafeFile(
   realRoot: string,
   relPath: string,
   maxFileBytes: number
 ): Promise<{ text: string; bytes: number } | undefined> {
-  const resolved = path.resolve(realRoot, relPath);
-  if (!resolved.startsWith(`${realRoot}${path.sep}`)) return undefined;
+  const normalized = normalizeRelPath(relPath);
+  if (normalized.length === 0 || normalized.startsWith('/') || normalized.includes('\0')) {
+    return undefined;
+  }
+  const segments = normalized.split('/');
+  if (segments.some((s) => s.length === 0 || s === '.' || s === '..')) {
+    return undefined;
+  }
 
   let handle;
   try {
+    let currentDir = realRoot;
+    for (let i = 0; i < segments.length - 1; i += 1) {
+      currentDir = path.join(currentDir, segments[i]!);
+      const dirStat = await lstat(currentDir);
+      if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return undefined;
+    }
+
+    const realParent = await realpath(currentDir);
+    if (realParent !== realRoot && !isInsideRoot(realRoot, realParent)) {
+      return undefined;
+    }
+
+    const targetPath = path.join(realParent, segments[segments.length - 1]!);
+    if (!isInsideRoot(realRoot, targetPath)) return undefined;
+
     const flags = fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW;
-    handle = await open(resolved, flags);
+    handle = await open(targetPath, flags);
     const statAfterOpen = await handle.stat();
     if (!statAfterOpen.isFile() || statAfterOpen.size > maxFileBytes) return undefined;
+
+    const realTarget = await realpath(targetPath);
+    if (!isInsideRoot(realRoot, realTarget)) return undefined;
+    const postStat = await lstat(realTarget);
+    if (postStat.dev !== statAfterOpen.dev || postStat.ino !== statAfterOpen.ino) {
+      return undefined;
+    }
+
     const buf = await handle.readFile();
     if (buf.length > maxFileBytes) return undefined;
     return { text: buf.toString('utf8'), bytes: buf.length };
@@ -438,6 +485,24 @@ export async function scanAgentSupplyChain(
   let filesSkippedByLimit = 0;
   let symlinksSkipped = 0;
   let truncated = false;
+  // Generous safety traversal cap so giant non-scannable trees cannot DoS while preventing
+  // large monorepos from starving late agent/doc/config/hook files against `maxFiles`.
+  const maxTraversedEntries = Math.max(maxFiles * 20, 500_000);
+  let traversedEntries = 0;
+
+  const recordCandidateFile = (relChild: string, size: number): void => {
+    if (filesDiscovered >= maxFiles) {
+      truncated = true;
+      filesSkippedByLimit += 1;
+      return;
+    }
+    filesDiscovered += 1;
+    if (size > maxFileBytes) {
+      filesSkippedByLimit += 1;
+      return;
+    }
+    discoveredPaths.push(relChild);
+  };
 
   const checkAborted = (): void => {
     if (options.signal?.aborted === true) {
@@ -462,6 +527,12 @@ export async function scanAgentSupplyChain(
 
     for (const entry of entries) {
       checkAborted();
+      traversedEntries += 1;
+      if (traversedEntries > maxTraversedEntries) {
+        truncated = true;
+        return;
+      }
+
       const name = entry.name;
       const absChild = path.join(absDir, name);
       const relChild = relPrefix.length === 0 ? name : `${relPrefix}/${name}`;
@@ -484,19 +555,48 @@ export async function scanAgentSupplyChain(
 
       if (statInfo.isDirectory()) {
         const lowerName = name.toLowerCase();
-        // Inside `.git`, descend ONLY into `.git/hooks` to inspect local hooks.
+        // Inside `.git`, inspect ONLY `.git/config` and `.git/hooks/*`.
         if (lowerName === '.git') {
-          const hooksDir = path.join(absChild, 'hooks');
+          let realGitDir: string | undefined;
           try {
-            const hooksStat = await lstat(hooksDir);
-            if (!hooksStat.isSymbolicLink() && hooksStat.isDirectory()) {
-              const realHooks = await realpath(hooksDir);
-              if (realHooks.startsWith(`${realRoot}${path.sep}`)) {
-                await walk(realHooks, `${relChild}/hooks`, depth + 2);
-              }
-            }
+            realGitDir = await realpath(absChild);
           } catch {
-            // No hooks directory present.
+            realGitDir = undefined;
+          }
+          if (realGitDir !== undefined && isInsideRoot(realRoot, realGitDir)) {
+            const configPath = path.join(realGitDir, 'config');
+            try {
+              const cfgStat = await lstat(configPath);
+              if (cfgStat.isSymbolicLink()) {
+                symlinksSkipped += 1;
+              } else if (cfgStat.isFile()) {
+                const realCfg = await realpath(configPath);
+                if (isInsideRoot(realRoot, realCfg)) {
+                  recordCandidateFile(`${relChild}/config`, cfgStat.size);
+                } else {
+                  symlinksSkipped += 1;
+                }
+              }
+            } catch {
+              // No `.git/config` file present.
+            }
+
+            const hooksDir = path.join(realGitDir, 'hooks');
+            try {
+              const hooksStat = await lstat(hooksDir);
+              if (hooksStat.isSymbolicLink()) {
+                symlinksSkipped += 1;
+              } else if (hooksStat.isDirectory()) {
+                const realHooks = await realpath(hooksDir);
+                if (isInsideRoot(realRoot, realHooks)) {
+                  await walk(realHooks, `${relChild}/hooks`, depth + 2);
+                } else {
+                  symlinksSkipped += 1;
+                }
+              }
+            } catch {
+              // No hooks directory present.
+            }
           }
           continue;
         }
@@ -508,7 +608,7 @@ export async function scanAgentSupplyChain(
         } catch {
           continue;
         }
-        if (!realChild.startsWith(`${realRoot}${path.sep}`)) {
+        if (!isInsideRoot(realRoot, realChild)) {
           symlinksSkipped += 1;
           continue;
         }
@@ -517,17 +617,8 @@ export async function scanAgentSupplyChain(
       }
 
       if (!statInfo.isFile()) continue;
-      if (filesDiscovered >= maxFiles) {
-        truncated = true;
-        filesSkippedByLimit += 1;
-        continue;
-      }
-      filesDiscovered += 1;
-      if (statInfo.size > maxFileBytes) {
-        filesSkippedByLimit += 1;
-        continue;
-      }
-      discoveredPaths.push(relChild);
+      if (!isCandidateScanFile(relChild, baselinePath)) continue;
+      recordCandidateFile(relChild, statInfo.size);
     }
   };
 

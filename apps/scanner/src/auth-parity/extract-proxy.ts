@@ -41,6 +41,8 @@ export interface ExtractedProxyRule {
   statusCode?: number;
   /** Required roles if declared (e.g. Netlify Role=admin). */
   requiredRoles?: string[];
+  /** Optional server-block scope identifier (e.g. Nginx `server#0`) for precedence isolation. */
+  serverScope?: string;
 }
 
 function addUnique(target: string[], value: string): void {
@@ -80,10 +82,13 @@ function unquote(value: string): string {
 /** Extracts a clean static prefix from a proxy path/glob/regex pattern for origin matching. */
 function normalizeProxyPattern(raw: string): string {
   let s = raw.trim();
-  // Strip regex anchors `^`, `$` and common regex suffixes like `(/.*)?`, `.*`, `$`
+  // Strip regex anchors `^`, `$` and common regex suffixes like `(/|$)`, `(/.*)?`, `.*`, `$`
   if (s.startsWith('^')) s = s.slice(1);
+  s = s.replace(/\(\?:\/\|\$\)$/, '');
+  s = s.replace(/\(\/\|\$\)$/, '');
+  s = s.replace(/\(\?:\/\.\*\)\??\$?$/, '');
+  s = s.replace(/\(\/\.?\*\)\??\$?$/, '');
   if (s.endsWith('$')) s = s.slice(0, -1);
-  s = s.replace(/\(\/\.?\*\)\??$/, '');
   s = s.replace(/\/?\.\*$/, '');
   s = s.replace(/\/\*+$/, '');
   s = s.replace(/\*+$/, '');
@@ -98,9 +103,53 @@ function normalizeProxyPattern(raw: string): string {
     if (hostPart.includes('.')) {
       s = s.slice(firstSlash);
     }
+  } else if (!s.startsWith('/') && /^[A-Za-z0-9*_-]+(?:\.[A-Za-z0-9_-]+)+(?::\d+)?$/.test(s)) {
+    // Bare hostname/domain (e.g. Cloudflare Access `"admin.example.com"` or `"*.example.com"`)
+    s = '/';
   }
   if (s === '' || s === '/') return '/';
   return normalizeRoutePath(s);
+}
+
+function buildLineStarts(content: string): number[] {
+  const starts = [0];
+  for (let i = 0; i < content.length; i += 1) {
+    if (content.charCodeAt(i) === 10) starts.push(i + 1);
+  }
+  return starts;
+}
+
+function lineForOffset(starts: readonly number[], offset: number): number {
+  let lo = 0;
+  let hi = starts.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if ((starts[mid] ?? 0) <= offset) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return Math.max(1, lo);
+}
+
+function findJsonNeedleLine(
+  blankedJson: string,
+  rawJson: string,
+  lineStarts: readonly number[],
+  needle: string,
+  fromOffset = 0
+): { line: number; nextOffset: number } {
+  const quoted = JSON.stringify(needle);
+  let idx = rawJson.indexOf(quoted, fromOffset);
+  while (idx >= 0) {
+    // Confirm this occurrence is not inside a JSONC comment (blankedJson keeps `"` at string start).
+    if (blankedJson[idx] === '"') {
+      return {
+        line: lineForOffset(lineStarts, idx),
+        nextOffset: idx + quoted.length,
+      };
+    }
+    idx = rawJson.indexOf(quoted, idx + 1);
+  }
+  return { line: 1, nextOffset: fromOffset };
 }
 
 // ---------------------------------------------------------------------------
@@ -123,255 +172,333 @@ function isNginxCandidate(file: SourceFile): boolean {
 
 function proxyPassHasUriPath(target: string): boolean {
   const clean = target.trim().replace(/;$/, '');
+  // Exempt Nginx Unix domain sockets (`http://unix:/tmp/app.sock;`) unless a URI follows a second `:`.
+  const unixMatch = /^(?:https?:\/\/)?unix:([^:]+)(?::(.*))?$/i.exec(clean);
+  if (unixMatch !== null) {
+    const uriPart = unixMatch[2] ?? '';
+    return uriPart.includes('/');
+  }
   const protoIdx = clean.indexOf('://');
   if (protoIdx < 0) return clean.includes('/');
   const afterHost = clean.indexOf('/', protoIdx + 3);
   return afterHost >= 0;
 }
 
-interface NginxLocationBlock {
+type NginxBlockKind = 'root' | 'http' | 'server' | 'location' | 'if' | 'limit_except' | 'other';
+
+interface NginxBlockNode {
+  kind: NginxBlockKind;
+  line: number;
   modifier: string;
   rawPath: string;
-  line: number;
-  body: string;
-  inheritedAuth: string[];
+  /** Direct statements inside this block only (excludes child blocks). */
+  directives: string[];
+  children: NginxBlockNode[];
 }
 
-function parseNginxLocations(content: string): NginxLocationBlock[] {
-  const blocks: NginxLocationBlock[] = [];
-  const lines = content.split('\n');
-  let braceDepth = 0;
-  let serverDepth = -1;
-  let serverAuth: string[] = [];
+function parseNginxTree(content: string): NginxBlockNode {
+  const root: NginxBlockNode = {
+    kind: 'root',
+    line: 1,
+    modifier: '',
+    rawPath: '',
+    directives: [],
+    children: [],
+  };
+  const stack: NginxBlockNode[] = [root];
 
-  for (let i = 0; i < lines.length; i += 1) {
-    const clean = stripHashComment(lines[i] ?? '').trim();
-    if (clean === '') continue;
+  let token = '';
+  let tokenStartLine = 1;
+  let line = 1;
+  let quote: string | null = null;
+  let inComment = false;
 
-    // Detect server block start
-    if (/^server\s*\{/.test(clean)) {
-      serverDepth = braceDepth + 1;
-      serverAuth = [];
+  const pushDirective = (raw: string): void => {
+    const stmt = raw.trim();
+    if (stmt !== '') {
+      const top = stack[stack.length - 1];
+      if (top !== undefined) top.directives.push(stmt);
     }
+  };
 
-    // Track server-level auth directives before locations
-    if (serverDepth >= 0 && braceDepth === serverDepth) {
-      const ar = /^auth_request\s+([^;\s]+)/.exec(clean);
-      if (ar?.[1] !== undefined && ar[1] !== 'off') addUnique(serverAuth, 'nginx:auth_request');
-      const ab = /^auth_basic\s+([^;]+)/.exec(clean);
-      if (ab?.[1] !== undefined && unquote(ab[1]) !== 'off')
-        addUnique(serverAuth, 'nginx:auth_basic');
-      const aj = /^auth_jwt\s+([^;]+)/.exec(clean);
-      if (aj?.[1] !== undefined && unquote(aj[1]) !== 'off')
-        addUnique(serverAuth, 'nginx:auth_jwt');
-    }
+  for (let i = 0; i < content.length; i += 1) {
+    const ch = content[i] ?? '';
 
-    // Detect `location [modifier] <pattern> {`
-    const locMatch = /^location\s+(?:(=|\^~|~\*|~)\s+)?([^\s{]+)\s*\{(.*)$/.exec(clean);
-    if (locMatch !== null) {
-      const modifier = locMatch[1] ?? '';
-      const rawPath = unquote(locMatch[2] ?? '');
-      const line = i + 1;
-      // Collect balanced block body
-      let locDepth = 1;
-      const bodyParts: string[] = [];
-      const sameLineRest = locMatch[3] ?? '';
-      let closedOnSameLine = false;
-      for (let k = 0; k < sameLineRest.length; k += 1) {
-        const ch = sameLineRest[k];
-        if (ch === '{') locDepth += 1;
-        else if (ch === '}') {
-          locDepth -= 1;
-          if (locDepth === 0) {
-            bodyParts.push(sameLineRest.slice(0, k));
-            closedOnSameLine = true;
-            break;
-          }
-        }
+    if (inComment) {
+      if (ch === '\n') {
+        inComment = false;
+        line += 1;
       }
-      if (!closedOnSameLine) {
-        bodyParts.push(sameLineRest);
-        let j = i + 1;
-        while (j < lines.length && locDepth > 0) {
-          const innerClean = stripHashComment(lines[j] ?? '');
-          let lineSliceEnd = innerClean.length;
-          for (let k = 0; k < innerClean.length; k += 1) {
-            const ch = innerClean[k];
-            if (ch === '{') locDepth += 1;
-            else if (ch === '}') {
-              locDepth -= 1;
-              if (locDepth === 0) {
-                lineSliceEnd = k;
-                break;
-              }
-            }
-          }
-          bodyParts.push(innerClean.slice(0, lineSliceEnd));
-          j += 1;
-        }
-        i = j - 1;
-      }
-      blocks.push({
-        modifier,
-        rawPath,
-        line,
-        body: bodyParts.join('\n'),
-        inheritedAuth: [...serverAuth],
-      });
       continue;
     }
 
-    // Update brace depth for non-location lines
-    for (let k = 0; k < clean.length; k += 1) {
-      if (clean[k] === '{') braceDepth += 1;
-      else if (clean[k] === '}') {
-        braceDepth = Math.max(0, braceDepth - 1);
-        if (serverDepth >= 0 && braceDepth < serverDepth) {
-          serverDepth = -1;
-          serverAuth = [];
+    if (quote !== null) {
+      token += ch;
+      if (ch === '\\' && i + 1 < content.length) {
+        const nextCh = content[i + 1] ?? '';
+        token += nextCh;
+        if (nextCh === '\n') line += 1;
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      if (ch === '\n') line += 1;
+      continue;
+    }
+
+    if (ch === '#') {
+      inComment = true;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      if (token.trim() === '') tokenStartLine = line;
+      quote = ch;
+      token += ch;
+      continue;
+    }
+    if (ch === '\n') {
+      token += ' ';
+      line += 1;
+      continue;
+    }
+    if (ch === ';') {
+      pushDirective(token);
+      token = '';
+      tokenStartLine = line;
+      continue;
+    }
+    if (ch === '{') {
+      const header = token.trim();
+      const hdrLine = tokenStartLine;
+      token = '';
+      tokenStartLine = line;
+
+      let kind: NginxBlockKind = 'other';
+      let modifier = '';
+      let rawPath = '';
+
+      if (/^http\b/.test(header)) {
+        kind = 'http';
+      } else if (/^server\b/.test(header)) {
+        kind = 'server';
+      } else if (/^if\b/.test(header)) {
+        kind = 'if';
+      } else if (/^limit_except\b/.test(header)) {
+        kind = 'limit_except';
+      } else {
+        const locM = /^location\s+(?:(=|\^~|~\*|~)\s+)?("[^"]+"|'[^']+'|[^\s{]+)$/.exec(header);
+        if (locM !== null) {
+          kind = 'location';
+          modifier = locM[1] ?? '';
+          rawPath = unquote(locM[2] ?? '');
         }
+      }
+
+      const node: NginxBlockNode = {
+        kind,
+        line: hdrLine,
+        modifier,
+        rawPath,
+        directives: [],
+        children: [],
+      };
+      const parent = stack[stack.length - 1];
+      if (parent !== undefined) parent.children.push(node);
+      stack.push(node);
+      continue;
+    }
+    if (ch === '}') {
+      pushDirective(token);
+      token = '';
+      tokenStartLine = line;
+      if (stack.length > 1) stack.pop();
+      continue;
+    }
+
+    if (token.trim() === '' && !/\s/.test(ch)) {
+      tokenStartLine = line;
+    }
+    token += ch;
+  }
+
+  return root;
+}
+
+function applyNginxAuthDirectives(
+  directives: readonly string[],
+  baseAuth: readonly string[]
+): string[] {
+  const authGuards = [...baseAuth];
+  for (const stmt of directives) {
+    const ar = /^auth_request\s+([^\s]+)/.exec(stmt);
+    if (ar?.[1] !== undefined) {
+      if (ar[1] === 'off') {
+        const idx = authGuards.indexOf('nginx:auth_request');
+        if (idx >= 0) authGuards.splice(idx, 1);
+      } else {
+        addUnique(authGuards, 'nginx:auth_request');
+      }
+    }
+
+    const ab = /^auth_basic\s+(.+)$/.exec(stmt);
+    if (ab?.[1] !== undefined) {
+      if (unquote(ab[1]) === 'off') {
+        const idx = authGuards.indexOf('nginx:auth_basic');
+        if (idx >= 0) authGuards.splice(idx, 1);
+      } else {
+        addUnique(authGuards, 'nginx:auth_basic');
+      }
+    }
+
+    const aj = /^auth_jwt\s+(.+)$/.exec(stmt);
+    if (aj?.[1] !== undefined) {
+      if (unquote(aj[1]) === 'off') {
+        const idx = authGuards.indexOf('nginx:auth_jwt');
+        if (idx >= 0) authGuards.splice(idx, 1);
+      } else {
+        addUnique(authGuards, 'nginx:auth_jwt');
       }
     }
   }
-
-  return blocks;
+  return authGuards;
 }
 
 function extractNginxRules(file: SourceFile): ExtractedProxyRule[] {
   const rules: ExtractedProxyRule[] = [];
-  const blocks = parseNginxLocations(file.content);
+  const tree = parseNginxTree(file.content);
+  let serverCounter = 0;
 
-  for (const blk of blocks) {
-    const authGuards = [...blk.inheritedAuth];
-    let deniesAccess = false;
-    let target: string | undefined;
-    let statusCode: number | undefined;
-    let hasAllowIp = false;
-    let hasAllowAll = false;
-    let aliasTarget: string | undefined;
+  const visit = (
+    node: NginxBlockNode,
+    inheritedAuth: readonly string[],
+    serverScope: string
+  ): void => {
+    // Never inherit unconditional auth/deny from conditional `if` or verb-scoped `limit_except`.
+    if (node.kind === 'if' || node.kind === 'limit_except') return;
 
-    for (const rawLine of blk.body.split('\n')) {
-      const stmt = rawLine.trim();
-      if (stmt === '') continue;
+    let scope = serverScope;
+    if (node.kind === 'server') {
+      scope = `server#${serverCounter}`;
+      serverCounter += 1;
+    }
 
-      const ar = /\bauth_request\s+([^;\s]+)/.exec(stmt);
-      if (ar?.[1] !== undefined) {
-        if (ar[1] === 'off') {
-          const idx = authGuards.indexOf('nginx:auth_request');
-          if (idx >= 0) authGuards.splice(idx, 1);
-        } else {
-          addUnique(authGuards, 'nginx:auth_request');
-        }
-      }
+    // 2-pass inheritance: apply ALL direct auth directives on this block (even those written after child blocks).
+    const effectiveAuth =
+      node.kind === 'root' ||
+      node.kind === 'http' ||
+      node.kind === 'server' ||
+      node.kind === 'location'
+        ? applyNginxAuthDirectives(node.directives, inheritedAuth)
+        : [...inheritedAuth];
 
-      const ab = /\bauth_basic\s+([^;]+)/.exec(stmt);
-      if (ab?.[1] !== undefined) {
-        if (unquote(ab[1]) === 'off') {
-          const idx = authGuards.indexOf('nginx:auth_basic');
-          if (idx >= 0) authGuards.splice(idx, 1);
-        } else {
-          addUnique(authGuards, 'nginx:auth_basic');
-        }
-      }
+    if (node.kind === 'location' && node.rawPath !== '') {
+      const authGuards = [...effectiveAuth];
+      let deniesAccess = false;
+      let target: string | undefined;
+      let statusCode: number | undefined;
+      let hasAllowIp = false;
+      let hasAllowAll = false;
+      let aliasTarget: string | undefined;
 
-      const aj = /\bauth_jwt\s+([^;]+)/.exec(stmt);
-      if (aj?.[1] !== undefined) {
-        if (unquote(aj[1]) === 'off') {
-          const idx = authGuards.indexOf('nginx:auth_jwt');
-          if (idx >= 0) authGuards.splice(idx, 1);
-        } else {
-          addUnique(authGuards, 'nginx:auth_jwt');
-        }
-      }
-
-      if (/\bdeny\s+all\s*;/.test(stmt)) {
-        deniesAccess = true;
-      }
-      const allowM = /\ballow\s+([^;\s]+)\s*;/.exec(stmt);
-      if (allowM?.[1] !== undefined) {
-        if (allowM[1] === 'all') hasAllowAll = true;
-        else hasAllowIp = true;
-      }
-
-      const retM = /\breturn\s+(\d{3})\b/.exec(stmt);
-      if (retM?.[1] !== undefined) {
-        statusCode = Number(retM[1]);
-        if (statusCode === 401 || statusCode === 403 || statusCode === 404 || statusCode === 444) {
+      for (const stmt of node.directives) {
+        if (/^deny\s+all\b/.test(stmt)) {
           deniesAccess = true;
         }
+        const allowM = /^allow\s+([^\s]+)/.exec(stmt);
+        if (allowM?.[1] !== undefined) {
+          if (allowM[1] === 'all') hasAllowAll = true;
+          else hasAllowIp = true;
+        }
+        const retM = /^return\s+(\d{3})\b/.exec(stmt);
+        if (retM?.[1] !== undefined) {
+          statusCode = Number(retM[1]);
+          if (
+            statusCode === 401 ||
+            statusCode === 403 ||
+            statusCode === 404 ||
+            statusCode === 444
+          ) {
+            deniesAccess = true;
+          }
+        }
+        const ppM = /^proxy_pass\s+([^\s]+)/.exec(stmt);
+        if (ppM?.[1] !== undefined) {
+          target = ppM[1];
+        }
+        const aliasM = /^alias\s+([^\s]+)/.exec(stmt);
+        if (aliasM?.[1] !== undefined) {
+          aliasTarget = aliasM[1];
+        }
       }
 
-      const ppM = /\bproxy_pass\s+([^;\s]+)/.exec(stmt);
-      if (ppM?.[1] !== undefined) {
-        target = ppM[1];
+      if (hasAllowIp && deniesAccess && !hasAllowAll) {
+        addUnique(authGuards, 'nginx:ip-allowlist');
       }
 
-      const aliasM = /\balias\s+([^;\s]+)/.exec(stmt);
-      if (aliasM?.[1] !== undefined) {
-        aliasTarget = aliasM[1];
+      let matchKind: ProxyMatchKind;
+      let caseSensitiveMatcher = true;
+      if (node.modifier === '=') {
+        matchKind = 'exact';
+      } else if (node.modifier === '^~') {
+        matchKind = 'prefix_priority';
+      } else if (node.modifier === '~') {
+        matchKind = 'regex_cs';
+        caseSensitiveMatcher = true;
+      } else if (node.modifier === '~*') {
+        matchKind = 'regex_ci';
+        caseSensitiveMatcher = false;
+      } else if (node.rawPath === '/') {
+        matchKind = 'catch_all';
+      } else {
+        matchKind = 'prefix';
       }
+
+      // Detect Nginx off-by-slash / path-normalization rewrite mismatch:
+      // 1. Prefix location without trailing slash (e.g. `location /public`) + `proxy_pass http://app/;`
+      //    (target ends with `/` or includes URI path), enabling `..;/` or prefix boundary confusion.
+      const isPrefixWithoutSlash =
+        (matchKind === 'prefix' || matchKind === 'prefix_priority') &&
+        node.rawPath !== '/' &&
+        !node.rawPath.endsWith('/');
+      const offBySlashRisk =
+        isPrefixWithoutSlash && target !== undefined && proxyPassHasUriPath(target);
+
+      // 2. Classic Nginx alias traversal: `location /static` (no trailing `/`) + `alias /var/www/static/;`
+      const aliasTraversalRisk =
+        isPrefixWithoutSlash && aliasTarget !== undefined && aliasTarget.endsWith('/');
+
+      let action: ProxyAction = 'allow';
+      if (deniesAccess && target === undefined) action = 'deny';
+      else if (target !== undefined) action = 'proxy';
+      else if (statusCode !== undefined && statusCode >= 300 && statusCode < 400)
+        action = 'redirect';
+      else if (authGuards.length > 0) action = 'auth_protect';
+
+      rules.push({
+        proxy: 'nginx',
+        file: file.path,
+        line: node.line,
+        rawPath: node.rawPath,
+        normalizedPath: normalizeProxyPattern(node.rawPath),
+        matchKind,
+        action,
+        authGuards,
+        deniesAccess,
+        caseSensitiveMatcher,
+        serverScope: scope,
+        ...(target === undefined ? {} : { target }),
+        ...(offBySlashRisk ? { offBySlashRisk: true } : {}),
+        ...(aliasTraversalRisk ? { aliasTraversalRisk: true } : {}),
+        ...(statusCode === undefined ? {} : { statusCode }),
+      });
     }
 
-    if (hasAllowIp && deniesAccess && !hasAllowAll) {
-      addUnique(authGuards, 'nginx:ip-allowlist');
+    for (const child of node.children) {
+      visit(child, effectiveAuth, scope);
     }
+  };
 
-    let matchKind: ProxyMatchKind;
-    let caseSensitiveMatcher = true;
-    if (blk.modifier === '=') {
-      matchKind = 'exact';
-    } else if (blk.modifier === '^~') {
-      matchKind = 'prefix_priority';
-    } else if (blk.modifier === '~') {
-      matchKind = 'regex_cs';
-      caseSensitiveMatcher = true;
-    } else if (blk.modifier === '~*') {
-      matchKind = 'regex_ci';
-      caseSensitiveMatcher = false;
-    } else if (blk.rawPath === '/') {
-      matchKind = 'catch_all';
-    } else {
-      matchKind = 'prefix';
-    }
-
-    // Detect Nginx off-by-slash / path-normalization rewrite mismatch:
-    // 1. Prefix location without trailing slash (e.g. `location /public`) + `proxy_pass http://app/;`
-    //    (target ends with `/` or includes URI path), enabling `..;/` or prefix boundary confusion.
-    const isPrefixWithoutSlash =
-      (matchKind === 'prefix' || matchKind === 'prefix_priority') &&
-      blk.rawPath !== '/' &&
-      !blk.rawPath.endsWith('/');
-    const offBySlashRisk =
-      isPrefixWithoutSlash && target !== undefined && proxyPassHasUriPath(target);
-
-    // 2. Classic Nginx alias traversal: `location /static` (no trailing `/`) + `alias /var/www/static/;`
-    const aliasTraversalRisk =
-      isPrefixWithoutSlash && aliasTarget !== undefined && aliasTarget.endsWith('/');
-
-    let action: ProxyAction = 'allow';
-    if (deniesAccess && target === undefined) action = 'deny';
-    else if (target !== undefined) action = 'proxy';
-    else if (statusCode !== undefined && statusCode >= 300 && statusCode < 400) action = 'redirect';
-    else if (authGuards.length > 0) action = 'auth_protect';
-
-    rules.push({
-      proxy: 'nginx',
-      file: file.path,
-      line: blk.line,
-      rawPath: blk.rawPath,
-      normalizedPath: normalizeProxyPattern(blk.rawPath),
-      matchKind,
-      action,
-      authGuards,
-      deniesAccess,
-      caseSensitiveMatcher,
-      ...(target === undefined ? {} : { target }),
-      ...(offBySlashRisk ? { offBySlashRisk: true } : {}),
-      ...(aliasTraversalRisk ? { aliasTraversalRisk: true } : {}),
-      ...(statusCode === undefined ? {} : { statusCode }),
-    });
-  }
-
+  visit(tree, [], 'root');
   return rules;
 }
 
@@ -385,194 +512,368 @@ function isCaddyCandidate(file: SourceFile): boolean {
   return base === 'caddyfile' || base.endsWith('.caddy') || base.endsWith('.caddyfile');
 }
 
-function extractCaddyRules(file: SourceFile): ExtractedProxyRule[] {
-  const rules: ExtractedProxyRule[] = [];
-  const lines = file.content.split('\n');
+interface CaddyMatcherPath {
+  rawPath: string;
+  isRegex: boolean;
+}
 
-  // First pass: collect named matchers (`@admin path /api/admin*` or `@admin { path /api/admin* }`)
-  const namedMatchers = new Map<string, string[]>();
-  for (let i = 0; i < lines.length; i += 1) {
-    const clean = stripHashComment(lines[i] ?? '').trim();
-    const inlineMatcher = /^(@[A-Za-z0-9_-]+)\s+path(?:_regexp)?\s+(.+)$/.exec(clean);
-    if (inlineMatcher?.[1] !== undefined && inlineMatcher[2] !== undefined) {
-      const paths = inlineMatcher[2]
-        .split(/\s+/)
-        .map((p) => unquote(p))
-        .filter((p) => p !== '');
-      namedMatchers.set(inlineMatcher[1], paths);
-      continue;
-    }
-    const blockMatcher = /^(@[A-Za-z0-9_-]+)\s*\{$/.exec(clean);
-    if (blockMatcher?.[1] !== undefined) {
-      const mName = blockMatcher[1];
-      const paths: string[] = [];
-      let j = i + 1;
-      while (j < lines.length) {
-        const inner = stripHashComment(lines[j] ?? '').trim();
-        if (inner === '}') break;
-        const pm = /^path(?:_regexp)?\s+(.+)$/.exec(inner);
-        if (pm?.[1] !== undefined) {
-          for (const p of pm[1].split(/\s+/)) {
-            const cleanP = unquote(p);
-            if (cleanP !== '') paths.push(cleanP);
-          }
-        }
-        j += 1;
-      }
-      if (paths.length > 0) namedMatchers.set(mName, paths);
-      i = j;
-    }
-  }
+interface CaddyBlockNode {
+  header: string;
+  line: number;
+  /** Direct non-block lines inside this block (with line numbers). */
+  lines: { text: string; line: number }[];
+  children: CaddyBlockNode[];
+}
 
-  const resolveMatcherPaths = (token: string | undefined): string[] => {
-    if (token === undefined || token === '' || token === '*') return ['/'];
-    if (token.startsWith('@')) return namedMatchers.get(token) ?? ['/'];
-    if (token.startsWith('/')) return [token];
-    return ['/'];
-  };
+function parseCaddyTree(content: string): CaddyBlockNode {
+  const root: CaddyBlockNode = { header: '', line: 1, lines: [], children: [] };
+  const stack: CaddyBlockNode[] = [root];
+  const rawLines = content.split('\n');
 
-  // Second pass: scan `handle`, `handle_path`, `route` blocks and top-level directives
-  for (let i = 0; i < lines.length; i += 1) {
-    const clean = stripHashComment(lines[i] ?? '').trim();
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const clean = stripHashComment(rawLines[i] ?? '').trim();
     if (clean === '') continue;
 
-    // Block directives: `handle [/path | @matcher] { ... }`, `handle_path /prefix/* { ... }`, `route [...] { ... }`
-    const blockMatch = /^(handle_path|handle|route)\s*(?:([^\s{]+)\s*)?\{$/.exec(clean);
-    if (blockMatch?.[1] !== undefined) {
-      const matcherToken = blockMatch[2];
-      const startLine = i + 1;
-      let depth = 1;
-      const bodyLines: string[] = [];
-      let j = i + 1;
-      while (j < lines.length && depth > 0) {
-        const ln = stripHashComment(lines[j] ?? '').trim();
-        if (ln.endsWith('{')) depth += 1;
-        else if (ln === '}') depth -= 1;
-        if (depth > 0) bodyLines.push(ln);
-        j += 1;
+    if (clean === '}') {
+      if (stack.length > 1) stack.pop();
+      continue;
+    }
+
+    if (clean.endsWith('{')) {
+      const header = clean.slice(0, -1).trim();
+      const node: CaddyBlockNode = {
+        header,
+        line: i + 1,
+        lines: [],
+        children: [],
+      };
+      const parent = stack[stack.length - 1];
+      if (parent !== undefined) parent.children.push(node);
+      stack.push(node);
+      continue;
+    }
+
+    // Handle single-line block `{ ... }` on one line
+    const openIdx = clean.indexOf('{');
+    const closeIdx = clean.lastIndexOf('}');
+    if (openIdx >= 0 && closeIdx > openIdx) {
+      const header = clean.slice(0, openIdx).trim();
+      const inner = clean.slice(openIdx + 1, closeIdx).trim();
+      const node: CaddyBlockNode = {
+        header,
+        line: i + 1,
+        lines: inner === '' ? [] : [{ text: inner, line: i + 1 }],
+        children: [],
+      };
+      const parent = stack[stack.length - 1];
+      if (parent !== undefined) parent.children.push(node);
+      continue;
+    }
+
+    const top = stack[stack.length - 1];
+    if (top !== undefined) top.lines.push({ text: clean, line: i + 1 });
+  }
+
+  return root;
+}
+
+function parseCaddyPathMatcherArgs(kind: 'path' | 'path_regexp', rest: string): CaddyMatcherPath[] {
+  const tokens = rest
+    .split(/\s+/)
+    .map((p) => unquote(p))
+    .filter((p) => p !== '');
+  if (kind === 'path_regexp') {
+    if (tokens.length === 0) return [];
+    // `path_regexp [name] <pattern>`: skip optional identifier name when 2+ args are present.
+    const pattern =
+      tokens.length >= 2 && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(tokens[0] ?? '')
+        ? (tokens[1] ?? '')
+        : (tokens[0] ?? '');
+    return pattern === '' ? [] : [{ rawPath: pattern, isRegex: true }];
+  }
+  return tokens.map((rawPath) => ({ rawPath, isRegex: false }));
+}
+
+function isCaddyMatcherToken(tok: string | undefined): boolean {
+  if (tok === undefined || tok === '') return false;
+  return tok === '*' || tok.startsWith('/') || tok.startsWith('@');
+}
+
+function extractCaddyRules(file: SourceFile): ExtractedProxyRule[] {
+  const rules: ExtractedProxyRule[] = [];
+  const tree = parseCaddyTree(file.content);
+
+  // Collect named matchers across the file (`@admin path /api/admin*`, `@api path_regexp api ^/api/.*`, `@admin { ... }`).
+  // Non-path named matchers (e.g. `@bot remote_ip ...`) are NOT added so they never fall back to `/`.
+  const namedMatchers = new Map<string, CaddyMatcherPath[]>();
+  const collectNamedMatchers = (node: CaddyBlockNode): void => {
+    for (const entry of node.lines) {
+      const m = /^(@[A-Za-z0-9_-]+)\s+(path_regexp|path)\s+(.+)$/.exec(entry.text);
+      if (m?.[1] !== undefined && m[2] !== undefined && m[3] !== undefined) {
+        const parsed = parseCaddyPathMatcherArgs(m[2] as 'path' | 'path_regexp', m[3]);
+        if (parsed.length > 0) namedMatchers.set(m[1], parsed);
       }
-      const body = bodyLines.join('\n');
-      const authGuards: string[] = [];
+    }
+    for (const child of node.children) {
+      const blockM = /^(@[A-Za-z0-9_-]+)$/.exec(child.header);
+      if (blockM?.[1] !== undefined) {
+        const paths: CaddyMatcherPath[] = [];
+        for (const inner of child.lines) {
+          const pm = /^(path_regexp|path)\s+(.+)$/.exec(inner.text);
+          if (pm?.[1] !== undefined && pm[2] !== undefined) {
+            paths.push(...parseCaddyPathMatcherArgs(pm[1] as 'path' | 'path_regexp', pm[2]));
+          }
+        }
+        if (paths.length > 0) namedMatchers.set(blockM[1], paths);
+        continue;
+      }
+      collectNamedMatchers(child);
+    }
+  };
+  collectNamedMatchers(tree);
+
+  const resolveMatcherPaths = (token: string | undefined): CaddyMatcherPath[] => {
+    if (token === undefined || token === '' || token === '*') {
+      return [{ rawPath: '/', isRegex: false }];
+    }
+    if (token.startsWith('@')) {
+      // Skip non-path named matchers instead of falling back to '/'.
+      return namedMatchers.get(token) ?? [];
+    }
+    if (token.startsWith('/')) return [{ rawPath: token, isRegex: false }];
+    return [];
+  };
+
+  const matchKindForCaddy = (spec: CaddyMatcherPath): ProxyMatchKind => {
+    if (spec.isRegex) return 'regex_cs';
+    if (spec.rawPath === '/' || spec.rawPath === '*' || spec.rawPath === '/*') return 'catch_all';
+    if (spec.rawPath.includes('*')) return 'glob';
+    return 'prefix';
+  };
+
+  const analyzeCaddyDirectAuth = (
+    node: CaddyBlockNode
+  ): { siteWideGuards: string[]; siteWideAuthLines: { guard: string; line: number }[] } => {
+    const siteWideGuards: string[] = [];
+    const siteWideAuthLines: { guard: string; line: number }[] = [];
+
+    const inspectAuthHeader = (text: string, line: number): void => {
+      const m = /^(forward_auth|basic_?auth)(?:\s+([^\s{]+))?/.exec(text);
+      if (m?.[1] === undefined) return;
+      const guard = m[1] === 'forward_auth' ? 'caddy:forward_auth' : 'caddy:basic_auth';
+      const firstArg = m[2];
+      if (!isCaddyMatcherToken(firstArg) || firstArg === '*') {
+        addUnique(siteWideGuards, guard);
+        siteWideAuthLines.push({ guard, line });
+      }
+    };
+
+    for (const entry of node.lines) {
+      inspectAuthHeader(entry.text, entry.line);
+    }
+    for (const child of node.children) {
+      inspectAuthHeader(child.header, child.line);
+    }
+    return { siteWideGuards, siteWideAuthLines };
+  };
+
+  const processScope = (node: CaddyBlockNode, inheritedAuth: readonly string[]): void => {
+    const isRouteBlock = /^(handle_path|handle|route)\b/.test(node.header);
+
+    // For site blocks (or root), collect site-wide `forward_auth` / `basic_auth` (no path matcher).
+    const { siteWideGuards, siteWideAuthLines } = !isRouteBlock
+      ? analyzeCaddyDirectAuth(node)
+      : { siteWideGuards: [], siteWideAuthLines: [] };
+
+    const scopeAuth = [...inheritedAuth];
+    for (const g of siteWideGuards) addUnique(scopeAuth, g);
+
+    // Emit site-wide auth_protect rules so site-wide `forward_auth` / `basic_auth` is visible in proxyRules.
+    for (const sw of siteWideAuthLines) {
+      rules.push({
+        proxy: 'caddy',
+        file: file.path,
+        line: sw.line,
+        rawPath: '/',
+        normalizedPath: '/',
+        matchKind: 'catch_all',
+        action: 'auth_protect',
+        authGuards: [sw.guard],
+        deniesAccess: false,
+        caseSensitiveMatcher: true,
+      });
+    }
+
+    if (isRouteBlock) {
+      const blockMatch = /^(handle_path|handle|route)(?:\s+([^\s{]+))?$/.exec(node.header);
+      const matcherToken = blockMatch?.[2];
+      const authGuards = [...inheritedAuth];
       let deniesAccess = false;
       let target: string | undefined;
       let statusCode: number | undefined;
 
-      if (/\bforward_auth\b/.test(body)) addUnique(authGuards, 'caddy:forward_auth');
-      if (/\bbasic_?auth\b/.test(body)) addUnique(authGuards, 'caddy:basic_auth');
-      if (/\bjwtauth\b|\bauthorize\b/.test(body)) addUnique(authGuards, 'caddy:auth');
-      if (/\babort\b/.test(body)) deniesAccess = true;
-      const respM = /\brespond\b[^\n]*\b(401|403|404)\b/.exec(body);
-      if (respM?.[1] !== undefined) {
-        deniesAccess = true;
-        statusCode = Number(respM[1]);
+      // Inspect ONLY direct directives of this handle/route block (never nested handle/route blocks!).
+      const directStatements: string[] = [
+        ...node.lines.map((l) => l.text),
+        ...node.children
+          .filter((c) => !/^(?:handle_path|handle|route|@[A-Za-z0-9_-]+)\b/.test(c.header))
+          .map((c) => c.header),
+      ];
+
+      for (const stmt of directStatements) {
+        if (/^forward_auth\b/.test(stmt)) addUnique(authGuards, 'caddy:forward_auth');
+        if (/^basic_?auth\b/.test(stmt)) addUnique(authGuards, 'caddy:basic_auth');
+        if (/^(?:jwtauth|authorize)\b/.test(stmt)) addUnique(authGuards, 'caddy:auth');
+        if (/^abort\b/.test(stmt)) deniesAccess = true;
+        const respM = /^respond\b[^\n]*\b(401|403|404)\b/.exec(stmt);
+        if (respM?.[1] !== undefined) {
+          deniesAccess = true;
+          statusCode = Number(respM[1]);
+        }
+        const rpM = /^reverse_proxy\s+(?:[/@*][^\s{]*\s+)?([^\s{]+)/.exec(stmt);
+        if (rpM?.[1] !== undefined && !isCaddyMatcherToken(rpM[1])) {
+          target = rpM[1];
+        }
       }
-      const rpM = /\breverse_proxy\s+([^\s{]+)/.exec(body);
-      if (rpM?.[1] !== undefined) target = rpM[1];
 
       const paths = resolveMatcherPaths(matcherToken);
-      for (const rawPath of paths) {
-        const norm = normalizeProxyPattern(rawPath);
-        const matchKind: ProxyMatchKind =
-          rawPath === '/' || rawPath === '*' || rawPath === '/*'
-            ? 'catch_all'
-            : rawPath.includes('*')
-              ? 'glob'
-              : 'prefix';
-        const action: ProxyAction =
-          deniesAccess && target === undefined
-            ? 'deny'
-            : target !== undefined
-              ? 'proxy'
-              : authGuards.length > 0
-                ? 'auth_protect'
-                : 'allow';
-        rules.push({
-          proxy: 'caddy',
-          file: file.path,
-          line: startLine,
-          rawPath,
-          normalizedPath: norm,
-          matchKind,
-          action,
-          authGuards: [...authGuards],
-          deniesAccess,
-          caseSensitiveMatcher: true,
-          ...(target === undefined ? {} : { target }),
-          ...(statusCode === undefined ? {} : { statusCode }),
-        });
+      const hasDirectRouting =
+        target !== undefined || deniesAccess || authGuards.length > inheritedAuth.length;
+      if (hasDirectRouting || node.children.length === 0) {
+        for (const spec of paths) {
+          const norm = normalizeProxyPattern(spec.rawPath);
+          const matchKind = matchKindForCaddy(spec);
+          const action: ProxyAction =
+            deniesAccess && target === undefined
+              ? 'deny'
+              : target !== undefined
+                ? 'proxy'
+                : authGuards.length > 0
+                  ? 'auth_protect'
+                  : 'allow';
+          rules.push({
+            proxy: 'caddy',
+            file: file.path,
+            line: node.line,
+            rawPath: spec.rawPath,
+            normalizedPath: norm,
+            matchKind,
+            action,
+            authGuards: [...authGuards],
+            deniesAccess,
+            caseSensitiveMatcher: true,
+            ...(target === undefined ? {} : { target }),
+            ...(statusCode === undefined ? {} : { statusCode }),
+          });
+        }
       }
-      i = j - 1;
-      continue;
+
+      // Recurse into nested `handle`/`handle_path`/`route` blocks cleanly (isolated from outer block!).
+      for (const child of node.children) {
+        if (/^(handle_path|handle|route)\b/.test(child.header)) {
+          processScope(child, authGuards);
+        }
+      }
+      return;
     }
 
-    // Standalone single-line directives inside site block:
-    // `forward_auth /admin/* auth:9000`, `basic_auth /admin/* { ... }`, `respond /admin/* 403`, `reverse_proxy /api/* app:3000`
-    const standaloneAuth = /^(forward_auth|basic_?auth)\s+([/@][^\s{]+)/.exec(clean);
-    if (standaloneAuth?.[1] !== undefined && standaloneAuth[2] !== undefined) {
-      const directive = standaloneAuth[1];
-      for (const rawPath of resolveMatcherPaths(standaloneAuth[2])) {
-        rules.push({
-          proxy: 'caddy',
-          file: file.path,
-          line: i + 1,
-          rawPath,
-          normalizedPath: normalizeProxyPattern(rawPath),
-          matchKind: rawPath.includes('*') ? 'glob' : 'prefix',
-          action: 'auth_protect',
-          authGuards: [`caddy:${directive}`],
-          deniesAccess: false,
-          caseSensitiveMatcher: true,
-        });
+    // Site-level or root-level standalone directives:
+    const standaloneEntries: { text: string; line: number }[] = [
+      ...node.lines,
+      ...node.children
+        .filter((c) => /^(?:forward_auth|basic_?auth|reverse_proxy|respond)\b/.test(c.header))
+        .map((c) => ({ text: c.header, line: c.line })),
+    ];
+
+    for (const entry of standaloneEntries) {
+      const clean = entry.text;
+
+      // Path-scoped `forward_auth /admin/* auth:9000` or `basic_auth /admin/* { ... }`
+      const scopedAuth = /^(forward_auth|basic_?auth)\s+([/@][^\s{]+)/.exec(clean);
+      if (scopedAuth?.[1] !== undefined && scopedAuth[2] !== undefined) {
+        const guard = scopedAuth[1] === 'forward_auth' ? 'caddy:forward_auth' : 'caddy:basic_auth';
+        for (const spec of resolveMatcherPaths(scopedAuth[2])) {
+          rules.push({
+            proxy: 'caddy',
+            file: file.path,
+            line: entry.line,
+            rawPath: spec.rawPath,
+            normalizedPath: normalizeProxyPattern(spec.rawPath),
+            matchKind: matchKindForCaddy(spec),
+            action: 'auth_protect',
+            authGuards: [guard],
+            deniesAccess: false,
+            caseSensitiveMatcher: true,
+          });
+        }
+        continue;
       }
-      continue;
+
+      const standaloneRespond = /^respond\s+([/@][^\s]+)\s+[^\n]*\b(401|403|404)\b/.exec(clean);
+      if (standaloneRespond?.[1] !== undefined && standaloneRespond[2] !== undefined) {
+        const code = Number(standaloneRespond[2]);
+        for (const spec of resolveMatcherPaths(standaloneRespond[1])) {
+          rules.push({
+            proxy: 'caddy',
+            file: file.path,
+            line: entry.line,
+            rawPath: spec.rawPath,
+            normalizedPath: normalizeProxyPattern(spec.rawPath),
+            matchKind: matchKindForCaddy(spec),
+            action: 'deny',
+            authGuards: [],
+            deniesAccess: true,
+            caseSensitiveMatcher: true,
+            statusCode: code,
+          });
+        }
+        continue;
+      }
+
+      const standaloneProxy = /^reverse_proxy\s+(?:([/@*][^\s{]*)\s+)?([^\s{]+)/.exec(clean);
+      if (standaloneProxy?.[2] !== undefined) {
+        const matcher = standaloneProxy[1];
+        const upstream = standaloneProxy[2];
+        if (upstream.startsWith('{') || upstream === '}') continue;
+        for (const spec of resolveMatcherPaths(matcher)) {
+          const isCatchAll =
+            matcher === undefined ||
+            matcher === '*' ||
+            spec.rawPath === '/' ||
+            spec.rawPath === '/*';
+          rules.push({
+            proxy: 'caddy',
+            file: file.path,
+            line: entry.line,
+            rawPath: spec.rawPath,
+            normalizedPath: normalizeProxyPattern(spec.rawPath),
+            matchKind: isCatchAll ? 'catch_all' : matchKindForCaddy(spec),
+            action: 'proxy',
+            authGuards: [...scopeAuth],
+            deniesAccess: false,
+            target: upstream,
+            caseSensitiveMatcher: true,
+          });
+        }
+      }
     }
 
-    const standaloneRespond = /^respond\s+([/@][^\s]+)\s+[^\n]*\b(401|403|404)\b/.exec(clean);
-    if (standaloneRespond?.[1] !== undefined && standaloneRespond[2] !== undefined) {
-      const code = Number(standaloneRespond[2]);
-      for (const rawPath of resolveMatcherPaths(standaloneRespond[1])) {
-        rules.push({
-          proxy: 'caddy',
-          file: file.path,
-          line: i + 1,
-          rawPath,
-          normalizedPath: normalizeProxyPattern(rawPath),
-          matchKind: rawPath.includes('*') ? 'glob' : 'prefix',
-          action: 'deny',
-          authGuards: [],
-          deniesAccess: true,
-          caseSensitiveMatcher: true,
-          statusCode: code,
-        });
+    // Recurse into child site blocks and route blocks (`handle`, `handle_path`, `route`).
+    for (const child of node.children) {
+      if (child.header === '') continue; // Skip global options `{ ... }` block
+      if (/^@[A-Za-z0-9_-]+$/.test(child.header)) continue;
+      if (
+        /^(?:forward_auth|basic_?auth|reverse_proxy|respond|tls|log|header|encode|file_server|php_fastcgi|redir|rewrite|uri|try_files|templates|request_body|map|vars)\b/.test(
+          child.header
+        )
+      ) {
+        continue;
       }
-      continue;
+      processScope(child, scopeAuth);
     }
+  };
 
-    const standaloneProxy = /^reverse_proxy\s+(?:([/@][^\s{]+)\s+)?([^\s{]+)/.exec(clean);
-    if (standaloneProxy?.[2] !== undefined) {
-      const matcher = standaloneProxy[1];
-      const upstream = standaloneProxy[2];
-      // Skip if upstream is a flag or brace
-      if (upstream.startsWith('{') || upstream === '}') continue;
-      for (const rawPath of resolveMatcherPaths(matcher)) {
-        const isCatchAll = matcher === undefined || rawPath === '/' || rawPath === '/*';
-        rules.push({
-          proxy: 'caddy',
-          file: file.path,
-          line: i + 1,
-          rawPath,
-          normalizedPath: normalizeProxyPattern(rawPath),
-          matchKind: isCatchAll ? 'catch_all' : rawPath.includes('*') ? 'glob' : 'prefix',
-          action: 'proxy',
-          authGuards: [],
-          deniesAccess: false,
-          target: upstream,
-          caseSensitiveMatcher: true,
-        });
-      }
-    }
-  }
-
+  processScope(tree, []);
   return rules;
 }
 
@@ -598,6 +899,11 @@ function extractTraefikPathsFromRule(
   const out: { rawPath: string; matchKind: ProxyMatchKind }[] = [];
   const fnRe = /\b(PathPrefix|PathRegexp|Path)\s*\(([^)]{1,300})\)/g;
   for (const m of ruleExpr.matchAll(fnRe)) {
+    const idx = m.index ?? 0;
+    // Skip negated Traefik matchers (`!PathPrefix(...)` or `!(PathPrefix(...))`).
+    const before = ruleExpr.slice(0, idx);
+    if (/!\s*(?:\(\s*)?$/.test(before)) continue;
+
     const kind = m[1];
     const inner = m[2] ?? '';
     for (const q of inner.matchAll(/[`'"]([^`'"\n]{1,200})[`'"]/g)) {
@@ -607,14 +913,16 @@ function extractTraefikPathsFromRule(
         kind === 'Path'
           ? 'exact'
           : kind === 'PathRegexp'
-            ? 'regex_cs'
+            ? rawPath.startsWith('(?i)')
+              ? 'regex_ci'
+              : 'regex_cs'
             : rawPath === '/'
               ? 'catch_all'
               : 'prefix';
       out.push({ rawPath, matchKind });
     }
   }
-  // Host-only rule without Path/PathPrefix acts as a catch-all `/` proxy.
+  // Host-only rule without positive Path/PathPrefix acts as a catch-all `/` proxy.
   if (out.length === 0 && /\bHost\s*\(/.test(ruleExpr)) {
     out.push({ rawPath: '/', matchKind: 'catch_all' });
   }
@@ -820,7 +1128,7 @@ function extractTraefikRules(file: SourceFile): ExtractedProxyRule[] {
         action: 'proxy',
         authGuards: [...authGuards],
         deniesAccess: false,
-        caseSensitiveMatcher: true,
+        caseSensitiveMatcher: pathSpec.matchKind !== 'regex_ci',
         ...(r.service === undefined ? {} : { target: r.service }),
       });
     }
@@ -847,7 +1155,7 @@ function extractNetlifyTomlRules(file: SourceFile): ExtractedProxyRule[] {
   }
 
   let current: DraftRedirect | null = null;
-  let inConditions = false;
+  let subTable: 'none' | 'conditions' | 'other' = 'none';
 
   const flush = (): void => {
     if (current === null || current.from === '') return;
@@ -888,7 +1196,7 @@ function extractNetlifyTomlRules(file: SourceFile): ExtractedProxyRule[] {
       ...(current.roles.length > 0 ? { requiredRoles: [...current.roles] } : {}),
     });
     current = null;
-    inConditions = false;
+    subTable = 'none';
   };
 
   for (let i = 0; i < lines.length; i += 1) {
@@ -898,14 +1206,17 @@ function extractNetlifyTomlRules(file: SourceFile): ExtractedProxyRule[] {
     if (clean === '[[redirects]]') {
       flush();
       current = { line: i + 1, from: '', to: '', status: 301, force: false, roles: [] };
-      inConditions = false;
+      subTable = 'none';
       continue;
     }
 
     if (clean.startsWith('[') && clean.endsWith(']')) {
       const hdr = clean.slice(1, -1).trim();
       if (current !== null && hdr === 'redirects.conditions') {
-        inConditions = true;
+        subTable = 'conditions';
+      } else if (current !== null && hdr.startsWith('redirects.')) {
+        // Keep `[[redirects]]` open across `[redirects.headers]`, `[redirects.query]`, etc.
+        subTable = 'other';
       } else {
         flush();
       }
@@ -918,12 +1229,17 @@ function extractNetlifyTomlRules(file: SourceFile): ExtractedProxyRule[] {
     const key = clean.slice(0, eq).trim();
     const val = clean.slice(eq + 1).trim();
 
-    if (inConditions) {
+    if (subTable === 'conditions') {
       if (key === 'Role' || key === 'role') {
         for (const rm of val.matchAll(/['"]([^'"]+)['"]/g)) {
           if (rm[1] !== undefined) current.roles.push(rm[1]);
         }
       }
+      continue;
+    }
+    if (subTable === 'other') {
+      // Allow redirect fields written after a `[redirects.headers]` subtable? In TOML they belong to
+      // the subtable unless another `[[redirects]]` starts; ignore non-redirect header keys cleanly.
       continue;
     }
 
@@ -1073,24 +1389,84 @@ function stripJsoncComments(text: string): string {
   return out.replace(/,(\s*[}\]])/g, '$1');
 }
 
+/** Blanks JSONC comments while preserving exact offsets and newlines (for accurate line lookups). */
+function blankJsoncPreserveOffsets(text: string): string {
+  const out: string[] = new Array<string>(text.length);
+  let i = 0;
+  let inString = false;
+  while (i < text.length) {
+    const ch = text[i] ?? '';
+    const next = text[i + 1] ?? '';
+    if (inString) {
+      out[i] = ch;
+      if (ch === '\\' && i + 1 < text.length) {
+        out[i + 1] = next;
+        i += 2;
+        continue;
+      }
+      if (ch === '"') inString = false;
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out[i] = ch;
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      while (i < text.length && text[i] !== '\n') {
+        out[i] = ' ';
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      out[i] = ' ';
+      out[i + 1] = ' ';
+      i += 2;
+      while (i < text.length) {
+        if (text[i] === '*' && text[i + 1] === '/') {
+          out[i] = ' ';
+          out[i + 1] = ' ';
+          i += 2;
+          break;
+        }
+        out[i] = text[i] === '\n' ? '\n' : ' ';
+        i += 1;
+      }
+      continue;
+    }
+    out[i] = ch;
+    i += 1;
+  }
+  return out.join('');
+}
+
 function extractCloudflareRules(file: SourceFile): ExtractedProxyRule[] {
   const rules: ExtractedProxyRule[] = [];
   const lower = file.path.toLowerCase();
   const base = lower.slice(lower.lastIndexOf('/') + 1);
+  const lineStarts = buildLineStarts(file.content);
 
   if (base === '_routes.json') {
     try {
+      const blankedJson = blankJsoncPreserveOffsets(file.content);
       const parsed: unknown = JSON.parse(stripJsoncComments(file.content));
       if (typeof parsed === 'object' && parsed !== null) {
         const obj = parsed as Record<string, unknown>;
         const includes = Array.isArray(obj.include) ? obj.include : [];
         const excludes = Array.isArray(obj.exclude) ? obj.exclude : [];
+        const incKeyIdx = blankedJson.indexOf('"include"');
+        let incCursor = incKeyIdx >= 0 ? incKeyIdx : 0;
         for (const inc of includes) {
           if (typeof inc !== 'string' || !inc.startsWith('/')) continue;
+          const loc = findJsonNeedleLine(blankedJson, file.content, lineStarts, inc, incCursor);
+          incCursor = loc.nextOffset;
           rules.push({
             proxy: 'cloudflare',
             file: file.path,
-            line: 1,
+            line: loc.line,
             rawPath: inc,
             normalizedPath: normalizeProxyPattern(inc),
             matchKind: inc === '/*' ? 'catch_all' : inc.includes('*') ? 'glob' : 'exact',
@@ -1100,12 +1476,16 @@ function extractCloudflareRules(file: SourceFile): ExtractedProxyRule[] {
             caseSensitiveMatcher: true,
           });
         }
+        const excKeyIdx = blankedJson.indexOf('"exclude"');
+        let excCursor = excKeyIdx >= 0 ? excKeyIdx : 0;
         for (const exc of excludes) {
           if (typeof exc !== 'string' || !exc.startsWith('/')) continue;
+          const loc = findJsonNeedleLine(blankedJson, file.content, lineStarts, exc, excCursor);
+          excCursor = loc.nextOffset;
           rules.push({
             proxy: 'cloudflare',
             file: file.path,
-            line: 1,
+            line: loc.line,
             rawPath: exc,
             normalizedPath: normalizeProxyPattern(exc),
             matchKind: exc.includes('*') ? 'glob' : 'exact',
@@ -1127,28 +1507,32 @@ function extractCloudflareRules(file: SourceFile): ExtractedProxyRule[] {
     let inRoutesTable = false;
     let routeLine = 1;
     let routePattern = '';
-    const flushRoute = (): void => {
-      if (routePattern === '') return;
-      const norm = normalizeProxyPattern(routePattern);
+    const pushWranglerRoute = (pat: string, lineNum: number): void => {
+      if (pat === '') return;
+      const norm = normalizeProxyPattern(pat);
       rules.push({
         proxy: 'cloudflare',
         file: file.path,
-        line: routeLine,
-        rawPath: routePattern,
+        line: lineNum,
+        rawPath: pat,
         normalizedPath: norm,
-        matchKind: norm === '/' ? 'catch_all' : routePattern.includes('*') ? 'glob' : 'exact',
+        matchKind: norm === '/' ? 'catch_all' : pat.includes('*') ? 'glob' : 'exact',
         action: 'proxy',
         authGuards: [],
         deniesAccess: false,
         caseSensitiveMatcher: true,
       });
+    };
+    const flushRoute = (): void => {
+      if (routePattern === '') return;
+      pushWranglerRoute(routePattern, routeLine);
       routePattern = '';
     };
 
     for (let i = 0; i < lines.length; i += 1) {
       const clean = stripHashComment(lines[i] ?? '').trim();
       if (clean === '') continue;
-      if (clean === '[[routes]]') {
+      if (/^\[\[(?:env\.[^.\]]+\.)?routes\]\]$/.test(clean)) {
         flushRoute();
         inRoutesTable = true;
         routeLine = i + 1;
@@ -1164,45 +1548,100 @@ function extractCloudflareRules(file: SourceFile): ExtractedProxyRule[] {
         if (pm?.[1] !== undefined) routePattern = unquote(pm[1]);
         continue;
       }
-      // Single-line `route = "example.com/api/*"` or `routes = [ ... ]`
+      // Single-line `route = "example.com/api/*"` or `route = { pattern = "..." }`
       const single = /^route\s*=\s*(.+)$/.exec(clean);
       if (single?.[1] !== undefined) {
-        const pat = unquote(single[1]);
-        if (pat !== '') {
-          const norm = normalizeProxyPattern(pat);
-          rules.push({
-            proxy: 'cloudflare',
-            file: file.path,
-            line: i + 1,
-            rawPath: pat,
-            normalizedPath: norm,
-            matchKind: norm === '/' ? 'catch_all' : pat.includes('*') ? 'glob' : 'exact',
-            action: 'proxy',
-            authGuards: [],
-            deniesAccess: false,
-            caseSensitiveMatcher: true,
-          });
+        const val = single[1].trim();
+        if (val.startsWith('{')) {
+          const pm = /\bpattern\s*=\s*(['"][^'"\n]+['"])/.exec(val);
+          if (pm?.[1] !== undefined) pushWranglerRoute(unquote(pm[1]), i + 1);
+        } else {
+          pushWranglerRoute(unquote(val), i + 1);
         }
         continue;
       }
-      const arr = /^routes\s*=\s*\[([^\]]*)\]/.exec(clean);
-      if (arr?.[1] !== undefined) {
-        for (const item of arr[1].matchAll(/['"]([^'"]+)['"]/g)) {
-          const pat = item[1] ?? '';
-          if (pat === '') continue;
-          const norm = normalizeProxyPattern(pat);
-          rules.push({
-            proxy: 'cloudflare',
-            file: file.path,
-            line: i + 1,
-            rawPath: pat,
-            normalizedPath: norm,
-            matchKind: norm === '/' ? 'catch_all' : pat.includes('*') ? 'glob' : 'exact',
-            action: 'proxy',
-            authGuards: [],
-            deniesAccess: false,
-            caseSensitiveMatcher: true,
-          });
+      // Single-line or multi-line `routes = [ ... ]` (strings or `{ pattern = "..." }` inline tables)
+      const arrStart = /^routes\s*=\s*\[(.*)$/.exec(clean);
+      if (arrStart?.[1] !== undefined) {
+        const chunkLines: { text: string; line: number }[] = [{ text: arrStart[1], line: i + 1 }];
+        let depth = 1;
+        let quote: string | null = null;
+        const scanDepth = (s: string): void => {
+          for (let k = 0; k < s.length; k += 1) {
+            const c = s[k] ?? '';
+            if (quote !== null) {
+              if (c === '\\') {
+                k += 1;
+                continue;
+              }
+              if (c === quote) quote = null;
+              continue;
+            }
+            if (c === '"' || c === "'") quote = c;
+            else if (c === '[') depth += 1;
+            else if (c === ']') {
+              depth -= 1;
+              if (depth === 0) break;
+            }
+          }
+        };
+        scanDepth(arrStart[1]);
+        while (depth > 0 && i + 1 < lines.length) {
+          i += 1;
+          const nextClean = stripHashComment(lines[i] ?? '').trim();
+          chunkLines.push({ text: nextClean, line: i + 1 });
+          scanDepth(nextClean);
+        }
+
+        // Parse `{ pattern = "..." }` tables and bare string elements across chunkLines.
+        let braceDepth = 0;
+        for (const chunk of chunkLines) {
+          const t = chunk.text;
+          let pos = 0;
+          while (pos < t.length) {
+            const c = t[pos] ?? '';
+            if (c === '{') {
+              braceDepth += 1;
+              const closeBrace = t.indexOf('}', pos);
+              const tableSlice = closeBrace > pos ? t.slice(pos, closeBrace + 1) : t.slice(pos);
+              const pm = /\bpattern\s*=\s*(['"][^'"\n]+['"])/.exec(tableSlice);
+              if (pm?.[1] !== undefined) {
+                pushWranglerRoute(unquote(pm[1]), chunk.line);
+              }
+              if (closeBrace > pos) {
+                braceDepth = Math.max(0, braceDepth - 1);
+                pos = closeBrace + 1;
+                continue;
+              }
+              pos += 1;
+              continue;
+            }
+            if (c === '}') {
+              braceDepth = Math.max(0, braceDepth - 1);
+              pos += 1;
+              continue;
+            }
+            if (braceDepth > 0) {
+              const pm = /^pattern\s*=\s*(['"][^'"\n]+['"])/.exec(t.slice(pos));
+              if (pm?.[1] !== undefined) {
+                pushWranglerRoute(unquote(pm[1]), chunk.line);
+                pos += pm[0].length;
+                continue;
+              }
+              pos += 1;
+              continue;
+            }
+            if (c === '"' || c === "'") {
+              const endQ = t.indexOf(c, pos + 1);
+              if (endQ > pos) {
+                const pat = t.slice(pos + 1, endQ);
+                pushWranglerRoute(pat, chunk.line);
+                pos = endQ + 1;
+                continue;
+              }
+            }
+            pos += 1;
+          }
         }
       }
     }
@@ -1212,14 +1651,28 @@ function extractCloudflareRules(file: SourceFile): ExtractedProxyRule[] {
 
   if (base === 'wrangler.jsonc' || base === 'wrangler.json') {
     try {
+      const blankedJson = blankJsoncPreserveOffsets(file.content);
       const parsed: unknown = JSON.parse(stripJsoncComments(file.content));
       if (typeof parsed === 'object' && parsed !== null) {
         const obj = parsed as Record<string, unknown>;
-        const rawRoutes = Array.isArray(obj.routes)
-          ? obj.routes
-          : typeof obj.route === 'string'
-            ? [obj.route]
-            : [];
+        const rawRoutes: unknown[] = [];
+        const collectRoutesField = (container: Record<string, unknown>): void => {
+          if (Array.isArray(container.routes)) {
+            for (const item of container.routes as unknown[]) rawRoutes.push(item);
+          } else if (typeof container.route === 'string') rawRoutes.push(container.route);
+          else if (typeof container.route === 'object' && container.route !== null) {
+            rawRoutes.push(container.route);
+          }
+        };
+        collectRoutesField(obj);
+        if (typeof obj.env === 'object' && obj.env !== null) {
+          for (const envVal of Object.values(obj.env as Record<string, unknown>)) {
+            if (typeof envVal === 'object' && envVal !== null) {
+              collectRoutesField(envVal as Record<string, unknown>);
+            }
+          }
+        }
+        let cursor = 0;
         for (const entry of rawRoutes) {
           const pat =
             typeof entry === 'string'
@@ -1230,11 +1683,13 @@ function extractCloudflareRules(file: SourceFile): ExtractedProxyRule[] {
                 ? ((entry as Record<string, unknown>).pattern as string)
                 : null;
           if (pat === null || pat === '') continue;
+          const loc = findJsonNeedleLine(blankedJson, file.content, lineStarts, pat, cursor);
+          cursor = loc.nextOffset;
           const norm = normalizeProxyPattern(pat);
           rules.push({
             proxy: 'cloudflare',
             file: file.path,
-            line: 1,
+            line: loc.line,
             rawPath: pat,
             normalizedPath: norm,
             matchKind: norm === '/' ? 'catch_all' : pat.includes('*') ? 'glob' : 'exact',
@@ -1254,6 +1709,7 @@ function extractCloudflareRules(file: SourceFile): ExtractedProxyRule[] {
   // Cloudflare Access declarative policy JSON (`cloudflare-access*.json`)
   if (lower.includes('cloudflare') && lower.includes('access') && base.endsWith('.json')) {
     try {
+      const blankedJson = blankJsoncPreserveOffsets(file.content);
       const parsed: unknown = JSON.parse(stripJsoncComments(file.content));
       const apps = Array.isArray(parsed)
         ? parsed
@@ -1262,6 +1718,7 @@ function extractCloudflareRules(file: SourceFile): ExtractedProxyRule[] {
             Array.isArray((parsed as Record<string, unknown>).applications)
           ? ((parsed as Record<string, unknown>).applications as unknown[])
           : [parsed];
+      let cursor = 0;
       for (const app of apps) {
         if (typeof app !== 'object' || app === null) continue;
         const rec = app as Record<string, unknown>;
@@ -1272,14 +1729,41 @@ function extractCloudflareRules(file: SourceFile): ExtractedProxyRule[] {
               ? rec.domain
               : null;
         if (domainOrPath === null) continue;
-        const decision = typeof rec.decision === 'string' ? rec.decision.toLowerCase() : 'allow';
-        const isBypass = decision === 'bypass';
-        const isDeny = decision === 'deny' || decision === 'block';
+        const loc = findJsonNeedleLine(blankedJson, file.content, lineStarts, domainOrPath, cursor);
+        cursor = loc.nextOffset;
+
+        let isBypass = false;
+        let isDeny = false;
+        if (typeof rec.decision === 'string') {
+          const decision = rec.decision.toLowerCase();
+          isBypass = decision === 'bypass';
+          isDeny = decision === 'deny' || decision === 'block';
+        } else if (Array.isArray(rec.policies) && rec.policies.length > 0) {
+          const decisions: string[] = [];
+          for (const pol of rec.policies) {
+            if (
+              typeof pol === 'object' &&
+              pol !== null &&
+              typeof (pol as Record<string, unknown>).decision === 'string'
+            ) {
+              decisions.push(((pol as Record<string, unknown>).decision as string).toLowerCase());
+            }
+          }
+          if (decisions.some((d) => d === 'bypass')) {
+            isBypass = true;
+          } else if (
+            decisions.length > 0 &&
+            decisions.every((d) => d === 'deny' || d === 'block')
+          ) {
+            isDeny = true;
+          }
+        }
+
         const norm = normalizeProxyPattern(domainOrPath);
         rules.push({
           proxy: 'cloudflare',
           file: file.path,
-          line: 1,
+          line: loc.line,
           rawPath: domainOrPath,
           normalizedPath: norm,
           matchKind: norm === '/' ? 'catch_all' : 'prefix',
@@ -1316,6 +1800,13 @@ export function isProxyConfigPath(filePath: string): boolean {
     base === 'wrangler.jsonc' ||
     base === 'wrangler.json' ||
     base === '_routes.json'
+  ) {
+    return true;
+  }
+  // Extensionless Nginx site configs in `sites-available/*`, `sites-enabled/*`, or `conf.d/*`
+  if (
+    /(?:^|\/)(?:sites-available|sites-enabled|conf\.d)\/[^/]+$/.test(lower) &&
+    !/\.(?:md|txt|png|jpe?g|gif|svg|pdf|zip|gz|tar|lock|map)$/.test(lower)
   ) {
     return true;
   }

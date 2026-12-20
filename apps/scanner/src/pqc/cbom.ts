@@ -5,7 +5,8 @@
 // NSA CNSA 2.0 timelines, and file or close `pqc:*` findings (`source: 'pqc'`).
 
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import { mkdir, mkdtemp, open, rm } from 'node:fs/promises';
 import path from 'node:path';
 import {
   branchSchema,
@@ -23,11 +24,16 @@ import type { JobHandler } from '../loop.js';
 import { readPayload } from '../payload.js';
 import { persistSbomSnapshot } from '../thirdparty/syft.js';
 import {
+  HNDL_MAX_CONTEXT_FILES,
+  HNDL_MAX_CONTEXT_FILE_BYTES,
+  HNDL_MAX_POLICY_BYTES,
   HNDL_POLICY_FILENAME,
   assessHndlExposure,
+  type HndlAssetAssessment,
   type HndlAssessmentReport,
   type HndlPolicy,
   type HndlSummary,
+  normalizePosixPath,
   parseHndlPolicyText,
 } from './hndl.js';
 
@@ -105,6 +111,7 @@ const SCANNABLE_BASENAMES: ReadonlySet<string> = new Set([
 export function isPqcScannablePath(filePath: string): boolean {
   const lower = filePath.toLowerCase();
   const base = path.posix.basename(lower);
+  if (base === HNDL_POLICY_FILENAME) return false;
   if (SCANNABLE_BASENAMES.has(base)) return true;
   const ext = path.posix.extname(base);
   return SCANNABLE_EXTENSIONS.has(ext);
@@ -117,7 +124,12 @@ const CRYPTO_RULES: readonly CryptoRule[] = [
       /\b(X25519MLKEM768|SecP256r1MLKEM768|SecP384r1MLKEM1024|X25519Kyber768|mlkem768x25519|sntrup761x25519)\b/i,
     assetType: 'protocol',
     algorithm: (m) => m[1] ?? 'X25519MLKEM768',
-    keySizeBits: 768,
+    keySizeBits: (m) => {
+      const val = (m[1] ?? '').toLowerCase();
+      if (val.includes('1024')) return 1024;
+      if (val.includes('761')) return 761;
+      return 768;
+    },
     primitive: 'kem',
     pqcStatus: 'hybrid_ready',
     cnsa2Target: 'FIPS 203 ML-KEM-1024',
@@ -514,65 +526,121 @@ export function computeCnsa2Readiness(
   };
 }
 
+const SEVERITY_RANK: Readonly<Record<Severity, number>> = {
+  info: 0,
+  low: 1,
+  medium: 2,
+  high: 3,
+  critical: 4,
+};
+
+function maxSeverity(a: Severity, b: Severity): Severity {
+  return SEVERITY_RANK[b] > SEVERITY_RANK[a] ? b : a;
+}
+
+function hndlAssetLookupKey(
+  sourcePath: string,
+  lineNumber: number,
+  assetType: string,
+  algorithm: string
+): string {
+  return `${normalizePosixPath(sourcePath)}\0${lineNumber}\0${assetType}\0${algorithm}`;
+}
+
 export interface CbomReport {
   assets: DetectedCryptoAsset[];
   summary: PqcReadinessSummary;
+  truncated: boolean;
 }
 
-/** Scans in-memory repository source files into deduplicated cryptographic assets (CBOM). */
-export function scanPqcFiles(files: readonly { path: string; content: string }[]): CbomReport {
-  const dedup = new Map<string, DetectedCryptoAsset>();
-
-  for (const file of files) {
-    if (!isPqcScannablePath(file.path)) continue;
-    if (Buffer.byteLength(file.content, 'utf8') > PQC_MAX_FILE_BYTES) continue;
-    const lines = file.content.split('\n');
-    for (let idx = 0; idx < lines.length; idx += 1) {
-      const line = lines[idx] ?? '';
-      if (line.trim() === '') continue;
-      for (const rule of CRYPTO_RULES) {
-        const match = rule.pattern.exec(line);
-        if (match === null) continue;
-        const algorithm =
-          typeof rule.algorithm === 'function' ? rule.algorithm(match) : rule.algorithm;
-        const keySizeBits =
-          typeof rule.keySizeBits === 'function' ? rule.keySizeBits(match) : rule.keySizeBits;
-        const pqcStatus =
-          typeof rule.pqcStatus === 'function' ? rule.pqcStatus(keySizeBits) : rule.pqcStatus;
-        const assetType: PqcAssetType =
-          rule.ruleId === 'pqc:pem_classical_material' && algorithm.includes('Key')
-            ? 'key'
-            : rule.assetType;
-        const key = `${file.path}\0${assetType}\0${algorithm}`;
-        if (dedup.has(key)) continue;
-        if (dedup.size >= PQC_MAX_ASSETS) break;
-        dedup.set(key, {
-          sourcePath: file.path,
-          lineNumber: idx + 1,
-          assetType,
-          algorithm,
-          keySizeBits,
-          primitive: rule.primitive,
-          pqcStatus,
-          cnsa2Target: rule.cnsa2Target,
-          ruleId: rule.ruleId,
-          severity: severityForPqcStatus(pqcStatus, algorithm),
-          description: rule.description,
-          remediation: rule.remediation,
-        });
-      }
-      if (dedup.size >= PQC_MAX_ASSETS) break;
-    }
-    if (dedup.size >= PQC_MAX_ASSETS) break;
+function scanSinglePqcFileInto(
+  file: { path: string; content: string },
+  dedup: Map<string, DetectedCryptoAsset>,
+  maxAssets: number
+): { added: number; truncated: boolean } {
+  if (!isPqcScannablePath(file.path)) return { added: 0, truncated: false };
+  if (Buffer.byteLength(file.content, 'utf8') > PQC_MAX_FILE_BYTES) {
+    return { added: 0, truncated: false };
   }
+  let added = 0;
+  let truncated = false;
+  const lines = file.content.split('\n');
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const line = lines[idx] ?? '';
+    if (line.trim() === '') continue;
+    for (const rule of CRYPTO_RULES) {
+      const match = rule.pattern.exec(line);
+      if (match === null) continue;
+      const algorithm =
+        typeof rule.algorithm === 'function' ? rule.algorithm(match) : rule.algorithm;
+      const keySizeBits =
+        typeof rule.keySizeBits === 'function' ? rule.keySizeBits(match) : rule.keySizeBits;
+      const pqcStatus =
+        typeof rule.pqcStatus === 'function' ? rule.pqcStatus(keySizeBits) : rule.pqcStatus;
+      const assetType: PqcAssetType =
+        rule.ruleId === 'pqc:pem_classical_material' && algorithm.includes('Key')
+          ? 'key'
+          : rule.assetType;
+      const key = `${file.path}\0${assetType}\0${algorithm}`;
+      if (dedup.has(key)) continue;
+      if (dedup.size >= maxAssets) {
+        truncated = true;
+        break;
+      }
+      dedup.set(key, {
+        sourcePath: file.path,
+        lineNumber: idx + 1,
+        assetType,
+        algorithm,
+        keySizeBits,
+        primitive: rule.primitive,
+        pqcStatus,
+        cnsa2Target: rule.cnsa2Target,
+        ruleId: rule.ruleId,
+        severity: severityForPqcStatus(pqcStatus, algorithm),
+        description: rule.description,
+        remediation: rule.remediation,
+      });
+      added += 1;
+    }
+    if (truncated) break;
+  }
+  return { added, truncated };
+}
 
-  const assets = [...dedup.values()].sort(
+function sortDetectedAssets(
+  dedup: ReadonlyMap<string, DetectedCryptoAsset>
+): DetectedCryptoAsset[] {
+  return [...dedup.values()].sort(
     (a, b) =>
       a.sourcePath.localeCompare(b.sourcePath) ||
       a.lineNumber - b.lineNumber ||
       a.algorithm.localeCompare(b.algorithm)
   );
-  return { assets, summary: computeCnsa2Readiness(assets) };
+}
+
+/** Scans in-memory repository source files into deduplicated cryptographic assets (CBOM). */
+export function scanPqcFiles(
+  files: readonly { path: string; content: string }[],
+  options: { maxAssets?: number } = {}
+): CbomReport {
+  const maxAssets =
+    options.maxAssets !== undefined && Number.isInteger(options.maxAssets) && options.maxAssets >= 1
+      ? options.maxAssets
+      : PQC_MAX_ASSETS;
+  const dedup = new Map<string, DetectedCryptoAsset>();
+  let truncated = false;
+
+  for (const file of files) {
+    const res = scanSinglePqcFileInto(file, dedup, maxAssets);
+    if (res.truncated) {
+      truncated = true;
+      break;
+    }
+  }
+
+  const assets = sortDetectedAssets(dedup);
+  return { assets, summary: computeCnsa2Readiness(assets), truncated };
 }
 
 /** Scans repository files into a CBOM and computes Mosca HNDL urgency assessment in one step. */
@@ -599,8 +667,17 @@ export function buildCbomDocument(options: {
   assets: readonly DetectedCryptoAsset[];
   summary: PqcReadinessSummary;
   hndl?: HndlSummary;
+  assessments?: readonly HndlAssetAssessment[];
   now: Date;
 }): { document: Record<string, unknown>; digestSha256: string } {
+  const assessmentByKey = new Map<string, HndlAssetAssessment>();
+  for (const item of options.assessments ?? []) {
+    if (item.sourceKind !== 'cbom') continue;
+    assessmentByKey.set(
+      hndlAssetLookupKey(item.sourcePath, item.lineNumber, item.assetType, item.algorithm),
+      item
+    );
+  }
   const metadataProperties = [
     { name: 'panoptes:cnsa2:readiness_score', value: String(options.summary.readinessScore) },
     { name: 'panoptes:pqc:quantum_safe', value: String(options.summary.quantumSafe) },
@@ -640,26 +717,42 @@ export function buildCbomDocument(options: {
       },
       properties: metadataProperties,
     },
-    components: options.assets.map((asset, index) => ({
-      type: 'cryptographic-asset',
-      'bom-ref': `crypto:${index}:${asset.assetType}:${asset.algorithm}`,
-      name: asset.algorithm,
-      cryptoProperties: {
-        assetType: asset.assetType,
-        algorithmProperties: {
-          primitive: asset.primitive,
-          ...(asset.keySizeBits === null ? {} : { classicalSecurityLevel: asset.keySizeBits }),
+    components: options.assets.map((asset, index) => {
+      const hndlItem = assessmentByKey.get(
+        hndlAssetLookupKey(asset.sourcePath, asset.lineNumber, asset.assetType, asset.algorithm)
+      );
+      return {
+        type: 'cryptographic-asset',
+        'bom-ref': `crypto:${index}:${asset.assetType}:${asset.algorithm}`,
+        name: asset.algorithm,
+        cryptoProperties: {
+          assetType: asset.assetType,
+          algorithmProperties: {
+            primitive: asset.primitive,
+            ...(asset.keySizeBits === null ? {} : { classicalSecurityLevel: asset.keySizeBits }),
+          },
         },
-      },
-      evidence: {
-        occurrences: [{ location: `${asset.sourcePath}:${asset.lineNumber}` }],
-      },
-      properties: [
-        { name: 'panoptes:pqc_status', value: asset.pqcStatus },
-        { name: 'panoptes:cnsa2_target', value: asset.cnsa2Target },
-        { name: 'panoptes:rule_id', value: asset.ruleId },
-      ],
-    })),
+        evidence: {
+          occurrences: [{ location: `${asset.sourcePath}:${asset.lineNumber}` }],
+        },
+        properties: [
+          { name: 'panoptes:pqc_status', value: asset.pqcStatus },
+          { name: 'panoptes:cnsa2_target', value: asset.cnsa2Target },
+          { name: 'panoptes:rule_id', value: asset.ruleId },
+          ...(hndlItem === undefined
+            ? []
+            : [
+                { name: 'panoptes:hndl_tier', value: hndlItem.tier },
+                { name: 'panoptes:hndl_urgency_score', value: String(hndlItem.urgencyScore) },
+                {
+                  name: 'panoptes:hndl_mosca_margin_years',
+                  value: String(hndlItem.mosca.moscaMarginYears),
+                },
+                { name: 'panoptes:hndl_data_classification', value: hndlItem.dataClassification },
+              ]),
+        ],
+      };
+    }),
   };
   const digestSha256 = createHash('sha256').update(JSON.stringify(document), 'utf8').digest('hex');
   return { document, digestSha256 };
@@ -678,16 +771,53 @@ const repoRowSchema = z.object({
   enabled: z.boolean(),
 });
 
+const openPqcFindingSchema = z.object({
+  id: z.guid(),
+  seen_on: z.record(z.string(), z.unknown()),
+  location: z.record(z.string(), z.unknown()).nullable(),
+});
+
 export interface PqcScanConfig {
   scratchDir: string;
   token?: () => Promise<string | undefined>;
   checkoutMaxBytes?: number;
+  maxAssets?: number;
+  suppressEphemeral?: boolean;
   now?: () => Date;
+}
+
+async function readBoundedRegularFile(
+  filePath: string,
+  maxBytes: number
+): Promise<{ content: string; size: number } | null> {
+  const fh = await open(filePath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+  try {
+    const info = await fh.stat();
+    if (!info.isFile() || info.size > maxBytes) return null;
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const buf = Buffer.allocUnsafe(Math.min(maxBytes + 1, 65_536));
+    for (;;) {
+      const { bytesRead } = await fh.read(buf, 0, buf.length, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > maxBytes) return null;
+      chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
+    }
+    return { content: Buffer.concat(chunks, total).toString('utf8'), size: total };
+  } finally {
+    await fh.close();
+  }
 }
 
 /** `pqc.scan` job handler: builds CBOM, persists `pqc_crypto_assets` + `sbom_snapshots`, files findings. */
 export function pqcScan(config: PqcScanConfig): JobHandler {
   const now = config.now ?? ((): Date => new Date());
+  const maxAssets =
+    config.maxAssets !== undefined && Number.isInteger(config.maxAssets) && config.maxAssets >= 1
+      ? config.maxAssets
+      : PQC_MAX_ASSETS;
+  const suppressEphemeral = config.suppressEphemeral ?? true;
   return async (job, ctx) => {
     const payload = readPayload(job.payload.text, payloadSchema);
     const found = await ctx.db`
@@ -720,17 +850,33 @@ export function pqcScan(config: PqcScanConfig): JobHandler {
       const written = await writeTree(fetched, tree, ctx.signal).finally(() => fetched.cleanup());
       await ctx.heartbeat();
 
-      const files: { path: string; content: string }[] = [];
+      const dedup = new Map<string, DetectedCryptoAsset>();
       const hndlContextFiles: { path: string; content: string }[] = [];
       let repoHndlPolicy: HndlPolicy | undefined;
+      let pqcTruncated = false;
+
       for (const rel of written.paths) {
         const lowerRel = rel.toLowerCase();
         const isPolicy = rel === HNDL_POLICY_FILENAME;
         const isSql = lowerRel.endsWith('.sql');
+        const isSchemaContext =
+          isSql || lowerRel.includes('migration') || lowerRel.includes('schema');
         const isScannable = isPqcScannablePath(rel);
         if (!isScannable && !isSql && !isPolicy) continue;
+        if (!isPolicy && !isSchemaContext && pqcTruncated) continue;
+        if (!isPolicy && !isScannable && hndlContextFiles.length >= HNDL_MAX_CONTEXT_FILES) {
+          continue;
+        }
+        const fullPath = path.join(tree, rel);
         try {
-          const content = await readFile(path.join(tree, rel), 'utf8');
+          const maxReadBytes = isPolicy
+            ? HNDL_MAX_POLICY_BYTES
+            : isScannable
+              ? PQC_MAX_FILE_BYTES
+              : HNDL_MAX_CONTEXT_FILE_BYTES;
+          const readResult = await readBoundedRegularFile(fullPath, maxReadBytes);
+          if (readResult === null) continue;
+          const { content, size } = readResult;
           if (isPolicy) {
             try {
               repoHndlPolicy = parseHndlPolicyText(content);
@@ -739,14 +885,29 @@ export function pqcScan(config: PqcScanConfig): JobHandler {
             }
             continue;
           }
-          if (isScannable) files.push({ path: rel, content });
-          hndlContextFiles.push({ path: rel, content });
+
+          let addedAssets = 0;
+          if (isScannable && !pqcTruncated) {
+            const scanRes = scanSinglePqcFileInto({ path: rel, content }, dedup, maxAssets);
+            addedAssets = scanRes.added;
+            if (scanRes.truncated) pqcTruncated = true;
+          }
+
+          if (
+            (addedAssets > 0 || isSchemaContext) &&
+            size <= HNDL_MAX_CONTEXT_FILE_BYTES &&
+            Buffer.byteLength(content, 'utf8') <= HNDL_MAX_CONTEXT_FILE_BYTES &&
+            hndlContextFiles.length < HNDL_MAX_CONTEXT_FILES
+          ) {
+            hndlContextFiles.push({ path: rel, content });
+          }
         } catch {
           // Skip unreadable file.
         }
       }
 
-      const { assets, summary } = scanPqcFiles(files);
+      const assets = sortDetectedAssets(dedup);
+      const summary = computeCnsa2Readiness(assets);
       const at = now();
       const hndlReport = assessHndlExposure({
         cbom: { assets, summary },
@@ -754,6 +915,15 @@ export function pqcScan(config: PqcScanConfig): JobHandler {
         ...(repoHndlPolicy === undefined ? {} : { policy: repoHndlPolicy }),
         now: at,
       });
+      const assessmentByKey = new Map<string, HndlAssetAssessment>();
+      for (const item of hndlReport.assessments) {
+        if (item.sourceKind !== 'cbom') continue;
+        assessmentByKey.set(
+          hndlAssetLookupKey(item.sourcePath, item.lineNumber, item.assetType, item.algorithm),
+          item
+        );
+      }
+
       const cbom = buildCbomDocument({
         repo: repo.name,
         branch,
@@ -761,6 +931,7 @@ export function pqcScan(config: PqcScanConfig): JobHandler {
         assets,
         summary,
         hndl: hndlReport.summary,
+        assessments: hndlReport.assessments,
         now: at,
       });
 
@@ -769,7 +940,13 @@ export function pqcScan(config: PqcScanConfig): JobHandler {
       const assetKey = `repo:${repo.name}`;
 
       await ctx.db.begin(async (tx) => {
-        await tx`select pg_advisory_xact_lock(hashtextextended(${`panoptes:pqc.scan:${repo.id}:${branch}`}::text, 0))`;
+        // Lock at the repository level so concurrent branch scans cannot race on shared findings.
+        await tx`select pg_advisory_xact_lock(hashtextextended(${`panoptes:pqc.scan:${repo.id}`}::text, 0))`;
+        const liveRepo = await tx<{ branches: string[] }[]>`
+          select branches from repos where id = ${repo.id}`;
+        const watchedBranches = liveRepo[0]?.branches ?? repo.branches;
+        if (liveRepo[0] === undefined || !watchedBranches.includes(branch)) return;
+
         await repositoryAsset(tx, repo.name, at);
 
         // Replace pqc_crypto_assets for this (repo, branch) cleanly.
@@ -779,8 +956,25 @@ export function pqcScan(config: PqcScanConfig): JobHandler {
 
         const reportedFindingIds = new Set<string>();
         for (const item of assets) {
+          const assessment = assessmentByKey.get(
+            hndlAssetLookupKey(item.sourcePath, item.lineNumber, item.assetType, item.algorithm)
+          );
           let findingId: string | null = null;
-          if (item.pqcStatus === 'deprecated_now' || item.pqcStatus === 'vulnerable_2030') {
+          const isCandidate =
+            item.pqcStatus === 'deprecated_now' || item.pqcStatus === 'vulnerable_2030';
+          const isSuppressed =
+            suppressEphemeral &&
+            item.pqcStatus !== 'deprecated_now' &&
+            assessment !== undefined &&
+            (assessment.tier === 'ephemeral_low_risk' ||
+              assessment.tier === 'quantum_safe' ||
+              assessment.hybridPairedWith !== null);
+
+          if (isCandidate && !isSuppressed) {
+            const effectiveSeverity =
+              assessment === undefined
+                ? item.severity
+                : maxSeverity(item.severity, assessment.severity);
             const filed = await fileFinding(
               tx,
               at,
@@ -789,7 +983,7 @@ export function pqcScan(config: PqcScanConfig): JobHandler {
                 rule_id: item.ruleId,
                 asset_key: assetKey,
                 title: cutText(`${item.algorithm} (${item.pqcStatus}) in ${item.sourcePath}`, 500),
-                severity: item.severity,
+                severity: effectiveSeverity,
                 anchor: cutText(`${item.sourcePath}#${item.assetType}#${item.algorithm}`, 2_000),
                 location: {
                   path: cutText(item.sourcePath, 1_000),
@@ -806,6 +1000,22 @@ export function pqcScan(config: PqcScanConfig): JobHandler {
                   key_size_bits: item.keySizeBits,
                   pqc_status: item.pqcStatus,
                   cnsa2_target: item.cnsa2Target,
+                  branch,
+                  ...(assessment === undefined
+                    ? {}
+                    : {
+                        hndl_tier: assessment.tier,
+                        hndl_urgency_score: assessment.urgencyScore,
+                        hndl_mosca_margin_years: assessment.mosca.moscaMarginYears,
+                        hndl_classification: assessment.dataClassification,
+                        hndl_data_classification: assessment.dataClassification,
+                        hndl_shelf_life_years: assessment.mosca.shelfLifeYears,
+                        ...(assessment.policyOverrideApplied === null
+                          ? {}
+                          : {
+                              hndl_policy_override: cutText(assessment.policyOverrideApplied, 240),
+                            }),
+                      }),
                 },
                 description: cutText(item.description, 10_000),
                 remediation: cutText(item.remediation, 10_000),
@@ -838,23 +1048,58 @@ export function pqcScan(config: PqcScanConfig): JobHandler {
               observed_at = excluded.observed_at`;
         }
 
-        if (!written.truncated) {
-          const openRows = await tx<{ id: string }[]>`
-            select f.id from findings f join assets a on a.id = f.asset_id
-            where a.key = ${assetKey} and f.source = 'pqc'
-              and f.rule_id like 'pqc:%'
-              and f.status in ('open', 'awaiting_promotion')`;
+        if (!written.truncated && !pqcTruncated) {
+          const openRows = (
+            await tx`
+              select f.id, f.seen_on, f.location
+              from findings f join assets a on a.id = f.asset_id
+              where a.key = ${assetKey} and f.source = 'pqc'
+                and f.rule_id like 'pqc:%'
+                and f.status in ('open', 'awaiting_promotion')
+              for no key update of f`
+          ).map((row) => openPqcFindingSchema.parse(row));
+
           for (const row of openRows) {
-            if (reportedFindingIds.has(row.id)) continue;
-            if (
-              await closeFinding(
-                tx,
-                row.id,
-                at,
-                'Closed as fixed by the scanner: PQC CBOM scan no longer observes this cryptographic asset.'
-              )
-            ) {
-              findingsClosed += 1;
+            const rawSeenKeys = Object.keys(row.seen_on);
+            if (rawSeenKeys.length === 0) {
+              // Legacy rows without seen_on: only close when location branch matches this branch.
+              const locBranch =
+                typeof row.location?.branch === 'string' ? row.location.branch : null;
+              if (locBranch === branch && !reportedFindingIds.has(row.id)) {
+                if (
+                  await closeFinding(
+                    tx,
+                    row.id,
+                    at,
+                    'Closed as fixed by the scanner: PQC CBOM scan no longer observes this cryptographic asset.'
+                  )
+                ) {
+                  findingsClosed += 1;
+                }
+              }
+              continue;
+            }
+
+            const seen = rawSeenKeys.filter((b) => watchedBranches.includes(b));
+            const keep = reportedFindingIds.has(row.id) ? seen : seen.filter((b) => b !== branch);
+            if (keep.length !== rawSeenKeys.length) {
+              await tx`
+                update findings set seen_on = coalesce(
+                  (select jsonb_object_agg(key, value) from jsonb_each(seen_on)
+                   where key = any(${keep}::text[])), '{}'::jsonb)
+                where id = ${row.id}`;
+            }
+            if (keep.length === 0) {
+              if (
+                await closeFinding(
+                  tx,
+                  row.id,
+                  at,
+                  'Closed as fixed by the scanner: PQC CBOM scan no longer observes this cryptographic asset.'
+                )
+              ) {
+                findingsClosed += 1;
+              }
             }
           }
         }
@@ -899,6 +1144,7 @@ export function pqcScan(config: PqcScanConfig): JobHandler {
         hndl_plan_transition: hndlReport.summary.planTransition,
         hndl_noise_suppressed: hndlReport.summary.noiseSuppressedCount,
         hndl_readiness_score: hndlReport.summary.hndlReadinessScore,
+        truncated: written.truncated || pqcTruncated ? 1 : 0,
         findings_created: findingsCreated,
         findings_closed: findingsClosed,
       };

@@ -645,8 +645,12 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
 function round2(value: number): number {
-  return Math.round(value * 100) / 100;
+  return normalizeZero(Math.round(value * 100) / 100);
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -666,26 +670,48 @@ function sanitizeSingleLineAscii(value: string, maxLen = 240): string {
   return out.replace(/\s+/g, ' ').trim();
 }
 
-function normalizePosixPath(raw: string): string {
-  const cleaned = raw.trim().replaceAll('\\', '/').replace(/^\/+/, '');
+const SARIF_URI_FORBIDDEN_RE = /[\p{Cc}\p{Cf}<>%?#:\\]/gu;
+const UNICODE_CTRL_FORMAT_RE = /[\p{Cc}\p{Cf}]/gu;
+const MAX_SARIF_URI_CHARS = 700;
+
+export function normalizePosixPath(raw: string): string {
+  const cleaned = raw
+    .toWellFormed()
+    .replaceAll('\\', '/')
+    .replace(UNICODE_CTRL_FORMAT_RE, '')
+    .trim()
+    .replace(/^\/+/, '');
   const normalized = path.posix.normalize(cleaned).replace(/^\.\//, '');
   if (!normalized || normalized === '.' || normalized === '..' || normalized.startsWith('../')) {
     return 'repository';
   }
   const safeSegments = normalized
     .split('/')
-    .map((seg) => seg.trim().replace(/[<>%?#:\\]/g, '_'))
+    .map((seg) => seg.replace(SARIF_URI_FORBIDDEN_RE, '').trim())
     .filter((seg) => seg !== '' && seg !== '.' && seg !== '..');
-  return safeSegments.length > 0 ? safeSegments.join('/').slice(0, 500) : 'repository';
+  if (safeSegments.length === 0) return 'repository';
+  const joined = safeSegments.join('/');
+  if (joined.length <= MAX_SARIF_URI_CHARS) return joined;
+  const sliced = joined.slice(0, MAX_SARIF_URI_CHARS).replace(/\/+$/, '');
+  const finalSegments = sliced
+    .split('/')
+    .map((seg) => seg.trim())
+    .filter((seg) => seg !== '' && seg !== '.' && seg !== '..');
+  return finalSegments.length > 0 ? finalSegments.join('/') : 'repository';
 }
 
-function tlsEndpointSarifUri(hostname: string, port: number): string {
+export function tlsEndpointSarifUri(hostname: string, port: number): string {
   const safeHost = hostname
+    .toWellFormed()
+    .replace(SARIF_URI_FORBIDDEN_RE, '')
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9._-]/g, '_')
     .slice(0, 250);
-  return `tls-endpoints/${safeHost || 'endpoint'}/port-${port}`;
+  const hostSegment =
+    safeHost === '' || safeHost === '.' || safeHost === '..' ? 'endpoint' : safeHost;
+  const safePort = Number.isInteger(port) && port >= 1 && port <= 65535 ? port : 443;
+  return `tls-endpoints/${hostSegment}/port-${safePort}`.slice(0, MAX_SARIF_URI_CHARS);
 }
 
 function matchSingleSegmentGlob(pattern: string, input: string): boolean {
@@ -938,7 +964,10 @@ export function parseHndlPolicy(raw: unknown): HndlPolicy {
             `Invalid HNDL policy override[${i}].reason: expected a string up to 300 characters.`
           );
         }
-        item.reason = sanitizeSingleLineAscii(entry.reason, 300);
+        const sanitizedReason = sanitizeSingleLineAscii(entry.reason, 300);
+        if (sanitizedReason !== '') {
+          item.reason = sanitizedReason;
+        }
       }
       overrides.push(item);
     }
@@ -1062,23 +1091,39 @@ export function resolveHndlPolicy(
   };
 }
 
+const MOSCA_ZERO_EPSILON = 1e-12;
+
 /** Pure Mosca's Theorem calculation: margin = (X + Y) - Z. */
 export function computeMoscaMargin(
   shelfLifeYears: number,
   migrationLeadYears: number,
   threatHorizonYears: number
 ): HndlMoscaEvaluation {
-  const x = round2(shelfLifeYears);
-  const y = round2(migrationLeadYears);
-  const z = round2(threatHorizonYears);
-  const margin = round2(x + y - z);
+  if (!Number.isFinite(shelfLifeYears) || shelfLifeYears < 0) {
+    throw new RangeError(
+      `Invalid shelfLifeYears (${String(shelfLifeYears)}): expected a finite number >= 0.`
+    );
+  }
+  if (!Number.isFinite(migrationLeadYears) || migrationLeadYears < 0) {
+    throw new RangeError(
+      `Invalid migrationLeadYears (${String(migrationLeadYears)}): expected a finite number >= 0.`
+    );
+  }
+  if (!Number.isFinite(threatHorizonYears) || threatHorizonYears <= 0) {
+    throw new RangeError(
+      `Invalid threatHorizonYears (${String(threatHorizonYears)}): expected a finite number > 0.`
+    );
+  }
+  const rawMargin = shelfLifeYears + migrationLeadYears - threatHorizonYears;
+  const exactMargin = Math.abs(rawMargin) <= MOSCA_ZERO_EPSILON ? 0 : rawMargin;
+  const margin = round2(exactMargin);
   return {
-    shelfLifeYears: x,
-    migrationLeadYears: y,
-    threatHorizonYears: z,
+    shelfLifeYears: round2(shelfLifeYears),
+    migrationLeadYears: round2(migrationLeadYears),
+    threatHorizonYears: round2(threatHorizonYears),
     moscaMarginYears: margin,
-    exceedsHorizon: margin > 0,
-    meetsOrExceedsHorizon: margin >= 0,
+    exceedsHorizon: exactMargin > 0,
+    meetsOrExceedsHorizon: exactMargin >= 0,
   };
 }
 
@@ -1091,11 +1136,11 @@ interface SignalMatcher {
 
 const EPHEMERAL_PUBLIC_SIGNALS: readonly SignalMatcher[] = [
   { tag: 'ephemeral_marker', pattern: /\b(?:ephemeral|transient|throwaway|short[-_]?lived)\b/i },
-  { tag: 'csrf_or_nonce', pattern: /\b(?:csrf|xsrf|nonce|anti[-_]?replay|idempotency)\b/i },
+  { tag: 'csrf_or_nonce', pattern: /\b(?:csrf|xsrf|anti[-_]?replay|idempotency)\b/i },
   {
     tag: 'public_static_site',
     pattern:
-      /(?:^|[./_-])(?:static|marketing|landing|blog|docs|brochure|public[-_]?assets?|cdn[-_]?assets?|www|sitemap|robots|favicon|playground|demo)(?:$|[./_-])/i,
+      /(?:^|[./_-])(?:static|marketing|landing|blog|docs|brochure|public[-_]?assets?|cdn[-_]?assets?|sitemap|robots|favicon|playground|demo)(?:$|[./_-])/i,
   },
   {
     tag: 'cache_checksum',
@@ -1228,6 +1273,7 @@ function collectMatches(text: string, matchers: readonly SignalMatcher[]): strin
 function isContextReadablePath(relPath: string): boolean {
   const lower = relPath.toLowerCase();
   const base = path.posix.basename(lower);
+  if (base === HNDL_POLICY_FILENAME) return false;
   if (CONTEXT_BASENAMES.has(base)) return true;
   const ext = path.posix.extname(base);
   return CONTEXT_FILE_EXTENSIONS.has(ext);
@@ -1285,6 +1331,7 @@ function buildRepoDataContext(
 
   for (const file of files) {
     const normPath = normalizePosixPath(file.path);
+    if (path.posix.basename(normPath).toLowerCase() === HNDL_POLICY_FILENAME) continue;
     if (Buffer.byteLength(file.content, 'utf8') <= HNDL_MAX_CONTEXT_FILE_BYTES) {
       fileContents.set(normPath, file.content);
     }
@@ -1377,7 +1424,11 @@ export function classifyDataSensitivity(input: {
     regulatedHits.length > 0 ||
     trustRootHits.length > 0 ||
     backupAuthHits.some(
-      (t) => t === 'db_backup_archive' || t === 'vault_kms_envelope' || t === 'vpn_tunnel_kex'
+      (t) =>
+        t === 'db_backup_archive' ||
+        t === 'vault_kms_envelope' ||
+        t === 'vpn_tunnel_kex' ||
+        t === 'long_lived_auth_session'
     );
 
   if (ephemeralHits.length > 0 && !hasHighValueOverride) {
@@ -1766,10 +1817,17 @@ function selectLeadSurface(
 
 function findPolicyOverride(
   policy: ResolvedHndlPolicy,
+  sourceKind: 'cbom' | 'tls_probe',
   sourcePath: string,
   hostname: string | null
 ): HndlPolicyOverride | null {
   for (const rule of policy.overrides) {
+    if (sourceKind === 'tls_probe' && rule.hostPattern === undefined) {
+      continue;
+    }
+    if (sourceKind === 'cbom' && rule.pattern === undefined) {
+      continue;
+    }
     const pathMatch =
       rule.pattern === undefined ? true : matchGlobPattern(rule.pattern, sourcePath);
     const hostMatch =
@@ -1929,8 +1987,8 @@ function evaluateTierAndScore(input: {
         urgencyScore: score,
       };
     }
-    if (mosca.moscaMarginYears >= 0) {
-      const score = clamp(Math.round(66 + mosca.moscaMarginYears * 7), 66, 79);
+    if (mosca.meetsOrExceedsHorizon) {
+      const score = clamp(Math.round(66 + Math.max(0, mosca.moscaMarginYears) * 7), 66, 79);
       return {
         tier: 'urgent_migration',
         wave: 'wave_1_urgent_trust_roots',
@@ -1975,7 +2033,11 @@ function evaluateTierAndScore(input: {
   }
 
   // Grover-reduced symmetric / hash (AES-128, SHA-256)
-  if (dataClass === 'ephemeral_public' && posture !== 'cnsa_2_0_strict') {
+  if (
+    dataClass === 'ephemeral_public' &&
+    posture !== 'cnsa_2_0_strict' &&
+    !mosca.meetsOrExceedsHorizon
+  ) {
     return {
       tier: 'ephemeral_low_risk',
       wave: 'noise_suppressed_ephemeral',
@@ -2181,11 +2243,18 @@ function findHybridPartner(
       return peer.algorithm;
     }
 
-    // Classical KEX/encryption paired with ML-KEM / X25519MLKEM on the same directive or hybrid block.
-    if (
+    // Classical KEX/encryption (never TLS 1.2 protocol directives or signature-primitive keys)
+    // paired with ML-KEM / X25519MLKEM on the same directive or explicit hybrid block.
+    const isKemOrEncryptCandidate =
+      asset.primitive !== 'tls' &&
+      asset.primitive !== 'signature' &&
+      asset.primitive !== 'symmetric' &&
+      asset.primitive !== 'hash' &&
+      !/^tls/i.test(asset.algorithm) &&
       (asset.primitive === 'kem' ||
-        asset.primitive === 'tls' ||
-        /rsa|x25519|x448|ecdh/i.test(asset.algorithm)) &&
+        /^(?:x25519|x448|ecdh|dh|rsa[-_]?oaep|ecies|nacl[-_.]?box)$/i.test(asset.algorithm));
+    if (
+      isKemOrEncryptCandidate &&
       isPureOrHybridKemAlg(peer.algorithm) &&
       (peer.lineNumber === asset.lineNumber || hasHybridIntent)
     ) {
@@ -2270,7 +2339,7 @@ function assessSingleCbomAsset(input: {
     repoRegulatedSignals: repoContext.regulatedSignals,
   });
 
-  const override = findPolicyOverride(policy, sourcePath, null);
+  const override = findPolicyOverride(policy, 'cbom', sourcePath, null);
   const dataClassification = override?.dataClassification ?? inferred.classification;
   const role: HndlCryptoRole =
     profile.category === 'classical_signature' &&
@@ -2376,7 +2445,10 @@ function assessSingleTlsProbe(input: {
     probe.certKeyBits !== null &&
     probe.certKeyBits < 2048;
   const pqcCert =
-    probe.certSigAlg !== null && /(ml-?dsa|slh-?dsa|dilithium)/i.test(probe.certSigAlg);
+    probe.certSigAlg !== null &&
+    /(ml-?dsa|slh-?dsa|dilithium|sphincs|\b(?:hss-)?lms\b|\bxmss(?:-mt)?\b)/i.test(
+      probe.certSigAlg
+    );
 
   const isLegacyInsecure =
     probe.cnsa2Verdict === 'legacy_insecure' || legacyTls || weakCipher || weakSig || weakRsa;
@@ -2445,7 +2517,7 @@ function assessSingleTlsProbe(input: {
     repoRegulatedSignals: repoContext.regulatedSignals,
   });
 
-  const override = findPolicyOverride(policy, sarifUri, probe.hostname);
+  const override = findPolicyOverride(policy, 'tls_probe', sarifUri, probe.hostname);
   const dataClassification = override?.dataClassification ?? inferred.classification;
   const leadSurface = selectLeadSurface(profile, dataClassification);
   const shelfLifeYears =
@@ -2583,7 +2655,7 @@ function computeSummary(
     if (item.urgencyScore > maxUrgencyScore) maxUrgencyScore = item.urgencyScore;
     if (item.tier === 'immediate_hndl') {
       immediateHndl += 1;
-      moscaViolations += 1;
+      if (item.mosca.meetsOrExceedsHorizon) moscaViolations += 1;
       readinessWeightSum += 0.0;
     } else if (item.tier === 'urgent_migration') {
       urgentMigration += 1;

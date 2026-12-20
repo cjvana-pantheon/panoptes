@@ -1,10 +1,11 @@
 // Deterministic static behavioral capability & obfuscation fingerprinter plus differential
-// Intent-Drift rule engine. Pure TypeScript with zero external dependencies, bounded file and
-// byte budgets, symlink-safe traversal, and calibrated low-noise heuristics.
+// Intent-Drift rule engine. Uses bounded file and byte budgets, symlink-safe traversal,
+// and calibrated low-noise heuristics.
 
 import { constants as fsConstants } from 'node:fs';
 import { open, readdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
+import { parse as parseToml } from 'smol-toml';
 import {
   type DependencyDelta,
   type LockfileEcosystem,
@@ -124,19 +125,28 @@ const LIFECYCLE_NPM_SCRIPTS = new Set([
   'preinstall',
   'install',
   'postinstall',
+  'preprepare',
   'prepare',
-  'prepublishOnly',
+  'postprepare',
+]);
+
+const PRIORITY_MANIFEST_FILES = new Set([
+  'package.json',
+  'cargo.toml',
+  'pyproject.toml',
+  'setup.py',
+  'build.rs',
+  'binding.gyp',
+  'action.yml',
+  'action.yaml',
 ]);
 
 const NATIVE_BINARY_EXTENSIONS = ['.node', '.so', '.dylib', '.dll', '.exe', '.wasm'];
 
-const ENTROPY_SKIP_SUFFIXES = [
+const MINIFIED_CODE_SUFFIXES = ['.min.js', '.min.mjs', '.min.cjs', '.bundle.js', '.chunk.js'];
+
+const ASSET_SKIP_SUFFIXES = [
   '.map',
-  '.min.js',
-  '.min.mjs',
-  '.min.cjs',
-  '.bundle.js',
-  '.chunk.js',
   '.lock',
   '.svg',
   '.png',
@@ -168,6 +178,8 @@ const ENTROPY_SKIP_SUFFIXES = [
   '.xml',
   '.csv',
 ];
+
+const MAGIC_PROBE_BYTES = 1024;
 
 const CODE_SKIP_SUFFIXES = ['.d.ts', '.md', '.txt', '.rst', '.map', '.svg', '.css', '.scss'];
 
@@ -288,18 +300,40 @@ function hasNativeBinaryMagic(bytes: Uint8Array): string | null {
   const b3 = bytes[3];
   if (b0 === 0x7f && b1 === 0x45 && b2 === 0x4c && b3 === 0x46) return 'ELF binary header';
   if (b0 === 0x00 && b1 === 0x61 && b2 === 0x73 && b3 === 0x6d) return 'WebAssembly binary header';
-  if (b0 === 0x4d && b1 === 0x5a) return 'PE/MZ executable header';
+  // Validate real PE signature (`PE\0\0` at little-endian uint32 `e_lfanew` at offset 0x3c),
+  // rather than bare 2-byte `MZ`, so text/JS files starting with "MZ" are never misclassified.
+  if (b0 === 0x4d && b1 === 0x5a && bytes.length >= 64) {
+    const peOffset =
+      ((bytes[60] ?? 0) |
+        ((bytes[61] ?? 0) << 8) |
+        ((bytes[62] ?? 0) << 16) |
+        ((bytes[63] ?? 0) << 24)) >>>
+      0;
+    if (
+      peOffset >= 64 &&
+      peOffset + 4 <= bytes.length &&
+      bytes[peOffset] === 0x50 &&
+      bytes[peOffset + 1] === 0x45 &&
+      bytes[peOffset + 2] === 0x00 &&
+      bytes[peOffset + 3] === 0x00
+    ) {
+      return 'PE executable header';
+    }
+  }
   if (
     (b0 === 0xcf && b1 === 0xfa && b2 === 0xed && b3 === 0xfe) ||
     (b0 === 0xfe && b1 === 0xed && b2 === 0xfa && b3 === 0xcf) ||
-    (b0 === 0xca && b1 === 0xfe && b2 === 0xba && b3 === 0xbe)
+    (b0 === 0xce && b1 === 0xfa && b2 === 0xed && b3 === 0xfe) ||
+    (b0 === 0xfe && b1 === 0xed && b2 === 0xfa && b3 === 0xce) ||
+    (b0 === 0xca && b1 === 0xfe && b2 === 0xba && b3 === 0xbe) ||
+    (b0 === 0xbe && b1 === 0xba && b2 === 0xfe && b3 === 0xca)
   ) {
     return 'Mach-O binary header';
   }
   return null;
 }
 
-function isEntropySkippedFile(filePath: string): boolean {
+function isAssetFile(filePath: string): boolean {
   const lower = filePath.toLowerCase();
   const base = path.posix.basename(lower);
   if (
@@ -312,11 +346,30 @@ function isEntropySkippedFile(filePath: string): boolean {
   ) {
     return true;
   }
-  if (lower.includes('/vendor/') || lower.startsWith('vendor/')) return true;
-  for (const suffix of ENTROPY_SKIP_SUFFIXES) {
+  for (const suffix of ASSET_SKIP_SUFFIXES) {
     if (lower.endsWith(suffix)) return true;
   }
   return false;
+}
+
+function isMinifiedOrVendorCode(filePath: string): boolean {
+  const lower = filePath.toLowerCase();
+  if (lower.includes('/vendor/') || lower.startsWith('vendor/')) return true;
+  for (const suffix of MINIFIED_CODE_SUFFIXES) {
+    if (lower.endsWith(suffix)) return true;
+  }
+  return false;
+}
+
+function isPriorityManifestFile(filePath: string): boolean {
+  const base = path.posix.basename(filePath.replaceAll('\\', '/')).toLowerCase();
+  return PRIORITY_MANIFEST_FILES.has(base);
+}
+
+function filePriorityTier(filePath: string): number {
+  if (isPriorityManifestFile(filePath)) return 0;
+  if (!isCodeSkippedFile(filePath) && !isAssetFile(filePath)) return 1;
+  return 2;
 }
 
 function isCodeSkippedFile(filePath: string): boolean {
@@ -327,22 +380,208 @@ function isCodeSkippedFile(filePath: string): boolean {
   return false;
 }
 
-function isCommentOnlyLine(trimmed: string, ext: string): boolean {
-  if (trimmed === '') return true;
-  if (ext === '.py' || ext === '.sh' || ext === '.yml' || ext === '.yaml' || ext === '.toml') {
-    return trimmed.startsWith('#');
+const HASH_COMMENT_EXTS = new Set([
+  '.py',
+  '.sh',
+  '.bash',
+  '.zsh',
+  '.yml',
+  '.yaml',
+  '.toml',
+  '.rb',
+  '.pl',
+  '.r',
+  '.mk',
+]);
+
+interface CommentStripState {
+  blockDepth: number;
+}
+
+/**
+ * Strips `/* ... *\/` block comments (across lines) and `//` line comments while respecting
+ * string literals and Rust lifetimes/pointer dereferences. Preserves code before or after
+ * inline block comments (blocking `/* *\/ payload` bypasses) and only treats leading `*` as
+ * comment text when inside an open block comment.
+ */
+function stripLineComments(line: string, ext: string, state: CommentStripState): string {
+  if (HASH_COMMENT_EXTS.has(ext)) {
+    return line.trimStart().startsWith('#') ? '' : line;
   }
-  return trimmed.startsWith('//') || trimmed.startsWith('/*') || trimmed.startsWith('*');
+  const isRust = ext === '.rs';
+  let out = '';
+  let inSingle = false;
+  let inDouble = false;
+  let inBacktick = false;
+  let i = 0;
+
+  while (i < line.length) {
+    const ch = line[i] ?? '';
+    const next = line[i + 1];
+
+    if (state.blockDepth > 0) {
+      if (isRust && ch === '/' && next === '*') {
+        state.blockDepth += 1;
+        i += 2;
+        continue;
+      }
+      if (ch === '*' && next === '/') {
+        state.blockDepth -= 1;
+        if (state.blockDepth === 0) out += ' ';
+        i += 2;
+        continue;
+      }
+      i += 1;
+      continue;
+    }
+
+    if (inSingle) {
+      out += ch;
+      if (ch === '\\' && i + 1 < line.length) {
+        out += line[i + 1] ?? '';
+        i += 2;
+        continue;
+      }
+      if (ch === "'") inSingle = false;
+      i += 1;
+      continue;
+    }
+
+    if (inDouble) {
+      out += ch;
+      if (ch === '\\' && i + 1 < line.length) {
+        out += line[i + 1] ?? '';
+        i += 2;
+        continue;
+      }
+      if (ch === '"') inDouble = false;
+      i += 1;
+      continue;
+    }
+
+    if (inBacktick) {
+      out += ch;
+      if (ch === '\\' && i + 1 < line.length) {
+        out += line[i + 1] ?? '';
+        i += 2;
+        continue;
+      }
+      if (ch === '`') inBacktick = false;
+      i += 1;
+      continue;
+    }
+
+    if (ch === '/' && next === '*') {
+      state.blockDepth += 1;
+      out += ' ';
+      i += 2;
+      continue;
+    }
+
+    if (ch === '/' && next === '/') {
+      break;
+    }
+
+    if (ch === '"') {
+      inDouble = true;
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    if (ch === '`' && !isRust) {
+      inBacktick = true;
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    if (ch === "'") {
+      if (isRust) {
+        // Distinguish Rust char literals ('x', '\n', '\x7f', '\u{...}') from lifetimes ('a, 'static).
+        if (next === '\\') {
+          const closeIdx = line.indexOf("'", i + 2);
+          if (closeIdx > i && closeIdx - i <= 12) {
+            out += line.slice(i, closeIdx + 1);
+            i = closeIdx + 1;
+            continue;
+          }
+        } else if (line[i + 2] === "'") {
+          out += line.slice(i, i + 3);
+          i += 3;
+          continue;
+        }
+        out += ch;
+        i += 1;
+        continue;
+      }
+      inSingle = true;
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    out += ch;
+    i += 1;
+  }
+
+  return out;
+}
+
+/**
+ * Removes Unicode character-class ranges (e.g. `[\u0000-\u001f]`, `\u00a0-\u1fff`) and regex
+ * literals containing `\uXXXX` escapes so Unicode tables (acorn, emoji-regex, babel) do not
+ * false-positive while plain JS string `\uXXXX` obfuscation remains detected.
+ */
+function stripUnicodeRegexTables(line: string): string {
+  // Remove explicit `\uXXXX-\uYYYY` range pairs (both in regex literals and RegExp strings).
+  let cleaned = line.replace(/\\u[0-9a-fA-F]{4}-\\u[0-9a-fA-F]{4}/g, '');
+  // Remove bracketed regex character classes containing `\uXXXX` ranges or lists inside `/.../`.
+  cleaned = cleaned.replace(/\/(?:\\.|[^/\n]){1,600}\/[dgimsuvy]*/g, (match) =>
+    match.includes('\\u') ? '//' : match
+  );
+  // Remove bracketed character classes inside `new RegExp(...)` / `RegExp(...)` strings.
+  if (/\bRegExp\s*\(/.test(cleaned)) {
+    cleaned = cleaned.replace(/\[(?:\\.|[^\]\n]){1,600}\]/g, (match) =>
+      match.includes('\\u') ? '[]' : match
+    );
+  }
+  return cleaned;
+}
+
+function stripTomlInlineComment(raw: string): string {
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (ch === '\\' && inDouble && i + 1 < raw.length) {
+      i += 1;
+      continue;
+    }
+    if (ch === "'" && !inDouble) inSingle = !inSingle;
+    else if (ch === '"' && !inSingle) inDouble = !inDouble;
+    else if (ch === '#' && !inSingle && !inDouble) {
+      return raw.slice(0, i).trimEnd();
+    }
+  }
+  return raw.trimEnd();
 }
 
 // Strictly linear, ReDoS-safe regexes (anchored or simple non-nested tokens).
 const PROCESS_EXEC_PATTERNS: readonly { indicator: string; regex: RegExp }[] = [
   { indicator: 'node child_process import', regex: /['"](?:node:)?child_process['"]/ },
   {
-    indicator: 'child_process exec/spawn/fork',
-    regex: /\b(?:execSync|execFileSync|execFile|spawnSync|spawn|fork)\s*\(/,
+    indicator: 'child_process exec/execFile/spawnSync',
+    regex: /\b(?:execSync|execFileSync|execFile|spawnSync)\s*\(/,
   },
-  { indicator: 'child_process exec call', regex: /\bchild_process\s*\.\s*exec\s*\(/ },
+  {
+    indicator: 'child_process spawn/fork call',
+    regex: /(?:^|[^\w:.])(?:spawn|fork)\s*\(/,
+  },
+  {
+    indicator: 'child_process receiver exec/spawn/fork',
+    regex: /\b(?:child_process|cp)\s*\.\s*(?:exec|spawn|fork)\s*\(/,
+  },
   { indicator: 'Deno.Command execution', regex: /\bDeno\.Command\b/ },
   { indicator: 'Bun.spawn execution', regex: /\bBun\.spawn(?:Sync)?\s*\(/ },
   {
@@ -394,15 +633,30 @@ const NETWORK_EGRESS_PATTERNS: readonly { indicator: string; regex: RegExp }[] =
     regex: /\b(?:TcpStream::connect|UdpSocket::bind|reqwest::|ureq::)\b/,
   },
   {
-    indicator: 'shell curl/wget/nc egress',
-    regex: /(?:^|[;&|`(\s])(?:curl|wget|ncat|nc)\s+[^\n]{1,160}/,
+    indicator: 'shell curl/wget/ncat egress',
+    regex: /(?:^|[;&|`(\s'"])(?:curl|wget|ncat)\s+(?![=:,)])[^\n]{1,160}/,
+  },
+  {
+    indicator: 'shell nc (netcat) egress',
+    regex:
+      /(?:^|[;&|`(]\s*|['"`]\s*)nc\s+(?:-[A-Za-z0-9]+(?:\s+\S+)?|[A-Za-z0-9.-]+\s+[0-9]{1,5})\b/,
   },
   { indicator: 'bash /dev/tcp egress', regex: /\/dev\/(?:tcp|udp)\// },
 ];
 
 const DYNAMIC_EVAL_PATTERNS: readonly { indicator: string; regex: RegExp }[] = [
-  { indicator: 'dynamic eval()', regex: /(?:^|[^\w.$])eval\s*\(/ },
-  { indicator: 'new Function() constructor', regex: /\bnew\s+Function\s*\(/ },
+  {
+    indicator: 'dynamic eval()',
+    regex: /(?:^|[^\w.$]|\b(?:window|global|globalThis)\.)eval\s*\(/,
+  },
+  {
+    indicator: 'indirect dynamic eval()',
+    regex: /\(\s*0\s*,\s*(?:(?:window|global|globalThis)\.)?eval\s*\)\s*\(/,
+  },
+  {
+    indicator: 'Function() constructor',
+    regex: /(?:^|[^\w.$]|\b(?:new\s+|(?:window|global|globalThis)\.))Function\s*\(/,
+  },
   {
     indicator: 'Node vm dynamic execution',
     regex: /\bvm\.(?:runInNewContext|runInThisContext|runInContext|Script)\s*\(/,
@@ -421,7 +675,10 @@ const BULK_ENV_PATTERNS: readonly { indicator: string; regex: RegExp }[] = [
     regex: /\b(?:Object\.(?:keys|entries|values)|JSON\.stringify)\s*\(\s*process\.env\s*\)/,
   },
   { indicator: 'spread process.env copy', regex: /\{\s*\.\.\.\s*process\.env\b/ },
-  { indicator: 'process.env passed as argument', regex: /\(\s*process\.env\s*[,)]/ },
+  {
+    indicator: 'process.env passed as argument',
+    regex: /\(\s*(?:[^()\n]{0,60},\s*)?process\.env\s*[,)]/,
+  },
   { indicator: 'dynamic process.env indexing', regex: /\bprocess\.env\s*\[/ },
   {
     indicator: 'Python bulk os.environ access',
@@ -435,7 +692,9 @@ const BULK_ENV_PATTERNS: readonly { indicator: string; regex: RegExp }[] = [
 const HEX_ESCAPE_RE = /\\x[0-9a-fA-F]{2}/g;
 const UNICODE_ESCAPE_RE = /\\u[0-9a-fA-F]{4}/g;
 const OBFUSCATOR_ID_RE = /\b_0x[0-9a-fA-F]{4,8}\b/g;
-const BASE64_LITERAL_RE = /['"]([A-Za-z0-9+/=_-]{120,})['"]/g;
+const BASE64_LITERAL_RE = /['"`]([A-Za-z0-9+/=_-]{120,})['"`]/g;
+const SRI_HASH_BLOB_RE = /^(?:sha256|sha384|sha512)-[A-Za-z0-9+/=]+$/;
+const DATA_IMAGE_PREFIX_RE = /data:image\/[a-z0-9.+-]+;base64,['"`]?\s*\+?\s*['"`]?$/i;
 const CHARCODE_CALL_RE = /String\.fromCharCode\s*\(([0-9,\s]{24,})\)/;
 const PY_BYTES_ARRAY_RE = /\bbytes\s*\(\s*\[([0-9,\s]{30,})\]\s*\)/;
 const DOT_PROCESS_ENV_RE = /\bprocess\.env\.([A-Za-z_][A-Za-z0-9_]*)\b/g;
@@ -593,7 +852,8 @@ function inspectCargoToml(
   const lines = text.split(/\r?\n/);
   let inPackage = false;
   for (let i = 0; i < lines.length; i += 1) {
-    const trimmed = (lines[i] ?? '').trim();
+    const trimmed = stripTomlInlineComment((lines[i] ?? '').trim()).trim();
+    if (trimmed === '') continue;
     if (trimmed.startsWith('[')) {
       inPackage = trimmed === '[package]';
       continue;
@@ -610,6 +870,52 @@ function inspectCargoToml(
         indicator: 'Cargo custom build script',
         snippet: sanitizeSnippet(trimmed),
       });
+    }
+  }
+}
+
+function inspectPyprojectToml(
+  text: string,
+  filePath: string,
+  add: (ev: CapabilityEvidence) => void
+): void {
+  try {
+    const parsed = parseToml(text);
+    const buildSystem = parsed['build-system'];
+    if (typeof buildSystem === 'object' && buildSystem !== null && !Array.isArray(buildSystem)) {
+      const backendPath = (buildSystem as Record<string, unknown>)['backend-path'];
+      const hasBackendPath =
+        (Array.isArray(backendPath) && backendPath.length > 0) ||
+        (typeof backendPath === 'string' && backendPath.trim() !== '');
+      if (hasBackendPath) {
+        add({
+          capability: 'lifecycle_install_script',
+          file: filePath,
+          line: null,
+          indicator: 'PEP 517 pyproject.toml in-tree build backend (backend-path)',
+          snippet: sanitizeSnippet(`backend-path = ${JSON.stringify(backendPath)}`),
+        });
+      }
+    }
+  } catch {
+    // Fallback line check for partial TOML snippets.
+    const lines = text.split(/\r?\n/);
+    let inBuildSystem = false;
+    for (let i = 0; i < lines.length; i += 1) {
+      const trimmed = stripTomlInlineComment((lines[i] ?? '').trim()).trim();
+      if (trimmed.startsWith('[')) {
+        inBuildSystem = trimmed === '[build-system]';
+        continue;
+      }
+      if (inBuildSystem && /^backend-path\s*=\s*\S+/.test(trimmed)) {
+        add({
+          capability: 'lifecycle_install_script',
+          file: filePath,
+          line: i + 1,
+          indicator: 'PEP 517 pyproject.toml in-tree build backend (backend-path)',
+          snippet: sanitizeSnippet(trimmed),
+        });
+      }
     }
   }
 }
@@ -673,119 +979,124 @@ function inspectCodeAndObfuscation(
 ): void {
   const ext = path.posix.extname(filePath.toLowerCase());
   const skipCode = isCodeSkippedFile(filePath);
-  const skipEntropy = isEntropySkippedFile(filePath);
+  const skipAllObfuscation = isAssetFile(filePath);
+  const skipLineEntropy = skipAllObfuscation || isMinifiedOrVendorCode(filePath);
   const lines = text.split(/\r?\n/);
 
   let hasBase64Decode = false;
   let hasEvalOrRequire = false;
   let totalHexEscapes = 0;
   let totalObfuscatorIds = 0;
+  const commentState: CommentStripState = { blockDepth: 0 };
 
   for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i] ?? '';
-    const trimmed = line.trim();
+    const rawLine = lines[i] ?? '';
+    const codeLine = stripLineComments(rawLine, ext, commentState);
+    const trimmed = codeLine.trim();
     if (trimmed === '') continue;
     const lineNo = i + 1;
 
-    if (!skipCode && !isCommentOnlyLine(trimmed, ext)) {
+    if (!skipCode) {
       for (const pat of PROCESS_EXEC_PATTERNS) {
-        if (pat.regex.test(line)) {
+        if (pat.regex.test(codeLine)) {
           add({
             capability: 'process_exec',
             file: filePath,
             line: lineNo,
             indicator: pat.indicator,
-            snippet: sanitizeSnippet(line),
+            snippet: sanitizeSnippet(codeLine),
           });
           break;
         }
       }
       for (const pat of NETWORK_EGRESS_PATTERNS) {
-        if (pat.regex.test(line)) {
+        if (pat.regex.test(codeLine)) {
           add({
             capability: 'network_egress',
             file: filePath,
             line: lineNo,
             indicator: pat.indicator,
-            snippet: sanitizeSnippet(line),
+            snippet: sanitizeSnippet(codeLine),
           });
           break;
         }
       }
       for (const pat of DYNAMIC_EVAL_PATTERNS) {
-        if (pat.regex.test(line)) {
+        if (pat.regex.test(codeLine)) {
           add({
             capability: 'dynamic_code_eval',
             file: filePath,
             line: lineNo,
             indicator: pat.indicator,
-            snippet: sanitizeSnippet(line),
+            snippet: sanitizeSnippet(codeLine),
           });
           break;
         }
       }
-      detectEnvHarvestOnLine(line, filePath, lineNo, add);
+      detectEnvHarvestOnLine(codeLine, filePath, lineNo, add);
 
       if (
-        /Buffer\.from\s*\([^)\n]{0,160}['"]base64['"]\s*\)/.test(line) ||
-        /\batob\s*\(/.test(line) ||
-        /\bbase64\.b64decode\s*\(/.test(line)
+        /Buffer\.from\s*\([^)\n]{0,160}['"`]base64['"`]\s*\)/.test(codeLine) ||
+        /\batob\s*\(/.test(codeLine) ||
+        /\bbase64\.b64decode\s*\(/.test(codeLine)
       ) {
         hasBase64Decode = true;
       }
-      if (/\b(?:eval|Function|require|exec|vm\.)\b/.test(line)) {
+      if (/\b(?:eval|Function|require|exec|vm\.)\b/.test(codeLine)) {
         hasEvalOrRequire = true;
       }
     }
 
-    if (!skipEntropy) {
-      const hexCount = (line.match(HEX_ESCAPE_RE) ?? []).length;
-      const uniCount = (line.match(UNICODE_ESCAPE_RE) ?? []).length;
+    if (!skipAllObfuscation) {
+      const hexCount = (codeLine.match(HEX_ESCAPE_RE) ?? []).length;
+      const uniLine = codeLine.includes('\\u') ? stripUnicodeRegexTables(codeLine) : codeLine;
+      const uniCount = (uniLine.match(UNICODE_ESCAPE_RE) ?? []).length;
       totalHexEscapes += hexCount + uniCount;
       if (hexCount >= 12 || uniCount >= 12) {
-        const ent = shannonEntropy(line);
+        const ent = shannonEntropy(codeLine);
         updateMaxEntropy(ent);
         add({
           capability: 'obfuscation_high_entropy',
           file: filePath,
           line: lineNo,
           indicator: 'dense hex/unicode escape obfuscation',
-          snippet: sanitizeSnippet(line),
+          snippet: sanitizeSnippet(codeLine),
           entropy: Number(ent.toFixed(2)),
         });
       }
 
-      const obfMatches = line.match(OBFUSCATOR_ID_RE);
+      const obfMatches = codeLine.match(OBFUSCATOR_ID_RE);
       if (obfMatches !== null) totalObfuscatorIds += obfMatches.length;
 
-      const charCodeMatch = CHARCODE_CALL_RE.exec(line);
+      const charCodeMatch = CHARCODE_CALL_RE.exec(codeLine);
       if (charCodeMatch?.[1] !== undefined && charCodeMatch[1].split(',').length >= 8) {
         add({
           capability: 'obfuscation_high_entropy',
           file: filePath,
           line: lineNo,
           indicator: 'String.fromCharCode obfuscated payload construction',
-          snippet: sanitizeSnippet(line),
+          snippet: sanitizeSnippet(codeLine),
         });
       }
-      const pyBytesMatch = PY_BYTES_ARRAY_RE.exec(line);
+      const pyBytesMatch = PY_BYTES_ARRAY_RE.exec(codeLine);
       if (pyBytesMatch?.[1] !== undefined && pyBytesMatch[1].split(',').length >= 12) {
         add({
           capability: 'obfuscation_high_entropy',
           file: filePath,
           line: lineNo,
           indicator: 'Python integer byte-array payload obfuscation',
-          snippet: sanitizeSnippet(line),
+          snippet: sanitizeSnippet(codeLine),
         });
       }
 
-      for (const b64Match of line.matchAll(BASE64_LITERAL_RE)) {
+      for (const b64Match of codeLine.matchAll(BASE64_LITERAL_RE)) {
         const blob = b64Match[1];
         if (blob === undefined) continue;
-        // Skip data:image URIs and SRI hashes
-        if (line.includes('data:image/') || line.includes('sha512-') || line.includes('sha256-')) {
-          continue;
-        }
+        // Skip SRI hashes and blobs immediately preceded by a data:image/...;base64, URI prefix.
+        if (SRI_HASH_BLOB_RE.test(blob)) continue;
+        const matchIdx = b64Match.index ?? 0;
+        const prefix = codeLine.slice(Math.max(0, matchIdx - 48), matchIdx + 1);
+        if (DATA_IMAGE_PREFIX_RE.test(prefix)) continue;
         const ent = shannonEntropy(blob);
         updateMaxEntropy(ent);
         if (ent >= 5.0) {
@@ -794,29 +1105,29 @@ function inspectCodeAndObfuscation(
             file: filePath,
             line: lineNo,
             indicator: `high-entropy base64 payload blob (H=${ent.toFixed(2)}, len=${String(blob.length)})`,
-            snippet: sanitizeSnippet(line),
+            snippet: sanitizeSnippet(codeLine),
             entropy: Number(ent.toFixed(2)),
           });
           break;
         }
       }
 
-      if (line.length >= 500) {
+      if (!skipLineEntropy && codeLine.length >= 500) {
         let whitespaceCount = 0;
-        for (let k = 0; k < line.length; k += 1) {
-          const ch = line.charCodeAt(k);
+        for (let k = 0; k < codeLine.length; k += 1) {
+          const ch = codeLine.charCodeAt(k);
           if (ch === 32 || ch === 9) whitespaceCount += 1;
         }
-        const whitespaceRatio = whitespaceCount / line.length;
-        const ent = shannonEntropy(line);
+        const whitespaceRatio = whitespaceCount / codeLine.length;
+        const ent = shannonEntropy(codeLine);
         updateMaxEntropy(ent);
         if (ent >= 5.4 && whitespaceRatio < 0.04) {
           add({
             capability: 'obfuscation_high_entropy',
             file: filePath,
             line: lineNo,
-            indicator: `high-entropy packed code line (H=${ent.toFixed(2)}, len=${String(line.length)})`,
-            snippet: sanitizeSnippet(line),
+            indicator: `high-entropy packed code line (H=${ent.toFixed(2)}, len=${String(codeLine.length)})`,
+            snippet: sanitizeSnippet(codeLine),
             entropy: Number(ent.toFixed(2)),
           });
         }
@@ -833,7 +1144,7 @@ function inspectCodeAndObfuscation(
       snippet: sanitizeSnippet(filePath),
     });
   }
-  if (!skipEntropy && totalHexEscapes >= 24) {
+  if (!skipAllObfuscation && totalHexEscapes >= 24) {
     add({
       capability: 'obfuscation_high_entropy',
       file: filePath,
@@ -842,7 +1153,7 @@ function inspectCodeAndObfuscation(
       snippet: sanitizeSnippet(filePath),
     });
   }
-  if (!skipEntropy && totalObfuscatorIds >= 6) {
+  if (!skipAllObfuscation && totalObfuscatorIds >= 6) {
     add({
       capability: 'obfuscation_high_entropy',
       file: filePath,
@@ -895,7 +1206,12 @@ export function extractCapabilitiesFromFiles(
     });
   }
 
-  for (const file of files) {
+  // Prioritize manifest/hook files and code files ahead of dummy/asset files before enforcing maxFiles.
+  const prioritized = [...files].sort(
+    (a, b) => filePriorityTier(a.path) - filePriorityTier(b.path)
+  );
+
+  for (const file of prioritized) {
     if (filesScanned >= maxFiles || bytesScanned >= maxTotalBytes) {
       truncated = true;
       break;
@@ -910,7 +1226,7 @@ export function extractCapabilitiesFromFiles(
         : file.content.byteLength;
     if (byteLen > maxFileBytes) {
       truncated = true;
-      // Still detect native binary by filename even when oversized.
+      // Still detect native binaries by filename or leading magic bytes even when oversized.
       if (hasNativeBinaryExtension(relPath)) {
         addEvidence({
           capability: 'native_binary',
@@ -919,6 +1235,17 @@ export function extractCapabilitiesFromFiles(
           indicator: `native binary file (${path.posix.extname(lowerBase)})`,
           snippet: sanitizeSnippet(relPath),
         });
+      } else if (file.content instanceof Uint8Array) {
+        const magic = hasNativeBinaryMagic(file.content.subarray(0, MAGIC_PROBE_BYTES));
+        if (magic !== null) {
+          addEvidence({
+            capability: 'native_binary',
+            file: relPath,
+            line: null,
+            indicator: magic,
+            snippet: sanitizeSnippet(relPath),
+          });
+        }
       }
       continue;
     }
@@ -958,6 +1285,16 @@ export function extractCapabilitiesFromFiles(
       inspectPackageJson(text, relPath, addEvidence);
       continue;
     }
+    if (lowerBase === 'binding.gyp') {
+      addEvidence({
+        capability: 'lifecycle_install_script',
+        file: relPath,
+        line: 1,
+        indicator: 'node-gyp native build manifest (binding.gyp)',
+        snippet: sanitizeSnippet(relPath),
+      });
+      continue;
+    }
     if (lowerBase === 'build.rs') {
       addEvidence({
         capability: 'lifecycle_install_script',
@@ -968,6 +1305,8 @@ export function extractCapabilitiesFromFiles(
       });
     } else if (lowerBase === 'cargo.toml') {
       inspectCargoToml(text, relPath, addEvidence);
+    } else if (lowerBase === 'pyproject.toml') {
+      inspectPyprojectToml(text, relPath, addEvidence);
     } else if (lowerBase === 'setup.py') {
       inspectPythonSetup(text, relPath, addEvidence);
     } else if (lowerBase === 'action.yml' || lowerBase === 'action.yaml') {
@@ -991,6 +1330,7 @@ export function extractCapabilitiesFromFiles(
 /**
  * Walks an extracted package directory safely (never follows symlinks, enforces root confinement,
  * file count, depth, and byte budgets) and returns its behavioral capability profile.
+ * Prioritizes manifest/hook files and code files ahead of dummy files before enforcing maxFiles.
  */
 export async function extractCapabilitiesFromDirectory(
   rootDir: string,
@@ -1000,82 +1340,138 @@ export async function extractCapabilitiesFromDirectory(
   const maxTotalBytes = options.maxTotalBytes ?? DEFAULT_MAX_TOTAL_BYTES;
   const maxFileBytes = options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
   const maxDepth = options.maxDepth ?? DEFAULT_MAX_DEPTH;
+  const maxDiscovery = Math.max(maxFiles * 16, 4_096);
 
   const resolvedRoot = await realpath(rootDir);
-  const collected: SourceFileInput[] = [];
-  let totalBytes = 0;
   let truncated = false;
 
-  const walk = async (currentDir: string, relPrefix: string, depth: number): Promise<void> => {
-    if (depth > maxDepth || collected.length >= maxFiles || totalBytes >= maxTotalBytes) {
+  interface DiscoveredFile {
+    fullPath: string;
+    relPath: string;
+    depth: number;
+    tier: number;
+  }
+
+  const discovered: DiscoveredFile[] = [];
+  const queue: { dir: string; relPrefix: string; depth: number }[] = [
+    { dir: resolvedRoot, relPrefix: '', depth: 0 },
+  ];
+
+  // Breadth-first discovery bounded by maxDiscovery so deep dummy directories cannot starve
+  // root manifests (`package.json`, `Cargo.toml`, `pyproject.toml`, `setup.py`, `build.rs`, `binding.gyp`).
+  while (queue.length > 0) {
+    const next = queue.shift();
+    if (next === undefined) break;
+    if (next.depth > maxDepth) {
       truncated = true;
-      return;
+      continue;
     }
-    const realDir = await realpath(currentDir);
+    const realDir = await realpath(next.dir);
     const relFromRoot = path.relative(resolvedRoot, realDir);
-    if (relFromRoot.startsWith('..') || path.isAbsolute(relFromRoot)) return;
+    if (relFromRoot.startsWith('..') || path.isAbsolute(relFromRoot)) continue;
+
     const entries = await readdir(realDir, { withFileTypes: true });
     entries.sort((a, b) => a.name.localeCompare(b.name));
 
     for (const entry of entries) {
-      if (collected.length >= maxFiles || totalBytes >= maxTotalBytes) {
-        truncated = true;
-        return;
-      }
       if (entry.name === '.git' || entry.name === 'node_modules') continue;
       if (entry.isSymbolicLink()) continue;
 
       const fullPath = path.join(realDir, entry.name);
-      const relPath = relPrefix === '' ? entry.name : `${relPrefix}/${entry.name}`;
+      const relPath = next.relPrefix === '' ? entry.name : `${next.relPrefix}/${entry.name}`;
       if (entry.isDirectory()) {
-        await walk(fullPath, relPath, depth + 1);
+        if (next.depth + 1 > maxDepth) {
+          truncated = true;
+        } else {
+          queue.push({ dir: fullPath, relPrefix: relPath, depth: next.depth + 1 });
+        }
         continue;
       }
       if (!entry.isFile()) continue;
 
-      // Open atomically with O_NOFOLLOW and inspect/read strictly through the open descriptor
-      // so a concurrent symlink swap between check and read is impossible (TOCTOU-free).
-      const openFlags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
-      let handle;
-      try {
-        handle = await open(fullPath, openFlags);
-      } catch {
+      const tier = filePriorityTier(relPath);
+      if (discovered.length >= maxDiscovery) {
+        truncated = true;
+        // Still allow top-priority manifest/hook files to be recorded even past discovery cap.
+        if (tier > 0) continue;
+      }
+      discovered.push({ fullPath, relPath, depth: next.depth, tier });
+    }
+  }
+
+  discovered.sort(
+    (a, b) => a.tier - b.tier || a.depth - b.depth || a.relPath.localeCompare(b.relPath)
+  );
+
+  const collected: SourceFileInput[] = [];
+  let totalBytes = 0;
+  const openFlags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+
+  for (const item of discovered) {
+    if (collected.length >= maxFiles || totalBytes >= maxTotalBytes) {
+      truncated = true;
+      break;
+    }
+
+    // Open atomically with O_NOFOLLOW and inspect/read strictly through the open descriptor
+    // so a concurrent symlink swap between check and read is impossible (TOCTOU-free).
+    let handle;
+    try {
+      handle = await open(item.fullPath, openFlags);
+    } catch {
+      continue;
+    }
+    try {
+      const st = await handle.stat();
+      if (!st.isFile()) continue;
+
+      if (st.size > maxFileBytes) {
+        truncated = true;
+        if (hasNativeBinaryExtension(item.relPath)) {
+          collected.push({ path: item.relPath, content: new Uint8Array(0) });
+        } else {
+          // Inspect leading header bytes of oversized files for disguised ELF/WASM/Mach-O/PE binaries.
+          const probeLen = Math.min(st.size, MAGIC_PROBE_BYTES);
+          const probeBuf = Buffer.alloc(probeLen);
+          let probeOff = 0;
+          while (probeOff < probeLen) {
+            const { bytesRead } = await handle.read(
+              probeBuf,
+              probeOff,
+              probeLen - probeOff,
+              probeOff
+            );
+            if (bytesRead === 0) break;
+            probeOff += bytesRead;
+          }
+          const header = probeOff === probeLen ? probeBuf : probeBuf.subarray(0, probeOff);
+          if (hasNativeBinaryMagic(header) !== null) {
+            collected.push({ path: item.relPath, content: header });
+          }
+        }
         continue;
       }
-      try {
-        const st = await handle.stat();
-        if (!st.isFile()) continue;
-
-        if (st.size > maxFileBytes) {
-          truncated = true;
-          if (hasNativeBinaryExtension(relPath)) {
-            collected.push({ path: relPath, content: new Uint8Array(0) });
-          }
-          continue;
-        }
-        if (totalBytes + st.size > maxTotalBytes) {
-          truncated = true;
-          continue;
-        }
-
-        const budget = Math.min(st.size, maxFileBytes, maxTotalBytes - totalBytes);
-        const buf = Buffer.alloc(budget);
-        let offset = 0;
-        while (offset < budget) {
-          const { bytesRead } = await handle.read(buf, offset, budget - offset, offset);
-          if (bytesRead === 0) break;
-          offset += bytesRead;
-        }
-        const raw = offset === budget ? buf : buf.subarray(0, offset);
-        totalBytes += raw.byteLength;
-        collected.push({ path: relPath, content: raw });
-      } finally {
-        await handle.close();
+      if (totalBytes + st.size > maxTotalBytes) {
+        truncated = true;
+        continue;
       }
-    }
-  };
 
-  await walk(resolvedRoot, '', 0);
+      const budget = Math.min(st.size, maxFileBytes, maxTotalBytes - totalBytes);
+      const buf = Buffer.alloc(budget);
+      let offset = 0;
+      while (offset < budget) {
+        const { bytesRead } = await handle.read(buf, offset, budget - offset, offset);
+        if (bytesRead === 0) break;
+        offset += bytesRead;
+      }
+      const raw = offset === budget ? buf : buf.subarray(0, offset);
+      totalBytes += raw.byteLength;
+      collected.push({ path: item.relPath, content: raw });
+    } finally {
+      await handle.close();
+    }
+  }
+
   const profile = extractCapabilitiesFromFiles(collected, options);
   return {
     ...profile,
@@ -1113,14 +1509,11 @@ export function analyzeIntentDrift(input: IntentDriftAnalysisInput): IntentDrift
 
   const isUpgrade = beforeVersion !== null;
   const semverJump: SemverJumpKind =
-    delta?.semverJump ??
-    classifySemverJump(
-      beforeVersion,
-      afterVersion,
-      delta?.after?.isGitOrUrl === true || delta?.before?.isGitOrUrl === true
-    );
+    delta?.semverJump === 'git_or_url' && beforeVersion !== null
+      ? classifySemverJump(beforeVersion, afterVersion, false)
+      : (delta?.semverJump ?? classifySemverJump(beforeVersion, afterVersion, false));
   const line = delta?.after?.action?.line ?? null;
-  const anchorBase = `${ecosystem}/${packageName}@${afterVersion}`;
+  const anchorBase = `${file}:${ecosystem}/${packageName}@${afterVersion}`;
 
   const newlyAddedCaps = [...afterCaps].filter((cap) => !beforeCaps.has(cap));
   const afterEvidenceFor = (caps: readonly CapabilityKind[]): CapabilityEvidence[] =>
@@ -1397,7 +1790,6 @@ export function analyzeIntentDrift(input: IntentDriftAnalysisInput): IntentDrift
       beforeAct.pinnedBySha &&
       afterAct.pinnedBySha &&
       beforeAct.ref.toLowerCase() !== afterAct.ref.toLowerCase() &&
-      beforeAct.versionComment === null &&
       afterAct.versionComment === null;
 
     if (isOwnerTransfer) {

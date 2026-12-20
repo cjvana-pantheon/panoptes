@@ -96,7 +96,12 @@ import {
   loadActiveSuppressions,
   recordSuppressionHits,
 } from './suppressions.js';
-import { OPENGREP_IGNORE_FILE, writeTree } from './tree.js';
+import {
+  OPENGREP_IGNORE_FILE,
+  SCAN_FILE_MAX_BYTES,
+  SCAN_TREE_MAX_FILES,
+  writeTree,
+} from './tree.js';
 import { loadRepoWorkspaces, matchWorkspace } from './workspaces.js';
 
 /**
@@ -347,6 +352,7 @@ export function codeScan(config: ScanConfig): JobHandler {
         mcpTools,
         checkHits,
         agentGuardHits,
+        agentGuardTruncated,
         authParity,
         reports,
         opengrepNotShipped,
@@ -359,10 +365,16 @@ export function codeScan(config: ScanConfig): JobHandler {
 
       // Which namespaces this run may close findings for: those that read the whole tree.
       const wholeTree = !written.truncated;
+      const panoptesComplete =
+        wholeTree &&
+        !agentGuardTruncated &&
+        !(authParity?.truncated ?? false) &&
+        agentGuardHits.length <= ENGINE_FINDINGS_MAX &&
+        (authParity?.findings.length ?? 0) <= ENGINE_FINDINGS_MAX;
       const completed: Record<Namespace, boolean> = {
         opengrep: wholeTree && outcomes.opengrep === 'ok',
         gitleaks: wholeTree && outcomes.gitleaks === 'ok',
-        panoptes: wholeTree,
+        panoptes: panoptesComplete,
         trivy_config: wholeTree && optionalOutcomes.trivy === 'ok',
         trivy_vuln: wholeTree && optionalOutcomes.trivy === 'ok',
         kingfisher: wholeTree && optionalOutcomes.kingfisher === 'ok',
@@ -804,6 +816,8 @@ export interface ScannedTree {
   checkHits: Awaited<ReturnType<typeof runChecks>>;
   /** Deterministic AI agent, MCP, instruction-file, and IDE hook findings. */
   agentGuardHits: AgentGuardFinding[];
+  /** Whether agent-guard truncated file traversal or hit its findings budget. */
+  agentGuardTruncated: boolean;
   /** Whole-tree auth-parity & route-outlier report (null on partial PR diff scans). */
   authParity: AuthParityReport | null;
   reports: Report[];
@@ -931,19 +945,25 @@ export async function scanTree(
     read: readTree,
     rootDir: tree,
     respectIgnoreFile: false,
-    maxFindings: ENGINE_FINDINGS_MAX,
+    maxFindings: ENGINE_FINDINGS_MAX + 1,
     signal: ctx.signal,
   });
   const agentGuardHits = agentGuardReport.findings;
+  const agentGuardTruncated = agentGuardReport.stats.truncated;
   if (ctx.signal.aborted) throw new Error('the scan was stopped');
 
   // Whole-tree auth-parity & route-outlier matrix pass (skipped on partial PR diff scans).
+  // `includeEdgeVerifyJwt: false` avoids duplicating `panoptes:supabase-verify-jwt-off` from
+  // `runChecks` when whole-tree platform checks have already run.
   const authParity =
     keepCheck === undefined
       ? await scanAuthParity(tree, {
           allowedPaths: known,
           read: readTree,
           signal: ctx.signal,
+          maxFiles: SCAN_TREE_MAX_FILES,
+          maxFileBytes: SCAN_FILE_MAX_BYTES,
+          includeEdgeVerifyJwt: false,
           ...(config.checkSettings?.publicFunctions === undefined
             ? {}
             : { publicEdgeFunctions: config.checkSettings.publicFunctions }),
@@ -1164,13 +1184,24 @@ export async function scanTree(
       remediation: cutText(hit.remediation, FIELD_TEXT_MAX),
       path: hit.path,
       line: hit.line,
-      markIds: [hit.ruleId, `panoptes:${hit.ruleId}`],
+      // Untrusted repositories must not self-suppress critical/high agent-guard detections via
+      // inline `nosemgrep` comments (matching provider-specific secrets above).
+      markIds:
+        hit.severity === 'critical' || hit.severity === 'high'
+          ? []
+          : [hit.ruleId, `panoptes:${hit.ruleId}`],
       confirm: pathTier(hit.path) === undefined,
       suppression: null,
     });
   }
   if (authParity !== null) {
-    for (const hit of authParity.findings.slice(0, ENGINE_FINDINGS_MAX)) {
+    const authParityHits =
+      keepCheck === undefined
+        ? authParity.findings.filter(
+            (hit) => hit.ruleId !== 'auth-parity-edge-verify-jwt-unverified'
+          )
+        : authParity.findings;
+    for (const hit of authParityHits.slice(0, ENGINE_FINDINGS_MAX)) {
       reports.push({
         namespace: 'panoptes',
         rule_id: `panoptes:${hit.ruleId}`,
@@ -1274,6 +1305,7 @@ export async function scanTree(
     mcpTools,
     checkHits,
     agentGuardHits,
+    agentGuardTruncated,
     authParity,
     reports,
     opengrepNotShipped,

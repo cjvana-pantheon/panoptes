@@ -19,6 +19,41 @@ import { readPayload } from '../payload.js';
 export const SENSITIVE_INGRESS_PORTS = new Set([22, 3389, 5432, 3306, 6379, 27017, 9200, 1433]);
 const PUBLIC_CIDRS = new Set(['0.0.0.0/0', '::/0', '*', 'internet', 'any']);
 
+export const EXTENDED_CLOUD_RESOURCE_KINDS = [
+  'kms_key',
+  'cloudtrail',
+  'key_vault',
+  'cloudflare_zone',
+] as const;
+export type ExtendedCloudResourceKind = (typeof EXTENDED_CLOUD_RESOURCE_KINDS)[number];
+export type CspmResourceKind = CloudResourceKind | ExtendedCloudResourceKind;
+
+const EXTENDED_KIND_SET: ReadonlySet<string> = new Set(EXTENDED_CLOUD_RESOURCE_KINDS);
+
+function toDbResourceKind(kind: CspmResourceKind): CloudResourceKind {
+  switch (kind) {
+    case 'kms_key':
+    case 'cloudtrail':
+    case 'key_vault':
+      return 'iam_policy';
+    case 'cloudflare_zone':
+      return 'security_group';
+    default:
+      return kind;
+  }
+}
+
+function resolveLogicalResourceKind(
+  dbKind: CloudResourceKind,
+  attrs: Record<string, unknown>
+): CspmResourceKind {
+  const hint = attrs.panoptes_logical_kind;
+  if (typeof hint === 'string' && EXTENDED_KIND_SET.has(hint)) {
+    return hint as ExtendedCloudResourceKind;
+  }
+  return dbKind;
+}
+
 export const cloudResourceSnapshotSchema = z.object({
   resource_kind: z.enum([
     'vm_instance',
@@ -28,6 +63,10 @@ export const cloudResourceSnapshotSchema = z.object({
     'iam_policy',
     'security_group',
     'database_instance',
+    'kms_key',
+    'cloudtrail',
+    'key_vault',
+    'cloudflare_zone',
   ]),
   resource_uid: z.string().min(1).max(400),
   name: z.string().min(1).max(300),
@@ -51,11 +90,64 @@ export interface CspmCheckOutcome {
 }
 
 interface IngressRule {
-  cidr?: string;
-  port?: number;
-  fromPort?: number;
-  toPort?: number;
+  cidrs: string[];
+  portRanges: [number, number][];
   protocol?: string;
+}
+
+function parseSinglePort(raw: unknown): number | undefined {
+  if (typeof raw === 'number' && Number.isInteger(raw) && raw >= 0 && raw <= 65535) return raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (/^\d{1,5}$/.test(trimmed)) {
+      const n = Number.parseInt(trimmed, 10);
+      if (n >= 0 && n <= 65535) return n;
+    }
+  }
+  return undefined;
+}
+
+function parsePortSpec(raw: unknown, out: [number, number][]): void {
+  if (Array.isArray(raw)) {
+    for (const entry of raw) parsePortSpec(entry, out);
+    return;
+  }
+  const single = parseSinglePort(raw);
+  if (single !== undefined) {
+    out.push([single, single]);
+    return;
+  }
+  if (typeof raw !== 'string') return;
+  const trimmed = raw.trim().toLowerCase();
+  if (trimmed === '*' || trimmed === 'all' || trimmed === 'any' || trimmed === '-1') {
+    out.push([1, 65535]);
+    return;
+  }
+  const range = /^(\d{1,5})\s*-\s*(\d{1,5})$/.exec(trimmed);
+  if (range !== null) {
+    const lo = Number.parseInt(range[1]!, 10);
+    const hi = Number.parseInt(range[2]!, 10);
+    if (lo >= 0 && hi <= 65535 && lo <= hi) out.push([lo, hi]);
+  }
+}
+
+function collectCidrs(raw: unknown, out: string[]): void {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim().toLowerCase();
+    if (trimmed !== '') out.push(trimmed);
+    return;
+  }
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (typeof item === 'string') {
+        const trimmed = item.trim().toLowerCase();
+        if (trimmed !== '') out.push(trimmed);
+      } else if (typeof item === 'object' && item !== null) {
+        const rec = item as Record<string, unknown>;
+        collectCidrs(rec.cidr ?? rec.cidrIp ?? rec.CidrIp ?? rec.CidrIpv6 ?? rec.value, out);
+      }
+    }
+  }
 }
 
 function readIngressRules(raw: unknown): IngressRule[] {
@@ -64,33 +156,64 @@ function readIngressRules(raw: unknown): IngressRule[] {
   for (const item of raw) {
     if (typeof item !== 'object' || item === null) continue;
     const obj = item as Record<string, unknown>;
-    const cidr =
-      typeof obj.cidr === 'string'
-        ? obj.cidr
-        : typeof obj.source === 'string'
-          ? obj.source
-          : typeof obj.source_range === 'string'
-            ? obj.source_range
-            : undefined;
-    const port = typeof obj.port === 'number' ? obj.port : undefined;
-    const fromPort =
-      typeof obj.from_port === 'number'
-        ? obj.from_port
-        : typeof obj.fromPort === 'number'
-          ? obj.fromPort
+    const direction = typeof obj.direction === 'string' ? obj.direction.trim().toLowerCase() : '';
+    if (direction === 'egress' || direction === 'outbound') continue;
+    const access =
+      typeof obj.access === 'string'
+        ? obj.access.trim().toLowerCase()
+        : typeof obj.action === 'string'
+          ? obj.action.trim().toLowerCase()
+          : '';
+    if (access === 'deny' || access === 'drop' || access === 'block') continue;
+
+    const cidrs: string[] = [];
+    for (const key of [
+      'cidr',
+      'cidrs',
+      'cidr_block',
+      'cidr_blocks',
+      'ipv6_cidr_blocks',
+      'cidrIp',
+      'CidrIp',
+      'CidrIpv6',
+      'source',
+      'sources',
+      'source_range',
+      'source_ranges',
+      'sourceRanges',
+      'sourceAddressPrefix',
+      'sourceAddressPrefixes',
+      'source_address_prefix',
+      'source_address_prefixes',
+    ]) {
+      if (obj[key] !== undefined) collectCidrs(obj[key], cidrs);
+    }
+
+    const portRanges: [number, number][] = [];
+    for (const key of [
+      'port',
+      'ports',
+      'destinationPortRange',
+      'destinationPortRanges',
+      'destination_port_range',
+      'destination_port_ranges',
+    ]) {
+      if (obj[key] !== undefined) parsePortSpec(obj[key], portRanges);
+    }
+    const fromPort = parseSinglePort(obj.from_port ?? obj.fromPort);
+    const toPort = parseSinglePort(obj.to_port ?? obj.toPort);
+    if (fromPort !== undefined && toPort !== undefined && fromPort <= toPort) {
+      portRanges.push([fromPort, toPort]);
+    }
+    const protocol =
+      typeof obj.protocol === 'string'
+        ? obj.protocol.trim().toLowerCase()
+        : typeof obj.protocol === 'number'
+          ? String(obj.protocol)
           : undefined;
-    const toPort =
-      typeof obj.to_port === 'number'
-        ? obj.to_port
-        : typeof obj.toPort === 'number'
-          ? obj.toPort
-          : undefined;
-    const protocol = typeof obj.protocol === 'string' ? obj.protocol : undefined;
     rules.push({
-      ...(cidr === undefined ? {} : { cidr }),
-      ...(port === undefined ? {} : { port }),
-      ...(fromPort === undefined ? {} : { fromPort }),
-      ...(toPort === undefined ? {} : { toPort }),
+      cidrs,
+      portRanges,
       ...(protocol === undefined ? {} : { protocol }),
     });
   }
@@ -101,17 +224,18 @@ function openSensitivePorts(attrs: Record<string, unknown>): number[] {
   const rules = readIngressRules(attrs.ingress_rules ?? attrs.rules ?? attrs.firewall_rules);
   const exposed = new Set<number>();
   for (const rule of rules) {
-    const cidr = (rule.cidr ?? '').trim().toLowerCase();
-    if (!PUBLIC_CIDRS.has(cidr)) continue;
-    if (rule.port !== undefined && SENSITIVE_INGRESS_PORTS.has(rule.port)) {
-      exposed.add(rule.port);
-    }
-    if (rule.fromPort !== undefined && rule.toPort !== undefined) {
+    if (!rule.cidrs.some((cidr) => PUBLIC_CIDRS.has(cidr))) continue;
+    for (const [lo, hi] of rule.portRanges) {
       for (const sensitive of SENSITIVE_INGRESS_PORTS) {
-        if (sensitive >= rule.fromPort && sensitive <= rule.toPort) exposed.add(sensitive);
+        if (sensitive >= lo && sensitive <= hi) exposed.add(sensitive);
       }
     }
-    if (rule.protocol === '-1' || rule.protocol === '*' || rule.protocol === 'all') {
+    if (
+      rule.protocol === '-1' ||
+      rule.protocol === '*' ||
+      rule.protocol === 'all' ||
+      rule.protocol === 'any'
+    ) {
       exposed.add(22);
       exposed.add(3389);
     }
@@ -181,9 +305,9 @@ function readAuthorizedNetworkCidrs(attrs: Record<string, unknown>): string[] {
 
 /** Deterministically evaluates one cloud resource's posture attributes into pass/fail checks. */
 export function evaluateCloudResource(
-  provider: 'aws' | 'gcp' | 'azure',
+  provider: 'aws' | 'gcp' | 'azure' | 'cloudflare',
   resource: {
-    resource_kind: CloudResourceKind;
+    resource_kind: CspmResourceKind;
     resource_uid: string;
     name: string;
     region?: string | null;
@@ -393,19 +517,20 @@ export function evaluateCloudResource(
       'key_rotation_enabled',
       'kmsKeyRotationEnabled'
     );
-    if (kmsRotation !== undefined) {
+    if (kmsRotation !== undefined || resource.resource_kind === 'kms_key') {
+      const rotationEnabled = kmsRotation === true;
       outcomes.push({
         checkId: 'cspm_aws_kms_rotation',
         ruleId: 'cspm:aws:kms_rotation',
         title: `AWS KMS key ${resource.name} enables automatic annual rotation (CIS AWS 3.6)`,
         severity: 'medium',
-        status: kmsRotation ? 'pass' : 'fail',
-        description: kmsRotation
+        status: rotationEnabled ? 'pass' : 'fail',
+        description: rotationEnabled
           ? 'Customer-managed AWS KMS key enables automatic annual key rotation.'
           : `AWS KMS key ${resource.name} has automatic key rotation disabled (CIS AWS 3.6).`,
         remediation:
           'Enable automatic key rotation (EnableKeyRotation) on customer-managed symmetric KMS keys.',
-        evidence: { ...baseEvidence, kms_key_rotation_enabled: kmsRotation },
+        evidence: { ...baseEvidence, kms_key_rotation_enabled: rotationEnabled },
       });
     }
 
@@ -416,7 +541,11 @@ export function evaluateCloudResource(
       'isMultiRegionTrail'
     );
     const trailEnabled = readBoolAttr(attrs, 'cloudtrail_enabled', 'is_logging', 'isLogging');
-    if (trailMultiRegion !== undefined || trailEnabled === false) {
+    if (
+      trailMultiRegion !== undefined ||
+      trailEnabled === false ||
+      resource.resource_kind === 'cloudtrail'
+    ) {
       const pass = trailMultiRegion === true && trailEnabled !== false;
       outcomes.push({
         checkId: 'cspm_aws_cloudtrail_multi_region',
@@ -443,18 +572,19 @@ export function evaluateCloudResource(
       'log_file_validation_enabled',
       'logFileValidationEnabled'
     );
-    if (trailLogValidation !== undefined) {
+    if (trailLogValidation !== undefined || resource.resource_kind === 'cloudtrail') {
+      const validationEnabled = trailLogValidation === true;
       outcomes.push({
         checkId: 'cspm_aws_cloudtrail_log_validation',
         ruleId: 'cspm:aws:cloudtrail_log_validation',
         title: `AWS CloudTrail ${resource.name} enables log file validation (CIS AWS 3.2)`,
         severity: 'high',
-        status: trailLogValidation ? 'pass' : 'fail',
-        description: trailLogValidation
+        status: validationEnabled ? 'pass' : 'fail',
+        description: validationEnabled
           ? 'CloudTrail digest log file integrity validation is enabled.'
           : `CloudTrail ${resource.name} disables log file validation, weakening tamper detection (CIS AWS 3.2).`,
         remediation: 'Set EnableLogFileValidation = true on the CloudTrail trail.',
-        evidence: { ...baseEvidence, log_file_validation_enabled: trailLogValidation },
+        evidence: { ...baseEvidence, log_file_validation_enabled: validationEnabled },
       });
     }
   }
@@ -641,6 +771,7 @@ export function evaluateCloudResource(
       'enable_soft_delete'
     );
     const isKeyVault =
+      resource.resource_kind === 'key_vault' ||
       attrs.resource_type === 'key_vault' ||
       attrs.azure_service === 'key_vault' ||
       attrs.key_vault === true ||
@@ -670,8 +801,10 @@ export function evaluateCloudResource(
     }
   }
 
-  // ---- Cloudflare WAF / SSL / TLS Posture (when present on resource attrs) ----
-  if (attrs.cloudflare_waf_enabled === false || attrs.waf_enabled === false) {
+  // ---- Cloudflare WAF / SSL / TLS Posture (when present on resource attrs or cloudflare_zone) ----
+  const isCloudflareZone = resource.resource_kind === 'cloudflare_zone';
+  const wafEnabled = readBoolAttr(attrs, 'cloudflare_waf_enabled', 'waf_enabled');
+  if (wafEnabled === false || (isCloudflareZone && wafEnabled !== true)) {
     outcomes.push({
       checkId: 'cspm_cloudflare_waf_disabled',
       ruleId: 'cspm:cloudflare:waf_disabled',
@@ -682,7 +815,7 @@ export function evaluateCloudResource(
       remediation: 'Enable Cloudflare Managed Ruleset and OWASP Core Ruleset on the zone.',
       evidence: { ...baseEvidence, waf_enabled: false },
     });
-  } else if (attrs.cloudflare_waf_enabled === true || attrs.waf_enabled === true) {
+  } else if (wafEnabled === true) {
     outcomes.push({
       checkId: 'cspm_cloudflare_waf_disabled',
       ruleId: 'cspm:cloudflare:waf_disabled',
@@ -696,15 +829,25 @@ export function evaluateCloudResource(
   }
 
   if (
+    isCloudflareZone ||
     typeof attrs.cloudflare_ssl_mode === 'string' ||
     typeof attrs.cloudflare_min_tls === 'string'
   ) {
     const sslMode = (
-      typeof attrs.cloudflare_ssl_mode === 'string' ? attrs.cloudflare_ssl_mode : 'full_strict'
+      typeof attrs.cloudflare_ssl_mode === 'string'
+        ? attrs.cloudflare_ssl_mode
+        : isCloudflareZone
+          ? 'unknown'
+          : 'full_strict'
     ).toLowerCase();
-    const minTls = typeof attrs.cloudflare_min_tls === 'string' ? attrs.cloudflare_min_tls : '1.2';
+    const minTls =
+      typeof attrs.cloudflare_min_tls === 'string'
+        ? attrs.cloudflare_min_tls
+        : isCloudflareZone
+          ? 'unknown'
+          : '1.2';
     const weak =
-      (sslMode !== 'strict' && sslMode !== 'full_strict') || minTls === '1.0' || minTls === '1.1';
+      (sslMode !== 'strict' && sslMode !== 'full_strict') || (minTls !== '1.2' && minTls !== '1.3');
     outcomes.push({
       checkId: 'cspm_cloudflare_tls_posture',
       ruleId: 'cspm:cloudflare:tls_posture',
@@ -725,12 +868,12 @@ export function evaluateCloudResource(
 
 const payloadSchema = z.object({
   cloud_account_id: z.guid().optional(),
-  provider: z.enum(['aws', 'gcp', 'azure']).optional(),
+  provider: z.enum(['aws', 'gcp', 'azure', 'cloudflare']).optional(),
 });
 
 const accountRowSchema = z.object({
   id: z.guid(),
-  provider: z.enum(['aws', 'gcp', 'azure']),
+  provider: z.enum(['aws', 'gcp', 'azure', 'cloudflare']),
   account_key: z.string(),
   display_name: z.string(),
   scope_config: z.record(z.string(), z.unknown()),
@@ -743,7 +886,7 @@ export interface CloudCspmConfig {
   collectResources?: (
     account: {
       id: string;
-      provider: 'aws' | 'gcp' | 'azure';
+      provider: 'aws' | 'gcp' | 'azure' | 'cloudflare';
       accountKey: string;
       scopeConfig: Record<string, unknown>;
     },
@@ -764,7 +907,7 @@ export function cloudCspmScan(config: CloudCspmConfig): JobHandler {
       select id, provider, account_key, display_name, scope_config, enabled
       from cloud_accounts
       where enabled = true
-        and provider in ('aws', 'gcp', 'azure')
+        and provider in ('aws', 'gcp', 'azure', 'cloudflare')
         ${payload.cloud_account_id === undefined ? ctx.db`` : ctx.db`and id = ${payload.cloud_account_id}`}
         ${payload.provider === undefined ? ctx.db`` : ctx.db`and provider = ${payload.provider}`}
       order by provider, account_key`;
@@ -789,7 +932,9 @@ export function cloudCspmScan(config: CloudCspmConfig): JobHandler {
 
     for (const account of accounts) {
       const snapshotList: CloudResourceSnapshot[] = [];
+      let hasAuthoritativeSnapshot = false;
       if (config.collectResources !== undefined) {
+        hasAuthoritativeSnapshot = true;
         snapshotList.push(
           ...(await config.collectResources(
             {
@@ -802,6 +947,7 @@ export function cloudCspmScan(config: CloudCspmConfig): JobHandler {
           ))
         );
       } else if (Array.isArray(account.scope_config.resources)) {
+        hasAuthoritativeSnapshot = true;
         for (const rawRes of account.scope_config.resources) {
           const parsedRes = cloudResourceSnapshotSchema.safeParse(rawRes);
           if (parsedRes.success) snapshotList.push(parsedRes.data);
@@ -817,17 +963,27 @@ export function cloudCspmScan(config: CloudCspmConfig): JobHandler {
           on conflict (key) do update set last_seen_at = excluded.last_seen_at, retired_at = null
           returning id`;
 
+        const seenResourceKeys = new Set<string>();
         for (const item of snapshotList) {
+          const dbKind = toDbResourceKind(item.resource_kind);
+          const uid = cutText(item.resource_uid, 400);
+          seenResourceKeys.add(`${dbKind}\0${uid}`);
+          const storedAttrs: Record<string, unknown> = { ...item.posture_attrs };
+          delete storedAttrs.panoptes_retired;
+          delete storedAttrs.panoptes_retired_at;
+          if (item.resource_kind !== dbKind) {
+            storedAttrs.panoptes_logical_kind = item.resource_kind;
+          }
           await tx`
             insert into cloud_resources
               (cloud_account_id, asset_id, provider, resource_kind, resource_uid, name, region,
                exposure, crown_jewel, tags, posture_attrs, first_seen_at, last_seen_at)
             values
               (${account.id}, ${accountAsset?.id ?? null}, ${account.provider},
-               ${item.resource_kind}, ${cutText(item.resource_uid, 400)},
+               ${dbKind}, ${uid},
                ${cutText(item.name, 300)}, ${item.region ?? null},
                ${item.exposure}, ${item.crown_jewel},
-               ${tx.json(item.tags)}, ${tx.json(item.posture_attrs)},
+               ${tx.json(item.tags)}, ${tx.json(storedAttrs)},
                ${at}, ${at})
             on conflict (cloud_account_id, resource_kind, resource_uid) do update set
               name = excluded.name,
@@ -837,6 +993,28 @@ export function cloudCspmScan(config: CloudCspmConfig): JobHandler {
               tags = excluded.tags,
               posture_attrs = excluded.posture_attrs,
               last_seen_at = excluded.last_seen_at`;
+        }
+
+        if (hasAuthoritativeSnapshot) {
+          const existingRows = await tx<
+            { id: string; resource_kind: CloudResourceKind; resource_uid: string }[]
+          >`
+            select id, resource_kind, resource_uid
+            from cloud_resources
+            where cloud_account_id = ${account.id}
+              and coalesce((posture_attrs ->> 'panoptes_retired')::boolean, false) = false`;
+          const retiredIds = existingRows
+            .filter((row) => !seenResourceKeys.has(`${row.resource_kind}\0${row.resource_uid}`))
+            .map((row) => row.id);
+          if (retiredIds.length > 0) {
+            await tx`
+              update cloud_resources
+              set posture_attrs = posture_attrs || ${tx.json({
+                panoptes_retired: true,
+                panoptes_retired_at: at.toISOString(),
+              })}
+              where id = any(${retiredIds}::uuid[])`;
+          }
         }
 
         const storedResources = await tx<
@@ -854,13 +1032,18 @@ export function cloudCspmScan(config: CloudCspmConfig): JobHandler {
           select id, resource_kind, resource_uid, name, region, exposure, tags, posture_attrs
           from cloud_resources
           where cloud_account_id = ${account.id}
+            and coalesce((posture_attrs ->> 'panoptes_retired')::boolean, false) = false
           order by resource_kind, resource_uid`;
 
         const reportedFindings = new Set<string>();
 
         for (const res of storedResources) {
           resourcesEvaluated += 1;
-          const outcomes = evaluateCloudResource(account.provider, res);
+          const logicalKind = resolveLogicalResourceKind(res.resource_kind, res.posture_attrs);
+          const outcomes = evaluateCloudResource(account.provider, {
+            ...res,
+            resource_kind: logicalKind,
+          });
           for (const outcome of outcomes) {
             let findingId: string | null = null;
             if (outcome.status === 'fail') {

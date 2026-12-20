@@ -41,13 +41,13 @@ import {
   SECRETS_LIVENESS,
   SUPPLY_CHECK,
   SURFACE_CHECK,
+  loadActiveModelProvider,
   recomputeChains,
-  resolveOpenRouterKey,
 } from '@panoptes/capabilities';
 import type { ModelProvider } from '@panoptes/core';
 import { type Sql, createDb } from '@panoptes/db';
-import { openRouterProvider } from '@panoptes/models';
-import { auditDiffReview, auditUnitReview } from './audit/engine.js';
+import { z } from 'zod';
+import { type DeepAuditConfig, auditDiffReview, auditUnitReview } from './audit/engine.js';
 import type { OptionalCodeEnginesConfig } from './code/engine.js';
 import { historyScan } from './code/history.js';
 import { codeScan } from './code/scan.js';
@@ -385,6 +385,19 @@ export function handlersFor(
         ...(settings.prReviewerLogin === undefined
           ? {}
           : { reviewerLogin: settings.prReviewerLogin }),
+        intentDrift: !settings.intentDrift.enabled
+          ? false
+          : {
+              ...(settings.intentDrift.allowedRegistryHosts.length === 0
+                ? {}
+                : { allowedRegistryHosts: settings.intentDrift.allowedRegistryHosts }),
+              ...(settings.intentDrift.trustedActionOwners.length === 0
+                ? {}
+                : { trustedActionOwners: settings.intentDrift.trustedActionOwners }),
+              ...(settings.intentDrift.typosquatAllowlist.length === 0
+                ? {}
+                : { typosquatAllowlist: settings.intentDrift.typosquatAllowlist }),
+            },
       })
     );
   }
@@ -419,28 +432,42 @@ export function handlersFor(
     handlers.set(ADDRESSES_TRUNCATE, addressesTruncate());
   }
   if (settings.engines.deepAudit) {
-    const auditConfig = {
+    const baseAuditConfig = {
       scratchDir: settings.scratchDir,
       token: () => token.read(),
       checkoutMaxBytes: settings.checkoutMaxBytes,
-      provider:
-        provider ??
-        openRouterProvider({
-          env: settings.modelEnv,
-          ...(db === undefined
-            ? {}
-            : {
-                resolveKey: () =>
-                  resolveOpenRouterKey(db, {
-                    keyFilePath: settings.modelEnv.PANOPTES_OPENROUTER_KEY_FILE,
-                    encryptionKeyFilePath: settings.modelEnv.PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE,
-                  }),
-              }),
-        }),
       ...(settings.auditSkillDir === undefined ? {} : { skillDir: settings.auditSkillDir }),
     };
-    handlers.set(AUDIT_UNIT_REVIEW, auditUnitReview(auditConfig));
-    handlers.set(AUDIT_DIFF_REVIEW, auditDiffReview(auditConfig));
+    const wrapDeepAudit = (factory: (cfg: DeepAuditConfig) => JobHandler): JobHandler => {
+      if (provider !== undefined) {
+        return factory({ ...baseAuditConfig, provider });
+      }
+      return async (job, ctx) => {
+        const modelDb = db ?? ctx.db;
+        const active = await loadActiveModelProvider(modelDb, settings.modelEnv);
+        if (!active.zdrEnforced) {
+          const runId = extractRunId(job.payload.text);
+          if (runId !== undefined) {
+            await modelDb`
+              update deep_audit_runs
+              set state = 'failed', finished_at = ${new Date()}
+              where id = ${runId} and state in ('queued', 'running')`;
+          }
+          return {
+            disabled: true,
+            reason: 'zdr_not_enforced',
+            provider: active.name,
+            units_planned: 0,
+            units_reviewed: 0,
+            model_calls: 0,
+            findings_filed: 0,
+          };
+        }
+        return factory({ ...baseAuditConfig, provider: active.provider })(job, ctx);
+      };
+    };
+    handlers.set(AUDIT_UNIT_REVIEW, wrapDeepAudit(auditUnitReview));
+    handlers.set(AUDIT_DIFF_REVIEW, wrapDeepAudit(auditDiffReview));
   }
   if (settings.engines.ciem)
     handlers.set(
@@ -576,6 +603,89 @@ export function handlersFor(
   return handlers;
 }
 
+const runIdPayloadSchema = z.object({ run_id: z.guid().optional() });
+
+function extractRunId(payloadText: string): string | undefined {
+  try {
+    const parsed = runIdPayloadSchema.safeParse(JSON.parse(payloadText));
+    return parsed.success ? parsed.data.run_id : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Formats the scanner startup status banner across all configured engines. */
+export function startupBanner(settings: Settings): string {
+  const flag = (on: boolean): string => (on ? 'on' : 'off');
+  return (
+    'Scanner running. Inventory ' +
+    flag(settings.engines.inventory) +
+    ', repository settings ' +
+    flag(settings.engines.posture) +
+    ', intel ' +
+    flag(settings.engines.intel) +
+    ', supply ' +
+    flag(settings.engines.supply) +
+    ', images ' +
+    flag(settings.engines.images) +
+    ', addresses ' +
+    flag(settings.engines.addresses) +
+    ', code ' +
+    flag(settings.engines.code) +
+    ', pull requests ' +
+    flag(settings.engines.pulls) +
+    ', surface ' +
+    flag(settings.engines.surface) +
+    ', hosts ' +
+    flag(settings.engines.hosts) +
+    ', discovery ' +
+    flag(settings.engines.discovery) +
+    ', monitor ' +
+    flag(settings.engines.monitor) +
+    ', deep audit ' +
+    flag(settings.engines.deepAudit) +
+    ', ciem ' +
+    flag(settings.engines.ciem) +
+    ', dspm ' +
+    flag(settings.engines.dspm) +
+    ', probe ' +
+    flag(settings.engines.probe) +
+    ', hosted drift ' +
+    flag(settings.engines.hostedDrift) +
+    ', crawl ' +
+    flag(settings.engines.crawl) +
+    ', liveness ' +
+    flag(settings.engines.liveness) +
+    ', desktop integrity ' +
+    flag(settings.engines.desktopIntegrity) +
+    ', trivy ' +
+    flag(settings.engines.trivy) +
+    ', kingfisher ' +
+    flag(settings.engines.kingfisher) +
+    ', syft ' +
+    flag(settings.engines.syft) +
+    ', osv ' +
+    flag(settings.engines.osv) +
+    ', zizmor ' +
+    flag(settings.engines.zizmor) +
+    ', actionlint ' +
+    flag(settings.engines.actionlint) +
+    ', nuclei passive ' +
+    flag(settings.engines.nucleiPassive) +
+    ', pqc ' +
+    flag(settings.engines.pqc) +
+    ', cloud posture ' +
+    flag(settings.engines.cloudPosture) +
+    ', k8s posture ' +
+    flag(settings.engines.k8sPosture) +
+    ', host cis ' +
+    flag(settings.engines.hostCis) +
+    ', token file ' +
+    (settings.tokenFile === undefined ? 'not set' : 'set') +
+    '.'
+  );
+}
+
 /** Makes the scratch directory and removes what a scanner stopped mid-job left in it. */
 export async function prepareScratch(scratchDir: string): Promise<void> {
   await mkdir(scratchDir, { recursive: true, mode: 0o700 });
@@ -627,51 +737,7 @@ async function main(): Promise<void> {
     }
     const handlers = handlersFor(settings, token, undefined, db);
     const healthFile = settings.healthFile;
-    note(
-      'Scanner running. Inventory ' +
-        (settings.engines.inventory ? 'on' : 'off') +
-        ', repository settings ' +
-        (settings.engines.posture ? 'on' : 'off') +
-        ', intel ' +
-        (settings.engines.intel ? 'on' : 'off') +
-        ', supply ' +
-        (settings.engines.supply ? 'on' : 'off') +
-        ', images ' +
-        (settings.engines.images ? 'on' : 'off') +
-        ', addresses ' +
-        (settings.engines.addresses ? 'on' : 'off') +
-        ', code ' +
-        (settings.engines.code ? 'on' : 'off') +
-        ', pull requests ' +
-        (settings.engines.pulls ? 'on' : 'off') +
-        ', surface ' +
-        (settings.engines.surface ? 'on' : 'off') +
-        ', hosts ' +
-        (settings.engines.hosts ? 'on' : 'off') +
-        ', discovery ' +
-        (settings.engines.discovery ? 'on' : 'off') +
-        ', monitor ' +
-        (settings.engines.monitor ? 'on' : 'off') +
-        ', deep audit ' +
-        (settings.engines.deepAudit ? 'on' : 'off') +
-        ', ciem ' +
-        (settings.engines.ciem ? 'on' : 'off') +
-        ', dspm ' +
-        (settings.engines.dspm ? 'on' : 'off') +
-        ', probe ' +
-        (settings.engines.probe ? 'on' : 'off') +
-        ', hosted drift ' +
-        (settings.engines.hostedDrift ? 'on' : 'off') +
-        ', crawl ' +
-        (settings.engines.crawl ? 'on' : 'off') +
-        ', liveness ' +
-        (settings.engines.liveness ? 'on' : 'off') +
-        ', desktop integrity ' +
-        (settings.engines.desktopIntegrity ? 'on' : 'off') +
-        ', token file ' +
-        (settings.tokenFile === undefined ? 'not set' : 'set') +
-        '.'
-    );
+    note(startupBanner(settings));
     if (!shutdown.signal.aborted) {
       const work = Promise.all([
         runLoop({

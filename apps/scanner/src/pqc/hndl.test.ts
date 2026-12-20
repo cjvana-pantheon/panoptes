@@ -19,8 +19,10 @@ import {
   hndlToSarif,
   loadHndlPolicySync,
   matchGlobPattern,
+  normalizePosixPath,
   parseHndlPolicy,
   parseHndlPolicyText,
+  tlsEndpointSarifUri,
 } from './hndl.js';
 import {
   evaluateTlsHandshake,
@@ -769,5 +771,345 @@ describe('CBOM + TLS bridge, CycloneDX 1.7 roundtrip, Markdown roadmap, and SARI
     expect(hndl?.tier).toBe('immediate_hndl');
     expect(hndl?.severity).toBe('critical');
     expect(hndl?.mosca.moscaMarginYears).toBe(5);
+  });
+});
+
+describe('HNDL audit hardening regressions (P1-9, P1-10, P1-11, P1-13, P2-19, P2-20)', () => {
+  it('never pairs TLS-1.2 or signature-primitive RSA keys with X25519MLKEM768 as quantum_safe (P1-9)', () => {
+    const files = [
+      {
+        path: 'infra/nginx.conf',
+        content: [
+          'ssl_protocols TLSv1.2 TLSv1.3;',
+          'ssl_ecdh_curve X25519MLKEM768:X25519;',
+          'ssl_certificate_key /etc/ssl/rsa-2048.key;',
+        ].join('\n'),
+      },
+      {
+        path: 'src/auth/hybrid-kex.ts',
+        content: [
+          '// Hybrid key exchange configuration with X25519MLKEM768 alongside classical JWT signing.',
+          "export const HYBRID_KEX = 'X25519MLKEM768';",
+          "export const SIGN_KEY = 'RSA-2048';",
+          "export const JWT_ALG = 'RS256';",
+        ].join('\n'),
+      },
+    ];
+    const result = scanPqcFilesWithHndl(files, { now: FIXED_NOW });
+
+    const tls12 = result.hndl.assessments.find(
+      (a) => a.sourcePath === 'infra/nginx.conf' && a.algorithm === 'TLS-1.2'
+    );
+    expect(tls12).toBeDefined();
+    expect(tls12?.hybridPairedWith).toBeNull();
+    expect(tls12?.tier).not.toBe('quantum_safe');
+    expect(tls12?.hndlConfidentialityExposed).toBe(true);
+
+    // X25519 on the same ssl_ecdh_curve directive still pairs with X25519MLKEM768.
+    const x25519 = result.hndl.assessments.find(
+      (a) => a.sourcePath === 'infra/nginx.conf' && a.algorithm === 'X25519'
+    );
+    expect(x25519?.hybridPairedWith).toBe('X25519MLKEM768');
+    expect(x25519?.tier).toBe('quantum_safe');
+
+    // Signature-primitive RSA keys/JWTs must never pair with ML-KEM.
+    const rsaKey = result.hndl.assessments.find(
+      (a) => a.sourcePath === 'src/auth/hybrid-kex.ts' && a.algorithm === 'RSA-2048'
+    );
+    expect(rsaKey?.hybridPairedWith).toBeNull();
+    expect(rsaKey?.tier).not.toBe('quantum_safe');
+
+    const jwtRs256 = result.hndl.assessments.find(
+      (a) => a.sourcePath === 'src/auth/hybrid-kex.ts' && a.algorithm === 'JWT-RS256'
+    );
+    expect(jwtRs256?.hybridPairedWith).toBeNull();
+    expect(jwtRs256?.tier).not.toBe('quantum_safe');
+
+    const sarif = hndlToSarif(result.hndl);
+    const sarifAlgs = sarif.runs[0]?.results.map((r) => r.properties.algorithm) ?? [];
+    expect(sarifAlgs).toContain('TLS-1.2');
+    expect(sarifAlgs).toContain('RSA-2048');
+  });
+
+  it('prevents path-only pattern overrides from matching tls_probe entries or shadowing hostPattern rules (P1-10)', () => {
+    const policy = {
+      version: 1 as const,
+      overrides: [
+        {
+          pattern: '**',
+          dataClassification: 'ephemeral_public' as const,
+          reason: 'repo catch-all',
+        },
+        {
+          hostPattern: 'payments.*.northwind.example',
+          dataClassification: 'regulated_health_finance_pii' as const,
+          shelfLifeYears: 12,
+          reason: 'PCI edge',
+        },
+      ],
+    };
+
+    const files = [{ path: 'src/app/cipher.ts', content: "export const kex = 'X25519';\n" }];
+    const report = assessHndlExposure({
+      cbom: scanPqcFiles(files),
+      files,
+      tlsProbes: [
+        makeTlsReading({ hostname: 'payments.us.northwind.example', keyExchangeGroup: 'X25519' }),
+        makeTlsReading({ hostname: 'billing.northwind.example', keyExchangeGroup: 'X25519' }),
+      ],
+      policy,
+      now: FIXED_NOW,
+    });
+
+    const cbomAsset = report.assessments.find((a) => a.sourceKind === 'cbom');
+    expect(cbomAsset?.dataClassification).toBe('ephemeral_public');
+    expect(cbomAsset?.policyOverrideApplied).toBe('repo catch-all');
+
+    const paymentsTls = report.assessments.find(
+      (a) => a.hostname === 'payments.us.northwind.example'
+    );
+    expect(paymentsTls?.dataClassification).toBe('regulated_health_finance_pii');
+    expect(paymentsTls?.mosca.shelfLifeYears).toBe(12);
+    expect(paymentsTls?.tier).toBe('immediate_hndl');
+    expect(paymentsTls?.policyOverrideApplied).toBe('PCI edge');
+
+    const billingTls = report.assessments.find((a) => a.hostname === 'billing.northwind.example');
+    expect(billingTls?.dataClassification).toBe('regulated_health_finance_pii');
+    expect(billingTls?.tier).toBe('immediate_hndl');
+    expect(billingTls?.policyOverrideApplied).toBeNull();
+  });
+
+  it('does not suppress AEAD nonce code, OIDC/SSO handlers, or www.* TLS endpoints as ephemeral_low_risk (P1-11)', () => {
+    const files = [
+      {
+        path: 'supabase/migrations/001_phi.sql',
+        content: 'CREATE TABLE patients (id uuid primary key, diagnosis text, ssn text);',
+      },
+      {
+        path: 'src/crypto/message-box.ts',
+        content: [
+          'export function sealMessage(msg: Uint8Array, nonce: Uint8Array, pk: Uint8Array, sk: Uint8Array) {',
+          '  return nacl.box(msg, nonce, pk, sk);',
+          '}',
+        ].join('\n'),
+      },
+      {
+        path: 'src/auth/oidc-sso.ts',
+        content: [
+          '// OIDC SSO federation verifier checking ID token nonce and 10m expiry.',
+          "export const OIDC_ALG = 'RS256';",
+          "export const expiresIn = '10m';",
+        ].join('\n'),
+      },
+    ];
+    const wwwProbe = makeTlsReading({
+      hostname: 'www.northwind.example',
+      keyExchangeGroup: 'X25519',
+    });
+
+    const report = assessHndlExposure({
+      cbom: scanPqcFiles(files),
+      files,
+      tlsProbes: [wwwProbe],
+      now: FIXED_NOW,
+    });
+
+    const naclBox = report.assessments.find((a) => a.sourcePath === 'src/crypto/message-box.ts');
+    expect(naclBox?.dataClassification).not.toBe('ephemeral_public');
+    expect(naclBox?.tier).not.toBe('ephemeral_low_risk');
+
+    const oidc = report.assessments.find((a) => a.sourcePath === 'src/auth/oidc-sso.ts');
+    expect(oidc?.dataClassification).toBe('auth_secrets_and_backups');
+    expect(oidc?.tier).not.toBe('ephemeral_low_risk');
+
+    const wwwWithPhi = report.assessments.find((a) => a.hostname === 'www.northwind.example');
+    expect(wwwWithPhi?.dataClassification).toBe('regulated_health_finance_pii');
+    expect(wwwWithPhi?.tier).toBe('immediate_hndl');
+
+    // Standalone www.* without PHI migrations is customer_application_traffic, never ephemeral_public.
+    const wwwStandalone = assessHndlExposure({ tlsProbes: [wwwProbe], now: FIXED_NOW });
+    expect(wwwStandalone.assessments[0]?.dataClassification).toBe('customer_application_traffic');
+    expect(wwwStandalone.assessments[0]?.tier).toBe('urgent_migration');
+  });
+
+  it('validates Mosca inputs, avoids pre-rounding shift and -0, counts moscaViolations strictly, and preserves Grover horizon checks (P1-13)', () => {
+    expect(() => computeMoscaMargin(Number.NaN, 2, 7)).toThrow(RangeError);
+    expect(() => computeMoscaMargin(Number.POSITIVE_INFINITY, 2, 7)).toThrow(RangeError);
+    expect(() => computeMoscaMargin(-1, 2, 7)).toThrow(RangeError);
+    expect(() => computeMoscaMargin(5, -0.5, 7)).toThrow(RangeError);
+    expect(() => computeMoscaMargin(5, 2, 0)).toThrow(RangeError);
+    expect(() => computeMoscaMargin(5, 2, -3)).toThrow(RangeError);
+
+    // Pre-rounding would turn (1.004, 1.004, 2.008) into 1.00 + 1.00 - 2.01 = -0.01 (wrong!).
+    const exactZeroBoundary = computeMoscaMargin(1.004, 1.004, 2.008);
+    expect(exactZeroBoundary.moscaMarginYears).toBe(0);
+    expect(Object.is(exactZeroBoundary.moscaMarginYears, -0)).toBe(false);
+    expect(exactZeroBoundary.exceedsHorizon).toBe(false);
+    expect(exactZeroBoundary.meetsOrExceedsHorizon).toBe(true);
+
+    // Pre-rounding would turn (1.005, 1.005, 2.014) into 1.01 + 1.01 - 2.01 = +0.01 (wrong!).
+    const negativeSubCent = computeMoscaMargin(1.005, 1.005, 2.014);
+    expect(negativeSubCent.moscaMarginYears).toBe(0);
+    expect(Object.is(negativeSubCent.moscaMarginYears, -0)).toBe(false);
+    expect(negativeSubCent.exceedsHorizon).toBe(false);
+    expect(negativeSubCent.meetsOrExceedsHorizon).toBe(false);
+
+    // IEEE-754 float noise (0.1 + 0.2 - 0.3, 0.3 + 0.6 - 0.9) snaps cleanly to exact 0.
+    const floatNoisePos = computeMoscaMargin(0.1, 0.2, 0.3);
+    expect(floatNoisePos.moscaMarginYears).toBe(0);
+    expect(floatNoisePos.exceedsHorizon).toBe(false);
+    expect(floatNoisePos.meetsOrExceedsHorizon).toBe(true);
+
+    const floatNoiseNeg = computeMoscaMargin(0.3, 0.6, 0.9);
+    expect(floatNoiseNeg.moscaMarginYears).toBe(0);
+    expect(floatNoiseNeg.exceedsHorizon).toBe(false);
+    expect(floatNoiseNeg.meetsOrExceedsHorizon).toBe(true);
+
+    // Negative sub-cent margin on TLS probe must NOT enter urgent_migration.
+    const probeReport = assessHndlExposure({
+      tlsProbes: [
+        makeTlsReading({ hostname: 'edge-check.acme.example', keyExchangeGroup: 'X25519' }),
+      ],
+      policy: {
+        overrides: [
+          {
+            hostPattern: 'edge-check.acme.example',
+            shelfLifeYears: 1.005,
+            migrationLeadYears: 1.005,
+            threatHorizonYears: 2.014,
+          },
+        ],
+      },
+      now: FIXED_NOW,
+    });
+    expect(probeReport.assessments[0]?.tier).toBe('plan_transition');
+    expect(probeReport.summary.moscaViolations).toBe(0);
+
+    // Broken crypto with negative Mosca margin is immediate_hndl but NOT a Mosca horizon violation.
+    const brokenReport = scanPqcFilesWithHndl(
+      [
+        {
+          path: 'src/static/checksum.ts',
+          content: "const h = crypto.createHash('md5').update(data);\n",
+        },
+      ],
+      { now: FIXED_NOW }
+    );
+    expect(brokenReport.hndl.summary.immediateHndl).toBe(1);
+    expect(brokenReport.hndl.assessments[0]?.mosca.meetsOrExceedsHorizon).toBe(false);
+    expect(brokenReport.hndl.summary.moscaViolations).toBe(0);
+
+    // Grover AES-128 on ephemeral_public with a policy override meeting horizon must NOT be suppressed.
+    const groverHorizonReport = scanPqcFilesWithHndl(
+      [
+        {
+          path: 'src/static/public-cipher.ts',
+          content: "export const CIPHER = 'AES-128-GCM';\n",
+        },
+      ],
+      {
+        policy: {
+          posture: 'standard',
+          threatHorizonYears: 7,
+          overrides: [
+            {
+              pattern: 'src/static/**',
+              dataClassification: 'ephemeral_public',
+              shelfLifeYears: 8,
+            },
+          ],
+        },
+        now: FIXED_NOW,
+      }
+    );
+    expect(groverHorizonReport.hndl.assessments[0]?.mosca.meetsOrExceedsHorizon).toBe(true);
+    expect(groverHorizonReport.hndl.assessments[0]?.tier).toBe('plan_transition');
+    expect(groverHorizonReport.hndl.summary.moscaViolations).toBe(1);
+  });
+
+  it('omits empty/whitespace override reasons and excludes .panoptes-hndl.json from scanPqcFilesWithHndl (P2-20)', () => {
+    const parsed = parseHndlPolicy({
+      version: 1,
+      overrides: [{ pattern: 'services/ledger/**', shelfLifeYears: 12, reason: '   \t\n  ' }],
+    });
+    expect(parsed.overrides?.[0]?.reason).toBeUndefined();
+
+    const files = [
+      {
+        path: HNDL_POLICY_FILENAME,
+        content: JSON.stringify({
+          version: 1,
+          overrides: [
+            {
+              pattern: 'services/ledger/**',
+              shelfLifeYears: 12,
+              reason: '   ',
+            },
+            {
+              pattern: 'services/archive/**',
+              shelfLifeYears: 15,
+              reason: 'Legacy RSA-OAEP and TLSv1.1 and MD5 archive retention policy',
+            },
+          ],
+        }),
+      },
+      {
+        path: 'services/ledger/kex.ts',
+        content: "export const kex = 'X25519';\n",
+      },
+    ];
+    const result = scanPqcFilesWithHndl(files, { now: FIXED_NOW });
+    expect(result.assets.map((a) => a.sourcePath)).toEqual(['services/ledger/kex.ts']);
+    expect(result.hndl.assessments).toHaveLength(1);
+    expect(result.hndl.assessments[0]?.policyOverrideApplied).toBe('services/ledger/**');
+  });
+
+  it('sanitizes Unicode control/format chars, enforces 700-char cap, and rejects dot hosts in SARIF URIs (P2-19)', () => {
+    const dirtyPath = `src/\u200b\ufeffsub\u0007dir/a<b%c?d#e:f.ts`;
+    const cleanPath = normalizePosixPath(dirtyPath);
+    expect(cleanPath).toBe('src/subdir/abcdef.ts');
+    expect(cleanPath).not.toMatch(/[\p{Cc}\p{Cf}<>%?#:\\]/u);
+
+    const longPath = `${'segment/'.repeat(120)}file.ts`;
+    const cappedPath = normalizePosixPath(longPath);
+    expect(cappedPath.length).toBeLessThanOrEqual(700);
+    expect(cappedPath.split('/').every((s) => s !== '' && s !== '.' && s !== '..')).toBe(true);
+
+    expect(tlsEndpointSarifUri('..', 443)).toBe('tls-endpoints/endpoint/port-443');
+    expect(tlsEndpointSarifUri('.', 443)).toBe('tls-endpoints/endpoint/port-443');
+    expect(tlsEndpointSarifUri('.\u200b.', 443)).toBe('tls-endpoints/endpoint/port-443');
+    expect(tlsEndpointSarifUri('api\u200b.northwind.example', 443)).toBe(
+      'tls-endpoints/api.northwind.example/port-443'
+    );
+
+    // End-to-end SARIF emission with adversarial path & dot hostnames must satisfy intake-document rules.
+    const adversarialFiles = [
+      {
+        path: `${'nested-dir/'.repeat(90)}pay\u200bments?v=1:2.ts`,
+        content: "export const ALG = 'RSA-OAEP';\n",
+      },
+    ];
+    const report = assessHndlExposure({
+      cbom: scanPqcFiles(adversarialFiles),
+      files: adversarialFiles,
+      tlsProbes: [
+        makeTlsReading({ hostname: '..', keyExchangeGroup: 'X25519' }),
+        makeTlsReading({ hostname: 'billing\u200b.northwind.example', keyExchangeGroup: 'X25519' }),
+      ],
+      now: FIXED_NOW,
+    });
+    const sarif = hndlToSarif(report);
+    const results = sarif.runs[0]?.results ?? [];
+    expect(results.length).toBeGreaterThanOrEqual(2);
+    for (const res of results) {
+      const uri = res.locations[0]?.physicalLocation.artifactLocation.uri ?? '';
+      expect(uri.length).toBeGreaterThan(0);
+      expect(uri.length).toBeLessThanOrEqual(700);
+      expect(uri.isWellFormed()).toBe(true);
+      expect(uri).not.toMatch(/[\p{Cc}\p{Cf}<>%?#:\\]/u);
+      expect(uri.split('/').every((s) => s.trim() !== '' && s !== '.' && s !== '..')).toBe(true);
+    }
+    const container = readReportContainer(JSON.stringify(sarif));
+    expect(container).not.toHaveProperty('error');
   });
 });

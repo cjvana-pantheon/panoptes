@@ -68,6 +68,8 @@ export interface AuthParityOptions extends MatrixAnalysisOptions {
   includeTests?: boolean;
   /** Allowlisted Supabase Edge Function names intentionally public. */
   publicEdgeFunctions?: readonly string[];
+  /** Emit Supabase Edge `verify_jwt = false` findings. Default: true. */
+  includeEdgeVerifyJwt?: boolean;
   /** Optional AbortSignal for cancellation. */
   signal?: AbortSignal;
   /** Optional pre-loaded files (skips disk walk when supplied). */
@@ -75,6 +77,8 @@ export interface AuthParityOptions extends MatrixAnalysisOptions {
   /** Optional custom async reader paired with `allowedPaths` (used by code/scan.ts). */
   read?: (relPath: string) => Promise<string | undefined>;
 }
+
+export type ScanAuthParityOptions = AuthParityOptions;
 
 export interface AuthParitySummary {
   totalRoutes: number;

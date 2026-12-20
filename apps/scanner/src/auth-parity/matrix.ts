@@ -71,6 +71,8 @@ export interface MatrixAnalysisOptions {
   minScopeCoverage?: number;
   /** Rules to disable (optional). */
   disabledRules?: ReadonlySet<AuthParityRuleId>;
+  /** Emit Supabase Edge `verify_jwt = false` findings. Default: true. */
+  includeEdgeVerifyJwt?: boolean;
 }
 
 export interface MatrixAnalysisResult {
@@ -152,11 +154,37 @@ const SENSITIVE_PROXY_EXPOSURE_SEGMENTS = new Set<string>([
 ]);
 
 const MUTATING_METHODS = new Set<HttpMethod>(['POST', 'PUT', 'PATCH', 'DELETE']);
+const CRUD_MUTATING_METHODS = new Set<HttpMethod>(['PUT', 'PATCH', 'DELETE']);
+
+const NON_MUTATING_PUBLIC_SEGMENTS = new Set<string>([
+  'webhook',
+  'webhooks',
+  'sso',
+  'saml',
+  'oauth',
+  'oauth2',
+  'oidc',
+  'metrics',
+  'reset-password',
+  'forgot-password',
+  'health',
+  'healthz',
+  'readyz',
+  'livez',
+  'readiness',
+  'liveness',
+  'ping',
+  'jwks',
+  'jwks.json',
+  'openapi',
+  'openapi.json',
+  'swagger',
+]);
 
 const SELF_SERVICE_SEGMENTS = new Set<string>(['me', 'profile', 'self', 'whoami', 'session']);
 
 const GLOBAL_ADMIN_GUARD_RE =
-  /\b(?:requireSuperAdmin|requireAdmin|adminOnly|superAdminOnly|requireOps|opsOnly|get_current_admin|get_current_superuser|admin_required)\b/i;
+  /\b(?:requireSuperAdmin|requireAdmin|adminOnly|superAdminOnly|requireOps|opsOnly|get_current_admin|get_current_superuser|admin_required)\b|:(?:super_?admin|admin|ops|staff|root|system_?admin)\b/i;
 
 const SEVERITY_RANK: Record<AuthParitySeverity, number> = {
   critical: 4,
@@ -170,15 +198,21 @@ function isVersionSegment(seg: string): boolean {
   return /^v\d+$/.test(seg.toLowerCase());
 }
 
-/** Derives a monorepo workspace bucket (`apps/<name>`, `services/<name>`, `packages/<name>`, or `.`). */
+/** Derives a monorepo workspace bucket (`apps/*`, `services/*`, `packages/*`, `workers/*`, `backend`, `frontend`, or `.`). */
 export function workspaceRootOf(filePath: string): string {
   const parts = filePath.split('/');
   if (
     parts.length >= 3 &&
-    (parts[0] === 'apps' || parts[0] === 'services' || parts[0] === 'packages') &&
+    (parts[0] === 'apps' ||
+      parts[0] === 'services' ||
+      parts[0] === 'packages' ||
+      parts[0] === 'workers') &&
     parts[1] !== undefined
   ) {
     return `${parts[0]}/${parts[1]}`;
+  }
+  if (parts.length >= 2 && (parts[0] === 'backend' || parts[0] === 'frontend')) {
+    return parts[0];
   }
   return '.';
 }
@@ -192,7 +226,14 @@ export function isInherentlyPublicRoute(route: ExtractedRoute): boolean {
     .filter((s) => s !== '' && s !== ':param')
     .map((s) => s.toLowerCase());
   if (segments.length === 0) return true;
-  return segments.some((seg) => INHERENTLY_PUBLIC_SEGMENTS.has(seg));
+  // Never auto-exempt routes under privileged namespaces (admin, internal, ops, staff, billing, etc.).
+  if (segments.some((seg) => PRIVILEGED_SEGMENTS.has(seg))) return false;
+  const isCrudMutation = CRUD_MUTATING_METHODS.has(route.method);
+  return segments.some((seg) => {
+    if (!INHERENTLY_PUBLIC_SEGMENTS.has(seg)) return false;
+    if (isCrudMutation && NON_MUTATING_PUBLIC_SEGMENTS.has(seg)) return false;
+    return true;
+  });
 }
 
 function isSelfServicePath(normalizedPath: string): boolean {
@@ -308,12 +349,222 @@ function canonicalTenantFamily(paramName: string): string {
   return lower === '' ? 'resource' : lower;
 }
 
+/** Rejects potentially catastrophic regexes so proxy regex evaluation stays strictly linear. */
+function isSafeBoundedRegex(pattern: string): boolean {
+  if (pattern.length === 0 || pattern.length > 200) return false;
+  // Reject backreferences and lookbehinds
+  if (/\\[1-9]|\(\?<[=!]/.test(pattern)) return false;
+  // Reject adjacent unbounded wildcards
+  if (/\.\*[^/]*\.\*|\.\+[^/]*\.\+/.test(pattern)) return false;
+
+  // Reject nested quantifiers (a group containing a quantifier followed by another quantifier).
+  const groupHasQuantifier: boolean[] = [];
+  let inClass = false;
+  let totalQuantifiers = 0;
+  for (let i = 0; i < pattern.length; i += 1) {
+    const ch = pattern[i] ?? '';
+    if (ch === '\\') {
+      i += 1;
+      continue;
+    }
+    if (ch === '[') {
+      inClass = true;
+      continue;
+    }
+    if (ch === ']') {
+      inClass = false;
+      continue;
+    }
+    if (inClass) continue;
+    if (ch === '(') {
+      groupHasQuantifier.push(false);
+      continue;
+    }
+    if (ch === ')') {
+      const hadQ = groupHasQuantifier.pop() ?? false;
+      const next = pattern[i + 1] ?? '';
+      if (hadQ && (next === '*' || next === '+' || next === '?' || next === '{')) {
+        return false;
+      }
+      if (hadQ && groupHasQuantifier.length > 0) {
+        groupHasQuantifier[groupHasQuantifier.length - 1] = true;
+      }
+      continue;
+    }
+    if (ch === '*' || ch === '+' || ch === '{') {
+      totalQuantifiers += 1;
+      if (totalQuantifiers > 6) return false;
+      if (groupHasQuantifier.length > 0) {
+        groupHasQuantifier[groupHasQuantifier.length - 1] = true;
+      }
+    }
+  }
+  return true;
+}
+
+function globSegmentMatch(patternSeg: string, pathSeg: string): boolean {
+  if (patternSeg === '*' || patternSeg === '**') return true;
+  if (!patternSeg.includes('*')) return patternSeg === pathSeg;
+  const parts = patternSeg.split('*');
+  let pos = 0;
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i] ?? '';
+    if (i === 0) {
+      if (!pathSeg.startsWith(part)) return false;
+      pos = part.length;
+    } else if (i === parts.length - 1) {
+      if (!pathSeg.endsWith(part) || pathSeg.length - part.length < pos) return false;
+    } else {
+      const idx = pathSeg.indexOf(part, pos);
+      if (idx < 0) return false;
+      pos = idx + part.length;
+    }
+  }
+  return true;
+}
+
+function globPatternCoversPath(rawGlob: string, normRoute: string): boolean {
+  let clean = rawGlob.trim().toLowerCase();
+  const protoIdx = clean.indexOf('://');
+  if (protoIdx >= 0) {
+    const slash = clean.indexOf('/', protoIdx + 3);
+    clean = slash >= 0 ? clean.slice(slash) : '/';
+  } else if (!clean.startsWith('/') && clean.includes('/')) {
+    const slash = clean.indexOf('/');
+    if (clean.slice(0, slash).includes('.')) clean = clean.slice(slash);
+  }
+  if (!clean.startsWith('/')) clean = `/${clean}`;
+
+  const patSegs = clean.split('/').filter((s) => s !== '');
+  const routeSegs = normRoute.split('/').filter((s) => s !== '');
+
+  // Linear iterative DP over segments (max 64 segments).
+  if (patSegs.length > 64 || routeSegs.length > 64) return false;
+  let pi = 0;
+  let ri = 0;
+  while (pi < patSegs.length && ri < routeSegs.length) {
+    const ps = patSegs[pi] ?? '';
+    if (ps === '**') {
+      if (pi === patSegs.length - 1) return true;
+      // Advance ri to match remainder
+      for (let k = ri; k <= routeSegs.length; k += 1) {
+        if (
+          globPatternCoversPath(
+            `/${patSegs.slice(pi + 1).join('/')}`,
+            `/${routeSegs.slice(k).join('/')}`
+          )
+        ) {
+          return true;
+        }
+      }
+      return false;
+    }
+    if (pi === patSegs.length - 1 && (ps === '*' || ps.endsWith('*'))) {
+      // Trailing `*` (e.g. `/api/admin*` or `/api/*`) covers this segment and any deeper subpaths.
+      return globSegmentMatch(ps, routeSegs[ri] ?? '');
+    }
+    if (!globSegmentMatch(ps, routeSegs[ri] ?? '')) return false;
+    pi += 1;
+    ri += 1;
+  }
+  if (pi === patSegs.length && ri === routeSegs.length) return true;
+  if (pi === patSegs.length - 1 && (patSegs[pi] === '*' || patSegs[pi] === '**')) return true;
+  return false;
+}
+
 function proxyRuleCoversPath(rule: ExtractedProxyRule, routePath: string): boolean {
   const normRoute = routePath.toLowerCase();
   const normProxy = rule.normalizedPath.toLowerCase();
   if (rule.matchKind === 'catch_all' || normProxy === '/') return true;
   if (rule.matchKind === 'exact') return normRoute === normProxy;
+
+  if (rule.matchKind === 'regex_cs' || rule.matchKind === 'regex_ci') {
+    const rawPat = rule.rawPath.replace(/^\(\?i\)/, '');
+    if (isSafeBoundedRegex(rawPat)) {
+      try {
+        const re = new RegExp(rawPat, 'i');
+        return re.test(normRoute) || re.test(routePath);
+      } catch {
+        // Fall through to normalized prefix check on malformed regex.
+      }
+    }
+    return normRoute === normProxy || normRoute.startsWith(`${normProxy}/`);
+  }
+
+  if (rule.matchKind === 'glob' && rule.rawPath.includes('*')) {
+    const trimmed = rule.rawPath.trim();
+    const firstStar = trimmed.indexOf('*');
+    const isSimpleTrailingWildcard =
+      firstStar >= 0 &&
+      firstStar >= trimmed.length - 2 &&
+      !trimmed.slice(0, firstStar).includes('*');
+    if (!isSimpleTrailingWildcard) {
+      return globPatternCoversPath(trimmed, normRoute);
+    }
+  }
+
   return normRoute === normProxy || normRoute.startsWith(`${normProxy}/`);
+}
+
+function proxyAppliesToWorkspace(proxyFile: string, routeFile: string): boolean {
+  const proxyWs = workspaceRootOf(proxyFile);
+  if (proxyWs === '.') return true;
+  return proxyWs === workspaceRootOf(routeFile);
+}
+
+/**
+ * Models Nginx's exact location selection precedence within a server block:
+ *   1. Exact match (`=`)
+ *   2. Longest prefix match; if `^~` (`prefix_priority`), stop immediately
+ *   3. First matching regex (`~` / `~*`) in declaration order
+ *   4. Fallback to the longest prefix / catch-all match from step 2
+ */
+function resolveWinningNginxRule(
+  scopeRules: readonly ExtractedProxyRule[],
+  routePath: string
+): ExtractedProxyRule | null {
+  // 1. Exact (`=`)
+  for (const r of scopeRules) {
+    if (r.matchKind === 'exact' && proxyRuleCoversPath(r, routePath)) {
+      return r;
+    }
+  }
+
+  // 2. Longest prefix (`prefix`, `prefix_priority`, `catch_all`)
+  let bestPrefix: ExtractedProxyRule | null = null;
+  let bestLen = -1;
+  for (const r of scopeRules) {
+    if (
+      r.matchKind !== 'prefix' &&
+      r.matchKind !== 'prefix_priority' &&
+      r.matchKind !== 'catch_all'
+    ) {
+      continue;
+    }
+    if (!proxyRuleCoversPath(r, routePath)) continue;
+    const len = r.normalizedPath === '/' ? 1 : r.normalizedPath.length;
+    if (len > bestLen) {
+      bestLen = len;
+      bestPrefix = r;
+    }
+  }
+
+  if (bestPrefix !== null && bestPrefix.matchKind === 'prefix_priority') {
+    return bestPrefix;
+  }
+
+  // 3. First matching regex (`~` / `~*`) in declaration order overrides non-`^~` prefixes!
+  for (const r of scopeRules) {
+    if (
+      (r.matchKind === 'regex_cs' || r.matchKind === 'regex_ci') &&
+      proxyRuleCoversPath(r, routePath)
+    ) {
+      return r;
+    }
+  }
+
+  // 4. Fallback to longest prefix / catch-all match
+  return bestPrefix;
 }
 
 function sensitivePrefixOf(normalizedPath: string): string {
@@ -640,7 +891,10 @@ export function analyzeAuthParityMatrix(
   // -------------------------------------------------------------------------
   // Analysis 4: Supabase / Edge Function `verify_jwt = false` Without Verification
   // -------------------------------------------------------------------------
-  if (!disabled.has('auth-parity-edge-verify-jwt-unverified')) {
+  if (
+    options.includeEdgeVerifyJwt !== false &&
+    !disabled.has('auth-parity-edge-verify-jwt-unverified')
+  ) {
     const edgeRoutes = routes.filter((r) => r.framework === 'supabase-edge');
     const verifiedEdgePeers = edgeRoutes.filter(
       (r) => !r.gatewayJwtDisabled || r.authGuards.length > 0 || r.roleGuards.length > 0
@@ -733,7 +987,11 @@ export function analyzeAuthParityMatrix(
             anchor,
             prefix: rule.normalizedPath,
             framework: rule.proxy,
-            peerEvidence: toPeerEvidence(sensitiveOriginRoutes, 'auth', 4),
+            peerEvidence: toPeerEvidence(
+              sensitiveOriginRoutes.filter((r) => proxyAppliesToWorkspace(rule.file, r.file)),
+              'auth',
+              4
+            ),
             evidence: {
               proxy: rule.proxy,
               mismatch_kind: kind,
@@ -752,7 +1010,10 @@ export function analyzeAuthParityMatrix(
         rule.normalizedPath !== '/'
       ) {
         const matchingCiRoutes = webRoutes.filter(
-          (r) => r.caseInsensitiveRouting === true && proxyRuleCoversPath(rule, r.normalizedPath)
+          (r) =>
+            proxyAppliesToWorkspace(rule.file, r.file) &&
+            r.caseInsensitiveRouting === true &&
+            proxyRuleCoversPath(rule, r.normalizedPath)
         );
         if (matchingCiRoutes.length > 0) {
           const anchor = `auth-parity:proxy:case-mismatch:${rule.file}:${rule.rawPath}`;
@@ -800,11 +1061,16 @@ export function analyzeAuthParityMatrix(
       // 5C. Non-forced Netlify _redirects / netlify.toml auth or deny rule (missing `!` / `force = true`)
       if (rule.proxy === 'netlify' && rule.nonForcedRedirect === true) {
         const hasRoles = (rule.requiredRoles?.length ?? 0) > 0;
+        // Standard Netlify custom 404 fallback (`/* /404.html 404`) must NOT be forced (`404!` breaks static sites).
+        const isCatchAll404Fallback =
+          (rule.matchKind === 'catch_all' || rule.normalizedPath === '/') &&
+          rule.statusCode === 404 &&
+          !hasRoles;
         const isSensitiveRedirect =
           rule.action === 'redirect' &&
           isSensitiveProxyPath(rule.normalizedPath) &&
           /\/(?:login|signin|401|403|404|unauthorized|forbidden)/i.test(rule.target ?? '');
-        if (hasRoles || rule.deniesAccess || isSensitiveRedirect) {
+        if (!isCatchAll404Fallback && (hasRoles || rule.deniesAccess || isSensitiveRedirect)) {
           const anchor = `auth-parity:proxy:netlify-non-forced:${rule.file}:${rule.rawPath}`;
           if (!emittedProxyAnchors.has(anchor)) {
             emittedProxyAnchors.add(anchor);
@@ -847,8 +1113,10 @@ export function analyzeAuthParityMatrix(
 
       // 5D. Cloudflare `_routes.json` explicitly excluding a sensitive origin prefix from Worker middleware
       if (rule.proxy === 'cloudflare' && rule.action === 'exclude') {
-        const excludedSensitive = sensitiveOriginRoutes.filter((r) =>
-          proxyRuleCoversPath(rule, r.normalizedPath)
+        const excludedSensitive = sensitiveOriginRoutes.filter(
+          (r) =>
+            proxyAppliesToWorkspace(rule.file, r.file) &&
+            proxyRuleCoversPath(rule, r.normalizedPath)
         );
         if (excludedSensitive.length > 0 || isSensitiveProxyPath(rule.normalizedPath)) {
           const anchor = `auth-parity:proxy:cf-exclude:${rule.file}:${rule.rawPath}`;
@@ -885,7 +1153,8 @@ export function analyzeAuthParityMatrix(
     }
 
     // 5E. Unprotected sensitive origin routes (`/admin/*`, `/internal/*`, `/debug/*`, `/metrics`)
-    //     exposed through a broad catch-all `/` or parent-prefix proxy with no auth/deny rule covering them.
+    //     exposed through a broad catch-all `/` or parent-prefix proxy (or Nginx regex override)
+    //     with no auth/deny rule covering them.
     const unprotectedSensitiveRoutes = webRoutes.filter(
       (r) =>
         !r.explicitPublic &&
@@ -895,17 +1164,6 @@ export function analyzeAuthParityMatrix(
     );
 
     if (unprotectedSensitiveRoutes.length > 0) {
-      const broadProxies = proxyRules.filter(
-        (p) =>
-          p.action === 'proxy' &&
-          p.authGuards.length === 0 &&
-          !p.deniesAccess &&
-          (p.matchKind === 'catch_all' || p.normalizedPath === '/' || p.normalizedPath === '/api')
-      );
-      const protectiveRules = proxyRules.filter(
-        (p) => (p.deniesAccess || p.authGuards.length > 0) && p.nonForcedRedirect !== true
-      );
-
       // Group unprotected sensitive routes by their sensitive prefix (e.g. `/admin`, `/internal`, `/debug`, `/metrics`)
       const bySensitivePrefix = new Map<string, ExtractedRoute[]>();
       for (const r of unprotectedSensitiveRoutes) {
@@ -914,21 +1172,115 @@ export function analyzeAuthParityMatrix(
         list.push(r);
         bySensitivePrefix.set(sp, list);
       }
+      const sortedSpEntries = [...bySensitivePrefix.entries()].sort((a, b) =>
+        a[0].localeCompare(b[0])
+      );
 
-      for (const [sp, spRoutes] of [...bySensitivePrefix.entries()].sort((a, b) =>
+      // 5E-Nginx: Evaluate Nginx scopes using true `=` > `^~` > `~`/`~*` > longest-prefix precedence.
+      const nginxScopes = new Map<string, ExtractedProxyRule[]>();
+      for (const p of proxyRules) {
+        if (p.proxy !== 'nginx') continue;
+        const scopeKey = `${p.file}\0${p.serverScope ?? 'root'}`;
+        const list = nginxScopes.get(scopeKey) ?? [];
+        list.push(p);
+        nginxScopes.set(scopeKey, list);
+      }
+
+      for (const [, scopeRules] of [...nginxScopes.entries()].sort((a, b) =>
         a[0].localeCompare(b[0])
       )) {
+        const sortedScope = [...scopeRules].sort((a, b) => a.line - b.line);
+        const scopeFile = sortedScope[0]?.file ?? '';
+
+        for (const [sp, spRoutes] of sortedSpEntries) {
+          const wsRoutes = spRoutes.filter((r) => proxyAppliesToWorkspace(scopeFile, r.file));
+          if (wsRoutes.length === 0) continue;
+
+          const exposedByWinner = new Map<ExtractedProxyRule, ExtractedRoute[]>();
+          for (const r of wsRoutes) {
+            const winner = resolveWinningNginxRule(sortedScope, r.normalizedPath);
+            if (
+              winner !== null &&
+              winner.action === 'proxy' &&
+              winner.authGuards.length === 0 &&
+              !winner.deniesAccess
+            ) {
+              const list = exposedByWinner.get(winner) ?? [];
+              list.push(r);
+              exposedByWinner.set(winner, list);
+            }
+          }
+
+          for (const [bp, forwarded] of exposedByWinner) {
+            const anchor = `auth-parity:proxy:unprotected-origin:${bp.file}:${bp.rawPath}:${sp}`;
+            if (emittedProxyAnchors.has(anchor)) continue;
+            emittedProxyAnchors.add(anchor);
+
+            const sample = forwarded[0];
+            findings.push({
+              ruleId: 'auth-parity-proxy-origin-mismatch',
+              severity: 'high',
+              cwe: 'CWE-862',
+              cweList: ['CWE-862', 'CWE-287'],
+              title: `Broad ${bp.proxy} proxy '${bp.rawPath}' exposes unprotected sensitive origin prefix '${sp}'`,
+              message:
+                `${bp.proxy} forwards '${bp.rawPath}' (${bp.file}:${bp.line}) without an auth or ` +
+                `deny rule covering '${sp}', exposing ${forwarded.length} unprotected origin route(s) ` +
+                `(e.g. ${sample?.method ?? 'GET'} ${sample?.path ?? sp} at ` +
+                `${sample?.file ?? ''}:${sample?.line ?? 1}).`,
+              remediation:
+                `Add an explicit deny or authentication block for '${sp}' in ${bp.file} ` +
+                `(e.g. deny all / auth_request / forward_auth) AND enforce authentication directly ` +
+                'in the origin handler.',
+              file: bp.file,
+              line: bp.line,
+              anchor,
+              prefix: sp,
+              framework: bp.proxy,
+              peerEvidence: toPeerEvidence(forwarded, 'auth', 5),
+              evidence: {
+                proxy: bp.proxy,
+                mismatch_kind: 'unprotected-sensitive-origin',
+                proxy_path: bp.rawPath,
+                sensitive_prefix: sp,
+                exposed_routes: forwarded.length,
+                sample_route: sample?.path ?? sp,
+              },
+            });
+          }
+        }
+      }
+
+      // 5E-Other: Non-Nginx broad proxies (Caddy, Traefik, Netlify, Cloudflare)
+      const broadProxies = proxyRules.filter(
+        (p) =>
+          p.proxy !== 'nginx' &&
+          p.action === 'proxy' &&
+          p.authGuards.length === 0 &&
+          !p.deniesAccess &&
+          (p.matchKind === 'catch_all' || p.normalizedPath === '/' || p.normalizedPath === '/api')
+      );
+      const protectiveRules = proxyRules.filter(
+        (p) =>
+          p.proxy !== 'nginx' &&
+          (p.deniesAccess || p.authGuards.length > 0) &&
+          p.nonForcedRedirect !== true
+      );
+
+      for (const [sp, spRoutes] of sortedSpEntries) {
         for (const bp of broadProxies) {
+          const wsRoutes = spRoutes.filter((r) => proxyAppliesToWorkspace(bp.file, r.file));
+          if (wsRoutes.length === 0) continue;
+
           // Check if ANY protective rule in the same proxy config covers this sensitive prefix.
           const coveredInSameProxy = protectiveRules.some(
             (pr) =>
               pr.file === bp.file &&
-              pr.normalizedPath !== '/' &&
-              spRoutes.every((r) => proxyRuleCoversPath(pr, r.normalizedPath))
+              wsRoutes.every((r) => proxyRuleCoversPath(pr, r.normalizedPath))
           );
           if (coveredInSameProxy) continue;
 
-          const forwarded = spRoutes.filter((r) => proxyRuleCoversPath(bp, r.normalizedPath));
+          const forwarded = wsRoutes.filter((r) => proxyRuleCoversPath(bp, r.normalizedPath));
           if (forwarded.length === 0) continue;
           const anchor = `auth-parity:proxy:unprotected-origin:${bp.file}:${bp.rawPath}:${sp}`;
           if (emittedProxyAnchors.has(anchor)) continue;

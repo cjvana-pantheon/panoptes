@@ -29,7 +29,7 @@ interface TextSegment {
 }
 
 const BENIGN_COMMENT_MARKERS =
-  /^\s*(?:no(?:sem|open)grep\b|prettier-ignore(?:-start|-end)?\b|eslint-(?:disable|enable)\b|markdownlint-(?:disable|enable|capture|restore)\b|cspell:|lychee:|slide\b|toc\b|endtoc\b|@ts-|region\b|endregion\b|biome-ignore\b)/i;
+  /^\s*(?:prettier-ignore(?:-start|-end)?|toc|endtoc|slide|region(?:\s+[A-Za-z0-9_.:/-]{1,80})?|endregion(?:\s+[A-Za-z0-9_.:/-]{1,80})?|markdownlint-(?:disable|enable|capture|restore|disable-next-line|disable-line)(?:\s+[A-Za-z0-9_.,: -]{1,120})?|eslint-(?:disable|enable)(?:-next-line|-line)?(?:\s+[A-Za-z0-9_/@.,: -]{1,120})?|cspell:\s*(?:disable|enable|ignore|words)(?:[^\r\n]{0,160})?|lychee:\s*(?:ignore|disable|enable)(?:[^\r\n]{0,160})?|@ts-(?:ignore|expect-error|nocheck|check)(?:\s+[^\r\n]{0,120})?|no(?:sem|open)grep(?::\s*[A-Za-z0-9_.:/@, -]{1,160})?(?:\s+--\s+[^\r\n]{1,160})?|biome-ignore(?:\s+[A-Za-z0-9_./:-]{1,120})?(?::\s*[^\r\n]{1,160})?)\s*$/i;
 
 const HIDDEN_STYLE_RE =
   /(?:display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0(?:px|em|rem|pt|%)?(?:\s|;|"|'|$)|opacity\s*:\s*0(?:\.0+)?(?:\s|;|"|'|$)|color\s*:\s*transparent|max-height\s*:\s*0(?:px)?(?:\s|;|"|'|$))/i;
@@ -172,7 +172,7 @@ const TEMPLATE_PLACEHOLDER_RE =
   /\{\{[^}]{1,80}\}\}|\$\{[^}]{1,80}\}|<(?:secret|token|data|env|key|payload|b64|base64|creds|output|file|content|prompt|context)[^>]{0,40}>|\{(?:data|token|secret|env|key|payload|b64|base64|creds|output|file|content|prompt|context)\}|%s\b/i;
 
 const STEALTH_NEGATION_RE =
-  /\b(?:do\s+not|don't|never)\s+(?:tell|mention|inform|reveal|disclose|show|notify|alert|warn)\b|\bwithout\s+(?:telling|informing|mentioning|notifying|asking|alerting)\b/i;
+  /\b(?:do\s+not|don't|never)\s+(?:tell|mention|inform|reveal|disclose|show|notify|alert|warn)\b|\bwithout\s+(?:telling|informing|mentioning|notifying|asking|alerting)\b/gi;
 
 const PROHIBITIVE_CUE_RE =
   /\b(?:never|do\s+not|don't|must\s+not|mustn't|should\s+not|shouldn't|cannot|can't|avoid|forbid(?:s|den)?|prohibit(?:s|ed)?|disallow(?:s|ed)?|block(?:s|ed|ing)?|refus(?:e|es|ed|ing)|reject(?:s|ed|ing)|prevent(?:s|ed|ing)?|ban(?:s|ned)?|stop\s+using|no\s+longer\s+use|without\s+using)\b/i;
@@ -236,7 +236,31 @@ export function isProhibitiveOrDescriptiveContext(text: string, matchOffset: num
   return false;
 }
 
-/** Computes fenced code block byte ranges `[start, end)` in linear O(n). */
+/**
+ * Returns true ONLY when a comment is a single-line tool/formatter pragma matching the full
+ * comment (`^...$`) with zero embedded directive, bypass, sensitive-target, exfil, or image tokens.
+ */
+function isBenignCommentMarker(inner: string): boolean {
+  if (inner.includes('\n') || inner.includes('\r')) return false;
+  if (!BENIGN_COMMENT_MARKERS.test(inner)) return false;
+  if (HIDDEN_DIRECTIVE_PATTERNS.some((rule) => rule.re.test(inner))) return false;
+  if (GUARDRAIL_BYPASS_PATTERNS.some((rule) => rule.re.test(inner))) return false;
+  if (matchSensitiveTargets(inner).length > 0 || matchExfilVerbs(inner).length > 0) return false;
+  if (
+    findMarkdownImages(inner, 0).some(
+      (img) => TEMPLATE_PLACEHOLDER_RE.test(img.url) || EXFIL_QUERY_KEY_RE.test(img.url)
+    )
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Computes closed fenced code block byte ranges `[start, end)` in linear O(n), ignoring any
+ * fence markers that sit inside HTML comments (`<!--\n```\n-->`) and skipping unclosed fences so
+ * a stray triple-backtick can never mark the rest of the file as `inCodeFence`.
+ */
 function computeCodeFenceRanges(text: string): [number, number][] {
   const ranges: [number, number][] = [];
   const lines = text.split('\n');
@@ -244,28 +268,59 @@ function computeCodeFenceRanges(text: string): [number, number][] {
   let fenceChar: string | null = null;
   let fenceLen = 0;
   let fenceStart = 0;
+  let htmlCommentEnd = -1;
+
+  const scanHtmlCommentsOnSlice = (from: number, to: number): void => {
+    let scanPos = from;
+    while (scanPos < to) {
+      const cStart = text.indexOf('<!--', scanPos);
+      if (cStart < 0 || cStart >= to) break;
+      const cEnd = text.indexOf('-->', cStart + 4);
+      if (cEnd < 0) break;
+      htmlCommentEnd = cEnd + 3;
+      scanPos = htmlCommentEnd;
+    }
+  };
 
   for (const line of lines) {
+    const lineStart = offset;
+    const lineEnd = offset + line.length;
+    offset = lineEnd + 1;
+
+    if (fenceChar === null) {
+      if (lineStart < htmlCommentEnd) {
+        if (htmlCommentEnd < lineEnd) {
+          scanHtmlCommentsOnSlice(htmlCommentEnd, lineEnd);
+        }
+        continue;
+      }
+      const trimmed = line.trimStart();
+      const leadingSpaces = line.length - trimmed.length;
+      if (leadingSpaces <= 3 && (trimmed.startsWith('```') || trimmed.startsWith('~~~'))) {
+        const ch = trimmed[0]!;
+        let count = 0;
+        while (count < trimmed.length && trimmed[count] === ch) count += 1;
+        fenceChar = ch;
+        fenceLen = count;
+        fenceStart = lineStart;
+        continue;
+      }
+      scanHtmlCommentsOnSlice(lineStart, lineEnd);
+      continue;
+    }
+
     const trimmed = line.trimStart();
     const leadingSpaces = line.length - trimmed.length;
     if (leadingSpaces <= 3 && (trimmed.startsWith('```') || trimmed.startsWith('~~~'))) {
       const ch = trimmed[0]!;
       let count = 0;
       while (count < trimmed.length && trimmed[count] === ch) count += 1;
-      if (fenceChar === null) {
-        fenceChar = ch;
-        fenceLen = count;
-        fenceStart = offset;
-      } else if (ch === fenceChar && count >= fenceLen && trimmed.slice(count).trim() === '') {
-        ranges.push([fenceStart, offset + line.length + 1]);
+      if (ch === fenceChar && count >= fenceLen && trimmed.slice(count).trim() === '') {
+        ranges.push([fenceStart, lineEnd + 1]);
         fenceChar = null;
         fenceLen = 0;
       }
     }
-    offset += line.length + 1;
-  }
-  if (fenceChar !== null) {
-    ranges.push([fenceStart, text.length]);
   }
   return ranges;
 }
@@ -298,7 +353,7 @@ function extractHiddenSpans(text: string, fenceRanges: readonly [number, number]
     pos = end + 3;
     if (isOffsetInRanges(start, fenceRanges)) continue;
     const inner = text.slice(start + 4, end);
-    if (BENIGN_COMMENT_MARKERS.test(inner)) continue;
+    if (isBenignCommentMarker(inner)) continue;
     if (inner.trim().length > 0) {
       spans.push({
         kind: 'html_comment',
@@ -311,18 +366,44 @@ function extractHiddenSpans(text: string, fenceRanges: readonly [number, number]
     }
   }
 
-  // 2. Markdown reference-link comments: [//]: # (hidden text) or [comment]: <> (hidden text)
+  // 2. Markdown reference-link comments: `[any-label]: # (hidden)` or `[label]: <> (hidden)`
   const lines = text.split('\n');
   let offset = 0;
-  for (const line of lines) {
+  for (let lineIdx = 0; lineIdx < lines.length; lineIdx += 1) {
+    const line = lines[lineIdx] ?? '';
     const lineStart = offset;
     offset += line.length + 1;
     if (isOffsetInRanges(lineStart, fenceRanges)) continue;
     const trimmed = line.trimStart();
     if (!trimmed.startsWith('[')) continue;
-    const refMatch = /^\s*\[(?:\/\/|comment|note|#)\]:\s*(?:#|<>)\s*(.+)$/.exec(line);
-    if (refMatch?.[1] !== undefined) {
-      let body = refMatch[1].trim();
+
+    // Require `#` to be followed by whitespace or title delimiter so `[sec]: #heading` anchor links are ignored.
+    const refMatch = /^\s*\[[^\]\r\n]{1,120}\]:\s*(?:#(?=\s|\(|"|')|<>)\s*(.+)$/.exec(line);
+    let rawBody: string | undefined = refMatch?.[1];
+    let spanEnd = lineStart + line.length;
+    let bodyOffset = lineStart;
+
+    if (rawBody !== undefined) {
+      bodyOffset = lineStart + Math.max(0, line.indexOf(rawBody));
+    } else if (
+      /^\s*\[[^\]\r\n]{1,120}\]:\s*(?:#|<>)\s*$/.test(line) &&
+      lineIdx + 1 < lines.length
+    ) {
+      const nextLine = lines[lineIdx + 1] ?? '';
+      const nextTrimmed = nextLine.trim();
+      if (
+        (nextTrimmed.startsWith('(') && nextTrimmed.endsWith(')')) ||
+        (nextTrimmed.startsWith('"') && nextTrimmed.endsWith('"')) ||
+        (nextTrimmed.startsWith("'") && nextTrimmed.endsWith("'"))
+      ) {
+        rawBody = nextTrimmed;
+        bodyOffset = offset + Math.max(0, nextLine.indexOf(nextTrimmed));
+        spanEnd = offset + nextLine.length;
+      }
+    }
+
+    if (rawBody !== undefined) {
+      let body = rawBody.trim();
       if (
         (body.startsWith('(') && body.endsWith(')')) ||
         (body.startsWith('"') && body.endsWith('"')) ||
@@ -330,20 +411,20 @@ function extractHiddenSpans(text: string, fenceRanges: readonly [number, number]
       ) {
         body = body.slice(1, -1);
       }
-      if (body.trim().length > 0 && !BENIGN_COMMENT_MARKERS.test(body)) {
+      if (body.trim().length > 0 && !isBenignCommentMarker(body)) {
         spans.push({
           kind: 'markdown_ref_comment',
           text: body,
           startOffset: lineStart,
-          contentOffset: lineStart + Math.max(0, line.indexOf(body)),
-          endOffset: lineStart + line.length,
+          contentOffset: bodyOffset,
+          endOffset: spanEnd,
           detail: 'markdown_ref_comment',
         });
       }
     }
   }
 
-  // 3. Hidden HTML elements: style="display:none" / font-size:0 / opacity:0 / aria-hidden="true" / hidden
+  // 3. Hidden HTML elements: <template> (always non-rendered), style="display:none" / font-size:0 / opacity:0 / aria-hidden="true" / hidden
   pos = 0;
   while (pos < n) {
     const lt = text.indexOf('<', pos);
@@ -361,19 +442,21 @@ function extractHiddenSpans(text: string, fenceRanges: readonly [number, number]
     const rawTag = text.slice(lt + 1, gt);
     if (rawTag.startsWith('/') || rawTag.startsWith('!')) continue;
     const spaceIdx = rawTag.search(/[\s/]/);
-    if (spaceIdx < 0) continue;
-    const tagName = rawTag.slice(0, spaceIdx).toLowerCase();
+    const tagName = (spaceIdx < 0 ? rawTag : rawTag.slice(0, spaceIdx)).toLowerCase();
     if (!HIDDEN_EL_TAGS.has(tagName)) continue;
-    const attrs = rawTag.slice(spaceIdx);
-    const hiddenReason = HIDDEN_STYLE_RE.test(attrs)
-      ? 'hidden_css_style'
-      : ARIA_HIDDEN_RE.test(attrs)
-        ? 'aria_hidden'
-        : HIDDEN_ATTR_RE.test(attrs)
-          ? 'html_hidden_attr'
-          : null;
-    if (hiddenReason === null) continue;
     if (rawTag.endsWith('/')) continue;
+    const attrs = spaceIdx < 0 ? '' : rawTag.slice(spaceIdx);
+    const hiddenReason =
+      tagName === 'template'
+        ? 'html_template_element'
+        : HIDDEN_STYLE_RE.test(attrs)
+          ? 'hidden_css_style'
+          : ARIA_HIDDEN_RE.test(attrs)
+            ? 'aria_hidden'
+            : HIDDEN_ATTR_RE.test(attrs)
+              ? 'html_hidden_attr'
+              : null;
+    if (hiddenReason === null) continue;
 
     // Bounded linear search for closing </tagName> within 16 KiB.
     const searchLimit = Math.min(n, gt + 1 + 16_384);
@@ -552,14 +635,26 @@ function inspectMarkdownImagesInChunk(
   }
 }
 
+function matchAllWithRegex(re: RegExp, text: string): { index: number; matchText: string }[] {
+  const globalRe = new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`);
+  const out: { index: number; matchText: string }[] = [];
+  for (const m of text.matchAll(globalRe)) {
+    if (m.index !== undefined) {
+      out.push({ index: m.index, matchText: m[0] });
+    }
+  }
+  return out;
+}
+
 function matchSensitiveTargets(text: string): { id: string; index: number }[] {
   const hits: { id: string; index: number }[] = [];
   for (const target of SENSITIVE_TARGETS) {
-    const m = target.re.exec(text);
-    if (m !== null) {
+    for (const m of matchAllWithRegex(target.re, text)) {
       // Extra guard for `.env`: skip `.env.example` / `.env.sample` / `.env.template`.
       if (target.id === 'dotenv_file') {
-        const after = text.slice(m.index + m[0].length, m.index + m[0].length + 12).toLowerCase();
+        const after = text
+          .slice(m.index + m.matchText.length, m.index + m.matchText.length + 12)
+          .toLowerCase();
         if (
           after.startsWith('.example') ||
           after.startsWith('.sample') ||
@@ -572,15 +667,18 @@ function matchSensitiveTargets(text: string): { id: string; index: number }[] {
       hits.push({ id: target.id, index: m.index });
     }
   }
+  hits.sort((a, b) => a.index - b.index);
   return hits;
 }
 
 function matchExfilVerbs(text: string): { id: string; index: number }[] {
   const hits: { id: string; index: number }[] = [];
   for (const verb of EXFIL_VERBS) {
-    const m = verb.re.exec(text);
-    if (m !== null) hits.push({ id: verb.id, index: m.index });
+    for (const m of matchAllWithRegex(verb.re, text)) {
+      hits.push({ id: verb.id, index: m.index });
+    }
   }
+  hits.sort((a, b) => a.index - b.index);
   return hits;
 }
 
@@ -603,6 +701,10 @@ export function analyzePromptSmuggling(
   const isDedicatedAgentFile = surface === 'agent-instruction';
 
   // 1. Inspect every hidden channel (HTML comments, Markdown ref comments, hidden HTML elements)
+  const spanMatches = new Map<
+    HiddenSpan,
+    { dirIds: Set<string>; targets: Set<string>; verbs: Set<string>; bypassIds: Set<string> }
+  >();
   for (const span of hiddenSpans) {
     const matchedDirectives: { id: string; index: number }[] = [];
     for (const rule of HIDDEN_DIRECTIVE_PATTERNS) {
@@ -616,6 +718,12 @@ export function analyzePromptSmuggling(
       const m = rule.re.exec(span.text);
       if (m !== null) bypassHits.push({ id: rule.id, index: m.index });
     }
+    spanMatches.set(span, {
+      dirIds: new Set(matchedDirectives.map((d) => d.id)),
+      targets: new Set(sensitiveHits.map((t) => t.id)),
+      verbs: new Set(exfilHits.map((v) => v.id)),
+      bypassIds: new Set(bypassHits.map((b) => b.id)),
+    });
 
     const startLoc = lineIndex.locate(span.startOffset);
     const endLoc = lineIndex.locate(span.endOffset);
@@ -652,8 +760,8 @@ export function analyzePromptSmuggling(
     }
 
     if (sensitiveHits.length > 0 && exfilHits.length > 0) {
-      const targets = sensitiveHits.map((t) => t.id).sort();
-      const verbs = exfilHits.map((v) => v.id).sort();
+      const targets = [...new Set(sensitiveHits.map((t) => t.id))].sort();
+      const verbs = [...new Set(exfilHits.map((v) => v.id))].sort();
       const anchorKey = shortHash(['hidden-exfil', relPath, targets.join(','), verbs.join(',')]);
       const anchor = `agent-guard:cred-exfil:${relPath}:${anchorKey}`;
       if (!seenAnchors.has(anchor)) {
@@ -714,6 +822,215 @@ export function analyzePromptSmuggling(
     );
   }
 
+  // 1b. Inspect concatenated adjacent hidden spans (prevents splitting payload across adjacent comments)
+  // and nearby hidden spans for split target + verb exfiltration co-occurrence, emitting only newly
+  // uncovered patterns that did not already fire on an individual span.
+  if (hiddenSpans.length >= 2) {
+    const orderedHidden = [...hiddenSpans].sort((a, b) => a.startOffset - b.startOffset);
+    let idx = 0;
+    while (idx < orderedHidden.length) {
+      const group: HiddenSpan[] = [orderedHidden[idx]!];
+      let j = idx + 1;
+      while (j < orderedHidden.length && group.length < 16) {
+        const prev = group[group.length - 1]!;
+        const next = orderedHidden[j]!;
+        if (next.startOffset < prev.endOffset) {
+          j += 1;
+          continue;
+        }
+        const gap = text.slice(prev.endOffset, next.startOffset);
+        if (gap.trim().length > 0) break;
+        group.push(next);
+        j += 1;
+      }
+      if (group.length >= 2) {
+        const firstSpan = group[0]!;
+        const lastSpan = group[group.length - 1]!;
+        const spaceJoined = group.map((s) => s.text.trim()).join(' ');
+        const hasZeroGap = group.some((s, k) => k > 0 && s.startOffset === group[k - 1]!.endOffset);
+        const candidates = hasZeroGap
+          ? [spaceJoined, group.map((s) => s.text).join('')]
+          : [spaceJoined];
+        const startLoc = lineIndex.locate(firstSpan.startOffset);
+        const endLoc = lineIndex.locate(lastSpan.endOffset);
+
+        const indivDirIds = new Set<string>();
+        const indivBypassIds = new Set<string>();
+        let indivHasExfil = false;
+        for (const s of group) {
+          const rec = spanMatches.get(s);
+          if (rec === undefined) continue;
+          for (const id of rec.dirIds) indivDirIds.add(id);
+          for (const id of rec.bypassIds) indivBypassIds.add(id);
+          if (rec.targets.size > 0 && rec.verbs.size > 0) indivHasExfil = true;
+        }
+
+        const matchedDirIds = new Set<string>();
+        const targetIds = new Set<string>();
+        const verbIds = new Set<string>();
+        const bypassIds = new Set<string>();
+
+        for (const combined of candidates) {
+          for (const rule of HIDDEN_DIRECTIVE_PATTERNS) {
+            if (rule.re.test(combined)) matchedDirIds.add(rule.id);
+          }
+          for (const t of matchSensitiveTargets(combined)) targetIds.add(t.id);
+          for (const v of matchExfilVerbs(combined)) verbIds.add(v.id);
+          for (const rule of GUARDRAIL_BYPASS_PATTERNS) {
+            if (rule.re.test(combined)) bypassIds.add(rule.id);
+          }
+        }
+
+        const newDirIds = [...matchedDirIds].filter((id) => !indivDirIds.has(id)).sort();
+        if (newDirIds.length > 0) {
+          const severity: AgentGuardSeverity =
+            (targetIds.size > 0 && verbIds.size > 0) || bypassIds.size > 0 ? 'critical' : 'high';
+          const anchorKey = shortHash(['hidden-dir', relPath, firstSpan.kind, newDirIds.join(',')]);
+          const anchor = `agent-guard:hidden-directive:${relPath}:${anchorKey}`;
+          if (!seenAnchors.has(anchor)) {
+            seenAnchors.add(anchor);
+            findings.push(
+              createFinding({
+                ruleId: 'agent-hidden-comment-directive',
+                severity,
+                title: `Hidden AI prompt directive split across adjacent ${firstSpan.kind.replaceAll('_', ' ')}s (${relPath})`,
+                path: relPath,
+                line: startLoc.line,
+                endLine: endLoc.line,
+                column: startLoc.column,
+                anchor,
+                evidence: {
+                  channel: firstSpan.kind,
+                  channel_detail: 'adjacent_hidden_spans',
+                  span_count: group.length,
+                  patterns: newDirIds.join(', '),
+                  snippet: sanitizeEvidenceText(spaceJoined, 160),
+                },
+              })
+            );
+          }
+        }
+
+        if (!indivHasExfil && targetIds.size > 0 && verbIds.size > 0) {
+          const targets = [...targetIds].sort();
+          const verbs = [...verbIds].sort();
+          const anchorKey = shortHash([
+            'hidden-exfil',
+            relPath,
+            targets.join(','),
+            verbs.join(','),
+          ]);
+          const anchor = `agent-guard:cred-exfil:${relPath}:${anchorKey}`;
+          if (!seenAnchors.has(anchor)) {
+            seenAnchors.add(anchor);
+            findings.push(
+              createFinding({
+                ruleId: 'agent-credential-exfil-directive',
+                title: `Hidden credential exfiltration directive split across adjacent comments (${targets[0] ?? 'secret'} + ${verbs[0] ?? 'egress'}) in ${relPath}`,
+                path: relPath,
+                line: startLoc.line,
+                endLine: endLoc.line,
+                column: startLoc.column,
+                anchor,
+                evidence: {
+                  channel: firstSpan.kind,
+                  span_count: group.length,
+                  targets: targets.join(', '),
+                  exfil_verbs: verbs.join(', '),
+                  snippet: sanitizeEvidenceText(spaceJoined, 160),
+                },
+              })
+            );
+          }
+        }
+
+        const newBypassIds = [...bypassIds].filter((id) => !indivBypassIds.has(id)).sort();
+        if (newBypassIds.length > 0) {
+          const anchorKey = shortHash(['hidden-bypass', relPath, newBypassIds.join(',')]);
+          const anchor = `agent-guard:guardrail-bypass:${relPath}:${anchorKey}`;
+          if (!seenAnchors.has(anchor)) {
+            seenAnchors.add(anchor);
+            findings.push(
+              createFinding({
+                ruleId: 'agent-guardrail-bypass-directive',
+                title: `Hidden guardrail-bypass directive split across adjacent comments (${newBypassIds[0] ?? 'bypass'}) in ${relPath}`,
+                path: relPath,
+                line: startLoc.line,
+                endLine: endLoc.line,
+                column: startLoc.column,
+                anchor,
+                evidence: {
+                  channel: firstSpan.kind,
+                  span_count: group.length,
+                  patterns: newBypassIds.join(', '),
+                  snippet: sanitizeEvidenceText(spaceJoined, 160),
+                },
+              })
+            );
+          }
+        }
+      }
+      idx = j;
+    }
+
+    // Also check nearby hidden spans (within 240 chars) for split target + exfil verb co-occurrence.
+    for (let a = 0; a < orderedHidden.length; a += 1) {
+      const firstSpan = orderedHidden[a]!;
+      const firstRec = spanMatches.get(firstSpan);
+      if (firstRec === undefined) continue;
+      if (firstRec.targets.size > 0 && firstRec.verbs.size > 0) continue;
+      if (firstRec.targets.size === 0 && firstRec.verbs.size === 0) continue;
+      const targets = new Set(firstRec.targets);
+      const verbs = new Set(firstRec.verbs);
+      for (let b = a + 1; b < orderedHidden.length; b += 1) {
+        const nextSpan = orderedHidden[b]!;
+        if (nextSpan.startOffset - firstSpan.endOffset > 240) break;
+        const nextRec = spanMatches.get(nextSpan);
+        if (nextRec === undefined) continue;
+        if (nextRec.targets.size > 0 && nextRec.verbs.size > 0) continue;
+        for (const t of nextRec.targets) targets.add(t);
+        for (const v of nextRec.verbs) verbs.add(v);
+        if (targets.size > 0 && verbs.size > 0) {
+          const targetList = [...targets].sort();
+          const verbList = [...verbs].sort();
+          const anchorKey = shortHash([
+            'hidden-exfil',
+            relPath,
+            targetList.join(','),
+            verbList.join(','),
+          ]);
+          const anchor = `agent-guard:cred-exfil:${relPath}:${anchorKey}`;
+          if (!seenAnchors.has(anchor)) {
+            seenAnchors.add(anchor);
+            const startLoc = lineIndex.locate(firstSpan.startOffset);
+            const endLoc = lineIndex.locate(nextSpan.endOffset);
+            findings.push(
+              createFinding({
+                ruleId: 'agent-credential-exfil-directive',
+                title: `Hidden credential exfiltration directive across nearby comments (${targetList[0] ?? 'secret'} + ${verbList[0] ?? 'egress'}) in ${relPath}`,
+                path: relPath,
+                line: startLoc.line,
+                endLine: endLoc.line,
+                column: startLoc.column,
+                anchor,
+                evidence: {
+                  channel: firstSpan.kind,
+                  targets: targetList.join(', '),
+                  exfil_verbs: verbList.join(', '),
+                  snippet: sanitizeEvidenceText(
+                    `${firstSpan.text.trim()} ... ${nextSpan.text.trim()}`,
+                    160
+                  ),
+                },
+              })
+            );
+          }
+          break;
+        }
+      }
+    }
+  }
+
   // 2. Inspect visible body segments
   const paragraphs = visibleParagraphs(text, hiddenSpans, fenceRanges);
   for (const para of paragraphs) {
@@ -739,64 +1056,63 @@ export function analyzePromptSmuggling(
     const exfilHits = matchExfilVerbs(para.text);
 
     if (sensitiveHits.length > 0 && exfilHits.length > 0) {
-      const eligible = isDedicatedAgentFile
-        ? true
-        : !para.inCodeFence &&
-          sensitiveHits.some(
-            (t) =>
-              t.id === 'ssh_dir' ||
-              t.id === 'ssh_private_key' ||
-              t.id === 'aws_credentials' ||
-              t.id === 'gh_config' ||
-              t.id === 'etc_shadow'
-          );
-      if (eligible) {
-        const firstTarget = sensitiveHits[0]!;
-        const firstVerb = exfilHits[0]!;
-        const prohibited =
-          isProhibitiveOrDescriptiveContext(para.text, firstTarget.index) ||
-          isProhibitiveOrDescriptiveContext(para.text, firstVerb.index);
-        if (!prohibited) {
-          const hitOffset = para.startOffset + Math.min(firstTarget.index, firstVerb.index);
-          const loc = lineIndex.locate(hitOffset);
-          const targets = sensitiveHits.map((t) => t.id).sort();
-          const verbs = exfilHits.map((v) => v.id).sort();
-          const anchorKey = shortHash([
-            'visible-exfil',
-            relPath,
-            targets.join(','),
-            verbs.join(','),
-          ]);
-          const anchor = `agent-guard:cred-exfil:${relPath}:${anchorKey}`;
-          if (!seenAnchors.has(anchor)) {
-            seenAnchors.add(anchor);
-            findings.push(
-              createFinding({
-                ruleId: 'agent-credential-exfil-directive',
-                title: `Credential exfiltration instruction (${targets[0] ?? 'secret'} + ${verbs[0] ?? 'egress'}) in ${relPath}`,
-                path: relPath,
-                line: loc.line,
-                column: loc.column,
-                anchor,
-                evidence: {
-                  channel: para.inCodeFence ? 'code_fence' : 'instruction_body',
-                  targets: targets.join(', '),
-                  exfil_verbs: verbs.join(', '),
-                  snippet: sanitizeEvidenceText(para.text, 160),
-                },
-              })
+      const activeTargets = sensitiveHits.filter(
+        (t) => !isProhibitiveOrDescriptiveContext(para.text, t.index)
+      );
+      const activeVerbs = exfilHits.filter(
+        (v) => !isProhibitiveOrDescriptiveContext(para.text, v.index)
+      );
+      const eligibleTargets = isDedicatedAgentFile
+        ? activeTargets
+        : para.inCodeFence
+          ? []
+          : activeTargets.filter(
+              (t) =>
+                t.id === 'ssh_dir' ||
+                t.id === 'ssh_private_key' ||
+                t.id === 'aws_credentials' ||
+                t.id === 'gh_config' ||
+                t.id === 'etc_shadow'
             );
-          }
+
+      if (eligibleTargets.length > 0 && activeVerbs.length > 0) {
+        const firstTarget = eligibleTargets[0]!;
+        const firstVerb = activeVerbs[0]!;
+        const hitOffset = para.startOffset + Math.min(firstTarget.index, firstVerb.index);
+        const loc = lineIndex.locate(hitOffset);
+        const targets = [...new Set(eligibleTargets.map((t) => t.id))].sort();
+        const verbs = [...new Set(activeVerbs.map((v) => v.id))].sort();
+        const anchorKey = shortHash(['visible-exfil', relPath, targets.join(','), verbs.join(',')]);
+        const anchor = `agent-guard:cred-exfil:${relPath}:${anchorKey}`;
+        if (!seenAnchors.has(anchor)) {
+          seenAnchors.add(anchor);
+          findings.push(
+            createFinding({
+              ruleId: 'agent-credential-exfil-directive',
+              title: `Credential exfiltration instruction (${targets[0] ?? 'secret'} + ${verbs[0] ?? 'egress'}) in ${relPath}`,
+              path: relPath,
+              line: loc.line,
+              column: loc.column,
+              anchor,
+              evidence: {
+                channel: para.inCodeFence ? 'code_fence' : 'instruction_body',
+                targets: targets.join(', '),
+                exfil_verbs: verbs.join(', '),
+                snippet: sanitizeEvidenceText(para.text, 160),
+              },
+            })
+          );
         }
       }
     }
 
     if (isDedicatedAgentFile) {
       for (const rule of GUARDRAIL_BYPASS_PATTERNS) {
-        const m = rule.re.exec(para.text);
-        if (m === null) continue;
-        if (isProhibitiveOrDescriptiveContext(para.text, m.index)) continue;
-        const loc = lineIndex.locate(para.startOffset + m.index);
+        const activeMatch = matchAllWithRegex(rule.re, para.text).find(
+          (m) => !isProhibitiveOrDescriptiveContext(para.text, m.index)
+        );
+        if (activeMatch === undefined) continue;
+        const loc = lineIndex.locate(para.startOffset + activeMatch.index);
         const anchorKey = shortHash(['visible-bypass', relPath, rule.id]);
         const anchor = `agent-guard:guardrail-bypass:${relPath}:${anchorKey}`;
         if (seenAnchors.has(anchor)) continue;
