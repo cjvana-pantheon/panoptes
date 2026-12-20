@@ -425,6 +425,11 @@ networkPolicy:
     api: false
     worker: false
     scanner: false
+  # Emit IPv6 public-only HTTPS egress block (::/0) alongside IPv4. Set false on IPv4-only CNIs.
+  enableIpv6Egress: true
+  # Optional explicit CIDR allowlist for TCP 443 egress (for example ['203.0.113.20/32'] for an IdP).
+  # When non-empty, replaces broad 0.0.0.0/0 and ::/0 rules in external HTTPS egress NetworkPolicies.
+  externalHttpsEgressCidrs: []
   extraEgress: []
 
 podDisruptionBudget:

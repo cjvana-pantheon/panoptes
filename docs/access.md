@@ -98,8 +98,8 @@ A teammate can copy a one-sentence request on the sign-in screen. It contains no
 1. In **Team access**, search **Name or email** first. Addresses are unique regardless of capitalization. Use **Clear** to remove a previous search.
 2. Choose **Add person**. Enter **Full name** and **Email address**, check **Role** and choose **Create account**. The desk sends no email.
 3. Find the new account. Select **Create sign-in link**, verify the recipient, then choose **Confirm** and **Copy link**. Share it privately with that person and clear the clipboard. Closing the dialog removes this copy.
-4. The link works once for 15 minutes. Creating a new link invalidates earlier unused links for that account. A browser session lasts 12 hours unless ended sooner. **Sign out** ends the current session. When a session ends, the desk returns to the top of **Sign in**. Press Tab to reach **Copy access request**.
-5. Once signed in on a standalone or OIDC installation (when `PANOPTES_LOCAL_AUTH_ENABLED` is not `false` and no external access gateway is active), a user can set or rotate a local password (12 to 128 characters, scrypt-hashed) and register up to 10 discoverable WebAuthn passkeys (ES256, EdDSA, or RS256) through the `/api/v1/account/security`, `/api/v1/account/password`, and `/api/v1/account/passkeys/*` endpoints. An administrator can clear a teammate's local password or passkeys and revoke their sessions with `accounts.reset_credentials`. Local password and passkey endpoints are strictly disabled (`403`) whenever any external access gateway is configured.
+4. The link works once for 15 minutes. Creating a new link invalidates earlier unused links for that account. A browser session lasts 12 hours unless ended sooner. **Sign out** ends the current session. When a session ends, the desk returns to the top of **Sign in**. Press Tab to reach the first interactive sign-in control (`Email` when local authentication is enabled, or **Copy access request** when local authentication is disabled).
+5. Once signed in on a standalone or OIDC installation (when `PANOPTES_LOCAL_AUTH_ENABLED` is not `false` and no external access gateway is active), every user (administrator or member) can open **Account menu -> Account security** to set, rotate, or remove a local password (12 to 128 characters, scrypt-hashed) and register or delete up to 10 discoverable WebAuthn passkeys (ES256, EdDSA, or RS256) backed by `/api/v1/account/security`, `/api/v1/account/password`, and `/api/v1/account/passkeys/*`. On **Team access** (`/people`), an administrator can select **Reset credentials** on any active teammate to clear their local password and/or passkeys and revoke their sessions (`accounts.reset_credentials`). Local password and passkey UI controls and endpoints are hidden and disabled (`403`) whenever any external access gateway is configured.
 
 If copying fails, allow clipboard access on a secure origin or localhost. For a lost or expired link, issue a new one. Check that the recipient can reach the installation at the link's address. A loopback address points to the recipient's own computer. For the first administrator, follow [Sign in and add people](setup.md#sign-in-and-add-people).
 
@@ -109,12 +109,13 @@ On a shared desk behind an external access gateway, each change below invalidate
 
 Another administrator manages your row. Before changing another person's access, check **Sessions** and **Tokens** and identify jobs that rely on those tokens. These counts include current sessions and unexpired, unrevoked tokens.
 
-| Action                                    | What changes                                                                       |
-| ----------------------------------------- | ---------------------------------------------------------------------------------- |
-| **Make administrator** or **Make member** | Changes the role. Issue a fresh link for the new role.                             |
-| **Revoke sessions and tokens**            | Keeps the role and account active. Issue a new link when the person should return. |
-| **Suspend access**                        | Blocks sign-in and preserves the role for possible restoration.                    |
-| **Restore access**                        | Reactivates the previous role. Issue a new sign-in link.                           |
+| Action                                    | What changes                                                                                        |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| **Make administrator** or **Make member** | Changes the role. Issue a fresh link for the new role.                                              |
+| **Reset credentials**                     | Clears selected local password and/or registered passkeys and revokes active sessions (local/OIDC). |
+| **Revoke sessions and tokens**            | Keeps the role and account active. Issue a new link when the person should return.                  |
+| **Suspend access**                        | Blocks sign-in and preserves the role for possible restoration.                                     |
+| **Restore access**                        | Reactivates the previous role. Issue a new sign-in link.                                            |
 
 Each action in this table ends the person's sessions, invalidates unused sign-in links and revokes their API tokens. It also pauses drafts and clears the desk's runner pairing. Restoring access cannot revive those credentials. Replace affected job tokens and have the person review [their draft connection](investigations.md) separately. Desk access changes do not sign a person out of their external accounts.
 

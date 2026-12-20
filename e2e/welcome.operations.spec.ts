@@ -186,9 +186,10 @@ test('return to the start of sign-in after expiry below the fold', async ({ page
   await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeInViewport();
   await expect(page.locator('.welcome-header img')).toBeInViewport();
   await expect.poll(() => page.evaluate(() => scrollY)).toBe(0);
+  await expect(page.getByLabel('Email', { exact: true })).toBeVisible();
   await expect(page.getByRole('main')).toBeFocused();
   await page.keyboard.press('Tab');
-  await expect(page.getByRole('button', { name: 'Copy access request' })).toBeFocused();
+  await expect(page.getByLabel('Email', { exact: true })).toBeFocused();
   await page.reload();
   await expect(page.getByRole('alert')).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeInViewport();
@@ -213,10 +214,11 @@ test('sign out from a scrolled list and request access from the start of the pag
   await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeInViewport();
   await expect(page.locator('.welcome-header img')).toBeInViewport({ ratio: 1 });
   await expect(page.getByRole('alert')).toHaveCount(0);
+  await expect(page.getByLabel('Email', { exact: true })).toBeVisible();
   await expect(page.getByRole('main')).toBeFocused();
   await expect.poll(() => page.evaluate(() => scrollY)).toBe(0);
   await page.keyboard.press('Tab');
-  await expect(page.getByRole('button', { name: 'Copy access request' })).toBeFocused();
+  await expect(page.getByLabel('Email', { exact: true })).toBeFocused();
   await page.goto(desk.origin + '/events');
   await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible();
   await expect(page).toHaveURL(desk.origin + '/signin');

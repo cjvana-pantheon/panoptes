@@ -20,11 +20,13 @@ import {
   SidebarSimple,
   List,
   MagnifyingGlass,
+  ShieldCheck,
   SignOut,
   X,
 } from '@phosphor-icons/react';
 import { flushSync } from 'react-dom';
 import { createApi, errorCodeOf, type Account } from './api.js';
+import { fetchAuthMethods } from './auth-api.js';
 import { localMetrics } from './analytics.js';
 import { createUsage, UsageScreen, UsageSharing, type Usage } from './usage.js';
 import { navigate, usePathname } from './navigation.js';
@@ -52,6 +54,7 @@ import { AppContext, Button, Dialog, Link, PlaceContext, useApp } from './ui.js'
 import { PanoptesMark, customInstanceTag, getInstanceName } from './brand-mark.js';
 import { InboxLink } from './screens/inbox-link.js';
 import { SpendMeter } from './screens/spend-meter.js';
+import { AccountSecurityDialog } from './screens/account-security.js';
 import {
   accessCopy,
   AccessProblemScreen,
@@ -494,9 +497,23 @@ function Shell({
   const [refreshTick, setRefreshTick] = useState(0);
   const [shellNotice, setShellNotice] = useState('');
   const [menuOpen, setMenuOpen] = useState(false);
-  const [profile, setProfile] = useState<'account' | 'sharing' | null>(null);
+  const [profile, setProfile] = useState<'account' | 'sharing' | 'security' | null>(null);
+  const [localAuthEnabled, setLocalAuthEnabled] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (cloudflareAccess) {
+      setLocalAuthEnabled(false);
+      return;
+    }
+    const controller = new AbortController();
+    void fetchAuthMethods(controller.signal).then((methods) => {
+      if (!controller.signal.aborted) {
+        setLocalAuthEnabled(!methods.gateway && (methods.password || methods.passkey));
+      }
+    });
+    return () => controller.abort();
+  }, [cloudflareAccess]);
   // A failed sign-out can resume only while the same signed-in shell survives.
   useLayoutEffect(() => {
     if (!busy && !held) usage.start();
@@ -779,6 +796,19 @@ function Shell({
             My draft usage
             <CaretRight className="ml-auto shrink-0 text-muted" size={14} aria-hidden="true" />
           </Link>
+          {!cloudflareAccess && localAuthEnabled ? (
+            <button
+              type="button"
+              aria-haspopup="dialog"
+              className={accountAction}
+              disabled={busy}
+              onClick={() => setProfile('security')}
+            >
+              <ShieldCheck size={18} className="shrink-0 text-muted" aria-hidden="true" />
+              Account security
+              <CaretRight className="ml-auto shrink-0 text-muted" size={14} aria-hidden="true" />
+            </button>
+          ) : null}
           <button
             type="button"
             aria-haspopup="dialog"
@@ -823,6 +853,9 @@ function Shell({
         })()}
       </Dialog>
       <UsageSharing usage={usage} open={profile === 'sharing'} onClose={() => setProfile(null)} />
+      {!cloudflareAccess && localAuthEnabled ? (
+        <AccountSecurityDialog open={profile === 'security'} onClose={() => setProfile(null)} />
+      ) : null}
     </div>
   );
 }
@@ -956,7 +989,19 @@ export function App({
         </Button>
       </main>
     );
-  if (!session) return <SigninScreen reason={reason} analytics={analytics} />;
+  if (!session)
+    return (
+      <SigninScreen
+        reason={reason}
+        analytics={analytics}
+        onSignedIn={(signedInAccount) => {
+          accountChanged();
+          setReason(null);
+          setSession(signedInAccount);
+          if (window.location.pathname === '/signin') navigate('/', { replace: true });
+        }}
+      />
+    );
   const route = resolveRoute(pathname, session.role === 'admin');
   const leave = async () => {
     if (cloudflareAccess) {

@@ -12,6 +12,7 @@ import { useListState } from './workflow-ui.js';
 import { alertHistory, alertSelection } from './dependabot-schema.js';
 import { DependabotAlerts, useSavedAlerts } from './dependabot.js';
 import { AlertSinksPanel } from './alert-sinks-panel.js';
+import { OidcSettingsPanel } from './oidc-settings-panel.js';
 import { StatusPill } from './parity-ui.js';
 import './parity.css';
 import './parity-v2.css';
@@ -539,6 +540,7 @@ export function ProvidersScreen(): ReactNode {
         </details>
       </section>
       <AlertSinksPanel />
+      <OidcSettingsPanel />
       <section aria-labelledby="application-activity" className="flex flex-col gap-2">
         <h2 id="application-activity" className="text-base font-semibold">
           Application events

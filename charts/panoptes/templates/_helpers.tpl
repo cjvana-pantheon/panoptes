@@ -205,12 +205,19 @@ false
 
 {{/*
 Shared public-only HTTPS (TCP 443) IPv4 and IPv6 egress blocks excluding private, CGNAT, loopback, and metadata ranges.
+When networkPolicy.externalHttpsEgressCidrs is non-empty, emits explicit ipBlock rules instead of broad 0.0.0.0/0 and ::/0.
 */}}
 {{- define "panoptes.externalHttpsEgressRules" -}}
 - ports:
     - protocol: TCP
       port: 443
   to:
+{{- if .Values.networkPolicy.externalHttpsEgressCidrs }}
+{{- range .Values.networkPolicy.externalHttpsEgressCidrs }}
+    - ipBlock:
+        cidr: {{ . | quote }}
+{{- end }}
+{{- else }}
     - ipBlock:
         cidr: 0.0.0.0/0
         except:
@@ -220,13 +227,15 @@ Shared public-only HTTPS (TCP 443) IPv4 and IPv6 egress blocks excluding private
           - 169.254.0.0/16
           - 172.16.0.0/12
           - 192.168.0.0/16
+{{- if .Values.networkPolicy.enableIpv6Egress }}
     - ipBlock:
         cidr: ::/0
         except:
           - ::1/128
           - fc00::/7
           - fe80::/10
-          - ::ffff:0:0/96
           - 64:ff9b::/96
           - 100::/64
+{{- end }}
+{{- end }}
 {{- end }}

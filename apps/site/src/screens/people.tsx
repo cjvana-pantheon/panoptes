@@ -16,6 +16,12 @@ const item = accountSchema.extend({
 });
 const people = z.object({ items: z.array(item), more: z.boolean() });
 const link = z.object({ signin_token: z.string(), expires_at: z.iso.datetime() });
+const resetCredentialsResult = z.object({
+  account_id: z.string(),
+  password_cleared: z.boolean(),
+  passkeys_cleared: z.int().min(0),
+  sessions_revoked: z.int().min(0),
+});
 type Person = z.infer<typeof item>;
 const labels = {
   suspend: 'Suspend access',
@@ -23,6 +29,7 @@ const labels = {
   admin: 'Make administrator',
   member: 'Make member',
   revoke: 'Revoke sessions and tokens',
+  reset: 'Reset credentials',
   link: 'Create sign-in link',
 };
 type Action = keyof typeof labels;
@@ -31,6 +38,8 @@ type Plan = { person: Person; action: Action };
 function changeNotice(action: Action, cloudflareAccess: boolean, gatewayName: string) {
   if (action === 'link')
     return 'This invalidates earlier unused links. The new link grants access to this account for one sign-in within 15 minutes.';
+  if (action === 'reset')
+    return 'Selected local credentials will be cleared immediately and all active sessions for this account will be revoked. You cannot undo this action.';
   if (action === 'restore')
     return cloudflareAccess
       ? `This restores the previous role. The person must sign in again through ${gatewayName}.`
@@ -58,6 +67,8 @@ export function PeopleScreen() {
   const [notice, setNotice] = useState('');
   const [issued, setIssued] = useState<z.infer<typeof link> | null>(null);
   const [copied, setCopied] = useState(false);
+  const [clearPassword, setClearPassword] = useState(true);
+  const [clearPasskeys, setClearPasskeys] = useState(true);
   const close = () => {
     if (!busy) {
       setAdding(false);
@@ -65,6 +76,8 @@ export function PeopleScreen() {
       setProblem('');
       setIssued(null);
       setCopied(false);
+      setClearPassword(true);
+      setClearPasskeys(true);
     }
   };
   const applySearch = (value: string) => {
@@ -120,6 +133,34 @@ export function PeopleScreen() {
     try {
       if (action === 'link') {
         setIssued(await api.call('accounts.create_signin_link', { account_id: person.id }, link));
+      } else if (action === 'reset') {
+        if (!clearPassword && !clearPasskeys) {
+          setProblem('Select local password, registered passkeys, or both.');
+          return;
+        }
+        const cleared = await api.call(
+          'accounts.reset_credentials',
+          {
+            account_id: person.id,
+            clear_password: clearPassword,
+            clear_passkeys: clearPasskeys,
+          },
+          resetCredentialsResult
+        );
+        setPlan(null);
+        const parts: string[] = [];
+        if (cleared.password_cleared) parts.push('local password cleared');
+        if (cleared.passkeys_cleared > 0) {
+          parts.push(
+            `${cleared.passkeys_cleared} ${cleared.passkeys_cleared === 1 ? 'passkey' : 'passkeys'} removed`
+          );
+        }
+        const summary =
+          parts.length > 0 ? parts.join(', ') : 'no stored local password or passkeys found';
+        setNotice(
+          `Reset credentials for ${person.display_name}: ${summary}. Sessions revoked: ${cleared.sessions_revoked}.`
+        );
+        reload();
       } else {
         await api.call(
           'people.update',
@@ -260,7 +301,10 @@ export function PeopleScreen() {
                 const actions: Action[] = person.disabled_at
                   ? ['restore']
                   : [person.role === 'admin' ? 'member' : 'admin', 'revoke', 'suspend'];
-                if (!cloudflareAccess && !person.disabled_at) actions.unshift('link');
+                if (!cloudflareAccess && !person.disabled_at) {
+                  actions.unshift('link');
+                  actions.splice(3, 0, 'reset');
+                }
                 return (
                   <li
                     key={person.id}
@@ -292,6 +336,9 @@ export function PeopleScreen() {
                             aria-label={`${labels[action]} for ${person.display_name}`}
                             onClick={() => {
                               setNotice('');
+                              setProblem('');
+                              setClearPassword(true);
+                              setClearPasskeys(true);
                               setPlan({ person, action });
                             }}
                           >
@@ -389,6 +436,35 @@ export function PeopleScreen() {
                   '. Closing this dialog removes your copy here.'
                 : changeNotice(plan.action, cloudflareAccess, gatewayName)}
             </p>
+            {plan.action === 'reset' ? (
+              <fieldset className="flex flex-col gap-2 rounded-[var(--radius-control)] border border-line bg-sunken p-3">
+                <legend className="text-xs font-semibold text-ink">Credentials to clear</legend>
+                <label className="inline-flex min-h-9 cursor-pointer items-center gap-2 text-sm text-ink">
+                  <input
+                    type="checkbox"
+                    checked={clearPassword}
+                    disabled={busy}
+                    onChange={(e) => {
+                      setClearPassword(e.target.checked);
+                      if (problem) setProblem('');
+                    }}
+                  />
+                  <span>Clear local password</span>
+                </label>
+                <label className="inline-flex min-h-9 cursor-pointer items-center gap-2 text-sm text-ink">
+                  <input
+                    type="checkbox"
+                    checked={clearPasskeys}
+                    disabled={busy}
+                    onChange={(e) => {
+                      setClearPasskeys(e.target.checked);
+                      if (problem) setProblem('');
+                    }}
+                  />
+                  <span>Clear registered passkeys</span>
+                </label>
+              </fieldset>
+            ) : null}
             {problem ? (
               <p role="alert" className="text-sm text-danger">
                 {problem}
@@ -419,7 +495,9 @@ export function PeopleScreen() {
                   busy={busy}
                   busyLabel="Updating..."
                   onClick={() => void confirm()}
-                  variant={['suspend', 'revoke'].includes(plan.action) ? 'danger' : 'primary'}
+                  variant={
+                    ['suspend', 'revoke', 'reset'].includes(plan.action) ? 'danger' : 'primary'
+                  }
                 >
                   {labels[plan.action]}
                 </Button>

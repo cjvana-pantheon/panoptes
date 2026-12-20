@@ -77,8 +77,8 @@ describe('Panoptes Kubernetes Helm chart', () => {
       apiVersion: z.literal('v2'),
       name: z.literal('panoptes'),
       type: z.literal('application'),
-      version: z.literal('1.1.2'),
-      appVersion: z.literal('1.1.2'),
+      version: z.literal('1.2.0'),
+      appVersion: z.literal('1.2.0'),
       kubeVersion: z.string().min(1),
       home: z.literal('https://github.com/eventools-io/panoptes'),
       sources: z.array(z.literal('https://github.com/eventools-io/panoptes')).min(1),
@@ -197,6 +197,8 @@ describe('Panoptes Kubernetes Helm chart', () => {
           worker: z.literal(false),
           scanner: z.literal(false),
         }),
+        enableIpv6Egress: z.literal(true),
+        externalHttpsEgressCidrs: z.array(z.string()).max(0),
       }),
       config: z.object({
         publicUrl: z.string().min(1),
@@ -336,6 +338,9 @@ describe('Panoptes Kubernetes Helm chart', () => {
     expect(helpers).toContain('::/0');
     expect(helpers).toContain('fc00::/7');
     expect(helpers).toContain('fe80::/10');
+    expect(helpers).toContain('enableIpv6Egress');
+    expect(helpers).toContain('externalHttpsEgressCidrs');
+    expect(helpers).not.toContain('::ffff:0:0/96');
 
     const notes = readChart('templates/NOTES.txt');
     expect(notes).toContain('Host: 127.0.0.1:58080');
@@ -518,7 +523,47 @@ describe('Panoptes Kubernetes Helm chart', () => {
     expect(apiEgressPolicy).toBeDefined();
     const ipBlocks = apiEgressPolicy?.spec.egress[0]?.to.map((entry) => entry.ipBlock) ?? [];
     expect(ipBlocks.find((b) => b.cidr === '0.0.0.0/0')?.except).toContain('100.64.0.0/10');
-    expect(ipBlocks.find((b) => b.cidr === '::/0')?.except).toContain('fe80::/10');
+    const ipv6Block = ipBlocks.find((b) => b.cidr === '::/0');
+    expect(ipv6Block?.except).toContain('fe80::/10');
+    expect(ipv6Block?.except).not.toContain('::ffff:0:0/96');
+
+    // Verify enableIpv6Egress=false omits the ::/0 block for IPv4-only CNIs.
+    const ipv4OnlyDocs = renderHelm([
+      '--set',
+      'database.existingSecret=panoptes-db-secret',
+      '--set',
+      'networkPolicy.allowExternalHttpsEgress.api=true',
+      '--set',
+      'networkPolicy.enableIpv6Egress=false',
+    ]);
+    const ipv4OnlyPolicy = ipv4OnlyDocs.find(
+      (doc) =>
+        doc.kind === 'NetworkPolicy' &&
+        String((doc.metadata as { name?: string })?.name).endsWith('-api-https-egress')
+    ) as {
+      spec: { egress: Array<{ to: Array<{ ipBlock: { cidr: string; except?: string[] } }> }> };
+    };
+    const ipv4OnlyBlocks = ipv4OnlyPolicy.spec.egress[0]?.to.map((entry) => entry.ipBlock) ?? [];
+    expect(ipv4OnlyBlocks.map((b) => b.cidr)).toEqual(['0.0.0.0/0']);
+
+    // Verify externalHttpsEgressCidrs pins TCP 443 egress strictly to operator-supplied CIDRs.
+    const pinnedCidrDocs = renderHelm([
+      '--set',
+      'database.existingSecret=panoptes-db-secret',
+      '--set',
+      'networkPolicy.allowExternalHttpsEgress.api=true',
+      '--set',
+      'networkPolicy.externalHttpsEgressCidrs={203.0.113.20/32}',
+    ]);
+    const pinnedCidrPolicy = pinnedCidrDocs.find(
+      (doc) =>
+        doc.kind === 'NetworkPolicy' &&
+        String((doc.metadata as { name?: string })?.name).endsWith('-api-https-egress')
+    ) as {
+      spec: { egress: Array<{ to: Array<{ ipBlock: { cidr: string; except?: string[] } }> }> };
+    };
+    const pinnedBlocks = pinnedCidrPolicy.spec.egress[0]?.to.map((entry) => entry.ipBlock) ?? [];
+    expect(pinnedBlocks).toEqual([{ cidr: '203.0.113.20/32' }]);
 
     // Verify API probes, rendered image tags matching Chart.appVersion, OIDC secret mode 0440 (288), and MCP port.
     const apiDeploy = docs.find(
