@@ -53,7 +53,7 @@ Trace any browser, REST, or MCP call through these exact layers:
    - Honors optional `AbortSignal` on read operations via `assertActive()` between count and detail queries without cancelling committed writes.
    - Validates output against the output schema so accidental column leaks fail closed before serialization.
    - Records an audit entry for writes and failed authorization attempts.
-4. **Error contract (`packages/core/src/errors.ts`):** Maps domain failures deterministically to `invalid_input` (400), `unauthenticated` (401), `forbidden` (403), `not_found` (404), `conflict` (409), `rate_limited` (429), and `internal` (500) without echoing secrets or stack traces.
+4. **Error contract (`packages/core/src/errors.ts`, `apps/api/src/error-tag.ts`):** Maps domain failures deterministically to `invalid_input` (400), `unauthenticated` (401), `forbidden` (403), `not_found` (404), `conflict` (409), `rate_limited` (429), and `internal` (500) without echoing secrets or stack traces. Process startup and migration entrypoints (`apps/api/src/main.ts`, `migrate-main.ts`) log secret-safe diagnostics via `formatDiagnostic()` using only allowlisted static configuration/migration reasons, Node/TLS codes, and validated 5-character PostgreSQL SQLSTATEs.
 
 ## Background job and scan lifecycles
 

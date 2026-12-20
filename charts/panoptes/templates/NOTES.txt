@@ -1,32 +1,52 @@
 Panoptes {{ .Chart.AppVersion }} has been deployed into namespace "{{ .Release.Namespace }}".
 
-1. Check rollout and readiness:
+1. Database credentials expected by this release:
+{{- if .Values.postgresql.enabled }}
+   Built-in PostgreSQL 17 StatefulSet enabled ({{ include "panoptes.fullname" . }}-postgresql:5432/{{ .Values.postgresql.database }}).
+   Expected Secret: "{{ include "panoptes.postgresqlSecretName" . }}"
+   Required keys:   {{ .Values.postgresql.postgresPasswordKey }}, {{ .Values.postgresql.appDbPasswordKey }}
+   Passwords must use URL-safe characters [a-zA-Z0-9._~-] (16-128 chars, e.g. openssl rand -hex 24).
+{{- else }}
+   External PostgreSQL 17 configured (port {{ .Values.database.port }}).
+   Expected Secret: "{{ include "panoptes.databaseSecretName" . }}"
+   Required keys:   {{ .Values.database.ownerDatabaseUrlKey }}, {{ .Values.database.appDbPasswordKey }}, {{ .Values.database.appDatabaseUrlKey }}
+{{- end }}
 
+2. Check rollout and readiness:
+{{- if .Values.postgresql.enabled }}
+
+   kubectl -n {{ .Release.Namespace }} rollout status statefulset/{{ include "panoptes.fullname" . }}-postgresql
+{{- end }}
    kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ include "panoptes.fullname" . }}-api
    kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ include "panoptes.fullname" . }}-worker
 {{- if .Values.scanner.enabled }}
    kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ include "panoptes.fullname" . }}-scanner
 {{- end }}
 
-2. Verify API health (/healthz):
-{{- if .Values.ingress.enabled }}
-{{- range .Values.ingress.hosts }}
-   curl -fsSL https://{{ .host }}/healthz
-{{- end }}
-{{- else }}
+3. Verify API health (/healthz):
+   Note: /healthz requires a loopback Host header and zero proxy-forwarded headers, so check it over port-forward:
+
    kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "panoptes.fullname" . }} 58080:{{ .Values.service.port }}
-   curl -fsSL http://127.0.0.1:58080/healthz
+   curl -fsSL -H "Host: 127.0.0.1:58080" http://127.0.0.1:58080/healthz
+{{- if .Values.ingress.enabled }}
+
+   Web console Ingress URL(s):
+{{- range .Values.ingress.hosts }}
+   https://{{ .host }}/
+{{- end }}
 {{- end }}
 {{- if or .Values.service.mcp.enabled .Values.api.mcpPort.enabled }}
 
-3. Cluster-internal bearer API and Streamable HTTP MCP Service:
+4. Cluster-internal bearer API and Streamable HTTP MCP Service:
 
    http://{{ include "panoptes.fullname" . }}-mcp.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.mcp.port }}/mcp
 {{- end }}
 
-4. Security posture reminder:
-   - All workloads run as non-root UID 1000 with readOnlyRootFilesystem, seccomp RuntimeDefault,
+5. Security and egress posture reminder:
+   - All Panoptes workloads run as non-root UID 1000 with readOnlyRootFilesystem, seccomp RuntimeDefault,
      capabilities dropped (ALL), and automountServiceAccountToken disabled.
    - All scanner engines, cloud collectors, and optional LLM providers start off by default.
+   - Default-deny NetworkPolicies block outbound HTTPS by default. When enabling scanners, cloud/SCM collectors,
+     webhooks, or LLM providers, set networkPolicy.allowExternalHttpsEgress.{api,worker,scanner}=true as needed.
    - Verify container provenance before upgrading:
      gh attestation verify oci://{{ include "panoptes.deskImage" . }} --owner eventools-io

@@ -13,6 +13,7 @@ All SQL migrations live in `packages/db/migrations/` and are executed by `migrat
 3. **Single-transaction upgrade:** All pending migrations execute inside one PostgreSQL transaction. A failure rolls back the entire upgrade cleanly without leaving partial schema drift.
 4. **Zero caller SQL:** Only packaged migration files from `MIGRATIONS_DIR` are executed via `tx.unsafe(step.sql).simple()`. Never interpolate runtime variables or user data into migrations.
 5. **Pure ASCII SQL:** Keep comments, identifiers, and check constraints strictly ASCII-only and free of proprietary or hardcoded org seed data (for example, `desktop_release_feeds` starts empty by default in OSS).
+6. **Startup retry and secret-safe diagnostics (`apps/api/src/migrate-runner.ts`, `error-tag.ts`):** `migrate-main.ts` supports optional `PANOPTES_MIGRATE_WAIT_SECONDS` (`0` to `300`, default `0`) to retry transient connection/startup errors (`ECONNREFUSED`, `EAI_AGAIN`, `ENOTFOUND`, `ETIMEDOUT`, `ECONNRESET`, SQLSTATE `57P03`) every 2 seconds while failing immediately on auth, privilege, TLS, or password errors, and logs only allowlisted static reasons, Node/TLS codes, and 5-character PostgreSQL SQLSTATEs (never DSNs, passwords, or SQL).
 
 ## Least-privilege database roles
 

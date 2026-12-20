@@ -1,33 +1,115 @@
 # Kubernetes deployment with Helm
 
-Use the hardened Helm chart in [charts/panoptes](../charts/panoptes/Chart.yaml) to deploy **Panoptes** onto Kubernetes 1.28 or later with a managed PostgreSQL 17 database. All workloads run as non-root UID `1000` with read-only root filesystems, `RuntimeDefault` seccomp profiles, dropped Linux capabilities (`ALL`), disabled ServiceAccount token automounting, and default-deny NetworkPolicies.
+Use the hardened Helm chart in [charts/panoptes](../charts/panoptes/Chart.yaml) (or the published OCI chart at `oci://ghcr.io/eventools-io/charts/panoptes`) to deploy **Panoptes** onto Kubernetes 1.28 or later. Every Panoptes workload runs as non-root UID `1000` with read-only root filesystems, `RuntimeDefault` seccomp profiles, dropped Linux capabilities (`ALL`), disabled ServiceAccount token automounting, and default-deny NetworkPolicies.
+
+You can deploy using either of two paths:
+
+- **Path A (Fastest / single-cluster):** Enable the chart's built-in hardened PostgreSQL 17 StatefulSet (`postgresql.enabled=true`) with a two-key Kubernetes Secret.
+- **Path B (Production / external PostgreSQL):** Connect to a managed or operator-run PostgreSQL 17 database (CloudNativePG, AWS RDS, or Google Cloud SQL).
 
 ## Prerequisites
 
 - Kubernetes `>= 1.28` with a CNI that enforces `networking.k8s.io/v1` `NetworkPolicy` resources.
 - Helm `v3.14+` and `kubectl` configured for your target namespace.
-- A reachable PostgreSQL 17 instance (for example CloudNativePG, AWS RDS, or Google Cloud SQL).
 - Optional: [External Secrets Operator](https://external-secrets.io/) or Sealed Secrets to sync credentials without storing plaintext passwords in Git or `values.yaml`.
 
 Verify the signed GHCR container digests before deploying:
 
 ```sh
-gh attestation verify oci://ghcr.io/eventools-io/panoptes/desk:v1.1.0 --owner eventools-io
-gh attestation verify oci://ghcr.io/eventools-io/panoptes/scanner:v1.1.0 --owner eventools-io
+gh attestation verify oci://ghcr.io/eventools-io/panoptes/desk:v1.1.2 --owner eventools-io
+gh attestation verify oci://ghcr.io/eventools-io/panoptes/scanner:v1.1.2 --owner eventools-io
 ```
 
-## 1. Provision credentials via Secret or ExternalSecret
+Both paths below work identically with either the OCI registry chart (`oci://ghcr.io/eventools-io/charts/panoptes --version 1.1.2`) or a local checkout (`./charts/panoptes`).
 
-The Panoptes Helm chart intentionally rejects inline database passwords in `values.yaml`. Create a Secret (or sync one via `ExternalSecret`) holding the owner DSN for the pre-install migration hook and the least-privilege runtime `panoptes_app` DSN:
+## Path A: Fastest single-cluster install (built-in PostgreSQL 17)
+
+When `postgresql.enabled=true`, the chart deploys a hardened single-instance PostgreSQL 17 StatefulSet (`postgres:17@sha256:...`, non-root UID `999`, `readOnlyRootFilesystem: true`, `allowPrivilegeEscalation: false`, `PGDATA=/var/lib/postgresql/data/pgdata`, PVC-backed storage, SCRAM-SHA-256 authentication, and a strict NetworkPolicy allowing TCP `5432` only from Panoptes pods). You do not need to assemble DSN strings manually.
+
+Generate two URL-safe passwords (`[a-zA-Z0-9._~-]`, 16 to 128 characters; always use `openssl rand -hex 24`, not `openssl rand -base64`) and install in two commands:
 
 ```sh
 kubectl create namespace panoptes
 
+kubectl -n panoptes create secret generic panoptes-postgresql \
+  --from-literal=POSTGRES_PASSWORD="$(openssl rand -hex 24)" \
+  --from-literal=PANOPTES_APP_DB_PASSWORD="$(openssl rand -hex 24)"
+
+helm upgrade --install panoptes oci://ghcr.io/eventools-io/charts/panoptes \
+  --version 1.1.2 \
+  --namespace panoptes \
+  --set postgresql.enabled=true \
+  --set config.publicUrl=http://127.0.0.1:58080 \
+  --wait
+```
+
+On initial install with `postgresql.enabled=true`, `job-migrate` runs as a regular `batch/v1` Job with `PANOPTES_MIGRATE_WAIT_SECONDS=90` so it waits cleanly while PostgreSQL initializes its PVC. On subsequent `helm upgrade` runs, `job-migrate` automatically runs as a `pre-upgrade` hook against the running StatefulSet.
+
+To expose Panoptes behind an Ingress with TLS instead of local port-forward, set `config.publicUrl=https://panoptes.example.com`, configure `ingress.*`, and allow your Ingress controller namespace under `networkPolicy` (see [NetworkPolicy and Ingress reachability](#networkpolicy-and-ingress-reachability)).
+
+## Path B: Production install (external or managed PostgreSQL 17)
+
+`postgresql.enabled` defaults to `false` so production clusters connect to managed or operator-run PostgreSQL 17 (CloudNativePG, AWS RDS, Google Cloud SQL) with zero plaintext credentials in `values.yaml`.
+
+### 1. Provision credentials via Secret or ExternalSecret
+
+Requirements for external PostgreSQL credentials:
+
+- **Owner `DATABASE_URL` privileges:** Migrations create least-privilege roles (`panoptes_app`, `panoptes_worker`, `panoptes_scanner`) and extensions inside a single transaction. The owner DSN MUST have `CREATEROLE` and extension privileges.
+  - **CloudNativePG:** Use the `<cluster>-superuser` credentials for `DATABASE_URL`, **not** `<cluster>-app` (which lacks `CREATEROLE` and fails migration `0001` with PostgreSQL SQLSTATE `42501`).
+  - **AWS RDS / Google Cloud SQL:** Use the master/admin user (`rds_superuser` or `cloudsqlsuperuser`) for `DATABASE_URL`.
+- **URL-safe runtime password rule:** `PANOPTES_APP_DB_PASSWORD` (and optional `PANOPTES_SCANNER_DB_PASSWORD`) MUST match `^[a-zA-Z0-9._~-]{16,128}$`. Use `openssl rand -hex 24` (48 lowercase hex characters). Do **not** use `openssl rand -base64`, which emits `/`, `+`, and `=` characters that fail validation and break unencoded PostgreSQL URLs.
+- **TLS and self-signed CA certificates:**
+  - Managed Postgres with public CA roots: append `?sslmode=require` (or `?sslmode=verify-full`) to `DATABASE_URL` and `PANOPTES_APP_DATABASE_URL`.
+  - In-cluster Postgres with a private/self-signed CA (such as CloudNativePG): either mount the CA ConfigMap/Secret and set `NODE_EXTRA_CA_CERTS` via `api.extraEnv` / `worker.extraEnv` / `scanner.extraEnv` (and matching volume mount) for full verification, or use `?sslmode=no-verify` / `?sslmode=disable` inside a NetworkPolicy-isolated cluster.
+
+Create the expected Secret (`<fullname>-db`, or customize `database.existingSecret`):
+
+```sh
+kubectl create namespace panoptes
+
+APP_PW="$(openssl rand -hex 24)"
+
 kubectl -n panoptes create secret generic panoptes-db \
   --from-literal=DATABASE_URL='postgresql://postgres:REPLACE_OWNER_PW@db.example.internal:5432/panoptes?sslmode=require' \
-  --from-literal=PANOPTES_APP_DB_PASSWORD='REPLACE_APP_PW' \
-  --from-literal=PANOPTES_APP_DATABASE_URL='postgresql://panoptes_app:REPLACE_APP_PW@db.example.internal:5432/panoptes?sslmode=require'
+  --from-literal=PANOPTES_APP_DB_PASSWORD="$APP_PW" \
+  --from-literal=PANOPTES_APP_DATABASE_URL="postgresql://panoptes_app:${APP_PW}@db.example.internal:5432/panoptes?sslmode=require"
 ```
+
+#### CloudNativePG (CNPG) quickstart
+
+For Kubernetes clusters running [CloudNativePG](https://cloudnative-pg.io/documentation/current/), create a PostgreSQL 17 `Cluster` with `enableSuperuserAccess: true` (see the [CNPG Cluster documentation](https://cloudnative-pg.io/documentation/current/cluster_conf/)) so Panoptes migrations can provision `panoptes_app` and `citext`:
+
+```yaml
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: panoptes-pg
+  namespace: panoptes
+spec:
+  instances: 1
+  imageName: ghcr.io/cloudnative-pg/postgresql:17
+  enableSuperuserAccess: true
+  bootstrap:
+    initdb:
+      database: panoptes
+  storage:
+    size: 20Gi
+```
+
+Always point `DATABASE_URL` and `PANOPTES_APP_DATABASE_URL` at the cluster-internal read-write Service DNS (`panoptes-pg-rw.panoptes.svc.cluster.local:5432`) rather than a LoadBalancer external IP (pod-to-LoadBalancer hairpin NAT and `externalTrafficPolicy: Local` frequently drop connections on k3s/MetalLB). Build `panoptes-db` from `<cluster>-superuser`:
+
+```sh
+SUPER_PW="$(kubectl -n panoptes get secret panoptes-pg-superuser -o jsonpath='{.data.password}' | base64 -d)"
+APP_PW="$(openssl rand -hex 24)"
+
+kubectl -n panoptes create secret generic panoptes-db \
+  --from-literal=DATABASE_URL="postgresql://postgres:${SUPER_PW}@panoptes-pg-rw.panoptes.svc.cluster.local:5432/panoptes?sslmode=no-verify" \
+  --from-literal=PANOPTES_APP_DB_PASSWORD="$APP_PW" \
+  --from-literal=PANOPTES_APP_DATABASE_URL="postgresql://panoptes_app:${APP_PW}@panoptes-pg-rw.panoptes.svc.cluster.local:5432/panoptes?sslmode=no-verify"
+```
+
+Match CNPG pods in `values.yaml` with `networkPolicy.databasePodSelector: { cnpg.io/cluster: panoptes-pg }` (and `databaseNamespaceSelector` if CNPG runs in another namespace). To enforce full CA verification (`?sslmode=verify-full`), mount `<cluster>-ca` (`ca.crt`) and set `NODE_EXTRA_CA_CERTS`.
 
 Optional mounted secret files (all mounted read-only with mode `0440` for Kubernetes Secret volumes, or `0400` owner-only; never world-readable):
 
@@ -35,7 +117,7 @@ Optional mounted secret files (all mounted read-only with mode `0440` for Kubern
 - `secrets.scannerGithubTokenExistingSecret`: read-only GitHub token file (`PANOPTES_SCANNER_GITHUB_TOKEN_FILE`) for private repository scanning.
 - `secrets.workerProvidersExistingSecret`: optional `envFrom` Secret supplying read-only cloud/SCM provider credentials and webhook URLs to the worker.
 
-## 2. Configure values and install
+### 2. Configure values and install
 
 Create a minimal `values-prod.yaml` tailored to your cluster (synthetic example below):
 
@@ -78,11 +160,22 @@ networkPolicy:
   databaseCidrs:
     - 198.51.100.10/32
   allowExternalHttpsEgress:
+    api: false
     worker: false
     scanner: false
 ```
 
-Deploy Panoptes with Helm. The `pre-install,pre-upgrade` migration hook (`job-migrate.yaml`) applies forward-only migrations and provisions least-privilege database roles before pods start:
+Deploy Panoptes with Helm. In external-database mode, `job-migrate.yaml` creates an ephemeral `pre-install,pre-upgrade` hook ServiceAccount (`<fullname>-migrate` at hook weight `-10`) strictly before the `pre-install,pre-upgrade` migration Job (hook weight `-5`), inheriting `serviceAccount.annotations` (such as AWS IRSA or GKE Workload Identity) so fresh installs never hit `serviceaccount not found`:
+
+```sh
+helm upgrade --install panoptes oci://ghcr.io/eventools-io/charts/panoptes \
+  --version 1.1.2 \
+  --namespace panoptes \
+  --values values-prod.yaml \
+  --wait
+```
+
+Or from a local checkout:
 
 ```sh
 helm upgrade --install panoptes ./charts/panoptes \
@@ -91,21 +184,37 @@ helm upgrade --install panoptes ./charts/panoptes \
   --wait
 ```
 
-## 3. Separate browser and cluster-internal MCP listeners
+## NetworkPolicy and Ingress reachability
+
+The chart enables default-deny ingress and egress `NetworkPolicy` resources by default (`networkPolicy.enabled: true`):
+
+- **DNS egress:** Allows UDP and TCP on both port `53` and port `5353` so non-root CoreDNS deployments (GKE Autopilot, Talos, hardened k3s, OpenShift, Cilium) resolve service and external hostnames cleanly.
+- **Ingress controller namespace examples:** Set `networkPolicy.ingressControllerNamespaceSelector` to match your controller namespace (same-namespace pods remain allowed alongside the selector):
+  - NGINX Ingress: `kubernetes.io/metadata.name: ingress-nginx`
+  - Traefik (k3s default): `kubernetes.io/metadata.name: kube-system` (or `traefik`)
+  - Envoy Gateway: `kubernetes.io/metadata.name: envoy-gateway-system`
+  - Cloudflare Tunnel (`cloudflared`): match the namespace running `cloudflared`, or deploy `cloudflared` in the same namespace (already allowed via `podSelector: {}`)
+- **Advanced Gateway API / multi-namespace peers:** Supply custom `NetworkPolicyPeer` entries in `networkPolicy.ingressFrom`.
+- **LoadBalancer / NodePort Services:** When `service.type` is `LoadBalancer` or `NodePort` (and `networkPolicy.ingressFrom` is empty), or when `networkPolicy.allowExternalIngress: true`, the chart omits `from:` on `api.port` so external LoadBalancer/NodePort traffic is not dropped while keeping the cluster-internal MCP Service restricted.
+- **Outbound HTTPS for LLMs, GitHub, cloud APIs, and webhooks:** `networkPolicy.allowExternalHttpsEgress.{api,worker,scanner}` defaults to `false` (blocking private, CGNAT, loopback, and cloud metadata CIDRs even when enabled). API HTTPS egress is automatically enabled when `config.access`, `config.oidc`, or `config.gatewayJwt` is active. Set `worker: true` and/or `scanner: true` (and `api: true` if calling external LLM APIs from API routes) when enabling external integrations.
+- **Temporary isolation check:** When diagnosing connectivity issues on a new CNI, you can temporarily test with `--set networkPolicy.enabled=false` to confirm whether a NetworkPolicy peer selector is blocking traffic, then re-enable `networkPolicy.enabled=true` with the matching selector.
+
+## Separate browser and cluster-internal MCP listeners
 
 When connecting autonomous agents or CI jobs via REST (`/api/v1/capabilities/*`) or Streamable HTTP MCP (`/mcp`), keep bearer traffic off the public browser Ingress:
 
-- Enable `service.mcp.enabled: true` and `api.mcpPort.enabled: true` to create a dedicated `ClusterIP` Service (`<release>-panoptes-mcp`) and bind the separate bearer/MCP listener on port `58081` (`PANOPTES_ACCESS_CLIENT_PORT`).
-- Configure **at most one** external access mode in `values.yaml` (access modes are mutually exclusive):
+- Enable `service.mcp.enabled: true` and `api.mcpPort.enabled: true` to create a dedicated `ClusterIP` Service (`<fullname>-mcp`) and bind the separate bearer/MCP listener on port `58081` (`PANOPTES_ACCESS_CLIENT_PORT`).
+- `api.mcpPort.enabled: true` requires an active access mode (validated fail-fast during `helm template` and `helm install`). Without an access mode, REST and MCP clients already use the main API listener.
+- Configure **at most one** external access mode in `values.yaml` (enforced fail-fast by the chart):
   - **Cloudflare Access** ([shared desk](shared-access.md)): set `config.access.enabled: true` together with `config.access.issuer`, `config.access.audience`, and `config.access.emails`.
   - **OIDC SSO** ([OIDC SSO](oidc-sso.md)): configure `config.oidc` (`enabled: true`, issuer, client ID, client secret Secret, and allowlists) -- leave `config.access.enabled: false`.
   - **Trusted Forward-Auth Proxy** ([universal access gateways](access-gateways.md)): configure `config.trustedProxy` (`enabled: true`, preset/headers, trusted peer CIDRs, optional shared secret) -- leave `config.access.enabled: false`.
   - **Gateway JWT** ([universal access gateways](access-gateways.md)): configure `config.gatewayJwt` (`enabled: true`, provider, JWKS/issuer/audience/signer settings) -- leave `config.access.enabled: false`.
 - Scope allowed caller namespaces via `networkPolicy.mcpClientNamespaceSelector`.
 
-## 4. Security hardening defaults
+## Security hardening defaults
 
-Every workload (`deployment-api`, `deployment-worker`, `deployment-scanner`, and `job-migrate`) enforces these controls out of the box:
+Every Panoptes workload (`deployment-api`, `deployment-worker`, `deployment-scanner`, and `job-migrate`) enforces these controls out of the box (and optional `postgresql` runs as UID `999` with the same read-only, non-root, drop-`ALL`, `RuntimeDefault` posture):
 
 | Control                        | Default value    | Purpose                                                                |
 | ------------------------------ | ---------------- | ---------------------------------------------------------------------- |
@@ -117,18 +226,32 @@ Every workload (`deployment-api`, `deployment-worker`, `deployment-scanner`, and
 | `automountServiceAccountToken` | `false`          | Prevents mounting Kubernetes API tokens into application pods.         |
 | `networkPolicy.enabled`        | `true`           | Default-deny ingress and egress; blocks RFC 1918 and `169.254.0.0/16`. |
 
-## 5. Verify health and upgrades
+## Verify health and upgrades
 
-Check rollout status and verify `/healthz` reports applied migrations:
+Check rollout status and verify `/healthz` over `kubectl port-forward` (because `/healthz` intentionally requires a loopback `Host` header and zero proxy-forwarded headers, requesting `/healthz` through a public Ingress returns `403`):
 
 ```sh
 kubectl -n panoptes rollout status deployment/panoptes-api
 kubectl -n panoptes rollout status deployment/panoptes-worker
 kubectl -n panoptes port-forward svc/panoptes 58080:80
-curl -fsSL http://127.0.0.1:58080/healthz
+curl -fsSL -H "Host: 127.0.0.1:58080" http://127.0.0.1:58080/healthz
 ```
 
 Before every upgrade, take a verified logical PostgreSQL backup per [backup and recovery](recovery.md), pin the exact GHCR digest (`image.digest` and `scanner.image.digest`), and run `helm upgrade` so the `pre-upgrade` migration hook completes before rolling pods.
+
+## Troubleshooting
+
+Both `job-migrate` and `deployment-api` emit secret-safe diagnostic codes and reasons on startup failure without logging URLs, passwords, or SQL. Inspect logs with `kubectl -n panoptes logs job/<job-name>` or `kubectl -n panoptes logs deploy/panoptes-api`.
+
+| Symptom                                                 | Likely cause                                                                                                    | Resolution                                                                                                                                                                |
+| ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `serviceaccount "panoptes" not found` on `helm install` | Installing chart `<= 1.1.0` where `job-migrate` referenced the non-hook release ServiceAccount.                 | Upgrade to chart `>= 1.1.2`, which emits an ephemeral `<fullname>-migrate` hook ServiceAccount (weight `-10`) before `job-migrate` (weight `-5`).                         |
+| `CrashLoopBackOff` or `/healthz` HTTP `403`             | Running image `v1.1.0` (which rejected container-bridge kubelet peers on `/healthz`) or curling via Ingress.    | Use image `>= v1.1.2` (chart default), verify probe `Host: 127.0.0.1:58080`, and test `/healthz` via `kubectl port-forward` with `-H "Host: 127.0.0.1:58080"`.            |
+| `job-migrate` fails with password, `42501`, or TLS code | Base64 password chars, non-superuser CloudNativePG `-app` DSN, or self-signed Postgres CA.                      | Generate passwords with `openssl rand -hex 24`, use `<cluster>-superuser` for `DATABASE_URL`, and configure `NODE_EXTRA_CA_CERTS` or `sslmode` per Path B.                |
+| Database timeout/refused via LoadBalancer URI           | Hairpin NAT (`externalTrafficPolicy: Local`) on k3s/MetalLB or NetworkPolicy pod/CIDR mismatch on LB IP.        | Point `DATABASE_URL` and `PANOPTES_APP_DATABASE_URL` at cluster-internal Service DNS (`<svc>.<ns>.svc.cluster.local:5432`) and match pods with `databasePodSelector`.     |
+| `504 Gateway Timeout` through Ingress or LoadBalancer   | Default-deny `NetworkPolicy` blocks the Ingress controller namespace or external LB traffic.                    | Set `networkPolicy.ingressControllerNamespaceSelector`, `networkPolicy.ingressFrom`, or `service.type=LoadBalancer`; verify with temporary `networkPolicy.enabled=false`. |
+| `ENOTFOUND` or `EAI_AGAIN` DNS lookup failures          | Non-root CoreDNS listening on port `5353` (GKE Autopilot, Talos, hardened k3s, OpenShift, Cilium).              | Upgrade to chart `>= 1.1.2`, which allows UDP and TCP `5353` alongside `53` in `-dns-and-db`.                                                                             |
+| Browser sign-in loop over `kubectl port-forward`        | `config.publicUrl` starts with `https://`, so session cookies set `Secure` and browsers drop them on `http://`. | Access Panoptes through HTTPS Ingress matching `config.publicUrl`, or set `config.publicUrl=http://127.0.0.1:58080` while evaluating over local `port-forward`.           |
 
 ## Related guides
 

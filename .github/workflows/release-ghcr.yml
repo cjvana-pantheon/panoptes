@@ -60,6 +60,7 @@ jobs:
           PANOPTES_SCANNER_DB_PASSWORD: panoptes_release_scanner_password
           PANOPTES_DB_PORT: '55432'
           PANOPTES_DB_NAME: panoptes
+          PANOPTES_TEST_HELM: '1'
         run: |
           node scripts/notices.mjs --check
           pnpm check
@@ -260,9 +261,42 @@ jobs:
             panoptes-${{ matrix.name }}.digest.txt
           retention-days: 14
 
+  publish-chart:
+    name: Package and publish Helm OCI chart
+    needs: verify
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Lint, package, and push Helm chart to GHCR
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          helm lint charts/panoptes
+          chart_version="${RELEASE_TAG#v}"
+          out_dir="$(mktemp -d)"
+          trap 'helm registry logout ghcr.io >/dev/null 2>&1 || true; rm -rf "$out_dir"' EXIT
+          helm package charts/panoptes \
+            --version "$chart_version" \
+            --app-version "$chart_version" \
+            --destination "$out_dir"
+          printf '%s\n' "$GHCR_TOKEN" | helm registry login ghcr.io --username "$GHCR_USER" --password-stdin
+          helm push "$out_dir/panoptes-${chart_version}.tgz" oci://ghcr.io/eventools-io/charts
+
   release:
     name: Create GitHub Release
-    needs: publish
+    needs: [publish, publish-chart]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -292,7 +326,8 @@ jobs:
             printf '## Panoptes %s\n\n' "$RELEASE_TAG"
             printf 'Multi-arch (\140linux/amd64\140, \140linux/arm64\140) OCI images published to GHCR with CycloneDX SBOMs and SLSA Build Provenance attestations:\n\n'
             printf -- '- Desk (API, Worker, Migrations): \140%s\140\n' "$DESK_REF"
-            printf -- '- Optional Scanner: \140%s\140\n\n' "$SCANNER_REF"
+            printf -- '- Optional Scanner: \140%s\140\n' "$SCANNER_REF"
+            printf -- '- Helm Chart (OCI): \140oci://ghcr.io/eventools-io/charts/panoptes:%s\140\n\n' "${RELEASE_TAG#v}"
             printf '### Verify provenance\n\n'
             printf '\140\140\140sh\n'
             printf 'gh attestation verify oci://%s --owner eventools-io\n' "$DESK_REF"

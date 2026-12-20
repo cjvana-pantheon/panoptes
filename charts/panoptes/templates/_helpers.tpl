@@ -87,6 +87,20 @@ ServiceAccount name.
 {{- end }}
 
 {{/*
+ServiceAccount name for the database migration job.
+Uses a dedicated ephemeral pre-install/pre-upgrade hook ServiceAccount when managing
+the ServiceAccount with an external database, because templates/serviceaccount.yaml is
+not created until after pre-install hooks complete.
+*/}}
+{{- define "panoptes.migrateServiceAccountName" -}}
+{{- if and .Values.serviceAccount.create (not .Values.postgresql.enabled) -}}
+{{- printf "%s-migrate" (include "panoptes.fullname" .) }}
+{{- else -}}
+{{- include "panoptes.serviceAccountName" . }}
+{{- end }}
+{{- end }}
+
+{{/*
 Desk container image reference (supports optional immutable digest).
 */}}
 {{- define "panoptes.deskImage" -}}
@@ -115,6 +129,56 @@ Database secret name (defaults to <fullname>-db; plaintext passwords are never s
 */}}
 {{- define "panoptes.databaseSecretName" -}}
 {{- default (printf "%s-db" (include "panoptes.fullname" .)) .Values.database.existingSecret }}
+{{- end }}
+
+{{/*
+Built-in PostgreSQL secret name (defaults to <fullname>-postgresql; holds POSTGRES_PASSWORD and PANOPTES_APP_DB_PASSWORD).
+*/}}
+{{- define "panoptes.postgresqlSecretName" -}}
+{{- default (printf "%s-postgresql" (include "panoptes.fullname" .)) .Values.postgresql.existingSecret }}
+{{- end }}
+
+{{/*
+Built-in PostgreSQL container image reference (pinned to multi-arch digest by default).
+*/}}
+{{- define "panoptes.postgresqlImage" -}}
+{{- if .Values.postgresql.image.digest }}
+{{- if .Values.postgresql.image.tag }}
+{{- printf "%s:%s@%s" .Values.postgresql.image.repository .Values.postgresql.image.tag .Values.postgresql.image.digest }}
+{{- else }}
+{{- printf "%s@%s" .Values.postgresql.image.repository .Values.postgresql.image.digest }}
+{{- end }}
+{{- else }}
+{{- printf "%s:%s" .Values.postgresql.image.repository .Values.postgresql.image.tag }}
+{{- end }}
+{{- end }}
+
+{{/*
+Fail-fast values validation run during helm lint, template, install, and upgrade.
+*/}}
+{{- define "panoptes.validateValues" -}}
+{{- $modes := list -}}
+{{- if .Values.config.access.enabled }}{{- $modes = append $modes "config.access" -}}{{- end -}}
+{{- if .Values.config.oidc.enabled }}{{- $modes = append $modes "config.oidc" -}}{{- end -}}
+{{- if .Values.config.trustedProxy.enabled }}{{- $modes = append $modes "config.trustedProxy" -}}{{- end -}}
+{{- if .Values.config.gatewayJwt.enabled }}{{- $modes = append $modes "config.gatewayJwt" -}}{{- end -}}
+{{- if gt (len $modes) 1 -}}
+{{- fail (printf "Enable at most one access mode in values.yaml (found %s). Choose only one of config.access, config.oidc, config.trustedProxy, or config.gatewayJwt." (join ", " $modes)) -}}
+{{- end -}}
+{{- if and .Values.api.mcpPort.enabled (eq (len $modes) 0) -}}
+{{- fail "api.mcpPort.enabled requires an active access mode (config.access, config.oidc, config.trustedProxy, or config.gatewayJwt). Without an access mode, REST/MCP clients already use the main API listener and the API refuses to start with PANOPTES_ACCESS_CLIENT_PORT set." -}}
+{{- end -}}
+{{- if and .Values.api.mcpPort.enabled (eq (int .Values.api.mcpPort.port) (int .Values.api.port)) -}}
+{{- fail "api.mcpPort.port must differ from api.port." -}}
+{{- end -}}
+{{- if .Values.postgresql.enabled -}}
+{{- if not (regexMatch "^[a-z][a-z0-9_]{0,62}$" .Values.postgresql.database) -}}
+{{- fail "postgresql.database must be 1 to 63 lowercase letters, digits, or underscores starting with a letter." -}}
+{{- end -}}
+{{- if not (regexMatch "^[a-z][a-z0-9_]{0,62}$" .Values.postgresql.username) -}}
+{{- fail "postgresql.username must be 1 to 63 lowercase letters, digits, or underscores starting with a letter." -}}
+{{- end -}}
+{{- end -}}
 {{- end }}
 
 {{/*

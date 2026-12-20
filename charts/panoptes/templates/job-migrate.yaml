@@ -1,17 +1,46 @@
 {{- if .Values.migrate.enabled }}
+{{- if and .Values.serviceAccount.create (not .Values.postgresql.enabled) }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "panoptes.migrateServiceAccountName" . }}
+  labels:
+    {{- include "panoptes.componentLabels" (dict "root" . "component" "migrate") | nindent 4 }}
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-10"
+    "helm.sh/hook-delete-policy": {{ .Values.migrate.hookDeletePolicy }}
+    {{- with .Values.serviceAccount.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+    {{- with .Values.commonAnnotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+automountServiceAccountToken: {{ .Values.serviceAccount.automountServiceAccountToken }}
+---
+{{- end }}
+{{- $isHook := or (not .Values.postgresql.enabled) .Release.IsUpgrade }}
 apiVersion: batch/v1
 kind: Job
 metadata:
   name: {{ include "panoptes.fullname" . }}-migrate-{{ .Release.Revision }}
   labels:
     {{- include "panoptes.componentLabels" (dict "root" . "component" "migrate") | nindent 4 }}
+  {{- if or $isHook .Values.commonAnnotations }}
   annotations:
+    {{- if $isHook }}
+    {{- if .Values.postgresql.enabled }}
+    "helm.sh/hook": pre-upgrade
+    {{- else }}
     "helm.sh/hook": pre-install,pre-upgrade
+    {{- end }}
     "helm.sh/hook-weight": {{ .Values.migrate.hookWeight | quote }}
     "helm.sh/hook-delete-policy": {{ .Values.migrate.hookDeletePolicy }}
+    {{- end }}
     {{- with .Values.commonAnnotations }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
+  {{- end }}
 spec:
   backoffLimit: {{ .Values.migrate.backoffLimit }}
   activeDeadlineSeconds: {{ .Values.migrate.activeDeadlineSeconds }}
@@ -26,7 +55,7 @@ spec:
       {{- end }}
     spec:
       restartPolicy: Never
-      serviceAccountName: {{ include "panoptes.serviceAccountName" . }}
+      serviceAccountName: {{ include "panoptes.migrateServiceAccountName" . }}
       automountServiceAccountToken: {{ .Values.serviceAccount.automountServiceAccountToken }}
       hostNetwork: false
       hostPID: false
@@ -47,6 +76,29 @@ spec:
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
           env:
+            {{- if .Values.postgresql.enabled }}
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "panoptes.postgresqlSecretName" . }}
+                  key: {{ .Values.postgresql.postgresPasswordKey }}
+            - name: DATABASE_URL
+              value: "postgresql://{{ .Values.postgresql.username }}:$(POSTGRES_PASSWORD)@{{ include "panoptes.fullname" . }}-postgresql:5432/{{ .Values.postgresql.database }}"
+            - name: PANOPTES_APP_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "panoptes.postgresqlSecretName" . }}
+                  key: {{ .Values.postgresql.appDbPasswordKey }}
+            {{- if .Values.database.includeScannerCredentials }}
+            - name: PANOPTES_SCANNER_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "panoptes.postgresqlSecretName" . }}
+                  key: {{ .Values.postgresql.scannerDbPasswordKey }}
+            {{- end }}
+            - name: PANOPTES_MIGRATE_WAIT_SECONDS
+              value: {{ .Values.postgresql.migrateWaitSeconds | quote }}
+            {{- else }}
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:
@@ -64,6 +116,11 @@ spec:
                   name: {{ include "panoptes.databaseSecretName" . }}
                   key: {{ .Values.database.scannerDbPasswordKey }}
                   optional: true
+            {{- end }}
+            {{- if gt (int (.Values.migrate.waitSeconds | default 0)) 0 }}
+            - name: PANOPTES_MIGRATE_WAIT_SECONDS
+              value: {{ .Values.migrate.waitSeconds | quote }}
+            {{- end }}
             {{- end }}
           resources:
             {{- toYaml .Values.migrate.resources | nindent 12 }}

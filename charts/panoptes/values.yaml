@@ -43,10 +43,51 @@ securityContext:
 # Desk image serves the API/UI, Worker, and pre-upgrade Migration job.
 image:
   repository: ghcr.io/eventools-io/panoptes/desk
-  tag: 'v1.1.0'
+  # Defaults to v<Chart.appVersion> when empty.
+  tag: ''
   # Optional immutable digest pin (e.g. "sha256:..."). When set, overrides tag.
   digest: ''
   pullPolicy: IfNotPresent
+
+# Optional built-in hardened PostgreSQL 17 StatefulSet for single-cluster deployments.
+# Disabled by default so production installs target external/managed PostgreSQL via database.existingSecret.
+# Zero plaintext passwords belong here: supply POSTGRES_PASSWORD and PANOPTES_APP_DB_PASSWORD
+# (URL-safe [a-zA-Z0-9._~-], 16-128 chars, e.g. openssl rand -hex 24) via postgresql.existingSecret.
+postgresql:
+  enabled: false
+  image:
+    repository: postgres
+    tag: '17'
+    # Pinned multi-arch PostgreSQL 17 digest matching compose.yaml.
+    digest: 'sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9'
+    pullPolicy: IfNotPresent
+  database: panoptes
+  username: postgres
+  # Required existing Secret when postgresql.enabled is true (defaults to <fullname>-postgresql).
+  # Expected keys: POSTGRES_PASSWORD and PANOPTES_APP_DB_PASSWORD (plus optional PANOPTES_SCANNER_DB_PASSWORD).
+  existingSecret: ''
+  postgresPasswordKey: POSTGRES_PASSWORD
+  appDbPasswordKey: PANOPTES_APP_DB_PASSWORD
+  scannerDbPasswordKey: PANOPTES_SCANNER_DB_PASSWORD
+  # Seconds job-migrate waits for built-in PostgreSQL to accept connections before failing.
+  migrateWaitSeconds: 90
+  persistence:
+    enabled: true
+    size: 20Gi
+    storageClassName: ''
+    accessModes:
+      - ReadWriteOnce
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: '2'
+      memory: 2Gi
+  podAnnotations: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
 
 # PostgreSQL 17 connection settings via existingSecret / ExternalSecrets.
 database:
@@ -240,7 +281,8 @@ scanner:
   terminationGracePeriodSeconds: 20
   image:
     repository: ghcr.io/eventools-io/panoptes/scanner
-    tag: 'v1.1.0'
+    # Defaults to v<Chart.appVersion> when empty.
+    tag: ''
     digest: ''
     pullPolicy: IfNotPresent
   tmpSizeLimit: 64Mi
@@ -317,6 +359,8 @@ migrate:
   ttlSecondsAfterFinished: 600
   hookWeight: '-5'
   hookDeletePolicy: before-hook-creation,hook-succeeded
+  # Optional seconds to retry transient DB startup/connection errors (0-300; overridden by postgresql.migrateWaitSeconds when built-in Postgres is enabled).
+  waitSeconds: 0
   tmpSizeLimit: 16Mi
   resources:
     requests:
@@ -360,14 +404,20 @@ ingress:
 networkPolicy:
   enabled: true
   # Optional selector for your Ingress controller namespace (e.g. kubernetes.io/metadata.name: ingress-nginx).
+  # Same-namespace pods remain allowed alongside this selector.
   ingressControllerNamespaceSelector: {}
+  # Optional custom NetworkPolicy "from" peer list for api.port (for example Gateway API / Envoy / multi-namespace proxies).
+  ingressFrom: []
+  # Set true to allow ingress on api.port from any peer (automatically open when service.type is LoadBalancer or NodePort and ingressFrom is empty).
+  allowExternalIngress: false
   # Optional selector for namespaces allowed to reach the cluster-internal MCP Service.
   mcpClientNamespaceSelector: {}
-  # Target PostgreSQL pods or external CIDRs allowed on database.port.
+  # Target PostgreSQL pods or external CIDRs allowed on database.port (ignored when postgresql.enabled is true).
   databasePodSelector: {}
   databaseNamespaceSelector: {}
   databaseCidrs: []
   # External HTTPS (TCP 443) egress stays closed by default; blocks private/CGNAT/metadata CIDRs when enabled.
+  # Enable api/worker/scanner as needed when calling external LLM APIs, GitHub, cloud APIs, or webhooks.
   # API HTTPS egress is automatically enabled when Cloudflare Access, OIDC, or Gateway JWT is active.
   allowExternalHttpsEgress:
     api: false

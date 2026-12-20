@@ -194,6 +194,7 @@ it('keeps all public GHAS and CI workflows least-privilege and pinned by immutab
   expect(verifySource).toContain('scripts/opengrep-rules.test.ts');
   expect(verifySource).toContain('actionlint');
   expect(verifySource).toContain('NOTICE.txt');
+  expect(verifySource).toContain("PANOPTES_TEST_HELM: '1'");
 
   const buttonmashSource = read('.github/workflows/buttonmash.yml');
   expect(buttonmashSource).toContain('pnpm run test:buttonmash');
@@ -230,6 +231,7 @@ it('keeps all public GHAS and CI workflows least-privilege and pinned by immutab
   expect(releaseSource).toContain('actions/attest-sbom@');
   expect(releaseSource).toContain('panoptes-release.sigstore.json');
   expect(releaseSource).toContain('release-assets/SHA256SUMS.txt');
+  expect(releaseSource).toContain('oci://ghcr.io/eventools-io/charts');
 
   const pagesSource = read('.github/workflows/pages.yml');
   expect(pagesSource).not.toContain('continue-on-error: true');
