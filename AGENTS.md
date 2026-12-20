@@ -15,6 +15,7 @@ You MUST follow the [Panoptes Brand Guide](docs/BRAND_GUIDE.md) and the [Panopte
 - Never invent ad-hoc hex colors, fonts, spacing steps, or unverified claims outside `apps/site/src/brand.css` and `apps/site/src/parts.css`.
 - Always use synthetic fictional data (`Northwind Ledger`, `Acme Cloud`, `demo/api-service`, `example.com`) in examples, tests, and screenshots.
 - Keep `not_run`, `pass`, `warn`, and `fail` strictly distinct. A check that did not run is never a pass.
+- Check [README artwork in the Pages overview](CONTRIBUTING.md#work-on-the-brand-and-design-guides) when editing its images or links.
 - Rebuild offline handbooks with `pnpm run brand` whenever brand tokens, shared controls, `brand/guide.html`, `docs/BRAND_GUIDE.md`, or `docs/DESIGN_GUIDE.md` change.
 
 ### 2. Mandatory agent documentation sync with pull requests

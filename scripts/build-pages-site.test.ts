@@ -93,7 +93,15 @@ describe('Panoptes GitHub Pages documentation portal builder', () => {
       const overviewHtml = readFileSync(join(tmpOut, 'overview.html'), 'utf8');
       expect(overviewHtml).toContain('What makes Panoptes different');
       expect(overviewHtml).toContain('<h1 class="sr-only">Panoptes</h1>');
-      expect(overviewHtml).toContain('src="assets/panoptes-wordmark.svg"');
+      expect(overviewHtml).toContain('src="assets/docs/panoptes-banner.png"');
+      expect(overviewHtml).toContain('href="assets/docs/argus-panoptes.png"');
+      for (const image of ['panoptes-banner.png', 'argus-panoptes.png']) {
+        expect(
+          readFileSync(join(tmpOut, 'assets/docs', image)).equals(
+            readFileSync(join(root, 'docs', image))
+          )
+        ).toBe(true);
+      }
       expect(overviewHtml).not.toContain('<picture');
       expect(overviewHtml).not.toContain('<source');
       expect(overviewHtml).toContain('<div class="table-wrap"><table>');
