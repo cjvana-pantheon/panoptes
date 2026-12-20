@@ -8,15 +8,15 @@ Panoptes can be exposed securely behind any modern zero-trust gateway, private m
 
 The setup wizard (`pnpm run install:wizard` or `node scripts/install-wizard.mjs`) provides a guided picker for all seven access modes interactively and via `--access-mode`:
 
-| Mode                | Best for                                                                 | Authentication layer                                                                             | Private MCP/CLI listener (`PANOPTES_ACCESS_CLIENT_PORT`)   |
-| ------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------ | ---------------------------------------------------------- |
-| `localhost`         | Single-machine workstations and local evaluations                        | Built-in Panoptes one-time sign-in links                                                         | Same loopback port (`http://127.0.0.1:<port>`)             |
-| `tailscale`         | Private Tailnet access without opening public firewall ports             | Tailscale Identity (`Tailscale-User-Login`) or built-in sign-in links                            | Separated loopback port when Tailscale Identity is enabled |
-| `cloudflare-access` | Teams on Cloudflare Zero Trust + Cloudflare Tunnel                       | Signed `Cf-Access-Jwt-Assertion` RS256 JWKS verification                                         | Separated loopback port (`compose.access.yaml`)            |
-| `reverse-proxy`     | Self-hosted Caddy, Nginx, Traefik, Pangolin, or HAProxy                  | Built-in sign-in links, or forward-auth via Authelia, Authentik, oauth2-proxy, or Custom headers | Separated loopback port when forward-auth is enabled       |
-| `oidc`              | Direct enterprise SSO behind any TLS reverse proxy or Kubernetes Ingress | Standard OIDC Authorization Code + PKCE `S256` + JWKS (`RS256`, `ES256`, `EdDSA`)                | Optional separated loopback port                           |
-| `gateway-jwt`       | Zero-trust proxies and cloud load balancers issuing signed JWT headers   | Pomerium, Google Cloud IAP, AWS ALB OIDC, or Custom HTTPS JWKS JWT                               | Separated loopback port                                    |
-| `vpn-lan`           | Private WireGuard, corporate VPN, or isolated LAN segments               | Built-in sign-in links over explicit bind address with optional internal TLS proxy               | Loopback or bound listener                                 |
+| Mode                | Best for                                                                 | Authentication layer                                                                                       | Private MCP/CLI listener (`PANOPTES_ACCESS_CLIENT_PORT`)   |
+| ------------------- | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| `localhost`         | Single-machine workstations and local evaluations                        | Built-in Panoptes one-time sign-in links                                                                   | Same loopback port (`http://127.0.0.1:<port>`)             |
+| `tailscale`         | Private Tailnet access without opening public firewall ports             | Tailscale Identity (`Tailscale-User-Login`) or built-in sign-in links                                      | Separated loopback port when Tailscale Identity is enabled |
+| `cloudflare-access` | Teams on Cloudflare Zero Trust + Cloudflare Tunnel                       | Signed `Cf-Access-Jwt-Assertion` RS256 JWKS verification                                                   | Separated loopback port (`compose.access.yaml`)            |
+| `reverse-proxy`     | Self-hosted Caddy, Nginx, Traefik, Pangolin, or HAProxy                  | Built-in sign-in links, or forward-auth via Authelia, Authentik, oauth2-proxy, Pangolin, or Custom headers | Separated loopback port when forward-auth is enabled       |
+| `oidc`              | Direct enterprise SSO behind any TLS reverse proxy or Kubernetes Ingress | Standard OIDC Authorization Code + PKCE `S256` + JWKS (`RS256`, `ES256`, `EdDSA`)                          | Optional separated loopback port                           |
+| `gateway-jwt`       | Zero-trust proxies and cloud load balancers issuing signed JWT headers   | Pomerium, Google Cloud IAP, AWS ALB OIDC, or Custom HTTPS JWKS JWT                                         | Separated loopback port                                    |
+| `vpn-lan`           | Private WireGuard, corporate VPN, or isolated LAN segments               | Built-in sign-in links over explicit bind address with optional internal TLS proxy                         | Loopback or bound listener                                 |
 
 ## Security model and fail-closed guarantees
 
@@ -65,7 +65,7 @@ See [Cloudflare Access shared desk](./shared-access.md) for the full deployment,
 
 ## Mode 4: Reverse proxy (`--access-mode reverse-proxy`)
 
-Supports **Caddy**, **Nginx**, **Traefik**, **Pangolin**, and **HAProxy** (`--proxy-type caddy|nginx|traefik|pangolin|haproxy`) with five authentication layers (`--proxy-auth`):
+Supports **Caddy**, **Nginx**, **Traefik**, **Pangolin**, and **HAProxy** (`--proxy-type caddy|nginx|traefik|pangolin|haproxy`) with six authentication layers (`--proxy-auth`):
 
 | `--proxy-auth` | Preset (`PANOPTES_TRUSTED_PROXY_PRESET`) | Identity headers read                                                                                  | Default recovery logout path                 |
 | -------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------ | -------------------------------------------- |
@@ -73,6 +73,7 @@ Supports **Caddy**, **Nginx**, **Traefik**, **Pangolin**, and **HAProxy** (`--pr
 | `authelia`     | `authelia`                               | `Remote-Email`, `Remote-Name`, `Remote-User`, `Remote-Groups` (comma-separated)                        | Authelia portal note                         |
 | `authentik`    | `authentik`                              | `X-Authentik-Email`, `X-Authentik-Name`, `X-Authentik-Username`, `X-Authentik-Groups` (pipe-separated) | `/outpost.goauthentik.io/sign_out`           |
 | `oauth2-proxy` | `oauth2-proxy`                           | `X-Auth-Request-Email` (fallback `X-Forwarded-Email`), `X-Auth-Request-User`, `X-Auth-Request-Groups`  | `/oauth2/sign_out`                           |
+| `pangolin`     | `pangolin`                               | `Remote-Email`, `Remote-Name`, `Remote-User` (optional for email-only OTP), `Remote-Role`              | Pangolin session note                        |
 | `custom`       | `custom`                                 | `PANOPTES_TRUSTED_PROXY_EMAIL_HEADER` (+ optional name, user, groups headers)                          | Optional `PANOPTES_TRUSTED_PROXY_LOGOUT_URL` |
 
 When any forward-auth layer is chosen, the setup wizard automatically:
@@ -90,6 +91,35 @@ node scripts/install-wizard.mjs --non-interactive --yes --dry-run \
   --trusted-proxy-ips 127.0.0.1,172.18.0.0/16 \
   --trusted-proxy-domains northwind.example \
   --trusted-proxy-required-group secops
+```
+
+### Pangolin forward-auth (`PANOPTES_TRUSTED_PROXY_PRESET=pangolin`)
+
+Pangolin's native preset reads `Remote-Email`, `Remote-Name`, `Remote-User`, and `Remote-Role` while enforcing the same fail-closed peer CIDR allowlist, email/domain/role checks, and optional shared secret (`PANOPTES_TRUSTED_PROXY_SECRET_FILE`) as Authelia and Authentik. When Pangolin authenticates a user via email-only OTP without sending `Remote-User`, Panoptes derives the subject cleanly from `Remote-Email` (`proxy:pangolin:<email>`). Set `PANOPTES_TRUSTED_PROXY_REQUIRED_GROUP` to match an exact role in `Remote-Role`.
+
+```sh
+node scripts/install-wizard.mjs --non-interactive --yes --dry-run \
+  --access-mode reverse-proxy \
+  --public-url https://desk.northwind.example \
+  --proxy-type pangolin \
+  --proxy-auth pangolin \
+  --trusted-proxy-ips 127.0.0.1,172.18.0.0/16 \
+  --trusted-proxy-domains northwind.example \
+  --trusted-proxy-required-group admin
+```
+
+For Kubernetes deployments using the Helm chart ([Kubernetes deployment](./kubernetes.md)), enable the `pangolin` preset in `values.yaml` with `config.trustedProxy.ips` scoped to your in-cluster Pangolin/Newt/Traefik peer CIDR:
+
+```yaml
+config:
+  publicUrl: 'https://desk.northwind.example'
+  trustedProxy:
+    enabled: true
+    preset: pangolin
+    ips: '10.42.0.0/16'
+    domains: 'northwind.example'
+    requiredGroup: 'admin'
+    secretExistingSecret: 'panoptes-trusted-proxy'
 ```
 
 ## Mode 5: Standard OIDC SSO (`--access-mode oidc`)

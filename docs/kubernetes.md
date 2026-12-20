@@ -208,9 +208,36 @@ When connecting autonomous agents or CI jobs via REST (`/api/v1/capabilities/*`)
 - Configure **at most one** external access mode in `values.yaml` (enforced fail-fast by the chart):
   - **Cloudflare Access** ([shared desk](shared-access.md)): set `config.access.enabled: true` together with `config.access.issuer`, `config.access.audience`, and `config.access.emails`.
   - **OIDC SSO** ([OIDC SSO](oidc-sso.md)): configure `config.oidc` (`enabled: true`, issuer, client ID, client secret Secret, and allowlists) -- leave `config.access.enabled: false`.
-  - **Trusted Forward-Auth Proxy** ([universal access gateways](access-gateways.md)): configure `config.trustedProxy` (`enabled: true`, preset/headers, trusted peer CIDRs, optional shared secret) -- leave `config.access.enabled: false`.
+  - **Trusted Forward-Auth Proxy** ([universal access gateways](access-gateways.md)): configure `config.trustedProxy` (`enabled: true`, preset such as `pangolin`/`authelia`/`authentik`/`oauth2-proxy`/`tailscale`/`custom`, trusted peer CIDRs, optional shared secret) -- leave `config.access.enabled: false`.
   - **Gateway JWT** ([universal access gateways](access-gateways.md)): configure `config.gatewayJwt` (`enabled: true`, provider, JWKS/issuer/audience/signer settings) -- leave `config.access.enabled: false`.
 - Scope allowed caller namespaces via `networkPolicy.mcpClientNamespaceSelector`.
+
+### Pangolin trusted-proxy `values.yaml` example
+
+When running Panoptes behind Pangolin / Newt in Kubernetes, use the first-class `pangolin` preset (`PANOPTES_TRUSTED_PROXY_PRESET=pangolin`), which reads Pangolin's native `Remote-Email`, `Remote-Name`, `Remote-User` (optional for email-only OTP), and `Remote-Role` headers while keeping MCP/CLI bearer traffic on the cluster-internal Service:
+
+```yaml
+config:
+  publicUrl: 'https://panoptes.example.com'
+  trustedProxy:
+    enabled: true
+    preset: pangolin
+    ips: '10.42.0.0/16'
+    domains: 'example.com'
+    requiredGroup: 'admin'
+    secretExistingSecret: 'panoptes-trusted-proxy'
+    secretKey: trusted-proxy-secret
+
+api:
+  mcpPort:
+    enabled: true
+
+service:
+  mcp:
+    enabled: true
+```
+
+Scope `config.trustedProxy.ips` strictly to your Newt/Traefik pod CIDR (never `0.0.0.0/0`), strip client-supplied `Remote-Email`, `Remote-Name`, `Remote-User`, `Remote-Role`, and `X-Panoptes-Proxy-Secret` headers at the proxy, and store the matching shared secret in the `panoptes-trusted-proxy` Kubernetes Secret under `trusted-proxy-secret`.
 
 ## Security hardening defaults
 

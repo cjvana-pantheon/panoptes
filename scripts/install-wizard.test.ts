@@ -881,6 +881,12 @@ describe('Access, OIDC SSO, reverse proxy, and MCP quick-config', () => {
       },
       {
         proxyType: 'pangolin',
+        proxyAuth: 'pangolin',
+        expectedFile: 'pangolin-notes.md',
+        token: 'PANOPTES_TRUSTED_PROXY_PRESET=pangolin',
+      },
+      {
+        proxyType: 'pangolin',
         proxyAuth: 'custom',
         expectedFile: 'pangolin-notes.md',
         token: 'X-Panoptes-Proxy-Secret',
@@ -1125,6 +1131,103 @@ describe('Access, OIDC SSO, reverse proxy, and MCP quick-config', () => {
       proxyAuth: 'oauth2-proxy',
     });
     expect(haproxyOauth2).toContain('http-request del-header X-Forwarded-Email');
+
+    const pangolinNative = renderReverseProxySnippet({
+      proxyType: 'pangolin',
+      publicUrl: 'https://desk.example.com',
+      port: 8080,
+      proxyAuth: 'pangolin',
+      trustedProxyIps: '127.0.0.1,10.42.0.0/16',
+    });
+    expect(pangolinNative).toContain('PANOPTES_TRUSTED_PROXY_PRESET=pangolin');
+    expect(pangolinNative).toContain('`Remote-Email`');
+    expect(pangolinNative).toContain('`Remote-Name`');
+    expect(pangolinNative).toContain('`Remote-User`');
+    expect(pangolinNative).toContain('`Remote-Role`');
+    expect(pangolinNative).toContain('PANOPTES_TRUSTED_PROXY_REQUIRED_GROUP');
+    expect(pangolinNative).toContain('X-Panoptes-Proxy-Secret');
+
+    const pangolinBuiltin = renderReverseProxySnippet({
+      proxyType: 'pangolin',
+      publicUrl: 'https://desk.example.com',
+      port: 8080,
+      proxyAuth: 'builtin',
+    });
+    expect(pangolinBuiltin).toContain('--proxy-auth pangolin');
+    expect(pangolinBuiltin).toContain('`Remote-Role`');
+
+    const traefikPangolin = renderReverseProxySnippet({
+      proxyType: 'traefik',
+      publicUrl: 'https://desk.example.com',
+      port: 8080,
+      proxyAuth: 'pangolin',
+    });
+    expect(traefikPangolin).toContain('Remote-Email: ""');
+    expect(traefikPangolin).toContain('Remote-Role: ""');
+    expect(traefikPangolin).toContain('- "Remote-Role"');
+  });
+
+  it('configures --proxy-type pangolin --proxy-auth pangolin and parses cleanly through real API readConfig()', async () => {
+    const dir = makeTempDir('panoptes-pangolin-preset-');
+    stageComposeFiles(dir);
+    const out = captureOutput();
+    const res = await runWizard(
+      parseWizardArgs([
+        '--non-interactive',
+        '--yes',
+        '--dry-run',
+        '--dir',
+        dir,
+        '--mode',
+        'docker',
+        '--access-mode',
+        'reverse-proxy',
+        '--public-url',
+        'https://desk.northwind.example',
+        '--proxy-type',
+        'pangolin',
+        '--proxy-auth',
+        'pangolin',
+        '--trusted-proxy-ips',
+        '127.0.0.1,172.18.0.0/16',
+        '--trusted-proxy-domains',
+        'northwind.example',
+        '--trusted-proxy-required-group',
+        'admin',
+      ]),
+      { output: out.stream, env: { NO_COLOR: '1' }, exec: dockerComposeConfigExec(dir) }
+    );
+    expect(res.exitCode).toBe(0);
+    expect(res.doctor?.composeConfig).toBe('pass');
+    expect(res.mcpUrl).toBe('http://127.0.0.1:8081/mcp');
+
+    const envMap = parseEnv(readFileSync(join(dir, '.env'), 'utf8'));
+    expect(envMap.PANOPTES_TRUSTED_PROXY_PRESET).toBe('pangolin');
+    expect(envMap.PANOPTES_TRUSTED_PROXY_DOMAINS).toBe('northwind.example');
+    expect(envMap.PANOPTES_TRUSTED_PROXY_REQUIRED_GROUP).toBe('admin');
+
+    const overlay = readFileSync(join(dir, 'compose.local.yaml'), 'utf8');
+    expect(overlay).toContain('PANOPTES_TRUSTED_PROXY_PRESET: "pangolin"');
+    expect(overlay).toContain(
+      'PANOPTES_TRUSTED_PROXY_SECRET_FILE: "/run/secrets/trusted_proxy_secret"'
+    );
+
+    const notes = readFileSync(join(dir, 'proxy', 'pangolin-notes.md'), 'utf8');
+    expect(notes).toContain('PANOPTES_TRUSTED_PROXY_PRESET=pangolin');
+    expect(notes).toContain('Remote-Email');
+    expect(notes).toContain('Remote-Name');
+    expect(notes).toContain('Remote-User');
+    expect(notes).toContain('Remote-Role');
+
+    const apiEnv = {
+      ...envMap,
+      PANOPTES_TRUSTED_PROXY_SECRET_FILE: join(dir, 'secrets', 'trusted_proxy_secret'),
+      PANOPTES_ACCESS_CLIENT_PORT: '8081',
+    };
+    const parsedApi = readApiConfig(apiEnv);
+    expect(parsedApi.trustedProxy?.meta.providerName).toBe('Pangolin');
+    expect(parsedApi.trustedProxy?.assertionHeaders).toContain('remote-role');
+    expect(parsedApi.clientPort).toBe(8081);
   });
 
   it('defaults container-mode trusted-proxy CIDRs to include container bridge subnet and aligns OpenRouter key regex', async () => {
@@ -1318,6 +1421,55 @@ describe('Access, OIDC SSO, reverse proxy, and MCP quick-config', () => {
     const parsedApi = readApiConfig(apiEnv);
     expect(parsedApi.trustedProxy?.meta.providerName).toBe('Authelia');
     expect(parsedApi.clientPort).toBe(8081);
+  });
+
+  it('supports interactive 7-mode access picker for reverse-proxy + Pangolin forward-auth', async () => {
+    const dir = makeTempDir('panoptes-interactive-pangolin-');
+    stageComposeFiles(dir);
+    const answers = [
+      // Step 1: profile=1 (prod), mode=1 (docker), dir, port, clientPort, dbPort
+      '1',
+      '1',
+      dir,
+      '8080',
+      '8081',
+      '55432',
+      // Step 2: scanner=1 (standard), access=4 (reverse-proxy)
+      '1',
+      '4',
+      'https://desk.northwind.example',
+      '4', // Pangolin proxy
+      '5', // Pangolin forward-auth preset
+      '127.0.0.1,172.18.0.0/16',
+      '', // emails
+      'northwind.example', // domains
+      'admin', // required group (Remote-Role)
+      '', // extra allowed hosts
+      // Step 3: AI=1 (none)
+      '1',
+      // Step 4: Providers=0 (done)
+      '0',
+      // Step 5: autoupdate=4 (manual), dailyBackup=n, mcpConfig=y
+      '4',
+      'n',
+      'y',
+    ];
+    const out = captureOutput();
+    const res = await runWizard(parseWizardArgs(['--dry-run', '--dir', dir]), {
+      input: scriptedInput(answers),
+      output: out.stream,
+      env: { NO_COLOR: '1' },
+      platform: 'linux',
+      homeDir: makeTempDir('panoptes-home-'),
+      exec: dockerComposeConfigExec(dir),
+    });
+    expect(res.exitCode).toBe(0);
+    expect(res.accessMode).toBe('reverse-proxy');
+    expect(res.doctor?.composeConfig).toBe('pass');
+    expect(existsSync(join(dir, 'secrets', 'trusted_proxy_secret'))).toBe(true);
+    expect(existsSync(join(dir, 'proxy', 'pangolin-notes.md'))).toBe(true);
+    const envMap = parseEnv(readFileSync(join(dir, '.env'), 'utf8'));
+    expect(envMap.PANOPTES_TRUSTED_PROXY_PRESET).toBe('pangolin');
   });
 });
 

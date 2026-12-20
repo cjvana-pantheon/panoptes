@@ -80,6 +80,7 @@ export const SUPPORTED_PROXY_AUTH_MODES = Object.freeze([
   'authelia',
   'authentik',
   'oauth2-proxy',
+  'pangolin',
   'custom',
 ]);
 export const SUPPORTED_TAILSCALE_AUTH_MODES = Object.freeze(['tailscale-identity', 'builtin']);
@@ -563,7 +564,7 @@ export function usageText() {
     '  --vpn-tls-template <type>      none | caddy | nginx (optional internal TLS config for vpn-lan)',
     '  --tailscale-auth <mode>        tailscale-identity | builtin (for tailscale mode)',
     '  --proxy-type <type>            caddy | nginx | traefik | pangolin | haproxy (for reverse-proxy)',
-    '  --proxy-auth <mode>            builtin | authelia | authentik | oauth2-proxy | custom',
+    '  --proxy-auth <mode>            builtin | authelia | authentik | oauth2-proxy | pangolin | custom',
     '  --trusted-proxy-ips <cidrs>    Comma-separated IPv4/IPv6 proxy CIDRs (default: 127.0.0.1,::1)',
     '  --trusted-proxy-emails <list>  Comma-separated approved emails for trusted-proxy / Tailscale',
     '  --trusted-proxy-domains <list> Comma-separated approved domains for trusted-proxy / Tailscale',
@@ -2721,6 +2722,18 @@ function forwardAuthSpec(proxyAuth, customHeaders = {}) {
       stripHeaders: [...headers, 'X-Forwarded-Email'],
     };
   }
+  if (proxyAuth === 'pangolin') {
+    const headers = ['Remote-Email', 'Remote-Name', 'Remote-User', 'Remote-Role'];
+    return {
+      label: 'Pangolin',
+      upstreamHost: 'http://pangolin:3001',
+      uri: '/api/v1/auth/verify',
+      traefikAuthUrl: 'http://pangolin:3001/api/v1/auth/verify',
+      nginxAuthUrl: 'http://pangolin:3001/api/v1/auth/verify',
+      headers,
+      stripHeaders: headers,
+    };
+  }
   if (proxyAuth === 'custom') {
     const hdrs = [
       customHeaders.emailHeader || 'X-Remote-Email',
@@ -2955,7 +2968,18 @@ export function renderReverseProxySnippet({
       '- Restrict PostgreSQL (`55432`) and private MCP/CLI (`PANOPTES_ACCESS_CLIENT_PORT`) strictly to `127.0.0.1`.',
       '',
     ];
-    if (auth) {
+    if (proxyAuth === 'pangolin' && auth) {
+      lines.push(
+        '## 3. Native Pangolin Forward-Auth (`PANOPTES_TRUSTED_PROXY_PRESET=pangolin`) + Shared Proxy Secret',
+        '',
+        '- Pangolin natively injects `Remote-Email`, `Remote-Name`, `Remote-User`, and `Remote-Role` headers on authenticated requests (for email-only OTP logins where `Remote-User` is omitted, Panoptes derives the subject cleanly from `Remote-Email`).',
+        `- Keep \`PANOPTES_TRUSTED_PROXY_IPS=${trustedProxyIps}\` scoped strictly to your Newt/Traefik peer IP or CIDR.`,
+        `- Read the generated 32-byte shared secret from \`${secretFileRel}\` (mode \`0400\`) and configure Pangolin/Traefik to strip client-sent identity headers (${auth.stripHeaders.map((h) => `\`${h}\``).join(', ')}) and inject \`X-Panoptes-Proxy-Secret: ${secretPlaceholder}\` on every authenticated request.`,
+        `- Forward verified identity headers: ${auth.headers.map((h) => `\`${h}\``).join(', ')}.`,
+        '- Optional role gating: set `PANOPTES_TRUSTED_PROXY_REQUIRED_GROUP` to require an exact role in `Remote-Role`.',
+        ''
+      );
+    } else if (auth) {
       lines.push(
         `## 3. Forward-Auth (${auth.label}) + Shared Proxy Secret`,
         '',
@@ -2969,7 +2993,7 @@ export function renderReverseProxySnippet({
         '## 3. Authentication Layer',
         '',
         '- Panoptes built-in one-time sign-in links (or Pangolin SSO gate in front) protect browser sessions.',
-        '- For Pangolin + forward-auth identity headers, re-run with `--proxy-auth authelia|authentik|oauth2-proxy|custom`.',
+        '- For Pangolin native identity headers (`Remote-Email`, `Remote-Name`, `Remote-User`, `Remote-Role`), re-run with `--proxy-auth pangolin` (or `authelia|authentik|oauth2-proxy|custom`).',
         ''
       );
     }
@@ -4091,8 +4115,9 @@ export async function runWizard(rawOptions, deps = {}) {
         output.write('    [2] Forward-Auth via Authelia\n');
         output.write('    [3] Forward-Auth via Authentik\n');
         output.write('    [4] Forward-Auth via oauth2-proxy\n');
-        output.write('    [5] Forward-Auth via Custom identity header proxy\n');
-        const rawAuth = (await prompter.ask('  Auth layer [1-5]', '1')).trim().toLowerCase();
+        output.write('    [5] Forward-Auth via Pangolin\n');
+        output.write('    [6] Forward-Auth via Custom identity header proxy\n');
+        const rawAuth = (await prompter.ask('  Auth layer [1-6]', '1')).trim().toLowerCase();
         const authIdx = Number.parseInt(rawAuth, 10) - 1;
         proxyAuth =
           authIdx >= 0 && authIdx < SUPPORTED_PROXY_AUTH_MODES.length
