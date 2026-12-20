@@ -33,6 +33,8 @@ export interface AutoupdateOptions {
   requireAttestation: boolean;
   retainBackups: number;
   dbName: string;
+  dbNameFromEnv?: boolean;
+  channelFromCli?: boolean;
   envComposeFile: string;
 }
 

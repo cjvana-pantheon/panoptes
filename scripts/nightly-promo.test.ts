@@ -1,5 +1,13 @@
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { PROMOTION_MARKER, buildPromotionPrBody, reconcilePromotionPr } from './nightly-promo.mjs';
+import {
+  PROMOTION_MARKER,
+  buildPromotionPrBody,
+  formatPromotionStepSummary,
+  reconcilePromotionPr,
+} from './nightly-promo.mjs';
 
 const sampleVersions = {
   schema_version: 1,
@@ -173,5 +181,93 @@ describe('nightly-promo', () => {
     expect(res.action).toBe('updated');
     expect(res.number).toBe(42);
     expect(calls[3]?.method).toBe('PATCH');
+  });
+
+  it('falls back gracefully when GitHub Actions is forbidden from creating pull requests (HTTP 403)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'panoptes-nightly-promo-'));
+    const bodyOut = join(dir, 'promotion-pr-body.md');
+    try {
+      const { calls, fetchImpl } = makeFakeFetch([
+        {
+          status: 200,
+          body: {
+            ahead_by: 1,
+            behind_by: 0,
+            commits: [{ sha: 'abcdef1234567', commit: { message: 'fix(ci): nightly checkout' } }],
+          },
+        },
+        { status: 403, body: { message: 'Resource not accessible by integration' } },
+        { status: 200, body: [] },
+        {
+          status: 403,
+          body: {
+            message: 'GitHub Actions is not permitted to create or approve pull requests.',
+          },
+        },
+      ]);
+
+      const res = await reconcilePromotionPr({
+        repo: 'eventools-io/panoptes',
+        token: 'fake-token',
+        versions: sampleVersions,
+        buttonmash: sampleButtonmash,
+        deskDigest: 'ghcr.io/eventools-io/panoptes/desk@sha256:' + '1'.repeat(64),
+        scannerDigest: 'ghcr.io/eventools-io/panoptes/scanner@sha256:' + '2'.repeat(64),
+        bodyOut,
+        dateStamp: '2026-12-20',
+        fetchImpl,
+      });
+
+      expect(res.action).toBe('manual_required');
+      expect(res.reason).toBe('github_actions_pr_creation_forbidden');
+      expect(res.bodyOut).toBe(bodyOut);
+      expect(res.manualCommand).toContain('gh pr create --repo eventools-io/panoptes');
+      expect(res.manualCommand).toContain('--base main --head nightly');
+      expect(res.manualCommand).toContain(`--body-file ${bodyOut}`);
+      expect(res.manualCommand).toContain('--label release:promotion');
+      expect(readFileSync(bodyOut, 'utf8')).toBe(`${res.body}\n`);
+      expect(calls.map((c) => c.method)).toEqual(['GET', 'POST', 'GET', 'POST']);
+
+      const summary = formatPromotionStepSummary(res);
+      expect(summary).toContain('Manual Promotion PR required');
+      expect(summary).toContain('PANOPTES_PROMOTE_TOKEN');
+      expect(summary).toContain(res.manualCommand);
+      expect(summary).toContain(PROMOTION_MARKER);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('still fails non-zero on real API errors (401, 500, and non-policy 403)', async () => {
+    for (const err of [
+      { status: 401, body: { message: 'Bad credentials' } },
+      { status: 500, body: { message: 'Internal Server Error' } },
+      { status: 403, body: { message: 'API rate limit exceeded' } },
+    ]) {
+      const { fetchImpl } = makeFakeFetch([
+        {
+          status: 200,
+          body: {
+            ahead_by: 1,
+            behind_by: 0,
+            commits: [{ sha: 'abcdef1234567', commit: { message: 'fix(ci): test' } }],
+          },
+        },
+        { status: 201, body: { name: 'release:promotion' } },
+        { status: 200, body: [] },
+        err,
+      ]);
+
+      await expect(
+        reconcilePromotionPr({
+          repo: 'eventools-io/panoptes',
+          token: 'fake-token',
+          versions: sampleVersions,
+          buttonmash: sampleButtonmash,
+          dateStamp: '2026-12-20',
+          fetchImpl,
+        })
+      ).rejects.toThrow(`HTTP ${err.status}`);
+    }
   });
 });

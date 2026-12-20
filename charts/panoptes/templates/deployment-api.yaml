@@ -70,6 +70,10 @@ spec:
               value: {{ .Values.config.publicUrl | quote }}
             - name: PANOPTES_USAGE_ENABLED
               value: {{ .Values.config.usageEnabled | quote }}
+            {{- if .Values.config.allowedHosts }}
+            - name: PANOPTES_ALLOWED_HOSTS
+              value: {{ .Values.config.allowedHosts | quote }}
+            {{- end }}
             {{- if .Values.config.allowedOrigins }}
             - name: PANOPTES_ALLOWED_ORIGINS
               value: {{ .Values.config.allowedOrigins | quote }}
@@ -86,7 +90,137 @@ spec:
             - name: PANOPTES_ACCESS_EMAILS
               value: {{ .Values.config.access.emails | quote }}
             {{- end }}
-            {{- if and .Values.config.access.enabled .Values.api.mcpPort.enabled }}
+            {{- if .Values.config.oidc.enabled }}
+            - name: PANOPTES_OIDC_ISSUER
+              value: {{ .Values.config.oidc.issuer | quote }}
+            - name: PANOPTES_OIDC_CLIENT_ID
+              value: {{ .Values.config.oidc.clientId | quote }}
+            {{- if .Values.config.oidc.label }}
+            - name: PANOPTES_OIDC_LABEL
+              value: {{ .Values.config.oidc.label | quote }}
+            {{- end }}
+            {{- if .Values.config.oidc.allowedDomains }}
+            - name: PANOPTES_OIDC_ALLOWED_DOMAINS
+              value: {{ .Values.config.oidc.allowedDomains | quote }}
+            {{- end }}
+            {{- if .Values.config.oidc.allowedEmails }}
+            - name: PANOPTES_OIDC_ALLOWED_EMAILS
+              value: {{ .Values.config.oidc.allowedEmails | quote }}
+            {{- end }}
+            {{- if .Values.config.oidc.adminGroups }}
+            - name: PANOPTES_OIDC_ADMIN_GROUPS
+              value: {{ .Values.config.oidc.adminGroups | quote }}
+            {{- end }}
+            {{- if .Values.config.oidc.scopes }}
+            - name: PANOPTES_OIDC_SCOPES
+              value: {{ .Values.config.oidc.scopes | quote }}
+            {{- end }}
+            {{- if .Values.config.oidc.clientSecretExistingSecret }}
+            - name: PANOPTES_OIDC_CLIENT_SECRET_FILE
+              value: /run/secrets/oidc/{{ .Values.config.oidc.clientSecretKey }}
+            {{- end }}
+            {{- end }}
+            {{- if .Values.config.trustedProxy.enabled }}
+            - name: PANOPTES_TRUSTED_PROXY_PRESET
+              value: {{ .Values.config.trustedProxy.preset | quote }}
+            {{- if .Values.config.trustedProxy.ips }}
+            - name: PANOPTES_TRUSTED_PROXY_IPS
+              value: {{ .Values.config.trustedProxy.ips | quote }}
+            {{- end }}
+            {{- if .Values.config.trustedProxy.emails }}
+            - name: PANOPTES_TRUSTED_PROXY_EMAILS
+              value: {{ .Values.config.trustedProxy.emails | quote }}
+            {{- end }}
+            {{- if .Values.config.trustedProxy.domains }}
+            - name: PANOPTES_TRUSTED_PROXY_DOMAINS
+              value: {{ .Values.config.trustedProxy.domains | quote }}
+            {{- end }}
+            {{- if .Values.config.trustedProxy.requiredGroup }}
+            - name: PANOPTES_TRUSTED_PROXY_REQUIRED_GROUP
+              value: {{ .Values.config.trustedProxy.requiredGroup | quote }}
+            {{- end }}
+            {{- if .Values.config.trustedProxy.emailHeader }}
+            - name: PANOPTES_TRUSTED_PROXY_EMAIL_HEADER
+              value: {{ .Values.config.trustedProxy.emailHeader | quote }}
+            {{- end }}
+            {{- if .Values.config.trustedProxy.nameHeader }}
+            - name: PANOPTES_TRUSTED_PROXY_NAME_HEADER
+              value: {{ .Values.config.trustedProxy.nameHeader | quote }}
+            {{- end }}
+            {{- if .Values.config.trustedProxy.userHeader }}
+            - name: PANOPTES_TRUSTED_PROXY_USER_HEADER
+              value: {{ .Values.config.trustedProxy.userHeader | quote }}
+            {{- end }}
+            {{- if .Values.config.trustedProxy.groupsHeader }}
+            - name: PANOPTES_TRUSTED_PROXY_GROUPS_HEADER
+              value: {{ .Values.config.trustedProxy.groupsHeader | quote }}
+            {{- end }}
+            {{- if .Values.config.trustedProxy.secretHeader }}
+            - name: PANOPTES_TRUSTED_PROXY_SECRET_HEADER
+              value: {{ .Values.config.trustedProxy.secretHeader | quote }}
+            {{- end }}
+            {{- if .Values.config.trustedProxy.label }}
+            - name: PANOPTES_TRUSTED_PROXY_LABEL
+              value: {{ .Values.config.trustedProxy.label | quote }}
+            {{- end }}
+            {{- if .Values.config.trustedProxy.logoutUrl }}
+            - name: PANOPTES_TRUSTED_PROXY_LOGOUT_URL
+              value: {{ .Values.config.trustedProxy.logoutUrl | quote }}
+            {{- end }}
+            {{- if .Values.config.trustedProxy.secretExistingSecret }}
+            - name: PANOPTES_TRUSTED_PROXY_SECRET_FILE
+              value: /run/secrets/trusted-proxy/{{ .Values.config.trustedProxy.secretKey }}
+            {{- end }}
+            {{- end }}
+            {{- if .Values.config.gatewayJwt.enabled }}
+            - name: PANOPTES_GATEWAY_JWT_PROVIDER
+              value: {{ .Values.config.gatewayJwt.provider | quote }}
+            {{- if .Values.config.gatewayJwt.header }}
+            - name: PANOPTES_GATEWAY_JWT_HEADER
+              value: {{ .Values.config.gatewayJwt.header | quote }}
+            {{- end }}
+            {{- if .Values.config.gatewayJwt.jwksUrl }}
+            - name: PANOPTES_GATEWAY_JWT_JWKS_URL
+              value: {{ .Values.config.gatewayJwt.jwksUrl | quote }}
+            {{- end }}
+            {{- if .Values.config.gatewayJwt.issuer }}
+            - name: PANOPTES_GATEWAY_JWT_ISSUER
+              value: {{ .Values.config.gatewayJwt.issuer | quote }}
+            {{- end }}
+            {{- if .Values.config.gatewayJwt.audience }}
+            - name: PANOPTES_GATEWAY_JWT_AUDIENCE
+              value: {{ .Values.config.gatewayJwt.audience | quote }}
+            {{- end }}
+            {{- if .Values.config.gatewayJwt.awsRegion }}
+            - name: PANOPTES_GATEWAY_JWT_AWS_REGION
+              value: {{ .Values.config.gatewayJwt.awsRegion | quote }}
+            {{- end }}
+            {{- if .Values.config.gatewayJwt.awsSigner }}
+            - name: PANOPTES_GATEWAY_JWT_AWS_SIGNER
+              value: {{ .Values.config.gatewayJwt.awsSigner | quote }}
+            {{- end }}
+            {{- if .Values.config.gatewayJwt.emails }}
+            - name: PANOPTES_GATEWAY_JWT_EMAILS
+              value: {{ .Values.config.gatewayJwt.emails | quote }}
+            {{- end }}
+            {{- if .Values.config.gatewayJwt.domains }}
+            - name: PANOPTES_GATEWAY_JWT_DOMAINS
+              value: {{ .Values.config.gatewayJwt.domains | quote }}
+            {{- end }}
+            {{- if .Values.config.gatewayJwt.trustedIps }}
+            - name: PANOPTES_GATEWAY_JWT_TRUSTED_IPS
+              value: {{ .Values.config.gatewayJwt.trustedIps | quote }}
+            {{- end }}
+            {{- if .Values.config.gatewayJwt.label }}
+            - name: PANOPTES_GATEWAY_JWT_LABEL
+              value: {{ .Values.config.gatewayJwt.label | quote }}
+            {{- end }}
+            {{- if .Values.config.gatewayJwt.logoutUrl }}
+            - name: PANOPTES_GATEWAY_JWT_LOGOUT_URL
+              value: {{ .Values.config.gatewayJwt.logoutUrl | quote }}
+            {{- end }}
+            {{- end }}
+            {{- if and .Values.api.mcpPort.enabled (eq (include "panoptes.hasAccessMode" .) "true") }}
             - name: PANOPTES_ACCESS_CLIENT_PORT
               value: {{ .Values.api.mcpPort.port | quote }}
             {{- end }}
@@ -101,6 +235,9 @@ spec:
             httpGet:
               path: {{ .Values.api.livenessProbe.path }}
               port: http
+              httpHeaders:
+                - name: Host
+                  value: "127.0.0.1:{{ .Values.api.port }}"
             initialDelaySeconds: {{ .Values.api.livenessProbe.initialDelaySeconds }}
             periodSeconds: {{ .Values.api.livenessProbe.periodSeconds }}
             timeoutSeconds: {{ .Values.api.livenessProbe.timeoutSeconds }}
@@ -109,6 +246,9 @@ spec:
             httpGet:
               path: {{ .Values.api.readinessProbe.path }}
               port: http
+              httpHeaders:
+                - name: Host
+                  value: "127.0.0.1:{{ .Values.api.port }}"
             initialDelaySeconds: {{ .Values.api.readinessProbe.initialDelaySeconds }}
             periodSeconds: {{ .Values.api.readinessProbe.periodSeconds }}
             timeoutSeconds: {{ .Values.api.readinessProbe.timeoutSeconds }}
@@ -117,6 +257,9 @@ spec:
             httpGet:
               path: {{ .Values.api.startupProbe.path }}
               port: http
+              httpHeaders:
+                - name: Host
+                  value: "127.0.0.1:{{ .Values.api.port }}"
             initialDelaySeconds: {{ .Values.api.startupProbe.initialDelaySeconds }}
             periodSeconds: {{ .Values.api.startupProbe.periodSeconds }}
             timeoutSeconds: {{ .Values.api.startupProbe.timeoutSeconds }}
@@ -133,6 +276,16 @@ spec:
               mountPath: /run/secrets/model-key
               readOnly: true
             {{- end }}
+            {{- if and .Values.config.oidc.enabled .Values.config.oidc.clientSecretExistingSecret }}
+            - name: oidc-client-secret
+              mountPath: /run/secrets/oidc
+              readOnly: true
+            {{- end }}
+            {{- if and .Values.config.trustedProxy.enabled .Values.config.trustedProxy.secretExistingSecret }}
+            - name: trusted-proxy-secret
+              mountPath: /run/secrets/trusted-proxy
+              readOnly: true
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir:
@@ -145,7 +298,19 @@ spec:
         - name: model-key
           secret:
             secretName: {{ .Values.secrets.modelKeyEncryptionExistingSecret }}
-            defaultMode: 256
+            defaultMode: 288
+        {{- end }}
+        {{- if and .Values.config.oidc.enabled .Values.config.oidc.clientSecretExistingSecret }}
+        - name: oidc-client-secret
+          secret:
+            secretName: {{ .Values.config.oidc.clientSecretExistingSecret }}
+            defaultMode: 288
+        {{- end }}
+        {{- if and .Values.config.trustedProxy.enabled .Values.config.trustedProxy.secretExistingSecret }}
+        - name: trusted-proxy-secret
+          secret:
+            secretName: {{ .Values.config.trustedProxy.secretExistingSecret }}
+            defaultMode: 288
         {{- end }}
       {{- with .Values.api.nodeSelector }}
       nodeSelector:

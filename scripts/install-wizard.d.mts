@@ -242,6 +242,7 @@ export function generateVaultKeyHex(): string;
 export function validatePort(raw: string | number, label: string): number;
 export function validatePublicUrl(raw: string, label?: string): string;
 export function validateHttpsOrigin(raw: string, label: string): string;
+export function validateHttpsOriginOrPath(raw: string, label: string): string;
 export function validateNucleiHosts(raw: string): string[];
 export function validateTrustedProxyCidrs(raw: string, label?: string): string;
 export function validateAllowedHosts(raw: string, label?: string): string;
@@ -318,6 +319,7 @@ export function renderBareMetalServiceTemplates(input: {
   platform?: NodeJS.Platform;
   nodePath?: string;
   includeScanner?: boolean;
+  bindAddress?: string;
 }): Record<string, string>;
 export function proxyConfigFilename(proxyType: ProxyType): string;
 export function renderTailscaleServeScript(input: {

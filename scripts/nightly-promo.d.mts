@@ -1,5 +1,19 @@
 export const PROMOTION_MARKER: string;
 
+export function isPrCreationForbiddenError(status: number, json: unknown, text?: string): boolean;
+export function buildManualPromotionCommand(options: {
+  repo: string;
+  base?: string;
+  head?: string;
+  title: string;
+  label?: string;
+  bodyOut?: string;
+}): string;
+export function formatPromotionStepSummary(result: {
+  action: 'created' | 'updated' | 'skipped_up_to_date' | 'dry_run' | 'manual_required';
+  body: string;
+  manualCommand?: string;
+}): string;
 export function formatScannerVersionsTable(versions: unknown): string;
 export function buildPromotionPrTitle(dateStamp: string): string;
 export function buildPromotionPrBody(options: {
@@ -25,15 +39,19 @@ export function reconcilePromotionPr(options: {
   deskDigest?: string;
   scannerDigest?: string;
   runUrl?: string;
+  bodyOut?: string;
   dateStamp?: string;
   dryRun?: boolean;
   fetchImpl?: typeof fetch;
 }): Promise<{
-  action: 'created' | 'updated' | 'skipped_up_to_date' | 'dry_run';
+  action: 'created' | 'updated' | 'skipped_up_to_date' | 'dry_run' | 'manual_required';
+  reason?: string;
   number?: number;
   url?: string;
   aheadBy?: number;
   behindBy?: number;
   title: string;
   body: string;
+  bodyOut?: string;
+  manualCommand?: string;
 }>;

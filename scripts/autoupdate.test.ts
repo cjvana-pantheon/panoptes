@@ -137,6 +137,7 @@ interface SimulatorConfig {
   failBackup?: boolean;
   corruptBackup?: boolean;
   failMigrate?: boolean;
+  partialAdvanceOnMigrateFail?: boolean;
   advanceSchemaOnMigrate?: boolean;
   healthSequence?: Array<{ status: number; body?: unknown; throwError?: string }>;
   containerHealthAfterSwap?: 'healthy' | 'unhealthy';
@@ -264,7 +265,7 @@ function createSimulator(config: SimulatorConfig = {}) {
       const sql = args[args.length - 1] ?? '';
       if (sql.includes('schema_migrations')) {
         const head =
-          migrated && config.advanceSchemaOnMigrate
+          migrated && (config.advanceSchemaOnMigrate || config.partialAdvanceOnMigrateFail)
             ? '68:0068_future_migration.sql'
             : '67:0067_panoptes_enterprise_parity.sql';
         return { stdout: head + '\n', stderr: '' };
@@ -274,6 +275,10 @@ function createSimulator(config: SimulatorConfig = {}) {
 
     // docker compose ... run --rm --no-deps migrate
     if (args[0] === 'compose' && args.includes('run') && args.includes('migrate')) {
+      if (config.partialAdvanceOnMigrateFail) {
+        migrated = true;
+        throw new Error('migration 0069 failed after 0068 committed');
+      }
       if (config.failMigrate) throw new Error('migration 0068 failed inside transaction');
       migrated = true;
       return { stdout: 'Migrations complete\n', stderr: '' };
@@ -385,18 +390,41 @@ describe('autoupdate argument parsing and helpers', () => {
     );
     expect(() => parseArgs(['--unknown-flag'], {})).toThrow(/Unknown argument/);
     expect(isProtectedConfigFile('/opt/panoptes/monitor-config.json')).toBe(true);
+    for (const secretName of [
+      'trusted_proxy_secret',
+      'oidc-client-secret.private',
+      'openrouter.key',
+      'anthropic.key',
+      'openai.key',
+      'gemini.key',
+      'ollama.key',
+      'autoupdate.env',
+    ]) {
+      expect(isProtectedConfigFile(`/opt/panoptes/secrets/${secretName}`), secretName).toBe(true);
+    }
     expect(isProtectedConfigFile('/opt/panoptes/compose.autoupdate.override.yaml')).toBe(false);
   });
 
-  it('auto-discovers base compose file plus all present host-local overlays', async () => {
+  it('reads COMPOSE_FILE from .env and restricts fallback auto-discovery to compose.local.yaml only', async () => {
     const fixture = await createHostFixture(true);
-    const files = await discoverComposeFiles(fixture.dir);
-    expect(files).toEqual([
+    // Without COMPOSE_FILE in .env, unconfigured compose.{access,models,scanner}.yaml must NOT be loaded.
+    const fallbackFiles = await discoverComposeFiles(fixture.dir);
+    expect(fallbackFiles).toEqual([
       join(fixture.dir, 'docker-compose.yml'),
       join(fixture.dir, 'compose.local.yaml'),
+    ]);
+
+    // When .env defines COMPOSE_FILE, discoverComposeFiles reads and honors it.
+    await writeFile(
+      join(fixture.dir, '.env'),
+      'COMPOSE_PROJECT_NAME=panoptes\nCOMPOSE_FILE=docker-compose.yml:compose.access.yaml:compose.local.yaml\n',
+      'utf8'
+    );
+    const configuredFiles = await discoverComposeFiles(fixture.dir);
+    expect(configuredFiles).toEqual([
+      join(fixture.dir, 'docker-compose.yml'),
       join(fixture.dir, 'compose.access.yaml'),
-      join(fixture.dir, 'compose.models.yaml'),
-      join(fixture.dir, 'compose.scanner.yaml'),
+      join(fixture.dir, 'compose.local.yaml'),
     ]);
   });
 
@@ -612,6 +640,32 @@ describe('atomic autoupdate state machine', () => {
     const restoredOverride = await readFile(join(fixture.dir, OVERRIDE_FILENAME), 'utf8');
     expect(restoredOverride).toBe(priorOverride);
     await assertProtectedFilesUntouched(fixture);
+  });
+
+  it('restores pre-update DB backup when a multi-migration run fails after partially advancing schema and honors .env PANOPTES_DB_NAME and autoupdate.env channel', async () => {
+    const fixture = await createHostFixture();
+    await writeFile(
+      join(fixture.dir, '.env'),
+      'COMPOSE_PROJECT_NAME=panoptes\nPANOPTES_PORT=58080\nPANOPTES_DB_NAME=panoptes_custom\n',
+      'utf8'
+    );
+    await writeFile(
+      join(fixture.dir, 'autoupdate.env'),
+      'PANOPTES_AUTOUPDATE_CHANNEL=nightly\n',
+      'utf8'
+    );
+
+    const { deps, calls } = createSimulator({ partialAdvanceOnMigrateFail: true });
+    const result = await runAutoupdate(baseOptions(fixture), deps);
+    expect(result.exitCode).toBe(1);
+    expect(result.status).toBe('migration_failed');
+    expect(result.channel).toBe('nightly');
+    expect(result.dbRestored).toBe(true);
+    expect(calls.some((c) => c.includes('imagetools inspect') && c.includes(':nightly'))).toBe(
+      true
+    );
+    expect(calls.some((c) => c.includes('restore.mjs'))).toBe(true);
+    expect(calls.some((c) => c.includes('alter database "panoptes_custom" rename to'))).toBe(true);
   });
 
   it('automatically rolls back pinned digests when post-swap healthcheck fails (schema unchanged)', async () => {

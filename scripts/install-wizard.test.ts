@@ -38,7 +38,9 @@ import {
   runDailyBackup,
   runWizard,
   validateAllowedHosts,
+  validateHttpsOriginOrPath,
   validateNucleiHosts,
+  validateProviderKey,
   validateTrustedProxyCidrs,
   type ExecSyncFn,
   type ExecSyncResult,
@@ -621,8 +623,8 @@ describe('Access, OIDC SSO, reverse proxy, and MCP quick-config', () => {
     expect(envMap.COMPOSE_FILE).toBe('docker-compose.yml:compose.access.yaml:compose.local.yaml');
     expect(envMap.PANOPTES_ACCESS_ISSUER).toBe('https://acme-team.cloudflareaccess.com');
     expect(envMap.PANOPTES_ACCESS_AUDIENCE).toBe(aud);
-    expect(envMap.PANOPTES_CLOUDFLARE_ACCESS_TEAM).toBe('acme-team.cloudflareaccess.com');
-    expect(envMap.PANOPTES_CLOUDFLARE_ACCESS_AUD).toBe(aud);
+    expect(envMap.PANOPTES_CLOUDFLARE_ACCESS_TEAM).toBeUndefined();
+    expect(envMap.PANOPTES_CLOUDFLARE_ACCESS_AUD).toBeUndefined();
   });
 
   it('configures Standard OIDC SSO keeping client secret strictly in 0400 file and never in .env', async () => {
@@ -647,7 +649,7 @@ describe('Access, OIDC SSO, reverse proxy, and MCP quick-config', () => {
         '--public-url',
         'https://desk.example.com',
         '--oidc-issuer',
-        'https://id.example.com',
+        'https://kc.example.com/realms/secops',
         '--oidc-client-id',
         'panoptes-web',
         '--oidc-secret-file',
@@ -655,7 +657,7 @@ describe('Access, OIDC SSO, reverse proxy, and MCP quick-config', () => {
         '--oidc-allowed-domains',
         'example.com',
         '--oidc-label',
-        'Okta SSO',
+        'Keycloak SSO',
       ]),
       { output: out.stream, env: { NO_COLOR: '1' }, exec: dockerComposeConfigExec(dir) }
     );
@@ -666,11 +668,11 @@ describe('Access, OIDC SSO, reverse proxy, and MCP quick-config', () => {
     expect(envText).not.toContain(syntheticOidcSecret);
     expect(out.text()).not.toContain(syntheticOidcSecret);
     const envMap = parseEnv(envText);
-    expect(envMap.PANOPTES_OIDC_ENABLED).toBe('true');
-    expect(envMap.PANOPTES_OIDC_ISSUER).toBe('https://id.example.com');
+    expect(envMap.PANOPTES_OIDC_ENABLED).toBeUndefined();
+    expect(envMap.PANOPTES_OIDC_ISSUER).toBe('https://kc.example.com/realms/secops');
     expect(envMap.PANOPTES_OIDC_CLIENT_ID).toBe('panoptes-web');
     expect(envMap.PANOPTES_OIDC_ALLOWED_DOMAINS).toBe('example.com');
-    expect(envMap.PANOPTES_OIDC_LABEL).toBe('Okta SSO');
+    expect(envMap.PANOPTES_OIDC_LABEL).toBe('Keycloak SSO');
 
     const secretDest = join(dir, 'secrets', 'oidc-client-secret.private');
     const oidcSecretFile = readFileWithMode(secretDest);
@@ -678,10 +680,91 @@ describe('Access, OIDC SSO, reverse proxy, and MCP quick-config', () => {
     if (POSIX) expect(oidcSecretFile.mode).toBe(0o400);
 
     const overlay = readFileSync(join(dir, 'compose.local.yaml'), 'utf8');
+    expect(overlay).not.toContain('PANOPTES_OIDC_ENABLED');
+    expect(overlay).toContain('PANOPTES_PORT: "8080"');
+    expect(overlay).toContain('"127.0.0.1:8080:8080"');
     expect(overlay).toContain(
       'PANOPTES_OIDC_CLIENT_SECRET_FILE: "/run/secrets/oidc_client_secret"'
     );
     expect(overlay).toContain('file: "./secrets/oidc-client-secret.private"');
+
+    // Standard IdP issuer paths (Keycloak, Entra, Okta, Authentik) pass; query/hash fail.
+    for (const validIssuer of [
+      'https://id.example.com',
+      'https://kc.example.com/realms/secops',
+      'https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0',
+      'https://acme.okta.com/oauth2/default',
+      'https://auth.example.com/application/o/panoptes/',
+    ]) {
+      expect(validateHttpsOriginOrPath(validIssuer, '--oidc-issuer')).toMatch(/^https:\/\//);
+    }
+    expect(() =>
+      validateHttpsOriginOrPath('https://kc.example.com/realms/secops?foo=bar', '--oidc-issuer')
+    ).toThrow();
+    expect(() =>
+      validateHttpsOriginOrPath('https://kc.example.com/realms/secops#frag', '--oidc-issuer')
+    ).toThrow();
+
+    // Non-interactive OIDC must reject missing secret file or missing allowlist.
+    const badDir = makeTempDir('panoptes-oidc-bad-');
+    stageComposeFiles(badDir);
+    await expect(
+      runWizard(
+        parseWizardArgs([
+          '--non-interactive',
+          '--yes',
+          '--dry-run',
+          '--dir',
+          badDir,
+          '--mode',
+          'docker',
+          '--access-mode',
+          'oidc',
+          '--public-url',
+          'https://desk.example.com',
+          '--oidc-issuer',
+          'https://kc.example.com/realms/secops',
+          '--oidc-client-id',
+          'panoptes-web',
+          '--oidc-allowed-domains',
+          'example.com',
+        ]),
+        {
+          output: captureOutput().stream,
+          env: { NO_COLOR: '1' },
+          exec: dockerComposeConfigExec(badDir),
+        }
+      )
+    ).rejects.toThrow(/--oidc-secret-file/);
+
+    await expect(
+      runWizard(
+        parseWizardArgs([
+          '--non-interactive',
+          '--yes',
+          '--dry-run',
+          '--dir',
+          badDir,
+          '--mode',
+          'docker',
+          '--access-mode',
+          'oidc',
+          '--public-url',
+          'https://desk.example.com',
+          '--oidc-issuer',
+          'https://kc.example.com/realms/secops',
+          '--oidc-client-id',
+          'panoptes-web',
+          '--oidc-secret-file',
+          srcSecret,
+        ]),
+        {
+          output: captureOutput().stream,
+          env: { NO_COLOR: '1' },
+          exec: dockerComposeConfigExec(badDir),
+        }
+      )
+    ).rejects.toThrow(/--oidc-allowed-domains/);
   });
 
   it('renders Caddy, Nginx, Traefik snippets and redacted MCP quick-config', () => {
@@ -994,9 +1077,158 @@ describe('Access, OIDC SSO, reverse proxy, and MCP quick-config', () => {
     expect(envMap.PANOPTES_ALLOWED_HOSTS).toBe('panoptes.corp.internal,10.8.0.1:8080');
 
     const overlay = readFileSync(join(dir, 'compose.local.yaml'), 'utf8');
-    expect(overlay).toContain('"10.8.0.1:8080:58080"');
+    expect(overlay).toContain('PANOPTES_PORT: "8080"');
+    expect(overlay).toContain('"127.0.0.1:8080:8080"');
+    expect(overlay).toContain('"10.8.0.1:8080:8080"');
     const caddyFile = readFileWithMode(join(dir, 'proxy', 'Caddyfile'));
     expect(caddyFile.content).toContain('tls internal');
+  });
+
+  it('generates valid Caddy v2 forward_auth, Authentik Traefik URL, X-Forwarded-Email stripping, and hostname-only Nginx/Traefik matching', () => {
+    const caddyAuthelia = renderReverseProxySnippet({
+      proxyType: 'caddy',
+      publicUrl: 'https://desk.example.com:8443',
+      port: 8080,
+      proxyAuth: 'authelia',
+    });
+    expect(caddyAuthelia).toContain('forward_auth http://authelia:9091 {');
+    expect(caddyAuthelia).toContain('uri /api/authz/forward-auth');
+    expect(caddyAuthelia).toContain('request_header -Remote-Groups');
+    expect(caddyAuthelia).not.toContain('forward_auth http://authelia:9091/api/authz/forward-auth');
+
+    const traefikAuthentik = renderReverseProxySnippet({
+      proxyType: 'traefik',
+      publicUrl: 'https://desk.example.com:8443',
+      port: 8080,
+      proxyAuth: 'authentik',
+    });
+    expect(traefikAuthentik).toContain(
+      'address: "http://authentik-server:9000/outpost.goauthentik.io/auth/traefik"'
+    );
+    expect(traefikAuthentik).toContain('rule: "Host(`desk.example.com`)"');
+    expect(traefikAuthentik).toContain('panoptes-strip-auth-headers:');
+    expect(traefikAuthentik).toContain('X-Authentik-Groups: ""');
+
+    const nginxOauth2 = renderReverseProxySnippet({
+      proxyType: 'nginx',
+      publicUrl: 'https://desk.example.com:8443',
+      port: 8080,
+      proxyAuth: 'oauth2-proxy',
+    });
+    expect(nginxOauth2).toContain('server_name desk.example.com;');
+    expect(nginxOauth2).toContain('proxy_set_header X-Forwarded-Email "";');
+
+    const haproxyOauth2 = renderReverseProxySnippet({
+      proxyType: 'haproxy',
+      publicUrl: 'https://desk.example.com',
+      port: 8080,
+      proxyAuth: 'oauth2-proxy',
+    });
+    expect(haproxyOauth2).toContain('http-request del-header X-Forwarded-Email');
+  });
+
+  it('defaults container-mode trusted-proxy CIDRs to include container bridge subnet and aligns OpenRouter key regex', async () => {
+    expect(validateProviderKey('openrouter', 'sk-or-v1-' + 'a'.repeat(64))).toBe(true);
+    expect(validateProviderKey('openrouter', 'sk-or-v1-short-not-hex!')).toBe(false);
+
+    const dir = makeTempDir('panoptes-bridge-cidr-');
+    stageComposeFiles(dir);
+    const res = await runWizard(
+      parseWizardArgs([
+        '--non-interactive',
+        '--yes',
+        '--dry-run',
+        '--dir',
+        dir,
+        '--mode',
+        'docker',
+        '--access-mode',
+        'tailscale',
+        '--public-url',
+        'https://panoptes.tail1234.ts.net',
+        '--tailscale-auth',
+        'tailscale-identity',
+        '--trusted-proxy-domains',
+        'northwind.example',
+      ]),
+      { output: captureOutput().stream, env: { NO_COLOR: '1' }, exec: dockerComposeConfigExec(dir) }
+    );
+    expect(res.exitCode).toBe(0);
+    const envMap = parseEnv(readFileSync(join(dir, '.env'), 'utf8'));
+    expect(envMap.PANOPTES_TRUSTED_PROXY_IPS).toContain('172.16.0.0/12');
+  });
+
+  it('executes container demo-seed with explicit PANOPTES_DEMO_SEED=true and checks exit status', async () => {
+    const dir = makeTempDir('panoptes-demo-live-');
+    stageComposeFiles(dir);
+    const cmds: string[] = [];
+    const exec: ExecSyncFn = (file, args) => {
+      cmds.push(`${file} ${args.join(' ')}`);
+      return okExec('Seeded');
+    };
+    const okFetch = (() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ ok: true, migrations: ['0001.sql', '0067.sql'] }), {
+          status: 200,
+        })
+      )) as unknown as typeof fetch;
+
+    const okRes = await runWizard(
+      parseWizardArgs([
+        '--non-interactive',
+        '--yes',
+        '--demo',
+        '--no-service-enable',
+        '--dir',
+        dir,
+        '--mode',
+        'docker',
+      ]),
+      {
+        output: captureOutput().stream,
+        env: { NO_COLOR: '1' },
+        exec,
+        fetch: okFetch,
+        sleep: () => Promise.resolve(),
+      }
+    );
+    expect(okRes.exitCode).toBe(0);
+    expect(
+      cmds.some((c) =>
+        c.includes('exec -T -e PANOPTES_DEMO_SEED=true api node /opt/desk/api/bin/demo-seed.js')
+      )
+    ).toBe(true);
+
+    // Non-zero demo-seed exit must fail the wizard cleanly.
+    const failDir = makeTempDir('panoptes-demo-fail-');
+    stageComposeFiles(failDir);
+    const failSeedExec: ExecSyncFn = (_file, args) => {
+      if (args.includes('/opt/desk/api/bin/demo-seed.js')) {
+        return failExec('seed error', 1);
+      }
+      return okExec('ok');
+    };
+    const failRes = await runWizard(
+      parseWizardArgs([
+        '--non-interactive',
+        '--yes',
+        '--demo',
+        '--no-service-enable',
+        '--dir',
+        failDir,
+        '--mode',
+        'docker',
+      ]),
+      {
+        output: captureOutput().stream,
+        env: { NO_COLOR: '1' },
+        exec: failSeedExec,
+        fetch: okFetch,
+        sleep: () => Promise.resolve(),
+      }
+    );
+    expect(failRes.exitCode).toBe(1);
+    expect(failRes.doctor?.healthDetail).toContain('demo seed failed');
   });
 
   it('validates CIDR allowlists and allowed hosts strictly, rejecting wildcards and malformed values', () => {
@@ -1272,6 +1504,64 @@ describe('interactive TTY flows: masked secrets, AI providers, and Cloud/SCM/Net
         provider
       ).toBe(true);
     }
+
+    // Verify REAL resolved `docker compose config --format json` preserves scanner.env & worker.env
+    // (docker-compose.yml must NEVER wipe env_file values with empty/false environment defaults)
+    // AND aligns API container PANOPTES_PORT with host port 8080!
+    if (HAS_DOCKER) {
+      const resolved = spawnSync(
+        'docker',
+        [
+          'compose',
+          '-f',
+          'docker-compose.yml',
+          '-f',
+          'compose.local.yaml',
+          '--profile',
+          'scanner',
+          'config',
+          '--format',
+          'json',
+        ],
+        { cwd: dir, encoding: 'utf8', timeout: 20_000 }
+      );
+      expect(resolved.status, resolved.stderr).toBe(0);
+      const parsed = JSON.parse(resolved.stdout) as {
+        services: {
+          api: {
+            environment: Record<string, string>;
+            ports: Array<{ target: number; published: string; host_ip: string }>;
+          };
+          worker: { environment: Record<string, string> };
+          scanner: { environment: Record<string, string> };
+        };
+      };
+      expect(parsed.services.api.environment.PANOPTES_PORT).toBe('8080');
+      expect(parsed.services.api.ports).toMatchObject([
+        { target: 8080, published: '8080', host_ip: '127.0.0.1' },
+      ]);
+      for (const flag of [
+        'PANOPTES_SCANNER_INVENTORY_ENABLED',
+        'PANOPTES_SCANNER_POSTURE_ENABLED',
+        'PANOPTES_SCANNER_INTEL_ENABLED',
+        'PANOPTES_SCANNER_SUPPLY_ENABLED',
+        'PANOPTES_SCANNER_IMAGES_ENABLED',
+        'PANOPTES_SCANNER_CODE_ENABLED',
+        'PANOPTES_SCANNER_PQC_ENABLED',
+        'PANOPTES_SCANNER_NUCLEI_PASSIVE_ENABLED',
+      ]) {
+        expect(parsed.services.scanner.environment[flag], flag).toBe('true');
+      }
+      expect(parsed.services.worker.environment.PANOPTES_PROVIDER_GITHUB_TOKEN).toBe(
+        syntheticGhToken
+      );
+      expect(parsed.services.worker.environment.PANOPTES_PROVIDER_CLOUDFLARE_TOKEN).toBe(
+        syntheticCfToken
+      );
+      expect(parsed.services.worker.environment.PANOPTES_PROVIDER_NETLIFY_TOKEN).toBe(
+        syntheticNetlifyToken
+      );
+    }
   });
 });
 
@@ -1285,8 +1575,9 @@ describe('auto-update, daily backup units (Linux systemd + macOS launchd), and r
     });
     expect(au.service).toContain('UMask=0077');
     expect(au.service).toContain('NoNewPrivileges=yes');
+    expect(au.service).toContain('Environment=PANOPTES_AUTOUPDATE_CHANNEL=latest');
     expect(au.service).toContain(
-      'scripts/autoupdate.mjs --compose-dir /home/operator/.local/share/panoptes --channel latest'
+      'scripts/autoupdate.mjs --compose-dir /home/operator/.local/share/panoptes --channel ${PANOPTES_AUTOUPDATE_CHANNEL}'
     );
     expect(au.timer).toContain('OnUnitActiveSec=15min');
     expect(au.timer).toContain('Unit=panoptes-autoupdate.service');
@@ -1301,6 +1592,32 @@ describe('auto-update, daily backup units (Linux systemd + macOS launchd), and r
     );
     expect(bk.timer).toContain('OnCalendar=daily');
     expect(bk.timer).toContain('Unit=panoptes-backup.service');
+
+    // Bare-metal Linux service places PANOPTES_BIND before EnvironmentFile=.env so .env can override it,
+    // and macOS plists pass bindAddress + --env-file-if-exists for worker.env / scanner.env.
+    const bmLinux = renderBareMetalServiceTemplates({
+      installDir: '/srv/panoptes',
+      platform: 'linux',
+      includeScanner: true,
+      bindAddress: '10.8.0.1',
+    });
+    const apiSvc = bmLinux['panoptes-api.service'] ?? '';
+    expect(apiSvc.indexOf('Environment=PANOPTES_BIND=10.8.0.1')).toBeLessThan(
+      apiSvc.indexOf('EnvironmentFile=/srv/panoptes/.env')
+    );
+    const bmMac = renderBareMetalServiceTemplates({
+      installDir: '/Users/demo/panoptes',
+      platform: 'darwin',
+      includeScanner: true,
+      bindAddress: '10.8.0.1',
+    });
+    expect(bmMac['io.eventools.panoptes.api.plist']).toContain('<string>10.8.0.1</string>');
+    expect(bmMac['io.eventools.panoptes.worker.plist']).toContain(
+      '--env-file-if-exists=/Users/demo/panoptes/worker.env'
+    );
+    expect(bmMac['io.eventools.panoptes.scanner.plist']).toContain(
+      '--env-file-if-exists=/Users/demo/panoptes/scanner.env'
+    );
   });
 
   it('renders valid macOS LaunchAgent plists with XML escaping', () => {
@@ -1314,6 +1631,7 @@ describe('auto-update, daily backup units (Linux systemd + macOS launchd), and r
     expect(auPlist).toContain('<key>StartInterval</key>\n  <integer>900</integer>');
     expect(auPlist).toContain('<key>Umask</key>\n  <integer>63</integer>');
     expect(auPlist).toContain('<string>nightly</string>');
+    expect(auPlist).not.toContain('<string>--channel</string>');
 
     const bkPlist = renderMacLaunchAgentBackup({
       installDir: '/Users/demo/.local/share/panoptes',
@@ -1390,6 +1708,32 @@ describe('auto-update, daily backup units (Linux systemd + macOS launchd), and r
     expect(existsSync(res.autoupdateUnits?.[0] ?? '')).toBe(true);
     expect(existsSync(res.backupUnits?.[0] ?? '')).toBe(true);
     expect(out.text()).toContain('launchctl load -w');
+
+    // Verify PANOPTES_HOST_PLATFORM=Darwin generates macOS plists even inside a Linux container.
+    const hostPlatformDir = makeTempDir('panoptes-host-platform-');
+    stageComposeFiles(hostPlatformDir);
+    const macViaEnv = await runWizard(
+      parseWizardArgs([
+        '--non-interactive',
+        '--yes',
+        '--dry-run',
+        '--dir',
+        hostPlatformDir,
+        '--mode',
+        'docker',
+        '--autoupdate',
+        'latest',
+        '--daily-backup',
+      ]),
+      {
+        output: captureOutput().stream,
+        env: { NO_COLOR: '1', PANOPTES_HOST_PLATFORM: 'Darwin' },
+        homeDir: makeTempDir('panoptes-mac-env-home-'),
+        exec: dockerComposeConfigExec(hostPlatformDir),
+      }
+    );
+    expect(macViaEnv.exitCode).toBe(0);
+    expect(macViaEnv.autoupdateUnits?.[0]).toContain('io.eventools.panoptes.autoupdate.plist');
   });
 });
 
@@ -1440,6 +1784,10 @@ describe('install.sh syntax, shellcheck, end-to-end dry-run, and hygiene', () =>
     expect(existsSync(join(dir, 'scripts', 'autoupdate.mjs'))).toBe(true);
     expect(existsSync(join(dir, 'scripts', 'backup.mjs'))).toBe(true);
     expect(existsSync(join(dir, 'scripts', 'restore.mjs'))).toBe(true);
+    expect(existsSync(join(dir, 'scripts', 'demo-seed.mjs'))).toBe(true);
+    expect(existsSync(join(dir, 'scripts', 'panoptes-cli.mjs'))).toBe(true);
+    expect(existsSync(join(dir, 'scripts', 'panoptes-dogfood.mjs'))).toBe(true);
+    expect(existsSync(join(dir, 'packages', 'db', 'migrations', '0001_access.sql'))).toBe(true);
     expect(existsSync(join(dir, 'infra', 'systemd', 'panoptes-autoupdate.timer'))).toBe(true);
     expect(existsSync(join(dir, 'mcp-quickstart.json'))).toBe(true);
     const stagedVault = readFileWithMode(join(dir, 'secrets', 'model-key-encryption.private'));

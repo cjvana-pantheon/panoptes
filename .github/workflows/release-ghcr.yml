@@ -73,6 +73,16 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+    outputs:
+      opengrep: ${{ steps.versions.outputs.opengrep }}
+      gitleaks: ${{ steps.versions.outputs.gitleaks }}
+      kingfisher: ${{ steps.versions.outputs.kingfisher }}
+      trivy: ${{ steps.versions.outputs.trivy }}
+      syft: ${{ steps.versions.outputs.syft }}
+      osv_scanner: ${{ steps.versions.outputs.osv_scanner }}
+      zizmor: ${{ steps.versions.outputs.zizmor }}
+      actionlint: ${{ steps.versions.outputs.actionlint }}
+      nuclei: ${{ steps.versions.outputs.nuclei }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -94,9 +104,33 @@ jobs:
             github_token=${{ secrets.GITHUB_TOKEN }}
           cache-from: type=gha,scope=release-scanner
 
-      - name: Run live 9-binary scanner compatibility proof
+      - name: Extract resolved scanner versions and run live 9-binary compatibility proof
+        id: versions
         run: |
           set -euo pipefail
+          docker run --rm --entrypoint cat panoptes-scanner:release-gate /opt/desk/scanner-versions.json > scanner-versions.json
+          node -e '
+            const fs = require("node:fs");
+            const manifest = JSON.parse(fs.readFileSync("scanner-versions.json", "utf8"));
+            const mapping = [
+              ["opengrep", "opengrep"],
+              ["gitleaks", "gitleaks"],
+              ["kingfisher", "kingfisher"],
+              ["trivy", "trivy"],
+              ["syft", "syft"],
+              ["osv-scanner", "osv_scanner"],
+              ["zizmor", "zizmor"],
+              ["actionlint", "actionlint"],
+              ["nuclei", "nuclei"],
+            ];
+            for (const [tool, outKey] of mapping) {
+              const tag = manifest.tools?.[tool]?.tag;
+              if (!tag || !/^[A-Za-z0-9._-]{1,64}$/.test(tag)) {
+                throw new Error("Missing or invalid tag for " + tool);
+              }
+              fs.appendFileSync(process.env.GITHUB_OUTPUT, outKey + "=" + tag + "\n");
+            }
+          '
           docker run --rm \
             -v "$PWD/scripts/scanner-live-compat.mjs:/tmp/scanner-live-compat.mjs:ro" \
             --entrypoint node \
@@ -167,6 +201,16 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           sbom: true
           provenance: mode=max
+          build-args: |
+            OPENGREP_VERSION=${{ needs.scanner-compat.outputs.opengrep }}
+            GITLEAKS_VERSION=${{ needs.scanner-compat.outputs.gitleaks }}
+            KINGFISHER_VERSION=${{ needs.scanner-compat.outputs.kingfisher }}
+            TRIVY_VERSION=${{ needs.scanner-compat.outputs.trivy }}
+            SYFT_VERSION=${{ needs.scanner-compat.outputs.syft }}
+            OSV_SCANNER_VERSION=${{ needs.scanner-compat.outputs.osv_scanner }}
+            ZIZMOR_VERSION=${{ needs.scanner-compat.outputs.zizmor }}
+            ACTIONLINT_VERSION=${{ needs.scanner-compat.outputs.actionlint }}
+            NUCLEI_VERSION=${{ needs.scanner-compat.outputs.nuclei }}
           secrets: |
             github_token=${{ secrets.GITHUB_TOKEN }}
           cache-from: type=gha,scope=release-${{ matrix.name }}

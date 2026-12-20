@@ -37,19 +37,22 @@ export const PROTECTED_HOST_FILES = new Set([
   'compose.models.yaml',
   'compose.scanner.yaml',
   '.env',
+  'autoupdate.env',
   'scanner.env',
   'worker.env',
   'monitor-config.json',
   'model-key-encryption.private',
   'scanner-github-token.private',
+  'trusted_proxy_secret',
+  'oidc-client-secret.private',
+  'openrouter.key',
+  'anthropic.key',
+  'openai.key',
+  'gemini.key',
+  'ollama.key',
 ]);
 
-export const HOST_OVERLAY_CANDIDATES = [
-  'compose.local.yaml',
-  'compose.access.yaml',
-  'compose.models.yaml',
-  'compose.scanner.yaml',
-];
+export const HOST_OVERLAY_CANDIDATES = ['compose.local.yaml'];
 
 const REPO_ROOT = resolve(import.meta.dirname, '..');
 const CHANNEL_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -157,6 +160,8 @@ export function parseArgs(argv, env = process.env) {
         )
       : DEFAULT_RETAIN_BACKUPS,
     dbName: env.PANOPTES_DB_NAME || 'panoptes',
+    dbNameFromEnv: Boolean(env.PANOPTES_DB_NAME),
+    channelFromCli: false,
     envComposeFile: env.COMPOSE_FILE || '',
   };
 
@@ -196,9 +201,11 @@ export function parseArgs(argv, env = process.env) {
         break;
       case '--channel':
         options.channel = nextValue();
+        options.channelFromCli = true;
         break;
       case '--pin':
         pinnedTag = nextValue();
+        options.channelFromCli = true;
         break;
       case '--compose-dir':
         options.composeDir = resolve(nextValue());
@@ -403,7 +410,13 @@ async function fileExists(targetPath) {
 
 export async function discoverComposeFiles(composeDir, explicitFiles = [], envComposeFile = '') {
   const overridePath = resolve(composeDir, OVERRIDE_FILENAME);
-  const candidates = explicitFiles.length > 0 ? explicitFiles : splitComposeList(envComposeFile);
+  const dotEnvComposeFile =
+    explicitFiles.length === 0 && !envComposeFile
+      ? await readDotEnvValue(composeDir, 'COMPOSE_FILE')
+      : '';
+  const effectiveComposeFile = envComposeFile || dotEnvComposeFile;
+  const candidates =
+    explicitFiles.length > 0 ? explicitFiles : splitComposeList(effectiveComposeFile);
 
   if (candidates.length > 0) {
     const resolved = [];
@@ -853,22 +866,34 @@ async function waitForHealthy({
   return { ok: false, reason: lastReason };
 }
 
-async function readDotEnvValue(composeDir, key) {
+async function readEnvFileValue(filePath, key) {
   try {
-    const content = await readFile(join(composeDir, '.env'), 'utf8');
+    const content = await readFile(filePath, 'utf8');
     for (const rawLine of content.split(/\r?\n/)) {
       const line = rawLine.trim();
       if (!line || line.startsWith('#')) continue;
       const eq = line.indexOf('=');
       if (eq < 1) continue;
       if (line.slice(0, eq).trim() === key) {
-        return line.slice(eq + 1).trim();
+        const rawVal = line.slice(eq + 1).trim();
+        if (
+          rawVal.length >= 2 &&
+          ((rawVal.startsWith('"') && rawVal.endsWith('"')) ||
+            (rawVal.startsWith("'") && rawVal.endsWith("'")))
+        ) {
+          return rawVal.slice(1, -1);
+        }
+        return rawVal;
       }
     }
   } catch {
-    // No readable .env file; caller falls back to existing environment.
+    // No readable env file; caller falls back to existing environment.
   }
   return '';
+}
+
+async function readDotEnvValue(composeDir, key) {
+  return readEnvFileValue(join(composeDir, '.env'), key);
 }
 
 async function restoreBackupDatabase({
@@ -878,6 +903,7 @@ async function restoreBackupDatabase({
   overridePath,
   composeDir,
   composeProjectName,
+  migrationsImage,
   restoreScript,
   exec,
   now,
@@ -895,6 +921,8 @@ async function restoreBackupDatabase({
     env: {
       ...process.env,
       ...(composeProjectName ? { COMPOSE_PROJECT_NAME: composeProjectName } : {}),
+      ...(migrationsImage ? { PANOPTES_MIGRATIONS_IMAGE: migrationsImage } : {}),
+      PANOPTES_COMPOSE_DIR: composeDir,
       COMPOSE_FILE: composeFiles.join(':'),
     },
     timeoutMs: 300_000,
@@ -972,6 +1000,30 @@ export async function runAutoupdate(options, deps = {}) {
       log('stale_lock_reclaimed', { lockFile: options.lockFile });
     }
 
+    const autoupdateEnvChannel = !options.channelFromCli
+      ? await readEnvFileValue(
+          join(options.composeDir, 'autoupdate.env'),
+          'PANOPTES_AUTOUPDATE_CHANNEL'
+        )
+      : '';
+    const effectiveChannel =
+      autoupdateEnvChannel &&
+      CHANNEL_RE.test(autoupdateEnvChannel) &&
+      !autoupdateEnvChannel.includes('..')
+        ? autoupdateEnvChannel
+        : options.channel;
+
+    const dotEnvDbName =
+      !options.dbNameFromEnv && options.dbName === 'panoptes'
+        ? await readDotEnvValue(options.composeDir, 'PANOPTES_DB_NAME')
+        : '';
+    const effectiveDbName =
+      dotEnvDbName &&
+      DB_NAME_RE.test(dotEnvDbName) &&
+      !/^(?:pg_|postgres$|template[01]$)/.test(dotEnvDbName)
+        ? dotEnvDbName
+        : options.dbName;
+
     const composeFiles = await discoverComposeFiles(
       options.composeDir,
       options.composeFiles,
@@ -991,12 +1043,12 @@ export async function runAutoupdate(options, deps = {}) {
     );
     const remoteDeskDigest = await resolveRemoteDigest(
       options.deskImage,
-      options.channel,
+      effectiveChannel,
       exec,
       options.composeDir
     );
     const remoteScannerDigest = current.scannerActive
-      ? await resolveRemoteDigest(options.scannerImage, options.channel, exec, options.composeDir)
+      ? await resolveRemoteDigest(options.scannerImage, effectiveChannel, exec, options.composeDir)
       : '';
 
     const deskNeedsUpdate =
@@ -1007,7 +1059,7 @@ export async function runAutoupdate(options, deps = {}) {
 
     if (!deskNeedsUpdate && !scannerNeedsUpdate) {
       log('up_to_date', {
-        channel: options.channel,
+        channel: effectiveChannel,
         deskDigest: remoteDeskDigest,
         scannerDigest: remoteScannerDigest || null,
       });
@@ -1020,7 +1072,7 @@ export async function runAutoupdate(options, deps = {}) {
     }
 
     const plan = {
-      channel: options.channel,
+      channel: effectiveChannel,
       composeFiles,
       services: current.services,
       currentDigests: current.currentDigests,
@@ -1103,7 +1155,7 @@ export async function runAutoupdate(options, deps = {}) {
       .toISOString()
       .replaceAll(':', '-')
       .replace(/\.\d+Z$/, 'Z');
-    const backupPath = join(options.backupDir, `pre-update-${options.channel}-${stamp}.desk.gz`);
+    const backupPath = join(options.backupDir, `pre-update-${effectiveChannel}-${stamp}.desk.gz`);
     const composeProjectName =
       process.env.COMPOSE_PROJECT_NAME ||
       (await readDotEnvValue(options.composeDir, 'COMPOSE_PROJECT_NAME'));
@@ -1116,6 +1168,7 @@ export async function runAutoupdate(options, deps = {}) {
         env: {
           ...process.env,
           ...(composeProjectName ? { COMPOSE_PROJECT_NAME: composeProjectName } : {}),
+          PANOPTES_COMPOSE_DIR: options.composeDir,
           COMPOSE_FILE: composeFiles.join(':'),
         },
         timeoutMs: 300_000,
@@ -1146,7 +1199,7 @@ export async function runAutoupdate(options, deps = {}) {
       version: 1,
       status: 'in_progress',
       startedAt: now().toISOString(),
-      channel: options.channel,
+      channel: effectiveChannel,
       composeDir: options.composeDir,
       composeFiles,
       services: current.services,
@@ -1195,6 +1248,10 @@ export async function runAutoupdate(options, deps = {}) {
       }
     };
 
+    const previousDeskRefForRestore = current.currentDigests.desk
+      ? `${options.deskImage}@${current.currentDigests.desk}`
+      : '';
+
     log('migrate_started', { deskRef: targetDeskRef });
     try {
       await exec(
@@ -1204,13 +1261,85 @@ export async function runAutoupdate(options, deps = {}) {
       );
       log('migrate_succeeded', { deskRef: targetDeskRef });
     } catch (error) {
-      await restoreOverrideFile();
+      const schemaHeadAfterFail = await querySchemaHead(
+        composeFiles,
+        overridePath,
+        options.composeDir,
+        exec
+      );
+      const partiallyAdvanced = Boolean(
+        schemaHeadBefore && schemaHeadAfterFail && schemaHeadAfterFail !== schemaHeadBefore
+      );
+      let dbRestoredOnMigrationFail = false;
+      let migrationRollbackError = '';
+      try {
+        if (partiallyAdvanced) {
+          await exec(
+            'docker',
+            [...composeBaseArgs(composeFiles, overridePath), 'stop', ...current.services],
+            { cwd: options.composeDir, timeoutMs: 60_000 }
+          );
+          await restoreBackupDatabase({
+            backupPath,
+            dbName: effectiveDbName,
+            composeFiles,
+            overridePath,
+            composeDir: options.composeDir,
+            composeProjectName,
+            migrationsImage: previousDeskRefForRestore,
+            restoreScript,
+            exec,
+            now,
+          });
+          dbRestoredOnMigrationFail = true;
+        }
+        await restoreOverrideFile();
+        if (partiallyAdvanced) {
+          const activeRollbackOverride = (await fileExists(overridePath)) ? overridePath : '';
+          await exec(
+            'docker',
+            [
+              ...composeBaseArgs(composeFiles, activeRollbackOverride),
+              'up',
+              '-d',
+              '--no-build',
+              '--wait',
+              ...current.services,
+            ],
+            {
+              cwd: options.composeDir,
+              timeoutMs: Math.max(120_000, options.healthTimeoutSec * 1000),
+            }
+          );
+        }
+      } catch (rbErr) {
+        migrationRollbackError = rbErr instanceof Error ? rbErr.message : String(rbErr);
+      }
       rollbackState.status = 'migration_failed';
       rollbackState.finishedAt = now().toISOString();
       rollbackState.error = error instanceof Error ? error.message : String(error);
+      rollbackState.dbRestored = dbRestoredOnMigrationFail;
+      if (migrationRollbackError) rollbackState.rollbackError = migrationRollbackError;
       await writeAtomicFile(statePath, JSON.stringify(rollbackState, null, 2) + '\n', 0o600);
-      log('migration_failed', { error: rollbackState.error, backupPath }, 'error');
-      return { exitCode: 1, status: 'migration_failed', backupPath, ...plan, events };
+      log(
+        'migration_failed',
+        {
+          error: rollbackState.error,
+          dbRestored: dbRestoredOnMigrationFail,
+          ...(migrationRollbackError ? { rollbackError: migrationRollbackError } : {}),
+          backupPath,
+        },
+        'error'
+      );
+      return {
+        exitCode: 1,
+        status: 'migration_failed',
+        dbRestored: dbRestoredOnMigrationFail,
+        ...(migrationRollbackError ? { rollbackError: migrationRollbackError } : {}),
+        backupPath,
+        ...plan,
+        events,
+      };
     }
 
     const schemaHeadAfter = await querySchemaHead(
@@ -1274,7 +1403,7 @@ export async function runAutoupdate(options, deps = {}) {
         nowMs()
       );
       log('update_succeeded', {
-        channel: options.channel,
+        channel: effectiveChannel,
         deskDigest: remoteDeskDigest,
         scannerDigest: remoteScannerDigest || null,
         backupPath,
@@ -1313,11 +1442,12 @@ export async function runAutoupdate(options, deps = {}) {
         );
         await restoreBackupDatabase({
           backupPath,
-          dbName: options.dbName,
+          dbName: effectiveDbName,
           composeFiles,
           overridePath,
           composeDir: options.composeDir,
           composeProjectName,
+          migrationsImage: previousDeskRefForRestore,
           restoreScript,
           exec,
           now,

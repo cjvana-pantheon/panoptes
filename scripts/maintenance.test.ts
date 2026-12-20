@@ -200,9 +200,20 @@ it('keeps all public GHAS and CI workflows least-privilege and pinned by immutab
   expect(buttonmashSource).toContain('buttonmash-report');
 
   const nightlySource = read('.github/workflows/nightly.yml');
+  expect(nightlySource).toContain('group: nightly-qualification');
+  expect(nightlySource.match(/uses:\s+actions\/checkout@/g)?.length).toBe(6);
+  expect(nightlySource.match(/^\s+ref:\s+nightly$/gm)?.length).toBe(6);
+  expect(nightlySource).toContain(
+    'OPENGREP_VERSION=${{ needs.scanner-live-compat.outputs.opengrep }}'
+  );
+  expect(nightlySource).toContain('NUCLEI_VERSION=${{ needs.scanner-live-compat.outputs.nuclei }}');
+  expect(nightlySource).toContain('actionlint');
+  expect(nightlySource).toContain('shellcheck');
   expect(nightlySource).toContain('pnpm run test:buttonmash');
   expect(nightlySource).toContain('scripts/scanner-live-compat.mjs');
   expect(nightlySource).toContain('scripts/nightly-promo.mjs');
+  expect(nightlySource).toContain('secrets.PANOPTES_PROMOTE_TOKEN || secrets.GITHUB_TOKEN');
+  expect(nightlySource).toContain('--body-out promotion-pr-body.md');
   expect(nightlySource).toContain('ghcr.io/eventools-io/panoptes/desk');
   expect(nightlySource).toContain('ghcr.io/eventools-io/panoptes/scanner');
   expect(nightlySource).toContain('actions/attest-build-provenance@');
@@ -210,6 +221,8 @@ it('keeps all public GHAS and CI workflows least-privilege and pinned by immutab
 
   const releaseSource = read('.github/workflows/release-ghcr.yml');
   expect(releaseSource).toContain('linux/amd64,linux/arm64');
+  expect(releaseSource).toContain('OPENGREP_VERSION=${{ needs.scanner-compat.outputs.opengrep }}');
+  expect(releaseSource).toContain('NUCLEI_VERSION=${{ needs.scanner-compat.outputs.nuclei }}');
   expect(releaseSource).toContain('ghcr.io/eventools-io/panoptes/desk');
   expect(releaseSource).toContain('ghcr.io/eventools-io/panoptes/scanner');
   expect(releaseSource).toContain('scripts/scanner-live-compat.mjs');
@@ -217,6 +230,9 @@ it('keeps all public GHAS and CI workflows least-privilege and pinned by immutab
   expect(releaseSource).toContain('actions/attest-sbom@');
   expect(releaseSource).toContain('panoptes-release.sigstore.json');
   expect(releaseSource).toContain('release-assets/SHA256SUMS.txt');
+
+  const pagesSource = read('.github/workflows/pages.yml');
+  expect(pagesSource).not.toContain('continue-on-error: true');
 });
 
 it('checks installed package notices before a database or site build is needed', () => {
@@ -300,11 +316,17 @@ it('keeps the browser database on the same major with temporary storage', () => 
 });
 
 it('normalizes only the shipped assets for a non-root runtime under a private umask', () => {
-  const runtime = read('Dockerfile').split(' AS runtime')[1] ?? '';
+  const dockerfile = read('Dockerfile');
+  expect(dockerfile).not.toContain('http://snapshot.debian.org');
+  expect(dockerfile).toContain('https://snapshot.debian.org');
+  const scannerStage = dockerfile.split(' AS scanner')[1]?.split('FROM ')[0] ?? '';
+  expect(scannerStage).toContain('HEALTHCHECK ');
+  const runtime = dockerfile.split(' AS runtime')[1] ?? '';
   for (const tree of ['api', 'worker', 'site', 'rules']) {
     const input = tree === 'rules' ? 'rules/' : '/src/apps/' + tree + '/dist/';
     expect(runtime).toContain('--chown=root:node --chmod=u=rX,g=rX,o= ' + input + ' ' + tree + '/');
   }
+  expect(runtime).toContain('HEALTHCHECK ');
   expect(runtime).toContain('install -d -m 0700 -o node -g node /var/lib/panoptes/plan');
   expect(runtime).toMatch(/\nUSER node\n/);
 });

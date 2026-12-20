@@ -1,8 +1,9 @@
 // Public recovery format. The archive contains data only. SQL and identifiers
 // always come from this release. A new public table needs an explicit policy here.
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { existsSync } from 'node:fs';
 import { mkdir, open, link, unlink, readFile, readdir } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -15,7 +16,7 @@ const migrations = join(root, 'packages/db/migrations');
 // administrator states the caps again before turning it on. Encrypted UI provider
 // keys are omitted so backups never hold provider credentials. Ephemeral plain-language
 // search requests are omitted; the spend ledger and investigation runs are kept.
-const omitted = [
+export const omitted = [
   'signin_links',
   'sessions',
   'investigator_preferences',
@@ -170,24 +171,205 @@ async function* bounded(source) {
 
 const sha = (data) => createHash('sha256').update(data).digest('hex');
 
-export async function release() {
-  const names = (await readdir(migrations)).filter((n) => n.endsWith('.sql')).sort();
-  if (!names.length || names.some((n) => !/^[0-9]{4}_[a-z0-9_]+\.sql$/.test(n)))
-    throw new Error('Migration set invalid');
-  const steps = [];
-  for (const name of names) {
-    const sql = await readFile(join(migrations, name), 'utf8');
-    steps.push({ name, sql, digest: sha(sql) });
+const MIGRATION_READER_SNIPPET = [
+  "import { readdir, readFile } from 'node:fs/promises';",
+  "import { join } from 'node:path';",
+  "const dir = '/opt/desk/api/migrations';",
+  "const names = (await readdir(dir)).filter((n) => n.endsWith('.sql')).sort();",
+  'const steps = [];',
+  "for (const name of names) steps.push({ name, sql: await readFile(join(dir, name), 'utf8') });",
+  'let meta = null;',
+  "try { const m = await import('/opt/desk/scripts/backup.mjs'); meta = { tables: m.tables, omitted: m.omitted, sequences: m.sequences }; } catch {}",
+  'process.stdout.write(JSON.stringify({ steps, meta }));',
+].join(' ');
+
+export function resolveComposeDir(explicitDir, env = process.env, cwd = process.cwd()) {
+  if (explicitDir) return resolve(explicitDir);
+  if (env.PANOPTES_COMPOSE_DIR) return resolve(env.PANOPTES_COMPOSE_DIR);
+  if (
+    env.COMPOSE_FILE ||
+    existsSync(join(cwd, 'docker-compose.yml')) ||
+    existsSync(join(cwd, 'compose.yaml'))
+  ) {
+    return resolve(cwd);
   }
+  return root;
+}
+
+export function detectComposeCommand(env = process.env) {
+  const override = (env.PANOPTES_COMPOSE_BIN || '').trim();
+  if (override === 'podman-compose') {
+    return { runtime: 'podman', binary: 'podman-compose', prefix: [] };
+  }
+  if (override === 'docker' || override === 'podman' || override === 'nerdctl') {
+    return { runtime: override, binary: override, prefix: ['compose'] };
+  }
+  const probe = (bin, args) => {
+    const res = spawnSync(bin, args, { env, stdio: 'ignore', timeout: 5_000 });
+    return !res.error && res.status === 0;
+  };
+  if (probe('docker', ['compose', 'version'])) {
+    return { runtime: 'docker', binary: 'docker', prefix: ['compose'] };
+  }
+  if (probe('podman', ['compose', 'version'])) {
+    return { runtime: 'podman', binary: 'podman', prefix: ['compose'] };
+  }
+  if (probe('podman-compose', ['--version'])) {
+    return { runtime: 'podman', binary: 'podman-compose', prefix: [] };
+  }
+  if (probe('nerdctl', ['compose', 'version'])) {
+    return { runtime: 'nerdctl', binary: 'nerdctl', prefix: ['compose'] };
+  }
+  return { runtime: 'docker', binary: 'docker', prefix: ['compose'] };
+}
+
+function buildReleaseFromSteps(rawSteps, meta = null) {
+  const sorted = [...rawSteps].sort((a, b) => a.name.localeCompare(b.name));
+  if (!sorted.length || sorted.some((s) => !/^[0-9]{4}_[a-z0-9_]+\.sql$/.test(s.name))) {
+    throw new Error('Migration set invalid');
+  }
+  const steps = sorted.map((s) => ({ name: s.name, sql: s.sql, digest: sha(s.sql) }));
   const ledger = steps.map((s) => `('${s.name}','${s.digest}')`).join(',');
-  return { steps, ledger, header: 'desk-data-v1 ' + sha(ledger) };
+  const activeTables =
+    Array.isArray(meta?.tables) && meta.tables.every((t) => /^[a-z0-9_]+$/.test(t))
+      ? meta.tables
+      : tables;
+  const activeOmitted =
+    Array.isArray(meta?.omitted) && meta.omitted.every((t) => /^[a-z0-9_]+$/.test(t))
+      ? meta.omitted
+      : omitted;
+  const activeSequences =
+    Array.isArray(meta?.sequences) && meta.sequences.every((t) => /^[a-z0-9_]+$/.test(t))
+      ? meta.sequences
+      : sequences;
+  return {
+    steps,
+    ledger,
+    header: 'desk-data-v1 ' + sha(ledger),
+    tables: activeTables,
+    omitted: activeOmitted,
+    sequences: activeSequences,
+  };
+}
+
+function readMigrationsViaExec(binary, args, cwd, env = process.env) {
+  const res = spawnSync(binary, args, {
+    cwd,
+    env,
+    encoding: 'utf8',
+    maxBuffer: 32 * 1024 * 1024,
+    timeout: 30_000,
+  });
+  if (res.error || res.status !== 0 || !res.stdout) return null;
+  try {
+    const parsed = JSON.parse(res.stdout);
+    if (!parsed || !Array.isArray(parsed.steps) || parsed.steps.length === 0) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export async function release(options = {}) {
+  const env = options.env ?? process.env;
+  const composeDir = resolveComposeDir(options.composeDir, env);
+  const migrationsImage = (options.migrationsImage ?? env.PANOPTES_MIGRATIONS_IMAGE ?? '').trim();
+  const cmd = detectComposeCommand(env);
+
+  // 1. Explicit migrations image (used by autoupdate rollback to match pre-update backup schema).
+  if (migrationsImage) {
+    const fromImage = readMigrationsViaExec(
+      cmd.runtime,
+      [
+        'run',
+        '--rm',
+        '--entrypoint',
+        'node',
+        migrationsImage,
+        '--input-type=module',
+        '-e',
+        MIGRATION_READER_SNIPPET,
+      ],
+      composeDir,
+      env
+    );
+    if (!fromImage) {
+      throw new Error(`Unable to read migrations from image ${migrationsImage}`);
+    }
+    return buildReleaseFromSteps(fromImage.steps, fromImage.meta);
+  }
+
+  // 2. Running api container (matches live schema even on install.sh installs and after autoupdates).
+  const fromRunningApi = readMigrationsViaExec(
+    cmd.binary,
+    [
+      ...cmd.prefix,
+      'exec',
+      '-T',
+      'api',
+      'node',
+      '--input-type=module',
+      '-e',
+      MIGRATION_READER_SNIPPET,
+    ],
+    composeDir,
+    env
+  );
+  if (fromRunningApi) {
+    return buildReleaseFromSteps(fromRunningApi.steps, fromRunningApi.meta);
+  }
+
+  // 3. Host filesystem migrations directory (git checkouts, recovery tests, or inside container).
+  const localDirs = [
+    join(composeDir, 'packages/db/migrations'),
+    migrations,
+    '/opt/desk/api/migrations',
+  ];
+  for (const dir of localDirs) {
+    if (!existsSync(dir)) continue;
+    const names = (await readdir(dir)).filter((n) => n.endsWith('.sql')).sort();
+    if (!names.length) continue;
+    const steps = [];
+    for (const name of names) {
+      const sql = await readFile(join(dir, name), 'utf8');
+      steps.push({ name, sql });
+    }
+    return buildReleaseFromSteps(steps);
+  }
+
+  // 4. Stopped stack on an install.sh host: read migrations from the configured migrate/desk image.
+  const fromMigrateService = readMigrationsViaExec(
+    cmd.binary,
+    [
+      ...cmd.prefix,
+      'run',
+      '--rm',
+      '--no-deps',
+      '--entrypoint',
+      'node',
+      'migrate',
+      '--input-type=module',
+      '-e',
+      MIGRATION_READER_SNIPPET,
+    ],
+    composeDir,
+    env
+  );
+  if (fromMigrateService) {
+    return buildReleaseFromSteps(fromMigrateService.steps, fromMigrateService.meta);
+  }
+
+  throw new Error('Migration set invalid');
 }
 
 // Use the running Compose database's own local client and socket. No password,
 // data, source settings or caller input is interpolated into a shell program.
-export async function database(name, input, output) {
+export async function database(name, input, output, options = {}) {
+  const env = options.env ?? process.env;
+  const composeDir = resolveComposeDir(options.composeDir, env);
+  const cmd = detectComposeCommand(env);
   const args = [
-    'compose',
+    ...cmd.prefix,
     'exec',
     '-T',
     'db',
@@ -197,8 +379,9 @@ export async function database(name, input, output) {
     'desk-recovery',
     name,
   ];
-  const proc = spawn('docker', args, {
-    cwd: root,
+  const proc = spawn(cmd.binary, args, {
+    cwd: composeDir,
+    env,
     stdio: ['pipe', output ? 'pipe' : 'ignore', 'ignore'],
   });
   const streamsIn = typeof input === 'string' ? [[input]] : input;
@@ -231,8 +414,14 @@ function projection(table) {
   return 'select * from public.' + table;
 }
 
-function snapshot({ ledger, header }) {
-  const expected = [...tables, ...omitted].map((t) => "'" + t + "'").join(',');
+function snapshot({
+  ledger,
+  header,
+  tables: activeTables = tables,
+  omitted: activeOmitted = omitted,
+  sequences: activeSequences = sequences,
+}) {
+  const expected = [...activeTables, ...activeOmitted].map((t) => "'" + t + "'").join(',');
   return `begin isolation level repeatable read read only;
     set local timezone='UTC';
     do $$
@@ -245,13 +434,13 @@ function snapshot({ ledger, header }) {
       then raise exception 'Use the matching installation and migrations'; end if;
     end $$;
     select '${header}';
-    ${tables
+    ${activeTables
       .map(
         (table) => `copy (select '${table}',encode(convert_to(row_to_json(r)::text,'UTF8'),'hex')
       from (${projection(table)}) r) to stdout;`
       )
       .join('\n')}
-    ${sequences
+    ${activeSequences
       .map(
         (
           table
@@ -264,8 +453,8 @@ function snapshot({ ledger, header }) {
   `;
 }
 
-async function backup(destination) {
-  const data = snapshot(await release());
+async function backup(destination, options = {}) {
+  const data = snapshot(await release(options));
   const output = resolve(
     destination ??
       join('backups', 'desk-' + new Date().toISOString().replaceAll(':', '-') + '.desk.gz')
@@ -275,7 +464,7 @@ async function backup(destination) {
   const temp = join(parent, '.desk-' + randomUUID() + '.part');
   const handle = await open(temp, 'wx', 0o600);
   try {
-    await database('', data, handle.createWriteStream({ flush: true }));
+    await database('', data, handle.createWriteStream({ flush: true }), options);
     // Publish only after the database and gzip stream both finish. A hard link
     // creates the requested name atomically and fails if it already exists.
     await link(temp, output);
@@ -286,15 +475,57 @@ async function backup(destination) {
   console.log('Backup saved to ' + output);
 }
 
+function parseBackupCliArgs(argv) {
+  let composeDir = '';
+  let migrationsImage = '';
+  let help = false;
+  const positional = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i];
+    if (token === '--help') {
+      help = true;
+    } else if (token === '--compose-dir') {
+      const value = argv[++i];
+      if (!value || value.startsWith('-')) return { error: true };
+      composeDir = value;
+    } else if (token.startsWith('--compose-dir=')) {
+      composeDir = token.slice('--compose-dir='.length);
+      if (!composeDir) return { error: true };
+    } else if (token === '--migrations-image') {
+      const value = argv[++i];
+      if (!value || value.startsWith('-')) return { error: true };
+      migrationsImage = value;
+    } else if (token.startsWith('--migrations-image=')) {
+      migrationsImage = token.slice('--migrations-image='.length);
+      if (!migrationsImage) return { error: true };
+    } else if (!token || token.startsWith('-')) {
+      return { error: true };
+    } else {
+      positional.push(token);
+    }
+  }
+  if (help) return { help: true };
+  if (positional.length > 1) return { error: true };
+  return {
+    help: false,
+    destination: positional[0],
+    composeDir: composeDir || undefined,
+    migrationsImage: migrationsImage || undefined,
+  };
+}
+
 if (isCommand(import.meta)) {
-  const args = process.argv.slice(2);
-  if (args.length === 1 && args[0] === '--help') console.log('pnpm backup [output-file]');
-  else if (args.length > 1 || (args.length === 1 && (!args[0] || args[0].startsWith('-')))) {
-    console.error('Usage is pnpm backup [output-file]');
+  const parsed = parseBackupCliArgs(process.argv.slice(2));
+  if (parsed.help) console.log('pnpm backup [--compose-dir <dir>] [output-file]');
+  else if (parsed.error) {
+    console.error('Usage is pnpm backup [--compose-dir <dir>] [output-file]');
     process.exitCode = 2;
   } else {
     try {
-      await backup(args[0]);
+      await backup(parsed.destination, {
+        composeDir: parsed.composeDir,
+        migrationsImage: parsed.migrationsImage,
+      });
     } catch {
       console.error(
         'Backup failed. Check the running database, matching release and a new writable destination.'

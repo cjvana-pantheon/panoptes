@@ -100,7 +100,7 @@ export const PROVIDER_KEY_FILE_ENV = Object.freeze({
 });
 
 export const PROVIDER_KEY_SHAPES = Object.freeze({
-  openrouter: /^sk-or-v1-[!-~]{11,247}$/,
+  openrouter: /^sk-or-v1-[0-9a-f]{64}$/,
   anthropic: /^sk-ant-[A-Za-z0-9_-]{20,240}$/,
   openai: /^sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,240}$/,
   gemini: /^AIza[0-9A-Za-z_-]{30,60}$/,
@@ -226,7 +226,7 @@ export function validateHttpsOrigin(raw, label) {
   return origin;
 }
 
-function validateHttpsOriginOrPath(raw, label) {
+export function validateHttpsOriginOrPath(raw, label) {
   const text = assertSingleLine(String(raw ?? ''), label);
   let parsed;
   try {
@@ -242,6 +242,7 @@ function validateHttpsOriginOrPath(raw, label) {
     parsed.protocol !== 'https:' ||
     parsed.username !== '' ||
     parsed.password !== '' ||
+    parsed.search !== '' ||
     parsed.hash !== '' ||
     !bare.includes('.') ||
     isIP(bare) !== 0 ||
@@ -254,10 +255,11 @@ function validateHttpsOriginOrPath(raw, label) {
   ) {
     throw new WizardError(
       'invalid_url',
-      `${label} must be a public https:// URL with no credentials, fragments, IP literals, or internal hosts.`
+      `${label} must be a public https:// URL with no credentials, query parameters, fragments, IP literals, or internal hosts.`
     );
   }
-  return parsed.toString();
+  const cleanPath = parsed.pathname.replace(/\/+$/, '');
+  return cleanPath ? `${parsed.origin}${cleanPath}` : parsed.origin;
 }
 
 export function validateNucleiHosts(raw) {
@@ -878,6 +880,7 @@ export function parseWizardArgs(argv, env = process.env) {
       }
       case '--trusted-proxy-ips':
         opts.trustedProxyIps = validateTrustedProxyCidrs(nextValue(), '--trusted-proxy-ips');
+        opts.explicitFlags.add('trustedProxyIps');
         break;
       case '--trusted-proxy-emails':
         opts.trustedProxyEmails = validateEmailList(nextValue(), '--trusted-proxy-emails');
@@ -962,7 +965,7 @@ export function parseWizardArgs(argv, env = process.env) {
         opts.cfEmails = assertSingleLine(nextValue(), '--cf-emails');
         break;
       case '--oidc-issuer':
-        opts.oidcIssuer = validateHttpsOrigin(nextValue(), '--oidc-issuer');
+        opts.oidcIssuer = validateHttpsOriginOrPath(nextValue(), '--oidc-issuer');
         break;
       case '--oidc-client-id':
         opts.oidcClientId = assertSingleLine(nextValue(), '--oidc-client-id');
@@ -1786,15 +1789,12 @@ export function renderDotEnv(plan) {
       envLine('PANOPTES_ACCESS_ORIGIN', plan.publicUrl),
       envLine('PANOPTES_ACCESS_ISSUER', plan.access.cfIssuer),
       envLine('PANOPTES_ACCESS_AUDIENCE', plan.access.cfAud),
-      envLine('PANOPTES_ACCESS_EMAILS', plan.access.cfEmails),
-      envLine('PANOPTES_CLOUDFLARE_ACCESS_TEAM', plan.access.cfTeam),
-      envLine('PANOPTES_CLOUDFLARE_ACCESS_AUD', plan.access.cfAud)
+      envLine('PANOPTES_ACCESS_EMAILS', plan.access.cfEmails)
     );
   } else if (plan.access.mode === 'oidc') {
     lines.push(
       '',
       '# Standard OIDC SSO settings (client secret stored strictly in secrets/oidc-client-secret.private).',
-      'PANOPTES_OIDC_ENABLED=true',
       envLine('PANOPTES_OIDC_ISSUER', plan.access.oidcIssuer),
       envLine('PANOPTES_OIDC_CLIENT_ID', plan.access.oidcClientId),
       envLine('PANOPTES_OIDC_LABEL', plan.access.oidcLabel || 'SSO')
@@ -2026,6 +2026,7 @@ export function renderComposeLocalYaml(plan) {
   };
 
   const apiEnv = {
+    PANOPTES_PORT: String(plan.port),
     PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE: '/run/secrets/model_key_encryption_key',
   };
   const apiSecrets = [
@@ -2039,9 +2040,13 @@ export function renderComposeLocalYaml(plan) {
     apiEnv.PANOPTES_ALLOWED_HOSTS = plan.access.allowedHosts;
   }
 
-  let apiPortsOverride = null;
-  if (plan.access.mode === 'oidc') {
-    apiEnv.PANOPTES_OIDC_ENABLED = 'true';
+  let apiPortsOverride = [`127.0.0.1:${plan.port}:${plan.port}`];
+  if (plan.access.mode === 'cloudflare-access') {
+    apiPortsOverride = [
+      `127.0.0.1:${plan.port}:${plan.port}`,
+      `127.0.0.1:${plan.clientPort}:${plan.clientPort}`,
+    ];
+  } else if (plan.access.mode === 'oidc') {
     apiEnv.PANOPTES_OIDC_ISSUER = plan.access.oidcIssuer;
     apiEnv.PANOPTES_OIDC_CLIENT_ID = plan.access.oidcClientId;
     apiEnv.PANOPTES_OIDC_LABEL = plan.access.oidcLabel || 'SSO';
@@ -2058,7 +2063,6 @@ export function renderComposeLocalYaml(plan) {
     }
   } else if (isTrustedProxyAccess(plan.access)) {
     const preset = plan.access.mode === 'tailscale' ? 'tailscale' : plan.access.proxyAuth;
-    apiEnv.PANOPTES_PORT = String(plan.port);
     apiEnv.PANOPTES_ACCESS_CLIENT_PORT = String(plan.clientPort);
     apiEnv.PANOPTES_CHATGPT_LOCAL_DIR = '';
     apiEnv.PANOPTES_TRUSTED_PROXY_PRESET = preset;
@@ -2094,7 +2098,6 @@ export function renderComposeLocalYaml(plan) {
       `127.0.0.1:${plan.clientPort}:${plan.clientPort}`,
     ];
   } else if (plan.access.mode === 'gateway-jwt') {
-    apiEnv.PANOPTES_PORT = String(plan.port);
     apiEnv.PANOPTES_ACCESS_CLIENT_PORT = String(plan.clientPort);
     apiEnv.PANOPTES_CHATGPT_LOCAL_DIR = '';
     apiEnv.PANOPTES_GATEWAY_JWT_PROVIDER = plan.access.gatewayJwtProvider;
@@ -2134,11 +2137,18 @@ export function renderComposeLocalYaml(plan) {
     plan.access.bindAddress &&
     plan.access.bindAddress !== '127.0.0.1'
   ) {
-    const bindHost =
-      isIP(plan.access.bindAddress) === 6
-        ? `[${plan.access.bindAddress}]`
-        : plan.access.bindAddress;
-    apiPortsOverride = [`${bindHost}:${plan.port}:58080`];
+    const bindAddr = plan.access.bindAddress;
+    const bindHost = isIP(bindAddr) === 6 ? `[${bindAddr}]` : bindAddr;
+    // Wildcard binds (0.0.0.0 / ::) already cover loopback; specific private interface binds
+    // also publish 127.0.0.1 so local /healthz, /mcp, and autoupdate checks always succeed.
+    if (bindAddr === '0.0.0.0' || bindAddr === '::') {
+      apiPortsOverride = [`${bindHost}:${plan.port}:${plan.port}`];
+    } else {
+      apiPortsOverride = [
+        `127.0.0.1:${plan.port}:${plan.port}`,
+        `${bindHost}:${plan.port}:${plan.port}`,
+      ];
+    }
   }
 
   const workerEnv = {
@@ -2300,7 +2310,7 @@ export function renderLinuxAutoupdateUnits({
     `Environment=PANOPTES_AUTOUPDATE_HEALTH_URL=http://127.0.0.1:${port}/healthz`,
     `EnvironmentFile=-${safeDir}/.env`,
     `EnvironmentFile=-${safeDir}/autoupdate.env`,
-    `ExecStart=${safeNode} ${safeDir}/scripts/autoupdate.mjs --compose-dir ${safeDir} --channel ${safeChannel} --health-url http://127.0.0.1:${port}/healthz --json`,
+    `ExecStart=${safeNode} ${safeDir}/scripts/autoupdate.mjs --compose-dir ${safeDir} --channel \${PANOPTES_AUTOUPDATE_CHANNEL} --health-url http://127.0.0.1:${port}/healthz --json`,
     'TimeoutStartSec=600',
     'UMask=0077',
     'NoNewPrivileges=yes',
@@ -2403,8 +2413,6 @@ export function renderMacLaunchAgentAutoupdate({
     `    <string>${xmlEscape(join(safeDir, 'scripts', 'autoupdate.mjs'))}</string>`,
     '    <string>--compose-dir</string>',
     `    <string>${xmlEscape(safeDir)}</string>`,
-    '    <string>--channel</string>',
-    `    <string>${xmlEscape(safeChannel)}</string>`,
     '    <string>--health-url</string>',
     `    <string>${xmlEscape(healthUrl)}</string>`,
     '    <string>--json</string>',
@@ -2487,11 +2495,13 @@ export function renderBareMetalServiceTemplates({
   platform = process.platform,
   nodePath = process.execPath,
   includeScanner = false,
+  bindAddress = '127.0.0.1',
 }) {
   const safeDir = assertSingleLine(installDir, 'installDir');
   const safeNode = assertSingleLine(nodePath, 'nodePath');
+  const safeBind = validateBindAddress(bindAddress || '127.0.0.1', 'PANOPTES_BIND');
   if (platform === 'darwin') {
-    const plist = (role, label, entryRel, extraEnv = {}) => {
+    const plist = (role, label, entryRel, extraEnv = {}, extraEnvFiles = []) => {
       const envEntries = Object.entries({
         PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin',
         NODE_ENV: 'production',
@@ -2499,6 +2509,9 @@ export function renderBareMetalServiceTemplates({
       })
         .map(([k, v]) => `    <key>${xmlEscape(k)}</key>\n    <string>${xmlEscape(v)}</string>`)
         .join('\n');
+      const envFileArgs = extraEnvFiles.map(
+        (rel) => `    <string>--env-file-if-exists=${xmlEscape(join(safeDir, rel))}</string>`
+      );
       return [
         '<?xml version="1.0" encoding="UTF-8"?>',
         '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
@@ -2512,6 +2525,7 @@ export function renderBareMetalServiceTemplates({
         '  <array>',
         `    <string>${xmlEscape(safeNode)}</string>`,
         `    <string>--env-file=${xmlEscape(join(safeDir, '.env'))}</string>`,
+        ...envFileArgs,
         `    <string>${xmlEscape(join(safeDir, entryRel))}</string>`,
         '  </array>',
         '  <key>EnvironmentVariables</key>',
@@ -2538,25 +2552,29 @@ export function renderBareMetalServiceTemplates({
         'api',
         'io.eventools.panoptes.api',
         'apps/api/dist/bin/main.js',
-        { PANOPTES_SITE_DIR: join(safeDir, 'apps/site/dist'), PANOPTES_BIND: '127.0.0.1' }
+        { PANOPTES_SITE_DIR: join(safeDir, 'apps/site/dist'), PANOPTES_BIND: safeBind }
       ),
       'io.eventools.panoptes.worker.plist': plist(
         'worker',
         'io.eventools.panoptes.worker',
-        'apps/worker/dist/bin/main.js'
+        'apps/worker/dist/bin/main.js',
+        {},
+        ['worker.env']
       ),
     };
     if (includeScanner) {
       templates['io.eventools.panoptes.scanner.plist'] = plist(
         'scanner',
         'io.eventools.panoptes.scanner',
-        'apps/scanner/dist/bin/main.js'
+        'apps/scanner/dist/bin/main.js',
+        {},
+        ['scanner.env']
       );
     }
     return templates;
   }
 
-  const unit = (desc, entryRel, extraLines = []) =>
+  const unit = (desc, entryRel, preEnvLines = [], postEnvLines = []) =>
     [
       '[Unit]',
       `Description=${desc}`,
@@ -2567,8 +2585,9 @@ export function renderBareMetalServiceTemplates({
       'Type=simple',
       `WorkingDirectory=${safeDir}`,
       'Environment=NODE_ENV=production',
+      ...preEnvLines,
       `EnvironmentFile=${safeDir}/.env`,
-      ...extraLines,
+      ...postEnvLines,
       `ExecStart=${safeNode} ${safeDir}/${entryRel}`,
       'Restart=on-failure',
       'RestartSec=5',
@@ -2585,14 +2604,13 @@ export function renderBareMetalServiceTemplates({
     'panoptes-api.service': unit(
       'Panoptes API and web console (bare-metal)',
       'apps/api/dist/bin/main.js',
-      [
-        'Environment=PANOPTES_BIND=127.0.0.1',
-        `Environment=PANOPTES_SITE_DIR=${safeDir}/apps/site/dist`,
-      ]
+      [`Environment=PANOPTES_BIND=${safeBind}`],
+      [`Environment=PANOPTES_SITE_DIR=${safeDir}/apps/site/dist`]
     ),
     'panoptes-worker.service': unit(
       'Panoptes background worker (bare-metal)',
       'apps/worker/dist/bin/main.js',
+      [],
       [`EnvironmentFile=-${safeDir}/worker.env`]
     ),
   };
@@ -2600,6 +2618,7 @@ export function renderBareMetalServiceTemplates({
     templates['panoptes-scanner.service'] = unit(
       'Panoptes read-only scanner (bare-metal)',
       'apps/scanner/dist/bin/main.js',
+      [],
       [`EnvironmentFile=-${safeDir}/scanner.env`]
     );
   }
@@ -2662,32 +2681,44 @@ export function renderTailscaleServeScript({
 
 function forwardAuthSpec(proxyAuth, customHeaders = {}) {
   if (proxyAuth === 'authelia') {
+    const headers = ['Remote-User', 'Remote-Email', 'Remote-Name', 'Remote-Groups'];
     return {
       label: 'Authelia',
-      upstream: 'http://authelia:9091/api/authz/forward-auth',
+      upstreamHost: 'http://authelia:9091',
+      uri: '/api/authz/forward-auth',
+      traefikAuthUrl: 'http://authelia:9091/api/authz/forward-auth',
       nginxAuthUrl: 'http://authelia:9091/api/authz/auth-request',
-      headers: ['Remote-User', 'Remote-Email', 'Remote-Name', 'Remote-Groups'],
+      headers,
+      stripHeaders: headers,
     };
   }
   if (proxyAuth === 'authentik') {
+    const headers = [
+      'X-Authentik-Email',
+      'X-Authentik-Name',
+      'X-Authentik-Username',
+      'X-Authentik-Groups',
+    ];
     return {
       label: 'Authentik',
-      upstream: 'http://authentik-server:9000/outpost.goauthentik.io/auth/caddy',
+      upstreamHost: 'http://authentik-server:9000',
+      uri: '/outpost.goauthentik.io/auth/caddy',
+      traefikAuthUrl: 'http://authentik-server:9000/outpost.goauthentik.io/auth/traefik',
       nginxAuthUrl: 'http://authentik-server:9000/outpost.goauthentik.io/auth/nginx',
-      headers: [
-        'X-Authentik-Email',
-        'X-Authentik-Name',
-        'X-Authentik-Username',
-        'X-Authentik-Groups',
-      ],
+      headers,
+      stripHeaders: headers,
     };
   }
   if (proxyAuth === 'oauth2-proxy') {
+    const headers = ['X-Auth-Request-Email', 'X-Auth-Request-User', 'X-Auth-Request-Groups'];
     return {
       label: 'oauth2-proxy',
-      upstream: 'http://oauth2-proxy:4180/oauth2/auth',
+      upstreamHost: 'http://oauth2-proxy:4180',
+      uri: '/oauth2/auth',
+      traefikAuthUrl: 'http://oauth2-proxy:4180/oauth2/auth',
       nginxAuthUrl: 'http://oauth2-proxy:4180/oauth2/auth',
-      headers: ['X-Auth-Request-Email', 'X-Auth-Request-User', 'X-Auth-Request-Groups'],
+      headers,
+      stripHeaders: [...headers, 'X-Forwarded-Email'],
     };
   }
   if (proxyAuth === 'custom') {
@@ -2698,9 +2729,12 @@ function forwardAuthSpec(proxyAuth, customHeaders = {}) {
     ];
     return {
       label: 'Custom Forward-Auth Proxy',
-      upstream: 'http://auth-proxy.internal:8080/verify',
+      upstreamHost: 'http://auth-proxy.internal:8080',
+      uri: '/verify',
+      traefikAuthUrl: 'http://auth-proxy.internal:8080/verify',
       nginxAuthUrl: 'http://auth-proxy.internal:8080/verify',
       headers: hdrs,
+      stripHeaders: hdrs,
     };
   }
   return null;
@@ -2718,7 +2752,9 @@ export function renderReverseProxySnippet({
   secretFileRel = 'secrets/trusted_proxy_secret',
   internalTls = false,
 }) {
-  const host = new URL(publicUrl).host;
+  const parsedPublic = new URL(publicUrl);
+  const host = parsedPublic.host;
+  const hostname = parsedPublic.hostname;
   const auth = forwardAuthSpec(proxyAuth, { emailHeader, nameHeader, groupsHeader });
   const secretPlaceholder = `<READ_FROM_${secretFileRel}>`;
 
@@ -2738,7 +2774,7 @@ export function renderReverseProxySnippet({
         : []),
       'server {',
       '    listen 443 ssl http2;',
-      `    server_name ${host};`,
+      `    server_name ${hostname};`,
       ...(internalTls
         ? [
             '    ssl_certificate /etc/panoptes/tls/internal-fullchain.pem;',
@@ -2777,7 +2813,7 @@ export function renderReverseProxySnippet({
             }),
             '        # Strip any client-spoofed identity or proxy secret headers before setting verified values.',
             '        proxy_set_header X-Panoptes-Proxy-Secret "";',
-            ...auth.headers.map((hdr) => `        proxy_set_header ${hdr} "";`),
+            ...auth.stripHeaders.map((hdr) => `        proxy_set_header ${hdr} "";`),
             `        proxy_set_header X-Panoptes-Proxy-Secret "${secretPlaceholder}";`,
             ...auth.headers.map((hdr, idx) => `        proxy_set_header ${hdr} $auth_hdr_${idx};`),
           ]
@@ -2810,6 +2846,15 @@ export function renderReverseProxySnippet({
         : []),
       'http:',
       '  middlewares:',
+      ...(auth
+        ? [
+            '    panoptes-strip-auth-headers:',
+            '      headers:',
+            '        customRequestHeaders:',
+            '          X-Panoptes-Proxy-Secret: ""',
+            ...auth.stripHeaders.map((hdr) => `          ${hdr}: ""`),
+          ]
+        : []),
       '    panoptes-security-headers:',
       '      headers:',
       '        stsSeconds: 31536000',
@@ -2823,7 +2868,7 @@ export function renderReverseProxySnippet({
             `          X-Panoptes-Proxy-Secret: "${secretPlaceholder}"`,
             '    panoptes-forward-auth:',
             '      forwardAuth:',
-            `        address: "${auth.upstream}"`,
+            `        address: "${auth.traefikAuthUrl}"`,
             '        trustForwardHeader: true',
             '        authResponseHeaders:',
             ...auth.headers.map((hdr) => `          - "${hdr}"`),
@@ -2831,11 +2876,11 @@ export function renderReverseProxySnippet({
         : []),
       '  routers:',
       '    panoptes:',
-      `      rule: "Host(\`${host}\`)"`,
+      `      rule: "Host(\`${hostname}\`)"`,
       '      entryPoints: [websecure]',
       '      tls: {}',
       '      middlewares:',
-      ...(auth ? ['        - panoptes-forward-auth'] : []),
+      ...(auth ? ['        - panoptes-strip-auth-headers', '        - panoptes-forward-auth'] : []),
       '        - panoptes-security-headers',
       '      service: panoptes-api',
       '  services:',
@@ -2872,7 +2917,7 @@ export function renderReverseProxySnippet({
         ? [
             '    # Strip untrusted client-supplied identity and secret headers before SPOE/Lua auth.',
             '    http-request del-header X-Panoptes-Proxy-Secret',
-            ...auth.headers.map((hdr) => `    http-request del-header ${hdr}`),
+            ...auth.stripHeaders.map((hdr) => `    http-request del-header ${hdr}`),
             `    # Wire your ${auth.label} SPOE/Lua forward-auth filter here, then stamp the shared secret:`,
             '    http-request set-header X-Panoptes-Proxy-Secret %[env(PANOPTES_PROXY_SECRET)]',
           ]
@@ -2915,7 +2960,7 @@ export function renderReverseProxySnippet({
         `## 3. Forward-Auth (${auth.label}) + Shared Proxy Secret`,
         '',
         `- Keep \`PANOPTES_TRUSTED_PROXY_IPS=${trustedProxyIps}\` scoped strictly to your Newt/Traefik peer IP or CIDR.`,
-        `- Read the generated 32-byte shared secret from \`${secretFileRel}\` (mode \`0400\`) and configure Pangolin/Traefik to strip client-sent identity headers and inject \`X-Panoptes-Proxy-Secret: ${secretPlaceholder}\` on every authenticated request.`,
+        `- Read the generated 32-byte shared secret from \`${secretFileRel}\` (mode \`0400\`) and configure Pangolin/Traefik to strip client-sent identity headers (${auth.stripHeaders.map((h) => `\`${h}\``).join(', ')}) and inject \`X-Panoptes-Proxy-Secret: ${secretPlaceholder}\` on every authenticated request.`,
         `- Forward verified identity headers: ${auth.headers.map((h) => `\`${h}\``).join(', ')}.`,
         ''
       );
@@ -2931,7 +2976,7 @@ export function renderReverseProxySnippet({
     return lines.join('\n');
   }
 
-  // Default: Caddyfile
+  // Default: Caddyfile (valid Caddy v2 syntax with split upstreamHost + uri subdirective)
   const lines = [
     '# Hardened Caddyfile snippet for Panoptes browser listener only (keep MCP/CLI port on loopback).',
     ...(internalTls
@@ -2955,7 +3000,11 @@ export function renderReverseProxySnippet({
     '    }',
     ...(auth
       ? [
-          `    forward_auth ${auth.upstream} {`,
+          '    # Strip client-supplied identity and shared secret headers before forward_auth.',
+          '    request_header -X-Panoptes-Proxy-Secret',
+          ...auth.stripHeaders.map((hdr) => `    request_header -${hdr}`),
+          `    forward_auth ${auth.upstreamHost} {`,
+          `        uri ${auth.uri}`,
           `        copy_headers ${auth.headers.join(' ')}`,
           '    }',
         ]
@@ -3698,6 +3747,31 @@ export function renderSummaryCard(result, fmt) {
   return lines.join('\n');
 }
 
+function normalizeHostPlatform(raw) {
+  const value = String(raw ?? '')
+    .trim()
+    .toLowerCase();
+  if (value === 'darwin' || value === 'macos') return 'darwin';
+  if (value === 'linux') return 'linux';
+  return null;
+}
+
+function defaultTrustedProxyIpsForMode(mode) {
+  if (mode === 'bare-metal') return '127.0.0.1,::1';
+  if (mode === 'podman') return '127.0.0.1,::1,10.88.0.0/16,10.89.0.0/16';
+  return '127.0.0.1,::1,172.16.0.0/12';
+}
+
+function composeSupportsWait(runtime, exec, cwd) {
+  if (runtime.composeBinary === 'docker') return true;
+  if (!runtime.composeBinary) return false;
+  const probe = exec(runtime.composeBinary, [...runtime.composeArgs, 'up', '--help'], {
+    cwd,
+    timeoutMs: 10_000,
+  });
+  return probe.status === 0 && `${probe.stdout ?? ''}\n${probe.stderr ?? ''}`.includes('--wait');
+}
+
 export async function runWizard(rawOptions, deps = {}) {
   const options =
     rawOptions && typeof rawOptions === 'object' && 'explicitFlags' in rawOptions
@@ -3707,7 +3781,8 @@ export async function runWizard(rawOptions, deps = {}) {
   const input = deps.input ?? process.stdin;
   const output = deps.output ?? process.stdout;
   const env = deps.env ?? process.env;
-  const platform = deps.platform ?? process.platform;
+  const platform =
+    deps.platform ?? normalizeHostPlatform(env.PANOPTES_HOST_PLATFORM) ?? process.platform;
   const homeDir = deps.homeDir ?? homedir();
   const exec = deps.exec ?? defaultExecSync;
   const nodePath = deps.nodePath ?? process.execPath;
@@ -3935,10 +4010,19 @@ export async function runWizard(rawOptions, deps = {}) {
               'Tailscale Identity mode requires at least one approved email or domain.'
             );
           }
+          const defaultTsIps = options.explicitFlags.has('trustedProxyIps')
+            ? trustedProxyIps
+            : defaultTrustedProxyIpsForMode(mode);
+          if (mode !== 'bare-metal') {
+            output.write(
+              `  Note: In ${mode} container mode, host-side Tailscale Serve reaches the container via the\n` +
+                '  container bridge gateway IP (not 127.0.0.1). Include the bridge CIDR to avoid untrusted_peer.\n'
+            );
+          }
           trustedProxyIps = validateTrustedProxyCidrs(
             await prompter.ask(
               '  Trusted Tailscale proxy peer IPs/CIDRs (never 0.0.0.0/0)',
-              trustedProxyIps || '127.0.0.1,::1'
+              defaultTsIps
             ),
             'PANOPTES_TRUSTED_PROXY_IPS'
           );
@@ -4039,10 +4123,19 @@ export async function runWizard(rawOptions, deps = {}) {
               ? validateProxyHeaderName(rawGroupsHdr, 'PANOPTES_TRUSTED_PROXY_GROUPS_HEADER')
               : '';
           }
+          const defaultProxyIps = options.explicitFlags.has('trustedProxyIps')
+            ? trustedProxyIps
+            : defaultTrustedProxyIpsForMode(mode);
+          if (mode !== 'bare-metal') {
+            output.write(
+              `  Note: In ${mode} container mode, a host-side reverse proxy reaches the container via the\n` +
+                '  container bridge gateway IP (not 127.0.0.1). Include the bridge CIDR to avoid untrusted_peer.\n'
+            );
+          }
           trustedProxyIps = validateTrustedProxyCidrs(
             await prompter.ask(
-              '  Trusted proxy peer IPs/CIDRs (e.g. 127.0.0.1,::1 or 172.18.0.0/16; never 0.0.0.0/0)',
-              trustedProxyIps || '127.0.0.1,::1'
+              '  Trusted proxy peer IPs/CIDRs (e.g. 127.0.0.1,::1,172.16.0.0/12; never 0.0.0.0/0)',
+              defaultProxyIps
             ),
             'PANOPTES_TRUSTED_PROXY_IPS'
           );
@@ -4077,8 +4170,10 @@ export async function runWizard(rawOptions, deps = {}) {
           await prompter.ask('  Public HTTPS origin (e.g. https://desk.example.com)'),
           'PANOPTES_PUBLIC_URL'
         );
-        oidcIssuer = validateHttpsOrigin(
-          await prompter.ask('  OIDC Issuer HTTPS URL (e.g. https://id.example.com)'),
+        oidcIssuer = validateHttpsOriginOrPath(
+          await prompter.ask(
+            '  OIDC Issuer HTTPS URL (e.g. https://id.example.com or https://kc.example.com/realms/ops)'
+          ),
           'PANOPTES_OIDC_ISSUER'
         );
         oidcClientId = assertSingleLine(
@@ -4094,10 +4189,26 @@ export async function runWizard(rawOptions, deps = {}) {
         if (!oidcSecretValue || !TOKEN_RE.test(oidcSecretValue)) {
           throw new WizardError('invalid_access', 'OIDC Client Secret is required.');
         }
-        oidcAllowedDomains = assertSingleLine(
-          await prompter.ask('  Allowed email domains for OIDC sign-in (e.g. example.com)', ''),
+        oidcAllowedDomains = validateDomainList(
+          await prompter.ask(
+            '  Allowed email domains for OIDC sign-in (comma-separated, e.g. example.com; blank to restrict by email)',
+            ''
+          ),
           'PANOPTES_OIDC_ALLOWED_DOMAINS'
-        ).toLowerCase();
+        );
+        oidcAllowedEmails = validateEmailList(
+          await prompter.ask(
+            '  Allowed individual email addresses for OIDC sign-in (comma-separated, optional if domains set)',
+            ''
+          ),
+          'PANOPTES_OIDC_ALLOWED_EMAILS'
+        );
+        if (!oidcAllowedDomains && !oidcAllowedEmails) {
+          throw new WizardError(
+            'invalid_access',
+            'OIDC SSO requires at least one allowed email domain or allowed email address.'
+          );
+        }
         oidcLabel =
           assertSingleLine(
             await prompter.ask('  OIDC sign-in button label', oidcLabel || 'SSO'),
@@ -4270,6 +4381,17 @@ export async function runWizard(rawOptions, deps = {}) {
       } else if (accessMode === 'tailscale') {
         publicUrl = normalizeTailscaleOrigin(publicUrl);
         if (tailscaleAuth === 'tailscale-identity') {
+          if (mode !== 'bare-metal' && !options.explicitFlags.has('trustedProxyIps')) {
+            trustedProxyIps = defaultTrustedProxyIpsForMode(mode);
+          } else if (
+            mode !== 'bare-metal' &&
+            trustedProxyIps === '127.0.0.1,::1' &&
+            !options.json
+          ) {
+            output.write(
+              `  warn: ${mode} container traffic from host-side Tailscale Serve arrives from the container bridge gateway IP, not 127.0.0.1.\n`
+            );
+          }
           trustedProxyIps = validateTrustedProxyCidrs(
             trustedProxyIps,
             'PANOPTES_TRUSTED_PROXY_IPS'
@@ -4289,9 +4411,38 @@ export async function runWizard(rawOptions, deps = {}) {
             'OIDC mode requires --oidc-issuer and --oidc-client-id.'
           );
         }
+        oidcIssuer = validateHttpsOriginOrPath(oidcIssuer, '--oidc-issuer');
+        const existingOidcSecret = existsSync(
+          join(installDir, 'secrets', 'oidc-client-secret.private')
+        );
+        if (!oidcSecretSourceFile && !existingOidcSecret) {
+          throw new WizardError(
+            'invalid_access',
+            'OIDC mode requires --oidc-secret-file pointing to a host file containing the client secret.'
+          );
+        }
+        oidcAllowedDomains = validateDomainList(oidcAllowedDomains, '--oidc-allowed-domains');
+        oidcAllowedEmails = validateEmailList(oidcAllowedEmails, '--oidc-allowed-emails');
+        if (!oidcAllowedDomains && !oidcAllowedEmails) {
+          throw new WizardError(
+            'invalid_access',
+            'OIDC mode requires --oidc-allowed-domains or --oidc-allowed-emails.'
+          );
+        }
       } else if (accessMode === 'reverse-proxy') {
         publicUrl = validateHttpsOrigin(publicUrl, 'PANOPTES_PUBLIC_URL');
         if (proxyAuth !== 'builtin') {
+          if (mode !== 'bare-metal' && !options.explicitFlags.has('trustedProxyIps')) {
+            trustedProxyIps = defaultTrustedProxyIpsForMode(mode);
+          } else if (
+            mode !== 'bare-metal' &&
+            trustedProxyIps === '127.0.0.1,::1' &&
+            !options.json
+          ) {
+            output.write(
+              `  warn: ${mode} container traffic from a host-side reverse proxy arrives from the container bridge gateway IP, not 127.0.0.1.\n`
+            );
+          }
           trustedProxyIps = validateTrustedProxyCidrs(
             trustedProxyIps,
             'PANOPTES_TRUSTED_PROXY_IPS'
@@ -4808,6 +4959,7 @@ export async function runWizard(rawOptions, deps = {}) {
         platform,
         nodePath,
         includeScanner: scannerEnabled,
+        bindAddress,
       });
       for (const [filename, content] of Object.entries(templates)) {
         const dest = join(svcDir, filename);
@@ -4982,7 +5134,10 @@ export async function runWizard(rawOptions, deps = {}) {
         if (!options.json) {
           output.write('  Starting PostgreSQL, running migrations, and launching services...\n');
         }
-        const upRes = exec(runtime.composeBinary, [...composeArgs, 'up', '-d', '--wait'], {
+        const upArgs = composeSupportsWait(runtime, exec, installDir)
+          ? [...composeArgs, 'up', '-d', '--wait']
+          : [...composeArgs, 'up', '-d'];
+        const upRes = exec(runtime.composeBinary, upArgs, {
           cwd: installDir,
           timeoutMs: 300_000,
           inheritStdio: !options.json,
@@ -5004,11 +5159,29 @@ export async function runWizard(rawOptions, deps = {}) {
           doctor.healthDetail = health.reason;
         }
 
-        if (demo && existsSync(join(installDir, 'scripts', 'demo-seed.mjs'))) {
-          exec(nodePath, [join(installDir, 'scripts', 'demo-seed.mjs')], {
-            cwd: installDir,
-            timeoutMs: 60_000,
-          });
+        if (demo && health.ok) {
+          const seedRes = exec(
+            runtime.composeBinary,
+            [
+              ...composeArgs,
+              'exec',
+              '-T',
+              '-e',
+              'PANOPTES_DEMO_SEED=true',
+              'api',
+              'node',
+              '/opt/desk/api/bin/demo-seed.js',
+            ],
+            {
+              cwd: installDir,
+              timeoutMs: 60_000,
+              inheritStdio: !options.json,
+            }
+          );
+          if (seedRes.status !== 0) {
+            doctor.health = 'fail';
+            doctor.healthDetail = `demo seed failed: ${(seedRes.stderr || seedRes.stdout || 'non-zero exit').trim()}`;
+          }
         }
       } else {
         doctor.healthDetail = options.dryRun ? 'dry-run skipped launch' : 'launch deferred to host';

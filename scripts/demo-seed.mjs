@@ -96,6 +96,13 @@ let cachedPostgres = null;
 
 async function loadPostgres() {
   if (cachedPostgres) return cachedPostgres;
+  try {
+    const mod = await import('postgres');
+    cachedPostgres = mod.default;
+    return cachedPostgres;
+  } catch {
+    // Fall back to resolving postgres from @panoptes/db in workspace checkouts.
+  }
   const req = createRequire(new URL('../packages/db/package.json', import.meta.url));
   const resolved = req.resolve('postgres');
   const mod = await import(pathToFileURL(resolved).href);

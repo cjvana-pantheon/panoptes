@@ -3,6 +3,10 @@
 !package.json
 !LICENSE
 !scripts/notices.mjs
+!scripts/entrypoint.mjs
+!scripts/backup.mjs
+!scripts/restore.mjs
+!scripts/demo-seed.mjs
 !scripts/install-scanner-tools.mjs
 !third-party/codex/LICENSE
 !third-party/codex/NOTICE
