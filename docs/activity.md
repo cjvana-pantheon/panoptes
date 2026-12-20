@@ -109,4 +109,4 @@ Open the identity and check **Application access** and **Recorded memberships**.
 - **Activity over 90 days** summarizes successful events. It takes 3 active days to establish a baseline. Check the calculation time. A missing baseline can mean that the summary has yet to run.
 - **Recent open cases** lists up to 10 cases, ordered by the latest alert. Use **Cases** to find earlier or closed work. **All identities** returns to the list.
 
-[All guides](./README.md) · [Incident review](./incidents.md) · [Rule details](./playbooks.md)
+[All guides](./README.md) | [Incident review](./incidents.md) | [Rule details](./playbooks.md)

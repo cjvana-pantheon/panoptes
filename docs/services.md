@@ -26,4 +26,4 @@ Use **Edit service** to replace an inactive owner before adding more workspaces.
 
 Changes are audited. Changes to an existing service require its current revision. If another administrator has already changed the service or assigned the workspace, cancel the dialog, refresh, review the current mapping and retry.
 
-If your access changes while you’re editing, the desk can refuse the save. The editor closes the owner directory and shows a single notice. Choose **Reload page** to refresh your permissions and see the saved catalog. The rejected change is discarded. **Cancel** closes the notice without reloading.
+If your access changes while you're editing, the desk can refuse the save. The editor closes the owner directory and shows a single notice. Choose **Reload page** to refresh your permissions and see the saved catalog. The rejected change is discarded. **Cancel** closes the notice without reloading.

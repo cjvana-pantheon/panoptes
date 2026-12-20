@@ -52,7 +52,7 @@ An administrator can change the following defaults in **My work** under **Deadli
 
 The clock starts when a finding first appears or when a case opens. Each day is 24 hours. Reassignment and reopening keep the original start time. Rules can override defaults, including an informational ticket's missing deadline. When multiple rules specify a deadline, the shortest rule duration wins. Changes to defaults affect active work. Each resolution retains the target in effect when it closed.
 
-**My work** shows deadlines in your local time. For example, a high-severity case opened on March 1 at 14:00 UTC is due on March 31 at 14:00 UTC under the 30-day default. If an administrator changes the default to 14 days, the deadline moves to March 15 at 14:00 UTC. In Brisbane, that’s midnight on March 16. Refresh the queue to see the change. A case closed before the edit keeps its original target while closed. Reopening it applies the new deadline, even if it has passed.
+**My work** shows deadlines in your local time. For example, a high-severity case opened on March 1 at 14:00 UTC is due on March 31 at 14:00 UTC under the 30-day default. If an administrator changes the default to 14 days, the deadline moves to March 15 at 14:00 UTC. In Brisbane, that's midnight on March 16. Refresh the queue to see the change. A case closed before the edit keeps its original target while closed. Reopening it applies the new deadline, even if it has passed.
 
 ## Request and review an exception
 

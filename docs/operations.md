@@ -16,11 +16,11 @@ An account gets its scopes through its role. A service token has its own scopes.
 | `run`         | admin, member           | Yes                             |
 | `triage`      | admin, member           | Yes                             |
 
-A dedicated [investigation runner](investigations.md) must perform `investigate` operations, even when they appear in an administrator’s list. CI and collector tokens have narrower purposes and cannot call MCP tools.
+A dedicated [investigation runner](investigations.md) must perform `investigate` operations, even when they appear in an administrator's list. CI and collector tokens have narrower purposes and cannot call MCP tools.
 
 - **Writes** means a call can change stored state. Confirm the intended change and check for an existing result before retrying.
 - **Account only** means a person must sign in. An API token cannot perform that operation.
-- **MCP tool** gives the registered name. “None” means there is no tool. For a new service token, check that the required scope is available in the table above.
+- **MCP tool** gives the registered name. "None" means there is no tool. For a new service token, check that the required scope is available in the table above.
 
 ## Request and result schemas
 
@@ -32,7 +32,7 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 
 ## Browse by area
 
-[Accounts](#accounts) · [Alerts](#alerts) · [Assets](#assets) · [Audit](#audit) · [Cases](#cases) · [Chains](#chains) · [Ciem](#ciem) · [Cloudposture](#cloudposture) · [Compliance](#compliance) · [Controls](#controls) · [Ctem](#ctem) · [Deep audit](#deep-audit) · [Dependabot](#dependabot) · [Desktop feeds](#desktop-feeds) · [Detections](#detections) · [Domains](#domains) · [Dspm](#dspm) · [Events](#events) · [Findings](#findings) · [Governance](#governance) · [Graph](#graph) · [Guardrails](#guardrails) · [Health](#health) · [Hosted](#hosted) · [Hosts](#hosts) · [Hunts](#hunts) · [Identities](#identities) · [Images](#images) · [Intake](#intake) · [Intel](#intel) · [Inventory](#inventory) · [Investigator](#investigator) · [Jobs](#jobs) · [Lists](#lists) · [Mitre](#mitre) · [Models](#models) · [Notifications](#notifications) · [Overview](#overview) · [People](#people) · [Playbooks](#playbooks) · [Posture](#posture) · [Pqc](#pqc) · [Providers](#providers) · [Ptaas](#ptaas) · [Pulls](#pulls) · [Releases](#releases) · [Reports](#reports) · [Repos](#repos) · [Response](#response) · [Retention](#retention) · [Rundown](#rundown) · [Sbom](#sbom) · [Scans](#scans) · [Search](#search) · [Services](#services) · [Sharing](#sharing) · [Sinks](#sinks) · [Sources](#sources) · [Supply](#supply) · [Suppressions](#suppressions) · [Threatmodel](#threatmodel) · [Timeline](#timeline) · [Tokens](#tokens) · [Views](#views) · [Workflow](#workflow) · [Workspaces](#workspaces)
+[Accounts](#accounts) | [Alerts](#alerts) | [Assets](#assets) | [Audit](#audit) | [Cases](#cases) | [Chains](#chains) | [Ciem](#ciem) | [Cloudposture](#cloudposture) | [Compliance](#compliance) | [Controls](#controls) | [Ctem](#ctem) | [Deep audit](#deep-audit) | [Dependabot](#dependabot) | [Desktop feeds](#desktop-feeds) | [Detections](#detections) | [Domains](#domains) | [Dspm](#dspm) | [Events](#events) | [Findings](#findings) | [Governance](#governance) | [Graph](#graph) | [Guardrails](#guardrails) | [Health](#health) | [Hosted](#hosted) | [Hosts](#hosts) | [Hunts](#hunts) | [Identities](#identities) | [Images](#images) | [Intake](#intake) | [Intel](#intel) | [Inventory](#inventory) | [Investigator](#investigator) | [Jobs](#jobs) | [Lists](#lists) | [Mitre](#mitre) | [Models](#models) | [Notifications](#notifications) | [Overview](#overview) | [People](#people) | [Playbooks](#playbooks) | [Posture](#posture) | [Pqc](#pqc) | [Providers](#providers) | [Ptaas](#ptaas) | [Pulls](#pulls) | [Releases](#releases) | [Reports](#reports) | [Repos](#repos) | [Response](#response) | [Retention](#retention) | [Rundown](#rundown) | [Sbom](#sbom) | [Scans](#scans) | [Search](#search) | [Services](#services) | [Sharing](#sharing) | [Sinks](#sinks) | [Sources](#sources) | [Supply](#supply) | [Suppressions](#suppressions) | [Threatmodel](#threatmodel) | [Timeline](#timeline) | [Tokens](#tokens) | [Views](#views) | [Workflow](#workflow) | [Workspaces](#workspaces)
 
 ## Accounts
 

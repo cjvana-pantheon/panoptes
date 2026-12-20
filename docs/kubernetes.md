@@ -12,8 +12,8 @@ Use the hardened Helm chart in [charts/panoptes](../charts/panoptes/Chart.yaml) 
 Verify the signed GHCR container digests before deploying:
 
 ```sh
-gh attestation verify oci://ghcr.io/eventools-io/panoptes/desk:v1.0.0 --owner eventools-io
-gh attestation verify oci://ghcr.io/eventools-io/panoptes/scanner:v1.0.0 --owner eventools-io
+gh attestation verify oci://ghcr.io/eventools-io/panoptes/desk:v1.1.0 --owner eventools-io
+gh attestation verify oci://ghcr.io/eventools-io/panoptes/scanner:v1.1.0 --owner eventools-io
 ```
 
 ## 1. Provision credentials via Secret or ExternalSecret
@@ -29,7 +29,7 @@ kubectl -n panoptes create secret generic panoptes-db \
   --from-literal=PANOPTES_APP_DATABASE_URL='postgresql://panoptes_app:REPLACE_APP_PW@db.example.internal:5432/panoptes?sslmode=require'
 ```
 
-Optional mounted secret files (all mounted read-only with mode `0400`):
+Optional mounted secret files (all mounted read-only with mode `0440` for Kubernetes Secret volumes, or `0400` owner-only; never world-readable):
 
 - `secrets.modelKeyEncryptionExistingSecret`: 32-byte encryption key file (`PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE`) for the AES-256-GCM model provider vault.
 - `secrets.scannerGithubTokenExistingSecret`: read-only GitHub token file (`PANOPTES_SCANNER_GITHUB_TOKEN_FILE`) for private repository scanning.
@@ -95,8 +95,12 @@ helm upgrade --install panoptes ./charts/panoptes \
 
 When connecting autonomous agents or CI jobs via REST (`/api/v1/capabilities/*`) or Streamable HTTP MCP (`/mcp`), keep bearer traffic off the public browser Ingress:
 
-- Enable `service.mcp.enabled: true` to create a dedicated `ClusterIP` Service (`<release>-panoptes-mcp`).
-- When using any external access gateway ([universal access gateways](access-gateways.md), [shared desk](shared-access.md)) or [OIDC SSO](oidc-sso.md), also set `config.access.enabled: true` and `api.mcpPort.enabled: true` so the API binds the dedicated bearer/MCP listener on port `58081` (`PANOPTES_ACCESS_CLIENT_PORT`).
+- Enable `service.mcp.enabled: true` and `api.mcpPort.enabled: true` to create a dedicated `ClusterIP` Service (`<release>-panoptes-mcp`) and bind the separate bearer/MCP listener on port `58081` (`PANOPTES_ACCESS_CLIENT_PORT`).
+- Configure **at most one** external access mode in `values.yaml` (access modes are mutually exclusive):
+  - **Cloudflare Access** ([shared desk](shared-access.md)): set `config.access.enabled: true` together with `config.access.issuer`, `config.access.audience`, and `config.access.emails`.
+  - **OIDC SSO** ([OIDC SSO](oidc-sso.md)): configure `config.oidc` (`enabled: true`, issuer, client ID, client secret Secret, and allowlists) -- leave `config.access.enabled: false`.
+  - **Trusted Forward-Auth Proxy** ([universal access gateways](access-gateways.md)): configure `config.trustedProxy` (`enabled: true`, preset/headers, trusted peer CIDRs, optional shared secret) -- leave `config.access.enabled: false`.
+  - **Gateway JWT** ([universal access gateways](access-gateways.md)): configure `config.gatewayJwt` (`enabled: true`, provider, JWKS/issuer/audience/signer settings) -- leave `config.access.enabled: false`.
 - Scope allowed caller namespaces via `networkPolicy.mcpClientNamespaceSelector`.
 
 ## 4. Security hardening defaults

@@ -44,6 +44,7 @@ describe('Panoptes GitHub Pages documentation portal builder', () => {
       expect(existsSync(join(tmpOut, 'panoptes.tokens.json'))).toBe(true);
       expect(existsSync(join(tmpOut, 'assets/panoptes-mark.svg'))).toBe(true);
       expect(existsSync(join(tmpOut, 'assets/panoptes-wordmark.svg'))).toBe(true);
+      expect(existsSync(join(tmpOut, 'assets/panoptes-wordmark-light.svg'))).toBe(true);
       expect(existsSync(join(tmpOut, 'assets/portal.css'))).toBe(true);
 
       const css = readFileSync(join(tmpOut, 'assets/portal.css'), 'utf8');
@@ -51,6 +52,10 @@ describe('Panoptes GitHub Pages documentation portal builder', () => {
       expect(css).toContain('--signal: #ff6b35');
       expect(css).toContain('./fonts/');
       expect(css).not.toContain('fonts.googleapis.com');
+      expect(css).toContain('.sr-only');
+      expect(css).toContain('.doc-article img[src*="assets/docs/"]');
+      expect(css).toContain('.doc-article .table-wrap');
+      expect(css).toContain('display: table;');
 
       const tokens = JSON.parse(readFileSync(join(tmpOut, 'panoptes.tokens.json'), 'utf8')) as {
         color: Record<string, unknown>;
@@ -87,6 +92,11 @@ describe('Panoptes GitHub Pages documentation portal builder', () => {
 
       const overviewHtml = readFileSync(join(tmpOut, 'overview.html'), 'utf8');
       expect(overviewHtml).toContain('What makes Panoptes different');
+      expect(overviewHtml).toContain('<h1 class="sr-only">Panoptes</h1>');
+      expect(overviewHtml).toContain('src="assets/panoptes-wordmark.svg"');
+      expect(overviewHtml).not.toContain('<picture');
+      expect(overviewHtml).not.toContain('<source');
+      expect(overviewHtml).toContain('<div class="table-wrap"><table>');
       for (const guidePath of expectedFlagshipGuides) {
         expect(overviewHtml, `overview.html rewrites ${guidePath}`).toContain(guidePath);
       }
@@ -95,6 +105,7 @@ describe('Panoptes GitHub Pages documentation portal builder', () => {
         const htmlPath = join(tmpOut, guide.output);
         expect(existsSync(htmlPath), guide.output).toBe(true);
         const html = readFileSync(htmlPath, 'utf8');
+        expect(html, `${guide.output} has an <h1>`).toMatch(/<h1\b/i);
         expect(html, guide.output).not.toMatch(/<script\b/i);
         expect(html, guide.output).not.toMatch(/\son[a-z]+=/i);
         expect(html, guide.output).toContain("script-src 'none'");

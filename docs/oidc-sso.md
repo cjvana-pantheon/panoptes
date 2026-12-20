@@ -34,8 +34,8 @@ All `PANOPTES_OIDC_*` variables apply to the API service only. Leave all of them
 Store the OIDC client secret in a dedicated `0400` file mounted into the API container, never in `.env`:
 
 ```sh
-install -m 0400 /dev/null /etc/panoptes/oidc-client-secret
-printf '%s\n' '<your-client-secret>' > /etc/panoptes/oidc-client-secret
+install -d -m 0755 /etc/panoptes
+(umask 077; printf '%s\n' '<your-client-secret>' > /etc/panoptes/oidc-client-secret)
 chmod 0400 /etc/panoptes/oidc-client-secret
 ```
 

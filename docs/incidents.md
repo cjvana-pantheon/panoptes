@@ -2,7 +2,7 @@
 
 An alert tells you which activity matched a rule. A case brings the evidence, owner and decisions together. Start with the alert if you know the rule. Start with the case if someone has already taken responsibility.
 
-Members and administrators can triage cases, review investigation drafts and sign conclusions. Only administrators can propose, approve or record a manual response. You can work a case without connecting ChatGPT.
+Members and administrators can triage cases, review investigation drafts and sign conclusions. Only administrators can propose, approve or record a manual response. You can work a case without connecting an AI provider.
 
 ## Find the right record
 
@@ -54,7 +54,7 @@ If a save is interrupted, reopen the case and check the owner, note, task or his
 
 On an open case, check **Analysis** before choosing **Request investigation**. An existing request may already be queued or running. A queued item can wait while drafts are paused.
 
-Drafts are optional. An enabled connection can process eligible team cases, including cases assigned to others, against the connected person's plan allowance. OpenAI receives a redacted selection of case evidence. It can include alert details, service and actor names, roles, timeline entries, human notes, conclusions and event times. The desk removes recognized secrets and sign-in links. Keep credentials out of case notes. Read [investigation setup and data limits](./investigations.md) before enabling a connection. **Pause drafts** stops new attempts.
+Drafts are optional. An enabled connection can process eligible team cases, including cases assigned to others, against the connected provider's budget or plan allowance. Your configured AI provider receives a redacted selection of case evidence (or stays local when using loopback Ollama). It can include alert details, service and actor names, roles, timeline entries, human notes, conclusions and event times. The desk removes recognized secrets and sign-in links. Keep credentials out of case notes. Read [investigation setup and data limits](./investigations.md) before enabling a connection. **Pause drafts** stops new attempts.
 
 Open **Review drafts** and use **Awaiting decision only** in **Investigations**. Compare the cited **Evidence** rows with the original case. Check whether the draft received only a sample. If the evidence has changed, request a fresh review from the open case.
 
@@ -84,4 +84,4 @@ For a local handoff, choose **Download Markdown** for a readable report or **Dow
 
 For more than 2,000 changes, review the history in the desk. Downloads are disabled to avoid a partial record. See [case history and handoff](./timeline.md) for reconstruction, redaction and later changes.
 
-[All guides](./README.md) · [Activity and rules](./activity.md) · [Work queues](./workflow.md)
+[All guides](./README.md) | [Activity and rules](./activity.md) | [Work queues](./workflow.md)

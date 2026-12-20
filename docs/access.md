@@ -30,35 +30,52 @@ Page access lets you open a screen. For example, a member can see **Release chec
 
 The sidebar lists seven areas. Each area opens on its first page and shows its other pages as tabs. On a phone, **Open menu** lists the areas. Every earlier address still opens the same page, and Back and reload keep the tab. **Trends** is the earlier overview at a new address.
 
-| Area      | Page             | Path              | Who can open it    |
-| --------- | ---------------- | ----------------- | ------------------ |
-| Rundown   | Rundown          | `/`               | Everyone signed in |
-| Rundown   | My work          | `/work`           | Everyone signed in |
-| Rundown   | Inbox            | `/inbox`          | Everyone signed in |
-| Rundown   | Trends           | `/overview`       | Everyone signed in |
-| Inventory | Services         | `/services`       | Everyone signed in |
-| Inventory | Workspaces       | `/workspaces`     | Everyone signed in |
-| Inventory | Identities       | `/identities`     | Everyone signed in |
-| Code      | Findings         | `/findings`       | Everyone signed in |
-| Code      | CI reports       | `/intake`         | Everyone signed in |
-| Code      | Release checks   | `/releases`       | Everyone signed in |
-| Detection | Alerts           | `/alerts`         | Everyone signed in |
-| Detection | Cases            | `/cases`          | Everyone signed in |
-| Detection | Investigations   | `/investigations` | Everyone signed in |
-| Detection | Events           | `/events`         | Everyone signed in |
-| Detection | Hunts            | `/hunts`          | Everyone signed in |
-| Detection | Detections       | `/detections`     | Everyone signed in |
-| Detection | Reference lists  | `/lists`          | Everyone signed in |
-| Detection | Playbooks        | `/playbooks`      | Everyone signed in |
-| Detection | Response         | `/response`       | Everyone signed in |
-| Posture   | Control evidence | `/controls`       | Everyone signed in |
-| Posture   | Governance       | `/governance`     | Everyone signed in |
-| Reports   | Reports          | `/reports`        | Everyone signed in |
-| Settings  | Integrations     | `/providers`      | Everyone signed in |
-| Settings  | Team access      | `/people`         | Administrators     |
-| Settings  | API tokens       | `/tokens`         | Administrators     |
-| Settings  | Audit log        | `/audit`          | Administrators     |
-| Settings  | Jobs             | `/jobs`           | Everyone signed in |
+| Area      | Page                   | Path              | Who can open it    |
+| --------- | ---------------------- | ----------------- | ------------------ |
+| Rundown   | Rundown                | `/`               | Everyone signed in |
+| Rundown   | My work                | `/work`           | Everyone signed in |
+| Rundown   | Inbox                  | `/inbox`          | Everyone signed in |
+| Rundown   | Search                 | `/search`         | Everyone signed in |
+| Rundown   | Trends                 | `/overview`       | Everyone signed in |
+| Inventory | Services               | `/services`       | Everyone signed in |
+| Inventory | Workspaces             | `/workspaces`     | Everyone signed in |
+| Inventory | Assets                 | `/assets`         | Everyone signed in |
+| Inventory | Repositories & scans   | `/repositories`   | Everyone signed in |
+| Inventory | Domains & hosts        | `/domains`        | Everyone signed in |
+| Inventory | Images                 | `/images`         | Everyone signed in |
+| Inventory | Cloud & K8s posture    | `/cloud-posture`  | Everyone signed in |
+| Inventory | Attack paths           | `/attack-paths`   | Everyone signed in |
+| Inventory | Identities             | `/identities`     | Everyone signed in |
+| Code      | Findings               | `/findings`       | Everyone signed in |
+| Code      | CI reports             | `/intake`         | Everyone signed in |
+| Code      | Release checks         | `/releases`       | Everyone signed in |
+| Code      | Pull requests          | `/pulls`          | Everyone signed in |
+| Code      | Advisories & supply    | `/advisories`     | Everyone signed in |
+| Code      | Deep audit             | `/deep-audit`     | Everyone signed in |
+| Code      | Pentests & retests     | `/pentests`       | Everyone signed in |
+| Detection | Alerts                 | `/alerts`         | Everyone signed in |
+| Detection | Cases                  | `/cases`          | Everyone signed in |
+| Detection | Investigations         | `/investigations` | Everyone signed in |
+| Detection | Events                 | `/events`         | Everyone signed in |
+| Detection | Hunts                  | `/hunts`          | Everyone signed in |
+| Detection | Detections             | `/detections`     | Everyone signed in |
+| Detection | Reference lists        | `/lists`          | Everyone signed in |
+| Detection | Playbooks              | `/playbooks`      | Everyone signed in |
+| Detection | Response               | `/response`       | Everyone signed in |
+| Detection | MITRE & threat model   | `/threat-model`   | Everyone signed in |
+| Posture   | Control evidence       | `/controls`       | Everyone signed in |
+| Posture   | Governance             | `/governance`     | Everyone signed in |
+| Posture   | AI posture             | `/ai-posture`     | Everyone signed in |
+| Posture   | Access & data          | `/access-data`    | Everyone signed in |
+| Posture   | Hosted drift & sources | `/hosted-drift`   | Everyone signed in |
+| Posture   | PQC readiness          | `/pqc`            | Everyone signed in |
+| Reports   | Reports                | `/reports`        | Everyone signed in |
+| Settings  | Integrations           | `/providers`      | Everyone signed in |
+| Settings  | Models & budget        | `/models`         | Everyone signed in |
+| Settings  | Team access            | `/people`         | Administrators     |
+| Settings  | API tokens             | `/tokens`         | Administrators     |
+| Settings  | Audit log              | `/audit`          | Administrators     |
+| Settings  | Jobs                   | `/jobs`           | Everyone signed in |
 
 A member who follows a link to an administrator page sees **Administrator access required**. Search and navigation hide those pages. Check which desk account is signed in before asking an administrator to change the role.
 

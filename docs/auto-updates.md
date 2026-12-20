@@ -68,22 +68,24 @@ node scripts/autoupdate.mjs \
 
 ### CLI flags reference
 
-| Flag                     | Default                                | Description                                                     |
-| ------------------------ | -------------------------------------- | --------------------------------------------------------------- |
-| `--dry-run`              | `false`                                | Inspect remote digests and log planned actions only.            |
-| `--check`                | `false`                                | Report whether an update is available without mutating state.   |
-| `--channel <tag>`        | `latest`                               | GHCR channel tag (`latest`, `main`, or release line `v1.0`).    |
-| `--pin <tag>`            | _(unset)_                              | Pin one explicit tag (overrides `--channel`).                   |
-| `--compose-dir <path>`   | Repository root                        | Host directory containing Compose files and `.env`.             |
-| `--compose-files <list>` | Auto-discovered base plus host overlay | Comma- or colon-separated Compose files list.                   |
-| `--backup-dir <path>`    | `<compose-dir>/backups/autoupdate`     | Destination for verified `pre-update-*.desk.gz` archives.       |
-| `--state-dir <path>`     | Same as `--backup-dir`                 | Destination for `rollback-state.json`.                          |
-| `--lock-file <path>`     | `<state-dir>/panoptes-autoupdate.lock` | Exclusive single-flight lockfile path.                          |
-| `--health-url <url>`     | `http://127.0.0.1:58080/healthz`       | Loopback health endpoint verified after swap and rollback.      |
-| `--health-timeout <sec>` | `90`                                   | Seconds to wait for `/healthz` and healthy containers.          |
-| `--require-attestation`  | `false`                                | Enforce `gh attestation verify` against `--owner eventools-io`. |
-| `--retain-backups <n>`   | `5`                                    | Minimum recent backups kept when pruning archives over 14 days. |
-| `--json`                 | `false`                                | Emit structured JSON event lines for journald or log shippers.  |
+| Flag                     | Default                                 | Description                                                             |
+| ------------------------ | --------------------------------------- | ----------------------------------------------------------------------- |
+| `--dry-run`              | `false`                                 | Inspect remote digests and log planned actions only.                    |
+| `--check`                | `false`                                 | Report whether an update is available without mutating state.           |
+| `--channel <tag>`        | `latest`                                | GHCR channel tag (`latest`, `main`, `nightly`, or release line `v1.0`). |
+| `--pin <tag>`            | _(unset)_                               | Pin one explicit tag (overrides `--channel`).                           |
+| `--desk-image <repo>`    | `ghcr.io/eventools-io/panoptes/desk`    | Override the desk OCI image repository to track.                        |
+| `--scanner-image <repo>` | `ghcr.io/eventools-io/panoptes/scanner` | Override the optional scanner OCI image repository to track.            |
+| `--compose-dir <path>`   | Repository root                         | Host directory containing Compose files and `.env`.                     |
+| `--compose-files <list>` | Auto-discovered base plus host overlay  | Comma- or colon-separated Compose files list.                           |
+| `--backup-dir <path>`    | `<compose-dir>/backups/autoupdate`      | Destination for verified `pre-update-*.desk.gz` archives.               |
+| `--state-dir <path>`     | Same as `--backup-dir`                  | Destination for `rollback-state.json`.                                  |
+| `--lock-file <path>`     | `<state-dir>/panoptes-autoupdate.lock`  | Exclusive single-flight lockfile path.                                  |
+| `--health-url <url>`     | `http://127.0.0.1:58080/healthz`        | Loopback health endpoint verified after swap and rollback.              |
+| `--health-timeout <sec>` | `90`                                    | Seconds to wait for `/healthz` and healthy containers.                  |
+| `--require-attestation`  | `false`                                 | Enforce `gh attestation verify` against `--owner eventools-io`.         |
+| `--retain-backups <n>`   | `5`                                     | Minimum recent backups kept when pruning archives over 14 days.         |
+| `--json`                 | `false`                                 | Emit structured JSON event lines for journald or log shippers.          |
 
 ## Install the hardened systemd timer
 

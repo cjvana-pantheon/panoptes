@@ -45,16 +45,16 @@ Use the exact nouns visible in the product. When no owner is assigned, write "Un
 
 Keep every claim small enough to verify in the running software. Lead with concrete security work rather than abstract marketing slogans.
 
-| Placement              | Canonical copy                                                                                                                                                           |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Product name           | Panoptes                                                                                                                                                                 |
-| Tagline                | All-seeing security operations, self-hosted on your terms.                                                                                                               |
-| Short description      | Open-source, self-hosted security operations platform.                                                                                                                   |
-| Repository description | Self-hosted open-source security operations platform: multi-engine code, secret, SBOM, IaC, cloud posture, PQC, attack-path, and AI-assisted investigation desk.         |
-| Search snippet         | Scan repositories, containers, and cloud posture on your own infrastructure, trace multi-hop attack paths, and review release evidence with human-in-the-loop AI drafts. |
-| Public headline        | Every scanner reports. Few tell you what connects.                                                                                                                       |
-| Supporting sentence    | Panoptes runs ten deterministic security engines on your own host, links findings to services and attack paths, and keeps every decision in human hands.                 |
-| Primary action         | Preview a report                                                                                                                                                         |
+| Placement              | Canonical copy                                                                                                                                                                                |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Product name           | Panoptes                                                                                                                                                                                      |
+| Tagline                | All-seeing security operations, self-hosted on your terms.                                                                                                                                    |
+| Short description      | Open-source, self-hosted security operations platform.                                                                                                                                        |
+| Repository description | Self-hosted open-source security operations platform: multi-engine code, secret, SBOM, IaC, cloud posture, PQC, attack-path, and AI-assisted investigation desk.                              |
+| Search snippet         | Scan repositories, containers, and cloud posture on your own infrastructure, trace multi-hop attack paths, and review release evidence with human-in-the-loop AI drafts.                      |
+| Public headline        | Every scanner reports. Few tell you what connects.                                                                                                                                            |
+| Supporting sentence    | Panoptes runs 9 upstream external binaries plus native deterministic security engines on your own host, links findings to services and attack paths, and keeps every decision in human hands. |
+| Primary action         | Preview a report                                                                                                                                                                              |
 
 ### What Panoptes is
 
@@ -95,7 +95,7 @@ Write **Panoptes** with an initial capital P in prose, headings, UI labels, titl
 
 ### Outside the console
 
-Use the horizontal wordmark ([panoptes-wordmark.svg](../brand/panoptes-wordmark.svg)) on READMEs, documentation covers, sign-in pages, and social previews. Keep the product name legible in surrounding text or alt text.
+Use the horizontal wordmark ([panoptes-wordmark.svg](../brand/panoptes-wordmark.svg) on dark surfaces, [panoptes-wordmark-light.svg](../brand/panoptes-wordmark-light.svg) on light surfaces) on READMEs, documentation covers, sign-in pages, and social previews. Keep the product name legible in surrounding text or alt text.
 
 ### Inside the console
 
@@ -159,7 +159,7 @@ Inside the authenticated web console, combine a `20 px` sentinel mark with live 
 | Wordmark (`Panoptes`) | `Inter 600`, `16 px`, tracking `-0.025em`, color `--ink-fg`               | `14 px` at `<= 640 px`                                          |
 | Optional context tag  | `1 px` divider (`--ink-4`) + `JetBrains Mono 500`, `12 px` (`--ink-fg-2`) | Hide secondary divider below `384 px` to protect action targets |
 | Accessible name       | Single `<a href="/">` with accessible name `Panoptes`                     | Identical accessible name at every viewport width               |
-| Browser `<title>`     | `Page name                                                                | Panoptes`(e.g.,`Attack paths                                    | Panoptes`) | Keep identical format for bookmarks and browser history |
+| Browser `<title>`     | `Page name \| Panoptes` (e.g., `Attack paths \| Panoptes`)                | Keep identical format for bookmarks and browser history         |
 
 ## Pick an icon by its job.
 

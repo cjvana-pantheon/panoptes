@@ -27,7 +27,7 @@ Before writing JSX or CSS in `apps/site/`:
 
 ## Core UI invariants agents frequently break
 
-Check these nine invariants on every frontend PR:
+Check these eleven invariants on every frontend PR:
 
 1. **Focus stability on filter reset (`apps/site/src/screens/filter-reset.ts`):** Keep focus management above forms that remount. Clearing filters by keyboard or touch must keep focus in the filter bar and never fire duplicate API calls during a pending refresh.
 2. **Stale-response protection:** When a user updates filters or switches tabs/accounts while an earlier fetch is in flight, ignore stale responses and abort abandoned read exports cleanly (`AbortController`).

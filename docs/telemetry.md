@@ -22,7 +22,7 @@ Use OTLP `resourceLogs[].scopeLogs[].logRecords[]`. Supply the named attributes 
 
 | Field                             | Meaning                                                                                                                                                              |
 | --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Resource attribute `service.name` | Exact token service, 1–95 lowercase ASCII letters, digits, dots, underscores or hyphens. Start with a letter or digit.                                               |
+| Resource attribute `service.name` | Exact token service, 1-95 lowercase ASCII letters, digits, dots, underscores or hyphens. Start with a letter or digit.                                               |
 | `timeUnixNano`                    | Positive nanoseconds as a decimal string. An absent or zero timestamp falls back to `observedTimeUnixNano`. Stored to millisecond precision.                         |
 | `log.record.uid`                  | A stable opaque event key. The desk stores its SHA-256 digest under a service-specific source.                                                                       |
 | `activity.action`                 | An [accepted action](../packages/core/src/enums.ts) such as `export`. `eventName` can supply it or must agree if both are present. `risk_score_crossed` is reserved. |

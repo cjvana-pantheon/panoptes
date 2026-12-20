@@ -163,9 +163,19 @@ Issues share a finding across branches when repository, workspace, tool, rule, f
 
 Container components become container image assets. Other components become package assets. Identity includes the repository, workspace, type, ecosystem, group, name and version. Only the ecosystem prefix of the package URL is used. The importer does not retain dependency edges, licenses, service metadata, vulnerability records, free-form messages, snippets or raw fingerprints.
 
+**Additional supported scanner, pentest, and audit formats (`INTAKE_FORMATS`):** Alongside Issues v1, OpenGrep JSON, SARIF 2.1.0, and CycloneDX JSON, the importer and PTaaS engagement workflow (`/pentests`, `ptaas.report_import`) accept six additional formats up to 448 KiB:
+
+- **Burp Suite (`burp`):** JSON issue exports normalized into severity, path/endpoint, rule ID, and fingerprint.
+- **OWASP ZAP (`zap`):** Traditional JSON site/alert exports mapped to Panoptes severities and normalized locations.
+- **Nuclei (`nuclei`):** JSON or JSONL template match output normalized by template ID, matched host/path, and severity.
+- **Trivy (`trivy`):** Trivy JSON vulnerability, secret, and misconfiguration reports (`Results[]`).
+- **CSV (`csv`):** Header-row CSV audit exports (`rule`/`title`, `severity`, `path`/`target`, optional `line`/`fingerprint`) with formula-injection neutralization.
+- **Markdown (`markdown`):** Structured Markdown pentest/audit finding tables normalized into issues.
+- **Defensive dogfooding PTaaS bundle (`panoptes-ptaas-dogfood-v1`):** Produced by `panoptes dogfood export --ptaas <file>` (`dogfood-ptaas.json`; see [defensive security dogfooding](security-dogfooding.md)), containing pre-shaped `engagement_create` metadata and a `report_import_template` embedding the redacted SARIF 2.1.0 report for `ptaas.engagement_create` and `ptaas.report_import`.
+
 ## Preview in a disposable job
 
-The [private workflow](../.github/workflows/verify.yml) already checks the workspace inventories without access to a desk. To preview a prepared issue report, run this step after **Install dependencies** in a trusted copy of the same workflow. It uses the checked-out importer and a fictional report in the repository. It needs no server, secrets or additional runner labels.
+The [verification workflow](../.github/workflows/verify.yml) already checks the workspace inventories without access to a desk. To preview a prepared issue report, run this step after **Install dependencies** in a trusted copy of the same workflow. It uses the checked-out importer and a fictional report in the repository. It needs no server, secrets or additional runner labels.
 
 ```yaml
 - name: Preview the example report

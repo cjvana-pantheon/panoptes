@@ -76,7 +76,7 @@ Panoptes isolates untrusted inputs and credential domains at process and network
 
 ## Live demo seeding (`scripts/demo-seed.mjs`)
 
-`PANOPTES_DEMO_SEED=true pnpm demo` runs an idempotent Node.js 24 seeder against a disposable local PostgreSQL 17 database using synthetic `Northwind Ledger` (`acme.example`) records across workspaces, services, findings from all 10 engines, open cases, attack paths, CTEM blast-radius scores, cloud/K8s/host posture checks, PQC CBOM + `X25519MLKEM768` TLS probes, 7 compliance frameworks + SLA rules, MITRE ATT&CK coverage, defensive STRIDE threat models, PTaaS engagements + retests, and read-only provider feeds, then prints a one-time sign-in URL for `demo@northwind.example`. It fails closed unless `PANOPTES_DEMO_SEED=true` is explicitly present in the process environment.
+`PANOPTES_DEMO_SEED=true pnpm demo` runs an idempotent Node.js 24 seeder against a disposable local PostgreSQL 17 database using synthetic `Northwind Ledger` (`acme.example`) records across workspaces, services, findings across the 9 upstream external binaries and native scanner engines, open cases, attack paths, CTEM blast-radius scores, cloud/K8s/host posture checks, PQC CBOM + `X25519MLKEM768` TLS probes, 7 compliance frameworks + SLA rules, MITRE ATT&CK coverage, defensive STRIDE threat models, PTaaS engagements + retests, and read-only provider feeds, then prints a one-time sign-in URL for `demo@northwind.example`. It fails closed unless `PANOPTES_DEMO_SEED=true` is explicitly present in the process environment.
 
 ## When to update this guide
 

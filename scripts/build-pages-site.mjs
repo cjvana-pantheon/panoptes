@@ -484,6 +484,7 @@ function buildLinkMap() {
   map.set('docs/DESIGN_GUIDE.md', 'design.html');
   map.set('brand/panoptes-mark.svg', 'assets/panoptes-mark.svg');
   map.set('brand/panoptes-wordmark.svg', 'assets/panoptes-wordmark.svg');
+  map.set('brand/panoptes-wordmark-light.svg', 'assets/panoptes-wordmark-light.svg');
   for (const img of EXTRA_PNG_ASSETS) {
     map.set(img, `assets/docs/${basename(img)}`);
   }
@@ -554,6 +555,7 @@ a:hover { color: var(--signal-hover); text-decoration-color: var(--signal-hover)
 a:focus-visible, button:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; border-radius: var(--mark-radius); }
 .skip-link { position: absolute; left: -9999px; top: 8px; background: var(--signal); color: var(--ink-0); padding: 8px 14px; font-weight: 600; text-decoration: none; border-radius: var(--control-radius); z-index: 100; }
 .skip-link:focus { left: 16px; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); clip-path: inset(50%); white-space: nowrap; border: 0; }
 .masthead { position: sticky; top: 0; z-index: 20; height: var(--mast-height); background: var(--ink-1); border-bottom: 1px solid var(--ink-3); }
 .masthead-inner { max-width: 1180px; height: 100%; margin: 0 auto; padding: 0 24px; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .brand-home { display: inline-flex; align-items: center; gap: 10px; text-decoration: none; color: var(--ink-fg); font: 600 16px/1 var(--face-body); letter-spacing: -0.025em; }
@@ -601,12 +603,14 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--signal); outlin
 .doc-article h3 { font: 600 16px/1.35 var(--face-body); margin: 24px 0 8px; color: var(--ink-fg); }
 .doc-article p, .doc-article li { color: var(--ink-fg-2); font-size: 15px; line-height: 1.65; }
 .doc-article strong { color: var(--ink-fg); font-weight: 600; }
-.doc-article img { max-width: 100%; height: auto; border-radius: var(--control-radius); border: 1px solid var(--ink-3); }
+.doc-article img { max-width: 100%; height: auto; }
+.doc-article img[src*="assets/docs/"] { border-radius: var(--control-radius); border: 1px solid var(--ink-3); }
 .doc-article code { font: 500 13px/1.45 var(--face-data); font-variant-numeric: tabular-nums; font-variant-ligatures: none; background: var(--ink-2); color: var(--ink-fg); padding: 2px 6px; border-radius: var(--mark-radius); overflow-wrap: anywhere; }
 .doc-article pre { background: var(--ink-0); border: 1px solid var(--ink-3); border-radius: var(--control-radius); padding: 16px; overflow-x: auto; }
 .doc-article pre code { background: transparent; padding: 0; display: block; font-size: 13px; line-height: 1.5; }
-.doc-article table { width: 100%; border-collapse: collapse; margin: 20px 0; font-size: 14px; display: block; overflow-x: auto; }
-.doc-article th, .doc-article td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--ink-3); vertical-align: top; }
+.doc-article .table-wrap { width: 100%; overflow-x: auto; margin: 20px 0; -webkit-overflow-scrolling: touch; }
+.doc-article table { width: 100%; border-collapse: collapse; margin: 0; font-size: 14px; display: table; }
+.doc-article th, .doc-article td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--ink-3); vertical-align: top; min-width: 120px; }
 .doc-article th { font: 500 11px/1.4 var(--face-data); letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-fg-3); background: var(--ink-2); }
 .doc-article td { color: var(--ink-fg-2); }
 .doc-article blockquote { margin: 16px 0; padding: 12px 16px; border-left: 2px solid var(--signal); background: var(--ink-2); color: var(--ink-fg-2); border-radius: 0 var(--mark-radius) var(--mark-radius) 0; }
@@ -776,12 +780,25 @@ function renderIndexPage() {
   });
 }
 
+function wrapTables(html) {
+  return html
+    .replace(/<table\b/gi, '<div class="table-wrap"><table')
+    .replace(/<\/table>/gi, '</table></div>');
+}
+
+function ensureHeadingOne(html, guide) {
+  if (/<h1\b/i.test(html)) return html;
+  const headingText = guide.source === 'README.md' ? 'Panoptes' : guide.title;
+  return `<h1 class="sr-only">${escapeHtml(headingText)}</h1>\n${html}`;
+}
+
 function renderGuidePage(guide, markdown, linkMap) {
   const prefix = relPrefix(guide.output);
   const rawHtml = marked.parse(markdown, { async: false });
   const sanitized = sanitizeHtml(rawHtml);
   const withIds = addHeadingIds(sanitized);
   const linked = rewritePortalUrls(withIds, guide.source, guide.output, linkMap);
+  const articleHtml = ensureHeadingOne(wrapTables(linked), guide);
 
   const sidebarGroups = GUIDE_GROUPS.map((group) => {
     const links = PORTAL_GUIDES.filter((item) => item.group === group.id)
@@ -809,7 +826,7 @@ function renderGuidePage(guide, markdown, linkMap) {
         </ul>
       </aside>
       <article class="doc-article">
-        ${linked}
+        ${articleHtml}
       </article>
     </div>
   </main>`;
@@ -855,6 +872,10 @@ export function buildPagesSite(options = {}) {
   copyFileSync(
     join(rootDir, 'brand/panoptes-wordmark.svg'),
     join(outAssetsDir, 'panoptes-wordmark.svg')
+  );
+  copyFileSync(
+    join(rootDir, 'brand/panoptes-wordmark-light.svg'),
+    join(outAssetsDir, 'panoptes-wordmark-light.svg')
   );
   const outDocImagesDir = join(outAssetsDir, 'docs');
   mkdirSync(outDocImagesDir, { recursive: true });

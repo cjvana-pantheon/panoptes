@@ -85,11 +85,11 @@ function markdown({ capabilities }: ReturnType<typeof operationIndex>) {
           `| \`${scope}\` | ${scopes.get(scope)?.join(', ')} | ${scopeAllows(serviceScopes, scope) ? 'Yes' : 'No'} |`
       ),
     '',
-    'A dedicated [investigation runner](investigations.md) must perform `investigate` operations, even when they appear in an administrator’s list. CI and collector tokens have narrower purposes and cannot call MCP tools.',
+    "A dedicated [investigation runner](investigations.md) must perform `investigate` operations, even when they appear in an administrator's list. CI and collector tokens have narrower purposes and cannot call MCP tools.",
     '',
     '- **Writes** means a call can change stored state. Confirm the intended change and check for an existing result before retrying.',
     '- **Account only** means a person must sign in. An API token cannot perform that operation.',
-    '- **MCP tool** gives the registered name. “None” means there is no tool. For a new service token, check that the required scope is available in the table above.',
+    '- **MCP tool** gives the registered name. "None" means there is no tool. For a new service token, check that the required scope is available in the table above.',
     '',
     '## Request and result schemas',
     '',
@@ -101,7 +101,7 @@ function markdown({ capabilities }: ReturnType<typeof operationIndex>) {
     '',
     '## Browse by area',
     '',
-    [...areas.keys()].map((area) => `[${label(area)}](#${area.replaceAll('_', '-')})`).join(' · '),
+    [...areas.keys()].map((area) => `[${label(area)}](#${area.replaceAll('_', '-')})`).join(' | '),
   ];
   for (const [area, entries] of areas) {
     lines.push(
