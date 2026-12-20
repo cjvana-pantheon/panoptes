@@ -234,6 +234,7 @@ export function FrameworkCoveragePanel(): ReactNode {
   const [slaRemediateHours, setSlaRemediateHours] = useState('72');
   const [slaRetestHours, setSlaRetestHours] = useState('24');
   const [slaEscalatePct, setSlaEscalatePct] = useState('80');
+  const [slaError, setSlaError] = useState<string | null>(null);
 
   const cId = useId();
   const tId = useId();
@@ -303,7 +304,10 @@ export function FrameworkCoveragePanel(): ReactNode {
     const control_title = mTitle.trim();
     const rule_prefix = mRulePrefix.trim();
     const desk_control_id = mDeskId.trim();
-    if (!control_id || !control_title || !rule_prefix) return;
+    if (!control_id || !control_title || !rule_prefix) {
+      setMappingError('Enter a control ID, control title, and rule prefix.');
+      return;
+    }
     if (!CONTROL_ID_PATTERN.test(control_id)) {
       setMappingError(
         'Control ID must be 1 to 40 characters using letters, numbers, dots, underscores, or hyphens.'
@@ -354,9 +358,19 @@ export function FrameworkCoveragePanel(): ReactNode {
     const remediate = Number(slaRemediateHours);
     const retest = Number(slaRetestHours);
     const escalate = Number(slaEscalatePct);
-    if (!Number.isInteger(remediate) || remediate < 1 || remediate > 8760) return;
-    if (!Number.isInteger(retest) || retest < 1 || retest > 2160) return;
-    if (!Number.isInteger(escalate) || escalate < 10 || escalate > 99) return;
+    if (!Number.isInteger(remediate) || remediate < 1 || remediate > 8760) {
+      setSlaError('Remediation window must be a whole number from 1 to 8760 hours.');
+      return;
+    }
+    if (!Number.isInteger(retest) || retest < 1 || retest > 2160) {
+      setSlaError('Retest window must be a whole number from 1 to 2160 hours.');
+      return;
+    }
+    if (!Number.isInteger(escalate) || escalate < 10 || escalate > 99) {
+      setSlaError('Escalation threshold must be a whole number from 10% to 99%.');
+      return;
+    }
+    setSlaError(null);
     slaAction.run(async () => {
       await api.call(
         PARITY_V2_CAPABILITIES.complianceSlaSet,
@@ -370,6 +384,7 @@ export function FrameworkCoveragePanel(): ReactNode {
         z.object({ id: z.string() }).passthrough()
       );
       setSlaOpen(false);
+      setSlaError(null);
       slaLoad.reload();
       action.announce(`Updated ${label(slaSeverity)} remediation SLA rule.`);
     });
@@ -799,6 +814,11 @@ export function FrameworkCoveragePanel(): ReactNode {
               />
             </Field>
           </div>
+          {slaError ? (
+            <p role="alert" className="text-sm text-danger">
+              {slaError}
+            </p>
+          ) : null}
           {slaAction.feedback}
           <div className="flex justify-end gap-2 pt-2">
             <Button disabled={slaAction.busy} onClick={() => setSlaOpen(false)}>

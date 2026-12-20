@@ -26,6 +26,7 @@ import {
   useApp,
 } from '../ui.js';
 import { outside, useAction } from './workflow-ui.js';
+import { isRepoName, isValidBranchName } from './form-validation.js';
 import {
   KpiStrip,
   StatusPill,
@@ -141,6 +142,7 @@ export function DeepAuditScreen(): ReactNode {
   const [budgetDollars, setBudgetDollars] = useState('5');
   const [staleOnly, setStaleOnly] = useState(true);
   const [planResult, setPlanResult] = useState<Plan | null>(null);
+  const [formError, setFormError] = useState('');
 
   // Findings filters
   const [verdict, setVerdict] = useState('');
@@ -217,22 +219,65 @@ export function DeepAuditScreen(): ReactNode {
   const diffReady =
     auditMode === 'unit' || (baseBranch.trim().length > 0 && prParsed !== 'invalid');
 
+  function validateAuditFields(): {
+    targetRepo: string;
+    targetBranch: string;
+    targetBaseBranch: string;
+    budgetMicros: number;
+    parsedPr: number | null;
+  } | null {
+    const targetRepo = repo.trim();
+    const targetBranch = branch.trim();
+    const targetBaseBranch = baseBranch.trim();
+    const budgetMicros = parsedBudgetMicros();
+    const parsedPr = parsedPrNumber();
+    if (!targetRepo || !isRepoName(targetRepo)) {
+      setFormError('Enter a valid repository name such as demo/shop.');
+      return null;
+    }
+    if (targetBranch && !isValidBranchName(targetBranch)) {
+      setFormError('Enter a valid branch name such as main (no spaces, .., or trailing slash).');
+      return null;
+    }
+    if (auditMode === 'diff') {
+      if (!targetBaseBranch || !isValidBranchName(targetBaseBranch)) {
+        setFormError('Enter a valid base branch name such as main.');
+        return null;
+      }
+      if (parsedPr === 'invalid') {
+        setFormError('Pull request number must be a positive whole number.');
+        return null;
+      }
+    }
+    if (budgetMicros === null) {
+      setFormError('Enter a budget cap greater than $0.00 and at most $100.00.');
+      return null;
+    }
+    setFormError('');
+    return {
+      targetRepo,
+      targetBranch,
+      targetBaseBranch,
+      budgetMicros,
+      parsedPr: parsedPr === 'invalid' ? null : parsedPr,
+    };
+  }
+
   function previewPlan(event: FormEvent): void {
     event.preventDefault();
     if (auditMode === 'diff') {
       if (isAdmin) launchAudit();
       return;
     }
-    const targetRepo = repo.trim();
-    const budgetMicros = parsedBudgetMicros();
-    if (!targetRepo || budgetMicros === null) return;
+    const checked = validateAuditFields();
+    if (!checked) return;
     planAction.run(async () => {
       const res = await api.call(
         'deep_audit.plan',
         {
-          repo: targetRepo,
-          ...(branch.trim() ? { branch: branch.trim() } : {}),
-          budget_micros: budgetMicros,
+          repo: checked.targetRepo,
+          ...(checked.targetBranch ? { branch: checked.targetBranch } : {}),
+          budget_micros: checked.budgetMicros,
           stale_only: staleOnly,
         },
         planSchema
@@ -243,25 +288,22 @@ export function DeepAuditScreen(): ReactNode {
   }
 
   function launchAudit(): void {
-    const targetRepo = repo.trim();
-    const budgetMicros = parsedBudgetMicros();
-    const parsedPr = parsedPrNumber();
-    if (!targetRepo || budgetMicros === null) return;
-    if (auditMode === 'diff' && (!baseBranch.trim() || parsedPr === 'invalid')) return;
+    const checked = validateAuditFields();
+    if (!checked) return;
     launchAction.run(async () => {
       const res = await api.call(
         'deep_audit.launch',
         {
-          repo: targetRepo,
-          ...(branch.trim() ? { branch: branch.trim() } : {}),
+          repo: checked.targetRepo,
+          ...(checked.targetBranch ? { branch: checked.targetBranch } : {}),
           mode: auditMode,
           ...(auditMode === 'diff'
             ? {
-                base_branch: baseBranch.trim(),
-                ...(typeof parsedPr === 'number' ? { pr_number: parsedPr } : {}),
+                base_branch: checked.targetBaseBranch,
+                ...(typeof checked.parsedPr === 'number' ? { pr_number: checked.parsedPr } : {}),
               }
             : { stale_only: staleOnly }),
-          budget_micros: budgetMicros,
+          budget_micros: checked.budgetMicros,
         },
         z.object({
           run: z.object({ id: z.guid(), state: z.string() }),
@@ -760,6 +802,11 @@ export function DeepAuditScreen(): ReactNode {
                 </p>
               ) : null}
             </form>
+            {formError ? (
+              <p role="alert" className="text-sm text-danger">
+                {formError}
+              </p>
+            ) : null}
             {planAction.feedback}
             {launchAction.error === 'conflict' ? (
               <p role="alert" className="text-sm text-danger">

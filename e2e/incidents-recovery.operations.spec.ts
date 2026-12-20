@@ -469,7 +469,7 @@ test('moves a case draft to the intended case and recovers an interrupted outcom
   await page.goto(desk.origin + '/cases/' + original);
   const prepare = button(page, 'Prepare response');
   await prepare.click();
-  const caseInput = modal.getByLabel('Case ID');
+  const caseInput = modal.getByLabel('Case (optional)');
   const cancel = button(modal, 'Cancel');
   await expect(caseInput).toHaveValue(original);
   await cancel.click();
@@ -485,7 +485,7 @@ test('moves a case draft to the intended case and recovers an interrupted outcom
   await action.selectOption('preserve_evidence');
   await expect(targetInput).toHaveValue('');
   await targetInput.fill(target);
-  await caseInput.fill(target);
+  await caseInput.selectOption(target);
   const reason = modal.getByLabel('Reason');
   const firstLine = 'Keep the example reference for review.';
   await reason.fill(firstLine);

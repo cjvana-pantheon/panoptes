@@ -79,7 +79,7 @@ export function JobsScreen(): ReactNode {
           <Button
             key={state ?? 'all'}
             aria-pressed={selected === state}
-            variant={state === selected ? 'primary' : 'secondary'}
+            variant="secondary"
             onClick={() => {
               moving.current = false;
               setSelected(state);

@@ -564,7 +564,7 @@ for (const route of ['stay', 'leave before success', 'leave before loss'] as con
         await openDirectory(page);
         await page
           .getByRole('dialog', { name: 'Find a page' })
-          .getByRole('link', { name: 'Rundown', exact: true })
+          .getByRole('option', { name: 'Rundown', exact: true })
           .click();
         await expect(page.getByRole('heading', { level: 1, name: 'Rundown' })).toBeVisible();
       }
@@ -620,7 +620,7 @@ test('leave an interrupted limits read and return to the persisted settings with
     const pending = page.waitForRequest('**/capabilities/investigator.limits');
     await page.getByRole('button', { name: 'Save limits' }).click();
     await pending;
-    await expect(page.getByText('Checking saved settings…')).toBeVisible();
+    await expect(page.getByText('Checking saved settings...')).toBeVisible();
     await page.goto(origin + '/');
     await expect(page.getByRole('heading', { name: 'Rundown', level: 1 })).toBeVisible();
   } finally {
@@ -628,6 +628,6 @@ test('leave an interrupted limits read and return to the persisted settings with
   }
   await page.goBack();
   await expect(cap).toHaveValue('7');
-  await expect(page.getByText('Checking saved settings…')).toHaveCount(0);
+  await expect(page.getByText('Checking saved settings...')).toHaveCount(0);
   expect(writes).toBe(1);
 });

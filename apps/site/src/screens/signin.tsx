@@ -386,10 +386,12 @@ export function SigninScreen({
             <div className="entry-help">
               <SetupSteps />
               <div className="signin-plan">
-                <h2>Using your ChatGPT plan</h2>
+                <h2>AI case drafting</h2>
                 <p>
-                  Connect your plan in <strong>Investigations</strong> to set limits for case
-                  drafts. You can review cases without connecting a plan.
+                  Configure OpenRouter, Anthropic, OpenAI, Google Gemini, or local Ollama in{' '}
+                  <strong>Models &amp; budget</strong>, or pair a workstation runner in{' '}
+                  <strong>Investigations</strong>. You can review cases without connecting an AI
+                  provider.
                 </p>
               </div>
             </div>

@@ -294,7 +294,7 @@ export function EventVolume({ input, ...controls }: Controls & { input: Record<s
         </div>
       ) : data.loading ? (
         <p role="status" className="text-sm text-muted">
-          Counting events…
+          Counting events...
         </p>
       ) : data.data?.items.length ? (
         <Chart {...controls} points={data.data.items} />

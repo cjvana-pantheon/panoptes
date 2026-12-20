@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowSquareOut, Copy } from '@phosphor-icons/react';
-import type { PlanAction, PlanLogin, PlanProblem, PlanStatus } from '@panoptes/core/chatgpt';
+import {
+  emptyPlan,
+  type PlanAction,
+  type PlanLogin,
+  type PlanProblem,
+  type PlanStatus,
+} from '@panoptes/core/chatgpt';
 import { errorCodeOf } from '../api.js';
 import { Button, Dialog, Field, INPUT, useApp } from '../ui.js';
 
@@ -108,6 +114,10 @@ export function useLocalPlan(reload: () => void, readLimits: () => void): Model 
       } catch (error) {
         if (current.current !== action) return;
         const code = errorCodeOf(error);
+        if (action.action === 'status' && code === 'not_found') {
+          setValue(emptyPlan);
+          return emptyPlan;
+        }
         setFailure(
           code === 'conflict'
             ? action.action === 'status'
@@ -115,7 +125,7 @@ export function useLocalPlan(reload: () => void, readLimits: () => void): Model 
               : messages.changed
             : code === 'forbidden'
               ? planAccessDenied
-              : 'The desk could not check Codex. Check the connection and try again.'
+              : 'The desk could not check personal draft sign-in. Check the connection and try again.'
         );
       } finally {
         if (current.current === action) {
@@ -320,7 +330,7 @@ export function PlanPanel({
       </div>
     ) : (
       <p role="status" className="text-sm text-muted">
-        Checking Codex sign-in…
+        Checking personal draft connection...
       </p>
     );
   if (!s.available) return null;
@@ -468,10 +478,10 @@ export function PlanPanel({
           </>
         ) : (
           <Button
-            variant="primary"
+            variant="secondary"
             id="codex-start"
             busy={plan.working === 'start' || revision === null || !!s.login}
-            busyLabel={plan.working === 'start' ? 'Starting sign-in…' : 'Sign in with ChatGPT'}
+            busyLabel={plan.working === 'start' ? 'Starting sign-in...' : 'Sign in with ChatGPT'}
             disabled={locked || !!s.login}
             onClick={() => {
               if (revision !== null) void send({ action: 'start', revision });
@@ -528,7 +538,7 @@ export function PlanPanel({
         }}
       >
         <p>
-          This disconnects only this desk’s Codex profile. Other sign-ins stay connected. A draft
+          This disconnects only this desk's Codex profile. Other sign-ins stay connected. A draft
           already sent may still use your allowance.
         </p>
         {failure ? (

@@ -1171,7 +1171,7 @@ export function CloudPostureScreen(): ReactNode {
             </select>
           </Field>
           {acctFormError ? (
-            <p className="text-xs text-stop" role="alert">
+            <p className="text-xs text-danger" role="alert">
               {acctFormError}
             </p>
           ) : null}

@@ -164,7 +164,7 @@ test('select the local instructions and recover an offline or expired paired com
   const panel = usage(page);
   await expect(panel).toContainText('Offline');
   await expect(button(panel, 'Enable drafts')).toBeDisabled();
-  await openUsage(page, panel);
+  await expect(panel.getByRole('link', { name: 'Manage usage', exact: true })).toHaveCount(0);
   expect(unexpected).toEqual([]);
   const reconnect = panel.getByText('Reconnect or move to another computer');
   await reconnect.press('Enter');
@@ -294,7 +294,9 @@ test('keep managed sign-in focus, recover the welcome dialog and open personal u
           { times: 1 }
         );
         await button(welcome, 'Review limits').click();
-        await expect(welcome.getByRole('alert')).toContainText('could not check Codex');
+        await expect(welcome.getByRole('alert')).toContainText(
+          'could not check personal draft sign-in'
+        );
         await page.keyboard.press('Escape');
         await expect(welcome).toHaveCount(0);
         await expect(attempts(page)).toBeFocused();

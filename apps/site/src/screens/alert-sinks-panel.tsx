@@ -23,6 +23,7 @@ import {
   useApp,
 } from '../ui.js';
 import { useAction } from './workflow-ui.js';
+import { validateAlertSinkForm } from './form-validation.js';
 import { StatusPill, type Tone, safeJsonParse } from './parity-ui.js';
 import {
   ALERT_SINK_KINDS,
@@ -86,7 +87,7 @@ export const SINK_META: Record<
   webhook: {
     name: 'HMAC Generic Webhook',
     secretLabel: 'HMAC-SHA256 signing secret',
-    secretPlaceholder: 'Minimum 24-character signing secret',
+    secretPlaceholder: 'Minimum 16-character signing secret',
     targetLabel: 'Allowlisted HTTPS endpoint URL',
     targetPlaceholder: 'https://hooks.example.com/panoptes',
     detail: 'Signed X-Panoptes-Signature-256 + X-Panoptes-Timestamp over allowlisted HTTPS.',
@@ -207,20 +208,17 @@ export function AlertSinksPanel(): ReactNode {
     setFormError('');
     const trimmedName = name.trim();
     const trimmedSecret = secretValue.trim();
-    if (!trimmedName) {
-      setFormError('Enter a name for this alert sink.');
-      return;
-    }
-    if (!editingId && !trimmedSecret) {
-      setFormError(`Enter the ${meta.secretLabel} so Panoptes can seal it with AES-256-GCM.`);
-      return;
-    }
-    if (meta.targetLabel && !targetValue.trim()) {
-      setFormError(`Enter ${meta.targetLabel}.`);
-      return;
-    }
-    if (kind === 'jira' && !/^[A-Z][A-Z0-9_]{1,15}$/.test(jiraProjectKey.trim().toUpperCase())) {
-      setFormError('Enter a valid Jira project key (e.g. SEC or OPS).');
+    const validationErr = validateAlertSinkForm({
+      kind,
+      name: trimmedName,
+      editing: editingId !== null,
+      secret: trimmedSecret,
+      targetValue,
+      jiraProjectKey,
+      topics,
+    });
+    if (validationErr) {
+      setFormError(validationErr);
       return;
     }
     const targetConfig: Record<string, unknown> =
@@ -240,7 +238,7 @@ export function AlertSinksPanel(): ReactNode {
           name: trimmedName,
           enabled,
           min_severity: minSeverity,
-          topics: topics.length > 0 ? topics : ['alert'],
+          topics,
           target_config: targetConfig,
           ...(trimmedSecret ? { secret: trimmedSecret } : {}),
         },
@@ -426,7 +424,12 @@ export function AlertSinksPanel(): ReactNode {
                       <PaperPlaneTilt size={14} aria-hidden="true" />
                       Send test alert
                     </Button>
-                    <Button onClick={() => openEditDialog(sink)}>Edit</Button>
+                    <Button
+                      onClick={() => openEditDialog(sink)}
+                      aria-label={`Edit sink ${sink.name.text}`}
+                    >
+                      Edit
+                    </Button>
                     <Button
                       variant="danger"
                       onClick={() => {

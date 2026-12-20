@@ -597,12 +597,24 @@ function MatchCard({
           <table aria-label="Sample events" className="ph-no-capture w-full text-left text-sm">
             <thead>
               <tr className="text-xs text-muted">
-                <th className="px-2 py-1.5 font-semibold">Time</th>
-                <th className="px-2 py-1.5 font-semibold">Action</th>
-                <th className="px-2 py-1.5 font-semibold">Outcome</th>
-                <th className="px-2 py-1.5 font-semibold">Actor</th>
-                <th className="px-2 py-1.5 font-semibold">Target</th>
-                <th className="px-2 py-1.5 font-semibold">Address</th>
+                <th scope="col" className="px-2 py-1.5 font-semibold">
+                  Time
+                </th>
+                <th scope="col" className="px-2 py-1.5 font-semibold">
+                  Action
+                </th>
+                <th scope="col" className="px-2 py-1.5 font-semibold">
+                  Outcome
+                </th>
+                <th scope="col" className="px-2 py-1.5 font-semibold">
+                  Actor
+                </th>
+                <th scope="col" className="px-2 py-1.5 font-semibold">
+                  Target
+                </th>
+                <th scope="col" className="px-2 py-1.5 font-semibold">
+                  Address
+                </th>
               </tr>
             </thead>
             <tbody>

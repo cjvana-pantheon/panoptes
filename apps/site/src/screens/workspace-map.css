@@ -313,9 +313,14 @@
   grid-template-columns: minmax(0, 1fr) minmax(0, 3.5fr);
   align-items: center;
   padding: var(--space-6);
-  --wire: #676971;
+  --wire: var(--chart-guide);
   background:
-    radial-gradient(circle, rgb(157 166 184 / 14%) 0.85px, transparent 1px) center / 16px 16px,
+    radial-gradient(
+        circle,
+        color-mix(in srgb, var(--desk-closed) 14%, transparent) 0.85px,
+        transparent 1px
+      )
+      center / 16px 16px,
     var(--page);
   border-block: 1px solid var(--line);
 }

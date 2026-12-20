@@ -250,10 +250,14 @@ export function InvestigationsScreen(): ReactNode {
             {data ? (
               <p>
                 {count(data.queued, 'queued case')}
-                {data.manual_retry_required > 0
-                  ? ` · ${count(data.manual_retry_required, 'case')} ${data.manual_retry_required === 1 ? 'needs' : 'need'} manual retry`
-                  : ''}{' '}
-                · {count(drafts, 'draft')} on this page
+                {data.manual_retry_required > 0 ? (
+                  <>
+                    {' '}
+                    &middot; {count(data.manual_retry_required, 'case')}{' '}
+                    {data.manual_retry_required === 1 ? 'needs' : 'need'} manual retry
+                  </>
+                ) : null}{' '}
+                &middot; {count(drafts, 'draft')} on this page
               </p>
             ) : null}
           </div>

@@ -57,9 +57,11 @@ afterEach(() => {
 
 it('renders no direct action on an installation without Codex and one optional sign-in on an available one', () => {
   expect(markup(emptyPlan)).toBe('');
-  expect(markup(null)).toContain('Checking Codex sign-in');
+  expect(markup(null)).toContain('Checking personal draft connection');
   expect(markup(local)).toContain('ChatGPT Codex (optional)');
   expect(markup(local)).toContain('Sign in with ChatGPT');
+  expect(markup(local)).toContain('data-variant="secondary"');
+  expect(markup(local)).not.toContain('data-variant="primary"');
   expect(markup(local, false, true)).toContain('Save or discard');
   expect(markup(connected)).not.toContain('Sign in with ChatGPT');
   expect(markup(connected)).toContain('Sign out of ChatGPT');

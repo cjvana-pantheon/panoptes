@@ -23,6 +23,7 @@ import {
   label,
 } from '../enums.js';
 import { formatTime, isoFromLocal, localInputValue } from '../format.js';
+import { isAddressOrBlock, isValidSource } from './form-validation.js';
 import { useLoad } from '../load.js';
 import {
   Button,
@@ -175,11 +176,14 @@ function EventSearch({ source }: { source: string }): ReactNode {
   const [previous, setPrevious] = useState<Pick<Search, 'since' | 'until'> | null>(null);
   const since = isoFromLocal(draft.since);
   const until = isoFromLocal(draft.until);
-  const invalid = !!(
+  const invalidDates = !!(
     (draft.since && (!since || localInputValue(new Date(since)) !== draft.since.slice(0, 16))) ||
     (draft.until && (!until || localInputValue(new Date(until)) !== draft.until.slice(0, 16))) ||
     (since && until && Date.parse(since) >= Date.parse(until))
   );
+  const invalidSource = draft.source.trim() !== '' && !isValidSource(draft.source);
+  const invalidAddress = draft.address.trim() !== '' && !isAddressOrBlock(draft.address);
+  const invalid = invalidDates || invalidSource || invalidAddress;
   const dirty = Object.keys(NO_SEARCH).some(
     (k) => draft[k as keyof Search] !== search[k as keyof Search]
   );
@@ -272,13 +276,18 @@ function EventSearch({ source }: { source: string }): ReactNode {
             ))}
           </select>
         </Field>
-        <Field label="Source" htmlFor={`${id}-source`}>
+        <Field
+          label="Source"
+          htmlFor={`${id}-source`}
+          hint="Lowercase letters, digits, ., _, or - (for example github)."
+        >
           <input
             id={`${id}-source`}
             className={INPUT}
             value={draft.source}
             maxLength={100}
             autoComplete="off"
+            aria-invalid={invalidSource}
             onChange={(event) => set({ source: event.target.value })}
           />
         </Field>
@@ -308,6 +317,7 @@ function EventSearch({ source }: { source: string }): ReactNode {
             value={draft.address}
             maxLength={49}
             autoComplete="off"
+            aria-invalid={invalidAddress}
             onChange={(event) => set({ address: event.target.value })}
           />
         </Field>
@@ -338,7 +348,11 @@ function EventSearch({ source }: { source: string }): ReactNode {
       </form>
       {invalid ? (
         <p role="alert" className="text-sm text-danger">
-          Choose valid dates with the end after the start.
+          {invalidDates
+            ? 'Choose valid dates with the end after the start.'
+            : invalidSource
+              ? 'Source must start with a lowercase letter or digit and use only lowercase letters, digits, ., _, or -.'
+              : 'Enter a valid IPv4 or IPv6 address or CIDR block (for example 198.51.100.0/24).'}
         </p>
       ) : dirty ? (
         <p className="text-sm text-muted">
@@ -416,6 +430,7 @@ function huntInput(draft: HuntDraft): { input: Record<string, unknown>; filters:
   if (since === null || until === null) return null;
   if (!Number.isInteger(limit) || limit < 1 || limit > HUNT_LIMIT_MAX) return null;
   const source = draft.source.trim();
+  if (source !== '' && !isValidSource(source)) return null;
   const where = {
     ...(draft.action === '' ? {} : { action: [draft.action] }),
     ...(draft.actorKind === '' ? {} : { actor_kind: [draft.actorKind] }),
@@ -671,13 +686,18 @@ function HuntForm(): ReactNode {
               ))}
             </select>
           </Field>
-          <Field label="Source" htmlFor={`${id}-source`}>
+          <Field
+            label="Source"
+            htmlFor={`${id}-source`}
+            hint="Lowercase letters, digits, ., _, or -."
+          >
             <input
               id={`${id}-source`}
               className={INPUT}
               value={draft.source}
               maxLength={100}
               autoComplete="off"
+              aria-invalid={draft.source.trim() !== '' && !isValidSource(draft.source)}
               onChange={(event) => set({ source: event.target.value })}
             />
           </Field>
@@ -737,7 +757,9 @@ function HuntForm(): ReactNode {
         </div>
         {incomplete ? (
           <p role="alert" className="text-sm text-danger">
-            Give a start and an end time, and a number of rows from 1 to {HUNT_LIMIT_MAX}.
+            {draft.source.trim() !== '' && !isValidSource(draft.source)
+              ? 'Source must start with a lowercase letter or digit and use only lowercase letters, digits, ., _, or -.'
+              : `Give a start and an end time, and a number of rows from 1 to ${HUNT_LIMIT_MAX}.`}
           </p>
         ) : null}
         {error === null ? null : (

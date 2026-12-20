@@ -48,10 +48,16 @@ dialog:has(.cmdp) {
   scrollbar-color: var(--line-strong) transparent;
 }
 
+.cmdp-listbox-root {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
 .cmdp-section {
   display: flex;
   flex-direction: column;
-  gap: var(--unit);
+  gap: 2px;
 }
 
 .cmdp-listbox {
@@ -150,6 +156,13 @@ dialog:has(.cmdp) {
 .cmdp-page-link {
   justify-content: space-between;
   gap: var(--space-3);
+  border: 1px solid transparent;
+}
+
+.cmdp-page-link[aria-selected='true'] {
+  background: var(--surface-sunken);
+  border-color: var(--line-strong);
+  color: var(--ink);
 }
 
 .cmdp-page-title {
@@ -164,7 +177,8 @@ dialog:has(.cmdp) {
   white-space: nowrap;
 }
 
-.cmdp-page-link:is(:hover, :focus-visible, [aria-current='page']) .cmdp-page-path {
+.cmdp-page-link:is(:hover, :focus-visible, [aria-current='page'], [aria-selected='true'])
+  .cmdp-page-path {
   color: var(--ink-muted);
 }
 
@@ -249,6 +263,15 @@ dialog:has(.cmdp) {
 /* Session-scoped warm paper preview toggled from the Command Palette.
    Uses only canonical --paper-* tokens from brand.css with verified AA/AAA contrast. */
 .desk-shell[data-appearance='light'] {
+  color-scheme: light;
+  --ink-0: var(--paper-0);
+  --ink-1: var(--paper-1);
+  --ink-2: var(--paper-2);
+  --ink-3: var(--paper-2);
+  --ink-4: var(--paper-fg-3);
+  --ink-fg: var(--paper-fg);
+  --ink-fg-2: var(--paper-fg-2);
+  --ink-fg-3: var(--paper-fg-2);
   --page: var(--paper-0);
   --surface: var(--paper-1);
   --surface-sunken: var(--paper-2);
@@ -263,8 +286,18 @@ dialog:has(.cmdp) {
   --avatar-ink: var(--paper-0);
   --avatar-fill: var(--paper-fg-2);
   --accent: var(--paper-fg);
+  --accent-ink: var(--paper-0);
   --accent-soft: var(--paper-2);
   --focus: var(--paper-fg);
+  --signal: var(--paper-signal);
+  --signal-hover: var(--paper-signal-hover);
+  --signal-ink: var(--paper-0);
+  --status-go: var(--paper-status-go);
+  --status-warn: var(--paper-status-warn);
+  --status-stop: var(--paper-status-stop);
+  --danger: var(--paper-status-stop);
+  --danger-ink: var(--paper-0);
+  --success-ink: var(--paper-status-go);
   --desk-canvas: var(--paper-0);
   --desk-panel: var(--paper-1);
   --desk-hover: var(--paper-2);
@@ -272,6 +305,20 @@ dialog:has(.cmdp) {
   --desk-line: var(--paper-2);
   --desk-body: var(--paper-fg-2);
   --desk-label: var(--paper-fg-2);
+  --desk-medium: var(--paper-fg-2);
+  --desk-low: var(--paper-fg-2);
+  --desk-info: var(--paper-fg-2);
+  --desk-opened: var(--paper-opened);
+  --desk-closed: var(--paper-closed);
+  --mark-critical: var(--paper-status-stop);
+  --mark-high: var(--paper-status-warn);
+  --mark-medium: var(--paper-fg-2);
+  --mark-low: var(--paper-fg-2);
+  --mark-info: var(--paper-fg-2);
+  --mark-queued: var(--paper-fg-2);
+  --mark-claimed: var(--paper-status-go);
+  --mark-done: var(--paper-status-go);
+  --mark-failed: var(--paper-status-stop);
   background: var(--paper-0);
   color: var(--paper-fg);
 }
@@ -303,21 +350,29 @@ dialog:has(.cmdp) {
 
 .desk-shell[data-appearance='light'] .parity-pill,
 .desk-shell[data-appearance='light'] .status-tag {
-  background: var(--ink-1);
-  border-color: var(--ink-3);
-  color: var(--ink-fg);
+  background: var(--paper-1);
+  border-color: var(--paper-fg-3);
+  color: var(--paper-fg);
 }
 
 .desk-shell[data-appearance='light'] .parity-pill[data-tone='go'] {
-  color: var(--status-go);
+  color: var(--paper-status-go);
+  border-color: var(--paper-status-go);
 }
 
 .desk-shell[data-appearance='light'] .parity-pill[data-tone='warn'] {
-  color: var(--status-warn);
+  color: var(--paper-status-warn);
+  border-color: var(--paper-status-warn);
 }
 
 .desk-shell[data-appearance='light'] .parity-pill[data-tone='stop'] {
-  color: var(--status-stop);
+  color: var(--paper-status-stop);
+  border-color: var(--paper-status-stop);
+}
+
+.desk-shell[data-appearance='light'] .parity-pill[data-tone='signal'] {
+  color: var(--paper-signal);
+  border-color: var(--paper-signal);
 }
 
 .desk-shell[data-appearance='light'] .parity-kpi dd {
@@ -374,7 +429,9 @@ dialog:has(.cmdp) {
 
 @media (forced-colors: active) {
   .cmdp-option[aria-selected='true'],
-  .cmdp-option:focus-visible {
+  .cmdp-option:focus-visible,
+  .cmdp-page-link[aria-selected='true'],
+  .cmdp-page-link:focus-visible {
     outline: 2px solid Highlight;
     outline-offset: -2px;
   }

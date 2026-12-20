@@ -4,6 +4,7 @@ import { ASSET_KINDS, FINDING_SOURCES, SEVERITIES, label } from '../enums.js';
 import { formatTime, prettyJson, shortId } from '../format.js';
 import { useLoad } from '../load.js';
 import { Button, Dialog, Field, INPUT, Link, Mark, Text, useApp } from '../ui.js';
+import { isValidIdentifier } from './form-validation.js';
 import { StatusPill } from './parity-ui.js';
 import {
   SUPPRESSION_ACTIONS,
@@ -351,6 +352,18 @@ function RuleForm({
     };
     if (!name) {
       setProblem('Name this rule.');
+      return;
+    }
+    if (filters.rule_id && !isValidIdentifier(filters.rule_id)) {
+      setProblem(
+        `${finding ? 'Reported rule ID' : 'Detection key'} may contain only letters, numbers, and . _ : / @ + # ~ = - without spaces.`
+      );
+      return;
+    }
+    if (filters.repo && !isValidIdentifier(filters.repo)) {
+      setProblem(
+        'Repository filter may contain only letters, numbers, and . _ : / @ + # ~ = - without spaces.'
+      );
       return;
     }
     if (!Object.keys(actions).length) {

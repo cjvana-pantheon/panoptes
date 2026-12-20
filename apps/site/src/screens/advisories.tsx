@@ -24,6 +24,7 @@ import {
   useApp,
 } from '../ui.js';
 import { outside, useAction } from './workflow-ui.js';
+import { isRepoName, isValidBranchName } from './form-validation.js';
 import {
   KpiStrip,
   StatusPill,
@@ -190,11 +191,21 @@ export function AdvisoriesScreen(): ReactNode {
     enabled: view === 'sbom',
   });
 
+  const [sbomError, setSbomError] = useState('');
+
   function exportSbom(event: FormEvent): void {
     event.preventDefault();
     const repo = sbomRepo.trim();
     const branch = sbomBranch.trim();
-    if (!repo || !branch) return;
+    if (!repo || !isRepoName(repo)) {
+      setSbomError('Enter a valid repository name such as demo/shop.');
+      return;
+    }
+    if (!branch || !isValidBranchName(branch)) {
+      setSbomError('Enter a valid branch name such as main.');
+      return;
+    }
+    setSbomError('');
     sbomAction.run(async () => {
       const res = await api.call('sbom.export', { repo, branch }, sbomResultSchema);
       const safeName = repo.replace(/[^a-zA-Z0-9._-]+/g, '-');
@@ -700,6 +711,11 @@ export function AdvisoriesScreen(): ReactNode {
               Download SBOM JSON
             </Button>
           </form>
+          {sbomError ? (
+            <p role="alert" className="text-sm text-danger">
+              {sbomError}
+            </p>
+          ) : null}
           {sbomAction.feedback}
           {lastSbom ? (
             <p className="font-mono text-xs text-muted">

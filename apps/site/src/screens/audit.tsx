@@ -85,7 +85,7 @@ export function AuditScreen(): ReactNode {
           The list of operations is unavailable. Refresh to try again.
         </p>
       ) : null}
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 lg:max-w-3xl">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <Field label="Capability" htmlFor="audit-capability">
           <select
             id="audit-capability"

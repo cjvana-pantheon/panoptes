@@ -88,7 +88,7 @@ function CaseSnapshot({
           <div>
             <dt>Status</dt>
             <dd>
-              {label(c.status)} · {c.assigned ? 'Assigned' : 'Unassigned'}
+              {label(c.status)} &middot; {c.assigned ? 'Assigned' : 'Unassigned'}
             </dd>
           </div>
           <div>
@@ -165,7 +165,7 @@ function Entities({ context: c }: { context: CaseContext }) {
         included(c.services.length, c.totals.services) +
         ' ' +
         (c.totals.services === 1 ? 'service' : 'services') +
-        ' · ' +
+        ' \u00b7 ' +
         included(c.actors.length, c.totals.actors) +
         ' ' +
         (c.totals.actors === 1 ? 'actor' : 'actors')
@@ -212,7 +212,7 @@ function Entities({ context: c }: { context: CaseContext }) {
                     {a.role ? (
                       <>
                         {' '}
-                        ·{' '}
+                        &middot;{' '}
                         <bdi>
                           <Text value={a.role} />
                         </bdi>
@@ -246,7 +246,7 @@ function Timeline({ context: c }: { context: CaseContext }) {
         <>
           <p>
             {included(notes, c.totals.notes)} {c.totals.notes === 1 ? 'human note' : 'human notes'}{' '}
-            · {included(conclusions, c.totals.conclusions)}{' '}
+            &middot; {included(conclusions, c.totals.conclusions)}{' '}
             {c.totals.conclusions === 1 ? 'signed conclusion' : 'signed conclusions'}
           </p>
           <ol className="investigation-records">
@@ -260,7 +260,7 @@ function Timeline({ context: c }: { context: CaseContext }) {
                       : t.category === 'conclusion'
                         ? 'Signed conclusion'
                         : label(t.category)}{' '}
-                    ·{' '}
+                    &middot;{' '}
                     {t.previous_state && t.previous_state !== t.state
                       ? label(t.previous_state) + ' to '
                       : ''}
@@ -274,7 +274,7 @@ function Timeline({ context: c }: { context: CaseContext }) {
                       t.reconstructed ? 'Reconstructed' : null,
                     ]
                       .filter(Boolean)
-                      .join(' · ')}
+                      .join(' \u00b7 ')}
                   </p>
                   {t.text ? (
                     <blockquote>
@@ -322,12 +322,12 @@ function Alerts({ context: c }: { context: CaseContext }) {
                     ) : (
                       'Rule unavailable'
                     )}
-                    {a.rule_version !== null ? ' · Version ' + a.rule_version : ''}
+                    {a.rule_version !== null ? <> &middot; Version {a.rule_version}</> : null}
                   </strong>
                   <p>
-                    {label(a.severity)} severity · {label(a.state)}
-                    {a.actor ? ' · ' + kind(a.actor) : ''}
-                    {a.actor_ref ? ' · Actor ' + a.actor_ref : ''}
+                    {label(a.severity)} severity &middot; {label(a.state)}
+                    {a.actor ? <> &middot; {kind(a.actor)}</> : null}
+                    {a.actor_ref ? <> &middot; Actor {a.actor_ref}</> : null}
                   </p>
                   {a.summary ? (
                     <blockquote>
@@ -337,10 +337,10 @@ function Alerts({ context: c }: { context: CaseContext }) {
                     </blockquote>
                   ) : null}
                   <p>
-                    {count(a.event_count, 'event')} reported · {a.retained_events} retained
+                    {count(a.event_count, 'event')} reported &middot; {a.retained_events} retained
                   </p>
                   <p>
-                    First event <RunTime at={a.first_event_at} /> · Last event{' '}
+                    First event <RunTime at={a.first_event_at} /> &middot; Last event{' '}
                     <RunTime at={a.last_event_at} />
                   </p>
                 </div>
@@ -365,7 +365,7 @@ function Activity({ context: c }: { context: CaseContext }) {
               <RunTime at={e.at} />
               <div>
                 <strong>
-                  {label(e.action)} · {label(e.outcome)}
+                  {label(e.action)} &middot; {label(e.outcome)}
                 </strong>
                 <p>
                   {[
@@ -378,7 +378,7 @@ function Activity({ context: c }: { context: CaseContext }) {
                       : null,
                   ]
                     .filter(Boolean)
-                    .join(' · ')}
+                    .join(' \u00b7 ')}
                 </p>
                 <p>
                   {[
@@ -386,7 +386,7 @@ function Activity({ context: c }: { context: CaseContext }) {
                     ...e.alerts.map((ref) => 'Alert ' + ref),
                   ]
                     .filter(Boolean)
-                    .join(' · ') || 'Linked through an omitted alert'}
+                    .join(' \u00b7 ') || 'Linked through an omitted alert'}
                 </p>
               </div>
             </li>
@@ -475,7 +475,7 @@ export function InvestigationEvidence({
           <span className="investigation-limited">
             <WarningCircle size={16} aria-hidden="true" />
             {c?.redacted ? 'Redacted' : 'Omissions'}
-            {c?.truncated || e.truncated ? ' · Limited' : ''}
+            {c?.truncated || e.truncated ? <> &middot; Limited</> : null}
           </span>
         ) : null}
       </summary>

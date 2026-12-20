@@ -52,49 +52,101 @@ test('Cmd+K / Ctrl+K Command Palette supports ARIA listbox navigation, fuzzy sea
   await page.goto(desk.origin);
   await expect(heading(page, 'Rundown')).toBeVisible();
 
-  // Open Command Palette via Ctrl+K and verify combobox + listbox + option roles and zero axe violations.
+  // Open Command Palette via Ctrl+K and verify WAI-ARIA 1.2 combobox + unified listbox + option roles and zero axe violations.
   await page.keyboard.press('Control+k');
   const dialog = page.getByRole('dialog', { name: 'Find a page' });
   const combobox = dialog.getByRole('combobox', { name: 'Filter pages' });
+  const listbox = dialog.getByRole('listbox', { name: 'Quick actions and pages' });
   await expect(dialog).toBeVisible();
   await expect(combobox).toBeFocused();
-  await expect(dialog.getByRole('listbox', { name: 'Quick actions' })).toBeVisible();
-  await expect(dialog.getByRole('option')).toHaveCount(3);
+  await expect(combobox).toHaveAttribute('aria-expanded', 'true');
+  await expect(listbox).toBeVisible();
+  await expect(listbox.getByRole('option').first()).toBeVisible();
   await expectNoAxeViolations(page, 'command-palette-open');
 
-  // ArrowDown / ArrowUp / Home / End keyboard traversal.
+  // ArrowDown / ArrowUp / Home / End keyboard traversal keeps DOM focus on combobox via aria-activedescendant.
+  const refreshOption = listbox.getByRole('option', { name: /Refresh current view/ });
+  const jobsOption = listbox.getByRole('option', { name: 'Jobs', exact: true });
   await combobox.press('ArrowDown');
-  await expect(dialog.getByRole('option', { name: /Refresh current view/ })).toBeFocused();
-  await page.keyboard.press('End');
-  await expect(dialog.getByRole('link', { name: 'Jobs', exact: true })).toBeFocused();
-  await page.keyboard.press('Home');
-  await expect(dialog.getByRole('option', { name: /Refresh current view/ })).toBeFocused();
-  await page.keyboard.press('ArrowUp');
   await expect(combobox).toBeFocused();
+  await expect(refreshOption).toHaveAttribute('aria-selected', 'true');
+  const refreshId = await refreshOption.getAttribute('id');
+  expect(refreshId).toBeTruthy();
+  await expect(combobox).toHaveAttribute('aria-activedescendant', refreshId!);
 
-  // Fuzzy filter ("atkp" -> Attack paths) and navigate with Enter.
+  await combobox.press('End');
+  await expect(combobox).toBeFocused();
+  await expect(jobsOption).toHaveAttribute('aria-selected', 'true');
+  const jobsId = await jobsOption.getAttribute('id');
+  expect(jobsId).toBeTruthy();
+  await expect(combobox).toHaveAttribute('aria-activedescendant', jobsId!);
+
+  await combobox.press('Home');
+  await expect(combobox).toBeFocused();
+  await expect(refreshOption).toHaveAttribute('aria-selected', 'true');
+
+  // Typing continues seamlessly without losing focus after ArrowDown.
+  await combobox.press('ArrowUp');
+  await expect(combobox).toBeFocused();
+  await expect(jobsOption).toHaveAttribute('aria-selected', 'true');
+
+  // Page-only queries keep aria-expanded="true" (including novel scanner and gateway aliases).
+  await combobox.fill('agent-guard');
+  await expect(combobox).toHaveAttribute('aria-expanded', 'true');
+  await expect(listbox.getByRole('option', { name: 'AI posture', exact: true })).toBeVisible();
+
+  await combobox.fill('authentik');
+  await expect(combobox).toHaveAttribute('aria-expanded', 'true');
+  await expect(listbox.getByRole('option', { name: 'Team access', exact: true })).toBeVisible();
+
+  // Nonsense query collapses aria-expanded="false".
+  await combobox.fill('there is no such screen');
+  await expect(combobox).toHaveAttribute('aria-expanded', 'false');
+
+  // Fuzzy filter ("atkp" -> Attack paths) auto-highlights item 0 and navigates with Enter.
   await combobox.fill('atkp');
-  await expect(dialog.getByRole('link', { name: 'Attack paths', exact: true })).toBeVisible();
+  await expect(combobox).toHaveAttribute('aria-expanded', 'true');
+  const attackPathsOption = listbox.getByRole('option', { name: 'Attack paths', exact: true });
+  await expect(attackPathsOption).toBeVisible();
+  await expect(attackPathsOption).toHaveAttribute('aria-selected', 'true');
   await expectNoAxeViolations(page, 'command-palette-filtered-routes');
   await combobox.press('Enter');
   await expect(dialog).toBeHidden();
   await expect(heading(page, 'Attack paths')).toBeVisible();
 
-  // Quick action: Toggle light / dark appearance (warm paper preview) passes axe-core and resets on reload.
+  // Quick action: Toggle light / dark appearance (warm paper preview) passes axe-core across core routes and resets on reload.
   await page.keyboard.press('Meta+k');
   await expect(combobox).toBeFocused();
   await combobox.fill('light dark');
-  const appearanceOption = dialog.getByRole('option', { name: /Toggle light \/ dark appearance/ });
+  const appearanceOption = listbox.getByRole('option', {
+    name: /Toggle light \/ dark appearance/,
+  });
   await expect(appearanceOption).toBeVisible();
-  await combobox.press('ArrowDown');
-  await expect(appearanceOption).toBeFocused();
-  await appearanceOption.press('Enter');
+  await expect(appearanceOption).toHaveAttribute('aria-selected', 'true');
+  await combobox.press('Enter');
   await expect(dialog).toBeHidden();
   await expect(page.locator('.desk-shell')).toHaveAttribute('data-appearance', 'light');
-  await expectNoAxeViolations(page, 'appearance-paper-preview');
+  await expectNoAxeViolations(page, 'appearance-paper-preview-attack-paths');
+
+  // Navigate in-app while Warm Paper preview is active to verify WCAG 2.2 AA contrast across core routes.
+  for (const [routeLabel, routeHeading] of [
+    ['Rundown', 'Rundown'],
+    ['Findings', 'Findings'],
+    ['Cases', 'Cases'],
+    ['Trends', 'Trends'],
+    ['Models & budget', 'Models & budget'],
+    ['PQC readiness', 'PQC readiness'],
+  ] as const) {
+    await page.keyboard.press('Control+k');
+    await combobox.fill(routeLabel);
+    await listbox.getByRole('option', { name: routeLabel, exact: true }).click();
+    await expect(heading(page, routeHeading)).toBeVisible();
+    await expect(page.locator('.desk-shell')).toHaveAttribute('data-appearance', 'light');
+    await expectNoAxeViolations(page, `appearance-paper-preview-${routeLabel}`);
+  }
 
   await page.reload();
-  await expect(heading(page, 'Attack paths')).toBeVisible();
+  await expect(heading(page, 'PQC readiness')).toBeVisible();
   await expect(page.locator('.desk-shell')).not.toHaveAttribute('data-appearance', 'light');
 
   // Quick action: Refresh current view.
@@ -103,7 +155,7 @@ test('Cmd+K / Ctrl+K Command Palette supports ARIA listbox navigation, fuzzy sea
   await combobox.press('Enter');
   await expect(dialog).toBeHidden();
   await expect(
-    page.getByRole('status').filter({ hasText: 'Refreshed Attack paths.' })
+    page.getByRole('status').filter({ hasText: 'Refreshed PQC readiness.' })
   ).toBeVisible();
 
   // Plain `?` opens keyboard shortcuts help outside inputs and passes axe-core.
@@ -115,8 +167,6 @@ test('Cmd+K / Ctrl+K Command Palette supports ARIA listbox navigation, fuzzy sea
   await expect(shortcutsDialog).toBeHidden();
 
   // Inside an input, `?` types normally while Ctrl+K opens the palette and Escape restores focus.
-  await page.goto(desk.origin + '/pqc');
-  await expect(heading(page, 'PQC readiness')).toBeVisible();
   const filterInput = page.getByLabel('Filter algorithm or path');
   await filterInput.focus();
   await filterInput.press('?');
@@ -127,6 +177,33 @@ test('Cmd+K / Ctrl+K Command Palette supports ARIA listbox navigation, fuzzy sea
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
   await expect(filterInput).toBeFocused();
+
+  // Full-width viewport layout verification across 2560px (ultrawide), 1280px (laptop), 390px (phone), and 320px.
+  for (const vp of [
+    { width: 2560, height: 1440, minMainWidth: 2200 },
+    { width: 1280, height: 800, minMainWidth: 960 },
+    { width: 390, height: 844, minMainWidth: 380 },
+  ]) {
+    await page.setViewportSize({ width: vp.width, height: vp.height });
+    await fits(page);
+    const bodyBox = await page.locator('.desk-body').boundingBox();
+    const mainBox = await page.locator('.desk-main').boundingBox();
+    expect(bodyBox?.width ?? 0, `desk-body full width at ${vp.width}px`).toBeGreaterThanOrEqual(
+      vp.width - 2
+    );
+    expect(mainBox?.width ?? 0, `desk-main full width at ${vp.width}px`).toBeGreaterThanOrEqual(
+      vp.minMainWidth
+    );
+  }
+
+  // Verify open Command Palette at 390px phone viewport passes axe-core with zero horizontal overflow.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.keyboard.press('Control+k');
+  await expect(dialog).toBeVisible();
+  await fits(page);
+  await expectNoAxeViolations(page, 'command-palette-390px-phone');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
 
   // 320px narrow viewport stays overflow-free.
   await page.setViewportSize({ width: 320, height: 760 });
@@ -202,8 +279,13 @@ test('Copy summary (Markdown) fallback and warm-paper @media print work across e
   expect(cloudSummary).toContain('# Panoptes Cloud & K8s Posture Summary');
   expect(cloudSummary).toContain('AWS CSPM');
 
-  // 3. Verify warm-paper @media print layout across all 5 enterprise summary routes.
+  // 3. Verify warm-paper @media print layout & WCAG 2.2 AA contrast across core AND enterprise routes.
   for (const [route, title] of [
+    ['/', 'Rundown'],
+    ['/findings', 'Findings'],
+    ['/attack-paths', 'Attack paths'],
+    ['/cases', 'Cases'],
+    ['/overview', 'Trends'],
     ['/pqc', 'PQC readiness'],
     ['/cloud-posture', 'Cloud & K8s posture'],
     ['/threat-model', 'MITRE & threat model'],
@@ -219,6 +301,7 @@ test('Copy summary (Markdown) fallback and warm-paper @media print work across e
     await expect(heading(page, title)).toBeVisible();
     const bg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
     expect(bg, `${route} print background`).toBe('rgb(245, 244, 240)');
+    await expectNoAxeViolations(page, `print-wcag-${route}`);
     await page.emulateMedia({ media: 'screen' });
   }
 

@@ -151,6 +151,28 @@ describe('Command palette fuzzy and substring route filtering', () => {
     expect(slugs('tokens', false)).not.toContain('tokens');
     expect(slugs('workspaces')).toContain('workspaces');
 
+    // Novel scanners, HNDL-PQC, dogfood PTaaS, and SSO/gateway aliases
+    expect(slugs('agent-guard')).toContain('ai-posture');
+    expect(slugs('agent-guard')).toContain('findings');
+    expect(slugs('intent-drift')).toContain('findings');
+    expect(slugs('auth-parity')).toContain('findings');
+    expect(slugs('attack-delta')).toContain('attack-paths');
+    expect(slugs('hndl')).toContain('pqc');
+    expect(slugs('dogfood')).toContain('pentests');
+    for (const gw of [
+      'authentik',
+      'authelia',
+      'pomerium',
+      'iap',
+      'tailscale',
+      'oauth2-proxy',
+      'oidc',
+      'sso',
+      'gateway',
+    ]) {
+      expect(slugs(gw, true)).toContain('people');
+    }
+
     // Compact fuzzy subsequences
     expect(fuzzyTokenScore('atkp', 'attack paths')).toBeGreaterThan(0);
     expect(slugs('atkp')).toContain('attack-paths');
@@ -202,12 +224,14 @@ describe('Command palette ARIA markup and KeyboardShortcutsDialog', () => {
     expect(paletteHtml).toContain('role="combobox"');
     expect(paletteHtml).toContain('aria-label="Filter pages"');
     expect(paletteHtml).toContain('aria-autocomplete="list"');
+    expect(paletteHtml).toContain('aria-expanded="true"');
     expect(paletteHtml).toContain('role="listbox"');
+    expect(paletteHtml).toContain('aria-label="Quick actions and pages"');
+    expect(paletteHtml).toContain('role="group"');
     expect(paletteHtml).toContain('role="option"');
     expect(paletteHtml).toContain('Refresh current view');
     expect(paletteHtml).toContain('Toggle light / dark appearance');
     expect(paletteHtml).toContain('Open keyboard shortcuts help');
-    expect(paletteHtml).toContain('aria-label="Pages"');
     expect(paletteHtml).toContain('PQC readiness');
     expect(paletteHtml).toContain('Cloud &amp; K8s posture');
     expect(paletteHtml).toContain('Ask in plain language');
@@ -386,9 +410,20 @@ describe('Brand Guide compliance: pure ASCII, zero raw hex, zero forbidden leak 
     const files = [
       'command-palette.tsx',
       'command-palette.css',
+      'theme.css',
       'screens/parity-v2.css',
+      'screens/reports.css',
+      'screens/welcome.css',
+      'screens/workspace-map.css',
+      'screens/intake.css',
+      'screens/usage.css',
       'screens/pqc.tsx',
       'screens/cloud-posture.tsx',
+      'screens/models.tsx',
+      'screens/pentests.tsx',
+      'screens/repositories.tsx',
+      'screens/findings.tsx',
+      'screens/form-validation.ts',
     ];
     for (const rel of files) {
       const content = readFileSync(new URL('./' + rel, import.meta.url), 'utf8');

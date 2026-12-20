@@ -216,7 +216,8 @@ export function Trend({
       )}
       <div className="plot-controls">
         <span aria-live="polite">
-          Last {days.length} days · UTC{loading ? ' · Updating ' + range + ' days…' : ''}
+          Last {days.length} days &middot; UTC
+          {loading ? <> &middot; Updating {range} days...</> : null}
         </span>
         <button
           type="button"

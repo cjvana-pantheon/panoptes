@@ -6,6 +6,10 @@ import { WarningCircle } from '@phosphor-icons/react';
 import type { ErrorSurface } from '@panoptes/analytics';
 import type { UntrustedText } from '@panoptes/core';
 import {
+  Children,
+  cloneElement,
+  isValidElement,
+  type ReactElement,
   type ReactNode,
   type MouseEvent,
   type ComponentPropsWithRef,
@@ -102,6 +106,7 @@ export function Link({
   title,
   onNavigate,
   tab,
+  option,
 }: {
   to: string;
   title?: string;
@@ -116,16 +121,29 @@ export function Link({
   onNavigate?: () => void;
   /** Presents the link as one tab of a tab list. Only the selected tab is in the Tab order. */
   tab?: { selected: boolean };
+  /** Presents the link as a listbox option controlled by an aria-activedescendant combobox. */
+  option?: { id: string; selected: boolean; onHover?: () => void };
 }): ReactNode {
   return (
     <a
+      id={option?.id}
       href={to}
       title={title}
       className={className}
-      role={tab ? 'tab' : undefined}
-      aria-selected={tab ? tab.selected : undefined}
-      tabIndex={tab && !tab.selected ? -1 : undefined}
+      role={option ? 'option' : tab ? 'tab' : undefined}
+      aria-selected={option ? option.selected : tab ? tab.selected : undefined}
+      tabIndex={option ? -1 : tab && !tab.selected ? -1 : undefined}
       aria-current={current === 'within' ? 'true' : current ? 'page' : undefined}
+      onMouseEnter={option?.onHover}
+      onMouseDown={
+        option
+          ? (event) => {
+              if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+                event.preventDefault();
+              }
+            }
+          : undefined
+      }
       onClick={(event: MouseEvent<HTMLAnchorElement>) => {
         if (
           event.metaKey ||
@@ -419,7 +437,37 @@ export function Dialog({
   );
 }
 
-/** A labelled form control. */
+/** Canonical ID of a Field's hint paragraph so controls can reference it via aria-describedby. */
+export function fieldHintId(htmlFor: string): string {
+  return `${htmlFor}-hint`;
+}
+
+function attachDescribedBy(node: ReactNode, htmlFor: string, hintId: string, depth = 0): ReactNode {
+  if (depth > 2) return node;
+  return Children.map(node, (child) => {
+    if (!isValidElement(child)) return child;
+    const props = child.props as Record<string, unknown>;
+    if (props.id === htmlFor) {
+      const existing =
+        typeof props['aria-describedby'] === 'string' ? props['aria-describedby'] : '';
+      const ids = existing.split(/\s+/).filter(Boolean);
+      if (ids.includes(hintId)) return child;
+      const merged = ids.length > 0 ? `${existing} ${hintId}` : hintId;
+      return cloneElement(child as ReactElement<Record<string, unknown>>, {
+        'aria-describedby': merged,
+      });
+    }
+    if (typeof child.type === 'string' && props.children !== undefined) {
+      const updated = attachDescribedBy(props.children as ReactNode, htmlFor, hintId, depth + 1);
+      if (updated !== props.children) {
+        return cloneElement(child as ReactElement<Record<string, unknown>>, undefined, updated);
+      }
+    }
+    return child;
+  });
+}
+
+/** A labelled form control with accessible hint wiring via aria-describedby. */
 export function Field({
   label: name,
   htmlFor,
@@ -431,13 +479,18 @@ export function Field({
   hint?: string;
   children: ReactNode;
 }): ReactNode {
+  const hintId = hint === undefined ? undefined : fieldHintId(htmlFor);
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
       <label htmlFor={htmlFor} className="text-[13px] font-medium text-ink">
         {name}
       </label>
-      {children}
-      {hint === undefined ? null : <p className="text-xs text-muted">{hint}</p>}
+      {hintId ? attachDescribedBy(children, htmlFor, hintId) : children}
+      {hint === undefined ? null : (
+        <p id={hintId} className="text-xs text-muted">
+          {hint}
+        </p>
+      )}
     </div>
   );
 }

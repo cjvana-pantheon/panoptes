@@ -25,6 +25,7 @@ import {
   useApp,
 } from '../ui.js';
 import { outside, useAction } from './workflow-ui.js';
+import { isValidIdentifier, isValidPublicHttpsUrl } from './form-validation.js';
 import { KpiStrip, StatusPill, safeJsonParse } from './parity-ui.js';
 import {
   type MonitorSourceStatus,
@@ -209,20 +210,36 @@ export function HostedDriftScreen(): ReactNode {
   function saveBaseline(event: FormEvent): void {
     event.preventDefault();
     setJsonError('');
+    const target_key = bKey.trim();
+    if (!target_key) {
+      setJsonError('Enter a target key identifier (for example ops-site-headers).');
+      return;
+    }
+    if (!isValidIdentifier(target_key)) {
+      setJsonError(
+        'Target key may contain only letters, numbers, and . _ : / @ + # ~ = - without spaces.'
+      );
+      return;
+    }
+    const trimmedUrl = bUrl.trim();
+    if (trimmedUrl && !isValidPublicHttpsUrl(trimmedUrl, false)) {
+      setJsonError(
+        'Target URL must be a public HTTPS URL (localhost, private IPs, and plain HTTP are blocked).'
+      );
+      return;
+    }
     const parsed = safeJsonParse(bExpected);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       setJsonError('Expected configuration must be a valid JSON object.');
       return;
     }
-    const target_key = bKey.trim();
-    if (!target_key) return;
     baselineAction.run(async () => {
       await api.call(
         'hosted.baseline_set',
         {
           provider: bProvider,
           target_key,
-          target_url: bUrl.trim() ? bUrl.trim() : null,
+          target_url: trimmedUrl ? trimmedUrl : null,
           expected: parsed as Record<string, unknown>,
           enabled: bEnabled,
         },
@@ -984,7 +1001,9 @@ function MonitorSourceCard({ source }: { source: MonitorSourceStatus }): ReactNo
               </span>
               <span className="flex items-center gap-1.5 text-muted">
                 <span>{grp.live} live</span>
-                {grp.missing > 0 ? <span className="text-warn">{grp.missing} missing</span> : null}
+                {grp.missing > 0 ? (
+                  <span className="text-[var(--status-warn)]">{grp.missing} missing</span>
+                ) : null}
                 {grp.failed > 0 ? <span className="text-danger">{grp.failed} failed</span> : null}
               </span>
             </summary>

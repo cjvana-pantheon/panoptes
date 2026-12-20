@@ -25,10 +25,9 @@ async function findIntegrations(page: Page, origin: string, query: string) {
   const search = page.getByLabel('Filter pages');
   await expect(search).toBeFocused();
   await search.fill(query);
-  const result = page.getByRole('dialog').getByRole('link', { name: 'Integrations' });
-  await search.press('ArrowDown');
-  await expect(result).toBeFocused();
-  await result.press('Enter');
+  const result = page.getByRole('dialog').getByRole('option', { name: 'Integrations' });
+  await expect(result).toHaveAttribute('aria-selected', 'true');
+  await search.press('Enter');
   await expect(page).toHaveURL(origin + '/providers');
   await expect(page.locator('main')).toBeFocused();
 }

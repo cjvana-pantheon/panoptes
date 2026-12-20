@@ -31,6 +31,7 @@ import { navigate, usePathname } from './navigation.js';
 import {
   accessProblem,
   accountChanged,
+  gatewayMetaInfo,
   openShared,
   signOutOfAccess,
   useAccessCheck,
@@ -53,7 +54,6 @@ import { InboxLink } from './screens/inbox-link.js';
 import { SpendMeter } from './screens/spend-meter.js';
 import {
   accessCopy,
-  accessSignOutNotice,
   AccessProblemScreen,
   AccessHold,
   EntryBrand,
@@ -791,29 +791,36 @@ function Shell({
             <CaretRight className="ml-auto shrink-0 text-muted" size={14} aria-hidden="true" />
           </button>
         </div>
-        {cloudflareAccess ? (
-          <p id="cloudflare-logout-notice" className="text-sm leading-6 text-muted">
-            {accessSignOutNotice}
-          </p>
-        ) : null}
-        {failed ? (
-          <p role="alert" className="text-sm text-danger">
-            Sign out failed. Check the connection and try again.
-          </p>
-        ) : null}
-        <div className="flex flex-wrap justify-end gap-2">
-          <Button disabled={busy} onClick={() => setProfile(null)}>
-            Close
-          </Button>
-          <Button
-            busy={busy}
-            onClick={() => void leave()}
-            aria-describedby={cloudflareAccess ? 'cloudflare-logout-notice' : undefined}
-          >
-            <SignOut size={17} />
-            Sign out
-          </Button>
-        </div>
+        {(() => {
+          const logoutNote = cloudflareAccess ? gatewayMetaInfo().logoutNote : null;
+          return (
+            <>
+              {logoutNote ? (
+                <p id="cloudflare-logout-notice" className="text-sm leading-6 text-muted">
+                  {logoutNote}
+                </p>
+              ) : null}
+              {failed ? (
+                <p role="alert" className="text-sm text-danger">
+                  Sign out failed. Check the connection and try again.
+                </p>
+              ) : null}
+              <div className="flex flex-wrap justify-end gap-2">
+                <Button disabled={busy} onClick={() => setProfile(null)}>
+                  Close
+                </Button>
+                <Button
+                  busy={busy}
+                  onClick={() => void leave()}
+                  aria-describedby={logoutNote ? 'cloudflare-logout-notice' : undefined}
+                >
+                  <SignOut size={17} />
+                  Sign out
+                </Button>
+              </div>
+            </>
+          );
+        })()}
       </Dialog>
       <UsageSharing usage={usage} open={profile === 'sharing'} onClose={() => setProfile(null)} />
     </div>

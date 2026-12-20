@@ -27,7 +27,9 @@ test('navigate every area and tab, find each page in the directory and return wi
     ).toHaveText(areas.map((area) => area.title));
   await openMenu(page);
   await expect(
-    page.getByRole('navigation', { name: 'Pages', exact: true }).getByRole('link')
+    page
+      .getByRole('listbox', { name: 'Quick actions and pages', exact: true })
+      .locator('a[role="option"]')
   ).toHaveCount(items.length);
   await button(page, 'Close search').click();
   let current = 'Rundown';
@@ -147,15 +149,14 @@ test('filter, recover from zero results, use keyboard shortcuts and manage a con
   await filter.press('Enter');
   await expect(filter).toBeFocused();
   await filter.fill('ChatGPT');
+  const result = page.getByRole('dialog').getByRole('option', { name: 'Investigations' });
+  await expect(result).toHaveAttribute('aria-selected', 'true');
   await filter.press('ArrowDown');
-  const result = page.getByRole('dialog').getByRole('link', { name: 'Investigations' });
-  await expect(result).toBeFocused();
-  await result.press('ArrowUp');
   await expect(filter).toBeFocused();
+  await expect(result).toHaveAttribute('aria-selected', 'true');
   await filter.press('ArrowUp');
-  await expect(result).toBeFocused();
-  await result.press('ArrowDown');
   await expect(filter).toBeFocused();
+  await expect(result).toHaveAttribute('aria-selected', 'true');
   await button(page, 'Close search').click();
   await page.keyboard.press('Control+k');
   await expect(filter).toHaveValue('');

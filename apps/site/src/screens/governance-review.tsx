@@ -1,5 +1,5 @@
 import { type FormEvent, type ReactNode, useState } from 'react';
-import { errorCodeOf } from '../api.js';
+import { errorCodeOf, identityListItemSchema, pageOf } from '../api.js';
 import { formatTime, shortId } from '../format.js';
 import { useLoad } from '../load.js';
 import { Button, ErrorNotice, Field, INPUT, Pager, Text, useApp } from '../ui.js';
@@ -53,10 +53,39 @@ export function ScopeEditor({ scope, actions }: { scope: Scope; actions: Actions
   const { api, analytics } = useApp();
   const [text, setText] = useState(scope.identity_ids.join('\n'));
   const [days, setDays] = useState(String(scope.review_days));
+  const [identityFilter, setIdentityFilter] = useState('');
   const [error, setError] = useState<string | null>(null);
   const ids = parseIds(text);
+  const selectedSet = new Set(ids ?? []);
   const interval = Number(days);
   const validDays = Number.isInteger(interval) && interval >= 1 && interval <= 365;
+
+  const directory = useLoad(
+    () => api.call('identities.search', { limit: 100 }, pageOf(identityListItemSchema)),
+    'governance-scope-identities'
+  );
+  const directoryItems = (directory.data?.items ?? []).filter(
+    (entry) => entry.kind === 'user' || entry.kind === 'api_key'
+  );
+  const filterQ = identityFilter.trim().toLowerCase();
+  const visibleDirectory = directoryItems.filter((entry) => {
+    if (!filterQ) return true;
+    return (
+      (entry.display_name?.text ?? '').toLowerCase().includes(filterQ) ||
+      entry.external_id.text.toLowerCase().includes(filterQ) ||
+      entry.id.toLowerCase().includes(filterQ)
+    );
+  });
+
+  function toggleIdentityId(identityId: string): void {
+    const current = parseIds(text) ?? [];
+    const next = current.includes(identityId)
+      ? current.filter((existing) => existing !== identityId)
+      : current.length < 250
+        ? [...current, identityId]
+        : current;
+    setText(next.join('\n'));
+  }
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -82,6 +111,51 @@ export function ScopeEditor({ scope, actions }: { scope: Scope; actions: Actions
         By saving, you confirm these are internal users or API key records. All reviewers can see
         their listed permissions.
       </p>
+      {directoryItems.length > 0 ? (
+        <div className="flex flex-col gap-2 rounded-[var(--radius-control)] border border-line bg-sunken p-3">
+          <Field htmlFor="governance-identity-search" label="Pick imported identities">
+            <input
+              id="governance-identity-search"
+              type="search"
+              className={INPUT + ' ph-no-capture'}
+              placeholder="Filter users or API keys by name or ID"
+              value={identityFilter}
+              onChange={(event) => setIdentityFilter(event.target.value)}
+            />
+          </Field>
+          <div
+            role="group"
+            aria-label="Imported identities"
+            className="flex max-h-40 flex-col gap-1 overflow-y-auto pr-1 text-xs"
+          >
+            {visibleDirectory.length === 0 ? (
+              <p className="text-muted">No imported identities match this filter.</p>
+            ) : (
+              visibleDirectory.map((entry) => {
+                const checked = selectedSet.has(entry.id);
+                const labelText = entry.display_name?.text || entry.external_id.text;
+                return (
+                  <label
+                    key={entry.id}
+                    className="ph-no-capture flex min-h-8 cursor-pointer items-center gap-2 rounded px-1.5 py-1 hover:bg-surface"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={!checked && selectedSet.size >= 250}
+                      onChange={() => toggleIdentityId(entry.id)}
+                    />
+                    <span className="min-w-0 flex-1 truncate text-ink">{labelText}</span>
+                    <span className="font-mono text-muted">
+                      {entry.kind} / {shortId(entry.id)}
+                    </span>
+                  </label>
+                );
+              })
+            )}
+          </div>
+        </div>
+      ) : null}
       <Field htmlFor="governance-ids" label="Identity record IDs">
         <textarea
           id="governance-ids"
@@ -96,7 +170,7 @@ export function ScopeEditor({ scope, actions }: { scope: Scope; actions: Actions
         />
         <p id="governance-ids-help" className={ids ? 'text-xs text-muted' : 'text-xs text-danger'}>
           {ids
-            ? `${ids.length} of 250 selected. Copy the Identity ID from each record in Identities. Separate UUIDs with commas or new lines. An empty list clears the review scope.`
+            ? `${ids.length} of 250 selected. Choose identities above or paste UUIDs separated by commas or new lines. An empty list clears the review scope.`
             : 'Use up to 250 unique record UUIDs. Do not enter a key value or email address.'}
         </p>
       </Field>

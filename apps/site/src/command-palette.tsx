@@ -19,6 +19,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from 'react';
+import { navigate } from './navigation.js';
 import { menu, routeAliases, tabPath, type Area, type resolveRoute } from './routes.js';
 import { Button, Dialog, INPUT, Link } from './ui.js';
 import './command-palette.css';
@@ -344,59 +345,60 @@ export function CommandPalette({
   onOpenShortcuts: () => void;
 }): ReactNode {
   const [query, setQuery] = useState('');
-  const [focusedActionId, setFocusedActionId] = useState<string | null>(null);
+  const [activeIndex, setActiveIndex] = useState(-1);
   const inputRef = useRef<HTMLInputElement>(null);
-  const resultsRef = useRef<HTMLDivElement>(null);
   const listboxId = useId();
   const actionsLabelId = useId();
 
   useEffect(() => {
     if (!open) return;
     setQuery('');
-    setFocusedActionId(null);
+    setActiveIndex(-1);
     inputRef.current?.focus();
   }, [open]);
 
   const allActions = useMemo(() => buildQuickActions(appearance), [appearance]);
   const filteredActions = useMemo(() => filterQuickActions(allActions, query), [allActions, query]);
   const filteredAreas = useMemo(() => filterPaletteRoutes(admin, query), [admin, query]);
-  const hasAnyResults = filteredActions.length > 0 || filteredAreas.length > 0;
 
-  function visibleItems(): HTMLElement[] {
-    const container = resultsRef.current;
-    if (!container) return [];
-    return Array.from(
-      container.querySelectorAll<HTMLElement>('[role="option"], nav[aria-label="Pages"] a')
-    ).filter((el) => !el.closest('[hidden]'));
-  }
+  type PaletteItem =
+    | { kind: 'action'; id: string; action: PaletteAction }
+    | { kind: 'page'; id: string; areaKey: string; tab: Area['tabs'][number] };
 
-  function focusItem(direction: number | 'first' | 'last'): void {
-    const nodes = visibleItems();
-    if (nodes.length === 0) return;
-
-    if (direction === 0) {
-      nodes[0]?.click();
-      return;
+  const flatItems = useMemo<PaletteItem[]>(() => {
+    const items: PaletteItem[] = [];
+    for (const action of filteredActions) {
+      items.push({ kind: 'action', id: `${listboxId}-action-${action.id}`, action });
     }
-    if (direction === 'first') {
-      nodes[0]?.focus();
-      return;
+    for (const area of filteredAreas) {
+      for (const tab of area.tabs) {
+        items.push({
+          kind: 'page',
+          id: `${listboxId}-page-${area.key}-${tab.name || 'rundown'}`,
+          areaKey: area.key,
+          tab,
+        });
+      }
     }
-    if (direction === 'last') {
-      nodes[nodes.length - 1]?.focus();
-      return;
-    }
+    return items;
+  }, [filteredActions, filteredAreas, listboxId]);
 
-    const currentIndex = nodes.findIndex((node) => node === document.activeElement);
-    const nextIndex =
-      currentIndex === -1 ? (direction > 0 ? 0 : nodes.length - 1) : currentIndex + direction;
+  const hasAnyResults = flatItems.length > 0;
+  const clampedActiveIndex =
+    activeIndex >= 0 && activeIndex < flatItems.length
+      ? activeIndex
+      : query.trim().length > 0 && flatItems.length > 0
+        ? 0
+        : -1;
+  const activeItem = clampedActiveIndex >= 0 ? (flatItems[clampedActiveIndex] ?? null) : null;
 
-    if (nextIndex < 0 || nextIndex >= nodes.length) {
-      inputRef.current?.focus();
-      return;
+  useEffect(() => {
+    if (!open || !activeItem) return;
+    const node = document.getElementById(activeItem.id);
+    if (node && typeof node.scrollIntoView === 'function') {
+      node.scrollIntoView({ block: 'nearest' });
     }
-    nodes[nextIndex]?.focus();
-  }
+  }, [open, activeItem]);
 
   function executeAction(action: PaletteAction): void {
     onClose();
@@ -405,36 +407,51 @@ export function CommandPalette({
     else if (action.id === 'shortcuts') onOpenShortcuts();
   }
 
+  function activateItem(item: PaletteItem): void {
+    if (item.kind === 'action') {
+      executeAction(item.action);
+      return;
+    }
+    onClose();
+    navigate(tabPath(item.tab));
+  }
+
   function onInputKeyDown(event: ReactKeyboardEvent<HTMLInputElement>): void {
     if (event.nativeEvent.isComposing) return;
-    if (event.key === 'Enter' && query.trim()) {
-      event.preventDefault();
-      focusItem(0);
+    if (event.key === 'Enter') {
+      const target = activeItem ?? (query.trim().length > 0 ? (flatItems[0] ?? null) : null);
+      if (target) {
+        event.preventDefault();
+        activateItem(target);
+      }
       return;
     }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
-      focusItem(event.key === 'ArrowDown' ? 1 : -1);
+      if (flatItems.length === 0) return;
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      setActiveIndex((current) => {
+        const base =
+          current >= 0 && current < flatItems.length ? current : query.trim().length > 0 ? 0 : -1;
+        if (base === -1) return step > 0 ? 0 : flatItems.length - 1;
+        const next = base + step;
+        if (next < 0) return flatItems.length - 1;
+        if (next >= flatItems.length) return 0;
+        return next;
+      });
       return;
     }
     if (query === '' && (event.key === 'Home' || event.key === 'End')) {
       event.preventDefault();
-      focusItem(event.key === 'Home' ? 'first' : 'last');
+      if (flatItems.length === 0) return;
+      setActiveIndex(event.key === 'Home' ? 0 : flatItems.length - 1);
     }
   }
 
-  function onResultsKeyDown(event: ReactKeyboardEvent<HTMLDivElement>): void {
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      event.preventDefault();
-      focusItem(event.key === 'ArrowDown' ? 1 : -1);
-    } else if (event.key === 'Home') {
-      event.preventDefault();
-      focusItem('first');
-    } else if (event.key === 'End') {
-      event.preventDefault();
-      focusItem('last');
-    }
-  }
+  const indexById = useMemo(
+    () => new Map(flatItems.map((item, idx) => [item.id, idx] as const)),
+    [flatItems]
+  );
 
   return (
     <Dialog title="Find a page" open={open} onClose={onClose} dismissOnBackdrop>
@@ -445,19 +462,19 @@ export function CommandPalette({
             ref={inputRef}
             type="text"
             role="combobox"
-            aria-expanded={filteredActions.length > 0}
+            aria-expanded={hasAnyResults}
             aria-autocomplete="list"
             aria-controls={listboxId}
-            aria-activedescendant={
-              focusedActionId && filteredActions.some((a) => a.id === focusedActionId)
-                ? `${listboxId}-${focusedActionId}`
-                : undefined
-            }
+            aria-activedescendant={activeItem?.id}
             aria-label="Filter pages"
             placeholder="Search pages or quick actions"
             className={`${INPUT} cmdp-input ph-no-capture`}
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              const next = e.target.value;
+              setQuery(next);
+              setActiveIndex(next.trim().length > 0 ? 0 : -1);
+            }}
             onKeyDown={onInputKeyDown}
           />
           <Button aria-label="Close search" onClick={onClose}>
@@ -465,73 +482,85 @@ export function CommandPalette({
           </Button>
         </div>
 
-        <div ref={resultsRef} className="cmdp-results" onKeyDown={onResultsKeyDown}>
-          <div className="cmdp-section" hidden={filteredActions.length === 0}>
-            <p id={actionsLabelId} className="nav-category tag-type">
-              Quick actions
-            </p>
-            <div
-              id={listboxId}
-              role="listbox"
-              aria-labelledby={actionsLabelId}
-              className="cmdp-listbox"
-            >
-              {filteredActions.map((action) => {
-                const IconComp = action.icon;
-                const selected = focusedActionId === action.id;
-                return (
-                  <div
-                    key={action.id}
-                    id={`${listboxId}-${action.id}`}
-                    role="option"
-                    tabIndex={0}
-                    aria-selected={selected}
-                    className="cmdp-option"
-                    onFocus={() => setFocusedActionId(action.id)}
-                    onBlur={() => setFocusedActionId((cur) => (cur === action.id ? null : cur))}
-                    onClick={() => executeAction(action)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        executeAction(action);
-                      }
-                    }}
-                  >
-                    <span className="cmdp-option-main">
-                      <IconComp size={16} aria-hidden="true" />
-                      <span className="cmdp-option-text">
-                        <span className="cmdp-option-label">{action.title}</span>
-                        <span className="cmdp-option-hint">{action.description}</span>
-                      </span>
-                    </span>
-                    {action.shortcut ? (
-                      <kbd className="cmdp-kbd" aria-hidden="true">
-                        {action.shortcut}
-                      </kbd>
-                    ) : null}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
+        <div className="cmdp-results">
           {!hasAnyResults ? (
             <p role="status" className="cmdp-empty">
               No matching pages. Try a shorter name.
             </p>
           ) : null}
 
-          <nav aria-label="Pages" className="cmdp-pages" hidden={filteredAreas.length === 0}>
-            {filteredAreas.map((area) => (
-              <div key={area.key} className="nav-block">
-                <p className="nav-category tag-type">{area.title}</p>
-                <ul aria-label={area.title}>
-                  {area.tabs.map((tab) => (
-                    <li key={tab.name}>
+          <div
+            id={listboxId}
+            role="listbox"
+            aria-label="Quick actions and pages"
+            className="cmdp-listbox-root"
+            hidden={!hasAnyResults}
+          >
+            {filteredActions.length > 0 ? (
+              <div role="group" aria-labelledby={actionsLabelId} className="cmdp-section">
+                <p id={actionsLabelId} aria-hidden="true" className="nav-category tag-type">
+                  Quick actions
+                </p>
+                {filteredActions.map((action) => {
+                  const IconComp = action.icon;
+                  const optionId = `${listboxId}-action-${action.id}`;
+                  const selected = activeItem?.id === optionId;
+                  return (
+                    <div
+                      key={action.id}
+                      id={optionId}
+                      role="option"
+                      tabIndex={-1}
+                      aria-selected={selected}
+                      className="cmdp-option"
+                      onMouseEnter={() => setActiveIndex(indexById.get(optionId) ?? -1)}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => executeAction(action)}
+                    >
+                      <span className="cmdp-option-main">
+                        <IconComp size={16} aria-hidden="true" />
+                        <span className="cmdp-option-text">
+                          <span className="cmdp-option-label">{action.title}</span>
+                          <span className="cmdp-option-hint">{action.description}</span>
+                        </span>
+                      </span>
+                      {action.shortcut ? (
+                        <kbd className="cmdp-kbd" aria-hidden="true">
+                          {action.shortcut}
+                        </kbd>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : null}
+
+            {filteredAreas.map((area) => {
+              const areaLabelId = `${listboxId}-area-${area.key}`;
+              return (
+                <div
+                  key={area.key}
+                  role="group"
+                  aria-labelledby={areaLabelId}
+                  className="cmdp-section"
+                >
+                  <p id={areaLabelId} aria-hidden="true" className="nav-category tag-type">
+                    {area.title}
+                  </p>
+                  {area.tabs.map((tab) => {
+                    const optionId = `${listboxId}-page-${area.key}-${tab.name || 'rundown'}`;
+                    const selected = activeItem?.id === optionId;
+                    return (
                       <Link
+                        key={tab.name}
                         to={tabPath(tab)}
                         current={route.section === tab.name && route.area === area.key}
                         onNavigate={onClose}
+                        option={{
+                          id: optionId,
+                          selected,
+                          onHover: () => setActiveIndex(indexById.get(optionId) ?? -1),
+                        }}
                         className="page-link cmdp-page-link"
                       >
                         <span className="cmdp-page-title">{tab.title}</span>
@@ -539,12 +568,12 @@ export function CommandPalette({
                           {tabPath(tab)}
                         </span>
                       </Link>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ))}
-          </nav>
+                    );
+                  })}
+                </div>
+              );
+            })}
+          </div>
         </div>
 
         <div className="finder-ask">

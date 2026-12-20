@@ -23,6 +23,7 @@ import {
 } from '../ui.js';
 import { outside, useAction } from './workflow-ui.js';
 import { KpiStrip, StatusPill, safeJsonParse } from './parity-ui.js';
+import { isValidDomainName, normalizeDomainInput } from './form-validation.js';
 import './parity.css';
 
 const domainSchema = z.object({
@@ -71,9 +72,11 @@ export function DomainsScreen(): ReactNode {
   const isAdmin = account.role === 'admin';
   const [view, setView] = useState<'domains' | 'hosts'>('domains');
   const [newDomain, setNewDomain] = useState('');
+  const [domainError, setDomainError] = useState('');
   const [removeTarget, setRemoveTarget] = useState<string | null>(null);
   const [dismissHost, setDismissHost] = useState<string | null>(null);
   const [dismissReason, setDismissReason] = useState('');
+  const [dismissError, setDismissError] = useState('');
   const domainId = useId();
   const reasonId = useId();
   const action = useAction();
@@ -95,8 +98,18 @@ export function DomainsScreen(): ReactNode {
 
   function addDomain(event: FormEvent): void {
     event.preventDefault();
-    const name = newDomain.trim().toLowerCase();
-    if (!name) return;
+    setDomainError('');
+    const name = normalizeDomainInput(newDomain);
+    if (!name) {
+      setDomainError('Enter a domain name such as app.example.com.');
+      return;
+    }
+    if (!isValidDomainName(name)) {
+      setDomainError(
+        'Enter a public hostname with a valid domain suffix (no IP addresses, spaces, or local/reserved domains).'
+      );
+      return;
+    }
     action.run(async () => {
       await api.call(
         'domains.add',
@@ -104,6 +117,7 @@ export function DomainsScreen(): ReactNode {
         z.object({ name: z.string(), created: z.boolean(), check_job: z.guid() })
       );
       setNewDomain('');
+      setDomainError('');
       domains.reload();
       hosts.reload();
       return `Watching ${name} and queued a surface check.`;
@@ -123,6 +137,7 @@ export function DomainsScreen(): ReactNode {
 
   function openDismissDialog(name: string): void {
     dismissAction.reset();
+    setDismissError('');
     setDismissHost(name);
     setDismissReason('');
   }
@@ -158,7 +173,11 @@ export function DomainsScreen(): ReactNode {
     event.preventDefault();
     if (!dismissHost) return;
     const reason = dismissReason.trim();
-    if (!reason) return;
+    if (!reason) {
+      setDismissError('Enter a short reason before dismissing this host.');
+      return;
+    }
+    setDismissError('');
     const target = dismissHost;
     dismissAction.run(async () => {
       await api.call(
@@ -219,31 +238,42 @@ export function DomainsScreen(): ReactNode {
       {view === 'domains' ? (
         <section className="parity-panel" aria-label="Watched domains">
           {isAdmin ? (
-            <form className="parity-filters" onSubmit={addDomain}>
-              <div className="parity-field-wide">
-                <Field
-                  label="Add watched domain"
-                  htmlFor={domainId}
-                  hint="Lowercase hostname without scheme"
+            <form className="flex flex-col gap-2" onSubmit={addDomain}>
+              <div className="parity-filters">
+                <div className="parity-field-wide">
+                  <Field
+                    label="Add watched domain"
+                    htmlFor={domainId}
+                    hint="Lowercase public hostname (optional https:// prefix is stripped automatically)"
+                  >
+                    <input
+                      id={domainId}
+                      className={INPUT + ' ph-no-capture'}
+                      placeholder="app.example.com"
+                      value={newDomain}
+                      aria-invalid={domainError !== ''}
+                      onChange={(e) => {
+                        setNewDomain(e.target.value);
+                        if (domainError) setDomainError('');
+                      }}
+                    />
+                  </Field>
+                </div>
+                <Button
+                  type="submit"
+                  variant="primary"
+                  busy={action.busy}
+                  disabled={!newDomain.trim()}
                 >
-                  <input
-                    id={domainId}
-                    className={INPUT + ' ph-no-capture'}
-                    placeholder="app.example.com"
-                    value={newDomain}
-                    onChange={(e) => setNewDomain(e.target.value)}
-                  />
-                </Field>
+                  <Plus size={16} aria-hidden="true" />
+                  Add domain
+                </Button>
               </div>
-              <Button
-                type="submit"
-                variant="primary"
-                busy={action.busy}
-                disabled={!newDomain.trim()}
-              >
-                <Plus size={16} aria-hidden="true" />
-                Add domain
-              </Button>
+              {domainError ? (
+                <p role="alert" className="text-sm text-danger">
+                  {domainError}
+                </p>
+              ) : null}
             </form>
           ) : null}
 
@@ -486,9 +516,18 @@ export function DomainsScreen(): ReactNode {
               maxLength={500}
               placeholder="e.g. Example hostname in test fixture"
               value={dismissReason}
-              onChange={(e) => setDismissReason(e.target.value)}
+              aria-invalid={dismissError !== ''}
+              onChange={(e) => {
+                setDismissReason(e.target.value);
+                if (dismissError) setDismissError('');
+              }}
             />
           </Field>
+          {dismissError ? (
+            <p role="alert" className="text-sm text-danger">
+              {dismissError}
+            </p>
+          ) : null}
           {dismissAction.feedback}
           <div className="flex justify-end gap-2">
             <Button disabled={dismissAction.busy} onClick={closeDismissDialog}>

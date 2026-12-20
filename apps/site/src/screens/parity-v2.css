@@ -282,58 +282,8 @@
   }
 }
 
-/* Executive warm-paper print stylesheet for /pqc, /threat-model, /pentests, /cloud-posture,
-   and /controls. Consumes only canonical --paper-* and --ink-* tokens from brand.css. */
+/* Enterprise screen print layout rules; canonical @media print tokens live in theme.css. */
 @media print {
-  :root {
-    color-scheme: light;
-    --page: var(--paper-0);
-    --surface: var(--paper-0);
-    --surface-sunken: var(--paper-1);
-    --rail: var(--paper-1);
-    --line: var(--paper-2);
-    --line-strong: var(--paper-fg-3);
-    --ink: var(--paper-fg);
-    --ink-muted: var(--paper-fg-2);
-    --label: var(--paper-fg-3);
-    --accent: var(--paper-fg);
-    --accent-soft: var(--paper-1);
-    --desk-canvas: var(--paper-0);
-    --desk-panel: var(--paper-0);
-    --desk-hover: var(--paper-1);
-    --desk-line: var(--paper-2);
-    --desk-body: var(--paper-fg-2);
-    --desk-label: var(--paper-fg-3);
-  }
-
-  html,
-  body,
-  .desk-shell,
-  .desk-work,
-  .desk-main {
-    background: var(--paper-0) !important;
-    color: var(--paper-fg) !important;
-  }
-
-  .desk-header,
-  .area-tabs,
-  .desk-side,
-  .network-status,
-  .screen-header > .page-actions,
-  .parity-filters,
-  .parity-segments,
-  .press[data-variant],
-  .primary-action,
-  dialog,
-  .desk-sheet {
-    display: none !important;
-  }
-
-  .desk-shell main {
-    padding: 0;
-    max-width: none;
-  }
-
   .parity-page {
     gap: var(--space-4);
   }
@@ -349,8 +299,7 @@
   .v2-callout,
   .pqc-milestone,
   .mitre-tactic,
-  .stride-card,
-  .desk-table {
+  .stride-card {
     background: var(--paper-0) !important;
     border-color: var(--paper-2) !important;
     color: var(--paper-fg) !important;
@@ -362,8 +311,7 @@
   .pqc-milestone,
   .mitre-tactic,
   .stride-card,
-  .parity-kpi,
-  .desk-table tr {
+  .parity-kpi {
     break-inside: avoid;
     page-break-inside: avoid;
   }
@@ -387,61 +335,22 @@
   }
 
   .mitre-cell[data-coverage='blind_spot'] {
-    border-left: 3px solid var(--status-stop) !important;
-  }
-
-  .desk-table {
-    overflow: visible !important;
-  }
-
-  .desk-table thead {
-    background: var(--paper-1) !important;
-    display: table-header-group;
-    print-color-adjust: exact;
-    -webkit-print-color-adjust: exact;
-  }
-
-  .desk-table thead th,
-  .desk-table tbody td {
-    color: var(--paper-fg) !important;
-    border-color: var(--paper-2) !important;
+    border-left: 3px solid var(--paper-status-stop) !important;
   }
 
   .parity-kpi dd,
   .v2-card-title,
   .pqc-milestone-year,
   .mitre-tactic-name,
-  .mitre-cell-title,
-  .desk-shell main h1,
-  .desk-shell main h2,
-  .desk-shell main h3 {
+  .mitre-cell-title {
     color: var(--paper-fg) !important;
   }
 
   .parity-kpi dt,
   .v2-card-meta,
   .v2-card-body,
-  .mitre-cell-id,
-  .page-tag,
-  .text-muted {
+  .mitre-cell-id {
     color: var(--paper-fg-2) !important;
-  }
-
-  .parity-pill,
-  .status-tag,
-  .page-chips > li,
-  .severity {
-    background: var(--paper-1) !important;
-    border: 1px solid var(--paper-fg-2) !important;
-    color: var(--paper-fg) !important;
-    print-color-adjust: exact;
-    -webkit-print-color-adjust: exact;
-  }
-
-  .parity-pill[data-tone='stop'],
-  .severity[data-level='critical'] {
-    border-color: var(--paper-fg) !important;
-    font-weight: 600;
   }
 
   .sla-bar {

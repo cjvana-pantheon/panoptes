@@ -22,7 +22,9 @@ function team(page: Page, origin: string) {
     return z.object({ result: z.object({ id: z.guid() }) }).parse(await response.json()).result.id;
   };
   const act = async (action: string, confirm = true) => {
-    await member.getByRole('button', { name: action, exact: true }).click();
+    await member
+      .getByRole('button', { name: `${action} for ${sample.display_name}`, exact: true })
+      .click();
     await expect(dialog.getByRole('heading', { name: action, exact: true })).toBeVisible();
     await expect(dialog).toContainText(sample.email);
     const warning =
@@ -35,7 +37,7 @@ function team(page: Page, origin: string) {
     expect(await dialog.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(
       true
     );
-    await button(confirm ? 'Confirm' : 'Cancel').click();
+    await dialog.getByRole('button', { name: confirm ? action : 'Cancel', exact: true }).click();
   };
   // The recipient signs in once in a separate disposable context. Never put the
   // sign-in material in a URL, assertion, trace, clipboard, file or log.
@@ -295,7 +297,9 @@ test('a member needs a new sign-in after promotion or demotion and cannot manage
     await expect(denied).toBeVisible();
     await expect(profile.button('Add person')).toHaveCount(0);
     await openDirectory(recipient);
-    await expect(recipient.getByRole('link', { name: 'Team access', exact: true })).toHaveCount(0);
+    await expect(recipient.getByRole('option', { name: 'Team access', exact: true })).toHaveCount(
+      0
+    );
     await profile.button('Close search').click();
     expect((await profile.post('people.list', {})).status()).toBe(403);
     expect(
@@ -418,8 +422,9 @@ test('stale role and access prompts are rejected, interrupted saves can retry an
 }) => {
   const { open, member, button, post, create, dialog } = team(page, desk.origin);
   const id = await create();
-  const prompt = (name: string) => member.getByRole('button', { name, exact: true }).click();
-  const confirm = button('Confirm');
+  const prompt = (name: string) =>
+    member.getByRole('button', { name: `${name} for ${sample.display_name}`, exact: true }).click();
+  const confirmBtn = (name: string) => dialog.getByRole('button', { name, exact: true });
   const changed = dialog.getByRole('alert');
   await open();
   await prompt('Suspend access');
@@ -430,7 +435,7 @@ test('stale role and access prompts are rejected, interrupted saves can retry an
     operation: 'admin',
   });
   expect(promote.status()).toBe(200);
-  await confirm.click();
+  await confirmBtn('Suspend access').click();
   await expect(changed).toContainText('This account changed');
   await button('Cancel').click();
   await expect(member).toContainText(/Administrator.*Active/);
@@ -442,13 +447,13 @@ test('stale role and access prompts are rejected, interrupted saves can retry an
     operation: 'suspend',
   });
   expect(suspend.status()).toBe(200);
-  await confirm.click();
+  await confirmBtn('Make member').click();
   await expect(changed).toContainText('This account changed');
   await button('Cancel').click();
   await expect(member).toContainText(/Administrator.*Suspended/);
   await prompt('Restore access');
   await page.route('**' + route + 'people.update', (request) => request.abort(), { times: 1 });
-  await confirm.click();
+  await confirmBtn('Restore access').click();
   await expect(changed).toContainText('The request failed');
   const pending = Promise.withResolvers<void>();
   await page.route(
@@ -459,7 +464,7 @@ test('stale role and access prompts are rejected, interrupted saves can retry an
     },
     { times: 1 }
   );
-  await confirm.click();
+  await confirmBtn('Restore access').click();
   try {
     await expect(button('Updating...')).toBeDisabled();
     await expect(button('Cancel')).toBeDisabled();
@@ -471,7 +476,7 @@ test('stale role and access prompts are rejected, interrupted saves can retry an
   await expect(member).toContainText(/Administrator.*Active/);
   await prompt('Make member');
   await desk.owner`update accounts set role='member' where id=${desk.accountId}`;
-  await confirm.click();
+  await confirmBtn('Make member').click();
   await expect(changed).toContainText('not allowed');
   await button('Cancel').click();
   await page.reload();
@@ -530,11 +535,11 @@ test('long account names wrap in notices, rows and confirmation dialogs', async 
   expect(await dialog.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(
     true
   );
-  await button('Confirm').click();
+  await dialog.getByRole('button', { name: 'Suspend access', exact: true }).click();
   await expect(member).toContainText('Suspended');
   expect(await page.evaluate(width)).toBe(true);
   await member.getByRole('button', { name: 'Restore access' }).click();
-  await button('Confirm').click();
+  await dialog.getByRole('button', { name: 'Restore access', exact: true }).click();
   await expect(member).toContainText('Active');
   await expect(main.getByText(/Access restored for Operator/)).toBeVisible();
   expect(await page.evaluate(width)).toBe(true);
@@ -556,7 +561,7 @@ test('a suspension invalidates an open link prompt and a fresh prompt works afte
     was_active: true,
   });
   expect(response.status()).toBe(200);
-  await button('Confirm').click();
+  await dialog.getByRole('button', { name: 'Create sign-in link', exact: true }).click();
   await expect(dialog.getByRole('alert')).toContainText('This account changed');
   await expect(button('Copy link')).toHaveCount(0);
   expect(await desk.owner`select id from signin_links where account_id=${id}`).toHaveLength(0);

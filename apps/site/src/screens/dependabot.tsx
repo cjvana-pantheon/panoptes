@@ -61,8 +61,8 @@ function AlertRow({
         <p className="mt-1 text-xs text-muted">
           <bdi>
             <Text value={alert.ecosystem} />
-          </bdi>
-          {' · '}
+          </bdi>{' '}
+          &middot;{' '}
           <code>
             <bdi>
               <Text value={alert.manifest_path} />
@@ -137,7 +137,7 @@ export function DependabotAlerts({
         ? 'No alerts remain on this page. Return to the previous page.'
         : 'No alerts match this state. Choose All states to see the saved history.';
     const total = counts[state === 'all' ? 'total' : state];
-    return `Page ${pages.length + 1} · ${data.items.length} of ${total} matching ${total === 1 ? 'alert' : 'alerts'} · Latest updates first`;
+    return `Page ${pages.length + 1} \u00b7 ${data.items.length} of ${total} matching ${total === 1 ? 'alert' : 'alerts'} \u00b7 Latest updates first`;
   }
 
   useEffect(() => {

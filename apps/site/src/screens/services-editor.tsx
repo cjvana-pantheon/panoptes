@@ -208,7 +208,7 @@ export function ServiceEditor({
     return (
       <Dialog title={title} open onClose={cancel}>
         <p role="alert" className="text-sm text-danger">
-          You can’t change services with your current access. Reload the page to check your
+          You can't change services with your current access. Reload the page to check your
           permissions.
         </p>
         <div className={bar + ' justify-end'}>

@@ -288,7 +288,8 @@ export function PeopleScreen() {
                         {actions.map((action) => (
                           <Button
                             key={action}
-                            className={action === 'suspend' ? 'text-danger' : ''}
+                            variant={action === 'suspend' ? 'danger' : 'secondary'}
+                            aria-label={`${labels[action]} for ${person.display_name}`}
                             onClick={() => {
                               setNotice('');
                               setPlan({ person, action });
@@ -420,7 +421,7 @@ export function PeopleScreen() {
                   onClick={() => void confirm()}
                   variant={['suspend', 'revoke'].includes(plan.action) ? 'danger' : 'primary'}
                 >
-                  Confirm
+                  {labels[plan.action]}
                 </Button>
               )}
             </div>

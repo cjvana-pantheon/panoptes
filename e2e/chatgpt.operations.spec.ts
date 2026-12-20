@@ -404,7 +404,7 @@ test('show loading, handle a refused status check, and recover with an explicit 
     await route.fulfill({ status: 403, json: { error: { code: 'forbidden' } } });
   });
   await page.goto(install.origin + '/investigations');
-  await expect(panel(page)).toContainText('Checking Codex sign-in');
+  await expect(panel(page)).toContainText('Checking personal draft connection');
   await expect(start(page)).toHaveCount(0);
   hold.resolve();
   await expect(panel(page)).toContainText('Check access with your workspace administrator');
@@ -1019,7 +1019,9 @@ test('keep an observed draft hold when later manual status reads fail', async ({
     );
     await button(page, 'Check connection').press('Enter');
     const warning =
-      failure === 'busy' ? 'The desk is busy updating' : 'The desk could not check Codex';
+      failure === 'busy'
+        ? 'The desk is busy updating'
+        : 'The desk could not check personal draft sign-in';
     await expect(panel(page)).toContainText(warning);
     await expect(button(page, 'Check connection')).toBeEnabled();
     await expect(panel(page)).toContainText(message);
@@ -1217,7 +1219,7 @@ test('explain provider limits on a queued task and retry the allowance while sta
   );
   try {
     await page.reload();
-    await expect(panel(page).getByText('Checking connection…', { exact: true })).toBeVisible();
+    await expect(panel(page).getByText('Checking connection...', { exact: true })).toBeVisible();
   } finally {
     releaseStatus.resolve();
   }
@@ -1558,7 +1560,7 @@ for (const replacement of [false, true]) {
             });
             await expect(button(page, 'Check connection')).toBeEnabled();
             await expect(panel(page)).toContainText(
-              retry === 'denied' ? 'Check access' : 'could not check Codex'
+              retry === 'denied' ? 'Check access' : 'could not check personal draft sign-in'
             );
             await expect(panel(page)).not.toContainText('80% remaining');
             await expect(button(page, 'Sign out of ChatGPT')).toHaveCount(0);
@@ -1684,12 +1686,14 @@ test('a lost enable reply and unavailable reads never show old controls', async 
     await fits(page);
   };
   await button(page, 'Enable drafts').click();
-  await expect(panel(page).getByRole('alert')).toContainText('couldn’t confirm');
+  await expect(panel(page).getByRole('alert')).toContainText('could not confirm');
   await hidden();
   expect([writes, reads, install.actions.length - prior]).toEqual([1, 1, 0]);
   await page.route(planRead, (r) => r.abort(), { times: 1 });
   await check.press('Enter');
-  await expect(panel(page).getByRole('alert')).toContainText('could not check Codex');
+  await expect(panel(page).getByRole('alert')).toContainText(
+    'could not check personal draft sign-in'
+  );
   await hidden();
   expect(reads).toBe(1);
   await check.press('Enter');
@@ -1706,7 +1710,9 @@ test('a lost enable reply and unavailable reads never show old controls', async 
     { times: 1 }
   );
   await check.press('Enter');
-  await expect(panel(page).getByRole('alert')).toContainText('could not check Codex');
+  await expect(panel(page).getByRole('alert')).toContainText(
+    'could not check your draft connection'
+  );
   await hidden();
   expect(reads).toBe(2);
   await check.press('Enter');
@@ -1731,7 +1737,7 @@ test('a lost request that never arrived cannot confirm unchanged draft settings'
     return r.abort();
   });
   await button(page, 'Enable drafts').click();
-  await expect(panel(page).getByRole('alert')).toContainText('couldn’t confirm');
+  await expect(panel(page).getByRole('alert')).toContainText('could not confirm');
   await expect(panel(page)).not.toContainText('Drafts enabled');
   await expect(panel(page)).not.toContainText('Drafts paused');
   await expect(panel(page).getByRole('button')).toHaveCount(1);

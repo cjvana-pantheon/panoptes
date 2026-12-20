@@ -4,11 +4,18 @@
 // Supports all 5 LLM providers (OpenRouter, Anthropic, OpenAI, Google Gemini, Ollama local),
 // AES-256-GCM encrypted key vault (.ph-no-capture), custom Ollama endpoint, ZDR toggle,
 // $100/month hard cap, per-profile Auto vs Pinned routing, hold releases, and spend ledger.
-import { ArrowClockwise, Check, Key, ShieldWarning, Trash } from '@phosphor-icons/react';
+import {
+  ArrowClockwise,
+  Check,
+  Key,
+  PlugsConnected,
+  ShieldWarning,
+  Trash,
+} from '@phosphor-icons/react';
 import { MODEL_PROVIDERS, type ModelProviderName } from '@panoptes/core';
-import { type FormEvent, type ReactNode, useEffect, useId, useState } from 'react';
+import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react';
 import { z } from 'zod';
-import { pageOf } from '../api.js';
+import { errorCodeOf, pageOf } from '../api.js';
 import { label } from '../enums.js';
 import { formatTime, shortId } from '../format.js';
 import { useLoad } from '../load.js';
@@ -32,9 +39,11 @@ import { KpiStrip, StatusPill, type Tone, formatCapMicros, formatMicros } from '
 import {
   LLM_PROVIDER_META,
   PARITY_V2_CAPABILITIES,
+  isCapabilityNotWired,
   modelsProviderKeyClearResultSchema,
   modelsProviderKeySetResultSchema,
   modelsProviderSelectResultSchema,
+  modelsProviderTestResultSchema,
   modelsProvidersListSchema,
   validateOllamaEndpoint,
 } from './parity-v2-api.js';
@@ -316,6 +325,12 @@ export function ModelsScreen(): ReactNode {
   const [draftZdr, setDraftZdr] = useState(true);
   const [keyValidationError, setKeyValidationError] = useState('');
   const [removeKeyOpen, setRemoveKeyOpen] = useState(false);
+  const [testOutcome, setTestOutcome] = useState<{
+    provider: ModelProviderName;
+    ready: boolean;
+    message: string;
+  } | null>(null);
+  const hydratedProviderRef = useRef(false);
 
   const keyInputId = useId();
   const endpointInputId = useId();
@@ -324,21 +339,30 @@ export function ModelsScreen(): ReactNode {
   const filterProfId = useId();
   const filterStateId = useId();
   const keyAction = useAction();
+  const testKeyAction = useAction();
   const removeKeyAction = useAction();
   const providerSwitchAction = useAction();
   const saveAction = useAction();
 
   const bundle = useLoad(async () => {
-    const [settings, status, usage, invStatus, providersList] = await Promise.all([
+    const [settings, status, usage, invStatus, providersProbe] = await Promise.all([
       api.call('models.settings_get', {}, settingsSchema),
       api.call('models.status_get', {}, statusSchema),
       api.call('models.usage_summary', {}, usageSummarySchema),
       api.call('investigator.status', {}, investigatorStatusSchema),
       api
         .call(PARITY_V2_CAPABILITIES.modelsProvidersList, {}, modelsProvidersListSchema)
-        .catch(() => null),
+        .then((data) => ({ data, error: null as string | null }))
+        .catch((err) => ({ data: null, error: errorCodeOf(err) })),
     ]);
-    return { settings, status, usage, invStatus, providersList };
+    return {
+      settings,
+      status,
+      usage,
+      invStatus,
+      providersList: providersProbe.data,
+      providersListError: providersProbe.error,
+    };
   }, account.id);
 
   useEffect(() => {
@@ -350,6 +374,27 @@ export function ModelsScreen(): ReactNode {
     setDraftProfiles({ ...s.profiles });
     setValidationError('');
   }, [bundle.data?.settings]);
+
+  useEffect(() => {
+    const loaded = bundle.data;
+    if (!loaded) return;
+    const loadedActive: ModelProviderName =
+      loaded.providersList?.active_provider ??
+      loaded.settings.active_provider ??
+      loaded.status.active_provider ??
+      'openrouter';
+    const targetProvider = hydratedProviderRef.current ? selectedProvider : loadedActive;
+    if (!hydratedProviderRef.current) {
+      hydratedProviderRef.current = true;
+      setSelectedProvider(loadedActive);
+    }
+    const row = loaded.providersList?.providers.find((entry) => entry.provider === targetProvider);
+    const entry = loaded.status.providers?.[targetProvider];
+    const endpoint = row?.endpoint_url?.text ?? entry?.endpoint_url ?? null;
+    if (endpoint) setDraftEndpoint(endpoint);
+    else if (targetProvider === 'ollama') setDraftEndpoint('http://127.0.0.1:11434');
+    setDraftZdr(row?.zdr_enforced ?? entry?.zdr_enforced ?? true);
+  }, [bundle.data, selectedProvider]);
 
   const cursor = cursors.at(-1);
   const ledgerQuery = {
@@ -368,6 +413,9 @@ export function ModelsScreen(): ReactNode {
   const usage = bundle.data?.usage ?? null;
   const invStatus = bundle.data?.invStatus ?? null;
   const providersList = bundle.data?.providersList ?? null;
+  const providersListError = bundle.data?.providersListError ?? null;
+  const providersListLoadFailed =
+    providersListError !== null && !isCapabilityNotWired(providersListError);
   const providerRows = new Map(
     (providersList?.providers ?? []).map((entry) => [entry.provider, entry] as const)
   );
@@ -410,18 +458,54 @@ export function ModelsScreen(): ReactNode {
   const monthPct = monthCap > 0 ? Math.min(100, Math.round((monthUsed / monthCap) * 100)) : 0;
   const dayUsed = usage ? usage.day.spent_micros : 0;
   const providerKeyTone = keyCheckTone(status);
+  const selectedProviderTone: Tone =
+    selectedProvider === activeProvider
+      ? providerKeyTone === 'stop'
+        ? 'stop'
+        : selectedKeyPresent || !providerMeta.requiresKey
+          ? 'go'
+          : 'warn'
+      : selectedKeyPresent || !providerMeta.requiresKey
+        ? 'go'
+        : 'warn';
 
   function selectProviderTab(next: ModelProviderName): void {
     setSelectedProvider(next);
     setDraftKey('');
     setKeyValidationError('');
+    setTestOutcome(null);
     keyAction.reset();
+    testKeyAction.reset();
     const row = providerRows.get(next);
     const entry = status?.providers?.[next];
     const endpoint = row?.endpoint_url?.text ?? entry?.endpoint_url ?? null;
     if (endpoint) setDraftEndpoint(endpoint);
     else if (next === 'ollama') setDraftEndpoint('http://127.0.0.1:11434');
     setDraftZdr(row?.zdr_enforced ?? entry?.zdr_enforced ?? true);
+  }
+
+  function testProviderConnection(): void {
+    setKeyValidationError('');
+    setTestOutcome(null);
+    if (providersList === null) {
+      setKeyValidationError(
+        `Multi-provider verification is unavailable for ${providerMeta.name}. Refresh the page and try again.`
+      );
+      return;
+    }
+    testKeyAction.run(async () => {
+      const res = await api.call(
+        PARITY_V2_CAPABILITIES.modelsProviderTest,
+        { provider: selectedProvider },
+        modelsProviderTestResultSchema
+      );
+      const message = res.ready
+        ? `${providerMeta.name} check passed (${label(res.key_source)}, ZDR ${res.zdr_enforced ? 'enforced' : 'off'}).`
+        : `${providerMeta.name} check returned ${label(res.check)}.`;
+      setTestOutcome({ provider: selectedProvider, ready: res.ready, message });
+      bundle.reload();
+      return message;
+    });
   }
 
   function switchActiveProvider(provider: ModelProviderName): void {
@@ -457,6 +541,12 @@ export function ModelsScreen(): ReactNode {
       endpointUrl = endpointResult.url;
     }
     const rotating = selectedKeyMasked !== null && selectedKeyMasked !== undefined;
+    if (providersList === null && selectedProvider !== 'openrouter') {
+      setKeyValidationError(
+        `Could not load multi-provider configuration for ${providerMeta.name}. Refresh the page before saving credentials.`
+      );
+      return;
+    }
     keyAction.run(async () => {
       const saved =
         providersList !== null
@@ -474,6 +564,7 @@ export function ModelsScreen(): ReactNode {
             )
           : await api.call('models.key_set', { api_key: keyResult.key }, keySetSchema);
       setDraftKey('');
+      setTestOutcome(null);
       bundle.reload();
       refreshSpendMeter();
       const masked = saved.key_masked ?? 'configured';
@@ -494,6 +585,13 @@ export function ModelsScreen(): ReactNode {
 
   function confirmRemoveKey(): void {
     setKeyValidationError('');
+    if (providersList === null && selectedProvider !== 'openrouter') {
+      setKeyValidationError(
+        `Could not load multi-provider configuration for ${providerMeta.name}. Refresh the page before removing credentials.`
+      );
+      setRemoveKeyOpen(false);
+      return;
+    }
     removeKeyAction.run(async () => {
       const cleared =
         providersList !== null
@@ -667,12 +765,16 @@ export function ModelsScreen(): ReactNode {
               Multi-LLM provider &amp; encrypted key vault
             </h2>
             {selectedKeySource === 'ui_encrypted' ? (
-              <StatusPill tone={providerKeyTone === 'stop' ? 'stop' : 'go'} dot>
+              <StatusPill tone={selectedProviderTone === 'stop' ? 'stop' : 'go'} dot>
                 Configured via UI: {selectedKeyMasked ?? providerMeta.keyPlaceholder}
               </StatusPill>
             ) : selectedKeySource === 'secret_file' ? (
-              <StatusPill tone={providerKeyTone === 'stop' ? 'stop' : 'go'} dot>
+              <StatusPill tone={selectedProviderTone === 'stop' ? 'stop' : 'go'} dot>
                 Mounted secret file
+              </StatusPill>
+            ) : selectedProvider === 'ollama' ? (
+              <StatusPill tone={selectedProviderTone} dot>
+                Local endpoint ready
               </StatusPill>
             ) : (
               <StatusPill tone="warn" dot>
@@ -680,6 +782,15 @@ export function ModelsScreen(): ReactNode {
               </StatusPill>
             )}
           </div>
+
+          {providersListLoadFailed ? (
+            <ErrorNotice
+              code={providersListError}
+              surface="page"
+              capability={PARITY_V2_CAPABILITIES.modelsProvidersList}
+              analytics={analytics}
+            />
+          ) : null}
 
           <div className="llm-provider-grid" role="group" aria-label="Select LLM provider">
             {MODEL_PROVIDERS.map((id) => {
@@ -875,7 +986,7 @@ export function ModelsScreen(): ReactNode {
                 <div className="flex flex-wrap items-center gap-2">
                   <Button
                     type="submit"
-                    variant="primary"
+                    variant="secondary"
                     busy={keyAction.busy}
                     busyLabel="Saving key..."
                     disabled={
@@ -886,6 +997,19 @@ export function ModelsScreen(): ReactNode {
                     <Check size={16} aria-hidden="true" />
                     Save key
                   </Button>
+                  {providersList !== null ? (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      busy={testKeyAction.busy}
+                      busyLabel="Testing..."
+                      disabled={keyAction.busy || testKeyAction.busy}
+                      onClick={testProviderConnection}
+                    >
+                      <PlugsConnected size={16} aria-hidden="true" />
+                      Test connection
+                    </Button>
+                  ) : null}
                   {selectedKeyMasked !== null || selectedKeySource === 'ui_encrypted' ? (
                     <Button
                       type="button"
@@ -916,7 +1040,16 @@ export function ModelsScreen(): ReactNode {
                   {keyValidationError}
                 </p>
               ) : null}
+              {testOutcome && testOutcome.provider === selectedProvider ? (
+                <p
+                  role={testOutcome.ready ? 'status' : 'alert'}
+                  className={testOutcome.ready ? 'text-sm text-success' : 'text-sm text-danger'}
+                >
+                  {testOutcome.message}
+                </p>
+              ) : null}
               {keyAction.feedback}
+              {testOutcome === null ? testKeyAction.feedback : null}
             </form>
           ) : (
             <p className="text-xs text-muted">

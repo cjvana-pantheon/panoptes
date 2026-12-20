@@ -265,7 +265,7 @@ function SettingsRecovery({
     <>
       <div className="usage-recovery w-full text-sm">
         {busy ? (
-          <p role="status">Checking saved settings…</p>
+          <p role="status">Checking saved settings...</p>
         ) : (
           <ErrorNotice
             code={error || 'internal'}
@@ -277,17 +277,17 @@ function SettingsRecovery({
                 {current ? (
                   <>
                     <strong>
-                      Saved settings · {current.enabled ? 'Drafts enabled' : 'Drafts paused'}
+                      Saved settings &middot; {current.enabled ? 'Drafts enabled' : 'Drafts paused'}
                     </strong>
                     {current.attempt_limit} {current.attempt_limit === 1 ? 'attempt' : 'attempts'}{' '}
-                    per 24 hours. Reserve {current.reserve_percent}%. The save reply didn’t arrive.{' '}
+                    per 24 hours. Reserve {current.reserve_percent}%. The save reply did not arrive.{' '}
                     {current.pending ? 'An active draft may still finish. ' : null}
                   </>
                 ) : (
-                  <strong>{failure || 'The desk couldn’t confirm your change.'}</strong>
+                  <strong>{failure || 'The desk could not confirm your change.'}</strong>
                 )}
                 {recovery.kind === 'pair'
-                  ? 'Restart pairing on your computer if it didn’t connect. '
+                  ? 'Restart pairing on your computer if it did not connect. '
                   : null}
                 Choose <b>Check connection</b> before making another change.
               </>
@@ -445,7 +445,9 @@ export function PersonalUsage(): ReactNode {
             saved={limits.data}
             error={checkingProfile ? null : limits.error}
             failure={
-              checkingProfile ? manual.failure || 'The desk could not check Codex. Try again.' : ''
+              checkingProfile
+                ? manual.failure || 'The desk could not check your draft connection. Try again.'
+                : ''
             }
             busy={manual.busy || limits.loading}
           />
@@ -493,7 +495,9 @@ export function PersonalUsage(): ReactNode {
     <section {...frame}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         {heading}
-        {!pairing && plan.value && (!expanded || !separate) ? <Manage /> : null}
+        {!pairing && plan.value?.available && plan.value?.direct && (!expanded || !separate) ? (
+          <Manage />
+        ) : null}
         {usage && !needsAction ? (
           <Button
             aria-expanded={expanded}
@@ -525,8 +529,8 @@ export function PersonalUsage(): ReactNode {
             internalMessage={
               missingLimits ? (
                 <>
-                  <strong>{status || 'The desk couldn’t load your usage limits.'}</strong>{' '}
-                  {status ? 'The latest values aren’t visible yet. ' : null}
+                  <strong>{status || 'The desk could not load your usage limits.'}</strong>{' '}
+                  {status ? 'The latest values are not visible yet. ' : null}
                   Choose <b>Check connection</b> to reload your limits.
                 </>
               ) : undefined
@@ -539,7 +543,7 @@ export function PersonalUsage(): ReactNode {
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <span className="font-semibold">
               {!plan.value
-                ? 'Checking connection…'
+                ? 'Checking connection...'
                 : usage.linked
                   ? plan.value.direct
                     ? 'ChatGPT plan'
@@ -818,6 +822,9 @@ function UsageForm({
             min="1"
             max="100"
             value={attempts}
+            aria-invalid={
+              !Number.isInteger(Number(attempts)) || Number(attempts) < 1 || Number(attempts) > 100
+            }
             onChange={(e) => setAttempts(e.target.value)}
           />
         </Field>
@@ -834,6 +841,9 @@ function UsageForm({
             max="95"
             disabled={syncing || busy !== null}
             value={reserve}
+            aria-invalid={
+              !Number.isInteger(Number(reserve)) || Number(reserve) < 0 || Number(reserve) > 95
+            }
             onChange={(e) => setReserve(e.target.value)}
           />
         </Field>
@@ -1011,8 +1021,15 @@ function UsageForm({
                       maxLength={128}
                       placeholder={selectedProviderMeta.modelPlaceholder}
                       value={draftModel}
+                      aria-invalid={!modelValid}
                       onChange={(e) => setDraftModel(e.target.value)}
                     />
+                    {!modelValid ? (
+                      <p role="alert" className="text-xs text-danger">
+                        Invalid model identifier. The --model flag is omitted from the command below
+                        until corrected.
+                      </p>
+                    ) : null}
                   </Field>
                 ) : null}
               </div>
@@ -1088,7 +1105,7 @@ function UsageForm({
           </Button>
           <Button
             busy={busy === 'disconnect'}
-            variant="primary"
+            variant="danger"
             onClick={() => void change('disconnect')}
           >
             Confirm disconnect

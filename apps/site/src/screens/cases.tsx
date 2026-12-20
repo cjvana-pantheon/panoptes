@@ -238,7 +238,7 @@ function CaseList(): ReactNode {
                     </DataCell>
                     <DataCell label="Latest alert" className="incident-date">
                       <time dateTime={item.last_alert_at}>{formatTime(item.last_alert_at)}</time>
-                      <small>Case age · {ageOf(item.opened_at)}</small>
+                      <small>Case age &middot; {ageOf(item.opened_at)}</small>
                     </DataCell>
                   </tr>
                 ))
@@ -410,7 +410,7 @@ function CaseBody({
                     </p>
                   )}
                   <p className="case-window">
-                    {alert.event_count} {alert.event_count === 1 ? 'event' : 'events'} ·{' '}
+                    {alert.event_count} {alert.event_count === 1 ? 'event' : 'events'} &middot;{' '}
                     {formatWindow(alert.first_event_at, alert.last_event_at)}
                   </p>
                   <details>
@@ -452,7 +452,7 @@ function CaseBody({
                           : `joined ${formatTime(context.account_created_at)}`,
                       ]
                         .filter((part) => part !== undefined)
-                        .join(' · ')}
+                        .join(' \u00b7 ')}
                     </p>
                   )}
                 </div>

@@ -166,7 +166,8 @@ export function WorkspaceMap({
           Component map
         </span>
         <span>
-          {plural(items.length, 'workspace')} · {plural(services.size, 'service')} on this page
+          {plural(items.length, 'workspace')} &middot; {plural(services.size, 'service')} on this
+          page
         </span>
       </div>
       <div className="map-canvas">
@@ -226,7 +227,7 @@ export function WorkspaceMap({
                     <small>
                       <GitBranch size={16} aria-hidden="true" />
                       <span>
-                        {inventory.branch.text} ·{' '}
+                        {inventory.branch.text} &middot;{' '}
                         <code title={inventory.commit_sha}>
                           {shortCommit(inventory.commit_sha)}
                         </code>
@@ -242,7 +243,7 @@ export function WorkspaceMap({
                         </span>
                         <small className={service.active ? '' : 'attention'}>
                           {service.owner.text}
-                          {!service.active ? ' · Inactive owner' : ''}
+                          {!service.active ? <> &middot; Inactive owner</> : null}
                         </small>
                         <small data-impact={service.criticality}>
                           Impact &middot; {service.criticality[0]?.toUpperCase()}
@@ -263,7 +264,7 @@ export function WorkspaceMap({
                     <Button
                       variant="secondary"
                       onClick={() => open(inventory.id)}
-                      title={inventory.channel.text + ' · ' + formatTime(inventory.received_at)}
+                      title={inventory.channel.text + ' / ' + formatTime(inventory.received_at)}
                     >
                       Latest inventory <ArrowUpRight size={16} aria-hidden="true" />
                       <span className="sr-only">

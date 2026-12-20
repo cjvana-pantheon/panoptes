@@ -177,7 +177,7 @@ test('Cloud & K8s posture (/cloud-posture) and PQC readiness (/pqc) work end-to-
   await page.keyboard.press('Control+k');
   const palette = page.getByRole('dialog', { name: 'Find a page' });
   await expect(palette).toBeVisible();
-  await expect(palette.getByRole('listbox', { name: 'Quick actions' })).toBeVisible();
+  await expect(palette.getByRole('listbox', { name: 'Quick actions and pages' })).toBeVisible();
   await expectNoAxeViolations(page, 'command-palette-v2-open');
   await page.keyboard.press('Escape');
   await expect(palette).toBeHidden();
@@ -401,12 +401,17 @@ test('Upgraded Alert Sinks (/providers), Multi-LLM (/models), 7-Framework Scorec
   await expectNoAxeViolations(page, 'controls-seven-frameworks');
   await fits(page);
 
-  // 4. /repositories: SBOM snapshots list and 10-engine scanner status render cleanly.
+  // 4. /repositories: SBOM snapshots list and 14-engine scanner status (9 external + 5 native) render cleanly.
   await page.goto(desk.origin + '/repositories');
   await expect(heading(page, 'Repositories & scans')).toBeVisible();
-  await button(page, 'Scanner engines (10)').click();
+  await button(page, 'Scanner engines (14)').click();
   await expect(page.getByText('OpenGrep').first()).toBeVisible();
   await expect(page.getByText('Kingfisher').first()).toBeVisible();
+  await expect(page.getByText('Agent Guard').first()).toBeVisible();
+  await expect(page.getByText('Intent Drift').first()).toBeVisible();
+  await expect(page.getByText('Auth Parity').first()).toBeVisible();
+  await expect(page.getByText('Attack Delta').first()).toBeVisible();
+  await expect(page.getByText('HNDL-PQC Analyzer').first()).toBeVisible();
   await button(page, 'SBOM & CBOM').click();
   await expect(page.getByText('syft').first()).toBeVisible();
   await expect(page.getByText('28').first()).toBeVisible();
