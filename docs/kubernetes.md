@@ -76,6 +76,41 @@ kubectl -n panoptes create secret generic panoptes-db \
   --from-literal=PANOPTES_APP_DATABASE_URL="postgresql://panoptes_app:${APP_PW}@db.example.internal:5432/panoptes?sslmode=require"
 ```
 
+#### CloudNativePG (CNPG) quickstart
+
+For Kubernetes clusters running [CloudNativePG](https://cloudnative-pg.io/documentation/current/), create a PostgreSQL 17 `Cluster` with `enableSuperuserAccess: true` (see the [CNPG Cluster documentation](https://cloudnative-pg.io/documentation/current/cluster_conf/)) so Panoptes migrations can provision `panoptes_app` and `citext`:
+
+```yaml
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: panoptes-pg
+  namespace: panoptes
+spec:
+  instances: 1
+  imageName: ghcr.io/cloudnative-pg/postgresql:17
+  enableSuperuserAccess: true
+  bootstrap:
+    initdb:
+      database: panoptes
+  storage:
+    size: 20Gi
+```
+
+Always point `DATABASE_URL` and `PANOPTES_APP_DATABASE_URL` at the cluster-internal read-write Service DNS (`panoptes-pg-rw.panoptes.svc.cluster.local:5432`) rather than a LoadBalancer external IP (pod-to-LoadBalancer hairpin NAT and `externalTrafficPolicy: Local` frequently drop connections on k3s/MetalLB). Build `panoptes-db` from `<cluster>-superuser`:
+
+```sh
+SUPER_PW="$(kubectl -n panoptes get secret panoptes-pg-superuser -o jsonpath='{.data.password}' | base64 -d)"
+APP_PW="$(openssl rand -hex 24)"
+
+kubectl -n panoptes create secret generic panoptes-db \
+  --from-literal=DATABASE_URL="postgresql://postgres:${SUPER_PW}@panoptes-pg-rw.panoptes.svc.cluster.local:5432/panoptes?sslmode=no-verify" \
+  --from-literal=PANOPTES_APP_DB_PASSWORD="$APP_PW" \
+  --from-literal=PANOPTES_APP_DATABASE_URL="postgresql://panoptes_app:${APP_PW}@panoptes-pg-rw.panoptes.svc.cluster.local:5432/panoptes?sslmode=no-verify"
+```
+
+Match CNPG pods in `values.yaml` with `networkPolicy.databasePodSelector: { cnpg.io/cluster: panoptes-pg }` (and `databaseNamespaceSelector` if CNPG runs in another namespace). To enforce full CA verification (`?sslmode=verify-full`), mount `<cluster>-ca` (`ca.crt`) and set `NODE_EXTRA_CA_CERTS`.
+
 Optional mounted secret files (all mounted read-only with mode `0440` for Kubernetes Secret volumes, or `0400` owner-only; never world-readable):
 
 - `secrets.modelKeyEncryptionExistingSecret`: 32-byte encryption key file (`PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE`) for the AES-256-GCM model provider vault.
@@ -213,6 +248,7 @@ Both `job-migrate` and `deployment-api` emit secret-safe diagnostic codes and re
 | `serviceaccount "panoptes" not found` on `helm install` | Installing chart `<= 1.1.0` where `job-migrate` referenced the non-hook release ServiceAccount.                 | Upgrade to chart `>= 1.1.2`, which emits an ephemeral `<fullname>-migrate` hook ServiceAccount (weight `-10`) before `job-migrate` (weight `-5`).                         |
 | `CrashLoopBackOff` or `/healthz` HTTP `403`             | Running image `v1.1.0` (which rejected container-bridge kubelet peers on `/healthz`) or curling via Ingress.    | Use image `>= v1.1.2` (chart default), verify probe `Host: 127.0.0.1:58080`, and test `/healthz` via `kubectl port-forward` with `-H "Host: 127.0.0.1:58080"`.            |
 | `job-migrate` fails with password, `42501`, or TLS code | Base64 password chars, non-superuser CloudNativePG `-app` DSN, or self-signed Postgres CA.                      | Generate passwords with `openssl rand -hex 24`, use `<cluster>-superuser` for `DATABASE_URL`, and configure `NODE_EXTRA_CA_CERTS` or `sslmode` per Path B.                |
+| Database timeout/refused via LoadBalancer URI           | Hairpin NAT (`externalTrafficPolicy: Local`) on k3s/MetalLB or NetworkPolicy pod/CIDR mismatch on LB IP.        | Point `DATABASE_URL` and `PANOPTES_APP_DATABASE_URL` at cluster-internal Service DNS (`<svc>.<ns>.svc.cluster.local:5432`) and match pods with `databasePodSelector`.     |
 | `504 Gateway Timeout` through Ingress or LoadBalancer   | Default-deny `NetworkPolicy` blocks the Ingress controller namespace or external LB traffic.                    | Set `networkPolicy.ingressControllerNamespaceSelector`, `networkPolicy.ingressFrom`, or `service.type=LoadBalancer`; verify with temporary `networkPolicy.enabled=false`. |
 | `ENOTFOUND` or `EAI_AGAIN` DNS lookup failures          | Non-root CoreDNS listening on port `5353` (GKE Autopilot, Talos, hardened k3s, OpenShift, Cilium).              | Upgrade to chart `>= 1.1.2`, which allows UDP and TCP `5353` alongside `53` in `-dns-and-db`.                                                                             |
 | Browser sign-in loop over `kubectl port-forward`        | `config.publicUrl` starts with `https://`, so session cookies set `Secure` and browsers drop them on `http://`. | Access Panoptes through HTTPS Ingress matching `config.publicUrl`, or set `config.publicUrl=http://127.0.0.1:58080` while evaluating over local `port-forward`.           |
