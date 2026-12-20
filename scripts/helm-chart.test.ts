@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,6 +20,7 @@ const EXPECTED_TEMPLATES = [
   'job-migrate.yaml',
   'networkpolicy.yaml',
   'pdb.yaml',
+  'postgresql.yaml',
   'service.yaml',
   'serviceaccount.yaml',
 ];
@@ -38,6 +39,19 @@ function isHelmAvailable(): boolean {
   } catch {
     return false;
   }
+}
+
+function renderHelm(args: string[]): Record<string, unknown>[] {
+  const rendered = execFileSync('helm', ['template', 'panoptes', chartDir, ...args], {
+    encoding: 'utf8',
+    timeout: 20_000,
+  });
+  return parseAllDocuments(rendered)
+    .map((doc) => {
+      expect(doc.errors).toEqual([]);
+      return doc.toJS() as Record<string, unknown> | null;
+    })
+    .filter((doc): doc is Record<string, unknown> => doc !== null);
 }
 
 function collectChartFiles(dir: string, prefix = ''): string[] {
@@ -63,8 +77,8 @@ describe('Panoptes Kubernetes Helm chart', () => {
       apiVersion: z.literal('v2'),
       name: z.literal('panoptes'),
       type: z.literal('application'),
-      version: z.literal('1.1.0'),
-      appVersion: z.literal('1.1.0'),
+      version: z.literal('1.1.2'),
+      appVersion: z.literal('1.1.2'),
       kubeVersion: z.string().min(1),
       home: z.literal('https://github.com/eventools-io/panoptes'),
       sources: z.array(z.literal('https://github.com/eventools-io/panoptes')).min(1),
@@ -101,7 +115,25 @@ describe('Panoptes Kubernetes Helm chart', () => {
       }),
       image: z.object({
         repository: z.literal('ghcr.io/eventools-io/panoptes/desk'),
-        tag: z.literal('v1.1.0'),
+        tag: z.literal(''),
+      }),
+      postgresql: z.object({
+        enabled: z.literal(false),
+        image: z.object({
+          repository: z.literal('postgres'),
+          tag: z.literal('17'),
+          digest: z.string().regex(/^sha256:[0-9a-f]{64}$/),
+        }),
+        database: z.literal('panoptes'),
+        username: z.literal('postgres'),
+        existingSecret: z.literal(''),
+        postgresPasswordKey: z.literal('POSTGRES_PASSWORD'),
+        appDbPasswordKey: z.literal('PANOPTES_APP_DB_PASSWORD'),
+        migrateWaitSeconds: z.number().int().min(10).max(300),
+        persistence: z.object({
+          enabled: z.literal(true),
+          size: z.string().min(1),
+        }),
       }),
       database: z.object({
         existingSecret: z.literal(''),
@@ -131,7 +163,7 @@ describe('Panoptes Kubernetes Helm chart', () => {
         enabled: z.literal(true),
         image: z.object({
           repository: z.literal('ghcr.io/eventools-io/panoptes/scanner'),
-          tag: z.literal('v1.1.0'),
+          tag: z.literal(''),
         }),
         engines: z.record(z.string(), z.literal(false)),
         allowlists: z.object({
@@ -150,6 +182,7 @@ describe('Panoptes Kubernetes Helm chart', () => {
       }),
       migrate: z.object({
         enabled: z.literal(true),
+        waitSeconds: z.number().int().min(0).max(300),
         resources: z.object({
           requests: z.object({ cpu: z.string().min(1), memory: z.string().min(1) }),
           limits: z.object({ cpu: z.string().min(1), memory: z.string().min(1) }),
@@ -157,6 +190,8 @@ describe('Panoptes Kubernetes Helm chart', () => {
       }),
       networkPolicy: z.object({
         enabled: z.literal(true),
+        ingressFrom: z.array(z.unknown()).max(0),
+        allowExternalIngress: z.literal(false),
         allowExternalHttpsEgress: z.object({
           api: z.literal(false),
           worker: z.literal(false),
@@ -215,6 +250,7 @@ describe('Panoptes Kubernetes Helm chart', () => {
     }
 
     const api = readChart('templates/deployment-api.yaml');
+    expect(api).toContain('include "panoptes.validateValues"');
     expect(api).toContain('livenessProbe:');
     expect(api).toContain('readinessProbe:');
     expect(api).toContain('startupProbe:');
@@ -261,8 +297,23 @@ describe('Panoptes Kubernetes Helm chart', () => {
     }
 
     const migrate = readChart('templates/job-migrate.yaml');
+    expect(migrate).toContain('kind: ServiceAccount');
     expect(migrate).toContain('"helm.sh/hook": pre-install,pre-upgrade');
+    expect(migrate).toContain('"helm.sh/hook-weight": "-10"');
+    expect(migrate).toContain('include "panoptes.migrateServiceAccountName"');
+    expect(migrate).toContain('PANOPTES_MIGRATE_WAIT_SECONDS');
     expect(migrate).toContain('/opt/desk/api/bin/migrate-main.js');
+
+    const pg = readChart('templates/postgresql.yaml');
+    expect(pg).toContain('kind: StatefulSet');
+    expect(pg).toContain('runAsUser: 999');
+    expect(pg).toContain('readOnlyRootFilesystem: true');
+    expect(pg).toContain('allowPrivilegeEscalation: false');
+    expect(pg).toContain('PGDATA');
+    expect(pg).toContain('/var/lib/postgresql/data/pgdata');
+    expect(pg).toContain('pg_isready');
+    expect(pg).toContain('volumeClaimTemplates:');
+    expect(pg).toContain('automountServiceAccountToken: false');
 
     const service = readChart('templates/service.yaml');
     expect(service).toContain('-mcp');
@@ -271,14 +322,23 @@ describe('Panoptes Kubernetes Helm chart', () => {
     const netpol = readChart('templates/networkpolicy.yaml');
     const helpers = readChart('templates/_helpers.tpl');
     expect(netpol).toContain('-default-deny');
+    expect(netpol).toContain('port: 5353');
+    expect(netpol).toContain('-postgresql-ingress');
     expect(netpol).toContain('-api-https-egress');
     expect(netpol).toContain('include "panoptes.apiNeedsExternalHttpsEgress"');
     expect(netpol).toContain('include "panoptes.externalHttpsEgressRules"');
+    expect(helpers).toContain('panoptes.migrateServiceAccountName');
+    expect(helpers).toContain('panoptes.validateValues');
     expect(helpers).toContain('169.254.0.0/16');
     expect(helpers).toContain('100.64.0.0/10');
     expect(helpers).toContain('::/0');
     expect(helpers).toContain('fc00::/7');
     expect(helpers).toContain('fe80::/10');
+
+    const notes = readChart('templates/NOTES.txt');
+    expect(notes).toContain('Host: 127.0.0.1:58080');
+    expect(notes).not.toMatch(/curl[^\n]*https:\/\/\{\{\s*\.host\s*\}\}\/healthz/);
+    expect(notes).toContain('networkPolicy.allowExternalHttpsEgress');
   });
 
   it('contains pure ASCII, zero plaintext secrets, and zero forbidden leak tokens', () => {
@@ -309,7 +369,7 @@ describe('Panoptes Kubernetes Helm chart', () => {
     }
   });
 
-  it('passes helm lint and helm template security inspection when helm is installed', () => {
+  it('passes helm lint and helm template security inspection across external DB, built-in PG, NetworkPolicy, and validation guards', () => {
     if (!isHelmAvailable()) {
       if (process.env.PANOPTES_TEST_HELM === '1') {
         throw new Error(
@@ -319,56 +379,53 @@ describe('Panoptes Kubernetes Helm chart', () => {
       return;
     }
 
+    const chartMeta = z
+      .object({ version: z.string(), appVersion: z.string() })
+      .parse(parse(readChart('Chart.yaml')));
+    const expectedDeskImage = `ghcr.io/eventools-io/panoptes/desk:v${chartMeta.appVersion}`;
+    const expectedScannerImage = `ghcr.io/eventools-io/panoptes/scanner:v${chartMeta.appVersion}`;
+
     const lintOut = execFileSync('helm', ['lint', chartDir], {
       encoding: 'utf8',
       timeout: 20_000,
     });
     expect(lintOut).toContain('0 chart(s) failed');
 
-    const rendered = execFileSync(
-      'helm',
-      [
-        'template',
-        'panoptes',
-        chartDir,
-        '--namespace',
-        'security-ops',
-        '--set',
-        'database.existingSecret=panoptes-db-secret',
-        '--set',
-        'service.mcp.enabled=true',
-        '--set',
-        'api.mcpPort.enabled=true',
-        '--set',
-        'ingress.enabled=true',
-        '--set',
-        'config.allowedHosts=desk.example.com',
-        '--set',
-        'config.oidc.enabled=true',
-        '--set',
-        'config.oidc.issuer=https://id.example.com/realms/secops',
-        '--set',
-        'config.oidc.clientId=panoptes-web',
-        '--set',
-        'config.oidc.allowedDomains=example.com',
-        '--set',
-        'config.oidc.clientSecretExistingSecret=panoptes-oidc-secret',
-        '--set',
-        'secrets.modelKeyEncryptionExistingSecret=panoptes-vault-key',
-        '--set',
-        'secrets.modelProviders.anthropic.existingSecret=panoptes-anthropic-key',
-        '--set',
-        'secrets.scannerGithubTokenExistingSecret=panoptes-gh-token',
-      ],
-      { encoding: 'utf8', timeout: 20_000 }
-    );
-
-    const docs = parseAllDocuments(rendered)
-      .map((doc) => {
-        expect(doc.errors).toEqual([]);
-        return doc.toJS() as Record<string, unknown> | null;
-      })
-      .filter((doc): doc is Record<string, unknown> => doc !== null);
+    // 1. External DB + OIDC + MCP + IRSA annotation + Ingress controller selector
+    const docs = renderHelm([
+      '--namespace',
+      'security-ops',
+      '--set',
+      'database.existingSecret=panoptes-db-secret',
+      '--set',
+      'serviceAccount.annotations.eks\\.amazonaws\\.com/role-arn=arn:aws:iam::123456789012:role/panoptes',
+      '--set',
+      'service.mcp.enabled=true',
+      '--set',
+      'api.mcpPort.enabled=true',
+      '--set',
+      'ingress.enabled=true',
+      '--set',
+      'networkPolicy.ingressControllerNamespaceSelector.kubernetes\\.io/metadata\\.name=ingress-nginx',
+      '--set',
+      'config.allowedHosts=desk.example.com',
+      '--set',
+      'config.oidc.enabled=true',
+      '--set',
+      'config.oidc.issuer=https://id.example.com/realms/secops',
+      '--set',
+      'config.oidc.clientId=panoptes-web',
+      '--set',
+      'config.oidc.allowedDomains=example.com',
+      '--set',
+      'config.oidc.clientSecretExistingSecret=panoptes-oidc-secret',
+      '--set',
+      'secrets.modelKeyEncryptionExistingSecret=panoptes-vault-key',
+      '--set',
+      'secrets.modelProviders.anthropic.existingSecret=panoptes-anthropic-key',
+      '--set',
+      'secrets.scannerGithubTokenExistingSecret=panoptes-gh-token',
+    ]);
 
     const kinds = docs.map((doc) => String(doc.kind));
     expect(kinds).toContain('ServiceAccount');
@@ -378,6 +435,69 @@ describe('Panoptes Kubernetes Helm chart', () => {
     expect(kinds).toContain('Ingress');
     expect(kinds).toContain('NetworkPolicy');
     expect(kinds).toContain('PodDisruptionBudget');
+    expect(kinds).not.toContain('StatefulSet');
+
+    // Verify ephemeral pre-install/pre-upgrade hook ServiceAccount prevents fresh-install SA race.
+    const serviceAccounts = docs.filter((doc) => doc.kind === 'ServiceAccount') as Array<{
+      metadata: { name: string; annotations?: Record<string, string> };
+      automountServiceAccountToken: boolean;
+    }>;
+    expect(serviceAccounts).toHaveLength(2);
+    const hookSa = serviceAccounts.find((sa) => sa.metadata.name === 'panoptes-migrate');
+    const releaseSa = serviceAccounts.find((sa) => sa.metadata.name === 'panoptes');
+    expect(hookSa).toBeDefined();
+    expect(releaseSa).toBeDefined();
+    expect(hookSa?.automountServiceAccountToken).toBe(false);
+    expect(hookSa?.metadata.annotations?.['helm.sh/hook']).toBe('pre-install,pre-upgrade');
+    expect(Number(hookSa?.metadata.annotations?.['helm.sh/hook-weight'])).toBe(-10);
+    expect(hookSa?.metadata.annotations?.['eks.amazonaws.com/role-arn']).toBe(
+      'arn:aws:iam::123456789012:role/panoptes'
+    );
+    expect(releaseSa?.metadata.annotations?.['helm.sh/hook']).toBeUndefined();
+    expect(releaseSa?.metadata.annotations?.['eks.amazonaws.com/role-arn']).toBe(
+      'arn:aws:iam::123456789012:role/panoptes'
+    );
+
+    const migrateJob = docs.find((doc) => doc.kind === 'Job') as {
+      metadata: { annotations?: Record<string, string> };
+      spec: {
+        template: { spec: { serviceAccountName: string; containers: Array<{ image: string }> } };
+      };
+    };
+    expect(migrateJob.metadata.annotations?.['helm.sh/hook']).toBe('pre-install,pre-upgrade');
+    expect(Number(migrateJob.metadata.annotations?.['helm.sh/hook-weight'])).toBeGreaterThan(
+      Number(hookSa?.metadata.annotations?.['helm.sh/hook-weight'])
+    );
+    expect(migrateJob.spec.template.spec.serviceAccountName).toBe('panoptes-migrate');
+    expect(migrateJob.spec.template.spec.containers[0]?.image).toBe(expectedDeskImage);
+
+    // Verify CoreDNS port 5353 (UDP + TCP) alongside 53 in dns-and-db policy.
+    const dnsPolicy = docs.find(
+      (doc) =>
+        doc.kind === 'NetworkPolicy' &&
+        String((doc.metadata as { name?: string })?.name).endsWith('-dns-and-db')
+    ) as { spec: { egress: Array<{ ports: Array<{ protocol: string; port: number }> }> } };
+    expect(dnsPolicy.spec.egress[0]?.ports).toEqual(
+      expect.arrayContaining([
+        { protocol: 'UDP', port: 53 },
+        { protocol: 'TCP', port: 53 },
+        { protocol: 'UDP', port: 5353 },
+        { protocol: 'TCP', port: 5353 },
+      ])
+    );
+
+    // Verify ingressControllerNamespaceSelector keeps same-namespace pods allowed alongside ingress controller.
+    const apiIngressPolicy = docs.find(
+      (doc) =>
+        doc.kind === 'NetworkPolicy' &&
+        String((doc.metadata as { name?: string })?.name).endsWith('-api-ingress')
+    ) as { spec: { ingress: Array<{ from?: Array<Record<string, unknown>> }> } };
+    expect(apiIngressPolicy.spec.ingress[0]?.from).toEqual(
+      expect.arrayContaining([
+        { podSelector: {} },
+        { namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'ingress-nginx' } } },
+      ])
+    );
 
     // Verify API HTTPS egress policy is automatically emitted for OIDC with CGNAT + IPv6 exclusions.
     const apiEgressPolicy = docs.find(
@@ -396,7 +516,7 @@ describe('Panoptes Kubernetes Helm chart', () => {
     expect(ipBlocks.find((b) => b.cidr === '0.0.0.0/0')?.except).toContain('100.64.0.0/10');
     expect(ipBlocks.find((b) => b.cidr === '::/0')?.except).toContain('fe80::/10');
 
-    // Verify API probes include Host: 127.0.0.1:58080, OIDC secret uses 0440 (288), and MCP port is wired.
+    // Verify API probes, rendered image tags matching Chart.appVersion, OIDC secret mode 0440 (288), and MCP port.
     const apiDeploy = docs.find(
       (doc) =>
         doc.kind === 'Deployment' &&
@@ -406,7 +526,9 @@ describe('Panoptes Kubernetes Helm chart', () => {
           spec: {
             template: {
               spec: {
+                serviceAccountName: string;
                 containers: Array<{
+                  image: string;
                   env: Array<{ name: string; value?: string }>;
                   livenessProbe: {
                     httpGet: { httpHeaders?: Array<{ name: string; value: string }> };
@@ -425,7 +547,9 @@ describe('Panoptes Kubernetes Helm chart', () => {
         }
       | undefined;
     expect(apiDeploy).toBeDefined();
+    expect(apiDeploy?.spec.template.spec.serviceAccountName).toBe('panoptes');
     const apiContainer = apiDeploy!.spec.template.spec.containers[0]!;
+    expect(apiContainer.image).toBe(expectedDeskImage);
     for (const probe of [
       apiContainer.livenessProbe,
       apiContainer.readinessProbe,
@@ -443,9 +567,15 @@ describe('Panoptes Kubernetes Helm chart', () => {
       if (vol.secret) expect(vol.secret.defaultMode).toBe(288);
     }
 
+    const scannerDeploy = docs.find(
+      (doc) =>
+        doc.kind === 'Deployment' &&
+        String((doc.metadata as { name?: string })?.name).endsWith('-scanner')
+    ) as { spec: { template: { spec: { containers: Array<{ image: string }> } } } };
+    expect(scannerDeploy.spec.template.spec.containers[0]?.image).toBe(expectedScannerImage);
+
     const workloads = docs.filter((doc) => doc.kind === 'Deployment' || doc.kind === 'Job');
     expect(workloads.length).toBe(4);
-
     for (const workload of workloads) {
       const spec = workload.spec as {
         template: {
@@ -495,5 +625,152 @@ describe('Panoptes Kubernetes Helm chart', () => {
         expect(container.securityContext.seccompProfile.type).toBe('RuntimeDefault');
       }
     }
+
+    // 2. Caller-managed ServiceAccount creates ZERO ServiceAccount resources.
+    const customSaDocs = renderHelm([
+      '--set',
+      'serviceAccount.create=false',
+      '--set',
+      'serviceAccount.name=preexisting-sa',
+    ]);
+    expect(customSaDocs.filter((d) => d.kind === 'ServiceAccount')).toHaveLength(0);
+    const customSaMigrate = customSaDocs.find((d) => d.kind === 'Job') as {
+      spec: { template: { spec: { serviceAccountName: string } } };
+    };
+    expect(customSaMigrate.spec.template.spec.serviceAccountName).toBe('preexisting-sa');
+
+    // 3. Built-in hardened PostgreSQL 17 install & upgrade lifecycle.
+    const pgInstallDocs = renderHelm(['--set', 'postgresql.enabled=true']);
+    expect(pgInstallDocs.filter((d) => d.kind === 'ServiceAccount')).toHaveLength(1);
+    const pgSts = pgInstallDocs.find((d) => d.kind === 'StatefulSet') as {
+      metadata: { name: string };
+      spec: {
+        volumeClaimTemplates: Array<{ metadata: { name: string } }>;
+        template: {
+          spec: {
+            automountServiceAccountToken: boolean;
+            securityContext: { runAsNonRoot: boolean; runAsUser: number };
+            containers: Array<{
+              image: string;
+              env: Array<{
+                name: string;
+                value?: string;
+                valueFrom?: { secretKeyRef: { name: string; key: string } };
+              }>;
+              securityContext: {
+                runAsNonRoot: boolean;
+                runAsUser: number;
+                readOnlyRootFilesystem: boolean;
+                allowPrivilegeEscalation: boolean;
+                capabilities: { drop: string[] };
+              };
+            }>;
+          };
+        };
+      };
+    };
+    expect(pgSts).toBeDefined();
+    expect(pgSts.metadata.name).toBe('panoptes-postgresql');
+    expect(pgSts.spec.volumeClaimTemplates[0]?.metadata.name).toBe('data');
+    expect(pgSts.spec.template.spec.automountServiceAccountToken).toBe(false);
+    expect(pgSts.spec.template.spec.securityContext.runAsNonRoot).toBe(true);
+    expect(pgSts.spec.template.spec.securityContext.runAsUser).toBe(999);
+    const pgContainer = pgSts.spec.template.spec.containers[0]!;
+    expect(pgContainer.image).toMatch(/^postgres:17@sha256:[0-9a-f]{64}$/);
+    expect(pgContainer.securityContext.readOnlyRootFilesystem).toBe(true);
+    expect(pgContainer.securityContext.allowPrivilegeEscalation).toBe(false);
+    expect(pgContainer.securityContext.capabilities.drop).toContain('ALL');
+    expect(pgContainer.env.find((e) => e.name === 'PGDATA')?.value).toBe(
+      '/var/lib/postgresql/data/pgdata'
+    );
+    const pgPwEnv = pgContainer.env.find((e) => e.name === 'POSTGRES_PASSWORD');
+    expect(pgPwEnv?.value).toBeUndefined();
+    expect(pgPwEnv?.valueFrom?.secretKeyRef).toEqual({
+      name: 'panoptes-postgresql',
+      key: 'POSTGRES_PASSWORD',
+    });
+
+    const pgService = pgInstallDocs.find(
+      (d) =>
+        d.kind === 'Service' && (d.metadata as { name?: string }).name === 'panoptes-postgresql'
+    );
+    expect(pgService).toBeDefined();
+    const pgNetpol = pgInstallDocs.find(
+      (d) =>
+        d.kind === 'NetworkPolicy' &&
+        (d.metadata as { name?: string }).name === 'panoptes-postgresql-ingress'
+    );
+    expect(pgNetpol).toBeDefined();
+
+    // On install with built-in PG, job-migrate must NOT be a pre-install hook and must wait for PG.
+    const pgInstallMigrate = pgInstallDocs.find((d) => d.kind === 'Job') as {
+      metadata: { annotations?: Record<string, string> };
+      spec: {
+        template: {
+          spec: {
+            serviceAccountName: string;
+            containers: Array<{ env: Array<{ name: string; value?: string }> }>;
+          };
+        };
+      };
+    };
+    expect(pgInstallMigrate.metadata.annotations?.['helm.sh/hook']).toBeUndefined();
+    expect(pgInstallMigrate.spec.template.spec.serviceAccountName).toBe('panoptes');
+    const pgMigEnv = pgInstallMigrate.spec.template.spec.containers[0]!.env;
+    expect(pgMigEnv.find((e) => e.name === 'PANOPTES_MIGRATE_WAIT_SECONDS')?.value).toBe('90');
+    const pwIdx = pgMigEnv.findIndex((e) => e.name === 'POSTGRES_PASSWORD');
+    const urlIdx = pgMigEnv.findIndex((e) => e.name === 'DATABASE_URL');
+    expect(pwIdx).toBeGreaterThanOrEqual(0);
+    expect(urlIdx).toBeGreaterThan(pwIdx);
+    expect(pgMigEnv[urlIdx]?.value).toBe(
+      'postgresql://postgres:$(POSTGRES_PASSWORD)@panoptes-postgresql:5432/panoptes'
+    );
+
+    // On upgrade with built-in PG, job-migrate runs as a pre-upgrade hook.
+    const pgUpgradeDocs = renderHelm(['--is-upgrade', '--set', 'postgresql.enabled=true']);
+    const pgUpgradeMigrate = pgUpgradeDocs.find((d) => d.kind === 'Job') as {
+      metadata: { annotations?: Record<string, string> };
+    };
+    expect(pgUpgradeMigrate.metadata.annotations?.['helm.sh/hook']).toBe('pre-upgrade');
+
+    // 4. LoadBalancer service automatically opens api.port ingress (omitting "from") while keeping MCP restricted.
+    const lbDocs = renderHelm([
+      '--set',
+      'service.type=LoadBalancer',
+      '--set',
+      'service.mcp.enabled=true',
+    ]);
+    const lbIngressPolicy = lbDocs.find(
+      (d) =>
+        d.kind === 'NetworkPolicy' &&
+        String((d.metadata as { name?: string })?.name).endsWith('-api-ingress')
+    ) as { spec: { ingress: Array<{ from?: unknown }> } };
+    expect(lbIngressPolicy.spec.ingress[0]?.from).toBeUndefined();
+    expect(lbIngressPolicy.spec.ingress[1]?.from).toEqual([{ podSelector: {} }]);
+
+    // 5. Fail-fast validation guards catch misconfigurations at helm template / install time.
+    const multiAccess = spawnSync(
+      'helm',
+      [
+        'template',
+        'panoptes',
+        chartDir,
+        '--set',
+        'config.access.enabled=true',
+        '--set',
+        'config.oidc.enabled=true',
+      ],
+      { encoding: 'utf8', timeout: 20_000 }
+    );
+    expect(multiAccess.status).not.toBe(0);
+    expect(multiAccess.stderr).toContain('Enable at most one access mode');
+
+    const mcpNoAccess = spawnSync(
+      'helm',
+      ['template', 'panoptes', chartDir, '--set', 'api.mcpPort.enabled=true'],
+      { encoding: 'utf8', timeout: 20_000 }
+    );
+    expect(mcpNoAccess.status).not.toBe(0);
+    expect(mcpNoAccess.stderr).toContain('api.mcpPort.enabled requires an active access mode');
   });
 });

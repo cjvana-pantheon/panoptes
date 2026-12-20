@@ -122,6 +122,7 @@ jobs:
           PANOPTES_SCANNER_DB_PASSWORD: panoptes_ci_scanner_password
           PANOPTES_DB_PORT: '55432'
           PANOPTES_DB_NAME: panoptes
+          PANOPTES_TEST_HELM: '1'
         run: pnpm test
 
   browser-e2e:

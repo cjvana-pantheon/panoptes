@@ -45,6 +45,24 @@ spec:
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
           env:
+            {{- if .Values.postgresql.enabled }}
+            - name: PANOPTES_APP_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "panoptes.postgresqlSecretName" . }}
+                  key: {{ .Values.postgresql.appDbPasswordKey }}
+            - name: PANOPTES_APP_DATABASE_URL
+              value: "postgresql://panoptes_app:$(PANOPTES_APP_DB_PASSWORD)@{{ include "panoptes.fullname" . }}-postgresql:5432/{{ .Values.postgresql.database }}"
+            {{- if .Values.database.includeScannerCredentials }}
+            - name: PANOPTES_SCANNER_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "panoptes.postgresqlSecretName" . }}
+                  key: {{ .Values.postgresql.scannerDbPasswordKey }}
+            - name: PANOPTES_SCANNER_DATABASE_URL
+              value: "postgresql://panoptes_scanner:$(PANOPTES_SCANNER_DB_PASSWORD)@{{ include "panoptes.fullname" . }}-postgresql:5432/{{ .Values.postgresql.database }}"
+            {{- end }}
+            {{- else }}
             - name: PANOPTES_APP_DATABASE_URL
               valueFrom:
                 secretKeyRef:
@@ -57,6 +75,7 @@ spec:
                   name: {{ include "panoptes.databaseSecretName" . }}
                   key: {{ .Values.database.scannerDatabaseUrlKey }}
                   optional: true
+            {{- end }}
             {{- end }}
             - name: PANOPTES_SCANNER_HEALTHCHECK
               value: "1"

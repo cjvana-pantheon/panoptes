@@ -49,11 +49,21 @@ spec:
                 name: {{ .Values.secrets.workerProvidersExistingSecret }}
           {{- end }}
           env:
+            {{- if .Values.postgresql.enabled }}
+            - name: PANOPTES_APP_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "panoptes.postgresqlSecretName" . }}
+                  key: {{ .Values.postgresql.appDbPasswordKey }}
+            - name: PANOPTES_APP_DATABASE_URL
+              value: "postgresql://panoptes_app:$(PANOPTES_APP_DB_PASSWORD)@{{ include "panoptes.fullname" . }}-postgresql:5432/{{ .Values.postgresql.database }}"
+            {{- else }}
             - name: PANOPTES_APP_DATABASE_URL
               valueFrom:
                 secretKeyRef:
                   name: {{ include "panoptes.databaseSecretName" . }}
                   key: {{ .Values.database.appDatabaseUrlKey }}
+            {{- end }}
             - name: PANOPTES_PUBLIC_URL
               value: {{ .Values.config.publicUrl | quote }}
             - name: PANOPTES_USAGE_ENABLED

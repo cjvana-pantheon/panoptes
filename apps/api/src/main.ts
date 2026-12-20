@@ -1,6 +1,7 @@
 import { posthogUsage } from '@panoptes/analytics/posthog';
 import { ensureDetectionRows, registry } from '@panoptes/capabilities';
 import { createDb } from '@panoptes/db';
+import { formatDiagnostic } from './error-tag.js';
 import { readConfig, startServer, type RunningServer } from './server.js';
 
 async function run() {
@@ -28,9 +29,10 @@ async function run() {
       clearTimeout(forced);
     }
   }
-  const fatal = () => {
+  const fatal = (error?: unknown) => {
+    const detail = error === undefined ? '' : ` (${formatDiagnostic(error)})`;
     process.stderr.write(
-      'Service interrupted. Check application configuration and database availability.\n'
+      `Service interrupted${detail}. Check application configuration and database availability.\n`
     );
     void shutdown(true);
   };
@@ -42,12 +44,14 @@ async function run() {
     process.stdout.write('Security desk is ready.\n');
     process.once('SIGTERM', () => void shutdown(false));
     process.once('SIGINT', () => void shutdown(false));
-  } catch {
-    fatal();
+  } catch (error) {
+    fatal(error);
   }
 }
 
-void run().catch(() => {
-  process.stderr.write('Could not start the API. Check the local configuration.\n');
+void run().catch((error: unknown) => {
+  process.stderr.write(
+    `Could not start the API (${formatDiagnostic(error)}). Check the local configuration.\n`
+  );
   process.exitCode = 1;
 });
