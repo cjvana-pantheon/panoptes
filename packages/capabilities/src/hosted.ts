@@ -1,5 +1,5 @@
 // Hosted configuration baseline and drift capabilities: declare expected
-// provider settings (such as Ops CSP headers or Supabase Auth posture) and read
+// provider settings (such as CSP headers or Supabase Auth posture) and read
 // the latest drift check recorded by the opt-in drift.hosted scanner engine.
 
 import { isIP } from 'node:net';
@@ -89,7 +89,7 @@ export const hostedBaselinesList = defineCapability({
   name: 'hosted.baselines_list',
   title: 'List hosted config baselines',
   description:
-    'Lists declarative hosted configuration baselines (Supabase Auth, Netlify headers including Ops CSP, Cloudflare Access, Stripe webhooks and GitHub branch protection) together with each baseline latest drift check result. Expected objects and observed drift details are returned as untrusted text.',
+    'Lists declarative hosted configuration baselines (Supabase Auth, Netlify headers and CSP, Cloudflare Access, Stripe webhooks and GitHub branch protection) together with each baseline latest drift check result. Expected objects and observed drift details are returned as untrusted text.',
   scope: 'read',
   write: false,
   repeatableRead: true,

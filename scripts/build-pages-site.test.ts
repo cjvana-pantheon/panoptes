@@ -69,6 +69,28 @@ describe('Panoptes GitHub Pages documentation portal builder', () => {
       expect(indexHtml).toContain('docs/kubernetes.html');
       expect(indexHtml).toContain('docs/github-action.html');
 
+      const expectedFlagshipGuides = [
+        'docs/access-gateways.html',
+        'docs/cli.html',
+        'docs/security-dogfooding.html',
+        'docs/agent-supply-chain-scanner.html',
+        'docs/intent-drift-scanner.html',
+        'docs/auth-parity-scanner.html',
+        'docs/attack-path-delta-scanner.html',
+        'docs/hndl-pqc-scanner.html',
+      ];
+      for (const guidePath of expectedFlagshipGuides) {
+        expect(indexHtml, `index.html links ${guidePath}`).toContain(`href="${guidePath}"`);
+        expect(result.pages, `result.pages includes ${guidePath}`).toContain(guidePath);
+        expect(existsSync(join(tmpOut, guidePath)), guidePath).toBe(true);
+      }
+
+      const overviewHtml = readFileSync(join(tmpOut, 'overview.html'), 'utf8');
+      expect(overviewHtml).toContain('What makes Panoptes different');
+      for (const guidePath of expectedFlagshipGuides) {
+        expect(overviewHtml, `overview.html rewrites ${guidePath}`).toContain(guidePath);
+      }
+
       for (const guide of PORTAL_GUIDES) {
         const htmlPath = join(tmpOut, guide.output);
         expect(existsSync(htmlPath), guide.output).toBe(true);

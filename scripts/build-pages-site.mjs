@@ -19,13 +19,16 @@ export const PORTAL_GUIDES = [
     output: 'overview.html',
     title: 'Overview',
     section: 'Start here',
-    summary: 'Capabilities at a glance, 5-minute GHCR quickstart, and strictly defensive scope.',
+    group: 'Start here and deployment',
+    summary:
+      'What makes Panoptes different, comparison matrix, 5-minute GHCR quickstart, and strictly defensive scope.',
   },
   {
     source: 'docs/README.md',
     output: 'docs/index.html',
     title: 'Operator handbook',
     section: 'Start here',
+    group: 'Start here and deployment',
     summary: 'Task-oriented index across intake, workspaces, incidents, and operations.',
   },
   {
@@ -33,47 +36,140 @@ export const PORTAL_GUIDES = [
     output: 'docs/setup.html',
     title: 'Setup and upgrades',
     section: 'Deployment',
+    group: 'Start here and deployment',
     summary:
       'Install, configure PostgreSQL 17, create the first administrator, and upgrade safely.',
+  },
+  {
+    source: 'docs/access-gateways.md',
+    output: 'docs/access-gateways.html',
+    title: 'Universal access gateways',
+    section: 'Deployment',
+    group: 'Start here and deployment',
+    summary:
+      'Configure Localhost, Tailscale Serve, Cloudflare Access, reverse proxies, OIDC SSO, Gateway JWT, or VPN/LAN.',
   },
   {
     source: 'docs/kubernetes.md',
     output: 'docs/kubernetes.html',
     title: 'Kubernetes Helm chart',
     section: 'Deployment',
+    group: 'Start here and deployment',
     summary:
       'Deploy hardened non-root workloads with pre-upgrade migrations, ExternalSecrets, and NetworkPolicies.',
-  },
-  {
-    source: 'docs/github-action.md',
-    output: 'docs/github-action.html',
-    title: 'GitHub Action and SARIF gate',
-    section: 'CI and automation',
-    summary:
-      'Run multi-engine scans in CI, redact secrets into SARIF 2.1.0, and gate pull requests.',
   },
   {
     source: 'docs/auto-updates.md',
     output: 'docs/auto-updates.html',
     title: 'Automatic GHCR updates',
     section: 'Deployment',
+    group: 'Start here and deployment',
     summary:
       'Signed container updates with pre-upgrade backups, /healthz gating, and automatic rollback.',
   },
   {
-    source: 'docs/agents/README.md',
-    output: 'docs/agents/index.html',
-    title: 'Agent engineering handbook',
-    section: 'Engineering',
-    summary: 'Subsystem guides, mandatory brand compliance, and same-PR documentation sync rules.',
+    source: 'docs/auth-parity-scanner.md',
+    output: 'docs/auth-parity-scanner.html',
+    title: 'Auth-parity and route-outlier matrix',
+    section: 'Defensive scanners',
+    group: 'Defensive scanners and dogfooding',
+    summary:
+      'Cross-layer route matrix across 6 frameworks, Supabase Edge verify_jwt, and 5 proxies catching auth outliers and BOLA.',
+  },
+  {
+    source: 'docs/attack-path-delta-scanner.md',
+    output: 'docs/attack-path-delta-scanner.html',
+    title: 'Pre-merge attack-path delta gate',
+    section: 'Defensive scanners',
+    group: 'Defensive scanners and dogfooding',
+    summary:
+      'Deterministic blast-radius graph diffing across IaC, K8s, Compose, GHA, IAM, CORS, and RLS with 7 toxic combinations.',
+  },
+  {
+    source: 'docs/intent-drift-scanner.md',
+    output: 'docs/intent-drift-scanner.html',
+    title: 'Zero-day intent-drift scanner',
+    section: 'Defensive scanners',
+    group: 'Defensive scanners and dogfooding',
+    summary:
+      'Pre-CVE supply-chain behavioral diffing, hash mutations, obfuscation, and typosquatting across pnpm, npm, Cargo, PyPI, and GHA.',
+  },
+  {
+    source: 'docs/hndl-pqc-scanner.md',
+    output: 'docs/hndl-pqc-scanner.html',
+    title: 'HNDL PQC lifespan scanner',
+    section: 'Defensive scanners',
+    group: 'Defensive scanners and dogfooding',
+    summary:
+      'Mosca (X + Y > Z) cryptographic urgency combining CycloneDX 1.7 CBOMs, TLS 1.3 X25519MLKEM768 probes, and data shelf life.',
+  },
+  {
+    source: 'docs/agent-supply-chain-scanner.md',
+    output: 'docs/agent-supply-chain-scanner.html',
+    title: 'Agent and MCP supply-chain guard',
+    section: 'Defensive scanners',
+    group: 'Defensive scanners and dogfooding',
+    summary:
+      '25 deterministic rules for Unicode Tag smuggling, BiDi overrides, prompt smuggling, MCP rug-pull lockfiles, and IDE hooks.',
+  },
+  {
+    source: 'docs/security-dogfooding.md',
+    output: 'docs/security-dogfooding.html',
+    title: 'Defensive security dogfooding',
+    section: 'Defensive workflows',
+    group: 'Defensive scanners and dogfooding',
+    summary:
+      '12 static surface kinds, risk-ordered review plans, dual-principal authz sign-off, and Not Checked coverage ledgers.',
+  },
+  {
+    source: 'docs/cli.md',
+    output: 'docs/cli.html',
+    title: 'Operator CLI (panoptes)',
+    section: 'Operations',
+    group: 'CLI, CI, and engineering',
+    summary:
+      'Unified panoptes doctor diagnostics, live status checks, redacted MCP client configs, and argv-safe operator commands.',
+  },
+  {
+    source: 'docs/github-action.md',
+    output: 'docs/github-action.html',
+    title: 'GitHub Action and SARIF gate',
+    section: 'CI and automation',
+    group: 'CLI, CI, and engineering',
+    summary:
+      'Run multi-engine scans in CI, redact secrets into SARIF 2.1.0, and gate pull requests.',
   },
   {
     source: 'docs/operations.md',
     output: 'docs/operations.html',
     title: 'Capability operations reference',
     section: 'CI and automation',
+    group: 'CLI, CI, and engineering',
     summary:
       'Generated reference for REST and Streamable HTTP MCP scopes, access rules, and audit behavior.',
+  },
+  {
+    source: 'docs/agents/README.md',
+    output: 'docs/agents/index.html',
+    title: 'Agent engineering handbook',
+    section: 'Engineering',
+    group: 'CLI, CI, and engineering',
+    summary: 'Subsystem guides, mandatory brand compliance, and same-PR documentation sync rules.',
+  },
+];
+
+const GUIDE_GROUPS = [
+  {
+    id: 'Start here and deployment',
+    eyebrow: 'Self-hosting and zero-trust access',
+  },
+  {
+    id: 'Defensive scanners and dogfooding',
+    eyebrow: 'Deterministic static and posture engines',
+  },
+  {
+    id: 'CLI, CI, and engineering',
+    eyebrow: 'Automation, APIs, and contributor standards',
   },
 ];
 
@@ -492,8 +588,9 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--signal); outlin
 .pill-go { color: var(--status-go); border-color: var(--ink-3); }
 .pill-warn { color: var(--status-warn); border-color: var(--ink-3); }
 .doc-shell { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 36px; align-items: start; }
-.doc-sidebar { position: sticky; top: 72px; padding: 16px; background: var(--ink-1); border: 1px solid var(--ink-3); border-radius: var(--panel-radius); }
-.doc-sidebar h2 { font: 500 11px/1.4 var(--face-data); letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-fg-3); margin: 0 0 12px; }
+.doc-sidebar { position: sticky; top: 72px; max-height: calc(100vh - 96px); overflow-y: auto; padding: 16px; background: var(--ink-1); border: 1px solid var(--ink-3); border-radius: var(--panel-radius); }
+.doc-sidebar h2 { font: 500 11px/1.4 var(--face-data); letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-fg-3); margin: 16px 0 8px; }
+.doc-sidebar h2:first-child { margin-top: 0; }
 .doc-sidebar ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
 .doc-sidebar a { display: block; padding: 6px 10px; border-left: 2px solid transparent; border-radius: 0 var(--mark-radius) var(--mark-radius) 0; font: 500 13px/1.4 var(--face-body); color: var(--ink-fg-2); text-decoration: none; }
 .doc-sidebar a:hover { background: var(--ink-2); color: var(--ink-fg); }
@@ -536,7 +633,14 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--signal); outlin
 function renderMasthead(prefix, activeOutput) {
   const navItems = [
     { href: `${prefix}index.html`, label: 'Portal', output: 'index.html' },
+    { href: `${prefix}overview.html`, label: 'Overview', output: 'overview.html' },
     { href: `${prefix}docs/setup.html`, label: 'Setup', output: 'docs/setup.html' },
+    {
+      href: `${prefix}docs/access-gateways.html`,
+      label: 'Access',
+      output: 'docs/access-gateways.html',
+    },
+    { href: `${prefix}docs/cli.html`, label: 'CLI', output: 'docs/cli.html' },
     { href: `${prefix}docs/kubernetes.html`, label: 'Kubernetes', output: 'docs/kubernetes.html' },
     {
       href: `${prefix}docs/github-action.html`,
@@ -588,10 +692,21 @@ function wrapHtmlPage({ title, description, prefix, activeOutput, bodyHtml }) {
 }
 
 function renderIndexPage() {
-  const guideCards = PORTAL_GUIDES.map(
-    (guide) =>
-      `<a class="card" href="${escapeHtml(guide.output)}"><span class="card-tag">${escapeHtml(guide.section)}</span><h3 class="card-title">${escapeHtml(guide.title)}</h3><p class="card-desc">${escapeHtml(guide.summary)}</p></a>`
-  ).join('\n      ');
+  const guideSections = GUIDE_GROUPS.map((group) => {
+    const cards = PORTAL_GUIDES.filter((guide) => guide.group === group.id)
+      .map(
+        (guide) =>
+          `<a class="card" href="${escapeHtml(guide.output)}"><span class="card-tag">${escapeHtml(guide.section)}</span><h3 class="card-title">${escapeHtml(guide.title)}</h3><p class="card-desc">${escapeHtml(guide.summary)}</p></a>`
+      )
+      .join('\n      ');
+    return `<div class="section-head">
+      <h2>${escapeHtml(group.id)}</h2>
+      <span class="eyebrow">${escapeHtml(group.eyebrow)}</span>
+    </div>
+    <div class="card-grid">
+      ${cards}
+    </div>`;
+  }).join('\n    ');
 
   const brandCards = [
     {
@@ -641,13 +756,7 @@ function renderIndexPage() {
     </div>
   </section>
   <main id="main-content" class="portal-main">
-    <div class="section-head">
-      <h2>Operator and engineering guides</h2>
-      <span class="eyebrow">Static documentation portal</span>
-    </div>
-    <div class="card-grid">
-      ${guideCards}
-    </div>
+    ${guideSections}
     <div class="section-head">
       <h2>Brand, design, and tokens</h2>
       <span class="eyebrow">Embedded offline editions</span>
@@ -674,18 +783,26 @@ function renderGuidePage(guide, markdown, linkMap) {
   const withIds = addHeadingIds(sanitized);
   const linked = rewritePortalUrls(withIds, guide.source, guide.output, linkMap);
 
-  const sidebarLinks = PORTAL_GUIDES.map((item) => {
-    const href = `${prefix}${item.output}`;
-    const current = item.output === guide.output ? ' aria-current="page"' : '';
-    return `<li><a href="${escapeHtml(href)}"${current}>${escapeHtml(item.title)}</a></li>`;
-  }).join('\n          ');
+  const sidebarGroups = GUIDE_GROUPS.map((group) => {
+    const links = PORTAL_GUIDES.filter((item) => item.group === group.id)
+      .map((item) => {
+        const href = `${prefix}${item.output}`;
+        const current = item.output === guide.output ? ' aria-current="page"' : '';
+        return `<li><a href="${escapeHtml(href)}"${current}>${escapeHtml(item.title)}</a></li>`;
+      })
+      .join('\n          ');
+    return `<h2>${escapeHtml(group.id)}</h2>
+        <ul>
+          ${links}
+        </ul>`;
+  }).join('\n        ');
 
   const bodyHtml = `  <main id="main-content" class="portal-main">
     <div class="doc-shell">
       <aside class="doc-sidebar" aria-label="Documentation guides">
-        <h2>Guides</h2>
+        ${sidebarGroups}
+        <h2>Brand and tokens</h2>
         <ul>
-          ${sidebarLinks}
           <li><a href="${escapeHtml(prefix)}brand.html">Brand guide</a></li>
           <li><a href="${escapeHtml(prefix)}design.html">Design guide</a></li>
           <li><a href="${escapeHtml(prefix)}panoptes.tokens.json">Design tokens JSON</a></li>

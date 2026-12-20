@@ -2,11 +2,44 @@
 FROM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS dependencies
 WORKDIR /src
 ARG TARGETARCH
+ARG PNPM_VERSION=12.3.4
+ARG PNPM_SHA256_AMD64=9705e5704b4679fb503c963a18d1ac4f105e39aafafca8a2ed346facdf820cd0
+ARG PNPM_SHA256_ARM64=95e71a2a30bbc0b77511f95cf096779068dcad6ffcbbfdf0cd4dde9de2b2b97c
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml tsconfig.base.json ./
-# A manifest edit invalidates a layer. Cache only package downloads so fresh
-# installs can still use the lockfile and the pinned package manager.
-RUN --mount=type=cache,id=panoptes-npm-${TARGETARCH},target=/root/.npm,sharing=locked \
-  npm install --global --prefer-offline --ignore-scripts "$(node -p "require('./package.json').packageManager")" --no-audit --no-fund
+# A manifest edit invalidates a layer. Download the pinned standalone pnpm
+# release archive for TARGETARCH, verify its exact SHA-256 digest before
+# extraction, and fail if package.json drifts from PNPM_VERSION.
+RUN --mount=type=cache,id=panoptes-pnpm-bin-${TARGETARCH},target=/var/cache/panoptes/pnpm-bin,sharing=locked \
+  set -eu; \
+  expected="pnpm@${PNPM_VERSION}"; \
+  actual_pin="$(node -p "require('./package.json').packageManager")"; \
+  test "$actual_pin" = "$expected"; \
+  case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
+    amd64) arch=x64; digest="${PNPM_SHA256_AMD64}" ;; \
+    arm64) arch=arm64; digest="${PNPM_SHA256_ARM64}" ;; \
+    *) echo "Unsupported TARGETARCH: ${TARGETARCH:-unknown}" >&2; exit 1 ;; \
+  esac; \
+  archive="/var/cache/panoptes/pnpm-bin/pnpm-${PNPM_VERSION}-linux-${arch}.tar.gz"; \
+  if [ ! -f "$archive" ] || ! printf '%s  %s\n' "$digest" "$archive" | sha256sum -c - >/dev/null 2>&1; then \
+    node -e ' \
+      const fs = require("node:fs"); \
+      const crypto = require("node:crypto"); \
+      const [url, dest, expectedHex] = process.argv.slice(1); \
+      (async () => { \
+        const res = await fetch(url, { redirect: "follow" }); \
+        if (!res.ok) throw new Error("HTTP " + res.status + " fetching " + url); \
+        const buf = Buffer.from(await res.arrayBuffer()); \
+        const actualHex = crypto.createHash("sha256").update(buf).digest("hex"); \
+        if (actualHex !== expectedHex) throw new Error("SHA-256 mismatch: " + actualHex + " !== " + expectedHex); \
+        fs.writeFileSync(dest, buf); \
+      })().catch((err) => { console.error(err); process.exit(1); }); \
+    ' "https://github.com/pnpm/pnpm/releases/download/v${PNPM_VERSION}/pnpm-linux-${arch}.tar.gz" "$archive" "$digest"; \
+  fi; \
+  printf '%s  %s\n' "$digest" "$archive" | sha256sum -c -; \
+  install -d /usr/local/lib/pnpm; \
+  tar -xzf "$archive" -C /usr/local/lib/pnpm; \
+  ln -sf /usr/local/lib/pnpm/pnpm /usr/local/bin/pnpm; \
+  test "$(pnpm --version)" = "${PNPM_VERSION}"
 COPY apps/api/package.json apps/api/
 COPY apps/scanner/package.json apps/scanner/
 COPY apps/site/package.json apps/site/

@@ -58,7 +58,7 @@ Read the relevant subsystem guide under [docs/agents/README.md](docs/agents/READ
 
 Panoptes is a TypeScript ESM monorepo using Node.js 24 and the exact pnpm version pinned in [package.json](package.json). Keep dependencies declared in the consuming workspace and preserve strict dependency direction:
 
-- `packages/core` (`@panoptes/core`): Shared domain schemas, Zod contracts, redaction (`redactCaseText`, `redactBriefProse`), prompt builders, fingerprinting, intake parsers, and error taxonomy. Zero database or network side effects.
+- `packages/core` (`@panoptes/core`): Shared domain schemas, Zod contracts, redaction (`redactCaseText`, `redactBriefProse`), prompt builders, fingerprinting, intake parsers, `fast-check` security fuzzing, and error taxonomy. Zero database or network side effects.
 - `packages/db` (`@panoptes/db`): PostgreSQL 17 client, forward-only migration runner (`public.schema_migrations` SHA-256 check), SCRAM-SHA-256 role bootstrap, and isolated test harness.
 - `packages/models` (`@panoptes/models`): Multi-LLM provider adapters (OpenRouter, Anthropic, OpenAI, Google Gemini, local Ollama), AES-256-GCM secret box, ZDR/parameter routing guards, and source redaction.
 - `packages/capabilities` (`@panoptes/capabilities`): Single authoritative capability registry (`packages/capabilities/src/index.ts`). Every operation declares its Zod input/output schemas, scope (`read`, `triage`, `run`, `admin`), `account_only` flag, `write` flag, MCP exposure, transaction boundary, and audit behavior.

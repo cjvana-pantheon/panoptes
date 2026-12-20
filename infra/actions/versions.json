@@ -4,6 +4,8 @@
   "actionsSha256": "f0838d46be1acab720e7d01fdb60ff7b3b5b6c763c3de9d045aadfcbbb4a1599",
   "node": "24.24.0",
   "nodeSha256": "e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17",
+  "pnpm": "12.3.4",
+  "pnpmSha256": "9705e5704b4679fb503c963a18d1ac4f105e39aafafca8a2ed346facdf820cd0",
   "lint": "1.7.12",
   "lintSha256": "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
 }

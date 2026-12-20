@@ -38,7 +38,7 @@ docker compose pull db
 PANOPTES_TEST_RECOVERY=1 pnpm exec vitest run scripts/recovery.test.ts
 ```
 
-`pnpm check` runs ESLint (`--max-warnings=0`), Prettier formatting checks, strict TypeScript (`tsc --noEmit`), workspace tests, and root script tests (including `scripts/autoupdate.test.ts`). Each Playwright worker clones an isolated migrated database template so browser journeys never share state. See [the browser fixture](e2e/desk.ts) and [database tests](packages/db/src/template.test.ts).
+`pnpm check` runs ESLint (`--max-warnings=0`), Prettier formatting checks, strict TypeScript (`tsc --noEmit`), workspace unit/integration and `fast-check` property-based security fuzz tests, and root script tests (including `scripts/autoupdate.test.ts`). Each Playwright worker clones an isolated migrated database template so browser journeys never share state. See [the browser fixture](e2e/desk.ts) and [database tests](packages/db/src/template.test.ts).
 
 The [shared browser fixture](e2e/desk.ts) closes the HTTP connection after its setup request while the browser remains signed in. To verify the phone evidence layout, run `pnpm e2e --project=phone e2e/controls.operations.spec.ts`.
 
