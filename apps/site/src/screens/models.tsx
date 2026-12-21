@@ -57,6 +57,7 @@ import {
   validateLlamaCppEndpoint,
   validateOllamaEndpoint,
 } from './parity-v2-api.js';
+import { ModelScorecardCard } from './model-scorecard-card.js';
 import { refreshSpendMeter } from './spend-meter.js';
 import './parity.css';
 import './parity-v2.css';
@@ -327,6 +328,7 @@ export function ModelsScreen(): ReactNode {
   const [ledgerProfile, setLedgerProfile] = useState('');
   const [ledgerState, setLedgerState] = useState('');
   const [cursors, setCursors] = useState<string[]>([]);
+  const [scorecardRefresh, setScorecardRefresh] = useState(0);
 
   // Draft form state synced from loaded settings
   const [draftEnabled, setDraftEnabled] = useState(false);
@@ -709,6 +711,7 @@ export function ModelsScreen(): ReactNode {
           onClick={() => {
             bundle.reload();
             ledger.reload();
+            setScorecardRefresh((n) => n + 1);
             refreshSpendMeter();
           }}
           busy={bundle.loading || ledger.loading}
@@ -1183,6 +1186,8 @@ export function ModelsScreen(): ReactNode {
           ) : null}
         </section>
       ) : null}
+
+      <ModelScorecardCard reloadKey={scorecardRefresh} />
 
       {settings && draftProfiles ? (
         <section className="parity-panel" aria-label="Model provider configuration">

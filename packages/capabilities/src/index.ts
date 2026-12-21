@@ -52,6 +52,7 @@ import { scannersV2Capabilities } from './scanners-v2.js';
 import { alertSinksCapabilities } from './alert-sinks.js';
 import { oidcConfigCapabilities } from './oidc-config.js';
 import { modelsMultiCapabilities } from './models-multi.js';
+import { modelScorecardCapabilities } from './model-scorecard.js';
 import { complianceV2Capabilities } from './compliance-v2.js';
 import { ctemThreatCapabilities } from './ctem-threat.js';
 import { ptaasCapabilities } from './ptaas.js';
@@ -150,6 +151,7 @@ export * from './scanners-v2.js';
 export * from './alert-sinks.js';
 export * from './oidc-config.js';
 export * from './models-multi.js';
+export * from './model-scorecard.js';
 export * from './clock-policy.js';
 export * from './installation.js';
 export * from './compliance-v2.js';
@@ -240,6 +242,7 @@ export const registry: readonly Capability<unknown, unknown>[] = Object.freeze([
   ...alertSinksCapabilities,
   ...oidcConfigCapabilities,
   ...modelsMultiCapabilities,
+  ...modelScorecardCapabilities,
   ...complianceV2Capabilities,
   ...ctemThreatCapabilities,
   ...ptaasCapabilities,

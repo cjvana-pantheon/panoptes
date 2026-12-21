@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   REACHABILITY_RISK_DELTAS,
   REACHABILITY_STATUSES,
+  REACHABILITY_SYMBOL_STATUSES,
   extractFindingReachability,
   findingReachabilitySchema,
 } from './reachability.js';
@@ -99,5 +100,58 @@ describe('findingReachabilitySchema', () => {
     expect(extractFindingReachability('not-json')).toBeNull();
     expect(extractFindingReachability({ engine: 'osv_scanner' })).toBeNull();
     expect(extractFindingReachability({ reachability: { status: 'invalid' } })).toBeNull();
+  });
+
+  it('validates optional symbol reachability and transitive chain fields while staying backwards compatible', () => {
+    expect(REACHABILITY_SYMBOL_STATUSES).toEqual([
+      'symbol_invoked_in_prod',
+      'package_imported_symbol_unused',
+      'symbol_unknown',
+    ]);
+
+    const enriched = {
+      ...SAMPLE_REACHABILITY,
+      symbol_reachability: 'symbol_invoked_in_prod' as const,
+      vulnerable_symbols: ['template', 'merge'],
+      invoked_symbols: ['merge'],
+      transitive_chain: ['multer', 'busboy', 'dicer'],
+      via_direct_prod_import: true,
+    };
+    expect(findingReachabilitySchema.parse(enriched)).toEqual(enriched);
+
+    expect(
+      findingReachabilitySchema.safeParse({
+        ...SAMPLE_REACHABILITY,
+        symbol_reachability: 'invalid_symbol_state',
+      }).success
+    ).toBe(false);
+
+    expect(
+      findingReachabilitySchema.safeParse({
+        ...SAMPLE_REACHABILITY,
+        vulnerable_symbols: Array.from({ length: 9 }, (_, i) => `fn_${String(i)}`),
+      }).success
+    ).toBe(false);
+
+    expect(
+      findingReachabilitySchema.safeParse({
+        ...SAMPLE_REACHABILITY,
+        vulnerable_symbols: ['s'.repeat(121)],
+      }).success
+    ).toBe(false);
+
+    expect(
+      findingReachabilitySchema.safeParse({
+        ...SAMPLE_REACHABILITY,
+        transitive_chain: Array.from({ length: 9 }, (_, i) => `pkg-${String(i)}`),
+      }).success
+    ).toBe(false);
+
+    expect(
+      findingReachabilitySchema.safeParse({
+        ...SAMPLE_REACHABILITY,
+        transitive_chain: ['p'.repeat(161)],
+      }).success
+    ).toBe(false);
   });
 });

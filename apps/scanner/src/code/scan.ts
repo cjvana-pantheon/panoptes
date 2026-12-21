@@ -1804,7 +1804,10 @@ export async function scanTree(
     const scaTarget =
       reachabilityIndex === null
         ? null
-        : extractScaTargetFromEvidence(hit.namespace, hit.evidence, hit.path);
+        : extractScaTargetFromEvidence(hit.namespace, hit.evidence, hit.path, {
+            title: hit.title,
+            description: hit.description,
+          });
     const evidence: Record<string, unknown> =
       reachabilityIndex !== null && scaTarget !== null
         ? {

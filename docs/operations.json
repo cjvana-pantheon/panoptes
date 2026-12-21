@@ -15430,7 +15430,31 @@
                       "additionalProperties": false
                     }
                   },
-                  "rationale": { "type": "string", "minLength": 1, "maxLength": 300 }
+                  "rationale": { "type": "string", "minLength": 1, "maxLength": 300 },
+                  "symbol_reachability": {
+                    "type": "string",
+                    "enum": [
+                      "symbol_invoked_in_prod",
+                      "package_imported_symbol_unused",
+                      "symbol_unknown"
+                    ]
+                  },
+                  "vulnerable_symbols": {
+                    "maxItems": 8,
+                    "type": "array",
+                    "items": { "type": "string", "minLength": 1, "maxLength": 120 }
+                  },
+                  "invoked_symbols": {
+                    "maxItems": 8,
+                    "type": "array",
+                    "items": { "type": "string", "minLength": 1, "maxLength": 120 }
+                  },
+                  "transitive_chain": {
+                    "maxItems": 8,
+                    "type": "array",
+                    "items": { "type": "string", "minLength": 1, "maxLength": 160 }
+                  },
+                  "via_direct_prod_import": { "type": "boolean" }
                 },
                 "required": [
                   "status",
@@ -16785,7 +16809,31 @@
                             "additionalProperties": false
                           }
                         },
-                        "rationale": { "type": "string", "minLength": 1, "maxLength": 300 }
+                        "rationale": { "type": "string", "minLength": 1, "maxLength": 300 },
+                        "symbol_reachability": {
+                          "type": "string",
+                          "enum": [
+                            "symbol_invoked_in_prod",
+                            "package_imported_symbol_unused",
+                            "symbol_unknown"
+                          ]
+                        },
+                        "vulnerable_symbols": {
+                          "maxItems": 8,
+                          "type": "array",
+                          "items": { "type": "string", "minLength": 1, "maxLength": 120 }
+                        },
+                        "invoked_symbols": {
+                          "maxItems": 8,
+                          "type": "array",
+                          "items": { "type": "string", "minLength": 1, "maxLength": 120 }
+                        },
+                        "transitive_chain": {
+                          "maxItems": 8,
+                          "type": "array",
+                          "items": { "type": "string", "minLength": 1, "maxLength": 160 }
+                        },
+                        "via_direct_prod_import": { "type": "boolean" }
                       },
                       "required": [
                         "status",
@@ -25849,6 +25897,129 @@
           "ui_key_available",
           "providers"
         ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "models.scorecard",
+      "title": "Model accuracy and cost scorecard",
+      "description": "Aggregates historical AI model performance over the last N days grouped by provider and model from model_calls, investigator_runs, and deep_audit_findings. Reports call volume, micro-dollar spend, average latency, reviewer draft acceptance and invalid rates, deep-audit confirmation rates (confirmed plus primitive over confirmed plus primitive plus refuted), cost per accepted draft (0 for free local Ollama and llama.cpp models), and noisy-model warnings when acceptance falls below 50 percent across at least 5 reviewed drafts or invalid drafts reach at least 30 percent across at least 5 runs.",
+      "scope": "read",
+      "write": false,
+      "account_only": false,
+      "roles": ["admin", "member"],
+      "mcp": true,
+      "mcp_name": "models_scorecard",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "days": { "default": 30, "type": "integer", "minimum": 1, "maximum": 365 }
+        },
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "as_of": { "type": "string", "format": "date-time" },
+          "window_days": { "type": "integer", "minimum": 1, "maximum": 365 },
+          "total_spent_micros": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "enum": ["openrouter", "anthropic", "openai", "gemini", "ollama", "llamacpp"]
+                },
+                "model": { "type": "string", "minLength": 1, "maxLength": 200 },
+                "total_calls": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+                "total_spent_micros": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "avg_latency_ms": {
+                  "anyOf": [
+                    { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+                    { "type": "null" }
+                  ]
+                },
+                "investigator_runs": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "drafts_accepted": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+                "drafts_dismissed": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "drafts_invalid": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+                "drafts_stale": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+                "acceptance_rate_pct": {
+                  "anyOf": [{ "type": "number", "minimum": 0, "maximum": 100 }, { "type": "null" }]
+                },
+                "invalid_rate_pct": {
+                  "anyOf": [{ "type": "number", "minimum": 0, "maximum": 100 }, { "type": "null" }]
+                },
+                "deep_audit_confirmed": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "deep_audit_refuted": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "deep_audit_primitive": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "confirmation_rate_pct": {
+                  "anyOf": [{ "type": "number", "minimum": 0, "maximum": 100 }, { "type": "null" }]
+                },
+                "cost_per_accepted_draft_micros": {
+                  "anyOf": [
+                    { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+                    { "type": "null" }
+                  ]
+                },
+                "noisy_warning": { "type": "boolean" },
+                "warning_reason": { "type": ["string", "null"] }
+              },
+              "required": [
+                "provider",
+                "model",
+                "total_calls",
+                "total_spent_micros",
+                "avg_latency_ms",
+                "investigator_runs",
+                "drafts_accepted",
+                "drafts_dismissed",
+                "drafts_invalid",
+                "drafts_stale",
+                "acceptance_rate_pct",
+                "invalid_rate_pct",
+                "deep_audit_confirmed",
+                "deep_audit_refuted",
+                "deep_audit_primitive",
+                "confirmation_rate_pct",
+                "cost_per_accepted_draft_micros",
+                "noisy_warning",
+                "warning_reason"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "headline": { "type": "string" }
+        },
+        "required": ["as_of", "window_days", "total_spent_micros", "models", "headline"],
         "additionalProperties": false
       }
     },
