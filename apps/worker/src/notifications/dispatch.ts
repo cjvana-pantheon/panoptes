@@ -17,7 +17,9 @@ import { alertSinkSecretAad, openOpaqueSecret, readModelKeyEncryptionKey } from 
 import { discordPayload } from '../inbox-discord.js';
 import { sendJiraNotification } from './jira.js';
 import { sendLinearNotification } from './linear.js';
+import { sendOpsgenieNotification } from './opsgenie.js';
 import { sendPagerDutyNotification } from './pagerduty.js';
+import { sendSiemNotification } from './siem.js';
 import { sendSlackNotification } from './slack.js';
 import {
   SinkSsrfError,
@@ -26,6 +28,7 @@ import {
   pinnedSinkPost,
   validateSinkUrl,
 } from './ssrf.js';
+import { sendTeamsNotification } from './teams.js';
 import {
   type SinkDeliveryRecord,
   type SinkMessage,
@@ -38,14 +41,447 @@ import { sendGenericWebhookNotification } from './webhook.js';
 
 const DEFAULT_HOURLY_CAP = 60;
 const MAX_ATTEMPTS = 3;
+const BASE_RETRY_BACKOFF_MS = 500;
 const MAX_RETRY_BACKOFF_MS = 5_000;
+const DEFAULT_FLAP_COOLDOWN_MS = 300_000;
+const DEFAULT_FLAP_MAX_ENTRIES = 4_096;
+const DEFAULT_CIRCUIT_FAILURE_THRESHOLD = 5;
+const DEFAULT_CIRCUIT_BASE_COOLDOWN_MS = 30_000;
+const DEFAULT_CIRCUIT_MAX_COOLDOWN_MS = 900_000;
+const DEFAULT_CIRCUIT_BACKOFF_MULTIPLIER = 2;
+const DEFAULT_CIRCUIT_MAX_SINKS = 1_024;
 const DISCORD_WEBHOOK_PATH =
   /^\/api\/(?:v10\/)?webhooks\/[1-9][0-9]{15,19}\/[A-Za-z0-9_.-]{16,256}$/;
+
+/** Computes bounded deterministic exponential backoff in milliseconds for 1-indexed attempts. */
+export function computeExponentialBackoffMs(
+  attempt: number,
+  baseMs = BASE_RETRY_BACKOFF_MS,
+  maxMs = MAX_RETRY_BACKOFF_MS
+): number {
+  const safeAttempt = Math.max(1, Math.floor(attempt));
+  const safeBase = Math.max(0, baseMs);
+  const safeMax = Math.max(safeBase, maxMs);
+  return Math.min(safeMax, Math.round(safeBase * 2 ** (safeAttempt - 1)));
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic Flapping / Duplicate Alert Suppression Window
+// ---------------------------------------------------------------------------
+
+export interface AlertFlapSuppressorOptions {
+  readonly cooldownMs?: number;
+  readonly maxEntries?: number;
+}
+
+export interface FlapSuppressionCheck {
+  readonly suppressed: boolean;
+  readonly remainingMs: number;
+  readonly suppressedCount: number;
+}
+
+interface FlapEntry {
+  lastSentAtMs: number;
+  suppressedCount: number;
+}
+
+/**
+ * Deterministic in-memory flapping and duplicate alert suppressor keyed by
+ * `(sinkId, action, dedupKey)` with configurable cooldown and bounded memory.
+ *
+ * Distinguishes `trigger` from `resolve` actions so incident resolution events
+ * are never blocked by a recent trigger cooldown while repeated triggers or
+ * repeated resolves within the cooldown window are suppressed.
+ */
+export class AlertFlapSuppressor {
+  readonly cooldownMs: number;
+  readonly maxEntries: number;
+  private readonly entries = new Map<string, FlapEntry>();
+
+  constructor(options: AlertFlapSuppressorOptions = {}) {
+    const rawCooldown = options.cooldownMs ?? DEFAULT_FLAP_COOLDOWN_MS;
+    this.cooldownMs =
+      Number.isFinite(rawCooldown) && rawCooldown >= 0
+        ? Math.floor(rawCooldown)
+        : DEFAULT_FLAP_COOLDOWN_MS;
+    const rawMax = options.maxEntries ?? DEFAULT_FLAP_MAX_ENTRIES;
+    this.maxEntries =
+      Number.isFinite(rawMax) && rawMax >= 1 ? Math.floor(rawMax) : DEFAULT_FLAP_MAX_ENTRIES;
+  }
+
+  private key(sinkId: string, dedupKey: string, action: 'trigger' | 'resolve' = 'trigger'): string {
+    return `${sinkId}\0${action}\0${dedupKey}`;
+  }
+
+  /** Evaluates whether `(sinkId, dedupKey, action)` is still inside the cooldown window. */
+  check(
+    sinkId: string,
+    dedupKey: string,
+    nowMs: number,
+    action: 'trigger' | 'resolve' = 'trigger'
+  ): FlapSuppressionCheck {
+    if (this.cooldownMs <= 0) {
+      return { suppressed: false, remainingMs: 0, suppressedCount: 0 };
+    }
+    const mapKey = this.key(sinkId, dedupKey, action);
+    const existing = this.entries.get(mapKey);
+    if (!existing) {
+      return { suppressed: false, remainingMs: 0, suppressedCount: 0 };
+    }
+    const elapsed = nowMs - existing.lastSentAtMs;
+    if (elapsed < 0 || elapsed >= this.cooldownMs) {
+      this.entries.delete(mapKey);
+      return { suppressed: false, remainingMs: 0, suppressedCount: 0 };
+    }
+    existing.suppressedCount += 1;
+    // Refresh insertion order for LRU eviction.
+    this.entries.delete(mapKey);
+    this.entries.set(mapKey, existing);
+    return {
+      suppressed: true,
+      remainingMs: this.cooldownMs - elapsed,
+      suppressedCount: existing.suppressedCount,
+    };
+  }
+
+  /** Records a successful delivery to start or refresh the cooldown window. */
+  recordSent(
+    sinkId: string,
+    dedupKey: string,
+    nowMs: number,
+    action: 'trigger' | 'resolve' = 'trigger'
+  ): void {
+    if (this.cooldownMs <= 0) return;
+    const mapKey = this.key(sinkId, dedupKey, action);
+    this.entries.delete(mapKey);
+    this.entries.set(mapKey, { lastSentAtMs: nowMs, suppressedCount: 0 });
+    if (this.entries.size > this.maxEntries) {
+      this.prune(nowMs);
+      while (this.entries.size > this.maxEntries) {
+        const oldestKey = this.entries.keys().next().value;
+        if (oldestKey === undefined) break;
+        this.entries.delete(oldestKey);
+      }
+    }
+  }
+
+  /** Removes entries whose cooldown window has expired as of `nowMs`. */
+  prune(nowMs: number): number {
+    let removed = 0;
+    for (const [k, entry] of this.entries) {
+      const elapsed = nowMs - entry.lastSentAtMs;
+      if (elapsed < 0 || elapsed >= this.cooldownMs) {
+        this.entries.delete(k);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
+
+  /** Clears suppression state for a single sink or for all sinks. */
+  reset(sinkId?: string): void {
+    if (sinkId === undefined) {
+      this.entries.clear();
+      return;
+    }
+    const prefix = `${sinkId}\0`;
+    for (const k of this.entries.keys()) {
+      if (k.startsWith(prefix)) this.entries.delete(k);
+    }
+  }
+
+  get size(): number {
+    return this.entries.size;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Per-Sink Circuit Breaker & Exponential Backoff State Helper
+// ---------------------------------------------------------------------------
+
+export type SinkCircuitState = 'closed' | 'open' | 'half_open';
+
+export interface SinkCircuitBreakerOptions {
+  readonly failureThreshold?: number;
+  readonly baseCooldownMs?: number;
+  readonly maxCooldownMs?: number;
+  readonly backoffMultiplier?: number;
+  readonly halfOpenMaxProbes?: number;
+  readonly maxSinks?: number;
+}
+
+export interface SinkCircuitDecision {
+  readonly allowed: boolean;
+  readonly state: SinkCircuitState;
+  readonly retryAfterMs: number;
+  readonly consecutiveFailures: number;
+  readonly tripCount: number;
+}
+
+export interface SinkCircuitSnapshot {
+  readonly state: SinkCircuitState;
+  readonly consecutiveFailures: number;
+  readonly tripCount: number;
+  readonly openUntilMs: number | null;
+  readonly lastFailureAtMs: number | null;
+  readonly lastSuccessAtMs: number | null;
+}
+
+interface CircuitRecord {
+  state: SinkCircuitState;
+  consecutiveFailures: number;
+  tripCount: number;
+  openUntilMs: number | null;
+  halfOpenInFlight: number;
+  lastFailureAtMs: number | null;
+  lastSuccessAtMs: number | null;
+}
+
+/**
+ * Per-sink circuit breaker with exponential backoff cooldowns (`closed` -> `open` -> `half_open`).
+ * Isolates failing downstream endpoints so one dead webhook or SIEM target cannot stall delivery
+ * to healthy alert sinks.
+ */
+export class SinkCircuitBreaker {
+  readonly failureThreshold: number;
+  readonly baseCooldownMs: number;
+  readonly maxCooldownMs: number;
+  readonly backoffMultiplier: number;
+  readonly halfOpenMaxProbes: number;
+  readonly maxSinks: number;
+  private readonly states = new Map<string, CircuitRecord>();
+
+  constructor(options: SinkCircuitBreakerOptions = {}) {
+    const rawThreshold = options.failureThreshold ?? DEFAULT_CIRCUIT_FAILURE_THRESHOLD;
+    this.failureThreshold =
+      Number.isFinite(rawThreshold) && rawThreshold >= 1
+        ? Math.floor(rawThreshold)
+        : DEFAULT_CIRCUIT_FAILURE_THRESHOLD;
+
+    const rawBase = options.baseCooldownMs ?? DEFAULT_CIRCUIT_BASE_COOLDOWN_MS;
+    this.baseCooldownMs =
+      Number.isFinite(rawBase) && rawBase >= 1
+        ? Math.floor(rawBase)
+        : DEFAULT_CIRCUIT_BASE_COOLDOWN_MS;
+
+    const rawMax = options.maxCooldownMs ?? DEFAULT_CIRCUIT_MAX_COOLDOWN_MS;
+    this.maxCooldownMs = Math.max(
+      this.baseCooldownMs,
+      Number.isFinite(rawMax) && rawMax >= 1 ? Math.floor(rawMax) : DEFAULT_CIRCUIT_MAX_COOLDOWN_MS
+    );
+
+    const rawMult = options.backoffMultiplier ?? DEFAULT_CIRCUIT_BACKOFF_MULTIPLIER;
+    this.backoffMultiplier =
+      Number.isFinite(rawMult) && rawMult >= 1 ? rawMult : DEFAULT_CIRCUIT_BACKOFF_MULTIPLIER;
+
+    const rawProbes = options.halfOpenMaxProbes ?? 1;
+    this.halfOpenMaxProbes =
+      Number.isFinite(rawProbes) && rawProbes >= 1 ? Math.floor(rawProbes) : 1;
+
+    const rawMaxSinks = options.maxSinks ?? DEFAULT_CIRCUIT_MAX_SINKS;
+    this.maxSinks =
+      Number.isFinite(rawMaxSinks) && rawMaxSinks >= 1
+        ? Math.floor(rawMaxSinks)
+        : DEFAULT_CIRCUIT_MAX_SINKS;
+  }
+
+  private getOrCreate(sinkId: string): CircuitRecord {
+    let rec = this.states.get(sinkId);
+    if (rec) {
+      this.states.delete(sinkId);
+      this.states.set(sinkId, rec);
+      return rec;
+    }
+    rec = {
+      state: 'closed',
+      consecutiveFailures: 0,
+      tripCount: 0,
+      openUntilMs: null,
+      halfOpenInFlight: 0,
+      lastFailureAtMs: null,
+      lastSuccessAtMs: null,
+    };
+    this.states.set(sinkId, rec);
+    while (this.states.size > this.maxSinks) {
+      const oldest = this.states.keys().next().value;
+      if (oldest === undefined || oldest === sinkId) break;
+      this.states.delete(oldest);
+    }
+    return rec;
+  }
+
+  /**
+   * Checks whether `sinkId` may attempt a delivery at `nowMs`. Transitions an `open` circuit
+   * whose cooldown has elapsed to `half_open` and reserves one probe slot.
+   */
+  canExecute(sinkId: string, nowMs: number): SinkCircuitDecision {
+    const rec = this.states.get(sinkId);
+    if (!rec || rec.state === 'closed') {
+      return {
+        allowed: true,
+        state: 'closed',
+        retryAfterMs: 0,
+        consecutiveFailures: rec?.consecutiveFailures ?? 0,
+        tripCount: rec?.tripCount ?? 0,
+      };
+    }
+    if (rec.state === 'open') {
+      if (rec.openUntilMs !== null && nowMs < rec.openUntilMs) {
+        return {
+          allowed: false,
+          state: 'open',
+          retryAfterMs: rec.openUntilMs - nowMs,
+          consecutiveFailures: rec.consecutiveFailures,
+          tripCount: rec.tripCount,
+        };
+      }
+      rec.state = 'half_open';
+      rec.openUntilMs = null;
+      rec.halfOpenInFlight = 1;
+      return {
+        allowed: true,
+        state: 'half_open',
+        retryAfterMs: 0,
+        consecutiveFailures: rec.consecutiveFailures,
+        tripCount: rec.tripCount,
+      };
+    }
+    // half_open
+    if (rec.halfOpenInFlight < this.halfOpenMaxProbes) {
+      rec.halfOpenInFlight += 1;
+      return {
+        allowed: true,
+        state: 'half_open',
+        retryAfterMs: 0,
+        consecutiveFailures: rec.consecutiveFailures,
+        tripCount: rec.tripCount,
+      };
+    }
+    return {
+      allowed: false,
+      state: 'half_open',
+      retryAfterMs: 1_000,
+      consecutiveFailures: rec.consecutiveFailures,
+      tripCount: rec.tripCount,
+    };
+  }
+
+  /** Releases an unused half-open probe slot (e.g. if aborted before delivery ran). */
+  releaseProbe(sinkId: string): void {
+    const rec = this.states.get(sinkId);
+    if (!rec || rec.state !== 'half_open') return;
+    rec.halfOpenInFlight = Math.max(0, rec.halfOpenInFlight - 1);
+  }
+
+  /** Records a successful delivery, closing the circuit and resetting backoff counters. */
+  recordSuccess(sinkId: string, nowMs: number): SinkCircuitSnapshot {
+    const rec = this.getOrCreate(sinkId);
+    rec.state = 'closed';
+    rec.consecutiveFailures = 0;
+    rec.tripCount = 0;
+    rec.openUntilMs = null;
+    rec.halfOpenInFlight = 0;
+    rec.lastSuccessAtMs = nowMs;
+    return this.snapshotOf(rec, nowMs);
+  }
+
+  /**
+   * Records a failed delivery. Opens the circuit with exponential backoff once the failure
+   * threshold is reached or immediately when a half-open probe fails.
+   */
+  recordFailure(
+    sinkId: string,
+    nowMs: number,
+    options: { readonly retryAfterMs?: number | null } = {}
+  ): SinkCircuitSnapshot {
+    const rec = this.getOrCreate(sinkId);
+    rec.consecutiveFailures += 1;
+    rec.lastFailureAtMs = nowMs;
+
+    if (rec.state === 'half_open' || rec.consecutiveFailures >= this.failureThreshold) {
+      rec.state = 'open';
+      rec.halfOpenInFlight = 0;
+      rec.tripCount += 1;
+      const expCooldown = Math.min(
+        this.maxCooldownMs,
+        Math.round(this.baseCooldownMs * this.backoffMultiplier ** (rec.tripCount - 1))
+      );
+      const hintMs =
+        options.retryAfterMs !== undefined &&
+        options.retryAfterMs !== null &&
+        Number.isFinite(options.retryAfterMs) &&
+        options.retryAfterMs > 0
+          ? options.retryAfterMs
+          : 0;
+      const cooldown = Math.min(this.maxCooldownMs, Math.max(expCooldown, hintMs));
+      rec.openUntilMs = nowMs + cooldown;
+    }
+
+    return this.snapshotOf(rec, nowMs);
+  }
+
+  /** Returns a read-only snapshot of a sink's circuit state without mutating it. */
+  getState(sinkId: string, nowMs?: number): SinkCircuitSnapshot {
+    const rec = this.states.get(sinkId);
+    if (!rec) {
+      return {
+        state: 'closed',
+        consecutiveFailures: 0,
+        tripCount: 0,
+        openUntilMs: null,
+        lastFailureAtMs: null,
+        lastSuccessAtMs: null,
+      };
+    }
+    return this.snapshotOf(rec, nowMs);
+  }
+
+  private snapshotOf(rec: CircuitRecord, nowMs?: number): SinkCircuitSnapshot {
+    const effectiveState: SinkCircuitState =
+      rec.state === 'open' &&
+      nowMs !== undefined &&
+      rec.openUntilMs !== null &&
+      nowMs >= rec.openUntilMs
+        ? 'half_open'
+        : rec.state;
+    return {
+      state: effectiveState,
+      consecutiveFailures: rec.consecutiveFailures,
+      tripCount: rec.tripCount,
+      openUntilMs: rec.openUntilMs,
+      lastFailureAtMs: rec.lastFailureAtMs,
+      lastSuccessAtMs: rec.lastSuccessAtMs,
+    };
+  }
+
+  reset(sinkId?: string): void {
+    if (sinkId === undefined) {
+      this.states.clear();
+      return;
+    }
+    this.states.delete(sinkId);
+  }
+
+  get size(): number {
+    return this.states.size;
+  }
+}
+
+export const defaultAlertFlapSuppressor = new AlertFlapSuppressor();
+export const defaultSinkCircuitBreaker = new SinkCircuitBreaker();
+
+/** Resets process-wide default flap-suppression and circuit-breaker state (for tests). */
+export function resetDefaultDispatchState(): void {
+  defaultAlertFlapSuppressor.reset();
+  defaultSinkCircuitBreaker.reset();
+}
 
 export interface SinkDispatchOptions extends SinkTransportOptions {
   readonly maxAttempts?: number;
   readonly hourlyCap?: number;
   readonly sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  readonly flapSuppressor?: AlertFlapSuppressor;
+  readonly circuitBreaker?: SinkCircuitBreaker;
 }
 
 async function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
@@ -168,11 +604,19 @@ async function sendOnce(
       return sendGenericWebhookNotification(secret, sink.targetConfig, message, now, options);
     case 'discord':
       return sendDiscordSinkNotification(secret, message, now, options);
+    case 'teams':
+      return sendTeamsNotification(secret, message, now, options);
+    case 'opsgenie':
+      return sendOpsgenieNotification(secret, sink.targetConfig, message, now, options);
+    case 'siem':
+      return sendSiemNotification(secret, sink.targetConfig, message, now, options);
   }
 }
 
 /**
- * Dispatches one message to one sink with bounded retries on transient 429 / 5xx / network errors.
+ * Dispatches one message to one sink with optional flapping/duplicate suppression,
+ * per-sink circuit breaking, and bounded exponential backoff retries on transient
+ * 429 / 5xx / network errors.
  */
 export async function deliverToSink(
   sink: SinkDeliveryRecord,
@@ -181,7 +625,55 @@ export async function deliverToSink(
   now: Date,
   options: SinkDispatchOptions = {}
 ): Promise<SinkSendResult & { readonly attempts: number }> {
-  const maxAttempts = Math.max(1, Math.min(5, options.maxAttempts ?? MAX_ATTEMPTS));
+  const nowMs = now.getTime();
+  const action = message.action ?? 'trigger';
+
+  if (options.flapSuppressor && message.subjectKind !== 'test') {
+    const flap = options.flapSuppressor.check(sink.id, message.dedupKey, nowMs, action);
+    if (flap.suppressed) {
+      return {
+        status: 'skipped',
+        httpStatus: null,
+        externalRef: null,
+        retryAfterMs: flap.remainingMs,
+        errorClass: 'flap_suppressed',
+        retryable: false,
+        attempts: 0,
+      };
+    }
+  }
+
+  if (options.signal?.aborted) {
+    return {
+      status: 'failed',
+      httpStatus: null,
+      externalRef: null,
+      retryAfterMs: null,
+      errorClass: 'aborted',
+      retryable: true,
+      attempts: 0,
+    };
+  }
+
+  let halfOpenProbe = false;
+  if (options.circuitBreaker) {
+    const gate = options.circuitBreaker.canExecute(sink.id, nowMs);
+    if (!gate.allowed) {
+      return {
+        status: 'skipped',
+        httpStatus: null,
+        externalRef: null,
+        retryAfterMs: gate.retryAfterMs,
+        errorClass: 'circuit_open',
+        retryable: true,
+        attempts: 0,
+      };
+    }
+    halfOpenProbe = gate.state === 'half_open';
+  }
+
+  const configuredMax = Math.max(1, Math.min(5, options.maxAttempts ?? MAX_ATTEMPTS));
+  const maxAttempts = halfOpenProbe ? 1 : configuredMax;
   const sleep = options.sleep ?? defaultSleep;
   let last: SinkSendResult = {
     status: 'failed',
@@ -192,20 +684,44 @@ export async function deliverToSink(
     retryable: false,
   };
   let attempts = 0;
+  let circuitSettled = false;
 
-  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    if (options.signal?.aborted) {
-      return { ...last, attempts: Math.max(1, attempts) };
+  try {
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      if (options.signal?.aborted) {
+        return { ...last, attempts: Math.max(1, attempts) };
+      }
+      attempts = attempt;
+      last = await sendOnce(sink, secret, message, now, options);
+      if (last.status === 'sent' || !last.retryable || attempt === maxAttempts) {
+        break;
+      }
+      const backoff = Math.min(
+        MAX_RETRY_BACKOFF_MS,
+        last.retryAfterMs ?? computeExponentialBackoffMs(attempt)
+      );
+      await sleep(backoff, options.signal);
     }
-    attempts = attempt;
-    last = await sendOnce(sink, secret, message, now, options);
-    if (last.status === 'sent' || !last.retryable || attempt === maxAttempts) {
-      return { ...last, attempts };
+
+    if (last.status === 'sent') {
+      options.circuitBreaker?.recordSuccess(sink.id, nowMs);
+      circuitSettled = true;
+      if (message.subjectKind !== 'test') {
+        options.flapSuppressor?.recordSent(sink.id, message.dedupKey, nowMs, action);
+      }
+    } else if (attempts > 0) {
+      options.circuitBreaker?.recordFailure(sink.id, nowMs, {
+        retryAfterMs: last.retryAfterMs,
+      });
+      circuitSettled = true;
     }
-    const backoff = Math.min(MAX_RETRY_BACKOFF_MS, last.retryAfterMs ?? attempt * 500);
-    await sleep(backoff, options.signal);
+
+    return { ...last, attempts: Math.max(1, attempts) };
+  } finally {
+    if (halfOpenProbe && !circuitSettled) {
+      options.circuitBreaker?.releaseProbe(sink.id);
+    }
   }
-  return { ...last, attempts: Math.max(1, attempts) };
 }
 
 function noticeSubjectKind(notice: InboxNotice): AlertSinkSubjectKind {
@@ -494,11 +1010,14 @@ async function runAlertSinksCycleLocked(
     }
   }
 
+  const flapSuppressor = options.flapSuppressor ?? defaultAlertFlapSuppressor;
+  const circuitBreaker = options.circuitBreaker ?? defaultSinkCircuitBreaker;
+
   let processed = 0;
   for (const item of work) {
     if (options.signal?.aborted) break;
     let outcome: {
-      status: 'sent' | 'failed' | 'rate_limited';
+      status: 'sent' | 'failed' | 'rate_limited' | 'skipped';
       httpStatus: number | null;
       externalRef: string | null;
       attempts: number;
@@ -521,7 +1040,10 @@ async function runAlertSinksCycleLocked(
         attempts: 1,
         errorClass: item.secretError ?? 'secret_missing',
       };
-    } else if (webhookAllowlistInvalid && item.sink.kind === 'webhook') {
+    } else if (
+      webhookAllowlistInvalid &&
+      (item.sink.kind === 'webhook' || item.sink.kind === 'siem')
+    ) {
       outcome = {
         status: 'failed',
         httpStatus: null,
@@ -532,13 +1054,15 @@ async function runAlertSinksCycleLocked(
     } else {
       const delivered = await deliverToSink(item.sink, item.secret, item.message, now, {
         ...options,
+        flapSuppressor,
+        circuitBreaker,
         ...(webhookAllowedHosts ? { webhookAllowedHosts } : {}),
       });
       outcome = {
         status: delivered.status,
         httpStatus: delivered.httpStatus,
         externalRef: delivered.externalRef,
-        attempts: delivered.attempts,
+        attempts: Math.max(1, Math.min(5, delivered.attempts)),
         errorClass: delivered.errorClass,
       };
     }
@@ -571,14 +1095,20 @@ async function runAlertSinksCycleLocked(
       await tx`
         update alert_sinks
         set last_delivery_at = ${outcome.status === 'sent' ? now : tx`last_delivery_at`},
-            last_error = ${outcome.status === 'sent' ? null : (outcome.errorClass ?? 'delivery_failed')},
+            last_error = ${
+              outcome.status === 'sent'
+                ? null
+                : outcome.errorClass === 'flap_suppressed'
+                  ? tx`last_error`
+                  : (outcome.errorClass ?? 'delivery_failed')
+            },
             updated_at = ${now}
         where id = ${item.sink.id}`;
       await tx`
         insert into audit_log (at, actor_kind, capability, target_kind, target_id, outcome, args)
         values (
           ${now}, 'system', 'notifications.sink_delivery', 'alert_sink', ${item.sink.id},
-          ${outcome.status === 'sent' ? 'ok' : 'error'},
+          ${outcome.status === 'sent' || outcome.errorClass === 'flap_suppressed' ? 'ok' : 'error'},
           ${tx.json({
             kind: item.sink.kind,
             subject_kind: item.message.subjectKind,

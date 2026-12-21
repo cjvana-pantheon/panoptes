@@ -254,6 +254,7 @@ describe('5 individual alert & ticketing sink adapters', () => {
     const signingSecret = 'test-webhook-hmac-signing-key-0002';
     let capturedBody = '';
     let capturedSig = '';
+    let capturedSigV1 = '';
     let capturedTs = '';
     let calls = 0;
 
@@ -278,6 +279,7 @@ describe('5 individual alert & ticketing sink adapters', () => {
           const headers = new Headers(init?.headers);
           capturedBody = bodyText(init);
           capturedSig = headers.get('x-panoptes-signature-256') ?? '';
+          capturedSigV1 = headers.get('x-panoptes-signature') ?? '';
           capturedTs = headers.get('x-panoptes-timestamp') ?? '';
           if (calls === 1) return Promise.resolve(new Response('retry', { status: 503 }));
           return Promise.resolve(new Response('ok', { status: 200 }));
@@ -286,8 +288,19 @@ describe('5 individual alert & ticketing sink adapters', () => {
     );
     expect(calls).toBe(2);
     expect(retryResult).toMatchObject({ status: 'sent', httpStatus: 200, attempts: 2 });
+    expect(capturedSigV1).toMatch(/^v1=[0-9a-f]{64}$/);
     expect(
       verifyWebhookSignature(signingSecret, Number(capturedTs), capturedBody, capturedSig)
+    ).toBe(true);
+    expect(
+      verifyWebhookSignature({
+        payload: capturedBody,
+        timestamp: capturedTs,
+        signature: capturedSigV1,
+        secret: signingSecret,
+        toleranceSeconds: 300,
+        now: NOW,
+      })
     ).toBe(true);
     expect(
       verifyWebhookSignature(signingSecret, Number(capturedTs), capturedBody + ' ', capturedSig)
