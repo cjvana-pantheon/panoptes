@@ -4,6 +4,8 @@
 // Zero external dependencies. Every scanner uses linear O(n) character scanning or bounded
 // delimiter balancing with zero polynomial backtracking regexes.
 
+import { isStaticAnalysisRulePath, isTestOrFixturePath } from '../code/classification.js';
+
 export type RouteFramework =
   | 'hono'
   | 'express'
@@ -319,37 +321,12 @@ const GENERIC_ID_RESOURCE_SEGMENTS = new Set<string>([
 const PUBLIC_DECORATOR_RE =
   /\b(?:allowAnonymous|publicRoute|publicEndpoint|skipAuth|noAuth|isPublic|allow_anonymous|public_route|skip_auth|AllowAny)\b/i;
 
-/** Returns true if a POSIX repo-relative file path looks like a test or fixture file. */
+/** Returns true if a POSIX repo-relative file path looks like a test, fixture, or rule file. */
 export function isTestFilePath(filePath: string): boolean {
+  if (isTestOrFixturePath(filePath) || isStaticAnalysisRulePath(filePath)) return true;
   const lower = filePath.toLowerCase();
-  const segments = lower.split('/');
-  for (let i = 0; i < segments.length - 1; i += 1) {
-    const seg = segments[i] ?? '';
-    if (
-      seg === '__tests__' ||
-      seg === 'tests' ||
-      seg === 'test' ||
-      seg === 'e2e' ||
-      seg === 'fixtures' ||
-      seg === '__fixtures__' ||
-      seg === 'testdata' ||
-      seg === '__mocks__'
-    ) {
-      return true;
-    }
-  }
-  const base = segments[segments.length - 1] ?? '';
-  if (
-    base.includes('.test.') ||
-    base.includes('.spec.') ||
-    base.startsWith('test_') ||
-    base.endsWith('_test.py') ||
-    base.endsWith('.d.ts') ||
-    base.endsWith('.min.js')
-  ) {
-    return true;
-  }
-  return false;
+  const base = lower.slice(lower.lastIndexOf('/') + 1);
+  return base.endsWith('.d.ts') || base.endsWith('.min.js');
 }
 
 /** Normalizes any framework route path into canonical form with `:param` placeholders. */

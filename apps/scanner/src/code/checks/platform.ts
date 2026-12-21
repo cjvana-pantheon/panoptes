@@ -27,6 +27,11 @@
 import { parse as parseToml } from 'smol-toml';
 import { z } from 'zod';
 import {
+  isStaticAnalysisRuleContent,
+  isStaticAnalysisRulePath,
+  isTestOrFixturePath,
+} from '../classification.js';
+import {
   type MigrationModel,
   type PolicyState,
   narrowingFor,
@@ -487,6 +492,7 @@ export interface CheckInput {
 export function supabaseRoots(paths: readonly string[]): string[] {
   const roots = new Set<string>();
   for (const file of paths) {
+    if (isTestOrFixturePath(file) || isStaticAnalysisRulePath(file)) continue;
     const match = /^((?:.*\/)?supabase)\/(?:migrations\/[^/]+\.sql|config\.toml)$/.exec(file);
     if (match?.[1] !== undefined) roots.add(match[1]);
   }
@@ -725,9 +731,11 @@ const WORKFLOW = /^\.github\/workflows\/[^/]+\.ya?ml$/;
 async function checkViteSecrets(input: CheckInput): Promise<CheckFinding[]> {
   const findings: CheckFinding[] = [];
   for (const file of input.paths) {
+    if (isTestOrFixturePath(file) || isStaticAnalysisRulePath(file)) continue;
     if (!SOURCE_FILE.test(file) && !ENV_EXAMPLE.test(file) && !WORKFLOW.test(file)) continue;
     const text = await input.read(file);
     if (text === undefined || !text.includes('VITE_')) continue;
+    if (isStaticAnalysisRuleContent(file, text)) continue;
     const seen = new Set<string>();
     text.split('\n').forEach((lineText, index) => {
       for (const match of lineText.matchAll(SECRET_LIKE_VITE_NAME)) {

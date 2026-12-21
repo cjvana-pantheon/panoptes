@@ -35,6 +35,14 @@ Panoptes ships 86 curated, low-false-positive YAML rules across twelve rulepacks
 
 All rule IDs MUST match `^panoptes-[a-z0-9-]{1,80}$` so `parseOpengrepReport` accepts hits with zero malformed entries, use pure ASCII YAML, single-string `cwe: 'CWE-NNN'`, `owasp`, `category`, `confidence`, and `remediation` metadata.
 
+### Triage precision and non-shipped isolation (`apps/scanner/src/code/classification.ts`)
+
+All native analyzers and code-tree writers share `apps/scanner/src/code/classification.ts` to suppress recurring triage false positives without reducing coverage of shipped application or infrastructure code:
+
+- **Test/fixture separation:** `isTestOrFixturePath` prevents test, spec, mock, e2e, storybook, and fixture files from being counted as deployed MCP/AI clients, live auth-parity routes, production PQC/CBOM assets, CIEM/DSPM schemas, Kubernetes workloads, or discovered hosts, while keeping shipped `panoptes-pqc-*` OpenGrep hits scoped to production paths.
+- **Static-analysis rule isolation:** `isStaticAnalysisRulePath`, `isStaticAnalysisRuleYaml`, and `isStaticAnalysisRuleTestContent` exclude OpenGrep/Semgrep rule directories, YAML rulepacks (`rules:` + `pattern:`/`patterns:`/`pattern-either:`), and `ruleid:`/`ok:` rule-test examples from scratch trees and scanner engines while explicitly refusing to skip `.github/workflows/*.yml`, SQL migrations, Kubernetes `apiVersion`+`kind` manifests, Dockerfiles, Compose files, or `supabase/config.toml`.
+- **PQC and weak-hash precision:** Exact TLS version boundaries prevent `TLSv1.2`/`TLSv1.3` from triggering `TLS-1.0`; generic `bits`/`keySize` matches require RSA keygen context so DMX 512 or audio/buffer constants never trigger `RSA-512`; and RFC 4122 UUIDv5 SHA-1 identifier helpers are excluded from `pqc:deprecated_hash` and OpenGrep weak-hash hits without exempting MD5 or security/auth SHA-1 usage.
+
 ## Custom platform checks and secondary lanes
 
 Alongside the 9 upstream external binaries and core `SCANNER_ENGINES` toggles, `apps/scanner/src/` runs modular deterministic native analyzers (also runnable standalone via `panoptes scan`) and secondary lanes:

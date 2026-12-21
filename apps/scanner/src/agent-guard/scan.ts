@@ -6,6 +6,11 @@
 import { constants as fsConstants } from 'node:fs';
 import { lstat, open, readdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
+import {
+  isStaticAnalysisRuleContent,
+  isStaticAnalysisRulePath,
+  isTestOrFixturePath,
+} from '../code/classification.js';
 import { auditIdeHookFile } from './ide-hooks.js';
 import {
   type RawMcpToolInput,
@@ -52,6 +57,21 @@ const SKIPPED_WALK_DIRS: ReadonlySet<string> = new Set([
   '__pycache__',
   '.venv',
   'venv',
+  '.semgrep',
+  '.opengrep',
+  'opengrep-rules',
+  'semgrep-rules',
+  'rule-cases',
+  'test',
+  'tests',
+  '__tests__',
+  '__mocks__',
+  'e2e',
+  'fixtures',
+  '__fixtures__',
+  'testdata',
+  '.storybook',
+  '__stories__',
 ]);
 
 export interface AgentGuardScanOptions {
@@ -282,6 +302,7 @@ async function analyzeDiscoveredPaths(
       throw new Error('agent-guard scan aborted');
     }
     if (relPath === config.baselinePath || relPath === PANOPTES_IGNORE_FILE) continue;
+    if (isTestOrFixturePath(relPath) || isStaticAnalysisRulePath(relPath)) continue;
 
     const surface = classifyFileSurface(relPath);
     if (surface === null) continue;
@@ -293,6 +314,7 @@ async function analyzeDiscoveredPaths(
 
     const text = await read(relPath);
     if (text === undefined || text.length === 0) continue;
+    if (isStaticAnalysisRuleContent(relPath, text)) continue;
     filesScanned += 1;
 
     // 1. Unicode & steganography scan across all agent instruction, doc, MCP, and IDE surfaces

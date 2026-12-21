@@ -34,6 +34,11 @@ import {
   type SourceFile,
 } from '../auth-parity/index.js';
 import {
+  isStaticAnalysisRuleContent,
+  isStaticAnalysisRulePath,
+  isTestOrFixturePath,
+} from '../code/classification.js';
+import {
   ANY_URI_SCHEME_RE,
   HTTP_SCHEME_RE,
   checkFileInScope,
@@ -75,6 +80,11 @@ const SKIPPED_DIRS = new Set([
   '.git',
   '.hg',
   '.svn',
+  '.semgrep',
+  '.opengrep',
+  'opengrep-rules',
+  'semgrep-rules',
+  'rule-cases',
   'node_modules',
   'dist',
   'build',
@@ -89,6 +99,16 @@ const SKIPPED_DIRS = new Set([
   'vendor',
   '.turbo',
   '.cache',
+  'test',
+  'tests',
+  '__tests__',
+  '__mocks__',
+  'e2e',
+  'fixtures',
+  '__fixtures__',
+  'testdata',
+  '.storybook',
+  '__stories__',
 ]);
 
 const HTTP_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']);
@@ -2073,13 +2093,14 @@ export function discoverRepoSurface(
         continue;
       }
       if (entry.isDirectory()) {
-        if (SKIPPED_DIRS.has(entry.name)) continue;
+        if (SKIPPED_DIRS.has(entry.name.toLowerCase())) continue;
         walk(full, depth + 1);
         continue;
       }
       if (!entry.isFile()) continue;
 
       const relPath = relative(absRoot, full).replaceAll('\\', '/');
+      if (isTestOrFixturePath(relPath) || isStaticAnalysisRulePath(relPath)) continue;
       const name = entry.name;
 
       // Determine if this file is a candidate for any static surface extractor before reading.
@@ -2144,6 +2165,7 @@ export function discoverRepoSurface(
         }
         continue;
       }
+      if (isStaticAnalysisRuleContent(relPath, content)) continue;
 
       if (isJsTs || isPy || isSupabaseConfig) {
         routeSourceFiles.push({ path: relPath, content });

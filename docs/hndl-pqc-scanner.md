@@ -63,6 +63,15 @@ Every assessed asset maps deterministically to an urgency tier (`0-100` score) a
 
 Errored or timed-out TLS probes are recorded in `skippedProbes` (`not_run`) and are never counted as `quantum_safe`.
 
+## CBOM Detection Precision Guards
+
+To keep CBOM snapshots and Wave 0 alerts free from triage noise without hiding real cryptographic defects, `apps/scanner/src/pqc/cbom.ts` applies four deterministic precision rules:
+
+- **Exact TLS version boundaries:** `pqc:legacy_tls_protocol` enforces trailing version boundaries so `TLSv1.2`, `TLSv1.3`, `TLS_1_2`, `VersionTLS12`, and `PROTOCOL_TLSv1_2` never double-trigger as `TLS-1.0` (`deprecated_now`), while `SSLv3`, `TLSv1`, `TLSv1.0`, `TLSv1.1`, `TLS_1_0`, and `VersionTLS10` continue to trigger.
+- **Context-qualified RSA key sizes:** Explicit RSA constructs (`RSA-512`, `modulusLength`, `rsa.GenerateKey`, `generateKeyPair('rsa', ...)`, `openssl genrsa`, `ssh-keygen -t rsa -b`) always register, while generic `bits` / `keySize` / `key_size` matches require nearby RSA or asymmetric key-generation context so non-crypto constants (such as DMX 512 channels, audio sample rates, FFT sizes, or HMAC-SHA512 key lengths) are not misclassified as `RSA-512`.
+- **RFC 4122 / RFC 9562 UUIDv5 SHA-1 exclusion:** Deterministic UUIDv5 namespace+name identifier derivation using SHA-1 (as mandated by RFC 4122) is recognized within a function-bounded context window and excluded from `pqc:deprecated_hash` (`deprecated_now`), while MD5 and any SHA-1 used for passwords, tokens, HMACs, signatures, or general cryptography remain flagged.
+- **Shipped-code scope:** Non-shipped test/fixture/mock/spec/e2e/storybook paths and OpenGrep/Semgrep rule definitions or rule-test fixtures are excluded from CBOM asset counts and HNDL repository context so test harnesses and rulepacks do not masquerade as production cryptography.
+
 ## Policy Configuration (`.panoptes-hndl.json`)
 
 Repositories may include an optional `.panoptes-hndl.json` file at the repository root (maximum 64 KiB, regular file only, symlinks and unknown keys rejected) or pass an equivalent `HndlPolicy` object directly to `assessHndlExposure`:

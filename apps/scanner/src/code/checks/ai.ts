@@ -26,6 +26,7 @@
 import { parse as parseToml } from 'smol-toml';
 import { z } from 'zod';
 import { cutText } from '../../close.js';
+import { isStaticAnalysisRulePath, isTestOrFixturePath } from '../classification.js';
 import { type Module, callerCheck, joinPath } from './caller.js';
 import type { CheckFinding, CheckInput } from './platform.js';
 import type { McpToolInventory } from './mcp.js';
@@ -170,7 +171,9 @@ function lineOf(text: string, index: number): number {
   return line;
 }
 
-const TEST_FILE = /(?:\.test\.|_test\.|\/tests?\/)/;
+function isIgnoredAiSourcePath(filePath: string): boolean {
+  return isTestOrFixturePath(filePath) || isStaticAnalysisRulePath(filePath);
+}
 const SOURCE = /\.(?:ts|tsx|js|mjs)$/;
 /** An import or re-export statement from a relative path; `type` marks one that brings no code. */
 const RELATIVE_IMPORT =
@@ -197,7 +200,7 @@ async function functionModules(
 ): Promise<Module[]> {
   const folder = `${root}/functions/${name}/`;
   const own = input.paths
-    .filter((file) => file.startsWith(folder) && SOURCE.test(file) && !TEST_FILE.test(file))
+    .filter((file) => file.startsWith(folder) && SOURCE.test(file) && !isIgnoredAiSourcePath(file))
     .sort((a, b) => (a === entry ? -1 : b === entry ? 1 : a < b ? -1 : a > b ? 1 : 0));
   const modules: Module[] = [];
   for (const file of own) {
@@ -215,7 +218,7 @@ async function functionModules(
     for (const module of frontier) {
       for (const imported of runtimeImports(module)) {
         if (!imported.startsWith(shared) || seen.has(imported)) continue;
-        if (!known.has(imported) || TEST_FILE.test(imported)) continue;
+        if (!known.has(imported) || isIgnoredAiSourcePath(imported)) continue;
         seen.add(imported);
         const text = await input.read(imported);
         if (text !== undefined) next.push({ file: imported, text });

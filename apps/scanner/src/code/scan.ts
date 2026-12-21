@@ -47,6 +47,8 @@ import { hostnamesIn, recordDiscoveredHosts } from '../hosts/discover.js';
 import { fetchBranch } from '../inventory/git.js';
 import type { JobHandler } from '../loop.js';
 import { readPayload } from '../payload.js';
+import { isRfc4122UuidV5Context } from '../pqc/cbom.js';
+import { isStaticAnalysisRuleContent, isStaticAnalysisRulePath } from './classification.js';
 import { type AiInventory, aiStateOf } from './checks/ai.js';
 import {
   CHECKS,
@@ -153,19 +155,20 @@ export function fileableOpengrepHits<
   const countOnly = new Map<string, number>();
   let notShipped = 0;
   for (const hit of hits) {
+    if (isStaticAnalysisRulePath(hit.path)) continue;
     if (COUNT_ONLY_RULES.has(hit.rule)) {
       countOnly.set(hit.path, (countOnly.get(hit.path) ?? 0) + 1);
       continue;
     }
     const tier = pathTier(hit.path);
     const shipped = tier === undefined;
-    if (SHIPPED_ONLY_RULES.has(hit.rule) && tier?.tier === 'not_shipped') {
+    const isShippedOnly = SHIPPED_ONLY_RULES.has(hit.rule) || hit.rule.startsWith('panoptes-pqc-');
+    if (isShippedOnly && tier?.tier === 'not_shipped') {
       notShipped += 1;
       notShippedByRule[hit.rule] = (notShippedByRule[hit.rule] ?? 0) + 1;
       continue;
     }
-    const lowered =
-      tier !== undefined && (SHIPPED_ONLY_RULES.has(hit.rule) || PATH_LOWERED_RULES.has(hit.rule));
+    const lowered = tier !== undefined && (isShippedOnly || PATH_LOWERED_RULES.has(hit.rule));
     if (lowered) {
       kept.push({ ...hit, severity: 'low', note: `Severity low: ${tier.reason}.`, shipped });
     } else {
@@ -997,16 +1000,35 @@ export async function scanTree(
     return seen;
   };
   // shippedOpengrep is sorted by path, so a single-file buffer avoids holding every file in RAM.
-  let cachedFile: { path: string; bytes: Buffer | null } | null = null;
-  const matchedText = async (hit: OpengrepHit): Promise<string> => {
-    if (cachedFile?.path !== hit.path) {
-      const bytes = known.has(hit.path)
-        ? await readFile(path.join(tree, hit.path)).catch(() => null)
+  let cachedFile: {
+    path: string;
+    bytes: Buffer | null;
+    text: string | null;
+    lines: string[] | null;
+    isRuleContent: boolean;
+  } | null = null;
+  const loadCachedFile = async (
+    filePath: string
+  ): Promise<{
+    bytes: Buffer | null;
+    text: string | null;
+    lines: string[] | null;
+    isRuleContent: boolean;
+  }> => {
+    if (cachedFile?.path !== filePath) {
+      const bytes = known.has(filePath)
+        ? await readFile(path.join(tree, filePath)).catch(() => null)
         : null;
-      cachedFile = { path: hit.path, bytes };
+      const text = bytes === null ? null : bytes.toString('utf8');
+      const isRuleContent = text !== null && isStaticAnalysisRuleContent(filePath, text);
+      cachedFile = { path: filePath, bytes, text, lines: null, isRuleContent };
     }
-    if (cachedFile.bytes === null) return `${hit.startLine}`;
-    return cachedFile.bytes.subarray(hit.startOffset, hit.endOffset).toString('utf8');
+    return cachedFile;
+  };
+  const matchedText = async (hit: OpengrepHit): Promise<string> => {
+    const file = await loadCachedFile(hit.path);
+    if (file.bytes === null) return `${hit.startLine}`;
+    return file.bytes.subarray(hit.startOffset, hit.endOffset).toString('utf8');
   };
   const sortedOpengrep = [...opengrepHits].sort(
     (a, b) => a.path.localeCompare(b.path) || a.startOffset - b.startOffset
@@ -1016,8 +1038,23 @@ export async function scanTree(
     notShipped: opengrepNotShipped,
     countOnly: unsafeByFile,
   } = fileableOpengrepHits(sortedOpengrep);
+  const WEAK_HASH_OPENGREP_RULES = new Set([
+    'panoptes-go-weak-hash',
+    'panoptes-java-weak-message-digest',
+  ]);
   for (const hit of shippedOpengrep.slice(0, ENGINE_FINDINGS_MAX)) {
+    const loaded = await loadCachedFile(hit.path);
+    if (loaded.isRuleContent) continue;
     const snippet = (await matchedText(hit)).replace(/\s+/g, ' ').trim();
+    if (
+      WEAK_HASH_OPENGREP_RULES.has(hit.rule) &&
+      loaded.text !== null &&
+      /sha[-_]?1/i.test(snippet) &&
+      !/md[245]/i.test(snippet)
+    ) {
+      if (loaded.lines === null) loaded.lines = loaded.text.split('\n');
+      if (isRfc4122UuidV5Context(loaded.lines, hit.startLine - 1, hit.path)) continue;
+    }
     const index = occurrence(
       ['opengrep', hit.rule, hit.path, snippet].join(String.fromCharCode(0))
     );
@@ -1065,6 +1102,7 @@ export async function scanTree(
   let secretsPublic = 0;
   let secretsFiled = 0;
   for (const hit of sortedSecrets) {
+    if (isStaticAnalysisRulePath(hit.path)) continue;
     const redacted = `${hit.prefix}#${hit.length}`;
     // Counted before a public value is dropped, so a secret beside one keeps its anchor.
     const index = occurrence(
@@ -1239,6 +1277,7 @@ export async function scanTree(
   }
   for (const hit of optionalResult.findings.slice(0, ENGINE_FINDINGS_MAX)) {
     if (hit.namespace === 'nuclei_passive') continue;
+    if (isStaticAnalysisRulePath(hit.path)) continue;
     reports.push({
       namespace: hit.namespace,
       rule_id: hit.ruleId,

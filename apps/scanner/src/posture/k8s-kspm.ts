@@ -19,6 +19,11 @@ import type { PostureCheckStatus, Severity } from '@panoptes/core';
 import { parseAllDocuments } from 'yaml';
 import { z } from 'zod';
 import { closeFinding, cutText } from '../close.js';
+import {
+  isStaticAnalysisRuleContent,
+  isStaticAnalysisRulePath,
+  isTestOrFixturePath,
+} from '../code/classification.js';
 import { writeTree } from '../code/tree.js';
 import { fetchBranch } from '../inventory/git.js';
 import type { JobHandler } from '../loop.js';
@@ -589,6 +594,13 @@ export function evaluateK8sManifests(
   const objects: { doc: Record<string, unknown>; sourcePath: string | null }[] = [];
   for (const file of files) {
     if (!/\.ya?ml$/i.test(file.path)) continue;
+    if (
+      isTestOrFixturePath(file.path) ||
+      isStaticAnalysisRulePath(file.path) ||
+      isStaticAnalysisRuleContent(file.path, file.content)
+    ) {
+      continue;
+    }
     try {
       const docs = parseAllDocuments(file.content);
       for (const parsed of docs) {
@@ -672,8 +684,10 @@ export function k8sKspmScan(config: K8sKspmConfig): JobHandler {
         const yamlFiles: { path: string; content: string }[] = [];
         for (const rel of written.paths) {
           if (!/\.ya?ml$/i.test(rel)) continue;
+          if (isTestOrFixturePath(rel) || isStaticAnalysisRulePath(rel)) continue;
           try {
             const content = await readFile(path.join(tree, rel), 'utf8');
+            if (isStaticAnalysisRuleContent(rel, content)) continue;
             if (content.includes('apiVersion:') && content.includes('kind:')) {
               yamlFiles.push({ path: rel, content });
             }

@@ -25,6 +25,11 @@ import type {
   PqcTlsVerdict,
   Severity,
 } from '@panoptes/core';
+import {
+  isStaticAnalysisRuleContent,
+  isStaticAnalysisRulePath,
+  isTestOrFixturePath,
+} from '../code/classification.js';
 import type { DetectedCryptoAsset, PqcReadinessSummary } from './cbom.js';
 import type { TlsHandshakeReading, TlsPqcEvaluation } from './tls-probe.js';
 
@@ -421,6 +426,11 @@ const ALLOWED_OVERRIDE_KEYS: ReadonlySet<string> = new Set([
 
 const SKIPPED_WALK_DIRS: ReadonlySet<string> = new Set([
   '.git',
+  '.semgrep',
+  '.opengrep',
+  'opengrep-rules',
+  'semgrep-rules',
+  'rule-cases',
   'node_modules',
   'dist',
   'build',
@@ -431,6 +441,16 @@ const SKIPPED_WALK_DIRS: ReadonlySet<string> = new Set([
   'vendor',
   '.venv',
   '__pycache__',
+  'test',
+  'tests',
+  '__tests__',
+  '__mocks__',
+  'e2e',
+  'fixtures',
+  '__fixtures__',
+  'testdata',
+  '.storybook',
+  '__stories__',
 ]);
 
 const CONTEXT_FILE_EXTENSIONS: ReadonlySet<string> = new Set([
@@ -1271,6 +1291,7 @@ function collectMatches(text: string, matchers: readonly SignalMatcher[]): strin
 }
 
 function isContextReadablePath(relPath: string): boolean {
+  if (isTestOrFixturePath(relPath) || isStaticAnalysisRulePath(relPath)) return false;
   const lower = relPath.toLowerCase();
   const base = path.posix.basename(lower);
   if (base === HNDL_POLICY_FILENAME) return false;
@@ -1332,6 +1353,13 @@ function buildRepoDataContext(
   for (const file of files) {
     const normPath = normalizePosixPath(file.path);
     if (path.posix.basename(normPath).toLowerCase() === HNDL_POLICY_FILENAME) continue;
+    if (
+      isTestOrFixturePath(normPath) ||
+      isStaticAnalysisRulePath(normPath) ||
+      isStaticAnalysisRuleContent(normPath, file.content)
+    ) {
+      continue;
+    }
     if (Buffer.byteLength(file.content, 'utf8') <= HNDL_MAX_CONTEXT_FILE_BYTES) {
       fileContents.set(normPath, file.content);
     }

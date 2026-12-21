@@ -31,6 +31,11 @@ import { LineCounter, type Node, isMap, isScalar, isSeq, parseDocument } from 'y
 import { parse as parseToml } from 'smol-toml';
 import { cutText } from '../../close.js';
 import { isContainerFileName } from '../../inventory/parse.js';
+import {
+  isStaticAnalysisRuleContent,
+  isStaticAnalysisRulePath,
+  isTestOrFixturePath,
+} from '../classification.js';
 import type { CheckFinding } from './platform.js';
 
 export const FILE_CHECK_IDS = [
@@ -373,6 +378,7 @@ async function checkNetlify(
     }
   }
   for (const other of paths) {
+    if (isTestOrFixturePath(other) || isStaticAnalysisRulePath(other)) continue;
     if (baseName(other) !== '_headers' || !other.startsWith(prefix)) continue;
     const headers = await read(other);
     if (headers === undefined) {
@@ -396,6 +402,7 @@ async function checkNetlify(
     if (typeof entry.function === 'string') declared.add(entry.function);
   }
   for (const other of paths) {
+    if (isTestOrFixturePath(other) || isStaticAnalysisRulePath(other)) continue;
     if (!other.startsWith(`${edgeDir}/`) || !/\.(?:[cm]?[jt]s|[jt]sx)$/.test(other)) continue;
     const source = await read(other);
     if (source === undefined) {
@@ -612,6 +619,7 @@ function checkLicences(file: string, text: string): CheckFinding[] {
 export async function checkFiles(input: FileCheckInput): Promise<CheckFinding[]> {
   const found: CheckFinding[] = [];
   for (const file of input.paths) {
+    if (isTestOrFixturePath(file) || isStaticAnalysisRulePath(file)) continue;
     const base = baseName(file);
     const container = isContainerFileName(base);
     const compose = COMPOSE_FILE.test(file);
@@ -621,6 +629,7 @@ export async function checkFiles(input: FileCheckInput): Promise<CheckFinding[]>
     if (!container && !compose && !netlify && !supabase && !npmLock) continue;
     const text = await input.read(file);
     if (text === undefined) continue;
+    if (isStaticAnalysisRuleContent(file, text)) continue;
     if (container) found.push(...checkDockerfile(file, text));
     if (compose) found.push(...checkCompose(file, text));
     if (netlify) found.push(...(await checkNetlify(file, text, input.paths, input.read)));

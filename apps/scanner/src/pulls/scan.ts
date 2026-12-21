@@ -38,6 +38,7 @@ import { AI_CHECK_IDS } from '../code/checks/ai.js';
 import type { CheckId } from '../code/checks/platform.js';
 import { OPENGREP_IGNORE_LINES } from '../code/opengrep.js';
 import { type ScanConfig, scanTree } from '../code/scan.js';
+import { isStaticAnalysisRuleBuffer } from '../code/classification.js';
 import { OPENGREP_IGNORE_FILE, SCAN_FILE_MAX_BYTES, skipReason } from '../code/tree.js';
 import { loadRepoWorkspaces, matchWorkspace } from '../code/workspaces.js';
 import type { Fetch } from '../intel/feeds.js';
@@ -507,6 +508,10 @@ async function scanPull(
         continue;
       }
       bytes += blob.bytes.byteLength;
+      if (isStaticAnalysisRuleBuffer(file.path, blob.bytes)) {
+        counts.files_skipped += 1;
+        continue;
+      }
       texts.set(file.path, blob.bytes.toString('utf8'));
       counts.files_read += 1;
       // Keep oversized (>2 MB) lockfiles out of the code-scan tree so code engines are not bloated.

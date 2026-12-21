@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
 import { open, readdir } from 'node:fs/promises';
 import path from 'node:path';
+import { isStaticAnalysisRuleContent, isStaticAnalysisRulePath } from '../code/classification.js';
 import { type ExtractedProxyRule, extractProxyRules, isProxyConfigPath } from './extract-proxy.js';
 import {
   type ExtractedRoute,
@@ -36,6 +37,11 @@ const SKIPPED_DIRS = new Set<string>([
   '.git',
   '.hg',
   '.svn',
+  '.semgrep',
+  '.opengrep',
+  'opengrep-rules',
+  'semgrep-rules',
+  'rule-cases',
   'node_modules',
   'dist',
   'build',
@@ -53,7 +59,12 @@ const SKIPPED_DIRS = new Set<string>([
   'fixtures',
   '__fixtures__',
   'testdata',
+  '__mocks__',
+  '.storybook',
+  '__stories__',
 ]);
+
+const TEST_ONLY_WALK_DIRS = new Set<string>(['test', 'tests', '__tests__', 'e2e']);
 
 export interface AuthParityOptions extends MatrixAnalysisOptions {
   /** Restrict scanning to this exact allowlist of repo-relative POSIX paths. */
@@ -273,14 +284,15 @@ const SARIF_SCORE_BY_SEVERITY: Record<AuthParitySeverity, string> = {
 /** Returns true if a repo-relative POSIX path is a candidate for route or proxy extraction. */
 export function isAuthParityCandidatePath(filePath: string, includeTests = false): boolean {
   if (filePath.length === 0 || filePath.includes('\0')) return false;
+  if (isStaticAnalysisRulePath(filePath)) return false;
+  if (!includeTests && isTestFilePath(filePath)) return false;
+
   const lower = filePath.toLowerCase();
   if (lower.endsWith('.d.ts') || lower.endsWith('.min.js') || lower.endsWith('.map')) return false;
 
-  // Always check proxy configs and supabase/config.toml
+  // Check shipped proxy configs and supabase/config.toml
   if (isProxyConfigPath(filePath)) return true;
   if (lower === 'supabase/config.toml' || lower.endsWith('/supabase/config.toml')) return true;
-
-  if (!includeTests && isTestFilePath(filePath)) return false;
 
   return /\.(?:[cm]?[jt]sx?|py)$/.test(lower);
 }
@@ -406,7 +418,9 @@ async function collectFilesFromDisk(
       const absPath = path.join(absDir, entry.name);
 
       if (entry.isDirectory()) {
-        if (SKIPPED_DIRS.has(entry.name.toLowerCase())) continue;
+        const lowerDir = entry.name.toLowerCase();
+        if (SKIPPED_DIRS.has(lowerDir)) continue;
+        if (!includeTests && TEST_ONLY_WALK_DIRS.has(lowerDir)) continue;
         await walk(absPath, relPath, depth + 1);
         if (truncated) return;
         continue;
@@ -493,13 +507,20 @@ export function scanAuthParityFiles(
   files: readonly SourceFile[],
   options: AuthParityOptions = {}
 ): AuthParityReport {
-  const routes = extractRoutes(files, {
+  const includeTests = options.includeTests ?? false;
+  const scannableFiles = files.filter(
+    (file) =>
+      !isStaticAnalysisRulePath(file.path) &&
+      !isStaticAnalysisRuleContent(file.path, file.content) &&
+      (includeTests || !isTestFilePath(file.path))
+  );
+  const routes = extractRoutes(scannableFiles, {
     ...(options.includeTests === undefined ? {} : { includeTests: options.includeTests }),
     ...(options.publicEdgeFunctions === undefined
       ? {}
       : { publicEdgeFunctions: options.publicEdgeFunctions }),
   });
-  const proxyRules = extractProxyRules(files);
+  const proxyRules = extractProxyRules(scannableFiles);
   const { prefixStats, findings } = analyzeAuthParityMatrix(routes, proxyRules, options);
 
   const findingsBySeverity: Record<AuthParitySeverity, number> = {

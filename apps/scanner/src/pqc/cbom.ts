@@ -18,6 +18,11 @@ import {
 import type { PqcAssetType, PqcPrimitive, PqcStatus, Severity } from '@panoptes/core';
 import { z } from 'zod';
 import { closeFinding, cutText } from '../close.js';
+import {
+  isStaticAnalysisRuleContent,
+  isStaticAnalysisRulePath,
+  isTestOrFixturePath,
+} from '../code/classification.js';
 import { writeTree } from '../code/tree.js';
 import { fetchBranch } from '../inventory/git.js';
 import type { JobHandler } from '../loop.js';
@@ -56,6 +61,14 @@ export interface DetectedCryptoAsset {
   remediation: string;
 }
 
+interface CryptoRuleContext {
+  path: string;
+  line: string;
+  lines: readonly string[];
+  lineIndex: number;
+  match: RegExpExecArray;
+}
+
 interface CryptoRule {
   pattern: RegExp;
   assetType: PqcAssetType;
@@ -67,6 +80,7 @@ interface CryptoRule {
   ruleId: string;
   description: string;
   remediation: string;
+  matchFilter?: (ctx: CryptoRuleContext) => boolean;
 }
 
 const SCANNABLE_EXTENSIONS: ReadonlySet<string> = new Set([
@@ -109,12 +123,135 @@ const SCANNABLE_BASENAMES: ReadonlySet<string> = new Set([
 ]);
 
 export function isPqcScannablePath(filePath: string): boolean {
+  if (isTestOrFixturePath(filePath) || isStaticAnalysisRulePath(filePath)) return false;
   const lower = filePath.toLowerCase();
   const base = path.posix.basename(lower);
   if (base === HNDL_POLICY_FILENAME) return false;
   if (SCANNABLE_BASENAMES.has(base)) return true;
   const ext = path.posix.extname(base);
   return SCANNABLE_EXTENSIONS.has(ext);
+}
+
+const FUNCTION_BOUNDARY_RE =
+  /^\s*(?:export\s+)?(?:default\s+)?(?:(?:async\s+)?(?:function\b|def\b|func\b)|(?:const|let|var)\s+[A-Za-z_$][A-Za-z0-9_$]*(?:\s*:\s*[^=\n]{1,80})?\s*=\s*(?:async\s+)?(?:\([^)\n]{0,200}\)(?:\s*:\s*[^=\n]{1,80})?\s*=>|[A-Za-z_$][A-Za-z0-9_$]*\s*=>)|(?:public|private|protected|internal)\s+(?:static\s+)?(?:async\s+)?[A-Za-z0-9_<>,[\]\s]+\s+[A-Za-z_][A-Za-z0-9_]*\s*\()/;
+
+const UUIDV5_MARKER_RE =
+  /(?:uuid[-_]?v?5|v5[-_]?uuid|uuid_namespace|namespace_dns|namespace_url|namespace_oid|namespace_x500|\brfc\s*4122\b|\brfc\s*9562\b)/i;
+
+const UUIDV5_VERSION_MASK_RE = /(?:&\s*0x0f\s*\)?\s*\|\s*0x50|\|\s*0x50\b)/i;
+const UUIDV5_VARIANT_MASK_RE = /(?:&\s*0x3f\s*\)?\s*\|\s*0x80|\|\s*0x80\b)/i;
+const UUID_WORD_RE = /\buuid\b/i;
+
+const SECURITY_HASH_MISUSE_RE =
+  /\b(?:createHmac|hmac|password|passwd|pbkdf2|bcrypt|argon2|verifySignature|signPayload|signature|jwt|authToken|sessionToken|csrfToken|apiKey|secretHash|tokenHash|passwordHash|certFingerprint)\b/i;
+
+/**
+ * Extracts a function-bounded line window around `lineIndex` so adjacent unrelated functions in
+ * the same file cannot leak UUIDv5 or RSA context across function boundaries.
+ */
+function functionBoundedWindow(
+  lines: readonly string[],
+  lineIndex: number,
+  maxUp: number,
+  maxDown: number
+): string {
+  const minStart = Math.max(0, lineIndex - maxUp);
+  let start = lineIndex;
+  for (;;) {
+    const current = lines[start] ?? '';
+    if (FUNCTION_BOUNDARY_RE.test(current)) {
+      // Include up to 2 comment lines immediately above the enclosing function header.
+      const commentFloor = Math.max(minStart, start - 2);
+      while (start > commentFloor && /^\s*(?:\/\/|#|\/\*|\*)/.test(lines[start - 1] ?? '')) {
+        start -= 1;
+      }
+      break;
+    }
+    if (start <= minStart) break;
+    start -= 1;
+  }
+
+  let end = lineIndex;
+  const maxEnd = Math.min(lines.length - 1, lineIndex + maxDown);
+  while (end < maxEnd) {
+    const next = lines[end + 1] ?? '';
+    if (FUNCTION_BOUNDARY_RE.test(next)) break;
+    end += 1;
+  }
+
+  return lines.slice(start, end + 1).join('\n');
+}
+
+/**
+ * Returns true when a SHA-1 invocation sits in a deterministic RFC 4122 / RFC 9562 UUIDv5
+ * namespace+name identifier derivation helper rather than a security/auth hash.
+ */
+export function isRfc4122UuidV5Context(
+  lines: readonly string[],
+  lineIndex: number,
+  filePath = ''
+): boolean {
+  const localStart = Math.max(0, lineIndex - 1);
+  const localEnd = Math.min(lines.length - 1, lineIndex + 1);
+  const localSlice = lines.slice(localStart, localEnd + 1).join('\n');
+  if (SECURITY_HASH_MISUSE_RE.test(localSlice)) return false;
+
+  const windowText = functionBoundedWindow(lines, lineIndex, 14, 16);
+  if (UUIDV5_MARKER_RE.test(windowText)) return true;
+
+  if (UUIDV5_VERSION_MASK_RE.test(windowText)) {
+    if (
+      UUIDV5_VARIANT_MASK_RE.test(windowText) ||
+      UUID_WORD_RE.test(windowText) ||
+      /uuid/i.test(filePath)
+    ) {
+      return true;
+    }
+  }
+
+  // Go `import "crypto/sha1"` sits at the top of the file outside the helper function body.
+  // Exclude the import line only when every `sha1.` usage in the file is an RFC 4122 UUIDv5 helper.
+  const currentLine = lines[lineIndex] ?? '';
+  if (/^\s*(?:import\s+)?(?:[A-Za-z_][A-Za-z0-9_]*\s+)?['"]crypto\/sha1['"]/.test(currentLine)) {
+    const usageLines: number[] = [];
+    for (let i = 0; i < lines.length; i += 1) {
+      if (i === lineIndex) continue;
+      if (/\bsha1\.(?:New|Sum)\s*\(/.test(lines[i] ?? '')) {
+        usageLines.push(i);
+      }
+    }
+    if (
+      usageLines.length > 0 &&
+      usageLines.every((usageIdx) => isRfc4122UuidV5Context(lines, usageIdx, filePath))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const RSA_KEYGEN_CONTEXT_CI_RE =
+  /\b(?:rsa|rsapublickey|rsaprivatekey|rsakey|pem|pkcs\d*|keypair|key_pair|keypairgenerator|generatekeypair|generate_private_key|generatekey|genrsa|ssh-keygen|x509|modulus|private_?key|public_?key|jwk|openssl)\b|(?:^|[_-])rsa(?:$|[_-])/i;
+const RSA_CAMEL_CONTEXT_RE =
+  /(?:generate|create|import|export|parse|load)Rsa\b|\bRsa(?:Key|Public|Private|Modulus|Oaep|Pss)/;
+const NON_RSA_NUMERIC_CONTEXT_RE =
+  /\b(?:dmx|dmx512|artnet|art-net|sacn|universe|fixture|channel|channels|fft|pcm|audio|sample_?rate|bitsPerSample|pixel|bitmap|rgb|rgba|buffer|chunk|aes|hmac|sha-?512|sha512|pbkdf2|scrypt|argon2|ed25519|ecdsa)\b/i;
+const NON_RSA_CRYPTO_WINDOW_RE =
+  /\b(?:hmac|createHmac|sha-?512|sha512|aes|chacha20|pbkdf2|scrypt|argon2|hkdf|ed25519|ecdsa|x25519)\b/i;
+
+function hasRsaKeygenContext(lines: readonly string[], lineIndex: number): boolean {
+  const line = lines[lineIndex] ?? '';
+  const windowText = functionBoundedWindow(lines, lineIndex, 4, 4);
+  const hasExplicitRsa =
+    /\brsa\b|(?:^|[_-])rsa(?:$|[_-])|\bgenrsa\b|\bmodulus\b|\bpkcs\d*\b/i.test(windowText) ||
+    RSA_CAMEL_CONTEXT_RE.test(windowText);
+  if (
+    (NON_RSA_NUMERIC_CONTEXT_RE.test(line) || NON_RSA_CRYPTO_WINDOW_RE.test(windowText)) &&
+    !hasExplicitRsa
+  ) {
+    return false;
+  }
+  return RSA_KEYGEN_CONTEXT_CI_RE.test(windowText) || RSA_CAMEL_CONTEXT_RE.test(windowText);
 }
 
 const CRYPTO_RULES: readonly CryptoRule[] = [
@@ -219,7 +356,8 @@ const CRYPTO_RULES: readonly CryptoRule[] = [
 
   // ---- Deprecated Now (Immediate Risk / Legacy Protocols & Weak Primitives) ----
   {
-    pattern: /\b(SSLv3|TLSv1(?:\.0|\.1)?|TLS_?1_[01]|VersionTLS1[01]|TLS1\.0|TLS1\.1)\b/,
+    pattern:
+      /\b(SSLv3|TLSv1(?:\.[01]|_[01])?(?![.\d_])|TLS_?1_[01](?![\d_])|VersionTLS1[01](?!\d)|TLS1\.[01](?![.\d])|PROTOCOL_(?:SSLv3|TLSv1(?:_1)?)(?![.\d_]))\b/,
     assetType: 'protocol',
     algorithm: (m) => {
       const t = m[1] ?? 'TLS-1.1';
@@ -249,6 +387,11 @@ const CRYPTO_RULES: readonly CryptoRule[] = [
     ruleId: 'pqc:deprecated_hash',
     description: 'Cryptographically broken hash primitive (MD5 or SHA-1) used.',
     remediation: 'Replace MD5/SHA-1 with SHA-256, SHA-384, or SHA-512 (or Argon2id for passwords).',
+    matchFilter: ({ match, lines, lineIndex, path: filePath }) => {
+      const rawAlg = (match[1] ?? '').toLowerCase();
+      if (rawAlg.startsWith('md5')) return true;
+      return !isRfc4122UuidV5Context(lines, lineIndex, filePath);
+    },
   },
   {
     pattern: /\b(DES-EDE3|3DES|TripleDES|DES\/ECB|RC4|arcfour|aes-128-ecb|des-cbc)\b/i,
@@ -324,11 +467,11 @@ const CRYPTO_RULES: readonly CryptoRule[] = [
   },
   {
     pattern:
-      /\b(?:(?:modulusLength|key_size|keySize|bits|rsa\.GenerateKey|generateKeyPair(?:Sync)?\s*\(\s*['"]rsa['"])[^\n]{0,60}?\b(512|1024|2048|3072|4096)\b|RSA[-_]?(512|1024|2048|3072|4096)\b)/i,
+      /\b(?:(?:modulusLength|rsa\.GenerateKey|rsa\.generate_private_key|RSA\.generate|RSAPublicKey|RSAPrivateKey|RSAKey|openssl\s+genrsa|generateKeyPair(?:Sync)?\s*\(\s*['"]rsa(?:-pss)?['"])[^\n]{0,80}?\b(512|1024|2048|3072|4096)\b|ssh-keygen\b[^\n]{0,60}?-t\s+rsa\b[^\n]{0,40}?-b\s+(512|1024|2048|3072|4096)\b|ssh-keygen\b[^\n]{0,40}?-b\s+(512|1024|2048|3072|4096)\b[^\n]{0,40}?-t\s+rsa\b|RSA[-_]?(512|1024|2048|3072|4096)\b)/i,
     assetType: 'key',
-    algorithm: (m) => `RSA-${m[1] ?? m[2] ?? '2048'}`,
+    algorithm: (m) => `RSA-${m[1] ?? m[2] ?? m[3] ?? m[4] ?? '2048'}`,
     keySizeBits: (m) => {
-      const n = Number(m[1] ?? m[2]);
+      const n = Number(m[1] ?? m[2] ?? m[3] ?? m[4]);
       return Number.isFinite(n) && n >= 1 ? n : 2048;
     },
     primitive: 'signature',
@@ -339,6 +482,25 @@ const CRYPTO_RULES: readonly CryptoRule[] = [
       'Classical RSA key generation or modulus configuration detected (vulnerable to Shor algorithm).',
     remediation:
       'Ensure RSA keys are >= 3072 bits immediately and plan crypto-agile migration to FIPS 204 ML-DSA / FIPS 203 ML-KEM before 2030.',
+  },
+  {
+    pattern:
+      /(?:^|[^A-Za-z0-9])(?:key_size|keySize|bits)\b[^\n]{0,40}?\b(512|1024|2048|3072|4096)\b/i,
+    assetType: 'key',
+    algorithm: (m) => `RSA-${m[1] ?? '2048'}`,
+    keySizeBits: (m) => {
+      const n = Number(m[1]);
+      return Number.isFinite(n) && n >= 1 ? n : 2048;
+    },
+    primitive: 'signature',
+    pqcStatus: (bits) => (bits !== null && bits < 2048 ? 'deprecated_now' : 'vulnerable_2030'),
+    cnsa2Target: 'FIPS 204 ML-DSA-87 / FIPS 203 ML-KEM-1024',
+    ruleId: 'pqc:classical_rsa_key',
+    description:
+      'Classical RSA key generation or modulus configuration detected (vulnerable to Shor algorithm).',
+    remediation:
+      'Ensure RSA keys are >= 3072 bits immediately and plan crypto-agile migration to FIPS 204 ML-DSA / FIPS 203 ML-KEM before 2030.',
+    matchFilter: ({ lines, lineIndex }) => hasRsaKeygenContext(lines, lineIndex),
   },
   {
     pattern: /\b(RS256|RS384|RS512|PS256|PS384|PS512|ES256|ES384|ES512|EdDSA)\b/,
@@ -441,7 +603,7 @@ const CRYPTO_RULES: readonly CryptoRule[] = [
     remediation: 'Track JWK keysets in CBOM and plan rotation to post-quantum JWK algorithms.',
   },
   {
-    pattern: /\b(TLSv1\.2|TLS_1_2|VersionTLS12|TLS1\.2)\b/,
+    pattern: /\b(TLSv1\.2|TLS_?1_2|VersionTLS12|TLS1\.2)(?![.\d_])\b/,
     assetType: 'protocol',
     algorithm: 'TLS-1.2',
     keySizeBits: null,
@@ -562,6 +724,9 @@ function scanSinglePqcFileInto(
   if (Buffer.byteLength(file.content, 'utf8') > PQC_MAX_FILE_BYTES) {
     return { added: 0, truncated: false };
   }
+  if (isStaticAnalysisRuleContent(file.path, file.content)) {
+    return { added: 0, truncated: false };
+  }
   let added = 0;
   let truncated = false;
   const lines = file.content.split('\n');
@@ -571,6 +736,12 @@ function scanSinglePqcFileInto(
     for (const rule of CRYPTO_RULES) {
       const match = rule.pattern.exec(line);
       if (match === null) continue;
+      if (
+        rule.matchFilter !== undefined &&
+        !rule.matchFilter({ path: file.path, line, lines, lineIndex: idx, match })
+      ) {
+        continue;
+      }
       const algorithm =
         typeof rule.algorithm === 'function' ? rule.algorithm(match) : rule.algorithm;
       const keySizeBits =
@@ -858,9 +1029,10 @@ export function pqcScan(config: PqcScanConfig): JobHandler {
       for (const rel of written.paths) {
         const lowerRel = rel.toLowerCase();
         const isPolicy = rel === HNDL_POLICY_FILENAME;
-        const isSql = lowerRel.endsWith('.sql');
+        const isNonProd = isTestOrFixturePath(rel) || isStaticAnalysisRulePath(rel);
+        const isSql = lowerRel.endsWith('.sql') && !isNonProd;
         const isSchemaContext =
-          isSql || lowerRel.includes('migration') || lowerRel.includes('schema');
+          !isNonProd && (isSql || lowerRel.includes('migration') || lowerRel.includes('schema'));
         const isScannable = isPqcScannablePath(rel);
         if (!isScannable && !isSql && !isPolicy) continue;
         if (!isPolicy && !isSchemaContext && pqcTruncated) continue;

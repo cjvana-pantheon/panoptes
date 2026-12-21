@@ -29,6 +29,7 @@ import { agentGuardToSarif, scanAgentSupplyChain } from '../agent-guard/index.js
 import { authParityToSarif, scanAuthParity } from '../auth-parity/index.js';
 import { type MigrationModel, readMigrations } from '../code/checks/migrations.js';
 import { supabaseRoots } from '../code/checks/platform.js';
+import { isStaticAnalysisRulePath, isTestOrFixturePath } from '../code/classification.js';
 import type { AttackPathDeltaReport, AttackSecurityGraph } from '../graph/attack-delta-types.js';
 import {
   attackDeltaToSarif,
@@ -109,6 +110,11 @@ const SKIPPED_WALK_DIRS = new Set<string>([
   '.git',
   '.hg',
   '.svn',
+  '.semgrep',
+  '.opengrep',
+  'opengrep-rules',
+  'semgrep-rules',
+  'rule-cases',
   'node_modules',
   'dist',
   'build',
@@ -124,6 +130,16 @@ const SKIPPED_WALK_DIRS = new Set<string>([
   'venv',
   'target',
   '.panoptes-dogfood',
+  'test',
+  'tests',
+  '__tests__',
+  '__mocks__',
+  'e2e',
+  'fixtures',
+  '__fixtures__',
+  'testdata',
+  '.storybook',
+  '__stories__',
 ]);
 
 const MAX_PQC_FILES = 15_000;
@@ -547,7 +563,9 @@ function collectPqcRepoFiles(rootDir: string): Array<{ path: string; content: st
       const absPath = path.join(current.absDir, entry.name);
 
       if (entry.isDirectory()) {
-        if (SKIPPED_WALK_DIRS.has(entry.name) || current.depth >= MAX_WALK_DEPTH) continue;
+        if (SKIPPED_WALK_DIRS.has(entry.name.toLowerCase()) || current.depth >= MAX_WALK_DEPTH) {
+          continue;
+        }
         stack.push({ absDir: absPath, relDir: relPath, depth: current.depth + 1 });
         continue;
       }
@@ -555,6 +573,7 @@ function collectPqcRepoFiles(rootDir: string): Array<{ path: string; content: st
       if (!entry.isFile()) continue;
       // Never scan the HNDL policy file itself as source code; scanPqcFilesWithHndl loads it as policy.
       if (entry.name === HNDL_POLICY_FILENAME) continue;
+      if (isTestOrFixturePath(relPath) || isStaticAnalysisRulePath(relPath)) continue;
       const isSqlContext = entry.name.toLowerCase().endsWith('.sql');
       if (!isPqcScannablePath(relPath) && !isSqlContext) continue;
       if (files.length >= MAX_PQC_FILES || totalBytes >= MAX_PQC_TOTAL_BYTES) break;

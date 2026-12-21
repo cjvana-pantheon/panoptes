@@ -23,6 +23,7 @@
 // anyone can forge tokens for a deployment that uses them.
 
 import { createHash } from 'node:crypto';
+import { isStaticAnalysisRulePath } from './classification.js';
 
 /** The severities a secret is filed at. */
 export type SecretSeverity = 'high' | 'medium' | 'low';
@@ -68,6 +69,8 @@ const TEST_TREES: ReadonlyMap<string, string> = new Map([
   ['fixtures', 'a fixture'],
   ['__fixtures__', 'a fixture'],
   ['testdata', 'a fixture'],
+  ['.storybook', 'a storybook'],
+  ['__stories__', 'a storybook'],
 ]);
 
 /** Folder names that mark a not-shipped tree only at the repository's root. */
@@ -122,12 +125,13 @@ export function pathTier(
   }
   const root = folders[0] === undefined ? undefined : ROOT_TREES.get(folders[0]);
   if (root !== undefined) return notShipped(root);
-  if (folders[0] === 'scripts' && folders[1] === 'opengrep' && folders[2] === 'rules') {
+  if (isStaticAnalysisRulePath(filePath)) {
     return notShipped('a static-analysis rule definition');
   }
   if (/\.(test|spec)\.[a-z0-9]+$/.test(name) || /_test\.[a-z0-9]+$/.test(name)) {
     return notShipped('a test');
   }
+  if (/\.(stories|story)\.[a-z0-9]+$/.test(name)) return notShipped('a storybook');
   if (/^test_.*\.py$/.test(name)) return notShipped('a test');
   if (name.includes('.env') && /(^|\.)(example|sample|template|dist)$/.test(name)) {
     return notShipped('an example env');

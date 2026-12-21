@@ -18,6 +18,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { FetchedBranch, TreeFile } from '../inventory/git.js';
+import { isStaticAnalysisRuleBuffer, isStaticAnalysisRulePath } from './classification.js';
 
 /** The largest file written for the engines; a larger one is skipped. */
 export const SCAN_FILE_MAX_BYTES = 2 * 1024 * 1024;
@@ -44,6 +45,9 @@ const SKIPPED_DIRECTORIES: ReadonlySet<string> = new Set([
   '.git',
   '.semgrep',
   '.opengrep',
+  'opengrep-rules',
+  'semgrep-rules',
+  'rule-cases',
   'node_modules',
   'vendor',
   'fixtures',
@@ -78,6 +82,9 @@ export function skipReason(
   const segments = relative.split('/').map((segment) => segment.toLowerCase());
   if (segments.some((segment) => ENGINE_CONTROL_FILES.has(segment))) return 'engine_control';
   if (segments.slice(0, -1).some((segment) => SKIPPED_DIRECTORIES.has(segment))) {
+    return 'directory';
+  }
+  if (isStaticAnalysisRulePath(relative)) {
     return 'directory';
   }
   if (file.size > SCAN_FILE_MAX_BYTES) return 'size';
@@ -134,6 +141,10 @@ export async function writeTree(
       const entry = wanted[index];
       index += 1;
       if (entry === undefined) throw new Error('git returned more blobs than were asked for');
+      if (isStaticAnalysisRuleBuffer(entry.relative, data)) {
+        skipped.engine_control += 1;
+        return;
+      }
       const target = path.resolve(root, entry.relative);
       // writablePath already refuses every way out; this is the last check before a write.
       if (!target.startsWith(`${root}${path.sep}`)) throw new Error('a path left the tree');
