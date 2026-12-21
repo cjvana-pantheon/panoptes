@@ -7,7 +7,7 @@ import {
 } from '@panoptes/core';
 import type { TransactionSql } from '@panoptes/db';
 import { z } from 'zod';
-import { writeAudit } from './audit.js';
+import { auditText, writeAudit } from './audit.js';
 import { actingAccountId } from './call-events.js';
 import {
   actorAllows,
@@ -19,6 +19,7 @@ import {
   pageFrom,
   pageLimitSchema,
   pageSchema,
+  storedTextSchema,
 } from './define.js';
 import { addComment, note } from './findings.js';
 
@@ -112,6 +113,18 @@ const history = defineCapability({
   },
 });
 
+const optionalExceptionReviewField = (max: number) =>
+  storedTextSchema(1, max)
+    .refine((value) => value.trim().length > 0)
+    .nullable()
+    .optional();
+
+const exceptionReviewEvidenceSchema = z.object({
+  reference: z.string().nullable(),
+  evidence: z.string().nullable(),
+  reviewer_note: z.string().nullable(),
+});
+
 const decide = defineCapability({
   name: 'workflow.exceptions_decide',
   title: 'Decide a timed request',
@@ -119,11 +132,27 @@ const decide = defineCapability({
   write: true,
   mcp: false,
   accountOnly: true,
+  // Handler writes a single structured audit row atomically with admin-bypass provenance.
+  auditOk: 'never',
   description:
-    'A signed-in administrator can approve or decline an unchanged request with a decision note. Approval is limited to the requested duration and ends on a change of severity.',
-  input: z.strictObject({ id: z.guid(), decision: z.enum(['approve', 'decline']), note }),
-  output: record.schema,
-  async handler({ actor, db, now }, { id, decision, note: message }) {
+    'A signed-in administrator can approve or decline an unchanged request with a decision note and optional structured exception-review evidence (review_reference, review_evidence, reviewer_note). Approval is limited to the requested duration and ends on a change of severity. Preserves admin self-approval bypass when require_review is off while recording explicit admin_bypass_used and exception_review_recorded provenance in finding comments and audit_log.',
+  input: z.strictObject({
+    id: z.guid(),
+    decision: z.enum(['approve', 'decline']),
+    note,
+    review_reference: optionalExceptionReviewField(120),
+    review_evidence: optionalExceptionReviewField(500),
+    reviewer_note: optionalExceptionReviewField(500),
+  }),
+  output: record.schema.extend({
+    admin_bypass_used: z.boolean(),
+    exception_review_recorded: z.boolean(),
+    review_evidence: exceptionReviewEvidenceSchema.nullable(),
+  }),
+  async handler(
+    { actor, db, now },
+    { id, decision, note: message, review_reference, review_evidence, reviewer_note }
+  ) {
     if (actor.kind !== 'account')
       throw new PanoptesError('forbidden', 'a signed-in reviewer is required');
     const [policy] = await db`select require_review from workflow_policy for share`;
@@ -145,8 +174,22 @@ const decide = defineCapability({
     )
       throw new PanoptesError('conflict', 'the finding changed or this request is no longer open');
     const accepted = decision === 'approve';
-    if (accepted && policy?.require_review !== false && item.requested_by_account_id === actor.id)
+    const selfApproved = accepted && item.requested_by_account_id === actor.id;
+    if (selfApproved && policy?.require_review !== false)
       throw new PanoptesError('forbidden', 'a different reviewer must approve this request');
+    const adminBypassUsed = selfApproved;
+    const refText = review_reference?.trim() || null;
+    const evText = review_evidence?.trim() || null;
+    const revNoteText = reviewer_note?.trim() || null;
+    const reviewEvidenceObj =
+      refText === null && evText === null && revNoteText === null
+        ? null
+        : {
+            reference: refText === null ? null : auditText(refText),
+            evidence: evText === null ? null : auditText(evText),
+            reviewer_note: revNoteText === null ? null : auditText(revNoteText),
+          };
+    const exceptionReviewRecorded = reviewEvidenceObj !== null;
     const expires = accepted ? new Date(at.getTime() + item.days * 86400000) : null;
     const [saved] =
       await db`update workflow_exceptions set state=${accepted ? 'approved' : 'declined'},
@@ -159,15 +202,57 @@ const decide = defineCapability({
         ? await db`select name from workflow_rules where id=${item.rule_id}`
         : [];
       const source = rule ? ' Requested by rule "' + z.string().parse(rule.name) + '".' : '';
+      let bypassTag = '';
+      if (adminBypassUsed) {
+        const parts = [
+          'admin_bypass_used=true',
+          `exception_review_recorded=${String(exceptionReviewRecorded)}`,
+        ];
+        if (reviewEvidenceObj?.reference)
+          parts.push(`review_reference=${reviewEvidenceObj.reference}`);
+        if (reviewEvidenceObj?.evidence)
+          parts.push(`review_evidence=${reviewEvidenceObj.evidence}`);
+        if (reviewEvidenceObj?.reviewer_note)
+          parts.push(`reviewer_note=${reviewEvidenceObj.reviewer_note}`);
+        bypassTag = ` [${parts.join('; ')}]`;
+      } else if (exceptionReviewRecorded && reviewEvidenceObj) {
+        const parts = ['exception_review_recorded=true'];
+        if (reviewEvidenceObj.reference)
+          parts.push(`review_reference=${reviewEvidenceObj.reference}`);
+        if (reviewEvidenceObj.evidence) parts.push(`review_evidence=${reviewEvidenceObj.evidence}`);
+        if (reviewEvidenceObj.reviewer_note)
+          parts.push(`reviewer_note=${reviewEvidenceObj.reviewer_note}`);
+        bypassTag = ` [${parts.join('; ')}]`;
+      }
       await addComment(
         db,
         item.finding_id,
         actor,
-        'Exception approved until ' + expires.toISOString() + '.' + source,
+        'Exception approved until ' + expires.toISOString() + '.' + source + bypassTag,
         at
       );
     }
-    return record.fromRow(saved);
+    await writeAudit(db, {
+      actor,
+      capability: 'workflow.exceptions_decide',
+      args: {
+        id,
+        finding_id: item.finding_id,
+        decision,
+        note: auditText(message.trim()),
+        admin_bypass_used: adminBypassUsed,
+        exception_review_recorded: exceptionReviewRecorded,
+        review_evidence: reviewEvidenceObj,
+      },
+      outcome: 'ok',
+      errorCode: null,
+    });
+    return {
+      ...record.fromRow(saved),
+      admin_bypass_used: adminBypassUsed,
+      exception_review_recorded: exceptionReviewRecorded,
+      review_evidence: reviewEvidenceObj,
+    };
   },
 });
 export const reviewTools = [ask, history, decide] as const;

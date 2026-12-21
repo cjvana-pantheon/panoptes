@@ -204,7 +204,7 @@ export const governanceScopeGet = defineCapability({
   name: 'governance.scope_get',
   title: 'Read access review settings',
   description:
-    'Returns the review interval and selected record count. Selected IDs are visible to a signed-in administrator.',
+    'Returns the review interval, selected record count, active in-scope subject count, and explicit empty-scope warnings when zero active identities are in scope. Selected IDs are visible to a signed-in administrator.',
   scope: 'read',
   write: false,
   input: z.strictObject({}),
@@ -226,7 +226,7 @@ export const governanceGrants = defineCapability({
   name: 'governance.grants',
   title: 'Review internal access',
   description:
-    'Show only the selected active users and API key records. Includes assigned permissions, deadlines and the latest review. Inactive and invalid counts identify omissions.',
+    'Show only the selected active users and API key records. Includes assigned permissions, deadlines, the latest review, and explicit empty_scope_warning / scope_warnings when zero active subjects are in scope. Inactive and invalid counts identify omissions.',
   scope: 'read',
   write: false,
   input: z.strictObject({
@@ -240,6 +240,8 @@ export const governanceGrants = defineCapability({
     due: z.int(),
     removals: z.int(),
     excluded: z.int(),
+    empty_scope_warning: z.boolean(),
+    scope_warnings: z.array(z.string()),
   }),
   async handler(ctx, input) {
     const { entries, summary } = await grants(ctx);
@@ -262,6 +264,8 @@ export const governanceGrants = defineCapability({
       total: all.length,
       due: all.filter((r) => needsReview(r.status)).length,
       removals: all.filter((r) => r.status === 'remove_requested').length,
+      empty_scope_warning: summary.policy.empty_scope_warning,
+      scope_warnings: summary.policy.scope_warnings,
     };
     return { ...result, ...page(subset, result, input) };
   },

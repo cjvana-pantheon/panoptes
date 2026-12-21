@@ -150,6 +150,8 @@ export function controlRegister<T>(time: z.ZodType<T>) {
     as_of: time,
     can_edit: z.boolean(),
     service_scope: controlScopeSummary,
+    empty_scope_warning: z.boolean().default(false),
+    scope_warnings: z.array(z.string()).default([]),
     not_audit_attestation_notice: z.string(),
     controls: z.array(
       z.object({

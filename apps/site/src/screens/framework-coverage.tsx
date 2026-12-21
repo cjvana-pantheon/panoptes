@@ -123,6 +123,8 @@ const DEFAULT_SLA_ROWS: readonly Omit<ComplianceSlaRuleItem, 'id'>[] = [
 const legacyCoverageSchema = z.object({
   as_of: z.string(),
   note: z.string(),
+  empty_scope_warning: z.boolean().optional().default(false),
+  scope_warnings: z.array(z.string()).optional().default([]),
   frameworks: z.array(
     z.object({
       framework: z.enum(COMPLIANCE_FRAMEWORKS),
@@ -131,15 +133,22 @@ const legacyCoverageSchema = z.object({
       passing_controls: z.int(),
       unverified_controls: z.int(),
       open_findings: z.int(),
+      unique_evidence_count: z.int().optional().default(0),
+      deduped_evidence_count: z.int().optional(),
+      empty_scope_warning: z.boolean().optional().default(false),
+      scope_warnings: z.array(z.string()).optional().default([]),
       controls: z.array(
         z.object({
           control_id: z.string(),
           control_title: outside,
           desk_control_id: z.string().nullable(),
           desk_approved_evidence: z.int(),
+          evidence_count: z.int().optional().default(0),
           rule_prefixes: z.array(z.string()),
           open_findings: z.int(),
           accepted_risk_findings: z.int(),
+          empty_scope_warning: z.boolean().optional().default(false),
+          scope_warnings: z.array(z.string()).optional().default([]),
           status: z.enum(['failing', 'passing', 'unverified']),
         })
       ),
@@ -207,6 +216,11 @@ export async function buildAuditEvidenceBundle(
                   unverified_controls: fw.unverified_controls,
                   open_findings: fw.open_findings,
                   sla_breaches: fw.sla_breaches,
+                  sla_at_risk: fw.sla_at_risk,
+                  unique_evidence_count: fw.unique_evidence_count,
+                  deduped_evidence_count: fw.deduped_evidence_count,
+                  empty_scope_warning: fw.empty_scope_warning,
+                  scope_warnings: fw.scope_warnings,
                   automated_coverage_pct: coverage,
                   readiness_pct: coverage,
                 }
@@ -216,9 +230,13 @@ export async function buildAuditEvidenceBundle(
               control_id: c.control_id,
               control_title: c.control_title.text,
               status: c.status,
+              evidence_count: c.evidence_count,
               open_findings: c.open_findings,
               accepted_risk_findings: c.accepted_risk_findings,
               sla_breaches: c.sla_breaches,
+              sla_at_risk: c.sla_at_risk,
+              empty_scope_warning: c.empty_scope_warning,
+              scope_warnings: c.scope_warnings,
               evidence_owner: c.evidence_owner?.text ?? null,
               last_reviewed_at: c.last_reviewed_at,
               earliest_expiry_at: c.earliest_expiry_at,
@@ -376,14 +394,20 @@ export function FrameworkCoveragePanel({
       ...legacyFw,
       warn_controls: 0,
       sla_breaches: 0,
+      sla_at_risk: 0,
+      unique_evidence_count: legacyFw.unique_evidence_count,
+      deduped_evidence_count: legacyFw.deduped_evidence_count ?? legacyFw.unique_evidence_count,
       readiness_pct: null,
       automated_coverage_pct: null,
       drills_recorded: 0,
       expiring_soon_evidence: 0,
       expired_evidence: 0,
+      empty_scope_warning: legacyFw.empty_scope_warning,
+      scope_warnings: legacyFw.scope_warnings,
       controls: legacyFw.controls.map((c) => ({
         ...c,
         sla_breaches: 0,
+        sla_at_risk: 0,
         evidence_owner: null,
         last_reviewed_at: null,
         earliest_expiry_at: null,
@@ -396,6 +420,16 @@ export function FrameworkCoveragePanel({
   }
 
   const fw = scorecardByFramework.get(selected) ?? null;
+  const activeScopeWarnings = [
+    ...new Set([
+      ...(fw?.scope_warnings ?? []),
+      ...((fw === null ? scorecardLoad.data?.scope_warnings : []) ?? []),
+    ]),
+  ];
+  const hasEmptyScopeWarning =
+    (fw?.empty_scope_warning ?? false) ||
+    (fw === null && (scorecardLoad.data?.empty_scope_warning ?? false)) ||
+    activeScopeWarnings.length > 0;
   const slaRules: readonly Omit<ComplianceSlaRuleItem, 'id'>[] =
     slaLoad.data && slaLoad.data.items.length > 0 ? slaLoad.data.items : DEFAULT_SLA_ROWS;
   const slaUsingDefaults = !slaLoad.data || isCapabilityNotWired(slaLoad.error);
@@ -640,28 +674,74 @@ export function FrameworkCoveragePanel({
           <div>
             <p className="font-semibold text-ink">
               Framework Remediation SLA (
-              {clockPolicy?.framework_remediation_sla.critical_hours ?? 72}h critical)
+              {clockPolicy?.framework_remediation_sla.critical_hours ?? 72}h critical; at risk after{' '}
+              {clockPolicy?.escalate_at_pct ?? 80}% /{' '}
+              {clockPolicy?.critical_at_risk_after_hours ?? 57.6}h)
             </p>
             <p>
               Defined by compliance SLA rules (measured from <code>first_seen_at</code>). Governs
-              mapped framework SLA breach counts in this scorecard.
+              mapped framework SLA breach and at-risk counts in this scorecard. Fresh critical
+              findings under {clockPolicy?.critical_at_risk_after_hours ?? 57.6}h old report 0 at
+              risk.
             </p>
           </div>
           <div>
             <p className="font-semibold text-ink">
               Work Queue Deadline ({clockPolicy?.work_queue_deadline.critical_days ?? 7}d /{' '}
-              {clockPolicy?.work_queue_deadline.critical_hours ?? 168}h critical)
+              {clockPolicy?.work_queue_deadline.critical_hours ?? 168}h critical; due=week next{' '}
+              {clockPolicy?.work_queue_week_window_days ?? 7} days)
             </p>
             <p>
-              Defined by operator workflow deadlines. Governs overdue items in{' '}
+              Defined by operator workflow deadlines. Governs overdue and &ldquo;Next{' '}
+              {clockPolicy?.work_queue_week_window_days ?? 7} days&rdquo; items in{' '}
               <Link to="/work" className="font-semibold text-accent hover:underline">
                 Work queue
               </Link>
-              . A critical finding past 72h breaches framework SLA before its 7-day work deadline.
+              . Brand-new critical tickets with a{' '}
+              {clockPolicy?.work_queue_deadline.critical_days ?? 7}-day deadline all appear as due
+              in {clockPolicy?.work_queue_week_window_days ?? 7} days while 0 have reached the{' '}
+              {clockPolicy?.critical_at_risk_after_hours ?? 57.6}h framework SLA at-risk window.
             </p>
           </div>
         </div>
+        {clockPolicy?.policy_divergence_warning && clockPolicy.policy_divergence_summary ? (
+          <p className="mt-2 border-t border-line pt-2 text-xs font-medium text-accent">
+            Policy divergence warning: {clockPolicy.policy_divergence_summary}
+          </p>
+        ) : null}
+        {clockPolicy?.at_risk_vs_due_soon_note ? (
+          <p className="mt-2 border-t border-line pt-2 text-xs text-muted">
+            {clockPolicy.at_risk_vs_due_soon_note}
+          </p>
+        ) : null}
       </aside>
+
+      {hasEmptyScopeWarning ? (
+        <aside
+          role="status"
+          aria-label="Access-review scope warning"
+          className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-line bg-page p-3 text-xs leading-5"
+        >
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <StatusPill tone="warn" dot>
+                Scope warning
+              </StatusPill>
+              <strong className="text-ink">
+                Access-review scope evaluates to 0 active in-scope subjects
+              </strong>
+            </div>
+            <ul className="list-disc pl-5 text-muted">
+              {activeScopeWarnings.map((warning) => (
+                <li key={warning}>{warning}</li>
+              ))}
+            </ul>
+          </div>
+          <Link to="/governance" className="shrink-0 font-semibold text-accent hover:underline">
+            Configure access review scope
+          </Link>
+        </aside>
+      ) : null}
 
       {action.feedback}
 
@@ -725,10 +805,16 @@ export function FrameworkCoveragePanel({
             },
             { term: 'Not run', value: fw.unverified_controls },
             { term: 'Open findings', value: fw.open_findings },
+            { term: 'Unique evidence', value: fw.unique_evidence_count },
             {
               term: 'SLA breaches',
               value: fw.sla_breaches ?? 0,
               tone: (fw.sla_breaches ?? 0) > 0 ? 'stop' : 'neutral',
+            },
+            {
+              term: 'SLA at risk',
+              value: fw.sla_at_risk ?? 0,
+              tone: (fw.sla_at_risk ?? 0) > 0 ? 'warn' : 'neutral',
             },
             { term: 'Drills', value: fw.drills_recorded ?? 0 },
           ]}
@@ -797,13 +883,19 @@ export function FrameworkCoveragePanel({
                 {ctrl.rule_prefixes.join(', ') || 'Catalog default'}
               </DataCell>
               <DataCell label="Findings" className={TD + ' font-mono text-xs'}>
-                {ctrl.open_findings} open
-                {ctrl.sla_breaches > 0 ? (
-                  <span className="text-danger"> &middot; {ctrl.sla_breaches} SLA breached</span>
-                ) : null}
-                {ctrl.accepted_risk_findings > 0 ? (
-                  <> &middot; {ctrl.accepted_risk_findings} accepted</>
-                ) : null}
+                <div>
+                  {ctrl.open_findings} open
+                  {ctrl.sla_breaches > 0 ? (
+                    <span className="text-danger"> &middot; {ctrl.sla_breaches} SLA breached</span>
+                  ) : null}
+                  {ctrl.sla_at_risk > 0 ? (
+                    <span className="text-accent"> &middot; {ctrl.sla_at_risk} at risk</span>
+                  ) : null}
+                  {ctrl.accepted_risk_findings > 0 ? (
+                    <> &middot; {ctrl.accepted_risk_findings} accepted</>
+                  ) : null}
+                </div>
+                <div className="text-muted">{ctrl.evidence_count} mapped evidence</div>
               </DataCell>
               <DataCell label="Owner & review" className={TD + ' text-xs'}>
                 <div className="text-ink">
@@ -854,9 +946,19 @@ export function FrameworkCoveragePanel({
                 )}
               </DataCell>
               <DataCell label="Status" className={TD}>
-                <StatusPill tone={controlStatusTone(ctrl.status)} dot>
-                  {controlStatusLabel(ctrl.status)}
-                </StatusPill>
+                <div className="flex flex-col items-start gap-1">
+                  <StatusPill tone={controlStatusTone(ctrl.status)} dot>
+                    {controlStatusLabel(ctrl.status)}
+                  </StatusPill>
+                  {ctrl.empty_scope_warning ? (
+                    <span
+                      className="text-xs text-accent"
+                      title={ctrl.scope_warnings[0] ?? 'Access-review scope is empty'}
+                    >
+                      Empty access-review scope
+                    </span>
+                  ) : null}
+                </div>
               </DataCell>
             </tr>
           ))}
@@ -921,7 +1023,10 @@ export function FrameworkCoveragePanel({
                   {rule.retest_within_hours} h
                 </DataCell>
                 <DataCell label="Escalate" className={TD + ' font-mono text-xs'}>
-                  {rule.escalate_at_pct}% elapsed
+                  {rule.escalate_at_pct}% elapsed (
+                  {Math.round(((rule.remediate_within_hours * rule.escalate_at_pct) / 100) * 100) /
+                    100}
+                  h)
                 </DataCell>
               </tr>
             ))}

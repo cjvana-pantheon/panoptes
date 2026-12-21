@@ -450,6 +450,27 @@ export function ControlsScreen() {
               </p>
             ) : null}
           </div>
+          {data.empty_scope_warning ? (
+            <aside
+              role="status"
+              aria-label="Access-review scope warning"
+              className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-line bg-surface p-3 text-xs leading-5"
+            >
+              <div className="min-w-0 flex-1 space-y-1">
+                <p className="font-semibold text-accent">
+                  Access-review scope warning: 0 active in-scope subjects
+                </p>
+                {data.scope_warnings.map((warning) => (
+                  <p key={warning} className="text-muted">
+                    {warning}
+                  </p>
+                ))}
+              </div>
+              <Link to="/governance" className={link + ' shrink-0 text-xs'}>
+                Open access reviews
+              </Link>
+            </aside>
+          ) : null}
           {message ? (
             <p role="status" className="text-sm font-medium text-success">
               {message}

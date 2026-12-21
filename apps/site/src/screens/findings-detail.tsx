@@ -137,6 +137,49 @@ const recheckResponseSchema = z.object({
 });
 type RecheckResult = z.output<typeof recheckResponseSchema>;
 
+const dualClocksSchema = z.object({
+  lifecycle_state: z.enum([
+    'open',
+    'triaged',
+    'fixed_pending_verification',
+    'dismissed',
+    'reopened',
+    'fixed',
+  ]),
+  is_pr_only: z.boolean(),
+  pr_scope_note: z.string().nullable(),
+  mapped_frameworks: z.array(z.string()),
+  reopened_at: z.string().nullable(),
+  reopen_rule_note: z.string().nullable(),
+  workflow_clock: z.object({
+    window_hours: z.int().nullable(),
+    start_at: z.string(),
+    due_at: z.string().nullable(),
+    included: z.boolean(),
+    exclusion_reason: z.string().nullable(),
+    overdue: z.boolean(),
+  }),
+  framework_sla_clock: z.object({
+    framework: z.string(),
+    remediate_within_hours: z.int(),
+    retest_within_hours: z.int(),
+    escalate_at_pct: z.int(),
+    at_risk_after_hours: z.number(),
+    start_at: z.string(),
+    due_at: z.string(),
+    retest_due_at: z.string().nullable(),
+    included: z.boolean(),
+    exclusion_reason: z.string().nullable(),
+    breached: z.boolean(),
+    at_risk: z.boolean(),
+  }),
+  earliest_applicable_due_at: z.string().nullable(),
+  governing_clock: z.enum(['framework_sla', 'workflow_due', 'equal', 'none']),
+  policy_divergence_warning: z.boolean(),
+  policy_divergence_note: z.string().nullable(),
+});
+export type FindingDualClocks = z.output<typeof dualClocksSchema>;
+
 export const decisions = [
   'open',
   'triaged',
@@ -168,6 +211,7 @@ const record = z.object({
   verified_absent_at: z.string().nullable().optional(),
   closure_evidence: closureEvidenceSchema.nullable().optional(),
   verification: verificationSchema.optional(),
+  dual_clocks: dualClocksSchema.optional(),
   description: outside.nullable(),
   remediation: outside.nullable(),
   evidence: outside.nullable(),
@@ -180,6 +224,186 @@ const record = z.object({
   ),
 });
 type Item = z.output<typeof record>;
+
+export function DualClocksPanel({ clocks }: { clocks: FindingDualClocks }): ReactNode {
+  const governingLabel: Record<FindingDualClocks['governing_clock'], string> = {
+    framework_sla: 'Framework SLA governs',
+    workflow_due: 'Work queue governs',
+    equal: 'Clocks aligned',
+    none: 'Excluded from active deadlines',
+  };
+  const lifecycleLabel: Record<FindingDualClocks['lifecycle_state'], string> = {
+    open: 'Open',
+    triaged: 'Triaged',
+    fixed_pending_verification: 'Fixed pending verification',
+    dismissed: 'Dismissed',
+    reopened: 'Reopened',
+    fixed: 'Verified fixed',
+  };
+  const governingTone: Tone =
+    clocks.governing_clock === 'none'
+      ? 'neutral'
+      : clocks.framework_sla_clock.breached || clocks.workflow_clock.overdue
+        ? 'stop'
+        : clocks.framework_sla_clock.at_risk
+          ? 'warn'
+          : 'signal';
+  return (
+    <section
+      aria-label="Dual-clock SLA and deadline reconciliation"
+      className={card + ' ph-no-capture space-y-3 text-sm'}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="font-semibold">Dual-clock SLA &amp; deadline reconciliation</h2>
+        <div className="flex flex-wrap items-center gap-2">
+          <StatusPill tone="neutral">{lifecycleLabel[clocks.lifecycle_state]}</StatusPill>
+          <StatusPill tone={governingTone} dot>
+            {governingLabel[clocks.governing_clock]}
+          </StatusPill>
+        </div>
+      </div>
+
+      <div className="rounded-[var(--radius-control)] border border-line bg-page px-3 py-2 text-xs">
+        <span className="font-semibold text-ink">Earliest applicable deadline: </span>
+        {clocks.earliest_applicable_due_at ? (
+          <time dateTime={clocks.earliest_applicable_due_at} className="font-mono text-ink">
+            {formatTime(clocks.earliest_applicable_due_at)}
+          </time>
+        ) : (
+          <span className="text-muted">None (excluded from active clocks)</span>
+        )}
+        {clocks.mapped_frameworks.length > 0 ? (
+          <span className="ml-2 text-muted">
+            &middot; Mapped frameworks: {clocks.mapped_frameworks.join(', ')}
+          </span>
+        ) : null}
+      </div>
+
+      {clocks.policy_divergence_warning && clocks.policy_divergence_note ? (
+        <div
+          role="status"
+          className="flex flex-wrap items-start gap-2 rounded-[var(--radius-control)] border border-line bg-page px-3 py-2 text-xs"
+        >
+          <StatusPill tone="warn" dot>
+            Policy divergence
+          </StatusPill>
+          <p className="min-w-0 flex-1 text-muted">{clocks.policy_divergence_note}</p>
+        </div>
+      ) : null}
+
+      <div className="grid gap-3 md:grid-cols-2">
+        <div className="space-y-1 rounded-[var(--radius-control)] border border-line bg-page p-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="font-semibold text-ink">Work queue clock (workflow_policy)</h3>
+            <StatusPill
+              tone={
+                !clocks.workflow_clock.included
+                  ? 'neutral'
+                  : clocks.workflow_clock.overdue
+                    ? 'stop'
+                    : 'go'
+              }
+            >
+              {!clocks.workflow_clock.included
+                ? 'Excluded'
+                : clocks.workflow_clock.overdue
+                  ? 'Overdue'
+                  : 'Within deadline'}
+            </StatusPill>
+          </div>
+          <p className="text-muted">
+            Window:{' '}
+            {clocks.workflow_clock.window_hours !== null
+              ? `${clocks.workflow_clock.window_hours}h (${Math.round((clocks.workflow_clock.window_hours / 24) * 10) / 10}d)`
+              : 'No default deadline'}
+          </p>
+          <p className="text-muted">
+            Start:{' '}
+            <time dateTime={clocks.workflow_clock.start_at}>
+              {formatTime(clocks.workflow_clock.start_at)}
+            </time>
+          </p>
+          <p className="text-muted">
+            Due:{' '}
+            {clocks.workflow_clock.due_at ? (
+              <time dateTime={clocks.workflow_clock.due_at}>
+                {formatTime(clocks.workflow_clock.due_at)}
+              </time>
+            ) : (
+              'None'
+            )}
+          </p>
+          {clocks.workflow_clock.exclusion_reason ? (
+            <p className="text-muted">{clocks.workflow_clock.exclusion_reason}</p>
+          ) : null}
+        </div>
+
+        <div className="space-y-1 rounded-[var(--radius-control)] border border-line bg-page p-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="font-semibold text-ink">
+              Framework SLA ({clocks.framework_sla_clock.framework})
+            </h3>
+            <StatusPill
+              tone={
+                !clocks.framework_sla_clock.included
+                  ? 'neutral'
+                  : clocks.framework_sla_clock.breached
+                    ? 'stop'
+                    : clocks.framework_sla_clock.at_risk
+                      ? 'warn'
+                      : 'go'
+              }
+            >
+              {!clocks.framework_sla_clock.included
+                ? 'Excluded'
+                : clocks.framework_sla_clock.breached
+                  ? 'Breached'
+                  : clocks.framework_sla_clock.at_risk
+                    ? 'At risk'
+                    : 'Within SLA'}
+            </StatusPill>
+          </div>
+          <p className="text-muted">
+            Remediate: {clocks.framework_sla_clock.remediate_within_hours}h &middot; Retest:{' '}
+            {clocks.framework_sla_clock.retest_within_hours}h &middot; Escalate:{' '}
+            {clocks.framework_sla_clock.escalate_at_pct}% (
+            {clocks.framework_sla_clock.at_risk_after_hours}h)
+          </p>
+          <p className="text-muted">
+            Start:{' '}
+            <time dateTime={clocks.framework_sla_clock.start_at}>
+              {formatTime(clocks.framework_sla_clock.start_at)}
+            </time>
+          </p>
+          <p className="text-muted">
+            SLA due:{' '}
+            <time dateTime={clocks.framework_sla_clock.due_at}>
+              {formatTime(clocks.framework_sla_clock.due_at)}
+            </time>
+          </p>
+          {clocks.framework_sla_clock.retest_due_at ? (
+            <p className="font-medium text-accent">
+              Retest verification due ({clocks.framework_sla_clock.retest_within_hours}h window):{' '}
+              <time dateTime={clocks.framework_sla_clock.retest_due_at}>
+                {formatTime(clocks.framework_sla_clock.retest_due_at)}
+              </time>
+            </p>
+          ) : null}
+          {clocks.framework_sla_clock.exclusion_reason ? (
+            <p className="text-muted">{clocks.framework_sla_clock.exclusion_reason}</p>
+          ) : null}
+        </div>
+      </div>
+
+      {clocks.reopen_rule_note ? (
+        <p className="text-xs text-muted">{clocks.reopen_rule_note}</p>
+      ) : null}
+      {clocks.is_pr_only && clocks.pr_scope_note ? (
+        <p className="text-xs text-muted">{clocks.pr_scope_note}</p>
+      ) : null}
+    </section>
+  );
+}
 
 export function FindingDetail({ id }: { id: string }): ReactNode {
   const { api } = useApp();
@@ -328,6 +552,7 @@ export function FindingDetail({ id }: { id: string }): ReactNode {
               })}
             </article>
             <Decide item={item} saved={info.reload} />
+            {item.dual_clocks ? <DualClocksPanel clocks={item.dual_clocks} /> : null}
             {item.verification ? (
               <VerificationPanel
                 item={item}

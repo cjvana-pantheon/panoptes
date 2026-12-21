@@ -454,6 +454,7 @@ export const complianceClockPolicySchema = z.object({
     high_days: z.int(),
     medium_days: z.int(),
     low_days: z.int(),
+    week_window_days: z.int().optional().default(7),
   }),
   framework_remediation_sla: z.object({
     source: z.literal('compliance_sla_rules'),
@@ -465,7 +466,24 @@ export const complianceClockPolicySchema = z.object({
     medium_hours: z.int(),
     low_hours: z.int(),
     info_hours: z.int(),
+    critical_retest_hours: z.int().optional().default(24),
+    high_retest_hours: z.int().optional(),
+    medium_retest_hours: z.int().optional(),
+    low_retest_hours: z.int().optional(),
+    info_retest_hours: z.int().optional(),
+    escalate_at_pct: z.int().optional().default(80),
+    critical_at_risk_after_hours: z.number().optional().default(57.6),
+    high_at_risk_after_hours: z.number().optional(),
+    medium_at_risk_after_hours: z.number().optional(),
+    low_at_risk_after_hours: z.number().optional(),
+    info_at_risk_after_hours: z.number().optional(),
   }),
+  critical_at_risk_after_hours: z.number().optional().default(57.6),
+  escalate_at_pct: z.int().optional().default(80),
+  work_queue_week_window_days: z.int().optional().default(7),
+  policy_divergence_warning: z.boolean().optional().default(false),
+  policy_divergence_summary: z.string().nullable().optional().default(null),
+  at_risk_vs_due_soon_note: z.string().optional().default(''),
   explanation: z.string(),
 });
 export type ComplianceClockPolicy = z.output<typeof complianceClockPolicySchema>;
@@ -538,10 +556,14 @@ export const complianceScorecardControlSchema = z.object({
   expired_evidence_count: z.int().optional().default(0),
   drill_count: z.int().optional().default(0),
   latest_drill: complianceLatestDrillSchema.nullable().optional().default(null),
+  evidence_count: z.int().optional().default(0),
   rule_prefixes: z.array(z.string()).optional().default([]),
   open_findings: z.int().optional().default(0),
   accepted_risk_findings: z.int().optional().default(0),
   sla_breaches: z.int().optional().default(0),
+  sla_at_risk: z.int().optional().default(0),
+  empty_scope_warning: z.boolean().optional().default(false),
+  scope_warnings: z.array(z.string()).optional().default([]),
   status: z.enum(['passing', 'failing', 'unverified', 'pass', 'fail', 'warn', 'not_run']),
 });
 
@@ -558,11 +580,16 @@ export const complianceScorecardFrameworkSchema = z
     not_run_controls: z.int().optional(),
     open_findings: z.int(),
     sla_breaches: z.int().optional().default(0),
+    sla_at_risk: z.int().optional().default(0),
+    unique_evidence_count: z.int().optional().default(0),
+    deduped_evidence_count: z.int().optional(),
     readiness_pct: z.number().nullable().optional().default(null),
     automated_coverage_pct: z.number().nullable().optional(),
     drills_recorded: z.int().optional().default(0),
     expiring_soon_evidence: z.int().optional().default(0),
     expired_evidence: z.int().optional().default(0),
+    empty_scope_warning: z.boolean().optional().default(false),
+    scope_warnings: z.array(z.string()).optional().default([]),
     controls: z.array(complianceScorecardControlSchema),
   })
   .transform((raw) => {
@@ -572,6 +599,7 @@ export const complianceScorecardFrameworkSchema = z
     const unverified = raw.unverified_controls ?? raw.not_run_controls ?? 0;
     const evaluated = passing + failing + warned;
     const coveragePct = evaluated === 0 ? null : (raw.automated_coverage_pct ?? raw.readiness_pct);
+    const uniqueEvidence = raw.unique_evidence_count ?? raw.deduped_evidence_count ?? 0;
     return {
       framework: raw.framework,
       total_controls: raw.total_controls,
@@ -581,11 +609,16 @@ export const complianceScorecardFrameworkSchema = z
       unverified_controls: unverified,
       open_findings: raw.open_findings,
       sla_breaches: raw.sla_breaches,
+      sla_at_risk: raw.sla_at_risk,
+      unique_evidence_count: uniqueEvidence,
+      deduped_evidence_count: raw.deduped_evidence_count ?? uniqueEvidence,
       readiness_pct: coveragePct,
       automated_coverage_pct: coveragePct,
       drills_recorded: raw.drills_recorded,
       expiring_soon_evidence: raw.expiring_soon_evidence,
       expired_evidence: raw.expired_evidence,
+      empty_scope_warning: raw.empty_scope_warning,
+      scope_warnings: raw.scope_warnings,
       controls: raw.controls,
     };
   });
@@ -597,6 +630,8 @@ export const complianceScorecardSchema = z.object({
   not_audit_attestation_notice: z.string().optional().default(''),
   coverage_scope: complianceCoverageScopeSchema.optional(),
   clock_policy: complianceClockPolicySchema.optional(),
+  empty_scope_warning: z.boolean().optional().default(false),
+  scope_warnings: z.array(z.string()).optional().default([]),
   frameworks: z.array(complianceScorecardFrameworkSchema),
 });
 

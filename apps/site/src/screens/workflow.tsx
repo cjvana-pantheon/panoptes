@@ -59,6 +59,7 @@ export const workClockPolicySchema = z.object({
     high_days: z.int(),
     medium_days: z.int(),
     low_days: z.int(),
+    week_window_days: z.int().optional().default(7),
     governs: z.string(),
   }),
   framework_remediation_sla: z.object({
@@ -70,8 +71,17 @@ export const workClockPolicySchema = z.object({
     medium_hours: z.int(),
     low_hours: z.int(),
     info_hours: z.int(),
+    critical_retest_hours: z.int().optional().default(24),
+    escalate_at_pct: z.int().optional().default(80),
+    critical_at_risk_after_hours: z.number().optional().default(57.6),
     governs: z.string(),
   }),
+  critical_at_risk_after_hours: z.number().optional().default(57.6),
+  escalate_at_pct: z.int().optional().default(80),
+  work_queue_week_window_days: z.int().optional().default(7),
+  policy_divergence_warning: z.boolean().optional().default(false),
+  policy_divergence_summary: z.string().nullable().optional().default(null),
+  at_risk_vs_due_soon_note: z.string().optional().default(''),
   explanation: z.string(),
 });
 export type WorkClockPolicy = z.output<typeof workClockPolicySchema>;
@@ -338,7 +348,12 @@ function ClockPolicyBanner({
 }): ReactNode {
   const workDays = clockPolicy?.work_queue_deadline.critical_days ?? 7;
   const workHours = clockPolicy?.work_queue_deadline.critical_hours ?? workDays * 24;
+  const weekWindowDays = clockPolicy?.work_queue_week_window_days ?? 7;
   const slaHours = clockPolicy?.framework_remediation_sla.critical_hours ?? 72;
+  const escalatePct = clockPolicy?.escalate_at_pct ?? 80;
+  const atRiskHours =
+    clockPolicy?.critical_at_risk_after_hours ??
+    Math.round(((slaHours * escalatePct) / 100) * 100) / 100;
   return (
     <aside
       aria-label="Work deadline and compliance SLA clocks"
@@ -351,12 +366,22 @@ function ClockPolicyBanner({
         </p>
         <p>
           <strong className="text-ink">Work queue deadline (workflow_policy):</strong> {workDays}{' '}
-          days ({workHours}h) for critical tickets -- governs this /work overdue queue.{' '}
+          days ({workHours}h) for critical tickets -- governs /work overdue and &ldquo;Next{' '}
+          {weekWindowDays} days&rdquo; (<code>due=week</code>).{' '}
           <strong className="text-ink">Framework SLA (compliance_sla_rules):</strong> {slaHours}h
-          for critical findings from first_seen_at -- governs mapped compliance breaches in
-          /controls. A critical finding can breach its {slaHours}h compliance SLA while still within
-          its {workDays}-day work deadline.
+          for critical findings from <code>first_seen_at</code>, with <code>at_risk</code> between{' '}
+          {atRiskHours}h ({escalatePct}%) and {slaHours}h and breached after {slaHours}h -- governs
+          mapped compliance counts in /controls.
         </p>
+        <p>
+          {clockPolicy?.at_risk_vs_due_soon_note ||
+            `Fresh critical tickets under ${atRiskHours}h old report 0 framework SLA at risk while still appearing under due in ${weekWindowDays} days because their ${workDays}-day work deadline falls within the next ${weekWindowDays} days.`}
+        </p>
+        {clockPolicy?.policy_divergence_warning && clockPolicy.policy_divergence_summary ? (
+          <p className="font-medium text-accent">
+            Policy divergence warning: {clockPolicy.policy_divergence_summary}
+          </p>
+        ) : null}
       </div>
       <Link to="/controls" className={actionLink + ' shrink-0 text-xs'}>
         View compliance SLAs

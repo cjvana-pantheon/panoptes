@@ -301,6 +301,70 @@ describe('operator scope', () => {
       await owner`update identities set attrs=attrs||'{"active":false}'::jsonb where id=${api}`;
       expect(await grants()).toMatchObject({ total: 0, invalid: 0, excluded: 1 });
     }));
+
+  it('surfaces explicit empty_scope_warning and scope_warnings when 0 active identities match', () =>
+    withRuntimeTestDb(async (app, owner) => {
+      await people(owner);
+      const { call, scope, grants } = await setup(app, owner);
+
+      // Empty scope (0 selected) -> warning on both scope_get and grants.
+      const initialScope = await scope();
+      expect(initialScope).toMatchObject({
+        selected: 0,
+        active_subjects: 0,
+        empty_scope_warning: true,
+      });
+      expect(initialScope.scope_warnings.length).toBeGreaterThan(0);
+
+      const initialGrants = await grants();
+      expect(initialGrants).toMatchObject({
+        total: 0,
+        empty_scope_warning: true,
+      });
+      expect(initialGrants.scope_warnings).toEqual(initialScope.scope_warnings);
+
+      // Select an identity whose metadata becomes inactive -> 1 selected, 0 active -> warning still active!
+      await owner`update identities set attrs=attrs||'{"active":false}'::jsonb where id=${identity}`;
+      const inactiveScope = governanceScopeGet.output.parse(
+        await call('scope_set', rights([identity]))
+      );
+      expect(inactiveScope).toMatchObject({
+        selected: 1,
+        active_subjects: 0,
+        empty_scope_warning: true,
+      });
+      expect(inactiveScope.scope_warnings[0]).toContain('0 active in-scope subjects');
+      const inactiveGrants = await grants();
+      expect(inactiveGrants).toMatchObject({
+        total: 0,
+        excluded: 1,
+        empty_scope_warning: true,
+      });
+      expect(inactiveGrants.scope_warnings).toEqual(inactiveScope.scope_warnings);
+
+      // Add an active identity -> active_subjects >= 1 -> warnings clear!
+      const activeScope = governanceScopeGet.output.parse(
+        await call('scope_set', rights([identity, api], 1))
+      );
+      expect(activeScope).toMatchObject({
+        selected: 2,
+        active_subjects: 1,
+        empty_scope_warning: false,
+        scope_warnings: [],
+      });
+      const activeGrants = await grants();
+      expect(activeGrants).toMatchObject({
+        total: 1,
+        excluded: 1,
+        empty_scope_warning: false,
+        scope_warnings: [],
+      });
+
+      // Clearing scope back to empty re-enables the empty-scope warning.
+      const cleared = governanceScopeGet.output.parse(await call('scope_set', rights([], 2)));
+      expect(cleared.empty_scope_warning).toBe(true);
+      expect(cleared.scope_warnings.length).toBeGreaterThan(0);
+    }));
 });
 
 describe('declared metadata', () => {

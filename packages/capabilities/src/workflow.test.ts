@@ -897,4 +897,103 @@ it('surfaces asset/revision context on all finding tickets, preserves distinct C
       critical_days: 5,
       critical_hours: 120,
     });
+
+    // Admin self-approval bypass on workflow.exceptions_decide (require_review = false) succeeds both
+    // WITH and WITHOUT optional exception-review evidence while recording honest audit provenance.
+    const fHighBypass = objectId.parse(
+      await call('findings.file', {
+        source: 'scanner',
+        asset_key: 'repo:acme/docs',
+        rule_id: 'osv:GHSA-9999-bypass',
+        title: 'High finding for admin self-approval bypass check',
+        severity: 'high',
+      })
+    ).id;
+    const req1 = z
+      .object({ id: z.guid() })
+      .parse(
+        await call(
+          'workflow.exceptions_request',
+          { finding_id: fHighBypass, reason: 'Urgent production freeze', days: 14 },
+          admin,
+          day(4)
+        )
+      );
+    const bypassNoEvidence = z
+      .object({
+        state: z.string(),
+        admin_bypass_used: z.boolean(),
+        exception_review_recorded: z.boolean(),
+        review_evidence: z.unknown().nullable(),
+      })
+      .parse(
+        await call(
+          'workflow.exceptions_decide',
+          { id: req1.id, decision: 'approve', note: 'Approved during freeze' },
+          admin,
+          day(4)
+        )
+      );
+    expect(bypassNoEvidence).toEqual({
+      state: 'approved',
+      admin_bypass_used: true,
+      exception_review_recorded: false,
+      review_evidence: null,
+    });
+
+    // Reopen fHighBypass and test admin self-approval bypass WITH structured exception-review evidence.
+    await call(
+      'findings.triage',
+      { id: fHighBypass, status: 'open', reason: 'Reopening for reviewed exception' },
+      admin,
+      day(4)
+    );
+    const req2 = z
+      .object({ id: z.guid() })
+      .parse(
+        await call(
+          'workflow.exceptions_request',
+          { finding_id: fHighBypass, reason: 'Compensating control active', days: 30 },
+          admin,
+          day(4)
+        )
+      );
+    const bypassWithEvidence = z
+      .object({
+        state: z.string(),
+        admin_bypass_used: z.boolean(),
+        exception_review_recorded: z.boolean(),
+        review_evidence: z
+          .object({
+            reference: z.string().nullable(),
+            evidence: z.string().nullable(),
+            reviewer_note: z.string().nullable(),
+          })
+          .nullable(),
+      })
+      .parse(
+        await call(
+          'workflow.exceptions_decide',
+          {
+            id: req2.id,
+            decision: 'approve',
+            note: 'Approved with compensating control record',
+            review_reference: 'CAB-2026-88',
+            review_evidence: 'WAF rule and isolated VLAN confirmed.',
+            reviewer_note: 'Review again in 30 days.',
+          },
+          admin,
+          day(4)
+        )
+      );
+    expect(bypassWithEvidence).toEqual({
+      state: 'approved',
+      admin_bypass_used: true,
+      exception_review_recorded: true,
+      review_evidence: {
+        reference: 'CAB-2026-88',
+        evidence: 'WAF rule and isolated VLAN confirmed.',
+        reviewer_note: 'Review again in 30 days.',
+      },
+    });
   }));

@@ -404,6 +404,32 @@ function Ledger({ view }: { view: View }): ReactNode {
           {page ? <Download view={view} filters={filters} page={page} /> : null}
         </div>
       </div>
+      {page && 'policy' in page && page.empty_scope_warning ? (
+        <aside
+          role="status"
+          aria-label="Empty access-review scope warning"
+          className="flex flex-wrap items-start justify-between gap-3 rounded-[var(--radius-control)] border border-line bg-surface px-4 py-3 text-sm"
+        >
+          <div className="min-w-0 flex-1 space-y-1">
+            <p className="font-semibold text-accent">
+              Access-review scope warning: 0 active in-scope subjects
+            </p>
+            {(page.scope_warnings.length > 0
+              ? page.scope_warnings
+              : [
+                  'Access-review scope currently matches 0 active identities. SOC 2 access-review controls (CC6.1, CC6.2, CC6.3) cannot be treated as passing until active subjects are configured.',
+                ]
+            ).map((warning) => (
+              <p key={warning} className="text-xs leading-5 text-muted">
+                {warning}
+              </p>
+            ))}
+          </div>
+          {account.role === 'admin' ? (
+            <Button onClick={() => setEditor(page.policy)}>Edit scope</Button>
+          ) : null}
+        </aside>
+      ) : null}
       {notice ? (
         <p role="status" className="text-sm font-medium text-success">
           {notice}

@@ -606,4 +606,390 @@ describe('Compliance v2 scorecard, SLAs, and SHA-256 evidence exports', () => {
       });
       expect(parsedJson.clock_policy.work_queue_deadline.critical_hours).toBe(168);
     }));
+
+  it('deduplicates multi-control findings, shared desk controls, posture checks, and drills across scoped SOC 2 scorecards', () =>
+    withRuntimeTestDb(async (app, owner) => {
+      const { admin, readToken } = await setupActors(owner);
+
+      const [svcCore] = await owner<{ id: string }[]>`
+        insert into services (name, owner_account_id, criticality, sensitivity, created_at, changed_at, changed_by)
+        values ('Ledger Core', ${admin.id}, 'critical', 'restricted', ${NOW}, ${NOW}, ${admin.id})
+        returning id`;
+      const [repCore] = await owner<{ id: string }[]>`
+        insert into intake_reports (actor_kind, actor_id, channel, format, digest, repository, workspace, branch, commit_sha, count, skipped, duplicates, created_at)
+        values ('account', ${admin.id}, 'ci', 'sarif', ${'c'.repeat(64)}, 'acme/ledger-core', '.', 'main', ${'3'.repeat(40)}, 0, 0, 0, ${NOW})
+        returning id`;
+      await owner`
+        insert into service_workspaces (service_id, report_id, repository, workspace, added_by, added_at)
+        values (${svcCore!.id}, ${repCore!.id}, 'acme/ledger-core', '.', ${admin.id}, ${NOW})`;
+      const [repoRow] = await owner<{ id: string }[]>`
+        insert into repos (name, url, branches) values ('acme/ledger-core', 'https://github.com/acme/ledger-core.git', array['main']) returning id`;
+      const [assetCore] = await owner<{ id: string }[]>`
+        insert into assets (kind, key, name) values ('repo', 'repo:acme/ledger-core', 'acme/ledger-core') returning id`;
+
+      // Seed 3 findings:
+      // 1) auth-parity:missing-auth-guard -> matches BOTH CC6.1 and CC7.1 (breached >72h)
+      // 2) osv:GHSA-dedup-1 -> matches CC3.2, CC7.1, and CC9.2 (at risk: 60h old -> between 57.6h and 72h)
+      // 3) panoptes-attack-delta:priv-esc -> matches TWO prefixes on CC3.2 (panoptes-attack-delta: AND panoptes-) plus CC6.8 and CC7.1
+      const eightyHoursAgo = new Date(NOW.getTime() - 80 * 3_600_000);
+      const sixtyHoursAgo = new Date(NOW.getTime() - 60 * 3_600_000);
+      await owner`
+        insert into findings (source, asset_id, rule_id, fingerprint, title, severity, status, first_seen_at, last_seen_at)
+        values
+          ('scanner', ${assetCore!.id}, 'auth-parity:missing-auth-guard', 'fp-dedup-1', 'Missing auth guard', 'critical', 'open', ${eightyHoursAgo}, ${NOW}),
+          ('scanner', ${assetCore!.id}, 'osv:GHSA-dedup-1', 'fp-dedup-2', 'Critical package advisory', 'critical', 'open', ${sixtyHoursAgo}, ${NOW}),
+          ('scanner', ${assetCore!.id}, 'panoptes-attack-delta:priv-esc', 'fp-dedup-3', 'Attack delta escalation', 'high', 'open', ${NOW}, ${NOW})`;
+
+      // Seed 1 passing CSPM posture check (matches CC1.3, CC4.1, CC6.1, CC7.1 via posture_engines).
+      await owner`
+        insert into posture_checks (repo_id, engine, check_id, title, severity, status, evidence, checked_at)
+        values (${repoRow!.id}, 'cspm', 'cspm:aws:iam_mfa', 'Root MFA enforced', 'high', 'pass', '{}'::jsonb, ${NOW})`;
+
+      // Approve 1 service-scoped desk control slot on CM-8 (shared by CC3.4, CC8.1, CC9.2) expiring within 30 days.
+      await invoke(ctxFor(app, admin, NOW), 'controls.update', {
+        framework: 'NIST SP 800-53 Rev. 5',
+        control_id: 'CM-8',
+        service_id: svcCore!.id,
+        revision: 0,
+        action: 'submit',
+        reference: 'CM8-LEDGER-Q4',
+        summary: 'Verified Ledger Core component baseline',
+        valid_through: '2026-12-20',
+      });
+      await invoke(ctxFor(app, admin, NOW), 'controls.update', {
+        framework: 'NIST SP 800-53 Rev. 5',
+        control_id: 'CM-8',
+        service_id: svcCore!.id,
+        revision: 1,
+        action: 'approve',
+        slot: 1,
+        review_note: 'Approved for Q4',
+      });
+
+      // Record 1 service-scoped drill on CC7.4.
+      await call(app, admin, 'controls.drills_record', {
+        framework: 'soc2',
+        control_id: 'CC7.4',
+        service_id: svcCore!.id,
+        drill_kind: 'incident_response',
+        title: 'Ledger Core IR Drill',
+        outcome: 'passed',
+        performed_date: '2026-12-01',
+        valid_through: '2027-06-01',
+      });
+
+      const res = complianceScorecardGet.output.parse(
+        await call(app, readToken, 'compliance.scorecard_get', {
+          framework: 'soc2',
+          service_id: svcCore!.id,
+        })
+      );
+      const soc2 = res.frameworks[0]!;
+
+      // Per-control counts: overlapping prefixes on CC3.2 must NOT double-count panoptes-attack-delta:priv-esc.
+      const cc32 = soc2.controls.find((c) => c.control_id === 'CC3.2')!;
+      const cc61 = soc2.controls.find((c) => c.control_id === 'CC6.1')!;
+      const cc71 = soc2.controls.find((c) => c.control_id === 'CC7.1')!;
+      const cc81 = soc2.controls.find((c) => c.control_id === 'CC8.1')!;
+      expect(cc32.open_findings).toBe(2); // osv + attack-delta (each counted once)
+      expect(cc61.open_findings).toBe(1); // auth-parity
+      expect(cc61.posture_passed).toBe(1);
+      expect(cc71.open_findings).toBe(3); // all 3 findings
+      expect(cc71.sla_breaches).toBe(1);
+      expect(cc71.sla_at_risk).toBe(1);
+      expect(cc81.desk_approved_evidence).toBe(1);
+
+      // Framework totals strictly deduplicate across controls:
+      // 3 unique findings + 1 unique posture check + 1 unique desk slot (CM-8) + 1 unique drill = 6 unique evidence items!
+      expect(soc2.open_findings).toBe(3);
+      expect(soc2.sla_breaches).toBe(1);
+      expect(soc2.sla_at_risk).toBe(1);
+      expect(soc2.unique_evidence_count).toBe(6);
+      expect(soc2.deduped_evidence_count).toBe(6);
+      expect(soc2.drills_recorded).toBe(1);
+      // Shared CM-8 desk slot is expiring soon on CC3.4, CC8.1, CC9.2 -> counted ONCE at framework level.
+      expect(soc2.expiring_soon_evidence).toBe(1);
+
+      const sumPerControlEvidence = soc2.controls.reduce((n, c) => n + c.evidence_count, 0);
+      expect(sumPerControlEvidence).toBeGreaterThan(soc2.unique_evidence_count);
+
+      // controls.framework_coverage also deduplicates unique_evidence_count cleanly.
+      const coverage = (await invoke(ctxFor(app, readToken, NOW), 'controls.framework_coverage', {
+        framework: 'soc2',
+        service_id: svcCore!.id,
+      })) as {
+        empty_scope_warning: boolean;
+        frameworks: Array<{
+          open_findings: number;
+          unique_evidence_count: number;
+          deduped_evidence_count: number;
+        }>;
+      };
+      expect(coverage.empty_scope_warning).toBe(true);
+      expect(coverage.frameworks[0]).toMatchObject({
+        open_findings: 3,
+        unique_evidence_count: 4, // 3 findings + 1 unique desk slot (CM-8)
+        deduped_evidence_count: 4,
+      });
+    }));
+
+  it('surfaces empty access-review scope warnings on SOC 2 CC6.1/CC6.2/CC6.3 and downgrades silent pass to warn until active subjects are configured', () =>
+    withRuntimeTestDb(async (app, owner) => {
+      const { admin, readToken } = await setupActors(owner);
+
+      // Seed passing evidence on CC6.1 (approved desk control DE.CM-09) and CC6.3 (enabled detection rule).
+      await invoke(ctxFor(app, admin, NOW), 'controls.update', {
+        framework: 'NIST CSF 2.0',
+        control_id: 'DE.CM-09',
+        revision: 0,
+        action: 'submit',
+        reference: 'IAM-REVIEW-Q4',
+        summary: 'Logical access review packet submitted',
+        valid_through: '2027-06-01',
+      });
+      await invoke(ctxFor(app, admin, NOW), 'controls.update', {
+        framework: 'NIST CSF 2.0',
+        control_id: 'DE.CM-09',
+        revision: 1,
+        action: 'approve',
+        slot: 1,
+        review_note: 'Approved',
+      });
+      await owner`
+        insert into detections (key, title, severity, enabled, definition, created_by)
+        values ('member_changes', 'Member changes', 'medium', true, '{}'::jsonb, 'system')
+        on conflict (key) do update set enabled = true`;
+
+      // With empty access-review scope (0 identities selected), CC6.1 and CC6.3 must NOT silently pass!
+      const emptyScopeRes = complianceScorecardGet.output.parse(
+        await call(app, readToken, 'compliance.scorecard_get', { framework: 'soc2' })
+      );
+      expect(emptyScopeRes.empty_scope_warning).toBe(true);
+      expect(emptyScopeRes.scope_warnings.length).toBeGreaterThan(0);
+      const soc2Empty = emptyScopeRes.frameworks[0]!;
+      expect(soc2Empty.empty_scope_warning).toBe(true);
+      expect(soc2Empty.scope_warnings.length).toBeGreaterThan(0);
+
+      const cc61Empty = soc2Empty.controls.find((c) => c.control_id === 'CC6.1')!;
+      const cc62Empty = soc2Empty.controls.find((c) => c.control_id === 'CC6.2')!;
+      const cc63Empty = soc2Empty.controls.find((c) => c.control_id === 'CC6.3')!;
+      expect(cc61Empty.status).toBe('warn');
+      expect(cc61Empty.empty_scope_warning).toBe(true);
+      expect(cc61Empty.scope_warnings.length).toBeGreaterThan(0);
+      // CC6.2 has no evidence yet -> stays not_run while still surfacing the empty scope warning.
+      expect(cc62Empty.status).toBe('not_run');
+      expect(cc62Empty.empty_scope_warning).toBe(true);
+      expect(cc63Empty.status).toBe('warn');
+      expect(cc63Empty.empty_scope_warning).toBe(true);
+
+      // Select an inactive user in governance_scope -> still 0 active in-scope subjects -> warning persists!
+      const inactiveUserId = randomUUID();
+      const activeUserId = randomUUID();
+      await owner`
+        insert into identities (id, kind, external_id, role, org_ids, attrs)
+        values
+          (${inactiveUserId}, 'user', 'inactive-1', 'member', '{}', '{"active":false}'::jsonb),
+          (${activeUserId}, 'user', 'active-1', 'admin', '{}', '{}'::jsonb)`;
+      await invoke(ctxFor(app, admin, NOW), 'governance.scope_set', {
+        identity_ids: [inactiveUserId],
+        review_days: 90,
+        version: 0,
+      });
+
+      const inactiveScopeRes = complianceScorecardGet.output.parse(
+        await call(app, readToken, 'compliance.scorecard_get', { framework: 'soc2' })
+      );
+      expect(inactiveScopeRes.empty_scope_warning).toBe(true);
+      expect(inactiveScopeRes.scope_warnings[0]).toContain('0 active in-scope subjects');
+      expect(
+        inactiveScopeRes.frameworks[0]!.controls.find((c) => c.control_id === 'CC6.1')?.status
+      ).toBe('warn');
+
+      // Now select an active identity -> warning clears and CC6.1 / CC6.3 pass normally!
+      await invoke(ctxFor(app, admin, NOW), 'governance.scope_set', {
+        identity_ids: [activeUserId],
+        review_days: 90,
+        version: 1,
+      });
+      const activeScopeRes = complianceScorecardGet.output.parse(
+        await call(app, readToken, 'compliance.scorecard_get', { framework: 'soc2' })
+      );
+      expect(activeScopeRes.empty_scope_warning).toBe(false);
+      expect(activeScopeRes.scope_warnings).toEqual([]);
+      const soc2Active = activeScopeRes.frameworks[0]!;
+      expect(soc2Active.empty_scope_warning).toBe(false);
+      expect(soc2Active.controls.find((c) => c.control_id === 'CC6.1')).toMatchObject({
+        status: 'pass',
+        empty_scope_warning: false,
+        scope_warnings: [],
+      });
+      expect(soc2Active.controls.find((c) => c.control_id === 'CC6.3')).toMatchObject({
+        status: 'pass',
+        empty_scope_warning: false,
+        scope_warnings: [],
+      });
+    }));
+
+  it('exposes explicit 57.6h at_risk threshold vs 7-day due=week window explaining 0 at risk alongside 24 due in 7 days', () =>
+    withRuntimeTestDb(async (app, owner) => {
+      const { admin, readToken } = await setupActors(owner);
+      const [repoAsset] = await owner<{ id: string }[]>`
+        insert into assets (kind, key, name) values ('repo', 'repo:acme/clock-demo', 'acme/clock-demo') returning id`;
+
+      // Seed 24 brand-new critical findings (2h old -> < 57.6h at_risk threshold, due_at = +6d22h -> inside next 7 days!).
+      const twoHoursAgo = new Date(NOW.getTime() - 2 * 3_600_000);
+      for (let i = 0; i < 24; i += 1) {
+        await owner`
+          insert into findings (source, asset_id, rule_id, fingerprint, title, severity, status, first_seen_at, last_seen_at)
+          values ('scanner', ${repoAsset!.id}, 'osv:GHSA-fresh-' || ${i}, 'fp-fresh-' || ${i},
+                  'Fresh critical finding ' || ${i}, 'critical', 'open', ${twoHoursAgo}, ${NOW})`;
+      }
+
+      const scorecard = complianceScorecardGet.output.parse(
+        await call(app, readToken, 'compliance.scorecard_get', { framework: 'soc2' })
+      );
+      const soc2 = scorecard.frameworks[0]!;
+      expect(soc2.open_findings).toBe(24);
+      expect(soc2.sla_at_risk).toBe(0);
+      expect(soc2.sla_breaches).toBe(0);
+      expect(scorecard.clock_policy).toMatchObject({
+        critical_at_risk_after_hours: 57.6,
+        escalate_at_pct: 80,
+        work_queue_week_window_days: 7,
+        work_queue_deadline: {
+          critical_days: 7,
+          critical_hours: 168,
+          week_window_days: 7,
+        },
+        framework_remediation_sla: {
+          critical_hours: 72,
+          escalate_at_pct: 80,
+          critical_at_risk_after_hours: 57.6,
+        },
+      });
+      expect(scorecard.clock_policy.at_risk_vs_due_soon_note).toContain('57.6h');
+      expect(scorecard.clock_policy.at_risk_vs_due_soon_note).toContain('due=week');
+
+      // Meanwhile /work due=week returns ALL 24 fresh critical tickets!
+      const weekTickets = (await invoke(ctxFor(app, admin, NOW), 'workflow.tickets', {
+        queue: 'all',
+        severity: 'critical',
+        due: 'week',
+        limit: 50,
+      })) as {
+        items: unknown[];
+        clock_policy: {
+          critical_at_risk_after_hours: number;
+          escalate_at_pct: number;
+          work_queue_week_window_days: number;
+          at_risk_vs_due_soon_note: string;
+        };
+      };
+      expect(weekTickets.items).toHaveLength(24);
+      expect(weekTickets.clock_policy.critical_at_risk_after_hours).toBe(57.6);
+      expect(weekTickets.clock_policy.escalate_at_pct).toBe(80);
+      expect(weekTickets.clock_policy.work_queue_week_window_days).toBe(7);
+      expect(weekTickets.clock_policy.at_risk_vs_due_soon_note).toContain('0 at risk');
+
+      // Add 1 critical finding at 60h old (crossed 57.6h / 80% threshold, not yet 72h breached) -> sla_at_risk becomes 1!
+      const sixtyHoursAgo = new Date(NOW.getTime() - 60 * 3_600_000);
+      await owner`
+        insert into findings (source, asset_id, rule_id, fingerprint, title, severity, status, first_seen_at, last_seen_at)
+        values ('scanner', ${repoAsset!.id}, 'osv:GHSA-at-risk-1', 'fp-at-risk-1', 'At risk critical', 'critical', 'open', ${sixtyHoursAgo}, ${NOW})`;
+      const afterAtRisk = complianceScorecardGet.output.parse(
+        await call(app, readToken, 'compliance.scorecard_get', { framework: 'soc2' })
+      );
+      expect(afterAtRisk.frameworks[0]!.sla_at_risk).toBe(1);
+      expect(afterAtRisk.frameworks[0]!.sla_breaches).toBe(0);
+
+      // Update SOC 2 critical SLA to 48h @ 75% -> critical_at_risk_after_hours updates dynamically to 36!
+      await call(app, admin, 'compliance.sla_set', {
+        framework: 'soc2',
+        severity: 'critical',
+        remediate_within_hours: 48,
+        retest_within_hours: 12,
+        escalate_at_pct: 75,
+      });
+      const updatedClock = complianceScorecardGet.output.parse(
+        await call(app, readToken, 'compliance.scorecard_get', { framework: 'soc2' })
+      );
+      expect(updatedClock.clock_policy.critical_at_risk_after_hours).toBe(36);
+      expect(updatedClock.clock_policy.escalate_at_pct).toBe(75);
+      expect(updatedClock.frameworks[0]!.sla_breaches).toBe(1); // 60h > 48h
+
+      // Verify all 4 compliance.evidence_export formats include dual-clock reconciliation,
+      // retest window, escalation threshold, divergence warning, and lifecycle inclusion rules.
+      const jsonBundle = complianceEvidenceExport.output.parse(
+        await call(app, admin, 'compliance.evidence_export', { framework: 'soc2', format: 'json' })
+      );
+      const parsedBundle = JSON.parse(jsonBundle.content.text) as {
+        clock_policy: {
+          policy_divergence_warning: boolean;
+          framework_remediation_sla: { critical_retest_hours: number };
+        };
+        clock_reconciliation: {
+          policy_divergence_warning: boolean;
+          critical_retest_hours: number;
+          escalate_at_pct: number;
+          critical_at_risk_after_hours: number;
+          lifecycle_inclusion_rules: Record<string, string>;
+        };
+      };
+      expect(parsedBundle.clock_policy.policy_divergence_warning).toBe(true);
+      expect(parsedBundle.clock_reconciliation).toMatchObject({
+        policy_divergence_warning: true,
+        critical_retest_hours: 12,
+        escalate_at_pct: 75,
+        critical_at_risk_after_hours: 36,
+      });
+      expect(Object.keys(parsedBundle.clock_reconciliation.lifecycle_inclusion_rules)).toEqual(
+        expect.arrayContaining([
+          'open_and_triaged',
+          'fixed_pending_verification',
+          'dismissed',
+          'reopened',
+          'pull_request_only',
+        ])
+      );
+
+      const mdBundle = complianceEvidenceExport.output.parse(
+        await call(app, admin, 'compliance.evidence_export', {
+          framework: 'soc2',
+          format: 'markdown',
+        })
+      );
+      expect(mdBundle.content.text).toContain('Dual-Clock Reconciliation');
+      expect(mdBundle.content.text).toContain('Policy divergence warning:');
+      expect(mdBundle.content.text).toContain('fixed_pending_verification');
+      expect(mdBundle.content.text).toContain('pull_request_only');
+
+      const csvBundle = complianceEvidenceExport.output.parse(
+        await call(app, admin, 'compliance.evidence_export', { framework: 'soc2', format: 'csv' })
+      );
+      expect(csvBundle.content.text).toContain('# Policy divergence warning:');
+      expect(csvBundle.content.text).toContain('# Lifecycle rules:');
+      expect(csvBundle.content.text).toContain('retest=12h');
+
+      const oscalBundle = complianceEvidenceExport.output.parse(
+        await call(app, admin, 'compliance.evidence_export', {
+          framework: 'soc2',
+          format: 'oscal_summary',
+        })
+      );
+      const parsedOscal = JSON.parse(oscalBundle.content.text) as {
+        'assessment-results': {
+          metadata: { props: Array<{ name: string; value: string }> };
+        };
+      };
+      const propNames = parsedOscal['assessment-results'].metadata.props.map((p) => p.name);
+      expect(propNames).toEqual(
+        expect.arrayContaining([
+          'critical_retest_hours',
+          'escalate_at_pct',
+          'critical_at_risk_after_hours',
+          'policy_divergence_warning',
+          'lifecycle_inclusion_rules',
+        ])
+      );
+    }));
 });

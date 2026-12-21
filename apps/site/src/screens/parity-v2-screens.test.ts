@@ -71,7 +71,14 @@ import {
   engineTone,
   mergeScannerEngines,
 } from './repositories.js';
-import { SCANNER_FAMILIES, scannerFamilyOf } from './findings.js';
+import {
+  BulkTriageDialog,
+  SCANNER_FAMILIES,
+  applyBaseReasonToBlankRows,
+  scannerFamilyOf,
+  validateBulkTriageDrafts,
+} from './findings.js';
+import { DualClocksPanel } from './findings-detail.js';
 import {
   STRIDE_CATEGORIES,
   ThreatModelScreen,
@@ -858,7 +865,9 @@ describe('Upgraded screens: 14 scanner engines, HNDL-PQC, 7 frameworks, 5 LLMs, 
     expect(fwHtml).toContain(NOT_AUDIT_ATTESTATION_HEADING);
     expect(fwHtml).not.toContain('Audit Ready');
     expect(fwHtml).toContain('Framework Remediation SLA');
+    expect(fwHtml).toContain('57.6h');
     expect(fwHtml).toContain('Work Queue Deadline');
+    expect(fwHtml).toContain('due=week');
     expect(fwHtml).toContain('Operational drills &amp; tabletops');
     expect(fwHtml).toContain('Record drill');
     expect(fwHtml).toContain('Export bundle (MD)');
@@ -876,12 +885,142 @@ describe('Upgraded screens: 14 scanner engines, HNDL-PQC, 7 frameworks, 5 LLMs, 
     expect(memberFwHtml).toContain('Payments Core');
     expect(memberFwHtml).not.toContain('Record drill');
 
-    // Work queue renders clock policy clarity banner and shared-remediation duplicate grouping helper.
+    // Work queue renders explicit at_risk (57.6h / 80%) vs due=week (7 days) clock policy banner.
     const workHtml = makeAppWrapper('admin', 'Work', createElement(WorkflowScreen));
     expect(workHtml).toContain('Work queue deadline (workflow_policy):');
     expect(workHtml).toContain('Framework SLA (compliance_sla_rules):');
+    expect(workHtml).toContain('57.6h');
+    expect(workHtml).toContain('due=week');
     expect(workHtml).toContain('View compliance SLAs');
     expect(workHtml).toContain('Group duplicates');
+
+    // Reviewed bulk triage helpers and role-aware dialog rendering.
+    const drafts = [
+      {
+        finding_id: '11111111-1111-4111-8111-111111111111',
+        title: 'Unparameterized ledger query',
+        severity: 'high' as const,
+        current_status: 'open' as const,
+        rule_id: 'opengrep:sql-injection',
+        asset_key: 'repo:acme/payments',
+        status: 'triaged' as const,
+        reason: 'Custom per-record reason already entered.',
+      },
+      {
+        finding_id: '22222222-2222-4222-8222-222222222222',
+        title: 'Fixture secret in unit helper',
+        severity: 'medium' as const,
+        current_status: 'open' as const,
+        rule_id: 'gitleaks:generic-api-key',
+        asset_key: 'repo:acme/payments',
+        status: 'false_positive' as const,
+        reason: '',
+      },
+    ];
+    expect(validateBulkTriageDrafts(drafts).valid).toBe(false);
+    expect(validateBulkTriageDrafts(drafts).invalidIds).toEqual([
+      '22222222-2222-4222-8222-222222222222',
+    ]);
+    const filled = applyBaseReasonToBlankRows(
+      drafts,
+      'Verified synthetic fixture with no live credential.'
+    );
+    // Custom authored reason stays intact; blank row gets base reason.
+    expect(filled[0]?.reason).toBe('Custom per-record reason already entered.');
+    expect(filled[1]?.reason).toBe('Verified synthetic fixture with no live credential.');
+    expect(validateBulkTriageDrafts(filled).valid).toBe(true);
+    expect(validateBulkTriageDrafts([filled[0]!, filled[0]!]).valid).toBe(false);
+
+    const adminBulkHtml = makeAppWrapper(
+      'admin',
+      'Code',
+      createElement(BulkTriageDialog, {
+        open: true,
+        drafts: filled,
+        onChangeDrafts: () => {},
+        onClose: () => {},
+        onCommitted: () => {},
+      })
+    );
+    expect(adminBulkHtml).toContain('Reviewed bulk triage (2)');
+    expect(adminBulkHtml).toContain('Apply base reason to blank rows');
+    expect(adminBulkHtml).toContain('Preview changes');
+    expect(adminBulkHtml).toContain('Accepted risk');
+
+    const memberBulkHtml = makeAppWrapper(
+      'member',
+      'Code',
+      createElement(BulkTriageDialog, {
+        open: true,
+        drafts: filled,
+        onChangeDrafts: () => {},
+        onClose: () => {},
+        onCommitted: () => {},
+      })
+    );
+    expect(memberBulkHtml).toContain('Reviewed bulk triage (2)');
+    expect(memberBulkHtml).not.toContain('value="accepted_risk"');
+
+    // Admin bypass optional review-evidence inputs render when an admin chooses accepted_risk.
+    const adminBypassHtml = makeAppWrapper(
+      'admin',
+      'Code',
+      createElement(BulkTriageDialog, {
+        open: true,
+        drafts: [{ ...filled[0]!, status: 'accepted_risk' }],
+        onChangeDrafts: () => {},
+        onClose: () => {},
+        onCommitted: () => {},
+      })
+    );
+    expect(adminBypassHtml).toContain('Exception-review reference (optional for admin bypass)');
+
+    // DualClocksPanel renders earliest applicable deadline, policy divergence warning, 24h retest, and PR-only note.
+    const dualClocksHtml = makeAppWrapper(
+      'admin',
+      'Code',
+      createElement(DualClocksPanel, {
+        clocks: {
+          lifecycle_state: 'fixed_pending_verification',
+          is_pr_only: true,
+          pr_scope_note: 'Pull-request asset (pull:acme/payments#77): active in workflow and SLA.',
+          mapped_frameworks: ['soc2'],
+          reopened_at: null,
+          reopen_rule_note: null,
+          workflow_clock: {
+            window_hours: 168,
+            start_at: '2026-12-19T00:00:00Z',
+            due_at: '2026-12-26T00:00:00Z',
+            included: true,
+            exclusion_reason: null,
+            overdue: false,
+          },
+          framework_sla_clock: {
+            framework: 'global',
+            remediate_within_hours: 72,
+            retest_within_hours: 24,
+            escalate_at_pct: 80,
+            at_risk_after_hours: 57.6,
+            start_at: '2026-12-19T00:00:00Z',
+            due_at: '2026-12-22T00:00:00Z',
+            retest_due_at: '2026-12-20T00:00:00Z',
+            included: true,
+            exclusion_reason: null,
+            breached: false,
+            at_risk: false,
+          },
+          earliest_applicable_due_at: '2026-12-22T00:00:00Z',
+          governing_clock: 'framework_sla',
+          policy_divergence_warning: true,
+          policy_divergence_note: 'Policy divergence for critical: 168h (7d) vs 72h.',
+        },
+      })
+    );
+    expect(dualClocksHtml).toContain('Dual-clock SLA &amp; deadline reconciliation');
+    expect(dualClocksHtml).toContain('Framework SLA governs');
+    expect(dualClocksHtml).toContain('Policy divergence');
+    expect(dualClocksHtml).toContain('Retest verification due (24h window):');
+    expect(dualClocksHtml).toContain('pull:acme/payments#77');
 
     const grouped = groupTicketsByDuplicate([
       {

@@ -40,7 +40,12 @@ import {
 } from '@panoptes/core';
 import type { TransactionSql } from '@panoptes/db';
 import { z } from 'zod';
-import { type ClockPolicy, clockPolicySchema, loadClockPolicy } from './clock-policy.js';
+import {
+  type ClockPolicy,
+  buildClockReconciliationSummary,
+  clockPolicySchema,
+  loadClockPolicy,
+} from './clock-policy.js';
 import {
   type ComplianceCoverageScope,
   type ResolvedServiceScope,
@@ -62,6 +67,10 @@ import {
   pageSchema,
 } from './define.js';
 import { ruleDirectory } from './detect/registry.js';
+import {
+  type AccessReviewScopeHealth,
+  evaluateAccessReviewScopeHealth,
+} from './governance-access.js';
 
 export const COMPLIANCE_EVIDENCE_NOTE =
   'Automated compliance status summarizes recorded Panoptes findings, posture checks, PQC scans, SBOM snapshots, detection rules, and desk evidence slots. A passing or not_run control is not an external audit attestation.';
@@ -92,6 +101,15 @@ export const COMPLIANCE_CATALOG_FILES: Readonly<Record<ComplianceFramework, stri
     owasp_llm: 'owasp-llm.json',
     cnsa2_pqc: 'cnsa2-pqc.json',
   });
+
+export const ACCESS_REVIEW_CONTROLS_BY_FRAMEWORK: Readonly<
+  Partial<Record<ComplianceFramework, readonly string[]>>
+> = Object.freeze({
+  soc2: ['CC6.1', 'CC6.2', 'CC6.3'],
+  iso27001: ['A.5.15', 'A.5.18', 'A.8.2'],
+  nist_csf_2: ['PR.AA-01', 'PR.AA-05'],
+  cis: ['CIS-5', 'CIS-6'],
+});
 
 const catalogMilestoneSchema = z.strictObject({
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -343,6 +361,8 @@ const controlScoreSchema = z.object({
   posture_passed: z.int().min(0),
   posture_failed: z.int().min(0),
   posture_warned: z.int().min(0),
+  empty_scope_warning: z.boolean(),
+  scope_warnings: z.array(z.string()),
   rule_prefixes: z.array(z.string()),
   by_severity: z.object({
     critical: z.int().min(0),
@@ -371,9 +391,13 @@ const frameworkScorecardSchema = z.object({
   open_findings: z.int().min(0),
   sla_breaches: z.int().min(0),
   sla_at_risk: z.int().min(0),
+  unique_evidence_count: z.int().min(0),
+  deduped_evidence_count: z.int().min(0),
   drills_recorded: z.int().min(0),
   expiring_soon_evidence: z.int().min(0),
   expired_evidence: z.int().min(0),
+  empty_scope_warning: z.boolean(),
+  scope_warnings: z.array(z.string()),
   milestones: z.array(catalogMilestoneSchema),
   controls: z.array(controlScoreSchema),
 });
@@ -480,6 +504,7 @@ async function evaluateScorecards(
     sbomRows,
     detectionRows,
     slaRuleRows,
+    accessScopeHealth,
   ] = await Promise.all([
     db`
       select * from control_rule_mappings
@@ -610,6 +635,7 @@ async function evaluateScorecards(
       : db<{ key: string; enabled: boolean }[]>`
           select key, enabled from detections`,
     db`select * from compliance_sla_rules`,
+    evaluateAccessReviewScopeHealth(db, asOf),
   ]);
 
   const deskMetaByControl = new Map(deskMetaRows.map((row) => [row.control_id, row]));
@@ -795,9 +821,23 @@ async function evaluateScorecards(
       ...[...customControls.keys()].sort(),
     ];
 
-    // Track distinct matched open-finding (source, rule_id, severity) buckets across controls so
-    // framework-level totals count each matching finding exactly once.
+    // Track distinct matched evidence across controls so framework-level totals count each
+    // finding, posture check, PQC asset, TLS probe, SBOM, detection, desk slot, and drill once.
     const fwMatchedOpenBuckets = new Map<string, OpenFindingSlaAggRow>();
+    const fwMatchedNonOpenBuckets = new Map<string, FindingStatusAggRow>();
+    const fwMatchedPostureBuckets = new Map<string, PostureCheckAggRow>();
+    const fwMatchedPqcAssetBuckets = new Map<
+      string,
+      { primitive: string; asset_type: string; pqc_status: string; n: number }
+    >();
+    const fwMatchedDetectionKeys = new Set<string>();
+    const fwMatchedDeskControls = new Set<string>();
+    const fwMatchedDrills = new Map<string, ControlDrillSummaryRow>();
+    let fwCountedTls = false;
+    let fwCountedSbomAll = false;
+    let fwCountedCbomOnly = false;
+    const accessReviewControlIds = new Set(ACCESS_REVIEW_CONTROLS_BY_FRAMEWORK[framework] ?? []);
+    const accessHealth: AccessReviewScopeHealth = accessScopeHealth;
 
     const controls = allControlIds.map((controlId) => {
       const spec = controlSpecs.get(controlId);
@@ -827,6 +867,10 @@ async function evaluateScorecards(
           acceptedRiskFindings += agg.n;
         } else {
           resolvedFindings += agg.n;
+        }
+        const bucketKey = `${agg.source}\0${agg.rule_id}\0${agg.status}`;
+        if (!fwMatchedNonOpenBuckets.has(bucketKey)) {
+          fwMatchedNonOpenBuckets.set(bucketKey, agg);
         }
       }
 
@@ -867,6 +911,11 @@ async function evaluateScorecards(
           if (check.status === 'pass') posturePassed += check.n;
           else if (check.status === 'fail') postureFailed += check.n;
           else if (check.status === 'warn' || check.status === 'error') postureWarned += check.n;
+          else continue;
+          const checkKey = `${check.engine}\0${check.check_id}\0${check.status}`;
+          if (!fwMatchedPostureBuckets.has(checkKey)) {
+            fwMatchedPostureBuckets.set(checkKey, check);
+          }
         }
       }
 
@@ -885,12 +934,19 @@ async function evaluateScorecards(
           if (row.pqc_status === 'deprecated_now') pqcDeprecated += row.n;
           else if (row.pqc_status === 'vulnerable_2030') pqcVulnerable2030 += row.n;
           else pqcSafeOrHybrid += row.n;
+          const assetKey = `${row.primitive}\0${row.asset_type}\0${row.pqc_status}`;
+          if (!fwMatchedPqcAssetBuckets.has(assetKey)) {
+            fwMatchedPqcAssetBuckets.set(assetKey, row);
+          }
         }
       }
       const tlsEvidence = evidenceTypes.has('pqc_tls') ? pqcTlsTotal : 0;
       const tlsFail = evidenceTypes.has('pqc_tls') ? pqcTlsLegacy : 0;
       const tlsWarn = evidenceTypes.has('pqc_tls') ? pqcTlsClassical : 0;
       const tlsPass = evidenceTypes.has('pqc_tls') ? pqcTlsReady : 0;
+      if (tlsEvidence > 0) {
+        fwCountedTls = true;
+      }
 
       // Evaluate SBOM / CBOM evidence.
       const sbomEvidence = evidenceTypes.has('sbom')
@@ -898,16 +954,30 @@ async function evaluateScorecards(
           ? cbomTotal
           : sbomTotal
         : 0;
+      if (sbomEvidence > 0) {
+        if (controlId === 'CNSA-CBOM') fwCountedCbomOnly = true;
+        else fwCountedSbomAll = true;
+      }
 
-      // Evaluate enabled behavioral detection rules.
-      const mappedDetections = spec?.detection_keys ?? [];
-      const enabledMappedDetections = evidenceTypes.has('detections')
-        ? mappedDetections.filter((k) => enabledDetections.has(k)).length
-        : 0;
+      // Evaluate enabled behavioral detection rules (deduplicated per control & framework).
+      const mappedDetections = [...new Set(spec?.detection_keys ?? [])];
+      let enabledMappedDetections = 0;
+      if (evidenceTypes.has('detections')) {
+        for (const key of mappedDetections) {
+          if (enabledDetections.has(key)) {
+            enabledMappedDetections += 1;
+            fwMatchedDetectionKeys.add(key);
+          }
+        }
+      }
 
       // Approved, non-expired desk control evidence slots + owner/review/expiry metadata.
       const deskMeta = deskControlId === null ? undefined : deskMetaByControl.get(deskControlId);
       const approvedDesk = deskMeta?.approved ?? 0;
+      const expiredDesk = deskMeta?.expired ?? 0;
+      if (deskControlId !== null && deskMeta !== undefined) {
+        fwMatchedDeskControls.add(deskControlId);
+      }
 
       // Control drill records for (framework, controlId).
       const controlDrills = drillsByFwControl.get(`${framework}\0${controlId}`) ?? [];
@@ -915,9 +985,11 @@ async function evaluateScorecards(
       let drillIssues = 0;
       let drillExpired = 0;
       let drillExpiringSoon = 0;
+      let evaluatedDrills = 0;
       let latestDrillReviewedAt: Date | null = null;
       let earliestDrillExpiry: Date | null = null;
       for (const drill of controlDrills) {
+        fwMatchedDrills.set(drill.id, drill);
         const isExpired = drill.expires_at !== null && drill.expires_at.getTime() <= asOf.getTime();
         const isExpiringSoon =
           !isExpired &&
@@ -929,6 +1001,9 @@ async function evaluateScorecards(
           drillIssues += 1;
         } else if (drill.outcome === 'passed' && !isExpired) {
           passedValidDrills += 1;
+        }
+        if (drill.outcome === 'passed' || drill.outcome === 'issues_found' || isExpired) {
+          evaluatedDrills += 1;
         }
         if (
           drill.reviewed_at &&
@@ -979,7 +1054,7 @@ async function evaluateScorecards(
             : earliestDrillExpiry
           : (deskMeta?.earliest_expiry_at ?? earliestDrillExpiry ?? null);
       const expiringSoonCount = (deskMeta?.expiring_soon ?? 0) + drillExpiringSoon;
-      const expiredEvidenceCount = (deskMeta?.expired ?? 0) + drillExpired;
+      const expiredEvidenceCount = expiredDesk + drillExpired;
 
       const positiveEvidence =
         resolvedFindings +
@@ -991,17 +1066,27 @@ async function evaluateScorecards(
         approvedDesk +
         passedValidDrills;
 
+      // Count each distinct evidence item once per control (no TLS pass or expired-drill double-count).
       const totalEvidence =
-        positiveEvidence +
+        resolvedFindings +
         openFindings +
         acceptedRiskFindings +
+        posturePassed +
         postureFailed +
         postureWarned +
+        pqcSafeOrHybrid +
         pqcDeprecated +
         pqcVulnerable2030 +
         tlsEvidence +
-        drillIssues +
-        expiredEvidenceCount;
+        sbomEvidence +
+        enabledMappedDetections +
+        approvedDesk +
+        expiredDesk +
+        evaluatedDrills;
+
+      const isAccessReviewControl = accessReviewControlIds.has(controlId);
+      const controlEmptyScopeWarning = isAccessReviewControl && accessHealth.empty_scope_warning;
+      const controlScopeWarnings = controlEmptyScopeWarning ? [...accessHealth.scope_warnings] : [];
 
       let status: ComplianceControlStatus;
       if (openFindings > 0 || postureFailed > 0 || pqcDeprecated > 0 || tlsFail > 0) {
@@ -1017,7 +1102,7 @@ async function evaluateScorecards(
       ) {
         status = 'warn';
       } else if (positiveEvidence > 0) {
-        status = 'pass';
+        status = controlEmptyScopeWarning ? 'warn' : 'pass';
       } else {
         status = 'not_run';
       }
@@ -1045,6 +1130,8 @@ async function evaluateScorecards(
         posture_passed: posturePassed,
         posture_failed: postureFailed,
         posture_warned: postureWarned,
+        empty_scope_warning: controlEmptyScopeWarning,
+        scope_warnings: controlScopeWarnings,
         rule_prefixes: [...new Set(rules.map((r) => r.rule_prefix))].sort(),
         by_severity: bySeverity,
       });
@@ -1066,6 +1153,62 @@ async function evaluateScorecards(
       fwAtRiskCount += bucket.at_risk_count;
     }
 
+    let fwUniqueEvidence = fwOpenCount;
+    for (const bucket of fwMatchedNonOpenBuckets.values()) {
+      fwUniqueEvidence += bucket.n;
+    }
+    for (const check of fwMatchedPostureBuckets.values()) {
+      fwUniqueEvidence += check.n;
+    }
+    for (const asset of fwMatchedPqcAssetBuckets.values()) {
+      fwUniqueEvidence += asset.n;
+    }
+    if (fwCountedTls) {
+      fwUniqueEvidence += pqcTlsTotal;
+    }
+    if (fwCountedSbomAll) {
+      fwUniqueEvidence += sbomTotal;
+    } else if (fwCountedCbomOnly) {
+      fwUniqueEvidence += cbomTotal;
+    }
+    fwUniqueEvidence += fwMatchedDetectionKeys.size;
+
+    let fwExpiringSoon = 0;
+    let fwExpired = 0;
+    for (const deskId of fwMatchedDeskControls) {
+      const meta = deskMetaByControl.get(deskId);
+      if (!meta) continue;
+      fwUniqueEvidence += meta.approved + meta.expired;
+      fwExpiringSoon += meta.expiring_soon;
+      fwExpired += meta.expired;
+    }
+    for (const drill of fwMatchedDrills.values()) {
+      const isExpired = drill.expires_at !== null && drill.expires_at.getTime() <= asOf.getTime();
+      const isExpiringSoon =
+        !isExpired &&
+        drill.expires_at !== null &&
+        drill.expires_at.getTime() <= expiringCutoff.getTime();
+      if (isExpired) fwExpired += 1;
+      if (isExpiringSoon) fwExpiringSoon += 1;
+      if (drill.outcome === 'passed' || drill.outcome === 'issues_found' || isExpired) {
+        fwUniqueEvidence += 1;
+      }
+    }
+
+    const fwHasAccessReviewControls = controls.some((c) =>
+      accessReviewControlIds.has(c.control_id)
+    );
+    const fwScopeWarnings: string[] = [];
+    if (fwHasAccessReviewControls && accessHealth.empty_scope_warning) {
+      fwScopeWarnings.push(...accessHealth.scope_warnings);
+    }
+    if (isServiceScoped && scope.workspaces.length === 0) {
+      fwScopeWarnings.push(
+        `Service "${scope.serviceName ?? 'Unknown'}" has 0 attached workspaces. Attach at least one repository workspace before relying on service-scoped automated check coverage.`
+      );
+    }
+    const fwEmptyScopeWarning = fwScopeWarnings.length > 0;
+
     return frameworkScorecardSchema.parse({
       framework,
       name: catalog.name,
@@ -1084,9 +1227,13 @@ async function evaluateScorecards(
       open_findings: fwOpenCount,
       sla_breaches: fwBreachedCount,
       sla_at_risk: fwAtRiskCount,
-      drills_recorded: controls.reduce((n, c) => n + c.drill_count, 0),
-      expiring_soon_evidence: controls.reduce((n, c) => n + c.expiring_soon_count, 0),
-      expired_evidence: controls.reduce((n, c) => n + c.expired_evidence_count, 0),
+      unique_evidence_count: fwUniqueEvidence,
+      deduped_evidence_count: fwUniqueEvidence,
+      drills_recorded: fwMatchedDrills.size,
+      expiring_soon_evidence: fwExpiringSoon,
+      expired_evidence: fwExpired,
+      empty_scope_warning: fwEmptyScopeWarning,
+      scope_warnings: fwScopeWarnings,
       milestones: catalog.milestones ?? [],
       controls,
     });
@@ -1132,6 +1279,8 @@ function renderEvidenceBundle(
     expired_evidence: scorecards.reduce((n, f) => n + f.expired_evidence, 0),
   };
 
+  const clockReconciliation = buildClockReconciliationSummary(clockPolicy, slaRules);
+
   if (format === 'json') {
     const payload = {
       format: 'panoptes-compliance-evidence-v2',
@@ -1145,6 +1294,7 @@ function renderEvidenceBundle(
         repositories: coverageScope.repositories.map((r) => r.text),
       },
       clock_policy: clockPolicy,
+      clock_reconciliation: clockReconciliation,
       totals,
       sla_rules: slaRules,
       frameworks: scorecards.map((fw) => ({
@@ -1162,9 +1312,13 @@ function renderEvidenceBundle(
         open_findings: fw.open_findings,
         sla_breaches: fw.sla_breaches,
         sla_at_risk: fw.sla_at_risk,
+        unique_evidence_count: fw.unique_evidence_count,
+        deduped_evidence_count: fw.deduped_evidence_count,
         drills_recorded: fw.drills_recorded,
         expiring_soon_evidence: fw.expiring_soon_evidence,
         expired_evidence: fw.expired_evidence,
+        empty_scope_warning: fw.empty_scope_warning,
+        scope_warnings: fw.scope_warnings,
         milestones: fw.milestones,
         controls: fw.controls.map((c) => ({
           ...c,
@@ -1238,7 +1392,16 @@ function renderEvidenceBundle(
       )
     );
     return {
-      content: `# ${COMPLIANCE_EVIDENCE_NOTE}\n# ${NOT_AUDIT_ATTESTATION_NOTICE}\n# Scope: ${coverageScope.summary}\n# Clock policy: ${clockPolicy.explanation}\n${header}\n${rows.join('\n')}\n`,
+      content:
+        `# ${COMPLIANCE_EVIDENCE_NOTE}\n` +
+        `# ${NOT_AUDIT_ATTESTATION_NOTICE}\n` +
+        `# Scope: ${coverageScope.summary}\n` +
+        `# Clock policy: ${clockPolicy.explanation}\n` +
+        `# Clock starts: work_queue=${clockReconciliation.work_queue_clock_start}, framework_sla=${clockReconciliation.framework_sla_clock_start}\n` +
+        `# Critical windows: workflow=${clockPolicy.work_queue_deadline.critical_hours}h (${clockPolicy.work_queue_deadline.critical_days}d), framework_sla=${clockPolicy.framework_remediation_sla.critical_hours}h, retest=${clockReconciliation.critical_retest_hours}h, escalate_at=${clockReconciliation.escalate_at_pct}% (${clockReconciliation.critical_at_risk_after_hours}h), due_week=${clockReconciliation.work_queue_week_window_days}d\n` +
+        `# Policy divergence warning: ${clockReconciliation.policy_divergence_warning ? (clockReconciliation.policy_divergence_summary ?? 'yes') : 'none'}\n` +
+        `# Lifecycle rules: open/triaged active; awaiting_promotion tracks ${clockReconciliation.critical_retest_hours}h critical retest; dismissed (false_positive/accepted_risk/retired) excluded from breaches; reopened keeps first_seen_at; PR-only (pull:<repo>#<n>) included while active.\n` +
+        `${header}\n${rows.join('\n')}\n`,
       filename: `panoptes-compliance-${framework}${scopeSlug}-${day}.csv`,
     };
   }
@@ -1252,6 +1415,48 @@ function renderEvidenceBundle(
           'last-modified': asOf.toISOString(),
           version: '2.0.0',
           remarks: `${COMPLIANCE_EVIDENCE_NOTE} ${NOT_AUDIT_ATTESTATION_NOTICE}`,
+          props: [
+            { name: 'work_queue_clock_start', value: clockReconciliation.work_queue_clock_start },
+            {
+              name: 'framework_sla_clock_start',
+              value: clockReconciliation.framework_sla_clock_start,
+            },
+            {
+              name: 'critical_workflow_hours',
+              value: String(clockPolicy.work_queue_deadline.critical_hours),
+            },
+            {
+              name: 'critical_framework_sla_hours',
+              value: String(clockPolicy.framework_remediation_sla.critical_hours),
+            },
+            {
+              name: 'critical_retest_hours',
+              value: String(clockReconciliation.critical_retest_hours),
+            },
+            { name: 'escalate_at_pct', value: String(clockReconciliation.escalate_at_pct) },
+            {
+              name: 'critical_at_risk_after_hours',
+              value: String(clockReconciliation.critical_at_risk_after_hours),
+            },
+            {
+              name: 'policy_divergence_warning',
+              value: String(clockReconciliation.policy_divergence_warning),
+            },
+            ...(clockReconciliation.policy_divergence_summary
+              ? [
+                  {
+                    name: 'policy_divergence_summary',
+                    value: clockReconciliation.policy_divergence_summary,
+                  },
+                ]
+              : []),
+            {
+              name: 'lifecycle_inclusion_rules',
+              value: Object.entries(clockReconciliation.lifecycle_inclusion_rules)
+                .map(([k, v]) => `${k}: ${v}`)
+                .join(' | '),
+            },
+          ],
         },
         results: scorecards.map((fw) => ({
           title: `${fw.name} (${fw.version})`,
@@ -1278,9 +1483,11 @@ function renderEvidenceBundle(
             { name: 'open_findings', value: String(fw.open_findings) },
             { name: 'sla_breaches', value: String(fw.sla_breaches) },
             { name: 'sla_at_risk', value: String(fw.sla_at_risk) },
+            { name: 'unique_evidence_count', value: String(fw.unique_evidence_count) },
             { name: 'drills_recorded', value: String(fw.drills_recorded) },
             { name: 'expiring_soon_evidence', value: String(fw.expiring_soon_evidence) },
             { name: 'expired_evidence', value: String(fw.expired_evidence) },
+            { name: 'empty_scope_warning', value: String(fw.empty_scope_warning) },
             {
               name: 'work_queue_critical_hours',
               value: String(clockPolicy.work_queue_deadline.critical_hours),
@@ -1327,23 +1534,47 @@ function renderEvidenceBundle(
     `- Notice: ${COMPLIANCE_EVIDENCE_NOTE}`,
     `- Non-attestation boundary: ${NOT_AUDIT_ATTESTATION_NOTICE}`,
     `- Clock policy: ${clockPolicy.explanation}`,
+    `- At-risk vs due-soon windows: ${clockPolicy.at_risk_vs_due_soon_note}`,
     '',
     '## Automated Check Coverage Summary (Not an Audit Attestation)',
     '',
-    '| Framework | Version | Pass | Warn | Fail | Not Run | Automated Check Coverage | Open Findings | SLA Breaches |',
-    '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
+    '| Framework | Version | Pass | Warn | Fail | Not Run | Automated Check Coverage | Open Findings | SLA Breaches | SLA At Risk | Unique Evidence |',
+    '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
   ];
   for (const fw of scorecards) {
     lines.push(
-      `| ${fw.name} | ${fw.version} | ${fw.pass_controls} | ${fw.warn_controls} | ${fw.fail_controls} | ${fw.not_run_controls} | ${fw.automated_coverage_pct}% | ${fw.open_findings} | ${fw.sla_breaches} |`
+      `| ${fw.name} | ${fw.version} | ${fw.pass_controls} | ${fw.warn_controls} | ${fw.fail_controls} | ${fw.not_run_controls} | ${fw.automated_coverage_pct}% | ${fw.open_findings} | ${fw.sla_breaches} | ${fw.sla_at_risk} | ${fw.unique_evidence_count} |`
     );
+  }
+  const allScopeWarnings = [...new Set(scorecards.flatMap((fw) => fw.scope_warnings))];
+  if (allScopeWarnings.length > 0) {
+    lines.push('', '## Scope Warnings', '');
+    for (const warning of allScopeWarnings) {
+      lines.push(`- ${warning}`);
+    }
   }
   lines.push(
     '',
-    '## Remediation SLA Policy vs Work Queue Deadlines',
+    '## Remediation SLA Policy vs Work Queue Deadlines (Dual-Clock Reconciliation)',
     '',
-    `- Work queue critical deadline (workflow_policy): ${clockPolicy.work_queue_deadline.critical_days} days (${clockPolicy.work_queue_deadline.critical_hours} hours)`,
-    `- Framework remediation critical SLA (compliance_sla_rules): ${clockPolicy.framework_remediation_sla.critical_hours} hours`,
+    `- Work queue critical deadline (workflow_policy, clock start \`${clockReconciliation.work_queue_clock_start}\`): ${clockPolicy.work_queue_deadline.critical_days} days (${clockPolicy.work_queue_deadline.critical_hours} hours); due=week window: next ${clockPolicy.work_queue_week_window_days} days`,
+    `- Framework remediation critical SLA (compliance_sla_rules, clock start \`${clockReconciliation.framework_sla_clock_start}\`): ${clockPolicy.framework_remediation_sla.critical_hours} hours (retest ${clockReconciliation.critical_retest_hours} hours; at risk after ${clockPolicy.escalate_at_pct}% / ${clockPolicy.critical_at_risk_after_hours} hours)`,
+    `- Policy divergence warning: ${clockReconciliation.policy_divergence_warning ? (clockReconciliation.policy_divergence_summary ?? 'Yes') : 'None (work queue and compliance SLA windows match)'}`,
+    '',
+    '### Earliest Applicable Deadline by Severity',
+    '',
+    '| Severity | Workflow Deadline (h) | Framework SLA (h) | Retest (h) | Escalate At (%) | At Risk After (h) | Governing Clock | Divergence |',
+    '| --- | ---: | ---: | ---: | ---: | ---: | --- | --- |',
+    ...clockReconciliation.by_severity.map(
+      (row) =>
+        `| ${row.severity} | ${row.workflow_hours ?? 'None'} | ${row.framework_sla_hours} | ${row.retest_within_hours} | ${row.escalate_at_pct}% | ${row.at_risk_after_hours} | ${row.governing_clock} | ${row.policy_divergence_warning ? 'Yes' : 'No'} |`
+    ),
+    '',
+    '### Lifecycle Inclusion and Exclusion Rules',
+    '',
+    ...Object.entries(clockReconciliation.lifecycle_inclusion_rules).map(
+      ([stateKey, ruleText]) => `- **${stateKey}:** ${ruleText}`
+    ),
     '',
     '| Severity | Scope | Remediate Within (Hours) | Retest Within (Hours) | Escalate At (%) |',
     '| --- | --- | ---: | ---: | ---: |'
@@ -1448,6 +1679,8 @@ export const complianceScorecardGet = defineCapability({
     not_audit_attestation_notice: z.string(),
     coverage_scope: complianceCoverageScopeSchema,
     clock_policy: clockPolicySchema,
+    empty_scope_warning: z.boolean(),
+    scope_warnings: z.array(z.string()),
     frameworks: z.array(frameworkScorecardSchema),
   }),
   async handler(ctx, input) {
@@ -1461,12 +1694,15 @@ export const complianceScorecardGet = defineCapability({
     ]);
     const totalControls = frameworks.reduce((n, f) => n + f.total_controls, 0);
     const notRunControls = frameworks.reduce((n, f) => n + f.not_run_controls, 0);
+    const scopeWarnings = [...new Set(frameworks.flatMap((f) => f.scope_warnings))];
     return {
       as_of: asOf,
       note: COMPLIANCE_EVIDENCE_NOTE,
       not_audit_attestation_notice: NOT_AUDIT_ATTESTATION_NOTICE,
       coverage_scope: buildCoverageScope(scope, totalControls, notRunControls),
       clock_policy,
+      empty_scope_warning: scopeWarnings.length > 0,
+      scope_warnings: scopeWarnings,
       frameworks,
     };
   },

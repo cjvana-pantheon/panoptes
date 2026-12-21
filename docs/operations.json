@@ -4213,6 +4213,11 @@
                   "high_days": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
                   "medium_days": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
                   "low_days": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                  "week_window_days": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
                   "governs": { "type": "string" }
                 },
                 "required": [
@@ -4223,6 +4228,7 @@
                   "high_days",
                   "medium_days",
                   "low_days",
+                  "week_window_days",
                   "governs"
                 ],
                 "additionalProperties": false
@@ -4242,6 +4248,37 @@
                   "medium_hours": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
                   "low_hours": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
                   "info_hours": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                  "critical_retest_hours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "high_retest_hours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "medium_retest_hours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "low_retest_hours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "info_retest_hours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "escalate_at_pct": { "type": "integer", "minimum": 10, "maximum": 99 },
+                  "critical_at_risk_after_hours": { "type": "number", "minimum": 0 },
+                  "high_at_risk_after_hours": { "type": "number", "minimum": 0 },
+                  "medium_at_risk_after_hours": { "type": "number", "minimum": 0 },
+                  "low_at_risk_after_hours": { "type": "number", "minimum": 0 },
+                  "info_at_risk_after_hours": { "type": "number", "minimum": 0 },
                   "governs": { "type": "string" }
                 },
                 "required": [
@@ -4253,13 +4290,44 @@
                   "medium_hours",
                   "low_hours",
                   "info_hours",
+                  "critical_retest_hours",
+                  "high_retest_hours",
+                  "medium_retest_hours",
+                  "low_retest_hours",
+                  "info_retest_hours",
+                  "escalate_at_pct",
+                  "critical_at_risk_after_hours",
+                  "high_at_risk_after_hours",
+                  "medium_at_risk_after_hours",
+                  "low_at_risk_after_hours",
+                  "info_at_risk_after_hours",
                   "governs"
                 ],
                 "additionalProperties": false
               },
+              "critical_at_risk_after_hours": { "type": "number", "minimum": 0 },
+              "escalate_at_pct": { "type": "integer", "minimum": 10, "maximum": 99 },
+              "work_queue_week_window_days": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "policy_divergence_warning": { "type": "boolean" },
+              "policy_divergence_summary": { "type": ["string", "null"] },
+              "at_risk_vs_due_soon_note": { "type": "string" },
               "explanation": { "type": "string" }
             },
-            "required": ["work_queue_deadline", "framework_remediation_sla", "explanation"],
+            "required": [
+              "work_queue_deadline",
+              "framework_remediation_sla",
+              "critical_at_risk_after_hours",
+              "escalate_at_pct",
+              "work_queue_week_window_days",
+              "policy_divergence_warning",
+              "policy_divergence_summary",
+              "at_risk_vs_due_soon_note",
+              "explanation"
+            ],
             "additionalProperties": false
           },
           "not_audit_attestation_notice": { "type": "string" }
@@ -4396,6 +4464,11 @@
                   "high_days": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
                   "medium_days": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
                   "low_days": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                  "week_window_days": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
                   "governs": { "type": "string" }
                 },
                 "required": [
@@ -4406,6 +4479,7 @@
                   "high_days",
                   "medium_days",
                   "low_days",
+                  "week_window_days",
                   "governs"
                 ],
                 "additionalProperties": false
@@ -4425,6 +4499,37 @@
                   "medium_hours": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
                   "low_hours": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
                   "info_hours": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                  "critical_retest_hours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "high_retest_hours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "medium_retest_hours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "low_retest_hours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "info_retest_hours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "escalate_at_pct": { "type": "integer", "minimum": 10, "maximum": 99 },
+                  "critical_at_risk_after_hours": { "type": "number", "minimum": 0 },
+                  "high_at_risk_after_hours": { "type": "number", "minimum": 0 },
+                  "medium_at_risk_after_hours": { "type": "number", "minimum": 0 },
+                  "low_at_risk_after_hours": { "type": "number", "minimum": 0 },
+                  "info_at_risk_after_hours": { "type": "number", "minimum": 0 },
                   "governs": { "type": "string" }
                 },
                 "required": [
@@ -4436,15 +4541,48 @@
                   "medium_hours",
                   "low_hours",
                   "info_hours",
+                  "critical_retest_hours",
+                  "high_retest_hours",
+                  "medium_retest_hours",
+                  "low_retest_hours",
+                  "info_retest_hours",
+                  "escalate_at_pct",
+                  "critical_at_risk_after_hours",
+                  "high_at_risk_after_hours",
+                  "medium_at_risk_after_hours",
+                  "low_at_risk_after_hours",
+                  "info_at_risk_after_hours",
                   "governs"
                 ],
                 "additionalProperties": false
               },
+              "critical_at_risk_after_hours": { "type": "number", "minimum": 0 },
+              "escalate_at_pct": { "type": "integer", "minimum": 10, "maximum": 99 },
+              "work_queue_week_window_days": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "policy_divergence_warning": { "type": "boolean" },
+              "policy_divergence_summary": { "type": ["string", "null"] },
+              "at_risk_vs_due_soon_note": { "type": "string" },
               "explanation": { "type": "string" }
             },
-            "required": ["work_queue_deadline", "framework_remediation_sla", "explanation"],
+            "required": [
+              "work_queue_deadline",
+              "framework_remediation_sla",
+              "critical_at_risk_after_hours",
+              "escalate_at_pct",
+              "work_queue_week_window_days",
+              "policy_divergence_warning",
+              "policy_divergence_summary",
+              "at_risk_vs_due_soon_note",
+              "explanation"
+            ],
             "additionalProperties": false
           },
+          "empty_scope_warning": { "type": "boolean" },
+          "scope_warnings": { "type": "array", "items": { "type": "string" } },
           "frameworks": {
             "type": "array",
             "items": {
@@ -4558,6 +4696,16 @@
                 "open_findings": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
                 "sla_breaches": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
                 "sla_at_risk": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+                "unique_evidence_count": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "deduped_evidence_count": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
                 "drills_recorded": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
                 "expiring_soon_evidence": {
                   "type": "integer",
@@ -4569,6 +4717,8 @@
                   "minimum": 0,
                   "maximum": 9007199254740991
                 },
+                "empty_scope_warning": { "type": "boolean" },
+                "scope_warnings": { "type": "array", "items": { "type": "string" } },
                 "milestones": {
                   "type": "array",
                   "items": {
@@ -4771,6 +4921,8 @@
                         "minimum": 0,
                         "maximum": 9007199254740991
                       },
+                      "empty_scope_warning": { "type": "boolean" },
+                      "scope_warnings": { "type": "array", "items": { "type": "string" } },
                       "rule_prefixes": { "type": "array", "items": { "type": "string" } },
                       "by_severity": {
                         "type": "object",
@@ -4816,6 +4968,8 @@
                       "posture_passed",
                       "posture_failed",
                       "posture_warned",
+                      "empty_scope_warning",
+                      "scope_warnings",
                       "rule_prefixes",
                       "by_severity"
                     ],
@@ -4841,9 +4995,13 @@
                 "open_findings",
                 "sla_breaches",
                 "sla_at_risk",
+                "unique_evidence_count",
+                "deduped_evidence_count",
                 "drills_recorded",
                 "expiring_soon_evidence",
                 "expired_evidence",
+                "empty_scope_warning",
+                "scope_warnings",
                 "milestones",
                 "controls"
               ],
@@ -4857,6 +5015,8 @@
           "not_audit_attestation_notice",
           "coverage_scope",
           "clock_policy",
+          "empty_scope_warning",
+          "scope_warnings",
           "frameworks"
         ],
         "additionalProperties": false
@@ -5658,6 +5818,8 @@
             ],
             "additionalProperties": false
           },
+          "empty_scope_warning": { "type": "boolean" },
+          "scope_warnings": { "type": "array", "items": { "type": "string" } },
           "frameworks": {
             "type": "array",
             "items": {
@@ -5692,6 +5854,18 @@
                   "maximum": 9007199254740991
                 },
                 "open_findings": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+                "unique_evidence_count": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "deduped_evidence_count": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "empty_scope_warning": { "type": "boolean" },
+                "scope_warnings": { "type": "array", "items": { "type": "string" } },
                 "controls": {
                   "type": "array",
                   "items": {
@@ -5714,6 +5888,11 @@
                         "minimum": 0,
                         "maximum": 9007199254740991
                       },
+                      "evidence_count": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
                       "rule_prefixes": { "type": "array", "items": { "type": "string" } },
                       "open_findings": {
                         "type": "integer",
@@ -5725,6 +5904,8 @@
                         "minimum": 0,
                         "maximum": 9007199254740991
                       },
+                      "empty_scope_warning": { "type": "boolean" },
+                      "scope_warnings": { "type": "array", "items": { "type": "string" } },
                       "by_severity": {
                         "type": "object",
                         "properties": {
@@ -5752,9 +5933,12 @@
                       "control_title",
                       "desk_control_id",
                       "desk_approved_evidence",
+                      "evidence_count",
                       "rule_prefixes",
                       "open_findings",
                       "accepted_risk_findings",
+                      "empty_scope_warning",
+                      "scope_warnings",
                       "by_severity",
                       "status"
                     ],
@@ -5769,13 +5953,24 @@
                 "passing_controls",
                 "unverified_controls",
                 "open_findings",
+                "unique_evidence_count",
+                "deduped_evidence_count",
+                "empty_scope_warning",
+                "scope_warnings",
                 "controls"
               ],
               "additionalProperties": false
             }
           }
         },
-        "required": ["as_of", "note", "coverage_scope", "frameworks"],
+        "required": [
+          "as_of",
+          "note",
+          "coverage_scope",
+          "empty_scope_warning",
+          "scope_warnings",
+          "frameworks"
+        ],
         "additionalProperties": false
       }
     },
@@ -6298,6 +6493,8 @@
             "required": ["mode", "service_id", "service_name"],
             "additionalProperties": false
           },
+          "empty_scope_warning": { "default": false, "type": "boolean" },
+          "scope_warnings": { "default": [], "type": "array", "items": { "type": "string" } },
           "not_audit_attestation_notice": { "type": "string" },
           "controls": {
             "type": "array",
@@ -6515,6 +6712,8 @@
           "as_of",
           "can_edit",
           "service_scope",
+          "empty_scope_warning",
+          "scope_warnings",
           "not_audit_attestation_notice",
           "controls"
         ],
@@ -10350,6 +10549,164 @@
       }
     },
     {
+      "name": "findings.bulk_triage",
+      "title": "Bulk triage findings with per-record reasons",
+      "description": "Previews (dry_run: true) or atomically commits reviewed bulk triage transitions across 1 to 100 unique findings with an explicit per-record reason (8 to 500 characters) for every item. Requires a signed-in active browser account (never exposed over MCP or API tokens). Preserves strict role boundaries and admin bypass: active administrators may record accepted_risk directly unless independent two-administrator review (workflow_policy.require_review) is enabled, optionally attaching structured exception-review evidence (review_reference, review_evidence, reviewer_note) while never blocking urgent bypass when omitted. Writes individual finding comments carrying each record reason and admin-bypass provenance, and records all affected finding IDs, per-record reasons, and bypass review provenance in audit_log.",
+      "scope": "triage",
+      "write": true,
+      "account_only": true,
+      "roles": ["admin", "member"],
+      "mcp": false,
+      "mcp_name": null,
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "items": {
+            "minItems": 1,
+            "maxItems": 100,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "finding_id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": ["triaged", "false_positive", "accepted_risk", "open"]
+                },
+                "reason": { "type": "string", "minLength": 8, "maxLength": 500 },
+                "owner_account_id": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "review_reference": {
+                  "anyOf": [
+                    { "type": "string", "minLength": 1, "maxLength": 120 },
+                    { "type": "null" }
+                  ]
+                },
+                "review_evidence": {
+                  "anyOf": [
+                    { "type": "string", "minLength": 1, "maxLength": 500 },
+                    { "type": "null" }
+                  ]
+                },
+                "reviewer_note": {
+                  "anyOf": [
+                    { "type": "string", "minLength": 1, "maxLength": 500 },
+                    { "type": "null" }
+                  ]
+                }
+              },
+              "required": ["finding_id", "status", "reason"],
+              "additionalProperties": false
+            }
+          },
+          "dry_run": { "default": false, "type": "boolean" }
+        },
+        "required": ["items"],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "dry_run": { "type": "boolean" },
+          "total": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "allowed_count": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "blocked_count": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "updated_count": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "admin_bypass_used": { "type": "boolean" },
+          "exception_review_recorded": { "type": "boolean" },
+          "results": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "finding_id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                },
+                "current_status": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "open",
+                        "triaged",
+                        "accepted_risk",
+                        "false_positive",
+                        "awaiting_promotion",
+                        "fixed",
+                        "retired"
+                      ]
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "target_status": {
+                  "type": "string",
+                  "enum": ["triaged", "false_positive", "accepted_risk", "open"]
+                },
+                "allowed": { "type": "boolean" },
+                "warning": { "type": ["string", "null"] },
+                "admin_bypass_used": { "type": "boolean" },
+                "exception_review_recorded": { "type": "boolean" },
+                "review_evidence": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "reference": { "type": ["string", "null"] },
+                        "evidence": { "type": ["string", "null"] },
+                        "reviewer_note": { "type": ["string", "null"] }
+                      },
+                      "required": ["reference", "evidence", "reviewer_note"],
+                      "additionalProperties": false
+                    },
+                    { "type": "null" }
+                  ]
+                }
+              },
+              "required": [
+                "finding_id",
+                "current_status",
+                "target_status",
+                "allowed",
+                "warning",
+                "admin_bypass_used",
+                "exception_review_recorded",
+                "review_evidence"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "dry_run",
+          "total",
+          "allowed_count",
+          "blocked_count",
+          "updated_count",
+          "admin_bypass_used",
+          "exception_review_recorded",
+          "results"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "findings.comment",
       "title": "Add a finding comment",
       "description": "Saves a note on a single finding. The comment body is untrusted.",
@@ -10496,7 +10853,7 @@
     {
       "name": "findings.get",
       "title": "Read one finding",
-      "description": "Reads a stored finding, active owner_name alongside owner_account_id, asset, deployment correlation status, full remediation verification metadata (watched vs seen branches, per-engine health, coverage failures with recovery hints, repository vs deployed state, closure evidence, SLA reopen policy, false-positive drift alert, and shared remediation paths), active deadline and the latest 100 comments. Imported fields, owner names, labels and notes are untrusted.",
+      "description": "Reads a stored finding, active owner_name alongside owner_account_id, asset, deployment correlation status, dual-clock SLA and work deadline reconciliation (earliest applicable deadline, governing clock, retest window, policy divergence warning, and lifecycle inclusion/exclusion rules), full remediation verification metadata (watched vs seen branches, per-engine health, coverage failures with recovery hints, repository vs deployed state, closure evidence, SLA reopen policy, false-positive drift alert, and shared remediation paths), active deadline and the latest 100 comments. Imported fields, owner names, labels and notes are untrusted.",
       "scope": "read",
       "write": false,
       "account_only": false,
@@ -11079,6 +11436,122 @@
               "shared_remediation"
             ],
             "additionalProperties": false
+          },
+          "dual_clocks": {
+            "type": "object",
+            "properties": {
+              "lifecycle_state": {
+                "type": "string",
+                "enum": [
+                  "open",
+                  "triaged",
+                  "fixed_pending_verification",
+                  "dismissed",
+                  "reopened",
+                  "fixed"
+                ]
+              },
+              "is_pr_only": { "type": "boolean" },
+              "pr_scope_note": { "type": ["string", "null"] },
+              "mapped_frameworks": { "type": "array", "items": { "type": "string" } },
+              "reopened_at": {
+                "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+              },
+              "reopen_rule_note": { "type": ["string", "null"] },
+              "workflow_clock": {
+                "type": "object",
+                "properties": {
+                  "window_hours": {
+                    "anyOf": [
+                      { "type": "integer", "minimum": 24, "maximum": 9007199254740991 },
+                      { "type": "null" }
+                    ]
+                  },
+                  "start_at": { "type": "string", "format": "date-time" },
+                  "due_at": {
+                    "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+                  },
+                  "included": { "type": "boolean" },
+                  "exclusion_reason": { "type": ["string", "null"] },
+                  "overdue": { "type": "boolean" }
+                },
+                "required": [
+                  "window_hours",
+                  "start_at",
+                  "due_at",
+                  "included",
+                  "exclusion_reason",
+                  "overdue"
+                ],
+                "additionalProperties": false
+              },
+              "framework_sla_clock": {
+                "type": "object",
+                "properties": {
+                  "framework": { "type": "string" },
+                  "remediate_within_hours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "retest_within_hours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "escalate_at_pct": { "type": "integer", "minimum": 10, "maximum": 99 },
+                  "at_risk_after_hours": { "type": "number", "minimum": 0 },
+                  "start_at": { "type": "string", "format": "date-time" },
+                  "due_at": { "type": "string", "format": "date-time" },
+                  "retest_due_at": {
+                    "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+                  },
+                  "included": { "type": "boolean" },
+                  "exclusion_reason": { "type": ["string", "null"] },
+                  "breached": { "type": "boolean" },
+                  "at_risk": { "type": "boolean" }
+                },
+                "required": [
+                  "framework",
+                  "remediate_within_hours",
+                  "retest_within_hours",
+                  "escalate_at_pct",
+                  "at_risk_after_hours",
+                  "start_at",
+                  "due_at",
+                  "retest_due_at",
+                  "included",
+                  "exclusion_reason",
+                  "breached",
+                  "at_risk"
+                ],
+                "additionalProperties": false
+              },
+              "earliest_applicable_due_at": {
+                "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+              },
+              "governing_clock": {
+                "type": "string",
+                "enum": ["framework_sla", "workflow_due", "equal", "none"]
+              },
+              "policy_divergence_warning": { "type": "boolean" },
+              "policy_divergence_note": { "type": ["string", "null"] }
+            },
+            "required": [
+              "lifecycle_state",
+              "is_pr_only",
+              "pr_scope_note",
+              "mapped_frameworks",
+              "reopened_at",
+              "reopen_rule_note",
+              "workflow_clock",
+              "framework_sla_clock",
+              "earliest_applicable_due_at",
+              "governing_clock",
+              "policy_divergence_warning",
+              "policy_divergence_note"
+            ],
+            "additionalProperties": false
           }
         },
         "required": [
@@ -11117,7 +11590,8 @@
           "labels",
           "request_state",
           "expires_at",
-          "verification"
+          "verification",
+          "dual_clocks"
         ],
         "additionalProperties": false
       }
@@ -12754,7 +13228,7 @@
     {
       "name": "governance.grants",
       "title": "Review internal access",
-      "description": "Show only the selected active users and API key records. Includes assigned permissions, deadlines and the latest review. Inactive and invalid counts identify omissions.",
+      "description": "Show only the selected active users and API key records. Includes assigned permissions, deadlines, the latest review, and explicit empty_scope_warning / scope_warnings when zero active subjects are in scope. Inactive and invalid counts identify omissions.",
       "scope": "read",
       "write": false,
       "account_only": false,
@@ -12996,9 +13470,20 @@
                 "type": "integer",
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991
-              }
+              },
+              "active_subjects": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "empty_scope_warning": { "type": "boolean" },
+              "scope_warnings": { "type": "array", "items": { "type": "string" } }
             },
-            "required": ["identity_ids", "review_days", "version", "selected"],
+            "required": [
+              "identity_ids",
+              "review_days",
+              "version",
+              "selected",
+              "active_subjects",
+              "empty_scope_warning",
+              "scope_warnings"
+            ],
             "additionalProperties": false
           },
           "due": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 },
@@ -13011,7 +13496,9 @@
             "type": "integer",
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
-          }
+          },
+          "empty_scope_warning": { "type": "boolean" },
+          "scope_warnings": { "type": "array", "items": { "type": "string" } }
         },
         "required": [
           "items",
@@ -13023,7 +13510,9 @@
           "policy",
           "due",
           "removals",
-          "excluded"
+          "excluded",
+          "empty_scope_warning",
+          "scope_warnings"
         ],
         "additionalProperties": false
       }
@@ -13125,7 +13614,7 @@
     {
       "name": "governance.scope_get",
       "title": "Read access review settings",
-      "description": "Returns the review interval and selected record count. Selected IDs are visible to a signed-in administrator.",
+      "description": "Returns the review interval, selected record count, active in-scope subject count, and explicit empty-scope warnings when zero active identities are in scope. Selected IDs are visible to a signed-in administrator.",
       "scope": "read",
       "write": false,
       "account_only": false,
@@ -13157,9 +13646,20 @@
             "type": "integer",
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
-          }
+          },
+          "active_subjects": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "empty_scope_warning": { "type": "boolean" },
+          "scope_warnings": { "type": "array", "items": { "type": "string" } }
         },
-        "required": ["identity_ids", "review_days", "version", "selected"],
+        "required": [
+          "identity_ids",
+          "review_days",
+          "version",
+          "selected",
+          "active_subjects",
+          "empty_scope_warning",
+          "scope_warnings"
+        ],
         "additionalProperties": false
       }
     },
@@ -13211,9 +13711,20 @@
             "type": "integer",
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
-          }
+          },
+          "active_subjects": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "empty_scope_warning": { "type": "boolean" },
+          "scope_warnings": { "type": "array", "items": { "type": "string" } }
         },
-        "required": ["identity_ids", "review_days", "version", "selected"],
+        "required": [
+          "identity_ids",
+          "review_days",
+          "version",
+          "selected",
+          "active_subjects",
+          "empty_scope_warning",
+          "scope_warnings"
+        ],
         "additionalProperties": false
       }
     },
@@ -40075,7 +40586,7 @@
     {
       "name": "workflow.due_get",
       "title": "Read deadlines",
-      "description": "Returns current days to resolution, the independent review policy, and clock_policy explaining how work queue deadlines relate to compliance framework remediation SLAs. Informational work has no default deadline.",
+      "description": "Returns current days to resolution, the independent review policy, and clock_policy explaining how work queue deadlines (including the 7-day due=week window) relate to compliance framework remediation SLAs (including the escalate_at_pct / critical_at_risk_after_hours threshold). Informational work has no default deadline.",
       "scope": "read",
       "write": false,
       "account_only": false,
@@ -40119,6 +40630,11 @@
                   "high_days": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
                   "medium_days": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
                   "low_days": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                  "week_window_days": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
                   "governs": { "type": "string" }
                 },
                 "required": [
@@ -40129,6 +40645,7 @@
                   "high_days",
                   "medium_days",
                   "low_days",
+                  "week_window_days",
                   "governs"
                 ],
                 "additionalProperties": false
@@ -40148,6 +40665,37 @@
                   "medium_hours": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
                   "low_hours": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
                   "info_hours": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                  "critical_retest_hours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "high_retest_hours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "medium_retest_hours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "low_retest_hours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "info_retest_hours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "escalate_at_pct": { "type": "integer", "minimum": 10, "maximum": 99 },
+                  "critical_at_risk_after_hours": { "type": "number", "minimum": 0 },
+                  "high_at_risk_after_hours": { "type": "number", "minimum": 0 },
+                  "medium_at_risk_after_hours": { "type": "number", "minimum": 0 },
+                  "low_at_risk_after_hours": { "type": "number", "minimum": 0 },
+                  "info_at_risk_after_hours": { "type": "number", "minimum": 0 },
                   "governs": { "type": "string" }
                 },
                 "required": [
@@ -40159,13 +40707,44 @@
                   "medium_hours",
                   "low_hours",
                   "info_hours",
+                  "critical_retest_hours",
+                  "high_retest_hours",
+                  "medium_retest_hours",
+                  "low_retest_hours",
+                  "info_retest_hours",
+                  "escalate_at_pct",
+                  "critical_at_risk_after_hours",
+                  "high_at_risk_after_hours",
+                  "medium_at_risk_after_hours",
+                  "low_at_risk_after_hours",
+                  "info_at_risk_after_hours",
                   "governs"
                 ],
                 "additionalProperties": false
               },
+              "critical_at_risk_after_hours": { "type": "number", "minimum": 0 },
+              "escalate_at_pct": { "type": "integer", "minimum": 10, "maximum": 99 },
+              "work_queue_week_window_days": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "policy_divergence_warning": { "type": "boolean" },
+              "policy_divergence_summary": { "type": ["string", "null"] },
+              "at_risk_vs_due_soon_note": { "type": "string" },
               "explanation": { "type": "string" }
             },
-            "required": ["work_queue_deadline", "framework_remediation_sla", "explanation"],
+            "required": [
+              "work_queue_deadline",
+              "framework_remediation_sla",
+              "critical_at_risk_after_hours",
+              "escalate_at_pct",
+              "work_queue_week_window_days",
+              "policy_divergence_warning",
+              "policy_divergence_summary",
+              "at_risk_vs_due_soon_note",
+              "explanation"
+            ],
             "additionalProperties": false
           }
         },
@@ -40231,7 +40810,7 @@
     {
       "name": "workflow.exceptions_decide",
       "title": "Decide a timed request",
-      "description": "A signed-in administrator can approve or decline an unchanged request with a decision note. Approval is limited to the requested duration and ends on a change of severity.",
+      "description": "A signed-in administrator can approve or decline an unchanged request with a decision note and optional structured exception-review evidence (review_reference, review_evidence, reviewer_note). Approval is limited to the requested duration and ends on a change of severity. Preserves admin self-approval bypass when require_review is off while recording explicit admin_bypass_used and exception_review_recorded provenance in finding comments and audit_log.",
       "scope": "admin",
       "write": true,
       "account_only": true,
@@ -40248,7 +40827,16 @@
             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
           },
           "decision": { "type": "string", "enum": ["approve", "decline"] },
-          "note": { "type": "string", "minLength": 1, "maxLength": 2000 }
+          "note": { "type": "string", "minLength": 1, "maxLength": 2000 },
+          "review_reference": {
+            "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 120 }, { "type": "null" }]
+          },
+          "review_evidence": {
+            "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 500 }, { "type": "null" }]
+          },
+          "reviewer_note": {
+            "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 500 }, { "type": "null" }]
+          }
         },
         "required": ["id", "decision", "note"],
         "additionalProperties": false
@@ -40335,6 +40923,23 @@
           },
           "expires_at": {
             "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+          },
+          "admin_bypass_used": { "type": "boolean" },
+          "exception_review_recorded": { "type": "boolean" },
+          "review_evidence": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "reference": { "type": ["string", "null"] },
+                  "evidence": { "type": ["string", "null"] },
+                  "reviewer_note": { "type": ["string", "null"] }
+                },
+                "required": ["reference", "evidence", "reviewer_note"],
+                "additionalProperties": false
+              },
+              { "type": "null" }
+            ]
           }
         },
         "required": [
@@ -40351,7 +40956,10 @@
           "reviewed_by_account_id",
           "decided_at",
           "review_note",
-          "expires_at"
+          "expires_at",
+          "admin_bypass_used",
+          "exception_review_recorded",
+          "review_evidence"
         ],
         "additionalProperties": false
       }
@@ -41471,6 +42079,11 @@
                   "high_days": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
                   "medium_days": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
                   "low_days": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                  "week_window_days": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
                   "governs": { "type": "string" }
                 },
                 "required": [
@@ -41481,6 +42094,7 @@
                   "high_days",
                   "medium_days",
                   "low_days",
+                  "week_window_days",
                   "governs"
                 ],
                 "additionalProperties": false
@@ -41500,6 +42114,37 @@
                   "medium_hours": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
                   "low_hours": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
                   "info_hours": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                  "critical_retest_hours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "high_retest_hours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "medium_retest_hours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "low_retest_hours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "info_retest_hours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "escalate_at_pct": { "type": "integer", "minimum": 10, "maximum": 99 },
+                  "critical_at_risk_after_hours": { "type": "number", "minimum": 0 },
+                  "high_at_risk_after_hours": { "type": "number", "minimum": 0 },
+                  "medium_at_risk_after_hours": { "type": "number", "minimum": 0 },
+                  "low_at_risk_after_hours": { "type": "number", "minimum": 0 },
+                  "info_at_risk_after_hours": { "type": "number", "minimum": 0 },
                   "governs": { "type": "string" }
                 },
                 "required": [
@@ -41511,13 +42156,44 @@
                   "medium_hours",
                   "low_hours",
                   "info_hours",
+                  "critical_retest_hours",
+                  "high_retest_hours",
+                  "medium_retest_hours",
+                  "low_retest_hours",
+                  "info_retest_hours",
+                  "escalate_at_pct",
+                  "critical_at_risk_after_hours",
+                  "high_at_risk_after_hours",
+                  "medium_at_risk_after_hours",
+                  "low_at_risk_after_hours",
+                  "info_at_risk_after_hours",
                   "governs"
                 ],
                 "additionalProperties": false
               },
+              "critical_at_risk_after_hours": { "type": "number", "minimum": 0 },
+              "escalate_at_pct": { "type": "integer", "minimum": 10, "maximum": 99 },
+              "work_queue_week_window_days": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "policy_divergence_warning": { "type": "boolean" },
+              "policy_divergence_summary": { "type": ["string", "null"] },
+              "at_risk_vs_due_soon_note": { "type": "string" },
               "explanation": { "type": "string" }
             },
-            "required": ["work_queue_deadline", "framework_remediation_sla", "explanation"],
+            "required": [
+              "work_queue_deadline",
+              "framework_remediation_sla",
+              "critical_at_risk_after_hours",
+              "escalate_at_pct",
+              "work_queue_week_window_days",
+              "policy_divergence_warning",
+              "policy_divergence_summary",
+              "at_risk_vs_due_soon_note",
+              "explanation"
+            ],
             "additionalProperties": false
           }
         },

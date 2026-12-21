@@ -1,6 +1,6 @@
 # Operation reference
 
-Find the scope and tool name for each of the 263 operations in this checkout. Check `GET /api/v1/capabilities` or MCP `tools/list` to see which ones your account or token can discover.
+Find the scope and tool name for each of the 264 operations in this checkout. Check `GET /api/v1/capabilities` or MCP `tools/list` to see which ones your account or token can discover.
 
 See [API access and permissions](api.md) for authentication and requests, [the agent guide](agents.md) for tool use and [the JSON reference](operations.json) for descriptions and schemas.
 
@@ -191,19 +191,20 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 
 ## Findings
 
-| Operation                        | Purpose                                | Scope    | Writes | Account only | MCP tool                         |
-| -------------------------------- | -------------------------------------- | -------- | ------ | ------------ | -------------------------------- |
-| `findings.assign`                | Set finding owner                      | `triage` | Yes    | No           | `findings_assign`                |
-| `findings.comment`               | Add a finding comment                  | `triage` | Yes    | No           | `findings_comment`               |
-| `findings.file`                  | Record a report item                   | `run`    | Yes    | No           | `findings_file`                  |
-| `findings.get`                   | Read one finding                       | `read`   | No     | No           | `findings_get`                   |
-| `findings.group_action`          | Change one filtered group              | `triage` | Yes    | No           | `findings_group_action`          |
-| `findings.groups`                | Group active report items              | `read`   | No     | No           | `findings_groups`                |
-| `findings.recheck`               | Recheck one finding                    | `admin`  | Yes    | Yes          | None                             |
-| `findings.remediation_brief`     | Draft or read cached remediation brief | `run`    | Yes    | No           | None                             |
-| `findings.remediation_brief_get` | Read cached remediation brief          | `read`   | No     | No           | `findings_remediation_brief_get` |
-| `findings.search`                | List reported findings                 | `read`   | No     | No           | `findings_search`                |
-| `findings.triage`                | Set finding status                     | `triage` | Yes    | No           | `findings_triage`                |
+| Operation                        | Purpose                                      | Scope    | Writes | Account only | MCP tool                         |
+| -------------------------------- | -------------------------------------------- | -------- | ------ | ------------ | -------------------------------- |
+| `findings.assign`                | Set finding owner                            | `triage` | Yes    | No           | `findings_assign`                |
+| `findings.bulk_triage`           | Bulk triage findings with per-record reasons | `triage` | Yes    | Yes          | None                             |
+| `findings.comment`               | Add a finding comment                        | `triage` | Yes    | No           | `findings_comment`               |
+| `findings.file`                  | Record a report item                         | `run`    | Yes    | No           | `findings_file`                  |
+| `findings.get`                   | Read one finding                             | `read`   | No     | No           | `findings_get`                   |
+| `findings.group_action`          | Change one filtered group                    | `triage` | Yes    | No           | `findings_group_action`          |
+| `findings.groups`                | Group active report items                    | `read`   | No     | No           | `findings_groups`                |
+| `findings.recheck`               | Recheck one finding                          | `admin`  | Yes    | Yes          | None                             |
+| `findings.remediation_brief`     | Draft or read cached remediation brief       | `run`    | Yes    | No           | None                             |
+| `findings.remediation_brief_get` | Read cached remediation brief                | `read`   | No     | No           | `findings_remediation_brief_get` |
+| `findings.search`                | List reported findings                       | `read`   | No     | No           | `findings_search`                |
+| `findings.triage`                | Set finding status                           | `triage` | Yes    | No           | `findings_triage`                |
 
 ## Governance
 

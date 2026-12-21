@@ -18,6 +18,7 @@ import {
 import { z } from 'zod';
 import { auditText } from './audit.js';
 import { resolveServiceScope } from './compliance-scope.js';
+import { evaluateAccessReviewScopeHealth } from './governance-access.js';
 import {
   type HandlerCtx,
   cursorSchema,
@@ -236,7 +237,10 @@ async function snapshot(
   const { frameworks, selected, ids, mappings } = catalog(name);
   const scope = await resolveServiceScope(ctx.db, serviceId ?? null);
   const as_of = ctx.now();
-  const state = await latest(ctx, selected.name, ids, as_of, scope.serviceId, can_edit);
+  const [state, accessScopeHealth] = await Promise.all([
+    latest(ctx, selected.name, ids, as_of, scope.serviceId, can_edit),
+    evaluateAccessReviewScopeHealth(ctx.db, as_of),
+  ]);
   return {
     frameworks,
     framework: selected.name,
@@ -247,6 +251,8 @@ async function snapshot(
       service_id: scope.serviceId,
       service_name: scope.serviceName === null ? null : untrusted(scope.serviceName),
     },
+    empty_scope_warning: accessScopeHealth.empty_scope_warning,
+    scope_warnings: accessScopeHealth.scope_warnings,
     not_audit_attestation_notice: CONTROL_NOTE,
     controls: selected.controls.map((c) => {
       const values = state.get(c.id) ?? blank();
@@ -553,6 +559,8 @@ const packet = defineCapability({
         as_of: data.as_of,
         scope_mode: data.service_scope.mode,
         service_name: data.service_scope.service_name?.text ?? null,
+        empty_scope_warning: data.empty_scope_warning,
+        scope_warnings: data.scope_warnings,
         scope: CONTROL_NOTE,
         not_audit_attestation_notice: CONTROL_NOTE,
         controls,

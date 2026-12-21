@@ -65,6 +65,9 @@ export const scopeSchema = z.object({
   review_days: z.int(),
   identity_ids: ids,
   selected: z.int(),
+  active_subjects: z.int().optional().default(0),
+  empty_scope_warning: z.boolean().optional().default(false),
+  scope_warnings: z.array(z.string()).optional().default([]),
 });
 export const decisionSchema = z.object({
   id: z.string(),
@@ -127,6 +130,8 @@ const grantsPage = z.object({
   due: z.int(),
   excluded: z.int(),
   removals: z.int(),
+  empty_scope_warning: z.boolean().optional().default(false),
+  scope_warnings: z.array(z.string()).optional().default([]),
 });
 const dataPage = z.object({
   ...counts,
@@ -204,6 +209,9 @@ export async function exportRows(
             version: page.policy.version,
             review_days: page.policy.review_days,
             selected: page.policy.selected,
+            active_subjects: page.policy.active_subjects,
+            empty_scope_warning: page.policy.empty_scope_warning,
+            scope_warnings: page.policy.scope_warnings,
           },
         }
       : {};

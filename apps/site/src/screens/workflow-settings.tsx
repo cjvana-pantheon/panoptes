@@ -33,6 +33,14 @@ const policy = z.object({
   low: z.int(),
   revision: z.guid(),
   require_review: z.boolean(),
+  clock_policy: z
+    .object({
+      critical_at_risk_after_hours: z.number().optional(),
+      escalate_at_pct: z.int().optional(),
+      work_queue_week_window_days: z.int().optional(),
+      at_risk_vs_due_soon_note: z.string().optional(),
+    })
+    .optional(),
 });
 
 export function Deadlines(): ReactNode {
@@ -63,6 +71,11 @@ export function Deadlines(): ReactNode {
         Count from the first report or the day a case opened. Changes affect active tickets. Rules
         can override these defaults. Informational tickets have no default deadline.
       </p>
+      {values?.clock_policy?.at_risk_vs_due_soon_note ? (
+        <p className="max-w-prose rounded-[var(--radius-control)] border border-line bg-page px-3 py-2 text-xs leading-5 text-muted">
+          {values.clock_policy.at_risk_vs_due_soon_note}
+        </p>
+      ) : null}
       {read.loading ? (
         <p role="status" className={hint}>
           Loading...

@@ -8,7 +8,7 @@ import { FINDING_SOURCES, FINDING_STATUSES, SEVERITIES, label } from '../enums.j
 import { shortId } from '../format.js';
 import { useLoad } from '../load.js';
 import { navigate } from '../navigation.js';
-import { Button, Field, INPUT, Link, Mark, ScreenHeader, Text, useApp } from '../ui.js';
+import { Button, Dialog, Field, INPUT, Link, Mark, ScreenHeader, Text, useApp } from '../ui.js';
 import { DEPLOYMENT_STATUSES, deploymentPill } from './desktop-feeds-api.js';
 import { FindingStatusBadge } from './finding-status.js';
 import { FindingDetail, decisions } from './findings-detail.js';
@@ -67,6 +67,112 @@ const finding = z.object({
   verification_summary: verificationSummary.optional(),
 });
 type FindingRow = z.output<typeof finding>;
+
+export const BULK_TRIAGE_MEMBER_STATUSES = ['triaged', 'false_positive', 'open'] as const;
+export const BULK_TRIAGE_ADMIN_STATUSES = [
+  'triaged',
+  'false_positive',
+  'accepted_risk',
+  'open',
+] as const;
+export type BulkTriageStatus = (typeof BULK_TRIAGE_ADMIN_STATUSES)[number];
+export const BULK_TRIAGE_REASON_MIN = 8;
+export const BULK_TRIAGE_REASON_MAX = 500;
+export const BULK_TRIAGE_MAX_ITEMS = 100;
+
+export interface BulkTriageDraft {
+  readonly finding_id: string;
+  readonly title: string;
+  readonly severity: FindingRow['severity'];
+  readonly current_status: FindingRow['status'];
+  readonly rule_id: string;
+  readonly asset_key: string;
+  readonly status: BulkTriageStatus;
+  readonly reason: string;
+  readonly review_reference?: string;
+  readonly review_evidence?: string;
+  readonly reviewer_note?: string;
+}
+
+const bulkTriageResultItemSchema = z.object({
+  finding_id: z.guid(),
+  current_status: z.enum(FINDING_STATUSES).nullable(),
+  target_status: z.enum(BULK_TRIAGE_ADMIN_STATUSES),
+  allowed: z.boolean(),
+  warning: z.string().nullable(),
+  admin_bypass_used: z.boolean().optional().default(false),
+  exception_review_recorded: z.boolean().optional().default(false),
+});
+export const bulkTriageResponseSchema = z.object({
+  dry_run: z.boolean(),
+  total: z.int(),
+  allowed_count: z.int(),
+  blocked_count: z.int(),
+  updated_count: z.int(),
+  admin_bypass_used: z.boolean().optional().default(false),
+  exception_review_recorded: z.boolean().optional().default(false),
+  results: z.array(bulkTriageResultItemSchema),
+});
+export type BulkTriageResponse = z.output<typeof bulkTriageResponseSchema>;
+
+/**
+ * Fills blank draft reasons with a reviewer-entered base reason without overwriting
+ * any row that already has an individually authored reason.
+ */
+export function applyBaseReasonToBlankRows(
+  drafts: readonly BulkTriageDraft[],
+  baseReason: string
+): BulkTriageDraft[] {
+  const trimmed = baseReason.trim();
+  if (!trimmed) return [...drafts];
+  return drafts.map((row) => (row.reason.trim().length === 0 ? { ...row, reason: trimmed } : row));
+}
+
+/**
+ * Validates that every bulk-triage row has an explicit per-record reason of 8 to 500
+ * non-space characters and no duplicate finding IDs.
+ */
+export function validateBulkTriageDrafts(drafts: readonly BulkTriageDraft[]): {
+  valid: boolean;
+  invalidIds: string[];
+  error: string | null;
+} {
+  if (drafts.length === 0) {
+    return { valid: false, invalidIds: [], error: 'Select at least one finding.' };
+  }
+  if (drafts.length > BULK_TRIAGE_MAX_ITEMS) {
+    return {
+      valid: false,
+      invalidIds: [],
+      error: `Bulk triage supports at most ${BULK_TRIAGE_MAX_ITEMS} findings per batch.`,
+    };
+  }
+  const seen = new Set<string>();
+  const invalidIds: string[] = [];
+  for (const row of drafts) {
+    const key = row.finding_id.toLowerCase();
+    if (seen.has(key)) {
+      return {
+        valid: false,
+        invalidIds: [row.finding_id],
+        error: 'Duplicate finding ID detected in bulk triage selection.',
+      };
+    }
+    seen.add(key);
+    const trimmed = row.reason.trim();
+    if (trimmed.length < BULK_TRIAGE_REASON_MIN || trimmed.length > BULK_TRIAGE_REASON_MAX) {
+      invalidIds.push(row.finding_id);
+    }
+  }
+  if (invalidIds.length > 0) {
+    return {
+      valid: false,
+      invalidIds,
+      error: `Enter an individual review reason (${BULK_TRIAGE_REASON_MIN} to ${BULK_TRIAGE_REASON_MAX} characters) for every selected finding.`,
+    };
+  }
+  return { valid: true, invalidIds: [], error: null };
+}
 const group = z.object({
   ...common,
   key: z.string(),
@@ -405,7 +511,14 @@ function List(): ReactNode {
         </p>
       ) : null}
       {all ? (
-        <FindingRows page={individual} filtered={Object.keys(params).length > 0} />
+        <FindingRows
+          page={individual}
+          filtered={Object.keys(params).length > 0}
+          onBulkCommitted={(message) => {
+            setNotice(message);
+            individual.reload();
+          }}
+        />
       ) : selected ? (
         <Selected
           key={selected.key + selected.revision}
@@ -524,9 +637,15 @@ function Empty({ filtered }: { filtered: boolean }): ReactNode {
 function FindingRowItem({
   item,
   returnState,
+  selectable = false,
+  selected = false,
+  onToggleSelect,
 }: {
   item: FindingRow;
   returnState: Record<string, string>;
+  selectable?: boolean;
+  selected?: boolean;
+  onToggleSelect?: (item: FindingRow) => void;
 }): ReactNode {
   const deploy = deploymentPill(item.deployment_status);
   const summary = item.verification_summary;
@@ -534,6 +653,14 @@ function FindingRowItem({
   return (
     <li className="finding-entry">
       <div className="work-level">
+        {selectable && onToggleSelect ? (
+          <input
+            type="checkbox"
+            checked={selected}
+            aria-label={`Select finding ${item.title.text}`}
+            onChange={() => onToggleSelect(item)}
+          />
+        ) : null}
         <Mark value={item.severity} />
         <FindingStatusBadge status={item.status} />
       </div>
@@ -579,15 +706,450 @@ function FindingRowItem({
   );
 }
 
+export function BulkTriageDialog({
+  open,
+  drafts,
+  onChangeDrafts,
+  onClose,
+  onCommitted,
+}: {
+  open: boolean;
+  drafts: readonly BulkTriageDraft[];
+  onChangeDrafts: (next: BulkTriageDraft[]) => void;
+  onClose: () => void;
+  onCommitted: (message: string) => void;
+}): ReactNode {
+  const { api, account } = useApp();
+  const isAdmin = account.role === 'admin';
+  const allowedStatuses: readonly BulkTriageStatus[] = isAdmin
+    ? BULK_TRIAGE_ADMIN_STATUSES
+    : BULK_TRIAGE_MEMBER_STATUSES;
+  const [defaultStatus, setDefaultStatus] = useState<BulkTriageStatus>('triaged');
+  const [baseReason, setBaseReason] = useState('');
+  const [preview, setPreview] = useState<BulkTriageResponse | null>(null);
+  const [validationError, setValidationError] = useState<string | null>(null);
+  const previewAction = useAction();
+  const submitAction = useAction();
+  const busy = previewAction.busy || submitAction.busy;
+
+  const checkResult = validateBulkTriageDrafts(drafts);
+  const invalidSet = new Set(checkResult.invalidIds);
+  const previewById = new Map(
+    (preview?.results ?? []).map((entry) => [entry.finding_id.toLowerCase(), entry])
+  );
+
+  function updateDrafts(next: BulkTriageDraft[]): void {
+    setPreview(null);
+    setValidationError(null);
+    previewAction.reset();
+    submitAction.reset();
+    onChangeDrafts(next);
+  }
+
+  function applyStatusToAll(): void {
+    updateDrafts(drafts.map((row) => ({ ...row, status: defaultStatus })));
+  }
+
+  function applyBaseToBlanks(): void {
+    if (!baseReason.trim()) {
+      setValidationError('Enter a base reason before applying to blank rows.');
+      return;
+    }
+    updateDrafts(applyBaseReasonToBlankRows(drafts, baseReason));
+  }
+
+  function buildPayload(dryRun: boolean) {
+    return {
+      dry_run: dryRun,
+      items: drafts.map((row) => ({
+        finding_id: row.finding_id,
+        status: row.status,
+        reason: row.reason.trim(),
+        ...(row.review_reference?.trim() ? { review_reference: row.review_reference.trim() } : {}),
+        ...(row.review_evidence?.trim() ? { review_evidence: row.review_evidence.trim() } : {}),
+        ...(row.reviewer_note?.trim() ? { reviewer_note: row.reviewer_note.trim() } : {}),
+      })),
+    };
+  }
+
+  function runPreview(): void {
+    const check = validateBulkTriageDrafts(drafts);
+    if (!check.valid) {
+      setValidationError(check.error);
+      return;
+    }
+    setValidationError(null);
+    submitAction.reset();
+    previewAction.run(async () => {
+      const response = await api.call(
+        'findings.bulk_triage',
+        buildPayload(true),
+        bulkTriageResponseSchema
+      );
+      setPreview(response);
+      return response.blocked_count > 0
+        ? `Preview complete: ${response.allowed_count} allowed, ${response.blocked_count} blocked.`
+        : `Preview ready: ${response.allowed_count} of ${response.total} findings can be updated.`;
+    });
+  }
+
+  function submitBulk(event: FormEvent<HTMLFormElement>): void {
+    event.preventDefault();
+    const check = validateBulkTriageDrafts(drafts);
+    if (!check.valid) {
+      setValidationError(check.error);
+      return;
+    }
+    if (preview && preview.blocked_count > 0) {
+      setValidationError(
+        'Resolve or remove blocked rows from the preview before committing bulk triage.'
+      );
+      return;
+    }
+    setValidationError(null);
+    submitAction.run(async () => {
+      const response = await api.call(
+        'findings.bulk_triage',
+        buildPayload(false),
+        bulkTriageResponseSchema
+      );
+      setPreview(null);
+      setBaseReason('');
+      onCommitted(
+        `Updated ${response.updated_count} ${response.updated_count === 1 ? 'finding' : 'findings'} with individual review reasons.`
+      );
+    });
+  }
+
+  return (
+    <Dialog
+      open={open}
+      title={`Reviewed bulk triage (${drafts.length})`}
+      onClose={() => {
+        if (!busy) {
+          setPreview(null);
+          setValidationError(null);
+          onClose();
+        }
+      }}
+    >
+      <form className="ph-no-capture flex flex-col gap-4" onSubmit={submitBulk}>
+        <p className="text-xs leading-5 text-muted">
+          Review and confirm an explicit per-record reason ({BULK_TRIAGE_REASON_MIN} to{' '}
+          {BULK_TRIAGE_REASON_MAX} characters) for each finding.{' '}
+          {isAdmin
+            ? 'Administrators may record triaged, false positive, accepted risk (when dual-review is off), or open.'
+            : 'Members may bulk-triage triaged, false positive, or open; risk acceptance requires an administrator.'}
+        </p>
+
+        <div className="grid gap-3 rounded-[var(--radius-control)] border border-line bg-page p-3 sm:grid-cols-2">
+          <div className="flex flex-col gap-2">
+            <Field label="Default target status" htmlFor="bulk-default-status">
+              <select
+                id="bulk-default-status"
+                className={INPUT}
+                disabled={busy}
+                value={defaultStatus}
+                onChange={(e) => setDefaultStatus(e.target.value as BulkTriageStatus)}
+              >
+                {allowedStatuses.map((statusValue) => (
+                  <option key={statusValue} value={statusValue}>
+                    {label(statusValue)}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Button type="button" disabled={busy || drafts.length === 0} onClick={applyStatusToAll}>
+              Apply status to all
+            </Button>
+          </div>
+          <div className="flex flex-col gap-2">
+            <Field label="Base reason for blank rows" htmlFor="bulk-base-reason">
+              <input
+                id="bulk-base-reason"
+                className={INPUT}
+                disabled={busy}
+                maxLength={BULK_TRIAGE_REASON_MAX}
+                placeholder="Optional starting note for blank rows only"
+                value={baseReason}
+                onChange={(e) => setBaseReason(e.target.value)}
+              />
+            </Field>
+            <Button
+              type="button"
+              disabled={busy || drafts.length === 0 || !baseReason.trim()}
+              onClick={applyBaseToBlanks}
+            >
+              Apply base reason to blank rows
+            </Button>
+          </div>
+        </div>
+
+        <ul
+          className="flex max-h-96 flex-col gap-3 overflow-y-auto pr-1"
+          aria-label="Selected findings for bulk triage"
+        >
+          {drafts.map((row) => {
+            const previewRow = previewById.get(row.finding_id.toLowerCase());
+            const invalidReason = invalidSet.has(row.finding_id);
+            const reasonLen = row.reason.trim().length;
+            return (
+              <li
+                key={row.finding_id}
+                className="flex flex-col gap-2 rounded-[var(--radius-control)] border border-line bg-surface p-3 text-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <Mark value={row.severity} />
+                    <FindingStatusBadge status={row.current_status} />
+                    <span className="font-semibold text-ink">
+                      <Text value={{ untrusted: true, text: row.title }} />
+                    </span>
+                    <code className="text-muted" title={row.finding_id}>
+                      {shortId(row.finding_id)}
+                    </code>
+                    <code className="text-muted">{row.rule_id}</code>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="quiet"
+                    disabled={busy}
+                    onClick={() =>
+                      updateDrafts(drafts.filter((item) => item.finding_id !== row.finding_id))
+                    }
+                  >
+                    Remove
+                  </Button>
+                </div>
+
+                <div className="grid gap-2 sm:grid-cols-[minmax(0,11rem)_minmax(0,1fr)]">
+                  <Field label="Target status" htmlFor={`bulk-status-${row.finding_id}`}>
+                    <select
+                      id={`bulk-status-${row.finding_id}`}
+                      className={INPUT}
+                      disabled={busy}
+                      value={row.status}
+                      onChange={(e) => {
+                        const nextStatus = e.target.value as BulkTriageStatus;
+                        updateDrafts(
+                          drafts.map((item) =>
+                            item.finding_id === row.finding_id
+                              ? { ...item, status: nextStatus }
+                              : item
+                          )
+                        );
+                      }}
+                    >
+                      {allowedStatuses.map((statusValue) => (
+                        <option key={statusValue} value={statusValue}>
+                          {label(statusValue)}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                  <Field label="Per-record review reason" htmlFor={`bulk-reason-${row.finding_id}`}>
+                    <textarea
+                      id={`bulk-reason-${row.finding_id}`}
+                      className={INPUT + ' py-1.5'}
+                      rows={2}
+                      disabled={busy}
+                      maxLength={BULK_TRIAGE_REASON_MAX}
+                      aria-invalid={invalidReason}
+                      placeholder="Explain why this specific finding receives this decision (min 8 chars)"
+                      value={row.reason}
+                      onChange={(e) => {
+                        const nextReason = e.target.value;
+                        updateDrafts(
+                          drafts.map((item) =>
+                            item.finding_id === row.finding_id
+                              ? { ...item, reason: nextReason }
+                              : item
+                          )
+                        );
+                      }}
+                    />
+                    <span className={invalidReason ? 'text-danger' : 'text-muted'}>
+                      {reasonLen} / {BULK_TRIAGE_REASON_MAX} characters
+                      {reasonLen < BULK_TRIAGE_REASON_MIN
+                        ? ` (${BULK_TRIAGE_REASON_MIN} minimum required)`
+                        : ''}
+                    </span>
+                  </Field>
+                </div>
+
+                {isAdmin && row.status === 'accepted_risk' ? (
+                  <div className="grid gap-2 rounded-[var(--radius-control)] border border-line bg-page p-2 sm:grid-cols-2">
+                    <Field
+                      label="Exception-review reference (optional for admin bypass)"
+                      htmlFor={`bulk-ref-${row.finding_id}`}
+                    >
+                      <input
+                        id={`bulk-ref-${row.finding_id}`}
+                        className={INPUT}
+                        disabled={busy}
+                        maxLength={120}
+                        placeholder="e.g. EXC-2026-014"
+                        value={row.review_reference ?? ''}
+                        onChange={(e) => {
+                          const nextRef = e.target.value;
+                          updateDrafts(
+                            drafts.map((item) =>
+                              item.finding_id === row.finding_id
+                                ? { ...item, review_reference: nextRef }
+                                : item
+                            )
+                          );
+                        }}
+                      />
+                    </Field>
+                    <Field
+                      label="Exception-review evidence / note (optional)"
+                      htmlFor={`bulk-evidence-${row.finding_id}`}
+                    >
+                      <input
+                        id={`bulk-evidence-${row.finding_id}`}
+                        className={INPUT}
+                        disabled={busy}
+                        maxLength={500}
+                        placeholder="Compensating control or ticket summary (blank still allowed)"
+                        value={row.review_evidence ?? ''}
+                        onChange={(e) => {
+                          const nextEv = e.target.value;
+                          updateDrafts(
+                            drafts.map((item) =>
+                              item.finding_id === row.finding_id
+                                ? { ...item, review_evidence: nextEv }
+                                : item
+                            )
+                          );
+                        }}
+                      />
+                    </Field>
+                  </div>
+                ) : null}
+
+                {previewRow ? (
+                  <div className="flex flex-wrap items-center gap-2 border-t border-line pt-2">
+                    <StatusPill tone={previewRow.allowed ? 'go' : 'stop'} dot>
+                      {previewRow.allowed ? 'Allowed' : 'Blocked'}
+                    </StatusPill>
+                    {previewRow.admin_bypass_used ? (
+                      <StatusPill tone={previewRow.exception_review_recorded ? 'go' : 'warn'}>
+                        {previewRow.exception_review_recorded
+                          ? 'Admin bypass + review evidence'
+                          : 'Admin bypass (no extra review ref)'}
+                      </StatusPill>
+                    ) : null}
+                    <span className="font-mono text-muted">
+                      {previewRow.current_status ?? 'missing'} -&gt; {previewRow.target_status}
+                    </span>
+                    {previewRow.warning ? (
+                      <span className={previewRow.allowed ? 'text-accent' : 'text-danger'}>
+                        {previewRow.warning}
+                      </span>
+                    ) : null}
+                  </div>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+
+        {validationError ? (
+          <p role="alert" className="text-sm text-danger">
+            {validationError}
+          </p>
+        ) : null}
+        {previewAction.feedback}
+        {submitAction.feedback}
+
+        <div className="flex flex-wrap justify-end gap-2 border-t border-line pt-3">
+          <Button type="button" disabled={busy} onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            disabled={busy || drafts.length === 0}
+            busy={previewAction.busy}
+            busyLabel="Previewing..."
+            onClick={runPreview}
+          >
+            Preview changes
+          </Button>
+          <Button
+            type="submit"
+            variant="primary"
+            busy={submitAction.busy}
+            busyLabel="Applying..."
+            disabled={busy || !checkResult.valid || (preview !== null && preview.blocked_count > 0)}
+          >
+            Confirm &amp; apply ({drafts.length})
+          </Button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
 function FindingRows({
   page,
   filtered,
+  onBulkCommitted,
 }: {
   page: ReturnType<typeof useRows<typeof finding>>;
   filtered: boolean;
+  onBulkCommitted?: (message: string) => void;
 }): ReactNode {
   const returnState = useListState();
   const [groupShared, setGroupShared] = useState(false);
+  const [selectedDrafts, setSelectedDrafts] = useState<BulkTriageDraft[]>([]);
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const allowBulk = onBulkCommitted !== undefined;
+  const selectedIds = new Set(selectedDrafts.map((item) => item.finding_id));
+
+  function toggleRow(item: FindingRow): void {
+    setSelectedDrafts((current) => {
+      if (current.some((entry) => entry.finding_id === item.id)) {
+        return current.filter((entry) => entry.finding_id !== item.id);
+      }
+      if (current.length >= BULK_TRIAGE_MAX_ITEMS) return current;
+      return [
+        ...current,
+        {
+          finding_id: item.id,
+          title: item.title.text,
+          severity: item.severity,
+          current_status: item.status,
+          rule_id: item.rule_id,
+          asset_key: item.asset_key,
+          status: 'triaged',
+          reason: '',
+        },
+      ];
+    });
+  }
+
+  function selectAllOnPage(): void {
+    setSelectedDrafts((current) => {
+      const existing = new Set(current.map((entry) => entry.finding_id));
+      const additions: BulkTriageDraft[] = [];
+      for (const item of page.items) {
+        if (existing.has(item.id)) continue;
+        if (current.length + additions.length >= BULK_TRIAGE_MAX_ITEMS) break;
+        additions.push({
+          finding_id: item.id,
+          title: item.title.text,
+          severity: item.severity,
+          current_status: item.status,
+          rule_id: item.rule_id,
+          asset_key: item.asset_key,
+          status: 'triaged',
+          reason: '',
+        });
+      }
+      return [...current, ...additions];
+    });
+  }
 
   const sharedBuckets = (() => {
     if (!groupShared) return [];
@@ -617,14 +1179,36 @@ function FindingRows({
           <>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <ResultLine size={page.items.length} />
-              <label className={check}>
-                <input
-                  type="checkbox"
-                  checked={groupShared}
-                  onChange={(e) => setGroupShared(e.target.checked)}
-                />
-                Group by shared remediation
-              </label>
+              <div className="flex flex-wrap items-center gap-2">
+                {allowBulk ? (
+                  <>
+                    <Button type="button" variant="quiet" onClick={selectAllOnPage}>
+                      Select page
+                    </Button>
+                    {selectedDrafts.length > 0 ? (
+                      <Button type="button" variant="quiet" onClick={() => setSelectedDrafts([])}>
+                        Clear ({selectedDrafts.length})
+                      </Button>
+                    ) : null}
+                    <Button
+                      type="button"
+                      variant="primary"
+                      disabled={selectedDrafts.length === 0}
+                      onClick={() => setBulkOpen(true)}
+                    >
+                      Reviewed bulk triage ({selectedDrafts.length})
+                    </Button>
+                  </>
+                ) : null}
+                <label className={check}>
+                  <input
+                    type="checkbox"
+                    checked={groupShared}
+                    onChange={(e) => setGroupShared(e.target.checked)}
+                  />
+                  Group by shared remediation
+                </label>
+              </div>
             </div>
             {groupShared ? (
               <ul
@@ -650,7 +1234,14 @@ function FindingRows({
                       </div>
                       <ul className={rows + ' work-list'} aria-label={`Paths for ${bucket.key}`}>
                         {bucket.items.map((item) => (
-                          <FindingRowItem key={item.id} item={item} returnState={returnState} />
+                          <FindingRowItem
+                            key={item.id}
+                            item={item}
+                            returnState={returnState}
+                            selectable={allowBulk}
+                            selected={selectedIds.has(item.id)}
+                            onToggleSelect={toggleRow}
+                          />
                         ))}
                       </ul>
                     </section>
@@ -660,13 +1251,33 @@ function FindingRows({
             ) : (
               <ul ref={page.pageStart} className={rows + ' work-list'} aria-label="Findings">
                 {page.items.map((item) => (
-                  <FindingRowItem key={item.id} item={item} returnState={returnState} />
+                  <FindingRowItem
+                    key={item.id}
+                    item={item}
+                    returnState={returnState}
+                    selectable={allowBulk}
+                    selected={selectedIds.has(item.id)}
+                    onToggleSelect={toggleRow}
+                  />
                 ))}
               </ul>
             )}
           </>
         ))}
       {page.pager}
+      {allowBulk ? (
+        <BulkTriageDialog
+          open={bulkOpen}
+          drafts={selectedDrafts}
+          onChangeDrafts={setSelectedDrafts}
+          onClose={() => setBulkOpen(false)}
+          onCommitted={(message) => {
+            setBulkOpen(false);
+            setSelectedDrafts([]);
+            onBulkCommitted(message);
+          }}
+        />
+      ) : null}
     </>
   );
 }

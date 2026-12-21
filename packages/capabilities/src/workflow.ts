@@ -13,7 +13,7 @@ import {
 import type { Sql, TransactionSql } from '@panoptes/db';
 import { z } from 'zod';
 import { actingAccountId } from './call-events.js';
-import { clockPolicySchema, loadClockPolicy } from './clock-policy.js';
+import { WORK_QUEUE_WEEK_WINDOW_DAYS, clockPolicySchema, loadClockPolicy } from './clock-policy.js';
 import {
   type Actor,
   CURSOR_TIME_FORMAT,
@@ -45,7 +45,7 @@ const readPolicy = defineCapability({
   scope: 'read',
   write: false,
   description:
-    'Returns current days to resolution, the independent review policy, and clock_policy explaining how work queue deadlines relate to compliance framework remediation SLAs. Informational work has no default deadline.',
+    'Returns current days to resolution, the independent review policy, and clock_policy explaining how work queue deadlines (including the 7-day due=week window) relate to compliance framework remediation SLAs (including the escalate_at_pct / critical_at_risk_after_hours threshold). Informational work has no default deadline.',
   input: z.strictObject({}),
   output: policyWithClocks,
   async handler({ db }) {
@@ -238,7 +238,7 @@ const listTickets = defineCapability({
      ${q.kind ? db`and t.kind=${q.kind}` : db``}
      ${q.severity ? db`and t.severity=${q.severity}` : db``}
      ${q.due === 'overdue' ? db`and t.due_at<${at}` : db``}
-     ${q.due === 'week' ? db`and t.due_at between ${at} and ${new Date(at.getTime() + 604800000)}` : db``}
+     ${q.due === 'week' ? db`and t.due_at between ${at} and ${new Date(at.getTime() + WORK_QUEUE_WEEK_WINDOW_DAYS * 86_400_000)}` : db``}
      ${q.due === 'none' ? db`and t.due_at is null` : db``}`;
     // Count only on demand, using the first page's snapshot. Stop at the first excess ticket.
     let exportSize: number | undefined;

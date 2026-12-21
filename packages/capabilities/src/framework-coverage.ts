@@ -31,7 +31,12 @@ import {
   matchesRulePrefix,
   resolveServiceScope,
 } from './compliance-scope.js';
-import { catalogBuiltinRuleMappings, loadComplianceCatalog } from './compliance-v2.js';
+import {
+  ACCESS_REVIEW_CONTROLS_BY_FRAMEWORK,
+  catalogBuiltinRuleMappings,
+  loadComplianceCatalog,
+} from './compliance-v2.js';
+import { evaluateAccessReviewScopeHealth } from './governance-access.js';
 import {
   CURSOR_TIME_FORMAT,
   type HandlerCtx,
@@ -67,9 +72,12 @@ const controlCoverageSchema = z.object({
   control_title: untrustedTextSchema,
   desk_control_id: z.string().nullable(),
   desk_approved_evidence: z.int().min(0),
+  evidence_count: z.int().min(0),
   rule_prefixes: z.array(z.string()),
   open_findings: z.int().min(0),
   accepted_risk_findings: z.int().min(0),
+  empty_scope_warning: z.boolean(),
+  scope_warnings: z.array(z.string()),
   by_severity: z.object({
     critical: z.int().min(0),
     high: z.int().min(0),
@@ -87,6 +95,10 @@ const frameworkSummarySchema = z.object({
   passing_controls: z.int().min(0),
   unverified_controls: z.int().min(0),
   open_findings: z.int().min(0),
+  unique_evidence_count: z.int().min(0),
+  deduped_evidence_count: z.int().min(0),
+  empty_scope_warning: z.boolean(),
+  scope_warnings: z.array(z.string()),
   controls: z.array(controlCoverageSchema),
 });
 
@@ -128,12 +140,17 @@ export const controlsFrameworkCoverage = defineCapability({
     as_of: z.date(),
     note: z.string(),
     coverage_scope: complianceCoverageScopeSchema,
+    empty_scope_warning: z.boolean(),
+    scope_warnings: z.array(z.string()),
     frameworks: z.array(frameworkSummarySchema),
   }),
   async handler(ctx, input) {
     const { db } = ctx;
     const asOf = ctx.now();
-    const scope = await resolveServiceScope(db, input.service_id ?? null);
+    const [scope, accessScopeHealth] = await Promise.all([
+      resolveServiceScope(db, input.service_id ?? null),
+      evaluateAccessReviewScopeHealth(db, asOf),
+    ]);
     const targetFrameworks: readonly ComplianceFramework[] =
       input.framework === undefined ? COMPLIANCE_FRAMEWORKS : [input.framework];
 
@@ -243,13 +260,18 @@ export const controlsFrameworkCoverage = defineCapability({
       }
 
       const fwOpenMatchedGroups = new Set<number>();
+      const fwAnyMatchedGroups = new Set<number>();
+      const fwMatchedDeskControls = new Set<string>();
+      const accessReviewControlIds = new Set(ACCESS_REVIEW_CONTROLS_BY_FRAMEWORK[fw] ?? []);
       let fwOpenTotal = 0;
+      let fwUniqueEvidence = 0;
 
       const controls = [...controlsMap.values()]
         .sort((a, b) => a.control_id.localeCompare(b.control_id))
         .map((control) => {
           let openCount = 0;
           let acceptedCount = 0;
+          let matchedFindingsTotal = 0;
           let matchedResolvedHistory = false;
           const bySeverity = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
           for (let i = 0; i < findingGroups.length; i += 1) {
@@ -261,6 +283,11 @@ export const controlsFrameworkCoverage = defineCapability({
                 matchesRulePrefix(group.rule_id, rule.rule_prefix)
             );
             if (!hit) continue;
+            matchedFindingsTotal += group.n;
+            if (!fwAnyMatchedGroups.has(i)) {
+              fwAnyMatchedGroups.add(i);
+              fwUniqueEvidence += group.n;
+            }
             if (group.status === 'accepted_risk') {
               acceptedCount += group.n;
             } else if (group.status === 'fixed' || group.status === 'false_positive') {
@@ -277,6 +304,20 @@ export const controlsFrameworkCoverage = defineCapability({
           const approvedCount =
             control.desk_control_id === null ? 0 : (deskApproved.get(control.desk_control_id) ?? 0);
           const drillPassCount = passedDrills.get(`${fw}\0${control.control_id}`) ?? 0;
+          if (
+            control.desk_control_id !== null &&
+            approvedCount > 0 &&
+            !fwMatchedDeskControls.has(control.desk_control_id)
+          ) {
+            fwMatchedDeskControls.add(control.desk_control_id);
+            fwUniqueEvidence += approvedCount;
+          }
+          const isAccessReviewControl = accessReviewControlIds.has(control.control_id);
+          const controlEmptyScopeWarning =
+            isAccessReviewControl && accessScopeHealth.empty_scope_warning;
+          const controlScopeWarnings = controlEmptyScopeWarning
+            ? [...accessScopeHealth.scope_warnings]
+            : [];
           const status =
             openCount > 0
               ? ('failing' as const)
@@ -288,13 +329,20 @@ export const controlsFrameworkCoverage = defineCapability({
             control_title: untrusted(control.control_title),
             desk_control_id: control.desk_control_id,
             desk_approved_evidence: approvedCount,
+            evidence_count: matchedFindingsTotal + approvedCount,
             rule_prefixes: [...new Set(control.rules.map((r) => r.rule_prefix))].sort(),
             open_findings: openCount,
             accepted_risk_findings: acceptedCount,
+            empty_scope_warning: controlEmptyScopeWarning,
+            scope_warnings: controlScopeWarnings,
             by_severity: bySeverity,
             status,
           });
         });
+
+      const fwHasAccessControls = controls.some((c) => accessReviewControlIds.has(c.control_id));
+      const fwEmptyScopeWarning = fwHasAccessControls && accessScopeHealth.empty_scope_warning;
+      const fwScopeWarnings = fwEmptyScopeWarning ? [...accessScopeHealth.scope_warnings] : [];
 
       return frameworkSummarySchema.parse({
         framework: fw,
@@ -303,17 +351,25 @@ export const controlsFrameworkCoverage = defineCapability({
         passing_controls: controls.filter((c) => c.status === 'passing').length,
         unverified_controls: controls.filter((c) => c.status === 'unverified').length,
         open_findings: fwOpenTotal,
+        unique_evidence_count: fwUniqueEvidence,
+        deduped_evidence_count: fwUniqueEvidence,
+        empty_scope_warning: fwEmptyScopeWarning,
+        scope_warnings: fwScopeWarnings,
         controls,
       });
     });
 
     const totalControls = frameworks.reduce((n, f) => n + f.total_controls, 0);
     const unverifiedControls = frameworks.reduce((n, f) => n + f.unverified_controls, 0);
+    const topEmptyScopeWarning = frameworks.some((f) => f.empty_scope_warning);
+    const topScopeWarnings = [...new Set(frameworks.flatMap((f) => f.scope_warnings))];
 
     return {
       as_of: asOf,
       note: COVERAGE_NOTE,
       coverage_scope: buildCoverageScope(scope, totalControls, unverifiedControls),
+      empty_scope_warning: topEmptyScopeWarning,
+      scope_warnings: topScopeWarnings,
       frameworks,
     };
   },
