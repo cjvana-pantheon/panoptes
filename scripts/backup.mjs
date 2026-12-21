@@ -95,6 +95,7 @@ export const tables = [
   'repos',
   'inventory_items',
   'scan_jobs',
+  'scan_engine_runs',
   'intel_items',
   'intel_signals',
   'eol_cycles',

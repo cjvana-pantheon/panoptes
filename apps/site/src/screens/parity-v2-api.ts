@@ -231,6 +231,14 @@ export const launchedScanJobsSchema = z.object({
 // ---------------------------------------------------------------------------
 // 2. Scanner Engines & SBOM / CBOM Schemas
 // ---------------------------------------------------------------------------
+export const scannerEngineRecentFailureSchema = z.object({
+  repo_name: z.string().nullable().optional().default(null),
+  branch: z.string().nullable().optional().default(null),
+  finished_at: z.string(),
+  reason: z.string(),
+});
+export type ScannerEngineRecentFailure = z.output<typeof scannerEngineRecentFailureSchema>;
+
 export const scannerEngineStatusItemSchema = z
   .object({
     engine: z.string(),
@@ -239,18 +247,30 @@ export const scannerEngineStatusItemSchema = z
     pinned_version: z.string().nullable().optional(),
     license: z.string().nullable().optional().default(null),
     enabled: z.boolean().optional(),
-    status: z.enum(['pass', 'warn', 'fail', 'not_run', 'ok', 'failing']).default('not_run'),
+    status: z
+      .enum(['ok', 'partial', 'failing', 'not_run', 'pass', 'warn', 'fail'])
+      .default('not_run'),
     last_run_at: z.string().nullable().optional().default(null),
     last_success_at: z.string().nullable().optional().default(null),
+    last_failure_at: z.string().nullable().optional().default(null),
+    last_failure_reason: z.string().nullable().optional().default(null),
+    partial_coverage: z.boolean().optional().default(false),
     last_job_state: z.string().nullable().optional().default(null),
+    recent_failures: z.array(scannerEngineRecentFailureSchema).optional().default([]),
     job_kind: z.string().optional(),
     env_flag: z.string().optional(),
     note: z.string().nullable().optional().default(null),
   })
   .transform((raw) => {
-    const normalizedStatus: 'pass' | 'warn' | 'fail' | 'not_run' =
-      raw.status === 'ok' ? 'pass' : raw.status === 'failing' ? 'fail' : raw.status;
-    const enabled = raw.enabled ?? (normalizedStatus !== 'not_run' || raw.last_run_at !== null);
+    const normalizedStatus: 'ok' | 'partial' | 'failing' | 'not_run' =
+      raw.status === 'pass'
+        ? 'ok'
+        : raw.status === 'warn'
+          ? 'partial'
+          : raw.status === 'fail'
+            ? 'failing'
+            : raw.status;
+    const enabled = raw.enabled ?? normalizedStatus !== 'not_run';
     return {
       engine: raw.engine,
       ...(raw.label !== undefined ? { label: raw.label } : {}),
@@ -259,6 +279,13 @@ export const scannerEngineStatusItemSchema = z
       enabled,
       status: normalizedStatus,
       last_run_at: raw.last_run_at ?? null,
+      last_success_at: raw.last_success_at ?? null,
+      last_failure_at: raw.last_failure_at ?? null,
+      last_failure_reason: raw.last_failure_reason ?? null,
+      partial_coverage:
+        raw.partial_coverage || normalizedStatus === 'partial' || normalizedStatus === 'failing',
+      last_job_state: raw.last_job_state ?? null,
+      recent_failures: raw.recent_failures,
       ...(raw.env_flag !== undefined ? { env_flag: raw.env_flag } : {}),
       note: raw.note ?? null,
     };

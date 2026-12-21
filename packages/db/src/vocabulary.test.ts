@@ -66,6 +66,8 @@ const fields: Record<string, readonly string[]> = {
   'model_calls.actor_kind': values.ACTOR_KINDS,
   'model_provider_secrets.provider': values.MODEL_PROVIDERS,
   'scan_jobs.state': values.JOB_STATES,
+  'scan_engine_runs.engine': values.SCANNER_ENGINES,
+  'scan_engine_runs.outcome': values.SCAN_ENGINE_RUN_OUTCOMES,
   'inventory_items.ecosystem': values.INVENTORY_ECOSYSTEMS,
   'inventory_items.kind': values.INVENTORY_KINDS,
   'inventory_items.scope': values.DEPENDENCY_SCOPES,

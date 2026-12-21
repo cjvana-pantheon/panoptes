@@ -305,11 +305,102 @@ describe('scanners-v2 capability contracts', () => {
       ]);
 
       const engines = (await call('scans.engines_status', {}, readToken)) as {
-        engines: { engine: string; pinned_version: string; status: string }[];
+        engines: {
+          engine: string;
+          pinned_version: string;
+          status: string;
+          partial_coverage: boolean;
+          last_failure_reason: string | null;
+          recent_failures: unknown[];
+        }[];
       };
       expect(engines.engines).toHaveLength(13);
       expect(engines.engines.find((e) => e.engine === 'opengrep')?.pinned_version).toBe('2.2.0');
       expect(engines.engines.find((e) => e.engine === 'trivy')?.pinned_version).toBe('0.77.0');
       expect(engines.engines.every((e) => e.status === 'not_run')).toBe(true);
+      expect(engines.engines.every((e) => e.partial_coverage === false)).toBe(true);
+      expect(engines.engines.every((e) => e.recent_failures.length === 0)).toBe(true);
+    }));
+
+  it('never infers code.scan engine health from parent scan_jobs and reports bounded sanitized failures from scan_engine_runs', () =>
+    withRuntimeTestDb(async (app, owner) => {
+      const { admin, readToken } = await setupActors(owner);
+      const call = (name: string, input: object = {}, who: Actor = admin) =>
+        invokeWith(testRegistry, ctxFor(app, who, NOW), name, input);
+
+      const repo = (await call('repos.add', {
+        name: 'acme/web',
+        url: 'https://github.com/acme/web.git',
+        branches: ['main'],
+      })) as { id: string };
+
+      const t1 = new Date('2026-12-10T10:00:00.000Z');
+      const t2 = new Date('2026-12-10T11:00:00.000Z');
+      // Insert legacy completed code.scan + sbom.generate + failed posture.cloud jobs with ZERO scan_engine_runs rows.
+      await owner`
+        insert into scan_jobs (kind, state, payload, result, attempts, created_at, finished_at)
+        values
+          ('code.scan', 'done', ${owner.json({ repo: 'acme/web', branch: 'main' })}, '{"complete":1}'::jsonb, 1, ${t1}, ${t1}),
+          ('sbom.generate', 'done', ${owner.json({ repo: 'acme/web', branch: 'main' })}, '{"components":10}'::jsonb, 1, ${t1}, ${t1})`;
+      await owner`
+        insert into scan_jobs (kind, state, payload, error, attempts, created_at, finished_at)
+        values
+          ('posture.cloud', 'failed', ${owner.json({ repo: 'acme/web' })},
+           'failed against https://user:ghp_SecretToken12345678901234567890@cloud.example/api', 1, ${t2}, ${t2})`;
+
+      const legacy = (await call('scans.engines_status', {}, readToken)) as {
+        engines: {
+          engine: string;
+          status: string;
+          partial_coverage: boolean;
+          last_failure_reason: string | null;
+          recent_failures: { repo_name: string | null; branch: string | null; reason: string }[];
+        }[];
+      };
+      const byLegacy = new Map(legacy.engines.map((e) => [e.engine, e]));
+      // Generic code.scan job WITHOUT scan_engine_runs rows MUST NOT mark ANY code.scan engine as ok.
+      for (const eng of [
+        'opengrep',
+        'gitleaks',
+        'kingfisher',
+        'trivy',
+        'osv',
+        'zizmor',
+        'actionlint',
+      ]) {
+        expect(byLegacy.get(eng)?.status, eng).toBe('not_run');
+      }
+      // Single-engine legacy job kinds still fall back cleanly with scrubbed failure reasons.
+      expect(byLegacy.get('syft')?.status).toBe('ok');
+      expect(byLegacy.get('cloud_posture')?.status).toBe('failing');
+      expect(byLegacy.get('cloud_posture')?.partial_coverage).toBe(true);
+      expect(byLegacy.get('cloud_posture')?.last_failure_reason).not.toContain('ghp_');
+      expect(byLegacy.get('cloud_posture')?.last_failure_reason).not.toContain('https://');
+
+      // Insert 7 trivy failures in scan_engine_runs to verify recent_failures is bounded to 5 newest.
+      for (let i = 1; i <= 7; i += 1) {
+        const at = new Date(t2.getTime() + i * 60_000);
+        await app`
+          insert into scan_engine_runs
+            (job_kind, repo_id, repo_name, branch, engine, outcome, findings_count,
+             failure_reason, partial_coverage, started_at, finished_at)
+          values
+            ('code.scan', ${repo.id}, 'acme/web', 'main', 'trivy', 'failed', 0,
+             ${`trivy_exit_${i}`}, false, ${at}, ${at})`;
+      }
+
+      const after = (await call('scans.engines_status', {}, readToken)) as typeof legacy;
+      const trivy = after.engines.find((e) => e.engine === 'trivy')!;
+      expect(trivy.status).toBe('failing');
+      expect(trivy.partial_coverage).toBe(true);
+      expect(trivy.last_failure_reason).toBe('trivy_exit_7');
+      expect(trivy.recent_failures).toHaveLength(5);
+      expect(trivy.recent_failures.map((f) => f.reason)).toEqual([
+        'trivy_exit_7',
+        'trivy_exit_6',
+        'trivy_exit_5',
+        'trivy_exit_4',
+        'trivy_exit_3',
+      ]);
     }));
 });

@@ -2169,6 +2169,111 @@ describe('database contract', () => {
       });
     }));
 
+  it('upgrades to 0072 atomically with scan_engine_runs constraints, cascades, and append-only grants', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        const step = '0072_scan_engine_runs.sql';
+        for (const name of await readdir(MIGRATIONS_DIR)) {
+          if (name.endsWith('.sql') && name < '0072_')
+            await writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+        }
+        await migrate(owner, dir);
+        expect(await owner`select to_regclass('scan_engine_runs') as tbl`).toEqual([{ tbl: null }]);
+
+        await writeFile(join(dir, step), await readFile(join(MIGRATIONS_DIR, step)));
+        const bad = join(dir, '0073_rollback_test.sql');
+        await writeFile(bad, 'select 1/0;');
+        await expect(migrate(owner, dir)).rejects.toThrow('Failed to apply 0073_rollback_test.sql');
+        expect(await owner`select to_regclass('scan_engine_runs') as tbl`).toEqual([{ tbl: null }]);
+        await rm(bad);
+
+        expect(await migrate(owner, dir)).toEqual([step]);
+        expect(await migrate(owner, dir)).toEqual([]);
+
+        const [repo] = await owner<{ id: string }[]>`
+          insert into repos (name, url, branches)
+          values ('acme/api', 'https://github.com/acme/api.git', array['main'])
+          returning id`;
+        const [job] = await owner<{ id: string }[]>`
+          insert into scan_jobs (kind, payload, state)
+          values ('code.scan', '{"repo":"acme/api","branch":"main"}'::jsonb, 'done')
+          returning id`;
+        const started = new Date('2026-12-20T12:00:00.000Z');
+        const finished = new Date('2026-12-20T12:00:05.000Z');
+
+        const [run] = await owner<{ id: string }[]>`
+          insert into scan_engine_runs
+            (job_id, job_kind, repo_id, repo_name, branch, engine, outcome, findings_count,
+             failure_reason, partial_coverage, started_at, finished_at)
+          values
+            (${job!.id}, 'code.scan', ${repo!.id}, 'acme/api', 'main', 'trivy', 'failed', 0,
+             'trivy_db_unavailable', true, ${started}, ${finished})
+          returning id`;
+        expect(run?.id).toBeTruthy();
+
+        // Check constraints reject unknown engines, bad outcomes, negative counts, overlong reasons, inverted timestamps.
+        for (const badInsert of [
+          owner`
+            insert into scan_engine_runs (job_kind, engine, outcome, started_at, finished_at)
+            values ('code.scan', 'unknown_engine', 'ok', ${started}, ${finished})`,
+          owner`
+            insert into scan_engine_runs (job_kind, engine, outcome, started_at, finished_at)
+            values ('code.scan', 'trivy', 'unknown', ${started}, ${finished})`,
+          owner`
+            insert into scan_engine_runs (job_kind, engine, outcome, findings_count, started_at, finished_at)
+            values ('code.scan', 'trivy', 'ok', -1, ${started}, ${finished})`,
+          owner`
+            insert into scan_engine_runs (job_kind, engine, outcome, failure_reason, started_at, finished_at)
+            values ('code.scan', 'trivy', 'failed', ${'x'.repeat(241)}, ${started}, ${finished})`,
+          owner`
+            insert into scan_engine_runs (job_kind, engine, outcome, started_at, finished_at)
+            values ('code.scan', 'trivy', 'ok', ${finished}, ${started})`,
+        ]) {
+          await expect(badInsert).rejects.toMatchObject({ code: '23514' });
+        }
+
+        // Removing the repo sets repo_id to null while preserving repo_name for triage.
+        await owner`delete from repos where id = ${repo!.id}`;
+        expect(
+          await owner<{ repo_id: string | null; repo_name: string | null }[]>`
+            select repo_id, repo_name from scan_engine_runs where id = ${run!.id}`
+        ).toEqual([{ repo_id: null, repo_name: 'acme/api' }]);
+
+        // Deleting the parent scan_jobs row cascades cleanly to scan_engine_runs.
+        await owner`delete from scan_jobs where id = ${job!.id}`;
+        expect(await owner`select 1 from scan_engine_runs where id = ${run!.id}`).toHaveLength(0);
+
+        // Least-privilege append-only grants for panoptes_app and panoptes_scanner.
+        expect(
+          await owner`
+            select
+              has_table_privilege('panoptes_app', 'public.scan_engine_runs', 'SELECT') as app_sel,
+              has_table_privilege('panoptes_app', 'public.scan_engine_runs', 'INSERT') as app_ins,
+              has_table_privilege('panoptes_app', 'public.scan_engine_runs', 'UPDATE') as app_upd,
+              has_table_privilege('panoptes_app', 'public.scan_engine_runs', 'DELETE') as app_del,
+              has_table_privilege('panoptes_app', 'public.scan_engine_runs', 'TRUNCATE') as app_trunc,
+              has_table_privilege('panoptes_scanner', 'public.scan_engine_runs', 'SELECT') as sc_sel,
+              has_table_privilege('panoptes_scanner', 'public.scan_engine_runs', 'INSERT') as sc_ins,
+              has_table_privilege('panoptes_scanner', 'public.scan_engine_runs', 'UPDATE') as sc_upd,
+              has_table_privilege('panoptes_scanner', 'public.scan_engine_runs', 'DELETE') as sc_del,
+              has_table_privilege('panoptes_scanner', 'public.scan_engine_runs', 'TRUNCATE') as sc_trunc`
+        ).toEqual([
+          {
+            app_sel: true,
+            app_ins: true,
+            app_upd: false,
+            app_del: false,
+            app_trunc: false,
+            sc_sel: true,
+            sc_ins: true,
+            sc_upd: false,
+            sc_del: false,
+            sc_trunc: false,
+          },
+        ]);
+      });
+    }));
+
   it('removes a failed isolated database and preserves the original callback error', async () => {
     let name = '';
     await expect(

@@ -59,7 +59,10 @@ import { PROVIDER_SETUP_GUIDE, ProvidersScreen } from './providers.js';
 import {
   RepositoriesScreen,
   SCANNER_ENGINE_CATALOG,
+  ScannerEngineCard,
   TEN_SCANNER_ENGINES,
+  engineStatusLabel,
+  engineTone,
   mergeScannerEngines,
 } from './repositories.js';
 import { SCANNER_FAMILIES, scannerFamilyOf } from './findings.js';
@@ -556,7 +559,7 @@ describe('PTaaS Pentests & Retests screen (/pentests)', () => {
 });
 
 describe('Upgraded screens: 14 scanner engines, HNDL-PQC, 7 frameworks, 5 LLMs, 16 feeds & 6 alert sinks', () => {
-  it('surfaces all 14 scanner engines (9 external + 5 flagship native) and never marks disabled engines as pass', () => {
+  it('surfaces all 14 scanner engines with distinct ok/partial/failing/not_run states and never renders green for degraded engines', () => {
     expect(SCANNER_ENGINE_CATALOG).toHaveLength(14);
     expect(TEN_SCANNER_ENGINES).toHaveLength(14);
     expect(
@@ -566,16 +569,59 @@ describe('Upgraded screens: 14 scanner engines, HNDL-PQC, 7 frameworks, 5 LLMs, 
       {
         engine: 'opengrep',
         enabled: true,
-        status: 'pass',
+        status: 'ok',
         version: '2.2.0',
         license: 'LGPL-2.1',
         last_run_at: '2026-12-19T12:00:00Z',
+        last_success_at: '2026-12-19T12:00:00Z',
+        last_failure_at: null,
+        last_failure_reason: null,
+        partial_coverage: false,
+        last_job_state: 'done',
+        recent_failures: [],
+        note: null,
+      },
+      {
+        engine: 'gitleaks',
+        enabled: true,
+        status: 'partial',
+        version: '8.30.1',
+        license: 'MIT',
+        last_run_at: '2026-12-19T12:00:00Z',
+        last_success_at: '2026-12-18T12:00:00Z',
+        last_failure_at: null,
+        last_failure_reason: 'truncated_tree',
+        partial_coverage: true,
+        last_job_state: 'done',
+        recent_failures: [],
+        note: null,
+      },
+      {
+        engine: 'trivy',
+        enabled: true,
+        status: 'failing',
+        version: '0.77.0',
+        license: 'Apache-2.0',
+        last_run_at: '2026-12-19T12:05:00Z',
+        last_success_at: '2026-12-18T10:00:00Z',
+        last_failure_at: '2026-12-19T12:05:00Z',
+        last_failure_reason: 'trivy_db_unavailable',
+        partial_coverage: true,
+        last_job_state: 'done',
+        recent_failures: [
+          {
+            repo_name: 'demo/api-service',
+            branch: 'staging',
+            finished_at: '2026-12-19T12:05:00Z',
+            reason: 'trivy_db_unavailable',
+          },
+        ],
         note: null,
       },
       {
         engine: 'nuclei_passive',
         enabled: false,
-        status: 'pass',
+        status: 'ok',
         version: '3.11.1',
         license: 'MIT',
         last_run_at: null,
@@ -583,9 +629,46 @@ describe('Upgraded screens: 14 scanner engines, HNDL-PQC, 7 frameworks, 5 LLMs, 
       },
     ]);
     expect(merged).toHaveLength(14);
-    expect(merged.find((e) => e.engine === 'opengrep')?.status).toBe('pass');
-    // Disabled engine MUST stay not_run even if server sent a stale pass value.
+    expect(merged.find((e) => e.engine === 'opengrep')?.status).toBe('ok');
+    expect(merged.find((e) => e.engine === 'gitleaks')?.status).toBe('partial');
+    expect(merged.find((e) => e.engine === 'trivy')?.status).toBe('failing');
+    // Disabled engine MUST stay not_run even if server sent a stale ok value.
     expect(merged.find((e) => e.engine === 'nuclei_passive')?.status).toBe('not_run');
+
+    expect(engineTone('ok')).toBe('go');
+    expect(engineTone('partial')).toBe('warn');
+    expect(engineTone('failing')).toBe('stop');
+    expect(engineTone('not_run')).toBe('neutral');
+    expect(engineStatusLabel('ok')).toBe('OK');
+    expect(engineStatusLabel('partial')).toBe('Partial');
+    expect(engineStatusLabel('failing')).toBe('Failing');
+    expect(engineStatusLabel('not_run')).toBe('Not run');
+
+    // Failing & partial engine cards MUST never contain green (`data-tone="go"`) pills.
+    const trivyCard = renderToStaticMarkup(
+      createElement(ScannerEngineCard, { eng: merged.find((e) => e.engine === 'trivy')! })
+    );
+    expect(trivyCard).toContain('Failing');
+    expect(trivyCard).toContain('Degraded');
+    expect(trivyCard).toContain('trivy_db_unavailable');
+    expect(trivyCard).toContain('demo/api-service@staging');
+    expect(trivyCard).toContain('data-tone="stop"');
+    expect(trivyCard).not.toContain('data-tone="go"');
+
+    const gitleaksCard = renderToStaticMarkup(
+      createElement(ScannerEngineCard, { eng: merged.find((e) => e.engine === 'gitleaks')! })
+    );
+    expect(gitleaksCard).toContain('Partial');
+    expect(gitleaksCard).toContain('Partial coverage');
+    expect(gitleaksCard).toContain('truncated_tree');
+    expect(gitleaksCard).toContain('data-tone="warn"');
+    expect(gitleaksCard).not.toContain('data-tone="go"');
+
+    const opengrepCard = renderToStaticMarkup(
+      createElement(ScannerEngineCard, { eng: merged.find((e) => e.engine === 'opengrep')! })
+    );
+    expect(opengrepCard).toContain('OK');
+    expect(opengrepCard).toContain('data-tone="go"');
 
     const repoHtml = makeAppWrapper('admin', 'Inventory', createElement(RepositoriesScreen));
     expect(repoHtml).toContain('Scanner engines (14)');

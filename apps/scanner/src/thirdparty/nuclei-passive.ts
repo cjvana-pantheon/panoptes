@@ -17,10 +17,15 @@
 
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
-import { domainNameSchema, fileFinding } from '@panoptes/capabilities';
+import { NUCLEI_PASSIVE_SCAN, domainNameSchema, fileFinding } from '@panoptes/capabilities';
 import { z } from 'zod';
 import { closeFinding, cutText } from '../close.js';
 import { runEngineCapture } from '../code/engine.js';
+import {
+  formatEngineReason,
+  recordScanEngineRun,
+  safeEngineErrorReason,
+} from '../engine-health.js';
 import type { JobHandler } from '../loop.js';
 import { type ResolveHost, SsrfRefusedError, validateExternalUrl } from '../parity/net.js';
 import { readPayload } from '../payload.js';
@@ -371,8 +376,30 @@ export interface NucleiPassiveLaneConfig {
 export function nucleiPassiveScan(config: NucleiPassiveLaneConfig): JobHandler {
   const now = config.now ?? ((): Date => new Date());
   return async (job, ctx) => {
+    const startedAt = now();
     if (!config.enabled) {
-      return { not_run: 1, findings_created: 0, findings_closed: 0 };
+      await recordScanEngineRun(ctx.db, {
+        jobId: job.id,
+        jobKind: NUCLEI_PASSIVE_SCAN,
+        repoId: null,
+        repoName: null,
+        branch: null,
+        engine: 'nuclei_passive',
+        outcome: 'not_run',
+        findingsCount: 0,
+        failureReason: 'disabled',
+        partialCoverage: false,
+        startedAt,
+        finishedAt: now(),
+      });
+      return {
+        not_run: 1,
+        findings_created: 0,
+        findings_closed: 0,
+        partial_coverage: false,
+        failed_engines: [],
+        engine_outcomes: { nuclei_passive: 'not_run' },
+      };
     }
     const { domain: hostname, tags } = readPayload(job.payload.text, payloadSchema);
     const found = await ctx.db`select id from domains where name = ${hostname}`;
@@ -399,10 +426,60 @@ export function nucleiPassiveScan(config: NucleiPassiveLaneConfig): JobHandler {
       });
       await ctx.heartbeat();
       if (result.outcome === 'not_run') {
-        return { not_run: 1, findings_created: 0, findings_closed: 0 };
+        const binaryMissing = result.reason === 'binary_missing';
+        const outcome = binaryMissing ? 'failed' : 'not_run';
+        await recordScanEngineRun(ctx.db, {
+          jobId: job.id,
+          jobKind: NUCLEI_PASSIVE_SCAN,
+          repoId: null,
+          repoName: hostname,
+          branch: null,
+          engine: 'nuclei_passive',
+          outcome,
+          findingsCount: 0,
+          failureReason: binaryMissing
+            ? 'binary_missing'
+            : formatEngineReason('nuclei_passive', result.reason, 'not_run'),
+          partialCoverage: false,
+          startedAt,
+          finishedAt: now(),
+        });
+        return {
+          ...(binaryMissing ? { failed: 1 } : { not_run: 1 }),
+          findings_created: 0,
+          findings_closed: 0,
+          partial_coverage: binaryMissing,
+          failed_engines: binaryMissing ? ['nuclei_passive'] : [],
+          engine_outcomes: { nuclei_passive: outcome },
+        };
       }
       if (result.outcome !== 'ok' && result.outcome !== 'partial') {
-        return { failed: 1, findings_created: 0, findings_closed: 0 };
+        await recordScanEngineRun(ctx.db, {
+          jobId: job.id,
+          jobKind: NUCLEI_PASSIVE_SCAN,
+          repoId: null,
+          repoName: hostname,
+          branch: null,
+          engine: 'nuclei_passive',
+          outcome: 'failed',
+          findingsCount: 0,
+          failureReason: formatEngineReason(
+            'nuclei_passive',
+            result.reason ?? result.outcome,
+            'nuclei_passive_failed'
+          ),
+          partialCoverage: false,
+          startedAt,
+          finishedAt: now(),
+        });
+        return {
+          failed: 1,
+          findings_created: 0,
+          findings_closed: 0,
+          partial_coverage: true,
+          failed_engines: ['nuclei_passive'],
+          engine_outcomes: { nuclei_passive: 'failed' },
+        };
       }
 
       const at = now();
@@ -460,6 +537,21 @@ export function nucleiPassiveScan(config: NucleiPassiveLaneConfig): JobHandler {
             }
           }
         }
+
+        await recordScanEngineRun(tx, {
+          jobId: job.id,
+          jobKind: NUCLEI_PASSIVE_SCAN,
+          repoId: null,
+          repoName: hostname,
+          branch: null,
+          engine: 'nuclei_passive',
+          outcome: result.outcome === 'partial' ? 'partial' : 'ok',
+          findingsCount: result.findings.length,
+          failureReason: result.outcome === 'partial' ? 'nuclei_passive_partial' : null,
+          partialCoverage: result.outcome === 'partial',
+          startedAt,
+          finishedAt: now(),
+        });
       });
 
       return {
@@ -467,7 +559,26 @@ export function nucleiPassiveScan(config: NucleiPassiveLaneConfig): JobHandler {
         findings_created: created,
         findings_closed: closed,
         malformed: result.malformed,
+        partial_coverage: result.outcome === 'partial',
+        failed_engines: [],
+        engine_outcomes: { nuclei_passive: result.outcome },
       };
+    } catch (error) {
+      await recordScanEngineRun(ctx.db, {
+        jobId: job.id,
+        jobKind: NUCLEI_PASSIVE_SCAN,
+        repoId: null,
+        repoName: hostname,
+        branch: null,
+        engine: 'nuclei_passive',
+        outcome: 'failed',
+        findingsCount: 0,
+        failureReason: safeEngineErrorReason(error, 'nuclei_passive_failed'),
+        partialCoverage: false,
+        startedAt,
+        finishedAt: now(),
+      }).catch(() => undefined);
+      throw error;
     } finally {
       await rm(work, { recursive: true, force: true });
     }

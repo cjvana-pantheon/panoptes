@@ -1,7 +1,89 @@
 // Records of the optional repository scanner: watched repositories and what one branch declares.
 // The scanner's queue rows use the job record in records.ts.
 import { z } from 'zod';
+import { SCANNER_ENGINES } from './parity-v2.js';
 import { untrusted, untrustedJson, untrustedTextSchema } from './untrusted.js';
+
+/** Per-engine execution outcome recorded in `scan_engine_runs`. */
+export const SCAN_ENGINE_RUN_OUTCOMES = ['ok', 'partial', 'failed', 'not_run'] as const;
+export type ScanEngineRunOutcome = (typeof SCAN_ENGINE_RUN_OUTCOMES)[number];
+
+/** Maximum character length of a sanitized `scan_engine_runs.failure_reason`. */
+export const ENGINE_FAILURE_REASON_MAX = 240;
+
+const ANSI_ESCAPE_RE = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;?]*[ -/]*[@-~]`, 'g');
+const SECRET_PATTERNS: readonly RegExp[] = [
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/gi,
+  /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{16,}\b/g,
+  /\bgithub_pat_[A-Za-z0-9_]{16,}\b/g,
+  /\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b/g,
+  /\bsk-(?:or-v1-|ant-|proj-|svcacct-|live-|test-)?[A-Za-z0-9_-]{12,}\b/g,
+  /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{12,}\b/g,
+  /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g,
+  /\bAIza[0-9A-Za-z_-]{20,}\b/g,
+  /\b(?:panoptes|pansl)_[A-Za-z0-9_-]{12,}\b/g,
+  /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
+  /\b(?:Authorization\s*:\s*)?(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi,
+];
+const URL_RE = /\b[a-z][a-z0-9+.-]{0,20}:\/\/[^\s"'`<>()[\]{}]+/gi;
+const GIT_SCP_RE = /\b[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[^\s"'`<>()[\]{}]+/g;
+const KV_SECRET_RE =
+  /\b(?:token|access_token|refresh_token|password|passwd|pwd|secret|client_secret|api[_-]?key|access[_-]?key|private[_-]?key|auth|sig|signature|cookie|credential)\s*[:=]\s*[^\s,;)'"`]+/gi;
+const UNIX_ABS_PATH_RE =
+  /(?:^|(?<=[\s"'`(=:,;[\]]))\/(?:Users|home|tmp|var|opt|etc|proc|app|work|private|srv|root|usr|mnt|Volumes|data|cache|scratch)\/[^\s"'`<>:,;)]*/gi;
+const GENERIC_ABS_PATH_RE = /(?:^|(?<=[\s"'`(=:,;[\]]))\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+){2,}/g;
+const WIN_ABS_PATH_RE = /\b[A-Za-z]:\\[^\s"'`<>:,;)]*/g;
+
+function printableAscii(text: string): string {
+  let out = '';
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code >= 0x20 && code <= 0x7e) {
+      out += text[i];
+    } else {
+      out += ' ';
+    }
+  }
+  return out;
+}
+
+/**
+ * Strictly sanitizes an engine failure or degradation reason before storage or API exposure.
+ * Strips ANSI escapes, URLs (including embedded credentials/query strings), secret/token patterns,
+ * key=value credentials, local filesystem paths, and control/non-ASCII characters, bounding the
+ * result to ENGINE_FAILURE_REASON_MAX (240) characters.
+ */
+export function sanitizeEngineFailureReason(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  let text = raw.toWellFormed().replace(ANSI_ESCAPE_RE, ' ');
+  for (const pattern of SECRET_PATTERNS) {
+    text = text.replace(pattern, '[redacted]');
+  }
+  text = text.replace(URL_RE, '[url]');
+  text = text.replace(GIT_SCP_RE, '[url]');
+  text = text.replace(KV_SECRET_RE, '[redacted]');
+  text = text.replace(UNIX_ABS_PATH_RE, '[path]');
+  text = text.replace(GENERIC_ABS_PATH_RE, '[path]');
+  text = text.replace(WIN_ABS_PATH_RE, '[path]');
+  text = printableAscii(text).replace(/\s+/g, ' ').trim();
+  if (text.length === 0) return null;
+  if (text.length > ENGINE_FAILURE_REASON_MAX) {
+    text = text.slice(0, ENGINE_FAILURE_REASON_MAX).trim();
+  }
+  return text.length > 0 ? text : null;
+}
+
+/**
+ * Bounds and sanitizes a display target label (repository name, domain, account key, or branch)
+ * stored on `scan_engine_runs`. Never allows control chars, URLs, credentials, or overlong text.
+ */
+export function sanitizeEngineTargetLabel(raw: unknown, maxLen = 120): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = sanitizeEngineFailureReason(raw);
+  if (cleaned === null) return null;
+  const capped = cleaned.slice(0, Math.max(1, maxLen)).trim();
+  return capped.length > 0 ? capped : null;
+}
 
 /** The package systems the inventory reads. `runtime` is a language runtime pinned by a file. */
 export const INVENTORY_ECOSYSTEMS = [
@@ -143,6 +225,33 @@ export function inventoryItemFromRow(this: void, input: unknown): InventoryItem 
   };
 }
 
+const scanEngineRunRow = z.object({
+  id: z.guid(),
+  job_id: z.guid().nullable(),
+  job_kind: z.string(),
+  repo_id: z.guid().nullable(),
+  repo_name: z.string().nullable(),
+  branch: z.string().nullable(),
+  engine: z.enum(SCANNER_ENGINES),
+  outcome: z.enum(SCAN_ENGINE_RUN_OUTCOMES),
+  findings_count: z.int().min(0),
+  failure_reason: z.string().nullable(),
+  partial_coverage: z.boolean(),
+  started_at: z.date(),
+  finished_at: z.date(),
+});
+export const scanEngineRunSchema = scanEngineRunRow.extend({
+  failure_reason: untrustedTextSchema.nullable(),
+});
+export type ScanEngineRun = z.output<typeof scanEngineRunSchema>;
+export function scanEngineRunFromRow(this: void, input: unknown): ScanEngineRun {
+  const row = scanEngineRunRow.parse(input);
+  return {
+    ...row,
+    failure_reason: row.failure_reason === null ? null : untrusted(row.failure_reason),
+  };
+}
+
 export const scannerRecords = {
   repos: {
     row: repoRow,
@@ -162,5 +271,11 @@ export const scannerRecords = {
     schema: inventoryItemSchema,
     untrusted: ['package', 'version', 'source_path', 'attrs'],
     fromRow: inventoryItemFromRow,
+  },
+  scan_engine_runs: {
+    row: scanEngineRunRow,
+    schema: scanEngineRunSchema,
+    untrusted: ['failure_reason'],
+    fromRow: scanEngineRunFromRow,
   },
 } as const;

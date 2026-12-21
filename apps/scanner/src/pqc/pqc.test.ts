@@ -856,6 +856,9 @@ describe('live PQC TLS 1.3 probe (tls-probe.ts)', () => {
         hybrid_negotiated: 0,
         findings_created: 1,
         findings_closed: 0,
+        partial_coverage: false,
+        failed_engines: [],
+        engine_outcomes: { pqc: 'ok' },
       });
 
       // Second probe after enabling X25519MLKEM768 closes the classical_only finding automatically.
@@ -866,6 +869,9 @@ describe('live PQC TLS 1.3 probe (tls-probe.ts)', () => {
         hybrid_negotiated: 1,
         findings_created: 0,
         findings_closed: 1,
+        partial_coverage: false,
+        failed_engines: [],
+        engine_outcomes: { pqc: 'ok' },
       });
 
       const probes = await scanner<{ cnsa2_verdict: string; pqc_hybrid_negotiated: boolean }[]>`
@@ -955,6 +961,9 @@ describe('live PQC TLS 1.3 probe (tls-probe.ts)', () => {
         hybrid_negotiated: 0,
         findings_created: 0,
         findings_closed: 0,
+        partial_coverage: false,
+        failed_engines: [],
+        engine_outcomes: { pqc: 'ok' },
       });
 
       const findings = await scanner<

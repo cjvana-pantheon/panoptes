@@ -9,6 +9,7 @@ import { constants as fsConstants } from 'node:fs';
 import { mkdir, mkdtemp, open, rm } from 'node:fs/promises';
 import path from 'node:path';
 import {
+  PQC_SCAN,
   branchSchema,
   fileFinding,
   isWatchableUrl,
@@ -24,6 +25,7 @@ import {
   isTestOrFixturePath,
 } from '../code/classification.js';
 import { writeTree } from '../code/tree.js';
+import { recordScanEngineRun, safeEngineErrorReason } from '../engine-health.js';
 import { fetchBranch } from '../inventory/git.js';
 import type { JobHandler } from '../loop.js';
 import { readPayload } from '../payload.js';
@@ -1006,6 +1008,7 @@ export function pqcScan(config: PqcScanConfig): JobHandler {
 
     const token = repo.url.startsWith('https://github.com/') ? await config.token?.() : undefined;
     const work = await mkdtemp(path.join(config.scratchDir, 'pqc-'));
+    const startedAt = now();
     try {
       const tree = path.join(work, 'tree');
       await mkdir(tree, { mode: 0o700 });
@@ -1302,8 +1305,29 @@ export function pqcScan(config: PqcScanConfig): JobHandler {
           document: cbom.document,
           createdAt: at,
         });
+
+        const isPartial = written.truncated || pqcTruncated;
+        await recordScanEngineRun(tx, {
+          jobId: job.id,
+          jobKind: PQC_SCAN,
+          repoId: repo.id,
+          repoName: repo.name,
+          branch,
+          engine: 'pqc',
+          outcome: isPartial ? 'partial' : 'ok',
+          findingsCount: reportedFindingIds.size,
+          failureReason: isPartial
+            ? written.truncated
+              ? 'pqc_truncated_tree'
+              : 'pqc_assets_capped'
+            : null,
+          partialCoverage: isPartial,
+          startedAt,
+          finishedAt: now(),
+        });
       });
 
+      const isPartial = written.truncated || pqcTruncated;
       return {
         assets: assets.length,
         quantum_safe: summary.quantumSafe,
@@ -1316,10 +1340,29 @@ export function pqcScan(config: PqcScanConfig): JobHandler {
         hndl_plan_transition: hndlReport.summary.planTransition,
         hndl_noise_suppressed: hndlReport.summary.noiseSuppressedCount,
         hndl_readiness_score: hndlReport.summary.hndlReadinessScore,
-        truncated: written.truncated || pqcTruncated ? 1 : 0,
+        truncated: isPartial ? 1 : 0,
+        partial_coverage: isPartial,
+        failed_engines: [],
+        engine_outcomes: { pqc: isPartial ? 'partial' : 'ok' },
         findings_created: findingsCreated,
         findings_closed: findingsClosed,
       };
+    } catch (error) {
+      await recordScanEngineRun(ctx.db, {
+        jobId: job.id,
+        jobKind: PQC_SCAN,
+        repoId: repo.id,
+        repoName: repo.name,
+        branch,
+        engine: 'pqc',
+        outcome: 'failed',
+        findingsCount: 0,
+        failureReason: safeEngineErrorReason(error, 'pqc_scan_failed'),
+        partialCoverage: false,
+        startedAt,
+        finishedAt: now(),
+      }).catch(() => undefined);
+      throw error;
     } finally {
       await rm(work, { recursive: true, force: true });
     }
