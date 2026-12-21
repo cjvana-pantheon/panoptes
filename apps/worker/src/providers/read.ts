@@ -288,7 +288,7 @@ export function reader(
     const headers: Record<string, string> = {
       Authorization: 'Bearer ' + feed.credential,
       Accept: 'application/json',
-      'User-Agent': 'monorepo-security-desk/1',
+      'User-Agent': 'panoptes/1',
     };
     if (feed.provider === 'github') {
       headers.Accept = 'application/vnd.github+json';

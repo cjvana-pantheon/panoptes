@@ -51,6 +51,47 @@ Follow an operation's `next_cursor` with the same filters when paginating. Treat
 
 ## Connect an MCP client
 
-Use a client that supports stateless Streamable HTTP with bearer authentication. Set the server to `http://127.0.0.1:58080/mcp` on a local desk or `http://127.0.0.1:58081/mcp` through the default shared forward. Adjust the private port to match the host configuration. Supply a service token through the client's secret mechanism. Start with `read`. The server accepts JSON POST requests. Initialize the client, call `tools/list` and use the exact returned name and schema in `tools/call`. The tool name can differ from the REST operation name.
+Use a client that supports stateless Streamable HTTP (`POST /mcp`) with bearer authentication. Signed-in operators can inspect the exact live port, protocol version, and `Origin` policy on **API tokens** (`/tokens`, backed by `GET /api/v1/mcp/onboarding`) instead of guessing a port number. During `initialize`, the server reports `serverInfo.name: "panoptes"` and the running Panoptes version.
+
+### Choose a connection path
+
+Replace `<port>` with the actual active port reported on **API tokens** (`PANOPTES_PORT`, default `58080` on a single-listener desk, or `PANOPTES_ACCESS_CLIENT_PORT`, default `58081` on a shared gateway/OIDC dual-listener desk):
+
+| Topology                                    | Endpoint                                                       | Notes                                                                                                                                                                                                           |
+| ------------------------------------------- | -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Local / loopback direct                     | `http://127.0.0.1:<port>/mcp`                                  | Direct connection on the same host or via container loopback port mapping.                                                                                                                                      |
+| Private network / Tailscale / VPN (non-SSH) | `http://<tailscale-ip>:<port>/mcp`                             | Direct private-network access with no SSH tunnel; on separated `clientsOnly` listeners, terminate on a local host or pod-network forwarder so the listener receives a loopback `Host` and local/container peer. |
+| Kubernetes in-cluster Service (non-SSH)     | `http://panoptes-api.<namespace>.svc.cluster.local:<port>/mcp` | In-cluster agents call the ClusterIP Service directly (or `<fullname>-mcp` when `service.mcp.enabled` and `api.mcpPort.enabled` are enabled in Helm).                                                           |
+| SSH local port-forward (optional fallback)  | `http://127.0.0.1:<port>/mcp`                                  | Optional when direct private network routing is unavailable: `ssh -N -o ExitOnForwardFailure=yes -o ForwardAgent=no -L 127.0.0.1:<port>:127.0.0.1:<port> <desk-host>`.                                          |
+
+### Origin check, secret storage, and rotation
+
+- **`Origin` header check:** `/mcp` rejects any unexpected `Origin` header with `403 Unexpected request origin.`. On a single-listener desk, an `Origin` header must match `PANOPTES_PUBLIC_URL` or a configured `PANOPTES_ALLOWED_ORIGINS` entry. On a separated private client listener (`PANOPTES_ACCESS_CLIENT_PORT`), an `Origin` header must match `http://127.0.0.1:<port>` (sending the public browser origin returns `403`). Non-browser CLI and MCP clients should omit `Origin` or send that exact expected origin.
+- **Secret store guidance:** Never paste plaintext bearer tokens into `.mcp.json`, editor config JSON, shell history, or git repositories. Store the token in macOS Keychain (`security add-generic-password` / `security find-generic-password`), Linux Secret Service (`secret-tool store` / `secret-tool lookup`), 1Password CLI (`op read`), or a mode-`0600` env file (`~/.config/panoptes/mcp.env`) and inject `PANOPTES_MCP_TOKEN` at runtime.
+- **Token expiry and rotation:** Every API token expires after 1 to 365 days. **API tokens** highlights grants expiring within 14 days and expired tokens. Rotate before expiry by creating a replacement token, updating your secret store, running the read-only verification below, and revoking the superseded token.
+
+### Verify with a read-only probe (`initialize` + `tools/list`)
+
+Use a custom-permission token with `read` scope loaded into `PANOPTES_MCP_TOKEN` from your secret store. Both calls are strictly read-only with zero writes:
+
+```sh
+MCP_URL="http://127.0.0.1:58080/mcp" # Use the actual port shown on /tokens
+
+curl -fsS -X POST "$MCP_URL" \
+  -H "Authorization: Bearer $PANOPTES_MCP_TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "MCP-Protocol-Version: 2025-11-25" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"panoptes-smoke","version":"1.0.0"}}}'
+
+curl -fsS -X POST "$MCP_URL" \
+  -H "Authorization: Bearer $PANOPTES_MCP_TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "MCP-Protocol-Version: 2025-11-25" \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
+```
+
+Confirm that `initialize` returns `serverInfo.name: "panoptes"` with the running version and `tools/list` returns only the tools allowed for your token scope. Use the exact returned tool name and schema in `tools/call`; the tool name can differ from the REST operation name.
 
 Cookie sessions cannot authorize MCP. Account-only actions, operations excluded from MCP, CI-specific grants and collector tokens provide no such tools. A tool's read-only hint describes that operation. Require a human decision before giving a client write privileges. Connecting a third-party client can send it private application data independently of [the built-in draft settings](investigations.md).

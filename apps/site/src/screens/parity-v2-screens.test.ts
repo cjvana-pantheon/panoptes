@@ -87,6 +87,7 @@ function makeAppWrapper(role: Account['role'], area: string, node: ReactNode): s
     exchange: vi.fn(() => neverPromise()),
     signOut: vi.fn(() => Promise.resolve()),
     capabilityNames: vi.fn(() => Promise.resolve([])),
+    mcpOnboarding: vi.fn(() => neverPromise()),
   };
   const account: Account = {
     id: '11111111-1111-4111-8111-111111111111',

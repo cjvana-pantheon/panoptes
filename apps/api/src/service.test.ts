@@ -10,6 +10,7 @@ import { expect, it } from 'vitest';
 import { z } from 'zod';
 import { type RequestLogLine } from './app.js';
 import { readConfig, startServer } from './server.js';
+import { PANOPTES_SERVER_NAME, PANOPTES_VERSION } from './version.js';
 
 const json = { 'content-type': 'application/json' };
 const api = '/api/v1/';
@@ -327,6 +328,10 @@ it('offers scoped read tools and framed results through the stateless MCP transp
     });
     try {
       await client.connect(transport);
+      expect(client.getServerVersion()).toEqual({
+        name: PANOPTES_SERVER_NAME,
+        version: PANOPTES_VERSION,
+      });
       const inventory = await client.listTools();
       expect(
         inventory.tools

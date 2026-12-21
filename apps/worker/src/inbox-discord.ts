@@ -106,7 +106,7 @@ function dispatch(
           host: hostname,
           'content-type': 'application/json',
           'content-length': Buffer.byteLength(body),
-          'user-agent': 'security-desk-notifier',
+          'user-agent': 'panoptes-notifier',
         },
         lookup(_host, _options, callback) {
           const resolve =

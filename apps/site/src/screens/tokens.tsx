@@ -3,13 +3,28 @@
 
 import type { Scope } from '@panoptes/core';
 import { type FormEvent, type ReactNode, useCallback, useState } from 'react';
-import { type Token, createdTokenSchema, errorCodeOf, pageOf, tokenSchema } from '../api.js';
+import {
+  type McpOnboardingInfo,
+  type Token,
+  createdTokenSchema,
+  errorCodeOf,
+  pageOf,
+  tokenSchema,
+} from '../api.js';
 import { collectorName } from '@panoptes/core/providers';
 import { navigate } from '../navigation.js';
 import { ciAccess, serviceScopes, type CiAccess } from '@panoptes/core/intake';
 import { label } from '../enums.js';
 import { formatTime } from '../format.js';
 import { useLoad } from '../load.js';
+import {
+  SECRET_STORE_RECIPES,
+  TOKEN_EXPIRY_WARNING_DAYS,
+  buildMcpSmokeTestCommand,
+  buildMcpTopologyExamples,
+  classifyTokenExpiry,
+  summarizeTokenExpiry,
+} from './mcp-onboarding.js';
 import {
   Button,
   Dialog,
@@ -28,11 +43,6 @@ import {
 
 const PAGE_SIZE = 25;
 
-function tokenState(token: Token, now: number): string {
-  if (token.revoked_at !== null) return 'Revoked';
-  return new Date(token.expires_at).getTime() <= now ? 'Expired' : 'Active';
-}
-
 export function TokensScreen(): ReactNode {
   const { api, analytics } = useApp();
   const [cursors, setCursors] = useState<(string | null)[]>([null]);
@@ -44,9 +54,11 @@ export function TokensScreen(): ReactNode {
     () => api.call('tokens.list', input, pageOf(tokenSchema)),
     JSON.stringify(input)
   );
+  const onboarding = useLoad(() => api.mcpOnboarding(), 'mcp-onboarding');
   const items = page.data?.items ?? [];
   const nextCursor = page.data?.next_cursor ?? null;
   const now = Date.now();
+  const expirySummary = summarizeTokenExpiry(items, now);
 
   const closeCreate = useCallback(() => {
     setCreating(false);
@@ -72,9 +84,40 @@ export function TokensScreen(): ReactNode {
         </div>
       </ScreenHeader>
       <p className="max-w-3xl text-sm leading-6 text-muted">
-        Use a separate token for each CI job or OpenTelemetry service. Pair a personal AI draft
-        runner in Investigations.
+        Use a separate expiring token for each MCP client, CI job, or OpenTelemetry service. Pair a
+        personal AI draft runner in Investigations.
       </p>
+      {page.error === null &&
+      (expirySummary.expiringSoonCount > 0 || expirySummary.expiredCount > 0) ? (
+        <div
+          role="status"
+          className="rounded-[var(--radius-control)] border border-line-strong bg-surface px-4 py-3 text-sm"
+        >
+          <p className="font-semibold text-ink">Token rotation reminder</p>
+          <p className="mt-1 text-muted">
+            {expirySummary.expiringSoonCount > 0 ? (
+              <span className="font-medium text-warn">
+                {expirySummary.expiringSoonCount}{' '}
+                {expirySummary.expiringSoonCount === 1 ? 'token expires' : 'tokens expire'} within{' '}
+                {TOKEN_EXPIRY_WARNING_DAYS} days
+                {expirySummary.earliestDays !== null
+                  ? ` (earliest in ${expirySummary.earliestDays} ${expirySummary.earliestDays === 1 ? 'day' : 'days'})`
+                  : ''}
+                .{' '}
+              </span>
+            ) : null}
+            {expirySummary.expiredCount > 0 ? (
+              <span className="font-medium text-danger">
+                {expirySummary.expiredCount}{' '}
+                {expirySummary.expiredCount === 1 ? 'token has expired' : 'tokens have expired'}
+                .{' '}
+              </span>
+            ) : null}
+            Create a replacement token, update your client secret store, verify read-only
+            connectivity, then revoke the old token.
+          </p>
+        </div>
+      ) : null}
       <TableFrame layout="tokens" label="API tokens">
         <thead role="rowgroup">
           <tr role="row">
@@ -123,7 +166,8 @@ export function TokensScreen(): ReactNode {
           />
           {page.error === null
             ? items.map((token) => {
-                const state = tokenState(token, now);
+                const expiry = classifyTokenExpiry(token, now);
+                const state = expiry.state;
                 return (
                   <tr role="row" key={token.id}>
                     <DataCell
@@ -180,7 +224,17 @@ export function TokensScreen(): ReactNode {
                       {formatTime(token.created_at)}
                     </DataCell>
                     <DataCell label="Expires" className={`${TD} whitespace-nowrap text-muted`}>
-                      {formatTime(token.expires_at)}
+                      <span>{formatTime(token.expires_at)}</span>
+                      {expiry.status === 'expiring_soon' && expiry.daysRemaining !== null ? (
+                        <span className="mt-1 block text-xs font-semibold text-warn">
+                          Expires in {expiry.daysRemaining}{' '}
+                          {expiry.daysRemaining === 1 ? 'day' : 'days'} - rotate soon
+                        </span>
+                      ) : expiry.status === 'expired' ? (
+                        <span className="mt-1 block text-xs font-semibold text-danger">
+                          Expired - rotate or revoke
+                        </span>
+                      ) : null}
                     </DataCell>
                     <DataCell label="Last used" className={`${TD} whitespace-nowrap text-muted`}>
                       {token.last_used_at === null ? 'Never' : formatTime(token.last_used_at)}
@@ -211,6 +265,12 @@ export function TokensScreen(): ReactNode {
         onNext={() => {
           if (nextCursor !== null) setCursors((stack) => [...stack, nextCursor]);
         }}
+      />
+      <McpOnboardingPanel
+        info={onboarding.data}
+        loading={onboarding.loading}
+        error={onboarding.error}
+        onRetry={onboarding.reload}
       />
       <CreateTokenDialog open={creating} onClose={closeCreate} />
       <RevokeDialog
@@ -277,9 +337,12 @@ function CreateTokenForm({
 
   const [days, setDays] = useState('30');
   const [error, setError] = useState<string | null>(null);
-  const [created, setCreated] = useState<{ name: string; value: string; scopes: Scope[] } | null>(
-    null
-  );
+  const [created, setCreated] = useState<{
+    name: string;
+    value: string;
+    scopes: Scope[];
+    expiresAt: string;
+  } | null>(null);
   const [copy, setCopy] = useState<'idle' | 'copied' | 'failed'>('idle');
   const dayCount = Number(days);
   const valid =
@@ -313,7 +376,12 @@ function CreateTokenForm({
         },
         createdTokenSchema
       );
-      setCreated({ name: token.name, value: token.token, scopes: token.scopes });
+      setCreated({
+        name: token.name,
+        value: token.token,
+        scopes: token.scopes,
+        expiresAt: token.expires_at,
+      });
     } catch (failure) {
       setError(errorCodeOf(failure));
     } finally {
@@ -338,6 +406,10 @@ function CreateTokenForm({
           The token{' '}
           <span className="ph-no-capture font-medium [overflow-wrap:anywhere]">{created.name}</span>{' '}
           is ready. Copy it to your credential store now. You cannot view it again.
+        </p>
+        <p className="text-xs text-muted">
+          Expires {formatTime(created.expiresAt)}. Schedule rotation in your secret store before
+          expiry and revoke the old grant afterward.
         </p>
         <code
           data-testid="token-value"
@@ -620,5 +692,222 @@ function RevokeDialog({
         </>
       )}
     </Dialog>
+  );
+}
+
+function McpOnboardingPanel({
+  info,
+  loading,
+  error,
+  onRetry,
+}: {
+  info: McpOnboardingInfo | null;
+  loading: boolean;
+  error: string | null;
+  onRetry: () => void;
+}): ReactNode {
+  const { analytics } = useApp();
+  const [copiedKey, setCopiedKey] = useState<'url' | 'smoke' | null>(null);
+  const [copyFailed, setCopyFailed] = useState(false);
+
+  const copyText = async (key: 'url' | 'smoke', text: string): Promise<void> => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      setCopyFailed(false);
+    } catch {
+      setCopiedKey(null);
+      setCopyFailed(true);
+    }
+  };
+
+  const topologies = info ? buildMcpTopologyExamples(info) : [];
+  const smokeTest = info ? buildMcpSmokeTestCommand(info) : '';
+  const loopbackUrl =
+    info && info.mcp_available && info.private_client_port !== null
+      ? `http://127.0.0.1:${info.private_client_port}${info.mcp_path}`
+      : null;
+
+  return (
+    <section
+      aria-labelledby="mcp-onboarding-heading"
+      className="flex min-w-0 flex-col gap-4 rounded-[var(--radius-control)] border border-line bg-surface p-5"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h2 id="mcp-onboarding-heading" className="text-base font-semibold text-ink">
+            Connect an MCP client
+          </h2>
+          <p className="mt-1 max-w-3xl text-sm leading-6 text-muted">
+            Use a custom-permission token (start with <strong>Read</strong>) over stateless
+            Streamable HTTP at <code className="font-mono text-xs text-ink">/mcp</code>. Purpose-
+            limited CI and OpenTelemetry tokens expose zero MCP tools.
+          </p>
+        </div>
+        {info ? (
+          <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-muted">
+            <span className="rounded border border-line bg-sunken px-2 py-1 text-ink">
+              {info.server_name} {info.server_version}
+            </span>
+            <span className="rounded border border-line bg-sunken px-2 py-1 text-ink">
+              {info.mcp_available && info.private_client_port !== null
+                ? `${info.separate_client_listener ? 'Private port' : 'Listener port'} ${info.private_client_port}`
+                : 'Private listener unset'}
+            </span>
+            <span className="rounded border border-line bg-sunken px-2 py-1">
+              MCP {info.protocol_version}
+            </span>
+          </div>
+        ) : null}
+      </div>
+
+      {loading && info === null ? (
+        <p className="text-sm text-muted" role="status">
+          Loading MCP connection details...
+        </p>
+      ) : null}
+
+      {error !== null && info === null ? (
+        <div className="flex flex-wrap items-center gap-3">
+          <ErrorNotice
+            code={error}
+            surface="page"
+            capability={null}
+            analytics={analytics}
+            internalMessage="MCP connection metadata is temporarily unavailable."
+          />
+          <Button variant="quiet" onClick={onRetry}>
+            Reload MCP settings
+          </Button>
+        </div>
+      ) : null}
+
+      {info !== null && !info.mcp_available ? (
+        <div className="rounded-[var(--radius-control)] border border-line-strong bg-sunken p-4 text-sm text-muted">
+          <p className="font-semibold text-warn">Private MCP listener is not configured</p>
+          <p className="mt-1 leading-6">{info.origin_check_required}</p>
+        </div>
+      ) : null}
+
+      {info !== null && info.mcp_available && info.private_client_port !== null ? (
+        <div className="flex min-w-0 flex-col gap-5">
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-ink">
+                1. Choose a connection path (port {info.private_client_port})
+              </h3>
+              {loopbackUrl ? (
+                <Button variant="quiet" onClick={() => void copyText('url', loopbackUrl)}>
+                  Copy loopback MCP URL
+                </Button>
+              ) : null}
+            </div>
+            <div className="grid min-w-0 gap-3 md:grid-cols-2">
+              {topologies.map((topology) => (
+                <div
+                  key={topology.id}
+                  className="flex min-w-0 flex-col gap-2 rounded-[var(--radius-control)] border border-line bg-page p-3.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-sm font-medium text-ink">{topology.title}</span>
+                    <span className="rounded border border-line bg-sunken px-1.5 py-0.5 text-xs text-muted">
+                      {topology.badge}
+                    </span>
+                  </div>
+                  <code className="block max-w-full rounded bg-sunken px-2.5 py-1.5 font-mono text-xs text-ink [overflow-wrap:anywhere]">
+                    {topology.endpoint}
+                  </code>
+                  {topology.command ? (
+                    <pre className="max-w-full rounded bg-sunken px-2.5 py-2 font-mono text-xs text-ink whitespace-pre-wrap [overflow-wrap:anywhere]">
+                      <code>{topology.command}</code>
+                    </pre>
+                  ) : null}
+                  <p className="text-xs leading-5 text-muted">{topology.note}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-2 rounded-[var(--radius-control)] border border-line bg-page p-4">
+            <h3 className="text-sm font-semibold text-ink">
+              2. Origin header check (avoiding 403 Unexpected request origin)
+            </h3>
+            <p className="text-xs leading-5 text-muted">{info.origin_check_required}</p>
+            <p className="text-xs leading-5 text-muted">
+              Browser origin: <code className="font-mono text-ink">{info.public_url}</code> &middot;{' '}
+              Additional <code className="font-mono text-ink">PANOPTES_ALLOWED_ORIGINS</code>:{' '}
+              <span className="text-ink">
+                {info.has_allowed_origins ? 'Configured' : 'Not configured'}
+              </span>
+              . Non-browser clients should omit <code className="font-mono text-ink">Origin</code>{' '}
+              unless explicitly required.
+            </p>
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-2.5 rounded-[var(--radius-control)] border border-line bg-page p-4">
+            <h3 className="text-sm font-semibold text-ink">
+              3. Store bearer tokens in a secret store
+            </h3>
+            <p className="text-xs leading-5 text-muted">
+              Never paste plaintext bearer tokens into{' '}
+              <code className="font-mono text-ink">.mcp.json</code>, editor config files, shell
+              history, or git repositories. Load{' '}
+              <code className="font-mono text-ink">PANOPTES_MCP_TOKEN</code> from your OS secret
+              store or a <code className="font-mono text-ink">chmod 600</code> env file at runtime.
+            </p>
+            <div className="grid min-w-0 gap-2.5 md:grid-cols-2">
+              {SECRET_STORE_RECIPES.map((recipe) => (
+                <div key={recipe.id} className="flex min-w-0 flex-col gap-1">
+                  <span className="text-xs font-medium text-ink">{recipe.label}</span>
+                  <pre className="max-w-full rounded bg-sunken px-2.5 py-2 font-mono text-xs text-ink whitespace-pre-wrap [overflow-wrap:anywhere]">
+                    <code>{recipe.command}</code>
+                  </pre>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-2.5 rounded-[var(--radius-control)] border border-line bg-page p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-ink">
+                4. Verify with a read-only smoke test (initialize + tools/list)
+              </h3>
+              <Button variant="quiet" onClick={() => void copyText('smoke', smokeTest)}>
+                Copy read-only smoke test
+              </Button>
+            </div>
+            <p className="text-xs leading-5 text-muted">
+              Strictly read-only with zero writes. Confirms{' '}
+              <code className="font-mono text-ink">
+                serverInfo.name = &quot;{info.server_name}&quot;
+              </code>{' '}
+              (<code className="font-mono text-ink">{info.server_version}</code>) and lists only the
+              tools authorized for your token scope.
+            </p>
+            <pre className="max-w-full rounded bg-sunken p-3 font-mono text-xs text-ink whitespace-pre-wrap [overflow-wrap:anywhere]">
+              <code>{smokeTest}</code>
+            </pre>
+          </div>
+
+          <div className="rounded-[var(--radius-control)] border border-line bg-page px-4 py-3 text-xs leading-5 text-muted">
+            <strong className="text-ink">Token expiry and rotation:</strong> All API tokens expire
+            after 1 to 365 days. Tokens expiring within {TOKEN_EXPIRY_WARNING_DAYS} days and expired
+            tokens are highlighted in the table above. Before expiry, mint a replacement token,
+            update your secret store, re-run the read-only smoke test, and revoke the superseded
+            token.
+          </div>
+
+          <p role="status" className="sr-only">
+            {copiedKey === 'url'
+              ? 'Copied loopback MCP URL to the clipboard.'
+              : copiedKey === 'smoke'
+                ? 'Copied read-only MCP smoke test command to the clipboard.'
+                : copyFailed
+                  ? 'Copying failed. Select the text and copy it by hand.'
+                  : ''}
+          </p>
+        </div>
+      ) : null}
+    </section>
   );
 }

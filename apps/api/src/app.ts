@@ -44,7 +44,8 @@ import {
   isIpInCidrAllowlist,
   parseCidrAllowlist,
 } from './trusted-proxy.js';
-import { serveMcp, type McpSettings } from './mcp.js';
+import { buildMcpOnboarding, serveMcp, type McpSettings } from './mcp.js';
+import { PANOPTES_VERSION } from './version.js';
 import { boundedBody, publicError, inputJsonSchema, jsonObject } from './request.js';
 import {
   cookieName,
@@ -625,6 +626,19 @@ export function createApp(deps: AppDeps) {
   }
 
   app.get(prefix + '/site-config', (c) => c.json({ analytics: null }));
+  app.get(prefix + '/mcp/onboarding', async (c) => {
+    if (deps.clientsOnly) {
+      throw new PanoptesError('forbidden', 'A private service grant is required.');
+    }
+    await access.session(c);
+    return c.json(
+      buildMcpOnboarding({
+        settings: mcp,
+        clientPort: deps.clientPort,
+        hasGateway,
+      })
+    );
+  });
   app.get(prefix + '/auth/methods', async (c) => {
     const activeOidc = await resolveOidcForStatus();
     return c.json({
@@ -724,7 +738,7 @@ export function createApp(deps: AppDeps) {
         ...access.cookieOptions(c),
         maxAge: current.maxAge,
       });
-      return c.json({ account: current.account, app_version: '1.0.0' });
+      return c.json({ account: current.account, app_version: PANOPTES_VERSION });
     });
 
   app.post(prefix + '/session', async (c) => {
@@ -753,7 +767,7 @@ export function createApp(deps: AppDeps) {
   });
   app.get(prefix + '/session', async (c) => {
     const session = await access.session(c);
-    return c.json({ account: session.account, app_version: '1.0.0' });
+    return c.json({ account: session.account, app_version: PANOPTES_VERSION });
   });
   app.delete(prefix + '/session', async (c) => {
     await signOut(db, await access.session(c), access.peer(c));
