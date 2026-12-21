@@ -200,7 +200,14 @@ export interface AttackNodeAttributes {
   trigger?: string;
   wildcardPrincipal?: boolean;
   wildcardActions?: boolean;
+  wildcardResource?: boolean;
   clusterAdmin?: boolean;
+  networkPolicyRemoved?: boolean;
+  ciHeadCheckout?: boolean;
+  unpinnedAction?: boolean;
+  securityDefinerUnpinnedSearchPath?: boolean;
+  permissiveWritePolicy?: boolean;
+  exposedSensitivePort?: number;
   corsWildcard?: boolean;
   corsAllowCredentials?: boolean;
   usesCredentials?: boolean;

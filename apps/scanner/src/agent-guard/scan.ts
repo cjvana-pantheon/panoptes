@@ -15,6 +15,7 @@ import { auditIdeHookFile } from './ide-hooks.js';
 import {
   type RawMcpToolInput,
   auditMcpFile,
+  detectCrossServerToolShadowing,
   diffMcpSnapshots,
   fingerprintMcpTools,
   parseMcpLockSnapshot,
@@ -319,7 +320,11 @@ async function analyzeDiscoveredPaths(
 
     // 1. Unicode & steganography scan across all agent instruction, doc, MCP, and IDE surfaces
     if (isUnicodeScanSurface(relPath)) {
-      rawFindings.push(...analyzeUnicodeText(text, relPath));
+      rawFindings.push(
+        ...analyzeUnicodeText(text, relPath, {
+          scanEscapedUnicode: isMcpConfigPath(relPath),
+        })
+      );
     }
 
     // 2. Prompt smuggling, hidden directives, exfil & guardrail bypass on instruction & doc surfaces
@@ -340,6 +345,9 @@ async function analyzeDiscoveredPaths(
       rawFindings.push(...auditIdeHookFile(text, relPath));
     }
   }
+
+  // Cross-file multi-server MCP tool shadowing detection across all discovered MCP tools.
+  rawFindings.push(...detectCrossServerToolShadowing(discoveredTools));
 
   // Compute canonical MCP lock snapshot and optional rug-pull baseline comparison.
   const mcpLockSnapshot = fingerprintMcpTools(discoveredTools);

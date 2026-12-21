@@ -294,7 +294,7 @@ export function isAuthParityCandidatePath(filePath: string, includeTests = false
   if (isProxyConfigPath(filePath)) return true;
   if (lower === 'supabase/config.toml' || lower.endsWith('/supabase/config.toml')) return true;
 
-  return /\.(?:[cm]?[jt]sx?|py)$/.test(lower);
+  return /\.(?:[cm]?[jt]sx?|py|go|rs)$/.test(lower);
 }
 
 function isSafeRelativePosixPath(relPath: string): boolean {

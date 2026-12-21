@@ -9,7 +9,7 @@ The **Panoptes Pre-Merge Attack-Path Delta Scanner** (`apps/scanner/src/graph/at
 The engine models infrastructure, identity, runtime, dependency, and data boundaries as a typed directed graph (`AttackSecurityGraph`):
 
 - **12 node kinds:** `entrypoint`, `service`, `route`, `identity`, `role`, `secret`, `datastore`, `bucket`, `cluster`, `package`, `host`, `crown_jewel`.
-- **Posture attributes:** `internetExposed`, `authRequired`, `mfaRequired`, `privilegeLevel`, `sensitivity`, `reachableCveEpss`, `pqcReady`, `publicAccess`, `egressRestricted`, `encryptionAtRest`, plus deterministic toxic-combination markers (`kev`, `privileged`, `hostNetwork`, `ciUntrustedTrigger`, `wildcardPrincipal`, `corsWildcard`, `corsAllowCredentials`).
+- **Posture attributes:** `internetExposed`, `authRequired`, `mfaRequired`, `privilegeLevel`, `sensitivity`, `reachableCveEpss`, `pqcReady`, `publicAccess`, `egressRestricted`, `encryptionAtRest`, plus deterministic toxic-combination and v2 diff-risk markers (`kev`, `privileged`, `hostNetwork`, `ciUntrustedTrigger`, `ciHeadCheckout`, `unpinnedAction`, `networkPolicyRemoved`, `wildcardPrincipal`, `wildcardActions`, `wildcardResource`, `securityDefinerUnpinnedSearchPath`, `permissiveWritePolicy`, `exposedSensitivePort`, `corsWildcard`, `corsAllowCredentials`).
 - **12 directed edge kinds:** `exposes`, `routes_to`, `authenticates_as`, `assumes_role`, `reads_secret`, `writes_data`, `reads_data`, `depends_on`, `runs_on`, `can_exec`, `cross_account_trust`, `network_allows`.
 - **4 defensive barrier tiers:**
 
@@ -34,15 +34,15 @@ Existing branch graphs built by `apps/scanner/src/graph/extract.ts` can be conve
 
 `extractGraphPatchFromDiff(input)` accepts an explicit `GraphPatch` (`addNodes`, `removeNodes`, `updateNodes`, `addEdges`, `removeEdges`), a standard unified `git diff` string, or structured `FileDiffInput[]` records, and derives a non-destructive patch across seven infrastructure and application config ecosystems:
 
-| Ecosystem               | Signals extracted into graph patches                                                                                                                      |
-| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Terraform**           | `0.0.0.0/0` / `::/0` ingress rules, public S3/GCS buckets and disabled public access blocks, public RDS, wildcard IAM.                                    |
-| **Kubernetes**          | `ClusterRoleBinding`/`RoleBinding` to `cluster-admin`, `Ingress`, `Service` `LoadBalancer`/`NodePort`, `privileged`, `hostNetwork`, `hostPID`.            |
-| **Docker Compose**      | Non-loopback host port bindings (`0.0.0.0:PORT:PORT`), `privileged: true`, `network_mode: host`, Docker socket and secret mounts.                         |
-| **GitHub Actions**      | `pull_request_target` / `workflow_run` / `issue_comment`, `permissions: write-all`, OIDC cloud role assumption, production secret reads.                  |
-| **IAM JSON policies**   | `Effect: Allow` with wildcard `Action: "*"`, `Resource: "*"`, or `Principal: "*"` trust policies.                                                         |
-| **CORS and ingress**    | Nginx, Caddy, Netlify, and app middleware `Access-Control-Allow-Origin: *` paired with `Access-Control-Allow-Credentials: true`, plus `auth_request off`. |
-| **Supabase RLS/config** | `supabase/config.toml` `verify_jwt = false` (and hardening to `true`), SQL `USING (true)`, `DISABLE ROW LEVEL SECURITY`, and `GRANT ... TO anon/public`.  |
+| Ecosystem               | Signals extracted into graph patches                                                                                                                                                                                                                                               |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Terraform**           | Port-aware `0.0.0.0/0` / `::/0` ingress rules (elevating non-80/443 management, database, and all-port exposures to concrete backend targets), public S3/GCS/Azure buckets and disabled public access blocks, public RDS, and wildcard IAM `Action: "*"` + `Resource: "*"` grants. |
+| **Kubernetes**          | `ClusterRoleBinding`/`RoleBinding` to `cluster-admin`, wildcard RBAC verbs/resources `*`, `Ingress`, `Service` `LoadBalancer`/`NodePort`, `privileged`, `hostNetwork`, `hostPID`, and deleted or weakened (`allow-all`) `NetworkPolicy` manifests.                                 |
+| **Docker Compose**      | Non-loopback host port bindings (`0.0.0.0:PORT:PORT`), `privileged: true`, `network_mode: host`, Docker socket and secret mounts.                                                                                                                                                  |
+| **GitHub Actions**      | `pull_request_target` / `workflow_run` / `issue_comment` (including untrusted PR head checkout RCE), `permissions: write-all`, `id-token: write` OIDC cloud roles on untrusted triggers, unpinned third-party actions, and production secret reads.                                |
+| **IAM JSON policies**   | `Effect: Allow` with wildcard `Action: "*"`, `Resource: "*"`, or `Principal: "*"` trust policies.                                                                                                                                                                                  |
+| **CORS and ingress**    | Nginx, Caddy, Netlify, and app middleware `Access-Control-Allow-Origin: *` paired with `Access-Control-Allow-Credentials: true`, plus `auth_request off`.                                                                                                                          |
+| **Supabase RLS/config** | `supabase/config.toml` `verify_jwt = false` (and hardening to `true`), SQL `USING (true)` / `WITH CHECK (true)` on write policies, `DISABLE ROW LEVEL SECURITY`, `SECURITY DEFINER` functions missing `SET search_path`, and `GRANT ... TO anon/public`.                           |
 
 `applyGraphPatch(baseline, patch)` never mutates the baseline graph. `computeAttackPathDeltaFromDiff(baseline, diffOrPatch, options)` runs extraction, patching, and blast-radius diffing in one call.
 

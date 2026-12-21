@@ -1112,7 +1112,15 @@ function frameworkTagForRoute(framework: ExtractedRoute['framework']): string {
       return 'nextjs-route';
     case 'fastapi':
     case 'flask':
+    case 'django':
       return 'python-http-route';
+    case 'go-chi':
+    case 'go-gin':
+    case 'go-nethttp':
+      return 'go-http-route';
+    case 'rust-axum':
+    case 'rust-actix':
+      return 'rust-http-route';
     case 'supabase-edge':
       return 'supabase-edge-function';
     case 'hono':

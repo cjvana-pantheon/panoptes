@@ -8,5 +8,6 @@ export * from './types.js';
 export * from './scope.js';
 export * from './surface.js';
 export * from './planner.js';
+export * from './probe-templates.js';
 export * from './ledger.js';
 export * from './report.js';

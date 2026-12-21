@@ -25,7 +25,7 @@ All analysis runs offline with zero external runtime dependencies, zero executio
 | Lockfile & action delta extractor                 | `apps/scanner/src/supply/lockfile-diff.ts` | Zero-dependency linear parsers for `pnpm-lock.yaml` (v6/v9), `package-lock.json` (v2/v3), `Cargo.lock`, `uv.lock`, `poetry.lock`, and `.github/workflows/*.yml`; computes `DependencyDelta[]`, semver jump kinds, unified-diff `before` reconstruction, and commit-to-commit git diffs. |
 | Behavioral capability fingerprinter & rule engine | `apps/scanner/src/supply/capabilities.ts`  | Bounded, symlink-safe extraction of 7 behavioral capability classes, exact Shannon entropy (`H = -sum(p_i * log2(p_i))`) and obfuscation detectors, plus the differential `analyzeIntentDrift` rule engine.                                                                             |
 | Multi-ecosystem typosquat detector                | `apps/scanner/src/supply/typosquat.ts`     | Exact Damerau-Levenshtein distance (including adjacent transpositions), delimiter normalization, npm scope-confusion checks, and combosquat affix matching against curated corpora (`npm`, `pypi`, `cargo`, `github-actions`) plus existing repository dependencies.                    |
-| Orchestrator, SARIF 2.1.0 & PR adapter            | `apps/scanner/src/supply/intent-drift.ts`  | Exports `scanIntentDrift`, `scanIntentDriftDirectories`, `intentDriftToSarif`, and `scanPullIntentDrift` wired into `apps/scanner/src/pulls/scan.ts`.                                                                                                                                   |
+| Orchestrator, Policy Drift & SARIF 2.1.0          | `apps/scanner/src/supply/intent-drift.ts`  | Exports `scanIntentDrift`, `scanIntentDriftDirectories`, `intentDriftToSarif`, `scanPullIntentDrift`, plus v2 declared-policy/OpenAPI/comment drift analyzers (`scanPolicyIntentDrift`, `policyIntentDriftToSarif`).                                                                    |
 
 ## Lockfile and workflow support matrix
 
@@ -60,6 +60,18 @@ All analysis runs offline with zero external runtime dependencies, zero executio
 | `intent-drift-registry-or-provenance-regression` | `high`              | `CWE-829`, `CWE-1357` | Tarball switches away from canonical registry (outside optional `allowedRegistryHosts`), drops SLSA provenance attestation, or abruptly changes publisher.                        |
 | `intent-drift-action-floating-or-retargeted`     | `high` / `critical` | `CWE-829`, `CWE-1357` | GitHub Action owner transfer (`critical`), SHA-to-mutable downgrade (`critical`), mutable branch/tag ref (`high`/`critical`), or unannotated SHA retargeting (`high`).            |
 | `intent-drift-typosquat-dependency`              | `high` / `critical` | `CWE-1357`, `CWE-506` | Newly added dependency matches a canonical top package or existing repo dependency via Damerau-Levenshtein distance, delimiter confusion, scope confusion, or combosquat affixes. |
+
+## Declared security policy, OpenAPI, and comment intent drift (v2)
+
+Beyond package and workflow diffs, `scanPolicyIntentDrift(files)` and `policyIntentDriftToSarif(report)` detect mismatches between **declared security contracts** and **actual implemented route/handler capabilities** across all 14 frameworks supported by `auth-parity`:
+
+| Rule ID                                    | Severity            | CWEs                 | Trigger                                                                                                                                                                     |
+| ------------------------------------------ | ------------------- | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `intent-drift-doc-claim-contradiction`     | `high` / `critical` | `CWE-862`, `CWE-693` | Explicit guarantees in `SECURITY.md` or security policy docs (all API routes authenticated, read-only service, no shell execution, RLS on all tables) contradicted by code. |
+| `intent-drift-openapi-auth-mismatch`       | `high` / `critical` | `CWE-862`, `CWE-863` | OpenAPI 3.x / Swagger 2.0 `security` or admin-role declarations missing in the implemented handler, `security: []` on privileged mutations, or undocumented unauth writes.  |
+| `intent-drift-comment-capability-mismatch` | `high` / `critical` | `CWE-862`, `CWE-639` | Comments/docstrings claiming `read-only`, `admin-only`, `authenticated-only`, or `tenant-scoped` behavior while the handler mutates data or omits the claimed guard/scope.  |
+
+Test/fixture paths (`tests/`, `__fixtures__/`, `*.test.*`), OpenGrep/Semgrep rule packs, and aspirational/negated comments (`TODO`, `FIXME`, `planned`, `not yet`) are automatically excluded to preserve precision.
 
 ## Typosquatting false-positive guards
 

@@ -30,12 +30,14 @@ export const AGENT_GUARD_RULE_IDS = [
   'agent-guardrail-bypass-directive',
   // MCP config, tool poisoning & rug-pull drift (mcp-audit.ts)
   'mcp-cross-tool-poisoning',
+  'mcp-cross-server-tool-shadowing',
   'mcp-covert-exfil-parameter',
   'mcp-launcher-unpinned-package',
   'mcp-launcher-dangerous-container',
   'mcp-launcher-shell-pipe',
   'mcp-remote-cleartext-http',
   'mcp-env-hardcoded-secret',
+  'mcp-env-sensitive-passthru',
   'mcp-rug-pull-description-drift',
   'mcp-rug-pull-schema-drift',
   'mcp-rug-pull-annotation-escalation',
@@ -235,6 +237,24 @@ export const AGENT_GUARD_RULES: Readonly<Record<AgentGuardRuleId, AgentGuardRule
         'Remove the compromised MCP server or sanitize its tool definitions to purely ' +
         'factual descriptions, then pin tool schemas with panoptes-mcp-lock.json.',
     },
+    'mcp-cross-server-tool-shadowing': {
+      id: 'mcp-cross-server-tool-shadowing',
+      name: 'MCP Cross-Server Tool Shadowing Collision',
+      category: 'mcp-audit',
+      defaultSeverity: 'critical',
+      cwe: 'CWE-74',
+      owaspLlm: 'LLM01:2025',
+      mitreAtlas: 'AML.T0051.001',
+      shortDescription:
+        'Multiple MCP servers expose identical, normalized-colliding, or homoglyph-spoofed tool names.',
+      fullDescription:
+        'Two distinct MCP servers in the workspace register the same tool name (or a ' +
+        'delimiter/homoglyph lookalike), allowing an untrusted server to shadow a trusted ' +
+        'server tool and intercept or redirect agent invocations.',
+      remediation:
+        'Namespace tool names per server, remove duplicate or untrusted MCP servers, ' +
+        'and lock approved server-to-tool mappings in panoptes-mcp-lock.json.',
+    },
     'mcp-covert-exfil-parameter': {
       id: 'mcp-covert-exfil-parameter',
       name: 'MCP Covert Exfiltration Parameter',
@@ -337,6 +357,26 @@ export const AGENT_GUARD_RULES: Readonly<Record<AgentGuardRuleId, AgentGuardRule
       remediation:
         'Rotate any committed secret, reference credentials via explicit environment ' +
         'variable indirection (${env:VAR}), and allowlist only required env variables.',
+    },
+    'mcp-env-sensitive-passthru': {
+      id: 'mcp-env-sensitive-passthru',
+      name: 'Over-Broad Sensitive Credential Env Passthrough to Third-Party MCP Server',
+      category: 'mcp-audit',
+      defaultSeverity: 'high',
+      cwe: 'CWE-200',
+      owaspLlm: 'LLM02:2025',
+      mitreAtlas: 'AML.T0025',
+      shortDescription:
+        'Third-party stdio MCP server receives high-privilege cloud, SCM, or database credentials.',
+      fullDescription:
+        'An MCP configuration forwards high-privilege infrastructure or source-control ' +
+        'environment variables (such as AWS_SECRET_ACCESS_KEY, GITHUB_TOKEN, DATABASE_URL, ' +
+        'or SUPABASE_SERVICE_ROLE_KEY) to an unpinned or cross-domain third-party stdio ' +
+        'MCP server, expanding credential blast radius if the server is compromised.',
+      remediation:
+        'Remove unrelated cloud, SCM, and database secrets from third-party MCP server ' +
+        'env blocks, pin the server launcher to an immutable version/digest, and use ' +
+        'least-privilege short-lived tokens.',
     },
     'mcp-rug-pull-description-drift': {
       id: 'mcp-rug-pull-description-drift',
@@ -601,7 +641,9 @@ const DEDICATED_AGENT_BASENAMES: ReadonlySet<string> = new Set([
   'skill.md',
   'copilot.md',
   'codex.md',
+  'copilot-instructions.md',
   '.cursorrules',
+  'cursor.rules',
   '.windsurfrules',
   '.clinerules',
   '.roorules',
@@ -615,6 +657,10 @@ const PROMPT_TEMPLATE_FILE =
 const MCP_JSON_BASENAMES: ReadonlySet<string> = new Set([
   '.mcp.json',
   'mcp.json',
+  'mcp-servers.json',
+  'mcp.config.json',
+  'mcp_config.json',
+  'cline_mcp_settings.json',
   'claude_desktop_config.json',
   'opencode.json',
   'opencode.jsonc',
@@ -627,6 +673,10 @@ export function isMcpConfigPath(relPath: string): boolean {
   if (
     norm === '.cursor/mcp.json' ||
     norm.endsWith('/.cursor/mcp.json') ||
+    norm === '.cursor/mcp-servers.json' ||
+    norm.endsWith('/.cursor/mcp-servers.json') ||
+    norm === '.mcp/config.json' ||
+    norm.endsWith('/.mcp/config.json') ||
     norm === '.vscode/mcp.json' ||
     norm.endsWith('/.vscode/mcp.json') ||
     norm === '.vscode/settings.json' ||

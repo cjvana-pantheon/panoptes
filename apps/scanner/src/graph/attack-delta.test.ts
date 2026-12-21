@@ -2304,4 +2304,168 @@ describe('Pre-Merge Attack-Path Delta Scanner (attack-delta)', () => {
       expect(routeNodeIds).toContain('route:app:mixed');
     });
   });
+
+  describe('v2 expanded diff risk scoring (K8s NetworkPolicy, TF non-80/443 ports & IAM, GHA pwn-request/unpinned/OIDC, PG SECURITY DEFINER)', () => {
+    it('blocks when a Kubernetes NetworkPolicy is deleted or weakened to allow-all ingress', () => {
+      const deletedNpDiff = [
+        'diff --git a/k8s/billing-netpol.yaml b/k8s/billing-netpol.yaml',
+        'deleted file mode 100644',
+        '--- a/k8s/billing-netpol.yaml',
+        '+++ /dev/null',
+        '@@ -1,10 +0,0 @@',
+        '-apiVersion: networking.k8s.io/v1',
+        '-kind: NetworkPolicy',
+        '-metadata:',
+        '-  name: deny-billing-ingress',
+        '-spec:',
+        '-  podSelector:',
+        '-    matchLabels:',
+        '-      app: billing-api',
+        '-  policyTypes:',
+        '-    - Ingress',
+      ].join('\n');
+
+      const res = computeAttackPathDeltaFromDiff({ nodes: [], edges: [] }, deletedNpDiff);
+      expect(res.report.verdict).toBe('block');
+      expect(res.report.newPaths.length).toBeGreaterThanOrEqual(1);
+      expect(
+        res.extracted.patch.addNodes?.some(
+          (n) => n.id === 'service:k8s:billing-api' && n.attrs.networkPolicyRemoved === true
+        )
+      ).toBe(true);
+    });
+
+    it('scores Terraform 0.0.0.0/0 ingress on non-80/443 ports (5432/22) and IAM Action:* + Resource:* as critical while skipping test fixtures', () => {
+      const pgIngressTf = [
+        'resource "aws_security_group" "db_sg" {',
+        '  ingress {',
+        '    from_port   = 5432',
+        '    to_port     = 5432',
+        '    protocol    = "tcp"',
+        '    cidr_blocks = ["0.0.0.0/0"]',
+        '  }',
+        '}',
+        'data "aws_iam_policy_document" "wildcard_admin" {',
+        '  statement {',
+        '    effect    = "Allow"',
+        '    actions   = ["*"]',
+        '    resources = ["*"]',
+        '  }',
+        '}',
+      ].join('\n');
+
+      const res = computeAttackPathDeltaFromDiff({ nodes: [], edges: [] }, [
+        { path: 'infra/db.tf', content: pgIngressTf },
+        // Test fixture file MUST be skipped!
+        { path: 'tests/fixtures/bad.tf', content: pgIngressTf },
+      ]);
+
+      expect(res.report.verdict).toBe('block');
+      expect(
+        res.extracted.patch.addNodes?.some(
+          (n) => n.id === 'datastore:tf:db_sg-port-5432' && n.attrs.sensitivity === 'critical'
+        )
+      ).toBe(true);
+      expect(
+        res.extracted.patch.addNodes?.some(
+          (n) =>
+            n.id === 'role:tf:wildcard_admin' &&
+            n.attrs.wildcardActions === true &&
+            n.attrs.wildcardResource === true &&
+            n.attrs.privilegeLevel === 'root'
+        )
+      ).toBe(true);
+      expect(res.extracted.sources.some((s) => s.path.startsWith('tests/'))).toBe(false);
+    });
+
+    it('detects GitHub Actions pull_request_target + head checkout, id-token: write on untrusted PR trigger, and unpinned third-party actions', () => {
+      const pwnRequestWf = [
+        'name: PR Preview',
+        'on:',
+        '  pull_request_target:',
+        'permissions:',
+        '  id-token: write',
+        '  contents: read',
+        'jobs:',
+        '  preview:',
+        '    runs-on: ubuntu-latest',
+        '    steps:',
+        '      - uses: actions/checkout@v4',
+        '        with:',
+        '          ref: ${{ github.event.pull_request.head.sha }}',
+        '      - uses: thirdparty/deploy-preview@v2',
+        '      - run: npm run build',
+      ].join('\n');
+
+      const res = computeAttackPathDeltaFromDiff({ nodes: [], edges: [] }, [
+        { path: '.github/workflows/pr-preview.yml', content: pwnRequestWf },
+      ]);
+
+      expect(res.report.verdict).toBe('block');
+      expect(res.report.newPaths.length).toBeGreaterThanOrEqual(2);
+      expect(
+        res.extracted.patch.addNodes?.some(
+          (n) => n.id === 'service:gha:pr-preview' && n.attrs.ciHeadCheckout === true
+        )
+      ).toBe(true);
+      expect(
+        res.extracted.patch.addNodes?.some(
+          (n) => n.id === 'package:gha:thirdparty/deploy-preview' && n.attrs.unpinnedAction === true
+        )
+      ).toBe(true);
+      expect(
+        res.report.newToxicCombinations.some(
+          (t) => t.ruleId === 'ci-untrusted-trigger-to-prod-secret'
+        )
+      ).toBe(true);
+    });
+
+    it('flags PostgreSQL / Supabase SECURITY DEFINER missing SET search_path and recognizes hardened SET search_path = ""', () => {
+      const unsafeDefinerSql = [
+        'CREATE OR REPLACE FUNCTION public.promote_member(target_user uuid)',
+        'RETURNS void',
+        'LANGUAGE plpgsql',
+        'SECURITY DEFINER',
+        'AS $$',
+        'BEGIN',
+        "  UPDATE public.members SET role = 'admin' WHERE id = target_user;",
+        'END;',
+        '$$;',
+      ].join('\n');
+
+      const safeDefinerSql = [
+        'CREATE OR REPLACE FUNCTION public.safe_lookup(target_user uuid)',
+        'RETURNS void',
+        'LANGUAGE plpgsql',
+        'SECURITY DEFINER',
+        "SET search_path = ''",
+        'AS $$',
+        'BEGIN',
+        '  PERFORM 1;',
+        'END;',
+        '$$;',
+      ].join('\n');
+
+      const unsafeRes = computeAttackPathDeltaFromDiff({ nodes: [], edges: [] }, [
+        {
+          path: 'supabase/migrations/20261221000001_unsafe_definer.sql',
+          content: unsafeDefinerSql,
+        },
+      ]);
+      expect(unsafeRes.report.verdict).toBe('block');
+      expect(
+        unsafeRes.extracted.patch.addNodes?.some(
+          (n) =>
+            n.id === 'role:sql-definer:promote_member' &&
+            n.attrs.securityDefinerUnpinnedSearchPath === true
+        )
+      ).toBe(true);
+
+      const safeRes = computeAttackPathDeltaFromDiff({ nodes: [], edges: [] }, [
+        { path: 'supabase/migrations/20261221000002_safe_definer.sql', content: safeDefinerSql },
+      ]);
+      expect(safeRes.report.verdict).toBe('pass');
+      expect(safeRes.report.newPaths).toHaveLength(0);
+    });
+  });
 });

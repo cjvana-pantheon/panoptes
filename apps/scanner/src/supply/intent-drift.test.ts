@@ -11,6 +11,7 @@ import { readReportContainer } from '@panoptes/core/intake';
 import { describe, expect, it } from 'vitest';
 import {
   INTENT_DRIFT_RULE_CATALOG,
+  POLICY_INTENT_DRIFT_RULE_CATALOG,
   SARIF_SCHEMA_URI,
   SARIF_VERSION,
   analyzeIntentDrift,
@@ -29,9 +30,11 @@ import {
   parsePoetryLockfile,
   parseUvLockfile,
   parseWorkflowActions,
+  policyIntentDriftToSarif,
   reconstructBeforeFromPatch,
   scanIntentDrift,
   scanIntentDriftDirectories,
+  scanPolicyIntentDrift,
   scanPullIntentDrift,
   shannonEntropy,
 } from './intent-drift.js';
@@ -1372,5 +1375,164 @@ describe('intent-drift P0/P1/P2 audit hardening regressions (#302)', () => {
     expect(anchors).toHaveLength(2);
     expect(anchors[0]).toMatch(/^apps\/a\/package-lock\.json:/);
     expect(anchors[1]).toMatch(/^apps\/b\/package-lock\.json:/);
+  });
+});
+
+describe('intent-drift v2: declared security docs, OpenAPI auth, and inline comment vs handler capability drift', () => {
+  it('catches contradictions between SECURITY.md guarantees and actual routes, shell exec, and SQL migrations', () => {
+    const report = scanPolicyIntentDrift([
+      {
+        path: 'SECURITY.md',
+        content: [
+          '# Security Policy',
+          '- All API endpoints require authentication.',
+          '- This service is strictly read-only.',
+          '- This codebase never executes shell commands.',
+          '- Row-level security is enabled on all tables.',
+        ].join('\n'),
+      },
+      {
+        path: 'src/routes/orders.ts',
+        content: [
+          "import { Hono } from 'hono';",
+          'import { execSync } from "node:child_process";',
+          'const app = new Hono();',
+          "app.get('/api/health', (c) => c.json({ ok: true }));",
+          "app.post('/api/orders/delete-all', async (c) => {",
+          '  await db.delete(orders);',
+          '  execSync("echo done");',
+          '  return c.json({ ok: true });',
+          '});',
+          'export default app;',
+        ].join('\n'),
+      },
+      {
+        path: 'supabase/migrations/20261221_bad.sql',
+        content: 'ALTER TABLE public.billing_accounts DISABLE ROW LEVEL SECURITY;\n',
+      },
+      // Test fixture MUST be ignored!
+      {
+        path: 'tests/fixtures/bad-route.ts',
+        content: [
+          "import { Hono } from 'hono';",
+          'const app = new Hono();',
+          "app.post('/api/fixture-secret', () => {});",
+        ].join('\n'),
+      },
+    ]);
+
+    const docHits = report.findings.filter(
+      (f) => f.ruleId === 'intent-drift-doc-claim-contradiction'
+    );
+    const claimKinds = new Set(docHits.map((f) => f.evidence.claim_kind));
+    expect(claimKinds.has('all_api_auth')).toBe(true);
+    expect(claimKinds.has('read_only_service')).toBe(true);
+    expect(claimKinds.has('no_shell_exec')).toBe(true);
+    expect(claimKinds.has('rls_all_tables')).toBe(true);
+    // Health endpoint and test fixture MUST NOT fire
+    expect(docHits.some((f) => f.evidence.route === '/api/health')).toBe(false);
+    expect(docHits.some((f) => f.file.startsWith('tests/'))).toBe(false);
+  });
+
+  it('catches OpenAPI auth and admin-role mismatches plus undocumented shadow mutating routes and emits valid SARIF 2.1.0', () => {
+    const openapiYaml = [
+      'openapi: 3.1.0',
+      'info:',
+      '  title: Acme API',
+      '  version: 1.0.0',
+      'security:',
+      '  - bearerAuth: []',
+      'paths:',
+      '  /api/orders:',
+      '    post:',
+      '      summary: Create order',
+      '  /api/admin/export:',
+      '    get:',
+      '      summary: Admin-only data export',
+      '      x-required-role: admin',
+      '  /api/orders/{orderId}:',
+      '    get:',
+      '      summary: Get order',
+    ].join('\n');
+
+    const report = scanPolicyIntentDrift([
+      { path: 'openapi.yaml', content: openapiYaml },
+      {
+        path: 'src/routes/api.ts',
+        content: [
+          "import { Hono } from 'hono';",
+          'const app = new Hono();',
+          "app.post('/api/orders', async (c) => c.json({ ok: true }));",
+          "app.get('/api/admin/export', requireAuth, async (c) => c.json({ rows: [] }));",
+          "app.get('/api/orders/:orderId', requireAuth, async (c) => c.json({ ok: true }));",
+          "app.delete('/api/shadow-purge', async (c) => c.json({ purged: true }));",
+          'export default app;',
+        ].join('\n'),
+      },
+    ]);
+
+    const openApiHits = report.findings.filter(
+      (f) => f.ruleId === 'intent-drift-openapi-auth-mismatch'
+    );
+    const kinds = new Set(openApiHits.map((f) => f.evidence.mismatch_kind));
+    expect(kinds.has('openapi_auth_missing_in_handler')).toBe(true);
+    expect(kinds.has('openapi_role_missing_in_handler')).toBe(true);
+    expect(kinds.has('undocumented_unauth_mutating_route')).toBe(true);
+    // Properly authenticated GET /api/orders/:orderId MUST NOT fire
+    expect(openApiHits.some((f) => f.evidence.path === '/api/orders/:orderId')).toBe(false);
+
+    const sarif = policyIntentDriftToSarif(report);
+    expect(sarif.version).toBe(SARIF_VERSION);
+    expect(sarif.runs[0].tool.driver.rules).toHaveLength(POLICY_INTENT_DRIFT_RULE_CATALOG.length);
+    const preview = readReportContainer(JSON.stringify(sarif));
+    expect('error' in preview).toBe(false);
+  });
+
+  it('catches inline comment read-only, admin-only, auth-required, and tenant-scoped mismatches while ignoring honest handlers and TODO comments', () => {
+    const report = scanPolicyIntentDrift([
+      {
+        path: 'src/routes/billing.ts',
+        content: [
+          "import { Hono } from 'hono';",
+          'const app = new Hono();',
+          '',
+          '// Read-only reporting handler (no side effects).',
+          "app.post('/api/reports/run', requireAuth, async (c) => {",
+          '  await db.insert(auditLog).values({ ok: true });',
+          '  return c.json({ ok: true });',
+          '});',
+          '',
+          '// Admin-only billing purge endpoint.',
+          "app.delete('/api/billing/purge', requireAuth, async (c) => c.json({ ok: true }));",
+          '',
+          '// Authenticated only: fetches private billing summary.',
+          "app.get('/api/billing/summary', async (c) => c.json({ total: 42 }));",
+          '',
+          '// Tenant-scoped order detail query.',
+          "app.get('/api/orders/:orderId', requireAuth, async (c) => {",
+          '  const row = await db.query("SELECT * FROM orders WHERE id = $1", [c.req.param("orderId")]);',
+          '  return c.json(row);',
+          '});',
+          '',
+          '// TODO: make this admin-only later (aspirational comment must NOT false-positive).',
+          "app.get('/api/billing/preview', requireAuth, async (c) => c.json({ ok: true }));",
+          '',
+          '// Admin-only properly guarded endpoint (ZERO false positive!).',
+          "app.get('/api/billing/safe-admin', requireAdmin, async (c) => c.json({ ok: true }));",
+          'export default app;',
+        ].join('\n'),
+      },
+    ]);
+
+    const commentHits = report.findings.filter(
+      (f) => f.ruleId === 'intent-drift-comment-capability-mismatch'
+    );
+    const claimKinds = new Set(commentHits.map((f) => f.evidence.claim_kind));
+    expect(claimKinds.has('comment_read_only')).toBe(true);
+    expect(claimKinds.has('comment_admin_only')).toBe(true);
+    expect(claimKinds.has('comment_auth_required')).toBe(true);
+    expect(claimKinds.has('comment_tenant_scoped')).toBe(true);
+    expect(commentHits.some((f) => f.evidence.path === '/api/billing/preview')).toBe(false);
+    expect(commentHits.some((f) => f.evidence.path === '/api/billing/safe-admin')).toBe(false);
   });
 });

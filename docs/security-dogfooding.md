@@ -63,20 +63,20 @@ pnpm dogfood report --format ptaas --out dogfood-ptaas.json
 
 `surface scan` performs bounded, symlink-safe (`O_NOFOLLOW` + `fstatSync`) static discovery without executing repository code, supporting all twelve surface kinds:
 
-| Surface kind     | Static discovery sources and examples                                                                                                       |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `http`           | Express, Hono, Fastify, Next.js App Router, FastAPI, Flask, Supabase `config.toml` Edge Functions, Compose ports, OpenAPI 3.x / Swagger 2.x |
-| `db-policy`      | SQL migrations with `ENABLE ROW LEVEL SECURITY`, `CREATE POLICY`, and `SECURITY DEFINER` functions                                          |
-| `cli`            | `package.json` `bin`, `pyproject.toml` `[project.scripts]`, `Cargo.toml` `[[bin]]`                                                          |
-| `ai-mcp-tool`    | `.mcp.json`, `mcp.json`, `.cursor/mcp.json`, `AGENTS.md`, `CLAUDE.md`, and `SKILL.md` manifests                                             |
-| `background-job` | `.github/workflows/*.yml` triggers (flagging `pull_request_target` and `issue_comment` as internet-reachable)                               |
-| `update-channel` | `electron-builder` publish configs, `tauri.conf.json` updater endpoints, `latest*.yml`, `release-feed.json`                                 |
-| `url-scheme`     | Desktop deep-link / custom URI protocol registrations (`electron-builder` protocols, Tauri `deep-link`)                                     |
-| `ipc`            | Desktop IPC boundaries (`tauri.conf.json` allowlist/capabilities) and manually registered local IPC surfaces                                |
-| `dependency`     | `package.json`, `pyproject.toml`, and `Cargo.toml` dependency manifests                                                                     |
-| `config-parser`  | Custom config/template/header parser surfaces added via `surface add` or JSONL import                                                       |
-| `crypto-tls`     | TLS termination, cipher/PQC, and signing boundaries                                                                                         |
-| `flow`           | Multi-step workflows (invites, ownership transfers, billing transitions, account recovery)                                                  |
+| Surface kind     | Static discovery sources and examples                                                                                                                                                                       |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `http`           | Express, Hono, Fastify, Next.js App Router, FastAPI, Flask, Django, Go (`chi`/`gin`/`net/http`), Rust (`axum`/`actix-web`), Supabase `config.toml` Edge Functions, Compose ports, OpenAPI 3.x / Swagger 2.x |
+| `db-policy`      | SQL migrations with `ENABLE ROW LEVEL SECURITY`, `CREATE POLICY`, and `SECURITY DEFINER` functions                                                                                                          |
+| `cli`            | `package.json` `bin`, `pyproject.toml` `[project.scripts]`, `Cargo.toml` `[[bin]]`                                                                                                                          |
+| `ai-mcp-tool`    | `.mcp.json`, `mcp.json`, `.cursor/mcp.json`, `AGENTS.md`, `CLAUDE.md`, and `SKILL.md` manifests                                                                                                             |
+| `background-job` | `.github/workflows/*.yml` triggers (flagging `pull_request_target` and `issue_comment` as internet-reachable)                                                                                               |
+| `update-channel` | `electron-builder` publish configs, `tauri.conf.json` updater endpoints, `latest*.yml`, `release-feed.json`                                                                                                 |
+| `url-scheme`     | Desktop deep-link / custom URI protocol registrations (`electron-builder` protocols, Tauri `deep-link`)                                                                                                     |
+| `ipc`            | Desktop IPC boundaries (`tauri.conf.json` allowlist/capabilities) and manually registered local IPC surfaces                                                                                                |
+| `dependency`     | `package.json`, `pyproject.toml`, and `Cargo.toml` dependency manifests                                                                                                                                     |
+| `config-parser`  | Custom config/template/header parser surfaces added via `surface add` or JSONL import                                                                                                                       |
+| `crypto-tls`     | TLS termination, cipher/PQC, and signing boundaries                                                                                                                                                         |
+| `flow`           | Multi-step workflows (invites, ownership transfers, billing transitions, account recovery)                                                                                                                  |
 
 ## Deterministic scope engine
 
@@ -111,6 +111,19 @@ Run `pnpm dogfood classes` to view the full catalog. Two authorization classes e
 | `data-isolation`    | CWE-200 | No                           | RLS projection, cache partitioning, hidden/soft-deleted field safety |
 | `rate-limiting`     | CWE-770 | No                           | Rate caps, payload size bounds, pagination limits, timeouts          |
 | `audit-logging`     | CWE-778 | No                           | Immutable state-change and denial audit trails without secret leaks  |
+
+## Deterministic defensive probe-plan templates (v2)
+
+`apps/scanner/src/dogfood/probe-templates.ts` extends the planner with six strictly defensive, offline probe-plan templates (`deriveProbePlan(engagement)`, `deriveSurfaceProbeTemplates(surface)`, `renderProbePlanMarkdown(plan)`). Every generated plan carries `mode: "defensive-plan-only"` and `executesLiveExploits: false`, opens zero network sockets, refuses raw secrets via `assertNoSecretLeak`, and attaches `recommendedProbeTemplates` to `nextCheck()`:
+
+| Template ID                          | Check class         | CWE     | Dual-principal | Defensive boundary checks specified                                                                                                                   |
+| ------------------------------------ | ------------------- | ------- | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ssrf-cloud-metadata-link-local`     | `ssrf-egress`       | CWE-918 | No             | IMDSv1/v2 (`169.254.169.254`, `fd00:ec2::254`, `metadata.google.internal`), loopback/IPv4-mapped IPv6/alt encodings, redirects, scheme allowlists.    |
+| `oidc-email-verified-state-fixation` | `authn`             | CWE-287 | No             | `email_verified: false` / omitted auto-link refusal, single-use session-bound `state`, `nonce` replay, PKCE `S256`, exact `iss`/`aud`/`redirect_uri`. |
+| `webauthn-rpid-origin-signcount`     | `authn`             | CWE-294 | No             | Exact `rpIdHash` and `clientDataJSON.origin`, monotonic `signCount` clone detection, single-use challenge TTL, `type`/`UP`/`UV` flag enforcement.     |
+| `jwt-alg-none-key-confusion`         | `authn`             | CWE-347 | No             | `alg: none` rejection, RS256/ES256-to-HS256 key confusion prevention, untrusted `jwk`/`jku`/`x5u`/`kid` refusal, mandatory `exp`/`iss`/`aud`.         |
+| `bola-cross-tenant-id`               | `authz-object`      | CWE-639 | **Yes**        | Cross-tenant GET/PUT/PATCH/DELETE denial, nested parent/child tenant mismatch, body-vs-path tenant override, soft-delete oracle uniformity.           |
+| `untrusted-data-framing-escape`      | `mcp-agent-surface` | CWE-74  | No             | XML/tag delimiter breakout (`</untrusted_data>`), hidden Unicode/BiDi/Tag smuggling, indirect write-tool escalation gates, image exfil sanitization.  |
 
 ## Anti-handwaving coverage ledger rules
 

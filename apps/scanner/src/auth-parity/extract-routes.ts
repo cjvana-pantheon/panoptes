@@ -5,6 +5,7 @@
 // delimiter balancing with zero polynomial backtracking regexes.
 
 import { isStaticAnalysisRulePath, isTestOrFixturePath } from '../code/classification.js';
+import { extractPolyglotRoutes } from './extract-polyglot.js';
 
 export type RouteFramework =
   | 'hono'
@@ -14,6 +15,12 @@ export type RouteFramework =
   | 'nextjs-pages'
   | 'fastapi'
   | 'flask'
+  | 'django'
+  | 'go-chi'
+  | 'go-gin'
+  | 'go-nethttp'
+  | 'rust-axum'
+  | 'rust-actix'
   | 'supabase-edge';
 
 export type HttpMethod =
@@ -316,6 +323,40 @@ const GENERIC_ID_RESOURCE_SEGMENTS = new Set<string>([
   'reports',
   'export',
   'exports',
+  'subscription',
+  'subscriptions',
+  'file',
+  'files',
+  'asset',
+  'assets',
+  'note',
+  'notes',
+  'message',
+  'messages',
+  'ticket',
+  'tickets',
+  'task',
+  'tasks',
+  'patient',
+  'patients',
+  'record',
+  'records',
+  'payment',
+  'payments',
+  'transaction',
+  'transactions',
+  'finding',
+  'findings',
+  'scan',
+  'scans',
+  'repo',
+  'repos',
+  'repository',
+  'repositories',
+  'item',
+  'items',
+  'resource',
+  'resources',
 ]);
 
 const PUBLIC_DECORATOR_RE =
@@ -5143,6 +5184,7 @@ export function extractRoutes(
     ...resolveJsMounts(jsExtractions),
     ...extractNextJsRoutes(filtered, nextMiddlewares, fileMap, jsModuleCache),
     ...resolvePythonMounts(pyExtractions),
+    ...extractPolyglotRoutes(filtered),
     ...extractSupabaseEdgeRoutes(filtered, fileMap, publicEdgeFunctions, jsModuleCache),
   ];
 
