@@ -154,6 +154,28 @@ Built-in PostgreSQL container image reference (pinned to multi-arch digest by de
 {{- end }}
 
 {{/*
+Effective CloudNativePG (CNPG) cluster name when database.cnpg.create or database.cnpg.existingClusterName is set.
+*/}}
+{{- define "panoptes.cnpgClusterName" -}}
+{{- if .Values.database.cnpg.create -}}
+{{- default (printf "%s-pg" (include "panoptes.fullname" .)) .Values.database.cnpg.name -}}
+{{- else if .Values.database.cnpg.existingClusterName -}}
+{{- .Values.database.cnpg.existingClusterName -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+Effective CloudNativePG (CNPG) namespace (defaults to the release namespace).
+*/}}
+{{- define "panoptes.cnpgNamespace" -}}
+{{- if .Values.database.cnpg.create -}}
+{{- .Release.Namespace -}}
+{{- else if .Values.database.cnpg.existingClusterName -}}
+{{- default .Release.Namespace .Values.database.cnpg.namespace -}}
+{{- end -}}
+{{- end }}
+
+{{/*
 Fail-fast values validation run during helm lint, template, install, and upgrade.
 */}}
 {{- define "panoptes.validateValues" -}}
@@ -171,6 +193,12 @@ Fail-fast values validation run during helm lint, template, install, and upgrade
 {{- if and .Values.api.mcpPort.enabled (eq (int .Values.api.mcpPort.port) (int .Values.api.port)) -}}
 {{- fail "api.mcpPort.port must differ from api.port." -}}
 {{- end -}}
+{{- if and .Values.postgresql.enabled (or .Values.database.cnpg.create .Values.database.cnpg.existingClusterName) -}}
+{{- fail "Cannot combine built-in postgresql.enabled=true with database.cnpg.create or database.cnpg.existingClusterName. Choose one PostgreSQL deployment mode." -}}
+{{- end -}}
+{{- if and .Values.database.cnpg.create .Values.database.cnpg.existingClusterName -}}
+{{- fail "Set either database.cnpg.create=true (chart-managed CNPG Cluster) or database.cnpg.existingClusterName (existing CNPG Cluster), not both." -}}
+{{- end -}}
 {{- if .Values.postgresql.enabled -}}
 {{- if not (regexMatch "^[a-z][a-z0-9_]{0,62}$" .Values.postgresql.database) -}}
 {{- fail "postgresql.database must be 1 to 63 lowercase letters, digits, or underscores starting with a letter." -}}
@@ -178,6 +206,25 @@ Fail-fast values validation run during helm lint, template, install, and upgrade
 {{- if not (regexMatch "^[a-z][a-z0-9_]{0,62}$" .Values.postgresql.username) -}}
 {{- fail "postgresql.username must be 1 to 63 lowercase letters, digits, or underscores starting with a letter." -}}
 {{- end -}}
+{{- end -}}
+{{- if .Values.database.cnpg.create -}}
+{{- if not (regexMatch "^[a-z][a-z0-9_]{0,62}$" .Values.database.cnpg.database) -}}
+{{- fail "database.cnpg.database must be 1 to 63 lowercase letters, digits, or underscores starting with a letter." -}}
+{{- end -}}
+{{- if not (regexMatch "^[a-z][a-z0-9_]{0,62}$" .Values.database.cnpg.owner) -}}
+{{- fail "database.cnpg.owner must be 1 to 63 lowercase letters, digits, or underscores starting with a letter." -}}
+{{- end -}}
+{{- end -}}
+{{- if .Values.api.autoscaling.enabled -}}
+{{- if lt (int .Values.api.autoscaling.maxReplicas) (int .Values.api.autoscaling.minReplicas) -}}
+{{- fail "api.autoscaling.maxReplicas must be greater than or equal to api.autoscaling.minReplicas." -}}
+{{- end -}}
+{{- if and (not .Values.api.autoscaling.targetCPUUtilizationPercentage) (not .Values.api.autoscaling.targetMemoryUtilizationPercentage) -}}
+{{- fail "api.autoscaling.enabled requires at least one of targetCPUUtilizationPercentage or targetMemoryUtilizationPercentage." -}}
+{{- end -}}
+{{- end -}}
+{{- if and .Values.httpRoute.enabled (eq (len .Values.httpRoute.parentRefs) 0) -}}
+{{- fail "httpRoute.enabled requires at least one Gateway reference in httpRoute.parentRefs." -}}
 {{- end -}}
 {{- end }}
 

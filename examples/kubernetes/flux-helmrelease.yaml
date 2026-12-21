@@ -1,0 +1,79 @@
+# Flux v2 OCIRepository + HelmRelease deploying Panoptes from GHCR OCI.
+#
+# Create the panoptes-db Kubernetes Secret (or sync via External Secrets Operator)
+# in the target namespace before reconciling this manifest.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: panoptes-chart
+  namespace: flux-system
+spec:
+  interval: 15m
+  url: oci://ghcr.io/eventools-io/charts/panoptes
+  layerSelector:
+    mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
+    operation: copy
+  ref:
+    tag: 1.2.0
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: panoptes
+  namespace: flux-system
+spec:
+  interval: 10m
+  releaseName: panoptes
+  targetNamespace: panoptes
+  install:
+    createNamespace: true
+    remediation:
+      retries: 3
+  upgrade:
+    cleanupOnFail: true
+    remediation:
+      retries: 3
+      strategy: rollback
+  # Run the chart's hardened non-root /healthz helm test hook automatically after install/upgrade.
+  test:
+    enable: true
+    ignoreFailures: false
+  chartRef:
+    kind: OCIRepository
+    name: panoptes-chart
+    namespace: flux-system
+  values:
+    database:
+      existingSecret: panoptes-db
+      port: 5432
+      cnpg:
+        existingClusterName: panoptes-pg
+        namespace: database
+    config:
+      publicUrl: 'https://panoptes.example.com'
+    api:
+      replicaCount: 2
+      autoscaling:
+        enabled: true
+        minReplicas: 2
+        maxReplicas: 6
+        targetCPUUtilizationPercentage: 75
+        targetMemoryUtilizationPercentage: 80
+    ingress:
+      enabled: true
+      className: traefik
+      hosts:
+        - host: panoptes.example.com
+          paths:
+            - path: /
+              pathType: Prefix
+      tls: []
+    networkPolicy:
+      enabled: true
+      ingressControllerNamespaceSelector:
+        kubernetes.io/metadata.name: kube-system
+      enableIpv6Egress: false
+    podDisruptionBudget:
+      api:
+        enabled: true
+        minAvailable: 1

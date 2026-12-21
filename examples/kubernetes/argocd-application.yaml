@@ -1,0 +1,97 @@
+# ArgoCD Application deploying Panoptes from the published GHCR OCI Helm chart.
+#
+# Native OCI source (ArgoCD v3.1+):
+#   repoURL: oci://ghcr.io/eventools-io/charts/panoptes
+#   path: .
+#
+# For ArgoCD v2.x Helm-OCI repositories, replace repoURL/path with:
+#   repoURL: ghcr.io/eventools-io/charts
+#   chart: panoptes
+#   (and register with: argocd repo add ghcr.io/eventools-io/charts --type helm --enable-oci)
+#
+# Sync hooks:
+#   - ArgoCD maps the chart's Helm pre-install/pre-upgrade migration hook
+#     (<fullname>-migrate ServiceAccount at wave -10, job-migrate at wave -5)
+#     to PreSync waves automatically; migrate.annotations reinforces explicit
+#     ArgoCD PreSync semantics.
+#   - test.annotations turns the bundled hardened /healthz probe pod into an
+#     ArgoCD PostSync verification hook after every rollout.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: panoptes
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: oci://ghcr.io/eventools-io/charts/panoptes
+    targetRevision: 1.2.0
+    path: .
+    helm:
+      releaseName: panoptes
+      valuesObject:
+        database:
+          existingSecret: panoptes-db
+          port: 5432
+          cnpg:
+            existingClusterName: panoptes-pg
+            namespace: database
+        config:
+          publicUrl: 'https://panoptes.example.com'
+        api:
+          replicaCount: 2
+          autoscaling:
+            enabled: true
+            minReplicas: 2
+            maxReplicas: 6
+            targetCPUUtilizationPercentage: 75
+            targetMemoryUtilizationPercentage: 80
+        migrate:
+          annotations:
+            argocd.argoproj.io/hook: PreSync
+            argocd.argoproj.io/sync-wave: '-5'
+            argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded
+        test:
+          enabled: true
+          annotations:
+            argocd.argoproj.io/hook: PostSync
+            argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded
+        ingress:
+          enabled: true
+          className: traefik
+          hosts:
+            - host: panoptes.example.com
+              paths:
+                - path: /
+                  pathType: Prefix
+          tls: []
+        networkPolicy:
+          enabled: true
+          ingressControllerNamespaceSelector:
+            kubernetes.io/metadata.name: kube-system
+          enableIpv6Egress: false
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: panoptes
+  ignoreDifferences:
+    - group: apps
+      kind: Deployment
+      name: panoptes-api
+      jsonPointers:
+        - /spec/replicas
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+      - RespectIgnoreDifferences=true
+    retry:
+      limit: 3
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 2m

@@ -5,8 +5,16 @@ metadata:
   name: {{ include "panoptes.fullname" . }}-api
   labels:
     {{- include "panoptes.componentLabels" (dict "root" . "component" "api") | nindent 4 }}
+  {{- with .Values.commonAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 spec:
+  {{- if not (kindIs "invalid" .Values.podDisruptionBudget.api.maxUnavailable) }}
+  maxUnavailable: {{ .Values.podDisruptionBudget.api.maxUnavailable }}
+  {{- else }}
   minAvailable: {{ .Values.podDisruptionBudget.api.minAvailable }}
+  {{- end }}
   selector:
     matchLabels:
       {{- include "panoptes.componentSelectorLabels" (dict "root" . "component" "api") | nindent 6 }}
@@ -19,8 +27,16 @@ metadata:
   name: {{ include "panoptes.fullname" . }}-worker
   labels:
     {{- include "panoptes.componentLabels" (dict "root" . "component" "worker") | nindent 4 }}
+  {{- with .Values.commonAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 spec:
+  {{- if not (kindIs "invalid" .Values.podDisruptionBudget.worker.maxUnavailable) }}
+  maxUnavailable: {{ .Values.podDisruptionBudget.worker.maxUnavailable }}
+  {{- else }}
   minAvailable: {{ .Values.podDisruptionBudget.worker.minAvailable }}
+  {{- end }}
   selector:
     matchLabels:
       {{- include "panoptes.componentSelectorLabels" (dict "root" . "component" "worker") | nindent 6 }}
@@ -33,8 +49,16 @@ metadata:
   name: {{ include "panoptes.fullname" . }}-scanner
   labels:
     {{- include "panoptes.componentLabels" (dict "root" . "component" "scanner") | nindent 4 }}
+  {{- with .Values.commonAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 spec:
+  {{- if not (kindIs "invalid" .Values.podDisruptionBudget.scanner.maxUnavailable) }}
+  maxUnavailable: {{ .Values.podDisruptionBudget.scanner.maxUnavailable }}
+  {{- else }}
   minAvailable: {{ .Values.podDisruptionBudget.scanner.minAvailable }}
+  {{- end }}
   selector:
     matchLabels:
       {{- include "panoptes.componentSelectorLabels" (dict "root" . "component" "scanner") | nindent 6 }}

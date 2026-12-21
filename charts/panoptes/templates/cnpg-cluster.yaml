@@ -1,0 +1,40 @@
+{{- if .Values.database.cnpg.create }}
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: {{ include "panoptes.cnpgClusterName" . }}
+  labels:
+    {{- include "panoptes.componentLabels" (dict "root" . "component" "postgresql-cnpg") | nindent 4 }}
+  {{- with .Values.commonAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  instances: {{ .Values.database.cnpg.instances }}
+  imageName: {{ .Values.database.cnpg.imageName | quote }}
+  enableSuperuserAccess: {{ .Values.database.cnpg.enableSuperuserAccess }}
+  bootstrap:
+    initdb:
+      database: {{ .Values.database.cnpg.database | quote }}
+      owner: {{ .Values.database.cnpg.owner | quote }}
+  storage:
+    size: {{ .Values.database.cnpg.storage.size | quote }}
+    {{- if .Values.database.cnpg.storage.storageClass }}
+    storageClass: {{ .Values.database.cnpg.storage.storageClass | quote }}
+    {{- end }}
+  {{- with .Values.database.cnpg.resources }}
+  resources:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- if .Values.database.cnpg.monitoring.enablePodMonitor }}
+  monitoring:
+    enablePodMonitor: true
+  {{- end }}
+  {{- with .Values.database.cnpg.backup }}
+  backup:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with .Values.database.cnpg.extraSpec }}
+  {{- toYaml . | nindent 2 }}
+  {{- end }}
+{{- end }}

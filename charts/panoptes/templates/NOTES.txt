@@ -1,11 +1,21 @@
 Panoptes {{ .Chart.AppVersion }} has been deployed into namespace "{{ .Release.Namespace }}".
 
 1. Database credentials expected by this release:
+{{- $cnpgCluster := include "panoptes.cnpgClusterName" . }}
+{{- $cnpgNs := include "panoptes.cnpgNamespace" . }}
 {{- if .Values.postgresql.enabled }}
    Built-in PostgreSQL 17 StatefulSet enabled ({{ include "panoptes.fullname" . }}-postgresql:5432/{{ .Values.postgresql.database }}).
    Expected Secret: "{{ include "panoptes.postgresqlSecretName" . }}"
    Required keys:   {{ .Values.postgresql.postgresPasswordKey }}, {{ .Values.postgresql.appDbPasswordKey }}
    Passwords must use URL-safe characters [a-zA-Z0-9._~-] (16-128 chars, e.g. openssl rand -hex 24).
+{{- else if $cnpgCluster }}
+   CloudNativePG (CNPG) cluster "{{ $cnpgCluster }}" in namespace "{{ $cnpgNs }}" configured.
+   Internal read-write DNS: {{ $cnpgCluster }}-rw.{{ $cnpgNs }}.svc.cluster.local:{{ .Values.database.port }}
+   (Always point DATABASE_URL and PANOPTES_APP_DATABASE_URL at the internal -rw Service DNS,
+    using "{{ $cnpgCluster }}-superuser" for DATABASE_URL so migrations have CREATEROLE.)
+   NetworkPolicy TCP {{ .Values.database.port }} egress is automatically wired to cnpg.io/cluster={{ $cnpgCluster }} in namespace {{ $cnpgNs }}.
+   Expected Secret: "{{ include "panoptes.databaseSecretName" . }}"
+   Required keys:   {{ .Values.database.ownerDatabaseUrlKey }}, {{ .Values.database.appDbPasswordKey }}, {{ .Values.database.appDatabaseUrlKey }}
 {{- else }}
    External PostgreSQL 17 configured (port {{ .Values.database.port }}).
    Expected Secret: "{{ include "panoptes.databaseSecretName" . }}"
@@ -16,15 +26,27 @@ Panoptes {{ .Chart.AppVersion }} has been deployed into namespace "{{ .Release.N
 {{- if .Values.postgresql.enabled }}
 
    kubectl -n {{ .Release.Namespace }} rollout status statefulset/{{ include "panoptes.fullname" . }}-postgresql
+{{- else if .Values.database.cnpg.create }}
+
+   kubectl -n {{ .Release.Namespace }} get cluster/{{ $cnpgCluster }}
 {{- end }}
    kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ include "panoptes.fullname" . }}-api
    kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ include "panoptes.fullname" . }}-worker
 {{- if .Values.scanner.enabled }}
    kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ include "panoptes.fullname" . }}-scanner
 {{- end }}
+{{- if .Values.api.autoscaling.enabled }}
+   kubectl -n {{ .Release.Namespace }} get hpa/{{ include "panoptes.fullname" . }}-api
+{{- end }}
 
 3. Verify API health (/healthz):
-   Note: /healthz requires a loopback Host header and zero proxy-forwarded headers, so check it over port-forward:
+{{- if .Values.test.enabled }}
+   Run the bundled hardened Helm smoke test (verifies /healthz returns HTTP 200 in-cluster):
+
+   helm test {{ .Release.Name }} -n {{ .Release.Namespace }}
+{{- end }}
+
+   Note: /healthz requires a loopback Host header and zero proxy-forwarded headers, so to probe manually use port-forward:
 
    kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "panoptes.fullname" . }} 58080:{{ .Values.service.port }}
    curl -fsSL -H "Host: 127.0.0.1:58080" http://127.0.0.1:58080/healthz
@@ -35,18 +57,27 @@ Panoptes {{ .Chart.AppVersion }} has been deployed into namespace "{{ .Release.N
    https://{{ .host }}/
 {{- end }}
 {{- end }}
+{{- if .Values.httpRoute.enabled }}
+
+   Web console Gateway API HTTPRoute hostname(s):
+{{- range .Values.httpRoute.hostnames }}
+   https://{{ . }}/
+{{- end }}
+{{- end }}
 
 4. Create your first administrator account (reads password from stdin, never argv):
 
    printf '%s\n' 'REPLACE_WITH_STRONG_PASSWORD' | kubectl -n {{ .Release.Namespace }} exec -i deploy/{{ include "panoptes.fullname" . }}-api -- node /opt/desk/api/bin/admin-create.js --email admin@example.com --name "Platform Admin" --password-stdin
+{{- $step := 5 }}
 {{- if or .Values.service.mcp.enabled .Values.api.mcpPort.enabled }}
 
-5. Cluster-internal bearer API and Streamable HTTP MCP Service:
+{{ $step }}. Cluster-internal bearer API and Streamable HTTP MCP Service:
 
    http://{{ include "panoptes.fullname" . }}-mcp.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.mcp.port }}/mcp
+{{- $step = add $step 1 }}
 {{- end }}
 
-6. Security and egress posture reminder:
+{{ $step }}. Security and egress posture reminder:
    - All Panoptes workloads run as non-root UID 1000 with readOnlyRootFilesystem, seccomp RuntimeDefault,
      capabilities dropped (ALL), and automountServiceAccountToken disabled.
    - All scanner engines, cloud collectors, and optional LLM providers start off by default.

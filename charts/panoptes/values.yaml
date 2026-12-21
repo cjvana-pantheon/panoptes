@@ -106,6 +106,38 @@ database:
   scannerDatabaseUrlKey: PANOPTES_SCANNER_DATABASE_URL
   includeScannerCredentials: false
   port: 5432
+  # Optional CloudNativePG (CNPG) integration (ignored when postgresql.enabled is true).
+  # Reference an existing CNPG Cluster via existingClusterName (+ optional namespace) to
+  # automatically emit a podSelector (cnpg.io/cluster: <name>) + namespaceSelector TCP 5432
+  # egress rule in NetworkPolicy, or set create: true to render a managed CNPG Cluster.
+  cnpg:
+    # Existing CNPG Cluster name for automatic NetworkPolicy egress and NOTES.txt DNS guidance.
+    existingClusterName: ''
+    # Namespace of the existing CNPG Cluster (defaults to the release namespace when empty).
+    namespace: ''
+    # Render a chart-managed postgresql.cnpg.io/v1 Cluster manifest.
+    create: false
+    # Optional name override for the chart-managed CNPG Cluster (defaults to <fullname>-pg).
+    name: ''
+    instances: 1
+    imageName: 'ghcr.io/cloudnative-pg/postgresql:17'
+    database: panoptes
+    owner: panoptes
+    enableSuperuserAccess: true
+    storage:
+      size: 20Gi
+      storageClass: ''
+    resources:
+      requests:
+        cpu: 250m
+        memory: 512Mi
+      limits:
+        cpu: '2'
+        memory: 2Gi
+    monitoring:
+      enablePodMonitor: false
+    backup: {}
+    extraSpec: {}
 
 # Optional ExternalSecrets-compatible mounted secret references (read-only files, mode 0440).
 secrets:
@@ -209,6 +241,15 @@ config:
 
 api:
   replicaCount: 2
+  # Opt-in autoscaling/v2 HorizontalPodAutoscaler for the API Deployment.
+  # When enabled, spec.replicas is omitted from deployment-api so GitOps/Helm will not fight the HPA.
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 75
+    targetMemoryUtilizationPercentage: 80
+    behavior: {}
   port: 58080
   # Optional separate cluster-internal bearer/MCP listener port (active when any access/OIDC mode is enabled).
   mcpPort:
@@ -361,6 +402,8 @@ migrate:
   ttlSecondsAfterFinished: 600
   hookWeight: '-5'
   hookDeletePolicy: before-hook-creation,hook-succeeded
+  # Optional extra annotations on the migration Job (for example ArgoCD PreSync sync hooks).
+  annotations: {}
   # Optional seconds to retry transient DB startup/connection errors (0-300; overridden by postgresql.migrateWaitSeconds when built-in Postgres is enabled).
   waitSeconds: 0
   tmpSizeLimit: 16Mi
@@ -402,6 +445,43 @@ ingress:
   #     hosts:
   #       - panoptes.example.com
 
+# Optional Kubernetes Gateway API HTTPRoute (gateway.networking.k8s.io/v1).
+# Alternative to Ingress for Envoy Gateway, Cilium Gateway, Traefik v3 Gateway API, or Istio.
+httpRoute:
+  enabled: false
+  annotations: {}
+  parentRefs: []
+  # Example parentRefs referencing a cluster Gateway:
+  # parentRefs:
+  #   - name: eg-gateway
+  #     namespace: envoy-gateway-system
+  #     sectionName: https
+  hostnames:
+    - panoptes.example.com
+  # Optional custom Gateway API rules. When empty, defaults to a PathPrefix "/" rule
+  # forwarding to the release API Service on service.port.
+  rules: []
+
+# Optional Prometheus Operator ServiceMonitor (monitoring.coreos.com/v1) targeting the API Service.
+metrics:
+  serviceMonitor:
+    enabled: false
+    # Optional namespace override (defaults to the release namespace when empty).
+    namespace: ''
+    path: /metrics
+    port: http
+    scheme: http
+    interval: 30s
+    scrapeTimeout: 10s
+    honorLabels: false
+    additionalLabels: {}
+    annotations: {}
+    # Optional namespace selector for Prometheus pods allowed to reach api.port through NetworkPolicy.
+    prometheusNamespaceSelector: {}
+    relabelings: []
+    metricRelabelings: []
+    tlsConfig: {}
+
 # Hardened default-deny ingress and egress NetworkPolicies.
 networkPolicy:
   enabled: true
@@ -442,3 +522,19 @@ podDisruptionBudget:
   scanner:
     enabled: false
     minAvailable: 1
+
+# Helm test hook (helm test <release>) running a hardened non-root /healthz probe pod.
+test:
+  enabled: true
+  hookDeletePolicy: before-hook-creation,hook-succeeded
+  activeDeadlineSeconds: 60
+  # Optional extra annotations on the test pod (for example ArgoCD PostSync hooks).
+  annotations: {}
+  tmpSizeLimit: 16Mi
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
