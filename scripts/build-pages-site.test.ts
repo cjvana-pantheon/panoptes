@@ -1,6 +1,6 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { describe, expect, it } from 'vitest';
@@ -53,13 +53,50 @@ function assertNoInlineScripts(html: string, pageName: string): void {
   }
 }
 
-function assertNoBrokenInternalLinks(tmpOut: string, relPage: string, html: string): void {
+function walkMarkdownDocs(dir: string, rootDir: string): string[] {
+  const entries = readdirSync(join(rootDir, dir), { withFileTypes: true }).sort((a, b) =>
+    a.name.localeCompare(b.name)
+  );
+  const found: string[] = [];
+  for (const entry of entries) {
+    const rel = `${dir}/${entry.name}`;
+    if (entry.isDirectory()) {
+      found.push(...walkMarkdownDocs(rel, rootDir));
+    } else if (entry.isFile() && entry.name.endsWith('.md')) {
+      found.push(rel);
+    }
+  }
+  return found;
+}
+
+function extractElementIds(html: string): Set<string> {
+  const ids = new Set<string>();
+  for (const [, rawId] of html.matchAll(/\bid="([^"]+)"/g)) {
+    if (rawId) ids.add(rawId);
+  }
+  return ids;
+}
+
+function assertNoBrokenInternalLinks(
+  tmpOut: string,
+  relPage: string,
+  html: string,
+  idCache: Map<string, Set<string>>
+): void {
   const pageDir = dirname(join(tmpOut, relPage));
+  const getIds = (targetRel: string): Set<string> => {
+    let ids = idCache.get(targetRel);
+    if (!ids) {
+      ids = extractElementIds(readFileSync(join(tmpOut, targetRel), 'utf8'));
+      idCache.set(targetRel, ids);
+    }
+    return ids;
+  };
   for (const [, attr, rawUrl] of html.matchAll(/\b(href|src)="([^"]+)"/g)) {
     const url = (rawUrl ?? '').trim();
     if (
       !url ||
-      url.startsWith('#') ||
+      url === '#' ||
       url.startsWith('https://') ||
       url.startsWith('http://') ||
       url.startsWith('mailto:') ||
@@ -67,7 +104,17 @@ function assertNoBrokenInternalLinks(tmpOut: string, relPage: string, html: stri
     ) {
       continue;
     }
-    const [pathPart] = url.split('#');
+    if (url.startsWith('#')) {
+      const fragment = decodeURIComponent(url.slice(1));
+      if (fragment) {
+        expect(
+          getIds(relPage).has(fragment),
+          `${relPage} broken same-page anchor ${attr}="${url}"`
+        ).toBe(true);
+      }
+      continue;
+    }
+    const [pathPart, fragmentPart] = url.split('#');
     if (!pathPart) continue;
     const resolved = resolve(pageDir, decodeURIComponent(pathPart));
     expect(
@@ -75,6 +122,14 @@ function assertNoBrokenInternalLinks(tmpOut: string, relPage: string, html: stri
       `${relPage} ${attr}="${url}" escapes output directory`
     ).toBe(true);
     expect(existsSync(resolved), `${relPage} broken local ${attr}="${url}"`).toBe(true);
+    if (fragmentPart && resolved.endsWith('.html')) {
+      const targetRel = relative(tmpOut, resolved).replaceAll('\\', '/');
+      const fragment = decodeURIComponent(fragmentPart);
+      expect(
+        getIds(targetRel).has(fragment),
+        `${relPage} broken local anchor ${attr}="${url}" (missing #${fragment} in ${targetRel})`
+      ).toBe(true);
+    }
   }
 }
 
@@ -229,7 +284,7 @@ describe('Panoptes GitHub Pages documentation portal builder', () => {
         }
       }
 
-      // Check landing page.
+      // Check landing page, featured MCP setup guide, and flagship guide links.
       const indexHtml = readFileSync(join(tmpOut, 'index.html'), 'utf8');
       expect(indexHtml).toContain('panoptes-wordmark.svg');
       expect(indexHtml).toContain('panoptes-wordmark-light.svg');
@@ -240,14 +295,34 @@ describe('Panoptes GitHub Pages documentation portal builder', () => {
       expect(indexHtml).toContain('brand.html');
       expect(indexHtml).toContain('design.html');
       expect(indexHtml).toContain('panoptes.tokens.json');
+      expect(indexHtml).toContain('docs/mcp.html');
       expect(indexHtml).toContain('docs/kubernetes.html');
       expect(indexHtml).toContain('docs/github-action.html');
       expect(indexHtml).toContain('docs/api.html');
+
+      // Check featured MCP setup guide page and search indexing.
+      const mcpGuideHtml = readFileSync(join(tmpOut, 'docs/mcp.html'), 'utf8');
+      expect(mcpGuideHtml).toContain('Panoptes MCP server and AI client setup');
+      expect(mcpGuideHtml).toContain('PANOPTES_PUBLIC_MCP_ENABLED');
+      expect(mcpGuideHtml).toContain('MCP-Protocol-Version: 2025-11-25');
+      expect(mcpGuideHtml).toContain('126 read-only tools');
+      expect(mcpGuideHtml).toContain('workflow_exceptions_list');
+      expect(mcpGuideHtml).toContain('vex_list');
+      expect(mcpGuideHtml).toContain('vex_for_finding');
+      expect(
+        searchIndex.items.some((item) => item.kind === 'guide' && item.href === 'docs/mcp.html')
+      ).toBe(true);
+      expect(
+        searchIndex.items.some(
+          (item) => item.kind === 'section' && item.href.startsWith('docs/mcp.html#')
+        )
+      ).toBe(true);
 
       // Check interactive API & MCP explorer page.
       const explorerHtml = readFileSync(join(tmpOut, 'api-explorer.html'), 'utf8');
       expect(explorerHtml).toContain('Interactive API and MCP Explorer');
       expect(explorerHtml).toContain('href="./openapi.json"');
+      expect(explorerHtml).toContain('href="./docs/mcp.html"');
       expect(explorerHtml).toContain('src="./assets/api-explorer.js"');
       expect(explorerHtml).toContain('id="explorer-search"');
       expect(explorerHtml).toContain('id="explorer-tag"');
@@ -257,9 +332,13 @@ describe('Panoptes GitHub Pages documentation portal builder', () => {
 
       // Check flagship guides & overview image preservation.
       const expectedFlagshipGuides = [
+        'docs/mcp.html',
         'docs/access-gateways.html',
+        'docs/oidc-sso.html',
         'docs/api.html',
         'docs/cli.html',
+        'docs/remediation-recipes.html',
+        'docs/trust-center.html',
         'docs/security-dogfooding.html',
         'docs/agent-supply-chain-scanner.html',
         'docs/intent-drift-scanner.html',
@@ -272,6 +351,80 @@ describe('Panoptes GitHub Pages documentation portal builder', () => {
         expect(result.pages, `result.pages includes ${guidePath}`).toContain(guidePath);
         expect(existsSync(join(tmpOut, guidePath)), guidePath).toBe(true);
       }
+
+      // Permanent drift-prevention check: EVERY docs/*.md and docs/agents/*.md guide
+      // (other than BRAND_GUIDE.md and DESIGN_GUIDE.md which ship as brand.html / design.html)
+      // MUST be published on the Docs Site, linked from index.html, and indexed in search-index.json.
+      const embeddedHandbookSources = new Set(['docs/BRAND_GUIDE.md', 'docs/DESIGN_GUIDE.md']);
+      const allRepoDocSources = walkMarkdownDocs('docs', root).filter(
+        (docPath) => !embeddedHandbookSources.has(docPath)
+      );
+      const guideBySource = new Map(PORTAL_GUIDES.map((guide) => [guide.source, guide]));
+      expect(guideBySource.size, 'no duplicate source entries in PORTAL_GUIDES').toBe(
+        PORTAL_GUIDES.length
+      );
+      expect(
+        new Set(PORTAL_GUIDES.map((guide) => guide.output)).size,
+        'no duplicate output entries in PORTAL_GUIDES'
+      ).toBe(PORTAL_GUIDES.length);
+      const missingFromPortal = allRepoDocSources.filter((src) => !guideBySource.has(src));
+      expect(missingFromPortal, 'every docs/**/*.md guide must be listed in PORTAL_GUIDES').toEqual(
+        []
+      );
+      for (const src of allRepoDocSources) {
+        const guide = guideBySource.get(src)!;
+        expect(existsSync(join(tmpOut, guide.output)), `missing HTML for ${src}`).toBe(true);
+        expect(indexHtml, `index.html missing link for ${src}`).toContain(`href="${guide.output}"`);
+        expect(
+          searchIndex.items.some((item) => item.kind === 'guide' && item.href === guide.output),
+          `search-index.json missing guide entry for ${src}`
+        ).toBe(true);
+      }
+
+      // Keep scanner, provider, workflow, OIDC, VEX, PR gate, and Compose summaries accurate.
+      expect(
+        PORTAL_GUIDES.find((guide) => guide.source === 'docs/auth-parity-scanner.md')?.summary
+      ).toContain('14 frameworks');
+      expect(
+        PORTAL_GUIDES.find((guide) => guide.source === 'docs/agent-supply-chain-scanner.md')
+          ?.summary
+      ).toContain('27 deterministic rules');
+      expect(PORTAL_GUIDES.find((guide) => guide.source === 'docs/models.md')?.summary).toContain(
+        'llama.cpp'
+      );
+      expect(PORTAL_GUIDES.find((guide) => guide.source === 'docs/workflow.md')?.summary).toContain(
+        'Risk Exception Register'
+      );
+      expect(PORTAL_GUIDES.find((guide) => guide.source === 'docs/scanning.md')?.summary).toContain(
+        'static package reachability'
+      );
+      expect(PORTAL_GUIDES.find((guide) => guide.source === 'docs/cli.md')?.summary).toContain(
+        'vex import'
+      );
+      expect(PORTAL_GUIDES.find((guide) => guide.source === 'docs/cli.md')?.summary).toContain(
+        'pr-markdown'
+      );
+      expect(
+        PORTAL_GUIDES.find((guide) => guide.source === 'docs/github-action.md')?.summary
+      ).toContain('sticky PR comments');
+      expect(PORTAL_GUIDES.find((guide) => guide.source === 'docs/oidc-sso.md')?.summary).toContain(
+        'existing_accounts'
+      );
+      expect(PORTAL_GUIDES.find((guide) => guide.source === 'docs/oidc-sso.md')?.summary).toContain(
+        'idp_groups'
+      );
+      expect(PORTAL_GUIDES.find((guide) => guide.source === 'docs/setup.md')?.summary).toContain(
+        'compose.db-loopback.yaml'
+      );
+      expect(
+        PORTAL_GUIDES.find((guide) => guide.source === 'docs/kubernetes.md')?.summary
+      ).toContain('config.publicMcp.enabled');
+      expect(
+        PORTAL_GUIDES.find((guide) => guide.source === 'docs/report-intake.md')?.summary
+      ).toContain('OpenVEX v0.2.0');
+      expect(indexHtml).toContain('OpenVEX + CycloneDX VEX');
+      expect(indexHtml).toContain('Static Reachability');
+      expect(indexHtml).toContain('Risk Exception Register');
 
       const apiGuideHtml = readFileSync(join(tmpOut, 'docs/api.html'), 'utf8');
       expect(apiGuideHtml).toContain('href="../openapi.json"');
@@ -294,7 +447,8 @@ describe('Panoptes GitHub Pages documentation portal builder', () => {
       expect(overviewHtml).not.toContain('<source');
       expect(overviewHtml).toContain('<div class="table-wrap"><table>');
 
-      // Verify EVERY portal HTML page obeys strict CSP, accessibility controls, zero inline JS, and zero broken links.
+      // Verify EVERY portal HTML page obeys strict CSP, accessibility controls, zero inline JS, and zero broken links/anchors.
+      const idCache = new Map<string, Set<string>>();
       const allPortalHtmlPages = [
         'index.html',
         'api-explorer.html',
@@ -305,16 +459,19 @@ describe('Panoptes GitHub Pages documentation portal builder', () => {
         expect(existsSync(htmlPath), relPage).toBe(true);
         const html = readFileSync(htmlPath, 'utf8');
         expect(html, `${relPage} has an <h1>`).toMatch(/<h1\b/i);
-        expect(html, `${relPage} strict CSP`).toContain("script-src 'self'");
-        expect(html, `${relPage} no unsafe-inline`).not.toContain('unsafe-inline');
-        expect(html, `${relPage} no unsafe-eval`).not.toContain('unsafe-eval');
+        const cspMatch = /<meta\s+http-equiv="Content-Security-Policy"\s+content="([^"]+)"/i.exec(
+          html
+        );
+        expect(cspMatch?.[1], `${relPage} strict CSP`).toContain("script-src 'self'");
+        expect(cspMatch?.[1], `${relPage} CSP no unsafe-inline`).not.toContain('unsafe-inline');
+        expect(cspMatch?.[1], `${relPage} CSP no unsafe-eval`).not.toContain('unsafe-eval');
         expect(html, `${relPage} no inline event handlers`).not.toMatch(/\son[a-z]+=/i);
         expect(html, `${relPage} search dialog`).toContain('id="portal-search-dialog"');
         expect(html, `${relPage} search trigger`).toContain('data-search-open');
         expect(html, `${relPage} theme switcher`).toContain('data-theme-toggle');
         expect(html, `${relPage} polite live region`).toContain('id="portal-live-region"');
         assertNoInlineScripts(html, relPage);
-        assertNoBrokenInternalLinks(tmpOut, relPage, html);
+        assertNoBrokenInternalLinks(tmpOut, relPage, html, idCache);
         expect(html.toLowerCase(), relPage).not.toContain('even' + 'tools.io');
       }
     } finally {

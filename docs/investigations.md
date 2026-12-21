@@ -39,7 +39,7 @@ The desk prepares a snapshot of one case. It uses activity linked through that c
 
 The desk uses numbers within the snapshot to connect records. It leaves out database IDs, raw event payloads, network address fields, authentication fields, unrelated cases and earlier model drafts. It filters text for recognized secrets and sign-in links. It can replace text with `[redacted]`, omit a label or shorten an excerpt. Missing records, unsupported actions and sampling can also limit the assessment.
 
-**Redaction can miss private details.** Keep credentials, access links, raw logs and unnecessary personal information out of free text. If the remaining context is unsuitable for an external provider, use local Ollama for zero egress or leave drafts paused and review the case manually. For a team-wide stop, disable server model use in **Settings -> Models & budget** and make sure every connected operator pauses personal drafts.
+**Redaction can miss private details.** Keep credentials, access links, raw logs and unnecessary personal information out of free text. If the remaining context is unsuitable for an external provider, use local Ollama or local llama.cpp for zero egress or leave drafts paused and review the case manually. For a team-wide stop, disable server model use in **Settings -> Models & budget** and make sure every connected operator pauses personal drafts.
 
 ## Choose your AI drafting provider
 

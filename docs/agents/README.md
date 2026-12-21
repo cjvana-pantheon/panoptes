@@ -1,6 +1,6 @@
 # Panoptes agent engineering handbook
 
-This directory is the deep engineering reference for coding agents and human contributors working on **Panoptes** (`github.com/eventools-io/panoptes`). Pair it with the root contract in [AGENTS.md](../../AGENTS.md), the concise entry point in [CLAUDE.md](../../CLAUDE.md), the runtime API/MCP guide in [docs/agents.md](../agents.md), and the operator handbook in [docs/README.md](../README.md).
+This directory is the deep engineering reference for coding agents and human contributors working on **Panoptes** (`github.com/eventools-io/panoptes`). Pair it with the root contract in [AGENTS.md](../../AGENTS.md), the concise entry point in [CLAUDE.md](../../CLAUDE.md), the [MCP setup guide](../mcp.md), the runtime API/MCP guide in [docs/agents.md](../agents.md), and the operator handbook in [docs/README.md](../README.md).
 
 ## Mandatory governance rules
 

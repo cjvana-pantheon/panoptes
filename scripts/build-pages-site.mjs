@@ -16,6 +16,7 @@ const REPO_WEB_BASE = 'https://github.com/eventools-io/panoptes/blob/main/';
 const REPO_URL = 'https://github.com/eventools-io/panoptes';
 
 export const PORTAL_GUIDES = [
+  // Start here and deployment
   {
     source: 'README.md',
     output: 'overview.html',
@@ -40,7 +41,16 @@ export const PORTAL_GUIDES = [
     section: 'Deployment',
     group: 'Start here and deployment',
     summary:
-      'Install, configure PostgreSQL 17, create the first administrator, and upgrade safely.',
+      'Install with internal-only Compose PostgreSQL 17 (opt-in compose.db-loopback.yaml), container-first admin bootstrap, and safe upgrades.',
+  },
+  {
+    source: 'docs/configuration.md',
+    output: 'docs/configuration.html',
+    title: 'Configuration reference',
+    section: 'Deployment',
+    group: 'Start here and deployment',
+    summary:
+      'Environment variables, secret file paths, listener separation, opt-in public /mcp, OIDC trust modes, Compose overlays, and scanner toggles.',
   },
   {
     source: 'docs/access-gateways.md',
@@ -49,7 +59,34 @@ export const PORTAL_GUIDES = [
     section: 'Deployment',
     group: 'Start here and deployment',
     summary:
-      'Configure Localhost, Tailscale Serve, Cloudflare Access, reverse proxies, OIDC SSO, Gateway JWT, or VPN/LAN.',
+      'Configure Localhost, Tailscale Serve, Cloudflare Access, reverse proxies (including Pangolin), OIDC SSO, Gateway JWT, or VPN/LAN.',
+  },
+  {
+    source: 'docs/oidc-sso.md',
+    output: 'docs/oidc-sso.html',
+    title: 'OIDC single sign-on (SSO)',
+    section: 'Deployment',
+    group: 'Start here and deployment',
+    summary:
+      'OIDC PKCE S256 and JWKS with configurable trust modes (allowlist, existing_accounts, idp_groups, issuer), allowed_groups, Authentik mapping, and live UI setup.',
+  },
+  {
+    source: 'docs/shared-access.md',
+    output: 'docs/shared-access.html',
+    title: 'Shared desk access',
+    section: 'Deployment',
+    group: 'Start here and deployment',
+    summary:
+      'Operate a shared team desk behind an external access gateway, verify accounts, and recover access.',
+  },
+  {
+    source: 'docs/access.md',
+    output: 'docs/access.html',
+    title: 'Access and permissions',
+    section: 'Deployment',
+    group: 'Start here and deployment',
+    summary:
+      'Manage team roles, local passwords and passkeys, expiring API tokens, revocation, and keyboard recovery.',
   },
   {
     source: 'docs/kubernetes.md',
@@ -58,7 +95,7 @@ export const PORTAL_GUIDES = [
     section: 'Deployment',
     group: 'Start here and deployment',
     summary:
-      'Deploy hardened non-root workloads with pre-upgrade migrations, ExternalSecrets, and NetworkPolicies.',
+      'Deploy hardened non-root workloads with CloudNativePG, ExternalSecrets, opt-in public /mcp (config.publicMcp.enabled + MCP Ingress), and NetworkPolicies.',
   },
   {
     source: 'docs/auto-updates.md',
@@ -69,6 +106,100 @@ export const PORTAL_GUIDES = [
     summary:
       'Signed container updates with pre-upgrade backups, /healthz gating, and automatic rollback.',
   },
+
+  // API, MCP, and AI agents
+  {
+    source: 'docs/mcp.md',
+    output: 'docs/mcp.html',
+    title: 'MCP server and AI client setup',
+    section: 'API and MCP',
+    group: 'API, MCP, and AI agents',
+    summary:
+      'Stateless Streamable HTTP POST /mcp setup: OS secret stores, 5 topologies including opt-in PANOPTES_PUBLIC_MCP_ENABLED HTTPS, client snippets, and read-only probes.',
+  },
+  {
+    source: 'docs/api.md',
+    output: 'docs/api.html',
+    title: 'API access and permissions',
+    section: 'API and MCP',
+    group: 'API, MCP, and AI agents',
+    summary:
+      'Bearer and cookie authentication, REST capability requests, OpenAPI 3.1 contract, and listener separation.',
+  },
+  {
+    source: 'docs/agents.md',
+    output: 'docs/agents.html',
+    title: 'Agent operating guide',
+    section: 'AI agents',
+    group: 'API, MCP, and AI agents',
+    summary:
+      'Runtime workflows for autonomous agents: urgent ticket review, token scoping, readback verification, and human approval boundaries.',
+  },
+  {
+    source: 'docs/operations.md',
+    output: 'docs/operations.html',
+    title: 'Capability operations reference',
+    section: 'API and MCP',
+    group: 'API, MCP, and AI agents',
+    summary:
+      'Generated reference for REST and Streamable HTTP MCP scopes, access rules, and audit behavior.',
+  },
+  {
+    source: 'docs/cli.md',
+    output: 'docs/cli.html',
+    title: 'Operator CLI (panoptes)',
+    section: 'Operations',
+    group: 'API, MCP, and AI agents',
+    summary:
+      'Unified panoptes doctor, status, mcp test/config, PR diff scans (--diff/--staged, pr-markdown), vex import/list, and offline fix-preview.',
+  },
+  {
+    source: 'docs/models.md',
+    output: 'docs/models.html',
+    title: 'Model providers and spend caps',
+    section: 'AI drafting',
+    group: 'API, MCP, and AI agents',
+    summary:
+      'Optional 6-provider multi-LLM configuration (OpenRouter, Anthropic, OpenAI, Gemini, Ollama, llama.cpp) with AES-256-GCM vault, ZDR guards, and hard spend caps.',
+  },
+  {
+    source: 'docs/investigations.md',
+    output: 'docs/investigations.html',
+    title: 'AI case investigations',
+    section: 'AI drafting',
+    group: 'API, MCP, and AI agents',
+    summary:
+      'Draft case assessments with server or workstation providers, inspect queue progress, and keep reviewers in charge of conclusions.',
+  },
+  {
+    source: 'docs/deep-audit.md',
+    output: 'docs/deep-audit.html',
+    title: 'Deep security audit',
+    section: 'AI drafting',
+    group: 'API, MCP, and AI agents',
+    summary:
+      'Opt-in, spend-capped, source-redacted code and PR diff reviews with draft-only human review.',
+  },
+  {
+    source: 'docs/event-questions.md',
+    output: 'docs/event-questions.html',
+    title: 'Plain-language event questions',
+    section: 'AI drafting',
+    group: 'API, MCP, and AI agents',
+    summary:
+      'Translate natural-language questions into explicit, reviewable event filters with deterministic keyword fallback.',
+  },
+
+  // Defensive scanners and dogfooding
+  {
+    source: 'docs/scanning.md',
+    output: 'docs/scanning.html',
+    title: 'Repository scanning',
+    section: 'Defensive scanners',
+    group: 'Defensive scanners and dogfooding',
+    summary:
+      'Optional read-only multi-engine scanner with zero-LLM static package reachability (JS/TS, Python, Go, Rust), code, secrets, SBOMs, IaC, cloud posture, and pull requests.',
+  },
   {
     source: 'docs/auth-parity-scanner.md',
     output: 'docs/auth-parity-scanner.html',
@@ -76,7 +207,7 @@ export const PORTAL_GUIDES = [
     section: 'Defensive scanners',
     group: 'Defensive scanners and dogfooding',
     summary:
-      'Cross-layer route matrix across 6 frameworks, Supabase Edge verify_jwt, and 5 proxies catching auth outliers and BOLA.',
+      'Cross-layer route matrix across 14 frameworks (JS/TS, Python, Go, Rust, Supabase Edge) and 5 proxies catching auth outliers and BOLA.',
   },
   {
     source: 'docs/attack-path-delta-scanner.md',
@@ -112,7 +243,7 @@ export const PORTAL_GUIDES = [
     section: 'Defensive scanners',
     group: 'Defensive scanners and dogfooding',
     summary:
-      '25 deterministic rules for Unicode Tag smuggling, BiDi overrides, prompt smuggling, MCP rug-pull lockfiles, and IDE hooks.',
+      '27 deterministic rules for Unicode Tag smuggling, BiDi overrides, prompt smuggling, MCP rug-pull lockfiles, and IDE hooks.',
   },
   {
     source: 'docs/security-dogfooding.md',
@@ -124,63 +255,361 @@ export const PORTAL_GUIDES = [
       '12 static surface kinds, risk-ordered review plans, dual-principal authz sign-off, and Not Checked coverage ledgers.',
   },
   {
-    source: 'docs/cli.md',
-    output: 'docs/cli.html',
-    title: 'Operator CLI (panoptes)',
-    section: 'Operations',
-    group: 'CLI, CI, and engineering',
+    source: 'docs/remediation-recipes.md',
+    output: 'docs/remediation-recipes.html',
+    title: 'Deterministic remediation recipes',
+    section: 'Defensive workflows',
+    group: 'Defensive scanners and dogfooding',
     summary:
-      'Unified panoptes doctor diagnostics, live status checks, redacted MCP client configs, and argv-safe operator commands.',
-  },
-  {
-    source: 'docs/api.md',
-    output: 'docs/api.html',
-    title: 'API access and MCP',
-    section: 'API and MCP',
-    group: 'CLI, CI, and engineering',
-    summary:
-      'Bearer and cookie authentication, REST capability requests, OpenAPI 3.1 contract, and Streamable HTTP MCP onboarding.',
+      'Offline, zero-LLM remediation playbooks, shared-fix batches, and sanitized patch previews via panoptes fix-preview.',
   },
   {
     source: 'docs/github-action.md',
     output: 'docs/github-action.html',
     title: 'GitHub Action and SARIF gate',
     section: 'CI and automation',
-    group: 'CLI, CI, and engineering',
+    group: 'Defensive scanners and dogfooding',
     summary:
-      'Run multi-engine scans in CI, redact secrets into SARIF 2.1.0, and gate pull requests.',
+      'Run multi-engine scans in CI with diff-base scoping, redacted SARIF 2.1.0, deterministic fix hints, and opt-in sticky PR comments.',
   },
   {
-    source: 'docs/operations.md',
-    output: 'docs/operations.html',
-    title: 'Capability operations reference',
+    source: 'docs/runners.md',
+    output: 'docs/runners.html',
+    title: 'Self-hosted Actions runners',
     section: 'CI and automation',
-    group: 'CLI, CI, and engineering',
+    group: 'Defensive scanners and dogfooding',
     summary:
-      'Generated reference for REST and Streamable HTTP MCP scopes, access rules, and audit behavior.',
+      'Optional single-use KVM GitHub Actions runner pools, image rotation, verification, and drain procedures.',
   },
+
+  // Triage, intake, and incidents
+  {
+    source: 'docs/first-report.md',
+    output: 'docs/first-report.html',
+    title: 'First CI report walkthrough',
+    section: 'Intake and triage',
+    group: 'Triage, intake, and incidents',
+    summary:
+      'Preview and import a fictional CI report, verify the receipt, and trace it to a service.',
+  },
+  {
+    source: 'docs/report-intake.md',
+    output: 'docs/report-intake.html',
+    title: 'Import CI reports',
+    section: 'Intake and triage',
+    group: 'Triage, intake, and incidents',
+    summary:
+      'Preview and apply SARIF, OpenGrep JSON, CycloneDX, pentest reports, and inbound OpenVEX v0.2.0 / CycloneDX 1.4-1.6 VEX provenance.',
+  },
+  {
+    source: 'docs/workspaces.md',
+    output: 'docs/workspaces.html',
+    title: 'Workspaces and shared components',
+    section: 'Intake and triage',
+    group: 'Triage, intake, and incidents',
+    summary:
+      'Trace reported packages across workspaces, inspect component maps, and verify commit-level inventories.',
+  },
+  {
+    source: 'docs/services.md',
+    output: 'docs/services.html',
+    title: 'Service ownership',
+    section: 'Intake and triage',
+    group: 'Triage, intake, and incidents',
+    summary:
+      'Group repository folders into named services and map clear engineering ownership for triage and handoffs.',
+  },
+  {
+    source: 'docs/workflow.md',
+    output: 'docs/workflow.html',
+    title: 'Findings and work queues',
+    section: 'Intake and triage',
+    group: 'Triage, intake, and incidents',
+    summary:
+      'Manage My work, dual-clock SLAs, reviewed bulk triage, and the formal Risk Exception Register (1-90d / critical <= 30d, compensating controls, revocation, renewals, auto-expiry).',
+  },
+  {
+    source: 'docs/sharing.md',
+    output: 'docs/sharing.html',
+    title: 'Developer handoff',
+    section: 'Intake and triage',
+    group: 'Triage, intake, and incidents',
+    summary:
+      'Prepare structured finding handoff drafts and track external ticket references locally.',
+  },
+  {
+    source: 'docs/releases.md',
+    output: 'docs/releases.html',
+    title: 'Release checks',
+    section: 'Intake and triage',
+    group: 'Triage, intake, and incidents',
+    summary:
+      'Compare exact candidate commits against pinned baselines and review pass, block, or incomplete release decisions.',
+  },
+  {
+    source: 'docs/incidents.md',
+    output: 'docs/incidents.html',
+    title: 'Alerts and cases',
+    section: 'Incident response',
+    group: 'Triage, intake, and incidents',
+    summary:
+      'Triage alerts into cases, coordinate owners and evidence windows, and track incident closure.',
+  },
+  {
+    source: 'docs/timeline.md',
+    output: 'docs/timeline.html',
+    title: 'Case timeline and handoff',
+    section: 'Incident response',
+    group: 'Triage, intake, and incidents',
+    summary:
+      'Review linked events, notes, and checklists in case history, export audited timelines, and sign conclusions.',
+  },
+  {
+    source: 'docs/playbooks.md',
+    output: 'docs/playbooks.html',
+    title: 'Activity rules and playbooks',
+    section: 'Incident response',
+    group: 'Triage, intake, and incidents',
+    summary:
+      'Inspect MITRE ATT&CK detection rules, alert-triggered playbooks, and structured case review checklists.',
+  },
+  {
+    source: 'docs/responses.md',
+    output: 'docs/responses.html',
+    title: 'Manual incident response',
+    section: 'Incident response',
+    group: 'Triage, intake, and incidents',
+    summary:
+      'Propose, approve, and record audited manual response actions without automated destructive execution.',
+  },
+  {
+    source: 'docs/activity.md',
+    output: 'docs/activity.html',
+    title: 'Recorded activity and hunts',
+    section: 'Incident response',
+    group: 'Triage, intake, and incidents',
+    summary:
+      'Search stored telemetry events, run historical hunts with 90-day retention, and attach cited samples to cases.',
+  },
+  {
+    source: 'docs/views.md',
+    output: 'docs/views.html',
+    title: 'Saved event views',
+    section: 'Incident response',
+    group: 'Triage, intake, and incidents',
+    summary:
+      'Save and reuse recurring event search and hunt filter presets without duplicating result records.',
+  },
+
+  // Operations, compliance, and governance
+  {
+    source: 'docs/controls.md',
+    output: 'docs/controls.html',
+    title: 'Control evidence and compliance',
+    section: 'Compliance and GRC',
+    group: 'Operations, compliance, and governance',
+    summary:
+      'Map 7 frameworks (SOC 2, ISO 27001, NIST CSF 2.0, CIS, OWASP ASVS, OWASP LLM, CNSA 2.0 PQC), SLAs, drills, and OSCAL/CSV/JSON exports.',
+  },
+  {
+    source: 'docs/governance.md',
+    output: 'docs/governance.html',
+    title: 'Access review and data classification',
+    section: 'Compliance and GRC',
+    group: 'Operations, compliance, and governance',
+    summary:
+      'Track imported identity grants, CIEM exposures, DSPM data classes, and periodic human access reviews.',
+  },
+  {
+    source: 'docs/trust-center.md',
+    output: 'docs/trust-center.html',
+    title: 'Static customer trust center',
+    section: 'Compliance and GRC',
+    group: 'Operations, compliance, and governance',
+    summary:
+      'Generate a self-hosted, zero-tracking public Security and Trust Center (trust-center.html and trust-summary.json) from compliance snapshots.',
+  },
+  {
+    source: 'docs/reports.md',
+    output: 'docs/reports.html',
+    title: 'Operations reports and trends',
+    section: 'Operations',
+    group: 'Operations, compliance, and governance',
+    summary:
+      'Use Rundown, Trends, and posture reports with UTC daily windows and explicit gap accounting.',
+  },
+  {
+    source: 'docs/inbox.md',
+    output: 'docs/inbox.html',
+    title: 'Inbox and team delivery',
+    section: 'Operations',
+    group: 'Operations, compliance, and governance',
+    summary:
+      'Configure read-receipt notifications and outbound alert/ticketing sinks for Discord, Slack, PagerDuty, Linear, Jira, and Webhooks.',
+  },
+  {
+    source: 'docs/providers.md',
+    output: 'docs/providers.html',
+    title: 'Activity feeds and providers',
+    section: 'Operations',
+    group: 'Operations, compliance, and governance',
+    summary:
+      'Connect 16 read-only cloud, SCM, identity, and observability collectors and monitor worker polling freshness.',
+  },
+  {
+    source: 'docs/provider-sync.md',
+    output: 'docs/provider-sync.html',
+    title: 'macOS provider reader',
+    section: 'Operations',
+    group: 'Operations, compliance, and governance',
+    summary:
+      'Run the optional launchd Mac reader to forward Netlify publications and saved Dependabot alerts.',
+  },
+  {
+    source: 'docs/telemetry.md',
+    output: 'docs/telemetry.html',
+    title: 'OpenTelemetry activity intake',
+    section: 'Operations',
+    group: 'Operations, compliance, and governance',
+    summary:
+      'Forward structured logs to POST /v1/logs using service-scoped collector tokens and loopback OTel pipelines.',
+  },
+  {
+    source: 'docs/operations-runbook.md',
+    output: 'docs/operations-runbook.html',
+    title: 'Operations runbook',
+    section: 'Operations',
+    group: 'Operations, compliance, and governance',
+    summary:
+      'Routine health checks, private API request log diagnostics, Compose overlay maintenance, and feed verification.',
+  },
+  {
+    source: 'docs/recovery.md',
+    output: 'docs/recovery.html',
+    title: 'Backup and recovery',
+    section: 'Operations',
+    group: 'Operations, compliance, and governance',
+    summary:
+      'Take verified logical PostgreSQL 17 backups, rehearse side-by-side restores, and validate least-privilege role separation.',
+  },
+  {
+    source: 'docs/usage.md',
+    output: 'docs/usage.html',
+    title: 'Usage sharing',
+    section: 'Operations',
+    group: 'Operations, compliance, and governance',
+    summary:
+      'Optional, off-by-default privacy-stripped PostHog telemetry allowlist, delivery limits, and dashboard handoffs.',
+  },
+
+  // Engineering handbooks
   {
     source: 'docs/agents/README.md',
     output: 'docs/agents/index.html',
     title: 'Agent engineering handbook',
     section: 'Engineering',
-    group: 'CLI, CI, and engineering',
-    summary: 'Subsystem guides, mandatory brand compliance, and same-PR documentation sync rules.',
+    group: 'Engineering handbooks',
+    summary:
+      'Subsystem guide index, mandatory brand compliance, same-PR documentation sync rules, and cross-cutting invariants.',
+  },
+  {
+    source: 'docs/agents/architecture.md',
+    output: 'docs/agents/architecture.html',
+    title: 'Architecture and package boundaries',
+    section: 'Engineering',
+    group: 'Engineering handbooks',
+    summary:
+      'Monorepo package boundaries, capability registry pipeline, request/job lifecycles, and listener isolation.',
+  },
+  {
+    source: 'docs/agents/scanners.md',
+    output: 'docs/agents/scanners.html',
+    title: 'Scanner engines and rulepacks',
+    section: 'Engineering',
+    group: 'Engineering handbooks',
+    summary:
+      '9 pinned external binaries, 13 core toggles, 5 flagship native analyzers, static package reachability, SHA-256 verification, and Postgres security_monitor.',
+  },
+  {
+    source: 'docs/agents/providers-and-integrations.md',
+    output: 'docs/agents/providers-and-integrations.html',
+    title: 'Providers and integrations engineering',
+    section: 'Engineering',
+    group: 'Engineering handbooks',
+    summary:
+      'Read-only cloud/SCM/identity collectors, alert/ticketing sinks, webhook HMAC signing, pagination, and checkpoints.',
+  },
+  {
+    source: 'docs/agents/models-and-ai.md',
+    output: 'docs/agents/models-and-ai.html',
+    title: 'Models and AI safety engineering',
+    section: 'Engineering',
+    group: 'Engineering handbooks',
+    summary:
+      'Deterministic-first AI invariants across 6 providers (including Ollama and llama.cpp), AES-256-GCM secret box, ZDR pinning, transactional spend caps, and untrusted framing.',
+  },
+  {
+    source: 'docs/agents/database-and-migrations.md',
+    output: 'docs/agents/database-and-migrations.html',
+    title: 'Database and migrations engineering',
+    section: 'Engineering',
+    group: 'Engineering handbooks',
+    summary:
+      'Forward-only schema_migrations ledger, least-privilege Postgres roles, pg_catalog search_path, and recovery drills.',
+  },
+  {
+    source: 'docs/agents/ui-and-brand-engineering.md',
+    output: 'docs/agents/ui-and-brand-engineering.html',
+    title: 'UI and brand engineering',
+    section: 'Engineering',
+    group: 'Engineering handbooks',
+    summary:
+      'Dark-first React console tokens, WCAG 2.2 AA Playwright and axe-core gates, print sheets, and screenshot hygiene.',
+  },
+  {
+    source: 'docs/agents/testing-ci-and-release.md',
+    output: 'docs/agents/testing-ci-and-release.html',
+    title: 'Testing, CI, and release lifecycle',
+    section: 'Engineering',
+    group: 'Engineering handbooks',
+    summary:
+      'Verification matrix, GHAS security workflows, multi-arch GHCR builds, SLSA provenance, Pages portal, and nightly qualification.',
+  },
+  {
+    source: 'docs/agents/mcp-and-automation.md',
+    output: 'docs/agents/mcp-and-automation.html',
+    title: 'MCP, REST, and automation engineering',
+    section: 'Engineering',
+    group: 'Engineering handbooks',
+    summary:
+      'Streamable HTTP MCP implementation contracts, bearer token scopes, CLI invariants, and safe triage boundaries.',
   },
 ];
 
 const GUIDE_GROUPS = [
   {
     id: 'Start here and deployment',
-    eyebrow: 'Self-hosting and zero-trust access',
+    eyebrow: 'Self-hosting, identity, and zero-trust access',
+  },
+  {
+    id: 'API, MCP, and AI agents',
+    eyebrow: 'Streamable HTTP MCP, REST contracts, CLI, and budgeted AI',
   },
   {
     id: 'Defensive scanners and dogfooding',
-    eyebrow: 'Deterministic static and posture engines',
+    eyebrow: 'Deterministic static, posture, and remediation engines',
   },
   {
-    id: 'CLI, CI, and engineering',
-    eyebrow: 'Automation, APIs, and contributor standards',
+    id: 'Triage, intake, and incidents',
+    eyebrow: 'CI reports, ownership, queues, and case response',
+  },
+  {
+    id: 'Operations, compliance, and governance',
+    eyebrow: 'Controls, trust center, collectors, telemetry, and recovery',
+  },
+  {
+    id: 'Engineering handbooks',
+    eyebrow: 'Subsystem architecture, invariants, and contributor standards',
   },
 ];
 
@@ -189,6 +618,8 @@ const EXTRA_PNG_ASSETS = [
   'docs/argus-panoptes.png',
   'docs/overview.png',
   'docs/component-map.png',
+  'docs/provider-coverage.png',
+  'docs/provider-alerts.png',
 ];
 
 const SAFE_CODE_LANG_CLASS_RE = /^language-([a-z0-9_+-]{1,32})$/i;
@@ -492,8 +923,24 @@ function stripTagsPlainText(html) {
   return decodeHtmlEntities(plain).replace(/\s+/g, ' ').trim();
 }
 
+function stripInlineTags(html) {
+  let plain = '';
+  let inTag = false;
+  for (let i = 0; i < html.length; i += 1) {
+    const ch = html[i];
+    if (ch === '<') {
+      inTag = true;
+    } else if (ch === '>') {
+      inTag = false;
+    } else if (!inTag) {
+      plain += ch;
+    }
+  }
+  return decodeHtmlEntities(plain).trim();
+}
+
 function headingSlug(text) {
-  return stripTagsPlainText(text)
+  return stripInlineTags(text)
     .toLowerCase()
     .replace(/[^a-z0-9_ -]/g, '')
     .replaceAll(' ', '-');
@@ -534,7 +981,22 @@ function buildLinkMap() {
   return map;
 }
 
-function rewritePortalUrls(html, sourcePath, outputPath, linkMap) {
+function extractHandbookAnchorMap(html) {
+  const map = new Map();
+  for (const match of html.matchAll(
+    /<section[^>]*\bid="([^"]+)"[^>]*>[\s\S]*?<h([12])[^>]*>([\s\S]*?)<\/h\2>/gi
+  )) {
+    const id = decodeHtmlEntities(match[1]);
+    const slug = headingSlug(match[3]);
+    if (id) {
+      map.set(id, id);
+      if (slug) map.set(slug, id);
+    }
+  }
+  return map;
+}
+
+function rewritePortalUrls(html, sourcePath, outputPath, linkMap, handbookAnchors = new Map()) {
   const sourceDir = posix.dirname(sourcePath);
   const outDir = posix.dirname(outputPath);
 
@@ -560,6 +1022,10 @@ function rewritePortalUrls(html, sourcePath, outputPath, linkMap) {
     const mapped = linkMap.get(resolvedRepoPath);
     if (mapped) {
       const rel = posix.relative(outDir === '.' ? '' : outDir, mapped);
+      if (hashPart && handbookAnchors.has(mapped)) {
+        const resolvedAnchor = handbookAnchors.get(mapped).get(decodeURIComponent(hashPart));
+        return resolvedAnchor ? `${rel}#${resolvedAnchor}` : rel;
+      }
       return `${rel}${hashPart ? `#${hashPart}` : ''}`;
     }
     return `${REPO_WEB_BASE}${resolvedRepoPath}${hashPart ? `#${hashPart}` : ''}`;
@@ -2306,6 +2772,7 @@ function renderMasthead(prefix, activeOutput) {
       label: 'Access',
       output: 'docs/access-gateways.html',
     },
+    { href: `${prefix}docs/mcp.html`, label: 'MCP', output: 'docs/mcp.html' },
     { href: `${prefix}docs/cli.html`, label: 'CLI', output: 'docs/cli.html' },
     { href: `${prefix}api-explorer.html`, label: 'API explorer', output: 'api-explorer.html' },
     { href: `${prefix}docs/kubernetes.html`, label: 'Kubernetes', output: 'docs/kubernetes.html' },
@@ -2376,7 +2843,7 @@ function renderSearchModal() {
 }
 
 function renderFooter(prefix) {
-  return `<footer class="portal-footer"><div class="portal-footer-inner"><span>Panoptes -- MIT-licensed, self-hosted, strictly defensive security operations platform.</span><span><a href="${escapeHtml(prefix)}api-explorer.html">API explorer</a> | <a href="${escapeHtml(prefix)}openapi.json">OpenAPI 3.1 JSON</a> | <a href="${escapeHtml(prefix)}panoptes.tokens.json">Design tokens JSON</a> | <a href="${REPO_URL}">eventools-io/panoptes</a></span></div></footer>`;
+  return `<footer class="portal-footer"><div class="portal-footer-inner"><span>Panoptes -- MIT-licensed, self-hosted, strictly defensive security operations platform.</span><span><a href="${escapeHtml(prefix)}docs/mcp.html">MCP setup</a> | <a href="${escapeHtml(prefix)}api-explorer.html">API explorer</a> | <a href="${escapeHtml(prefix)}openapi.json">OpenAPI 3.1 JSON</a> | <a href="${escapeHtml(prefix)}panoptes.tokens.json">Design tokens JSON</a> | <a href="${REPO_URL}">eventools-io/panoptes</a></span></div></footer>`;
 }
 
 function wrapHtmlPage({ title, description, prefix, activeOutput, bodyHtml, extraScripts = [] }) {
@@ -2462,6 +2929,12 @@ function renderIndexPage(apiStats) {
 
   const apiCards = [
     {
+      href: 'docs/mcp.html',
+      tag: 'API and MCP',
+      title: 'MCP server and AI client setup',
+      desc: 'Connect Claude Code, OpenAI Codex CLI, Cursor, and VS Code over stateless Streamable HTTP POST /mcp with OS secret stores, 5 topologies including opt-in PANOPTES_PUBLIC_MCP_ENABLED HTTPS, and read-only probes.',
+    },
+    {
       href: 'api-explorer.html',
       tag: 'Interactive explorer',
       title: 'API and MCP Explorer',
@@ -2476,8 +2949,8 @@ function renderIndexPage(apiStats) {
     {
       href: 'docs/api.html',
       tag: 'Contract guide',
-      title: 'API access and MCP onboarding',
-      desc: 'Token scope selection, private client listener topology, Origin policy, and read-only MCP smoke checks.',
+      title: 'API access and permissions',
+      desc: 'Token scope selection, private client listener topology, Origin policy, and REST capability calls.',
     },
   ]
     .map(
@@ -2521,6 +2994,7 @@ function renderIndexPage(apiStats) {
       <p class="hero-lead">Panoptes runs deterministic multi-engine code, secret, SBOM, IaC, cloud posture, and post-quantum cryptography checks on your own infrastructure, links findings to services and attack paths, and keeps every decision in human hands.</p>
       <div class="hero-actions">
         <a class="btn-primary" href="docs/setup.html">Start self-hosting</a>
+        <a class="btn-secondary" href="docs/mcp.html">Connect MCP clients</a>
         <a class="btn-secondary" href="api-explorer.html">Explore API and MCP</a>
         <a class="btn-secondary" href="docs/kubernetes.html">Deploy with Helm</a>
         <a class="btn-secondary" href="docs/github-action.html">Add GitHub Action</a>
@@ -2530,7 +3004,11 @@ function renderIndexPage(apiStats) {
         <span class="pill pill-go">MIT License</span>
         <span class="pill">PostgreSQL 17</span>
         <span class="pill">OpenAPI ${escapeHtml(apiStats.openapiVersion)} (${apiStats.endpoints} endpoints)</span>
-        <span class="pill">SARIF 2.1.0 PR Gate</span>
+        <span class="pill">${apiStats.mcpToolsCount} MCP tools</span>
+        <span class="pill">SARIF 2.1.0 + PR Gate</span>
+        <span class="pill">Static Reachability</span>
+        <span class="pill">OpenVEX + CycloneDX VEX</span>
+        <span class="pill">Risk Exception Register</span>
         <span class="pill pill-warn">Deterministic-first, AI off by default</span>
       </div>
     </div>
@@ -2573,7 +3051,8 @@ function renderApiExplorerPage(apiStats) {
       </div>
       <div class="explorer-actions">
         <a class="btn-primary" href="./openapi.json" download="panoptes-openapi.json">Download openapi.json</a>
-        <a class="btn-secondary" href="./docs/api.html">API and MCP guide</a>
+        <a class="btn-secondary" href="./docs/mcp.html">MCP setup guide</a>
+        <a class="btn-secondary" href="./docs/api.html">API access guide</a>
         <a class="btn-secondary" href="./docs/operations.html">Operations table</a>
       </div>
     </div>
@@ -2658,7 +3137,7 @@ function renderApiExplorerPage(apiStats) {
     </div>
 
     <noscript>
-      <div class="api-notice">JavaScript is disabled. Download <a href="./openapi.json">openapi.json</a> directly or browse the <a href="./docs/operations.html">capability operations reference</a> and <a href="./docs/api.html">API access guide</a>.</div>
+      <div class="api-notice">JavaScript is disabled. Download <a href="./openapi.json">openapi.json</a> directly or browse the <a href="./docs/mcp.html">MCP setup guide</a>, <a href="./docs/operations.html">capability operations reference</a>, and <a href="./docs/api.html">API access guide</a>.</div>
     </noscript>
 
     <section id="api-explorer-list" class="explorer-list" aria-label="API endpoints"></section>
@@ -2687,12 +3166,12 @@ function ensureHeadingOne(html, guide) {
   return `<h1 class="sr-only">${escapeHtml(headingText)}</h1>\n${html}`;
 }
 
-function renderGuidePage(guide, markdown, linkMap) {
+function renderGuidePage(guide, markdown, linkMap, handbookAnchors) {
   const prefix = relPrefix(guide.output);
   const rawHtml = marked.parse(markdown, { async: false });
   const sanitized = sanitizeHtml(rawHtml);
   const withIds = addHeadingIds(sanitized);
-  const linked = rewritePortalUrls(withIds, guide.source, guide.output, linkMap);
+  const linked = rewritePortalUrls(withIds, guide.source, guide.output, linkMap, handbookAnchors);
   const withCodeBlocks = enhanceCodeBlocks(wrapTables(linked));
   const articleHtml = ensureHeadingOne(withCodeBlocks, guide);
 
@@ -2819,8 +3298,13 @@ export function buildPagesSite(options = {}) {
   buildApiExplorerScript(outAssetsDir);
 
   // Copy embedded offline Brand Guide, Design Guide, Design Tokens JSON, and OpenAPI 3.1.0 spec.
+  const handbookAnchors = new Map();
   for (const file of requiredBrandOutputs) {
-    copyFileSync(join(distDir, file), join(outDir, file));
+    const srcFile = join(distDir, file);
+    copyFileSync(srcFile, join(outDir, file));
+    if (file.endsWith('.html')) {
+      handbookAnchors.set(file, extractHandbookAnchorMap(readFileSync(srcFile, 'utf8')));
+    }
   }
   writeFileSync(join(outDir, 'openapi.json'), openApiRaw, 'utf8');
 
@@ -2845,7 +3329,7 @@ export function buildPagesSite(options = {}) {
       throw new Error(`Missing guide source file: ${guide.source}`);
     }
     const md = readFileSync(srcPath, 'utf8');
-    const { htmlWithIds, pageHtml } = renderGuidePage(guide, md, linkMap);
+    const { htmlWithIds, pageHtml } = renderGuidePage(guide, md, linkMap, handbookAnchors);
     const dest = join(outDir, guide.output);
     mkdirSync(dirname(dest), { recursive: true });
     writeFileSync(dest, pageHtml, 'utf8');

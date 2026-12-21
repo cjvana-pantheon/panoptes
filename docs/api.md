@@ -65,6 +65,8 @@ Follow an operation's `next_cursor` with the same filters when paginating. Treat
 
 ## Connect an MCP client
 
+For the complete step-by-step operator and AI client setup guide (OS secret stores, all five network topologies including opt-in remote HTTPS `/mcp`, ready-to-use snippets for Claude Code, OpenAI Codex CLI, Cursor, and VS Code, `panoptes mcp test`, key read-only tools, and troubleshooting), see the dedicated [MCP server and AI client setup guide](mcp.md).
+
 Use a client that supports stateless Streamable HTTP (`POST /mcp`) with bearer authentication. Signed-in operators can inspect the exact live port, protocol version, and `Origin` policy on **API tokens** (`/tokens`, backed by `GET /api/v1/mcp/onboarding`) instead of guessing a port number. During `initialize`, the server reports `serverInfo.name: "panoptes"` and the running Panoptes version.
 
 ### Choose a connection path

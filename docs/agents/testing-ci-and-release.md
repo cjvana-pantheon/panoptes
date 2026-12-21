@@ -35,7 +35,7 @@ Select checks proportional to the change, and re-run every invalidated check aft
 - Playwright browser workers run concurrently (up to 6 workers); give every browser test its own isolated fixture so parallel runs never collide.
 - Keep Git hooks (`husky`, `lint-staged`, `commitlint`) intact. Never commit with `--no-verify`.
 
-The portal builds `overview.html` from the repository README. For local PNGs, include both inline images and linked originals in `EXTRA_PNG_ASSETS` in [the Pages builder](../../scripts/build-pages-site.mjs). Verify local paths and copied files with `pnpm exec vitest run scripts/build-pages-site.test.ts` after `pnpm run brand`.
+The portal (`scripts/build-pages-site.mjs`) builds `overview.html` from the repository README, features `docs/mcp.md` (`docs/mcp.html`) alongside `api-explorer.html`, and renders every `docs/*.md` and `docs/agents/*.md` guide (except `BRAND_GUIDE.md` and `DESIGN_GUIDE.md`, which ship as embedded offline handbooks `brand.html` and `design.html`). For local PNGs, include both inline images and linked originals in `EXTRA_PNG_ASSETS` in [the Pages builder](../../scripts/build-pages-site.mjs). Verify full guide coverage, local paths, `#anchor` targets, and copied files with `pnpm exec vitest run scripts/build-pages-site.test.ts` after `pnpm run brand`.
 
 ## Parallel CI verification, Buttonmash chaos, and nightly qualification
 

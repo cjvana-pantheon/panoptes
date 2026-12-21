@@ -1,6 +1,6 @@
 # MCP, REST, CLI, and autonomous agent operations
 
-[Agent handbook](README.md) / [Runtime agent guide](../agents.md) / [Integrations and API](../api.md)
+[Agent handbook](README.md) / [MCP setup guide](../mcp.md) / [Runtime agent guide](../agents.md) / [Integrations and API](../api.md)
 
 Autonomous coding, triage, and security-operations agents interact with a running Panoptes installation through **stateless Streamable HTTP MCP** (`/mcp`), **REST capabilities** (`/api/v1/capabilities/*`), or **CLI entry points** (`scripts/*.ts`). Follow this guide both when operating Panoptes as an agent and when modifying MCP/REST/CLI contracts in code.
 
@@ -108,4 +108,4 @@ When changing `apps/api/src/mcp.ts`, `apps/api/src/app.ts`, `apps/api/src/auth.t
 1. Keep REST and MCP backed by the exact same capability definition (`packages/capabilities/src/index.ts`) so validation, scopes, transactions, and audit logs never diverge.
 2. Keep `account_only` and secret-handling operations strictly `mcp: false`.
 3. Ensure imported CLI modules do not auto-execute when imported in tests (`scripts/entrypoint.mjs` tests cover direct and symlinked paths).
-4. Run `pnpm run docs:generate`, `pnpm run docs:check`, `pnpm check`, and update this guide (`docs/agents/mcp-and-automation.md`) and [docs/agents.md](../agents.md) in the same PR.
+4. Run `pnpm run docs:generate`, `pnpm run docs:check`, `pnpm check`, and update this guide (`docs/agents/mcp-and-automation.md`), [docs/mcp.md](../mcp.md), and [docs/agents.md](../agents.md) in the same PR.

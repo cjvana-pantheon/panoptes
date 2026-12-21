@@ -1,6 +1,6 @@
 # Agent guide
 
-[Operator handbook](README.md) / [Integrations](api.md) / [Operation index](operations.md)
+[Operator handbook](README.md) / [MCP setup](mcp.md) / [Integrations](api.md) / [Operation index](operations.md)
 
 For operator requests, [choose a grant](#choose-a-grant), [call the operation](#call-the-operation) and [verify the result](#read-a-case-and-verify-a-note). For product changes, start with [Change Panoptes](#change-panoptes). All examples use fictional records and omit credentials.
 
@@ -59,7 +59,7 @@ Use the [machine reference](operations.json) from the matching revision for inpu
 
 **MCP**
 
-Use stateless Streamable HTTP at `/mcp` with the client's bearer authentication. Read the live connection metadata on **API tokens** (`/tokens`, backed by `GET /api/v1/mcp/onboarding`) to confirm the actual configured listener port rather than guessing a default port. Panoptes identifies itself in `initialize` as `serverInfo.name: "panoptes"` with the running release version.
+Use stateless Streamable HTTP at `/mcp` with the client's bearer authentication. Follow the dedicated [MCP setup guide](mcp.md) for OS secret-store recipes, all five network topologies (including Kubernetes and opt-in remote HTTPS `/mcp`), client configuration snippets, `panoptes mcp test`, and troubleshooting. Read the live connection metadata on **API tokens** (`/tokens`, backed by `GET /api/v1/mcp/onboarding`) to confirm the actual configured listener port rather than guessing a default port. Panoptes identifies itself in `initialize` as `serverInfo.name: "panoptes"` with the running release version.
 
 - **Connection paths:** Reach `/mcp` over local loopback (`http://127.0.0.1:<port>/mcp`), a non-SSH private network or Tailscale/VPN route (`http://<tailscale-ip>:<port>/mcp`), a non-SSH Kubernetes in-cluster Service (`http://panoptes-api.<namespace>.svc.cluster.local:<port>/mcp`, or `<fullname>-mcp` when `api.mcpPort.enabled` is set), or the opt-in public proxied HTTPS route (`https://<public_url>/mcp`) when `public_mcp_enabled` is `true` (`PANOPTES_PUBLIC_MCP_ENABLED=true`, strictly `POST /mcp` with Bearer auth and zero cookies). Use an SSH local port-forward only as an optional fallback when direct private network routing is unavailable.
 - **`Origin` check:** `/mcp` rejects unexpected `Origin` headers with `403 Unexpected request origin.` unless `Origin` matches the listener's allowed origin (`public_url` or `PANOPTES_ALLOWED_ORIGINS` on a single-listener desk, or `http://127.0.0.1:<port>` on a separated private client listener). Non-browser CLI and MCP clients should omit `Origin` or send that exact origin.
