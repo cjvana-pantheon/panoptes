@@ -906,6 +906,9 @@ describe('live PQC TLS 1.3 probe (tls-probe.ts)', () => {
           error: null,
         });
 
+      // Unverified hostname (`billing.example.com`) without declared policy or verified schema
+      // evidence defaults conservatively to customer_application_traffic (unverified_default),
+      // never fabricating regulated_health_finance_pii from the subdomain alone.
       const billingHandler = pqcTlsProbe({
         enabled: true,
         allowlist: ['billing.example.com'],
@@ -929,7 +932,8 @@ describe('live PQC TLS 1.3 probe (tls-probe.ts)', () => {
           overrides: [
             {
               hostPattern: 'app.example.com',
-              shelfLifeYears: 6,
+              dataClassification: 'regulated_health_finance_pii',
+              shelfLifeYears: 10,
               reason: 'CNSA 2.0 strict edge policy',
             },
           ],
@@ -978,13 +982,17 @@ describe('live PQC TLS 1.3 probe (tls-probe.ts)', () => {
       expect(findings[0]?.asset_key).toBe('domain:app.example.com');
       expect(findings[0]?.severity).toBe('critical');
       expect(findings[0]?.evidence.hndl_tier).toBe('immediate_hndl');
+      expect(findings[0]?.evidence.hndl_classification).toBe('regulated_health_finance_pii');
+      expect(findings[0]?.evidence.hndl_evidence_basis).toBe('declared_policy');
+      expect(findings[0]?.evidence.hndl_shelf_life_years).toBe(10);
       expect(findings[0]?.evidence.hndl_policy_override).toBe('CNSA 2.0 strict edge policy');
 
       expect(findings[1]?.asset_key).toBe('domain:billing.example.com');
-      expect(findings[1]?.severity).toBe('critical');
-      expect(findings[1]?.evidence.hndl_tier).toBe('immediate_hndl');
-      expect(findings[1]?.evidence.hndl_classification).toBe('regulated_health_finance_pii');
-      expect(findings[1]?.evidence.hndl_shelf_life_years).toBe(10);
+      expect(findings[1]?.severity).toBe('high');
+      expect(findings[1]?.evidence.hndl_tier).toBe('urgent_migration');
+      expect(findings[1]?.evidence.hndl_classification).toBe('customer_application_traffic');
+      expect(findings[1]?.evidence.hndl_evidence_basis).toBe('unverified_default');
+      expect(findings[1]?.evidence.hndl_shelf_life_years).toBe(5);
     });
   });
 });

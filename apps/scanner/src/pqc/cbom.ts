@@ -17,13 +17,20 @@ import {
   repositoryAsset,
   setStatus,
 } from '@panoptes/capabilities';
-import type { PqcAssetType, PqcPrimitive, PqcStatus, Severity } from '@panoptes/core';
+import {
+  type PqcAssetType,
+  type PqcPrimitive,
+  type PqcScoringCategory,
+  type PqcStatus,
+  type Severity,
+  classifyPqcScoringCategory,
+} from '@panoptes/core';
 import { z } from 'zod';
 import { closeFinding, cutText } from '../close.js';
 import {
+  isMockOrTestHelperPath,
   isStaticAnalysisRuleContent,
   isStaticAnalysisRulePath,
-  isTestOrFixturePath,
 } from '../code/classification.js';
 import { writeTree } from '../code/tree.js';
 import { recordScanEngineRun, safeEngineErrorReason } from '../engine-health.js';
@@ -57,6 +64,7 @@ export interface DetectedCryptoAsset {
   keySizeBits: number | null;
   primitive: PqcPrimitive;
   pqcStatus: PqcStatus;
+  scoringCategory?: PqcScoringCategory;
   cnsa2Target: string;
   ruleId: string;
   severity: Severity;
@@ -125,8 +133,14 @@ const SCANNABLE_BASENAMES: ReadonlySet<string> = new Set([
   'dockerfile',
 ]);
 
+/**
+ * Returns true when `filePath` is a test, fixture, mock, stub, fake, or test-helper file
+ * that must be excluded from production PQC/HNDL inventory and CNSA 2.0 readiness scoring.
+ */
+export const isPqcMockOrTestHelperPath = isMockOrTestHelperPath;
+
 export function isPqcScannablePath(filePath: string): boolean {
-  if (isTestOrFixturePath(filePath) || isStaticAnalysisRulePath(filePath)) return false;
+  if (isPqcMockOrTestHelperPath(filePath) || isStaticAnalysisRulePath(filePath)) return false;
   const lower = filePath.toLowerCase();
   const base = path.posix.basename(lower);
   if (base === HNDL_POLICY_FILENAME) return false;
@@ -202,6 +216,10 @@ export function isRfc4122UuidV5Context(
   const windowText = functionBoundedWindow(lines, lineIndex, 14, 16);
   if (UUIDV5_MARKER_RE.test(windowText)) return true;
 
+  if (/(?:uuid[-_]?v5|v5[-_]?uuid)/i.test(filePath) && !SECURITY_HASH_MISUSE_RE.test(windowText)) {
+    return true;
+  }
+
   if (UUIDV5_VERSION_MASK_RE.test(windowText)) {
     if (
       UUIDV5_VARIANT_MASK_RE.test(windowText) ||
@@ -255,6 +273,33 @@ function hasRsaKeygenContext(lines: readonly string[], lineIndex: number): boole
     return false;
   }
   return RSA_KEYGEN_CONTEXT_CI_RE.test(windowText) || RSA_CAMEL_CONTEXT_RE.test(windowText);
+}
+
+const TLS_1_3_MARKER_RE = /\b(?:TLSv1\.3|TLS_?1_3|VersionTLS13|TLS1\.3|TLSv1_3)\b/i;
+const TLS_1_2_MAX_CAP_RE =
+  /\b(?:max(?:imum)?[_-]?(?:tls[_-]?)?(?:protocol[_-]?)?version|MaxVersion|max_protocol|MaximumProtocol|tls_max_version|max_tls_version)\s*[:=]\s*['"]?(?:ssl\.TLSVersion\.|tls\.)?(?:TLSv?1[._]2|VersionTLS12|TLS_?1_2|1\.2)\b/i;
+const TLS_1_2_FORCED_ONLY_RE = /\bPROTOCOL_TLSv1_2\b/;
+const TLS_1_2_MIN_FLOOR_KEY_RE =
+  /\b(?:min(?:imum)?[_-]?(?:tls[_-]?)?(?:protocol[_-]?)?version|MinVersion|min_protocol|MinProtocol|MinimumProtocol|tls_min_version|min_tls_version|ssl_min_protocol|minVersion)\s*[:=]\s*['"]?(?:ssl\.TLSVersion\.|tls\.)?(?:TLSv?1[._]2|VersionTLS12|TLS_?1_2|1\.2)\b/i;
+
+/**
+ * Returns true when a TLS 1.2 reference configures a minimum compatibility floor while still
+ * allowing TLS 1.3 (for example `minVersion: 'TLSv1.2'`, `MinVersion: tls.VersionTLS12`,
+ * `tls_min_version = "1.2"`, or `ssl_protocols TLSv1.2 TLSv1.3;`), rather than pinning traffic
+ * strictly to TLS 1.2.
+ */
+export function isTls12CompatibilityFloor(lines: readonly string[], lineIndex: number): boolean {
+  const line = lines[lineIndex] ?? '';
+  if (TLS_1_2_FORCED_ONLY_RE.test(line)) return false;
+
+  const start = Math.max(0, lineIndex - 3);
+  const end = Math.min(lines.length - 1, lineIndex + 3);
+  const windowText = lines.slice(start, end + 1).join('\n');
+  if (TLS_1_2_MAX_CAP_RE.test(windowText)) return false;
+
+  if (TLS_1_3_MARKER_RE.test(line)) return true;
+  if (TLS_1_2_MIN_FLOOR_KEY_RE.test(line)) return true;
+  return false;
 }
 
 const CRYPTO_RULES: readonly CryptoRule[] = [
@@ -606,7 +651,23 @@ const CRYPTO_RULES: readonly CryptoRule[] = [
     remediation: 'Track JWK keysets in CBOM and plan rotation to post-quantum JWK algorithms.',
   },
   {
-    pattern: /\b(TLSv1\.2|TLS_?1_2|VersionTLS12|TLS1\.2)(?![.\d_])\b/,
+    pattern:
+      /\b(?:min(?:imum)?[_-]?(?:tls[_-]?)?(?:protocol[_-]?)?version|MinVersion|min_protocol|MinProtocol|MinimumProtocol|tls_min_version|min_tls_version|ssl_min_protocol|minVersion)\s*[:=]\s*['"]?(?:ssl\.TLSVersion\.|tls\.)?(?:TLSv?1[._]2|VersionTLS12|TLS_?1_2|1\.2)\b|\b(?:TLSv1\.2|TLS_?1_2|VersionTLS12|TLS1\.2|TLSv1_2)(?![.\d_])\b/i,
+    assetType: 'protocol',
+    algorithm: 'TLS-1.2',
+    keySizeBits: null,
+    primitive: 'tls',
+    pqcStatus: 'vulnerable_2030',
+    cnsa2Target: 'TLS 1.3 + X25519MLKEM768',
+    ruleId: 'pqc:tls_1_2_min_floor',
+    description:
+      'TLS 1.2 configured as a minimum compatibility floor alongside TLS 1.3; TLS 1.3 hybrid PQC remains negotiable for modern clients while TLS 1.2 clients fall back to classical key exchange.',
+    remediation:
+      'Monitor TLS 1.2 client traffic and plan raising the minimum version to TLS 1.3 once legacy clients are retired.',
+    matchFilter: ({ lines, lineIndex }) => isTls12CompatibilityFloor(lines, lineIndex),
+  },
+  {
+    pattern: /\b(PROTOCOL_TLSv1_2|TLSv1\.2|TLS_?1_2|VersionTLS12|TLS1\.2|TLSv1_2)(?![.\d_])\b/,
     assetType: 'protocol',
     algorithm: 'TLS-1.2',
     keySizeBits: null,
@@ -615,8 +676,9 @@ const CRYPTO_RULES: readonly CryptoRule[] = [
     cnsa2Target: 'TLS 1.3 + X25519MLKEM768',
     ruleId: 'pqc:tls_1_2_classical',
     description:
-      'TLS 1.2 protocol configured; TLS 1.2 does not support standard TLS 1.3 hybrid PQC key exchange.',
+      'TLS 1.2 protocol configured without TLS 1.3; TLS 1.2 does not support standard TLS 1.3 hybrid PQC key exchange.',
     remediation: 'Enable TLS 1.3 with X25519MLKEM768 hybrid key exchange and phase out TLS 1.2.',
+    matchFilter: ({ lines, lineIndex }) => !isTls12CompatibilityFloor(lines, lineIndex),
   },
 ];
 
@@ -638,6 +700,15 @@ function severityForPqcStatus(status: PqcStatus, algorithm: string): Severity {
   return 'info';
 }
 
+export interface PqcCategoryReadiness {
+  total: number;
+  quantumSafe: number;
+  hybridReady: number;
+  vulnerable2030: number;
+  deprecatedNow: number;
+  readinessScore: number;
+}
+
 export interface PqcReadinessSummary {
   totalAssets: number;
   quantumSafe: number;
@@ -645,6 +716,8 @@ export interface PqcReadinessSummary {
   vulnerable2030: number;
   deprecatedNow: number;
   readinessScore: number;
+  trafficReadinessScore: number;
+  byCategory: Record<PqcScoringCategory, PqcCategoryReadiness>;
   cnsa2Milestones: {
     nssAcquisitionGate: '2027-01-01';
     classicalDeprecation: '2030-12-31';
@@ -653,28 +726,95 @@ export interface PqcReadinessSummary {
   };
 }
 
-/** Deterministic CNSA 2.0 / FIPS 203-205 readiness score (0..100). */
+function scoreWeightForAsset(asset: {
+  pqcStatus: PqcStatus;
+  scoringCategory?: PqcScoringCategory;
+  ruleId?: string | null;
+  primitive?: string | null;
+  assetType?: string | null;
+}): number {
+  if (asset.pqcStatus === 'quantum_safe') return 1.0;
+  if (asset.pqcStatus === 'hybrid_ready') return 0.85;
+  if (asset.pqcStatus === 'deprecated_now') return 0.0;
+  const category = asset.scoringCategory ?? classifyPqcScoringCategory(asset);
+  return category === 'tls_compatibility_floor' ? 0.75 : 0.35;
+}
+
+/** Deterministic CNSA 2.0 / FIPS 203-205 readiness score (0..100) with per-category breakdown. */
 export function computeCnsa2Readiness(
-  assets: readonly Pick<DetectedCryptoAsset, 'pqcStatus'>[]
+  assets: readonly Pick<
+    DetectedCryptoAsset,
+    'pqcStatus' | 'scoringCategory' | 'ruleId' | 'primitive' | 'assetType'
+  >[]
 ): PqcReadinessSummary {
   let quantumSafe = 0;
   let hybridReady = 0;
   let vulnerable2030 = 0;
   let deprecatedNow = 0;
+  let totalWeight = 0;
+
+  const initBucket = (): {
+    total: number;
+    quantumSafe: number;
+    hybridReady: number;
+    vulnerable2030: number;
+    deprecatedNow: number;
+    weightSum: number;
+  } => ({
+    total: 0,
+    quantumSafe: 0,
+    hybridReady: 0,
+    vulnerable2030: 0,
+    deprecatedNow: 0,
+    weightSum: 0,
+  });
+
+  const buckets: Record<PqcScoringCategory, ReturnType<typeof initBucket>> = {
+    traffic_encryption: initBucket(),
+    tls_compatibility_floor: initBucket(),
+    non_traffic_primitives: initBucket(),
+  };
+
   for (const asset of assets) {
-    if (asset.pqcStatus === 'quantum_safe') quantumSafe += 1;
-    else if (asset.pqcStatus === 'hybrid_ready') hybridReady += 1;
-    else if (asset.pqcStatus === 'vulnerable_2030') vulnerable2030 += 1;
-    else deprecatedNow += 1;
+    const category = asset.scoringCategory ?? classifyPqcScoringCategory(asset);
+    const bucket = buckets[category];
+    const weight = scoreWeightForAsset({ ...asset, scoringCategory: category });
+    totalWeight += weight;
+    bucket.total += 1;
+    bucket.weightSum += weight;
+
+    if (asset.pqcStatus === 'quantum_safe') {
+      quantumSafe += 1;
+      bucket.quantumSafe += 1;
+    } else if (asset.pqcStatus === 'hybrid_ready') {
+      hybridReady += 1;
+      bucket.hybridReady += 1;
+    } else if (asset.pqcStatus === 'vulnerable_2030') {
+      vulnerable2030 += 1;
+      bucket.vulnerable2030 += 1;
+    } else {
+      deprecatedNow += 1;
+      bucket.deprecatedNow += 1;
+    }
   }
+
+  const finalizeBucket = (b: ReturnType<typeof initBucket>): PqcCategoryReadiness => ({
+    total: b.total,
+    quantumSafe: b.quantumSafe,
+    hybridReady: b.hybridReady,
+    vulnerable2030: b.vulnerable2030,
+    deprecatedNow: b.deprecatedNow,
+    readinessScore: b.total === 0 ? 100 : Math.round((b.weightSum / b.total) * 100),
+  });
+
+  const byCategory: Record<PqcScoringCategory, PqcCategoryReadiness> = {
+    traffic_encryption: finalizeBucket(buckets.traffic_encryption),
+    tls_compatibility_floor: finalizeBucket(buckets.tls_compatibility_floor),
+    non_traffic_primitives: finalizeBucket(buckets.non_traffic_primitives),
+  };
+
   const total = assets.length;
-  // Weighted score: quantum_safe=1.0, hybrid_ready=0.85, vulnerable_2030=0.35, deprecated_now=0.0
-  const readinessScore =
-    total === 0
-      ? 100
-      : Math.round(
-          ((quantumSafe * 1.0 + hybridReady * 0.85 + vulnerable2030 * 0.35) / total) * 100
-        );
+  const readinessScore = total === 0 ? 100 : Math.round((totalWeight / total) * 100);
   return {
     totalAssets: total,
     quantumSafe,
@@ -682,6 +822,8 @@ export function computeCnsa2Readiness(
     vulnerable2030,
     deprecatedNow,
     readinessScore,
+    trafficReadinessScore: byCategory.traffic_encryption.readinessScore,
+    byCategory,
     cnsa2Milestones: {
       nssAcquisitionGate: '2027-01-01',
       classicalDeprecation: '2030-12-31',
@@ -756,7 +898,36 @@ function scanSinglePqcFileInto(
           ? 'key'
           : rule.assetType;
       const key = `${file.path}\0${assetType}\0${algorithm}`;
-      if (dedup.has(key)) continue;
+      const existing = dedup.get(key);
+      if (existing !== undefined) {
+        // If a file previously recorded a TLS 1.2 compatibility floor but also forces TLS-1.2-only,
+        // upgrade the deduplicated entry to the stricter `pqc:tls_1_2_classical` classification.
+        if (
+          existing.ruleId === 'pqc:tls_1_2_min_floor' &&
+          rule.ruleId === 'pqc:tls_1_2_classical'
+        ) {
+          dedup.set(key, {
+            sourcePath: file.path,
+            lineNumber: idx + 1,
+            assetType,
+            algorithm,
+            keySizeBits,
+            primitive: rule.primitive,
+            pqcStatus,
+            scoringCategory: classifyPqcScoringCategory({
+              ruleId: rule.ruleId,
+              primitive: rule.primitive,
+              assetType,
+            }),
+            cnsa2Target: rule.cnsa2Target,
+            ruleId: rule.ruleId,
+            severity: severityForPqcStatus(pqcStatus, algorithm),
+            description: rule.description,
+            remediation: rule.remediation,
+          });
+        }
+        continue;
+      }
       if (dedup.size >= maxAssets) {
         truncated = true;
         break;
@@ -769,6 +940,11 @@ function scanSinglePqcFileInto(
         keySizeBits,
         primitive: rule.primitive,
         pqcStatus,
+        scoringCategory: classifyPqcScoringCategory({
+          ruleId: rule.ruleId,
+          primitive: rule.primitive,
+          assetType,
+        }),
         cnsa2Target: rule.cnsa2Target,
         ruleId: rule.ruleId,
         severity: severityForPqcStatus(pqcStatus, algorithm),
@@ -911,6 +1087,10 @@ export function buildCbomDocument(options: {
         },
         properties: [
           { name: 'panoptes:pqc_status', value: asset.pqcStatus },
+          {
+            name: 'panoptes:scoring_category',
+            value: asset.scoringCategory ?? classifyPqcScoringCategory(asset),
+          },
           { name: 'panoptes:cnsa2_target', value: asset.cnsa2Target },
           { name: 'panoptes:rule_id', value: asset.ruleId },
           ...(hndlItem === undefined
@@ -923,6 +1103,7 @@ export function buildCbomDocument(options: {
                   value: String(hndlItem.mosca.moscaMarginYears),
                 },
                 { name: 'panoptes:hndl_data_classification', value: hndlItem.dataClassification },
+                { name: 'panoptes:hndl_evidence_basis', value: hndlItem.evidenceBasis },
               ]),
         ],
       };
@@ -1059,7 +1240,7 @@ export function pqcScan(config: PqcScanConfig): JobHandler {
       for (const rel of written.paths) {
         const lowerRel = rel.toLowerCase();
         const isPolicy = rel === HNDL_POLICY_FILENAME;
-        const isNonProd = isTestOrFixturePath(rel) || isStaticAnalysisRulePath(rel);
+        const isNonProd = isPqcMockOrTestHelperPath(rel) || isStaticAnalysisRulePath(rel);
         const isSql = lowerRel.endsWith('.sql') && !isNonProd;
         const isSchemaContext =
           !isNonProd && (isSql || lowerRel.includes('migration') || lowerRel.includes('schema'));
@@ -1178,22 +1359,31 @@ export function pqcScan(config: PqcScanConfig): JobHandler {
               assessment === undefined
                 ? item.severity
                 : maxSeverity(item.severity, assessment.severity);
+            const isTls12MinFloor =
+              item.ruleId === 'pqc:tls_1_2_min_floor' && item.pqcStatus === 'vulnerable_2030';
             const isTls12Planning =
-              item.ruleId === 'pqc:tls_1_2_classical' && item.pqcStatus === 'vulnerable_2030';
+              (item.ruleId === 'pqc:tls_1_2_classical' || isTls12MinFloor) &&
+              item.pqcStatus === 'vulnerable_2030';
             const hasExplicitCriticalHndlPolicy =
               assessment?.policyOverrideApplied !== null &&
               assessment?.policyOverrideApplied !== undefined
                 ? true
                 : repoHndlPolicy?.posture === 'cnsa_2_0_strict';
             const effectiveSeverity: Severity =
-              isTls12Planning && !hasExplicitCriticalHndlPolicy && rawSeverity === 'critical'
-                ? 'high'
-                : rawSeverity;
-            const description = isTls12Planning
-              ? effectiveSeverity === 'critical'
-                ? `${item.description} Escalated to critical by explicit long-shelf-life HNDL policy (${assessment?.policyOverrideApplied ?? 'cnsa_2_0_strict'}).`
-                : `${item.description} TLS 1.2 remains classically valid today (vulnerable_2030, distinct from immediately deprecated SSLv3/TLS 1.0/TLS 1.1) and is tracked at ${effectiveSeverity} PQC transition planning severity unless escalated by an explicit long-shelf-life HNDL policy.`
-              : item.description;
+              isTls12MinFloor && !hasExplicitCriticalHndlPolicy
+                ? rawSeverity === 'info'
+                  ? 'info'
+                  : 'low'
+                : isTls12Planning && !hasExplicitCriticalHndlPolicy && rawSeverity === 'critical'
+                  ? 'high'
+                  : rawSeverity;
+            const description = isTls12MinFloor
+              ? `${item.description} Tracked as a TLS 1.2 compatibility floor (${effectiveSeverity} planning severity, distinct from TLS-1.2-only traffic and deprecated TLS 1.0/1.1/SSLv3).`
+              : isTls12Planning
+                ? effectiveSeverity === 'critical'
+                  ? `${item.description} Escalated to critical by explicit long-shelf-life HNDL policy (${assessment?.policyOverrideApplied ?? 'cnsa_2_0_strict'}).`
+                  : `${item.description} TLS 1.2 remains classically valid today (vulnerable_2030, distinct from immediately deprecated SSLv3/TLS 1.0/TLS 1.1) and is tracked at ${effectiveSeverity} PQC transition planning severity unless escalated by an explicit long-shelf-life HNDL policy.`
+                : item.description;
             const filed = await fileFinding(
               tx,
               at,
@@ -1218,6 +1408,7 @@ export function pqcScan(config: PqcScanConfig): JobHandler {
                   primitive: item.primitive,
                   key_size_bits: item.keySizeBits,
                   pqc_status: item.pqcStatus,
+                  scoring_category: item.scoringCategory ?? classifyPqcScoringCategory(item),
                   cnsa2_target: item.cnsa2Target,
                   branch,
                   ...(assessment === undefined
@@ -1228,6 +1419,7 @@ export function pqcScan(config: PqcScanConfig): JobHandler {
                         hndl_mosca_margin_years: assessment.mosca.moscaMarginYears,
                         hndl_classification: assessment.dataClassification,
                         hndl_data_classification: assessment.dataClassification,
+                        hndl_evidence_basis: assessment.evidenceBasis,
                         hndl_shelf_life_years: assessment.mosca.shelfLifeYears,
                         ...(assessment.policyOverrideApplied === null
                           ? {}
@@ -1503,6 +1695,7 @@ export function pqcScan(config: PqcScanConfig): JobHandler {
         hndl_noise_suppressed: hndlReport.summary.noiseSuppressedCount,
         hndl_readiness_score: hndlReport.summary.hndlReadinessScore,
         truncated: isPartial ? 1 : 0,
+        coverage_status: isPartial ? 'degraded' : 'complete',
         partial_coverage: isPartial,
         failed_engines: [],
         engine_outcomes: { pqc: isPartial ? 'partial' : 'ok' },

@@ -29,7 +29,7 @@ import { agentGuardToSarif, scanAgentSupplyChain } from '../agent-guard/index.js
 import { authParityToSarif, scanAuthParity } from '../auth-parity/index.js';
 import { type MigrationModel, readMigrations } from '../code/checks/migrations.js';
 import { supabaseRoots } from '../code/checks/platform.js';
-import { isStaticAnalysisRulePath, isTestOrFixturePath } from '../code/classification.js';
+import { isStaticAnalysisRulePath } from '../code/classification.js';
 import type { AttackPathDeltaReport, AttackSecurityGraph } from '../graph/attack-delta-types.js';
 import {
   attackDeltaToSarif,
@@ -37,9 +37,15 @@ import {
   fromPanoptesGraph,
 } from '../graph/attack-delta.js';
 import { extractGraph } from '../graph/extract.js';
-import { PQC_MAX_FILE_BYTES, isPqcScannablePath, scanPqcFilesWithHndl } from '../pqc/cbom.js';
+import {
+  PQC_MAX_FILE_BYTES,
+  isPqcMockOrTestHelperPath,
+  isPqcScannablePath,
+  scanPqcFilesWithHndl,
+} from '../pqc/cbom.js';
 import { HNDL_POLICY_FILENAME, hndlToSarif } from '../pqc/hndl.js';
 import {
+  type ActionUpdateProvenance,
   type PullChangedFileInput,
   detectLockfileKind,
   intentDriftToSarif,
@@ -573,7 +579,7 @@ function collectPqcRepoFiles(rootDir: string): Array<{ path: string; content: st
       if (!entry.isFile()) continue;
       // Never scan the HNDL policy file itself as source code; scanPqcFilesWithHndl loads it as policy.
       if (entry.name === HNDL_POLICY_FILENAME) continue;
-      if (isTestOrFixturePath(relPath) || isStaticAnalysisRulePath(relPath)) continue;
+      if (isPqcMockOrTestHelperPath(relPath) || isStaticAnalysisRulePath(relPath)) continue;
       const isSqlContext = entry.name.toLowerCase().endsWith('.sql');
       if (!isPqcScannablePath(relPath) && !isSqlContext) continue;
       if (files.length >= MAX_PQC_FILES || totalBytes >= MAX_PQC_TOTAL_BYTES) break;
@@ -757,6 +763,60 @@ function extractChangedLockfilesForIntentDrift(
   }
 
   return changed;
+}
+
+/**
+ * Verifies whether all commits modifying GitHub workflow files since `baseCommit` (with zero
+ * uncommitted working-tree edits on those workflow files) are cryptographically GPG-signed
+ * (`%G? === 'G'`) commits authored by `dependabot[bot]` and committed by GitHub.
+ * Unsigned or spoofed local commits always fail closed (`undefined`).
+ */
+function detectSignedDependabotWorkflowProvenance(
+  rootDir: string,
+  baseCommit: string,
+  changedFiles: readonly PullChangedFileInput[]
+): ActionUpdateProvenance | undefined {
+  const workflowPaths = changedFiles
+    .filter((f) => detectLockfileKind(f.path) === 'github-workflow')
+    .map((f) => f.path);
+  if (workflowPaths.length === 0) return undefined;
+
+  // Reject if any changed workflow file has uncommitted local modifications vs HEAD.
+  const dirty = execGit(rootDir, ['diff', '--name-only', 'HEAD', '--', ...workflowPaths]);
+  if (dirty.status !== 0 || dirty.stdout.trim() !== '') return undefined;
+
+  const logRes = execGit(rootDir, [
+    'log',
+    '--format=%G?%x1f%an%x1f%ae%x1f%cn',
+    `${baseCommit}..HEAD`,
+    '--',
+    ...workflowPaths,
+  ]);
+  if (logRes.status !== 0) return undefined;
+  const lines = logRes.stdout
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return undefined;
+
+  for (const line of lines) {
+    const [sigStatus, authorName, authorEmail, committerName] = line.split('\x1f');
+    const isSigned = sigStatus === 'G';
+    const isDependabotAuthor =
+      authorName?.toLowerCase() === 'dependabot[bot]' &&
+      authorEmail?.toLowerCase() === '49699333+dependabot[bot]@users.noreply.github.com';
+    const isGithubCommitter = committerName === 'GitHub';
+    if (!isSigned || !isDependabotAuthor || !isGithubCommitter) {
+      return undefined;
+    }
+  }
+
+  return {
+    verified: true,
+    source: 'dependabot_signed_commit',
+    actor: 'dependabot[bot]',
+    fromFork: false,
+  };
 }
 
 function severityFromSarifResult(
@@ -1168,7 +1228,15 @@ export async function runUnifiedScan(
         continue;
       }
       const changedFiles = extractChangedLockfilesForIntentDrift(rootDir, gitBaseline.baseCommit);
-      const report = scanPullIntentDrift({ files: changedFiles });
+      const actionProvenance = detectSignedDependabotWorkflowProvenance(
+        rootDir,
+        gitBaseline.baseCommit,
+        changedFiles
+      );
+      const report = scanPullIntentDrift({
+        files: changedFiles,
+        ...(actionProvenance === undefined ? {} : { actionProvenance }),
+      });
       const sarif = intentDriftToSarif(report);
       perEngineLogs.push({ engine, sarif });
       if (options.perEngineDir) {

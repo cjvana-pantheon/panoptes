@@ -51,15 +51,15 @@ All analysis runs offline with zero external runtime dependencies, zero executio
 
 ## Rule catalog and CWE mappings
 
-| Rule ID                                          | Severity            | CWEs                  | Trigger                                                                                                                                                                           |
-| ------------------------------------------------ | ------------------- | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `intent-drift-same-version-hash-mutation`        | `critical`          | `CWE-829`, `CWE-494`  | Same dependency version or Action version comment with mutated integrity hash, tarball URL, or commit SHA.                                                                        |
-| `intent-drift-patch-install-script`              | `critical`          | `CWE-506`, `CWE-829`  | Patch, minor, prerelease, or same-version update newly adds an install lifecycle hook (or lockfile `hasInstallScript: true`).                                                     |
-| `intent-drift-trojan-trifecta`                   | `critical`          | `CWE-506`, `CWE-1357` | Newly combines `env_harvest` with `network_egress` or `process_exec`.                                                                                                             |
-| `intent-drift-stealth-capability-escalation`     | `high`              | `CWE-506`, `CWE-1357` | Patch, prerelease, or same-version bump newly adds `process_exec`, `network_egress`, `dynamic_code_eval`, `native_binary`, or `obfuscation_high_entropy`.                         |
-| `intent-drift-registry-or-provenance-regression` | `high`              | `CWE-829`, `CWE-1357` | Tarball switches away from canonical registry (outside optional `allowedRegistryHosts`), drops SLSA provenance attestation, or abruptly changes publisher.                        |
-| `intent-drift-action-floating-or-retargeted`     | `high` / `critical` | `CWE-829`, `CWE-1357` | GitHub Action owner transfer (`critical`), SHA-to-mutable downgrade (`critical`), mutable branch/tag ref (`high`/`critical`), or unannotated SHA retargeting (`high`).            |
-| `intent-drift-typosquat-dependency`              | `high` / `critical` | `CWE-1357`, `CWE-506` | Newly added dependency matches a canonical top package or existing repo dependency via Damerau-Levenshtein distance, delimiter confusion, scope confusion, or combosquat affixes. |
+| Rule ID                                          | Severity            | CWEs                  | Trigger                                                                                                                                                                                                                                                                                |
+| ------------------------------------------------ | ------------------- | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `intent-drift-same-version-hash-mutation`        | `critical`          | `CWE-829`, `CWE-494`  | Same dependency version or exact semver Action version comment (`# v7.2.1`) with mutated integrity hash, tarball URL, or commit SHA; also fires on unverified, fork-origin, owner-changed, or capability-escalating SHA swaps on coarse moving Action tags (`# v7`, `# v8`, `# v7.2`). |
+| `intent-drift-patch-install-script`              | `critical`          | `CWE-506`, `CWE-829`  | Patch, minor, prerelease, or same-version update newly adds an install lifecycle hook (or lockfile `hasInstallScript: true`).                                                                                                                                                          |
+| `intent-drift-trojan-trifecta`                   | `critical`          | `CWE-506`, `CWE-1357` | Newly combines `env_harvest` with `network_egress` or `process_exec`.                                                                                                                                                                                                                  |
+| `intent-drift-stealth-capability-escalation`     | `high`              | `CWE-506`, `CWE-1357` | Patch, prerelease, or same-version bump newly adds `process_exec`, `network_egress`, `dynamic_code_eval`, `native_binary`, or `obfuscation_high_entropy`.                                                                                                                              |
+| `intent-drift-registry-or-provenance-regression` | `high`              | `CWE-829`, `CWE-1357` | Tarball switches away from canonical registry (outside optional `allowedRegistryHosts`), drops SLSA provenance attestation, or abruptly changes publisher.                                                                                                                             |
+| `intent-drift-action-floating-or-retargeted`     | `high` / `critical` | `CWE-829`, `CWE-1357` | GitHub Action owner transfer (`critical`), SHA-to-mutable downgrade (`critical`), mutable branch/tag ref (`high`/`critical`), or unannotated SHA retargeting (`high`).                                                                                                                 |
+| `intent-drift-typosquat-dependency`              | `high` / `critical` | `CWE-1357`, `CWE-506` | Newly added dependency matches a canonical top package or existing repo dependency via Damerau-Levenshtein distance, delimiter confusion, scope confusion, or combosquat affixes.                                                                                                      |
 
 ## Declared security policy, OpenAPI, and comment intent drift (v2)
 
@@ -72,6 +72,17 @@ Beyond package and workflow diffs, `scanPolicyIntentDrift(files)` and `policyInt
 | `intent-drift-comment-capability-mismatch` | `high` / `critical` | `CWE-862`, `CWE-639` | Comments/docstrings claiming `read-only`, `admin-only`, `authenticated-only`, or `tenant-scoped` behavior while the handler mutates data or omits the claimed guard/scope.  |
 
 Test/fixture paths (`tests/`, `__fixtures__/`, `*.test.*`), OpenGrep/Semgrep rule packs, and aspirational/negated comments (`TODO`, `FIXME`, `planned`, `not yet`) are automatically excluded to preserve precision.
+
+## GitHub Actions moving-tag patch-pin provenance
+
+Dependabot and GitHub Actions commonly pin immutable 40-character commit SHAs alongside a coarse moving major or major.minor version comment (for example `uses: actions/checkout@<sha1> # v7` updated to `uses: actions/checkout@<sha2> # v7` when `v7.0.1` advances to `v7.0.2`). To eliminate false positives without weakening tag-repointing detection, `lockfile-diff.ts` and `capabilities.ts` separate exact semver comments from coarse moving tags:
+
+- **Exact semver tags (`# v7.2.1`, `# 7.2.1`, `# v7.2.1-rc.1`):** Treated as immutable patch versions. Changing the pinned SHA while keeping the same exact patch tag ALWAYS fires critical `intent-drift-same-version-hash-mutation`, even on Dependabot PRs.
+- **Coarse moving major/minor tags (`# v7`, `# v8`, `# v7.2`):** Suppressed from `intent-drift-same-version-hash-mutation` ONLY when ALL of the following hold:
+  1. Both before and after refs remain pinned to 40-character commit SHAs under the exact same `owner/repo` (no owner transfer or downgrade to a mutable ref).
+  2. Verified automation or release provenance is present (non-fork `dependabot[bot]` PR context in `pulls.scan`, GPG-verified GitHub-committed Dependabot workflow commits in local CLI diffs, or explicit verified release-tag metadata).
+  3. No behavioral capability or lifecycle script escalation accompanies the update.
+- **Fail-closed defaults:** Unexplained or manual SHA swaps without verified provenance, fork pull requests, owner transfers, capability escalations, and all package-manager lockfile (`pnpm-lock.yaml`, `package-lock.json`, `Cargo.lock`, `uv.lock`, `poetry.lock`) same-version hash mutations always continue firing critical `intent-drift-same-version-hash-mutation`.
 
 ## Typosquatting false-positive guards
 

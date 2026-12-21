@@ -18,7 +18,10 @@ import {
   SBOM_FORMATS,
   SBOM_GENERATORS,
   SCANNER_ENGINES,
+  SCAN_COVERAGE_STATUSES,
+  type ScanCoverageStatus,
   SEVERITIES,
+  classifyPqcScoringCategory,
   cloudAccountFromRow,
   cloudAccountSchema,
   cloudResourceFromRow,
@@ -63,6 +66,7 @@ import {
   SCAN_KINDS,
   enqueueScanJob,
 } from './scan-queue.js';
+import { sanitizeCommitSha } from './scan-coverage.js';
 
 const timeUuidCursor = cursorSchema(z.tuple([cursorTimePart, cursorUuidPart]));
 
@@ -456,11 +460,20 @@ export const pqcTlsProbesList = defineCapability({
   },
 });
 
+const pqcCategorySummarySchema = z.object({
+  total: z.int().min(0),
+  quantum_safe: z.int().min(0),
+  hybrid_ready: z.int().min(0),
+  vulnerable_2030: z.int().min(0),
+  deprecated_now: z.int().min(0),
+  readiness_score: z.int().min(0).max(100),
+});
+
 export const pqcSummaryGet = defineCapability({
   name: 'pqc.summary_get',
   title: 'Read PQC crypto-agility readiness summary',
   description:
-    'Summarizes codebase CBOM quantum-safety status, latest live TLS 1.3 hybrid key-exchange probe verdicts per hostname, and overall CNSA 2.0 readiness score.',
+    'Summarizes codebase CBOM quantum-safety status, category breakdown separating active traffic encryption, TLS compatibility floors, and non-traffic primitives, latest live TLS 1.3 hybrid key-exchange probe verdicts per hostname, and overall CNSA 2.0 readiness score.',
   scope: 'read',
   write: false,
   repeatableRead: true,
@@ -475,6 +488,12 @@ export const pqcSummaryGet = defineCapability({
       vulnerable_2030: z.int().min(0),
       deprecated_now: z.int().min(0),
     }),
+    by_category: z.object({
+      traffic_encryption: pqcCategorySummarySchema,
+      tls_compatibility_floor: pqcCategorySummarySchema,
+      non_traffic_primitives: pqcCategorySummarySchema,
+    }),
+    traffic_readiness_score: z.int().min(0).max(100),
     tls_endpoints_probed: z.int().min(0),
     tls_hybrid_ready: z.int().min(0),
     tls_by_verdict: z.object({
@@ -494,12 +513,20 @@ export const pqcSummaryGet = defineCapability({
   }),
   async handler(ctx, input) {
     const { db } = ctx;
-    const statusRows = await db<{ pqc_status: string; total: number }[]>`
-      select a.pqc_status, count(*)::int as total
+    const assetRows = await db<
+      {
+        pqc_status: string;
+        primitive: string;
+        asset_type: string;
+        rule_id: string | null;
+        total: number;
+      }[]
+    >`
+      select a.pqc_status, a.primitive, a.asset_type, a.rule_id, count(*)::int as total
       from pqc_crypto_assets a
       left join repos r on r.id = a.repo_id
       where ${input.repo === undefined ? db`true` : db`r.name = ${input.repo}`}
-      group by a.pqc_status`;
+      group by a.pqc_status, a.primitive, a.asset_type, a.rule_id`;
 
     const byStatus = {
       quantum_safe: 0,
@@ -507,16 +534,66 @@ export const pqcSummaryGet = defineCapability({
       vulnerable_2030: 0,
       deprecated_now: 0,
     };
-    for (const row of statusRows) {
-      if (row.pqc_status in byStatus) {
-        byStatus[row.pqc_status as keyof typeof byStatus] = row.total;
-      }
+    const initCat = () => ({
+      total: 0,
+      quantum_safe: 0,
+      hybrid_ready: 0,
+      vulnerable_2030: 0,
+      deprecated_now: 0,
+      weightSum: 0,
+    });
+    const catBuckets = {
+      traffic_encryption: initCat(),
+      tls_compatibility_floor: initCat(),
+      non_traffic_primitives: initCat(),
+    };
+    let totalWeightSum = 0;
+
+    for (const row of assetRows) {
+      if (!(row.pqc_status in byStatus)) continue;
+      const statusKey = row.pqc_status as keyof typeof byStatus;
+      byStatus[statusKey] += row.total;
+      const category = classifyPqcScoringCategory({
+        ruleId: row.rule_id,
+        primitive: row.primitive,
+        assetType: row.asset_type,
+      });
+      const bucket = catBuckets[category];
+      const unitWeight =
+        statusKey === 'quantum_safe'
+          ? 1.0
+          : statusKey === 'hybrid_ready'
+            ? 0.85
+            : statusKey === 'deprecated_now'
+              ? 0.0
+              : category === 'tls_compatibility_floor'
+                ? 0.75
+                : 0.35;
+      bucket.total += row.total;
+      bucket[statusKey] += row.total;
+      bucket.weightSum += unitWeight * row.total;
+      totalWeightSum += unitWeight * row.total;
     }
+
     const totalAssets =
       byStatus.quantum_safe +
       byStatus.hybrid_ready +
       byStatus.vulnerable_2030 +
       byStatus.deprecated_now;
+
+    const finalizeCat = (b: ReturnType<typeof initCat>) => ({
+      total: b.total,
+      quantum_safe: b.quantum_safe,
+      hybrid_ready: b.hybrid_ready,
+      vulnerable_2030: b.vulnerable_2030,
+      deprecated_now: b.deprecated_now,
+      readiness_score: b.total === 0 ? 100 : Math.round((b.weightSum / b.total) * 100),
+    });
+    const byCategory = {
+      traffic_encryption: finalizeCat(catBuckets.traffic_encryption),
+      tls_compatibility_floor: finalizeCat(catBuckets.tls_compatibility_floor),
+      non_traffic_primitives: finalizeCat(catBuckets.non_traffic_primitives),
+    };
 
     const tlsRows = await db<{ cnsa2_verdict: string; pqc_hybrid_negotiated: boolean }[]>`
       select distinct on (hostname, port) cnsa2_verdict, pqc_hybrid_negotiated
@@ -539,19 +616,13 @@ export const pqcSummaryGet = defineCapability({
     }
 
     const readinessScore =
-      totalAssets === 0
-        ? 100
-        : Math.round(
-            ((byStatus.quantum_safe * 1.0 +
-              byStatus.hybrid_ready * 0.85 +
-              byStatus.vulnerable_2030 * 0.35) /
-              totalAssets) *
-              100
-          );
+      totalAssets === 0 ? 100 : Math.round((totalWeightSum / totalAssets) * 100);
 
     return {
       total_assets: totalAssets,
       by_status: byStatus,
+      by_category: byCategory,
+      traffic_readiness_score: byCategory.traffic_encryption.readiness_score,
       tls_endpoints_probed: tlsRows.length,
       tls_hybrid_ready: tlsHybridReady,
       tls_by_verdict: tlsByVerdict,
@@ -1090,14 +1161,24 @@ const recentEngineFailureSchema = z.object({
   reason: z.string().max(240),
 });
 
+const lastGoodEngineDetailSchema = z.object({
+  finished_at: z.date(),
+  job_id: z.guid().nullable(),
+  commit: z.string().nullable(),
+  repo_name: z.string().max(200).nullable(),
+  branch: z.string().max(200).nullable(),
+});
+
 const engineStatusItemSchema = z.object({
   engine: z.enum(SCANNER_ENGINES),
   pinned_version: z.string(),
   license: z.string(),
   job_kind: z.enum(SCAN_KINDS),
   status: z.enum(['ok', 'partial', 'failing', 'not_run']),
+  coverage_status: z.enum(SCAN_COVERAGE_STATUSES),
   last_run_at: z.date().nullable(),
   last_success_at: z.date().nullable(),
+  last_good_run: lastGoodEngineDetailSchema.nullable(),
   last_failure_at: z.date().nullable(),
   last_failure_reason: z.string().max(240).nullable(),
   partial_coverage: z.boolean(),
@@ -1190,12 +1271,36 @@ export const scansEnginesStatus = defineCapability({
 
     const lastSuccessByEngine = new Map(
       (
-        await db<{ engine: string; finished_at: Date }[]>`
-          select distinct on (engine) engine, finished_at
-          from scan_engine_runs
-          where outcome = 'ok'
-          order by engine, finished_at desc, id desc`
-      ).map((row) => [row.engine, row.finished_at])
+        await db<
+          {
+            engine: string;
+            finished_at: Date;
+            job_id: string | null;
+            commit: string | null;
+            repo_name: string | null;
+            branch: string | null;
+          }[]
+        >`
+          select distinct on (ser.engine)
+                 ser.engine, ser.finished_at, ser.job_id,
+                 coalesce(sj.result ->> 'commit', sj.result ->> 'commit_sha') as commit,
+                 coalesce(r.name, ser.repo_name) as repo_name,
+                 ser.branch
+          from scan_engine_runs ser
+          left join repos r on r.id = ser.repo_id
+          left join scan_jobs sj on sj.id = ser.job_id
+          where ser.outcome = 'ok' and ser.partial_coverage = false
+          order by ser.engine, ser.finished_at desc, ser.id desc`
+      ).map((row) => [
+        row.engine,
+        {
+          finished_at: row.finished_at,
+          job_id: row.job_id,
+          commit: sanitizeCommitSha(row.commit),
+          repo_name: sanitizeEngineTargetLabel(row.repo_name, 200),
+          branch: sanitizeEngineTargetLabel(row.branch, 200),
+        },
+      ])
     );
 
     const lastFailureByEngine = new Map(
@@ -1330,7 +1435,7 @@ export const scansEnginesStatus = defineCapability({
 
       if (latestAny !== undefined) {
         const latestExecuted = latestExecutedByEngine.get(engine);
-        const lastSuccess = lastSuccessByEngine.get(engine) ?? null;
+        const lastGood = lastSuccessByEngine.get(engine) ?? null;
         const lastFailure = lastFailureByEngine.get(engine);
         const activeDegraded = activeDegradedByEngine.get(engine);
         const recentFailures = recentFailuresByEngine.get(engine) ?? [];
@@ -1352,6 +1457,14 @@ export const scansEnginesStatus = defineCapability({
         } else {
           status = 'ok';
         }
+        const coverageStatus: ScanCoverageStatus =
+          status === 'ok'
+            ? 'complete'
+            : status === 'not_run'
+              ? 'not_run'
+              : status === 'failing'
+                ? 'failed'
+                : 'degraded';
 
         const sanitizedLastFailureReason =
           lastFailure !== undefined
@@ -1372,8 +1485,10 @@ export const scansEnginesStatus = defineCapability({
           license: meta.license,
           job_kind: meta.jobKind,
           status,
+          coverage_status: coverageStatus,
           last_run_at: latestExecuted?.finished_at ?? null,
-          last_success_at: lastSuccess,
+          last_success_at: lastGood?.finished_at ?? null,
+          last_good_run: lastGood,
           last_failure_at: lastFailure?.finished_at ?? null,
           last_failure_reason: lastFailureReason,
           partial_coverage: partialCoverage,
@@ -1392,8 +1507,10 @@ export const scansEnginesStatus = defineCapability({
           license: meta.license,
           job_kind: meta.jobKind,
           status: 'not_run' as const,
+          coverage_status: 'not_run' as const,
           last_run_at: null,
           last_success_at: null,
+          last_good_run: null,
           last_failure_at: null,
           last_failure_reason: null,
           partial_coverage: false,
@@ -1447,14 +1564,36 @@ export const scansEnginesStatus = defineCapability({
           ? (legacyLatest.finished_at ?? legacyLatest.created_at)
           : (legacyLastSuccess?.finished_at ?? latestLegacyFailure?.finished_at ?? null);
 
+      const legacyCoverageStatus: ScanCoverageStatus =
+        status === 'ok'
+          ? 'complete'
+          : status === 'not_run'
+            ? 'not_run'
+            : status === 'failing'
+              ? 'failed'
+              : 'degraded';
+
       return {
         engine,
         pinned_version: meta.version,
         license: meta.license,
         job_kind: meta.jobKind,
         status,
+        coverage_status: legacyCoverageStatus,
         last_run_at: lastRunAt,
         last_success_at: legacyLastSuccess?.finished_at ?? null,
+        last_good_run:
+          legacyLastSuccess?.finished_at !== null && legacyLastSuccess?.finished_at !== undefined
+            ? {
+                finished_at: legacyLastSuccess.finished_at,
+                job_id: null,
+                commit: null,
+                ...(() => {
+                  const target = legacyTargetFromPayload(legacyLastSuccess.payload);
+                  return { repo_name: target.repoName, branch: target.branch };
+                })(),
+              }
+            : null,
         last_failure_at:
           latestLegacyFailure === undefined
             ? null

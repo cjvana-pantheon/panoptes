@@ -752,7 +752,8 @@ describe('remediation verification and multi-branch fail-closed settlement', () 
       await writeFile(
         path.join(repoDir, 'src', 'net', 'server.ts'),
         [
-          "export const STANDARD_TLS = { minVersion: 'TLSv1.2' };",
+          // Capping maxVersion at TLSv1.2 pins traffic to TLS 1.2 without TLS 1.3 (pqc:tls_1_2_classical).
+          "export const STANDARD_TLS = { minVersion: 'TLSv1.2', maxVersion: 'TLSv1.2' };",
           "export const DEPRECATED_TLS = { minVersion: 'TLSv1' };",
         ].join('\n')
       );

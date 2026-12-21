@@ -175,12 +175,52 @@ describe('scanners-v2 capability contracts', () => {
       const summary = (await call('pqc.summary_get', { repo: 'acme/crypto' }, readToken)) as {
         total_assets: number;
         readiness_score: number;
+        traffic_readiness_score: number;
         tls_hybrid_ready: number;
+        by_category: {
+          traffic_encryption: { total: number; deprecated_now: number; readiness_score: number };
+          tls_compatibility_floor: {
+            total: number;
+            vulnerable_2030: number;
+            readiness_score: number;
+          };
+          non_traffic_primitives: { total: number; quantum_safe: number; readiness_score: number };
+        };
       };
       expect(summary).toMatchObject({
         total_assets: 2,
         readiness_score: 50,
+        traffic_readiness_score: 0,
         tls_hybrid_ready: 1,
+        by_category: {
+          traffic_encryption: { total: 1, deprecated_now: 1, readiness_score: 0 },
+          tls_compatibility_floor: { total: 0, vulnerable_2030: 0, readiness_score: 100 },
+          non_traffic_primitives: { total: 1, quantum_safe: 1, readiness_score: 100 },
+        },
+      });
+
+      // Adding a TLS 1.2 minimum compatibility floor must land in `tls_compatibility_floor`
+      // (weight 0.75) without dragging down `traffic_encryption`.
+      await app`
+        insert into pqc_crypto_assets
+          (repo_id, branch, source_path, line_number, asset_type, algorithm, key_size_bits,
+           primitive, pqc_status, cnsa2_target, rule_id, observed_at)
+        values
+          (${repo.id}, 'main', 'deploy/nginx.conf', 3, 'protocol', 'TLS-1.2', null, 'tls', 'vulnerable_2030', 'TLS 1.3 + X25519MLKEM768', 'pqc:tls_1_2_min_floor', ${NOW})`;
+      const withFloor = (await call(
+        'pqc.summary_get',
+        { repo: 'acme/crypto' },
+        readToken
+      )) as typeof summary;
+      expect(withFloor).toMatchObject({
+        total_assets: 3,
+        readiness_score: 58,
+        traffic_readiness_score: 0,
+        by_category: {
+          traffic_encryption: { total: 1, deprecated_now: 1, readiness_score: 0 },
+          tls_compatibility_floor: { total: 1, vulnerable_2030: 1, readiness_score: 75 },
+          non_traffic_primitives: { total: 1, quantum_safe: 1, readiness_score: 100 },
+        },
       });
 
       const run = (await call('pqc.scan_run', { mode: 'all' }, admin)) as {

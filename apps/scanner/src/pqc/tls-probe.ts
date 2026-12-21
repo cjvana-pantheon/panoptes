@@ -802,6 +802,7 @@ export function pqcTlsProbe(config: PqcTlsProbeConfig): JobHandler {
                       hndl_mosca_margin_years: hndlAssessment.mosca.moscaMarginYears,
                       hndl_classification: hndlAssessment.dataClassification,
                       hndl_data_classification: hndlAssessment.dataClassification,
+                      hndl_evidence_basis: hndlAssessment.evidenceBasis,
                       hndl_shelf_life_years: hndlAssessment.mosca.shelfLifeYears,
                       ...(hndlAssessment.policyOverrideApplied === null
                         ? {}

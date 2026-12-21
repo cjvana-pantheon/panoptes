@@ -734,6 +734,12 @@ async function scanPull(
           files: driftFiles,
           baseInventory,
           baseWatched,
+          pullContext: {
+            author: pull.author,
+            fromFork: pull.fromFork,
+            headRef: pull.headRef,
+            title: pull.title,
+          },
           ...(driftOpts?.allowedRegistryHosts === undefined
             ? {}
             : { allowedRegistryHosts: driftOpts.allowedRegistryHosts }),

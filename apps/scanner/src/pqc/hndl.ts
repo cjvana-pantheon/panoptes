@@ -26,9 +26,9 @@ import type {
   Severity,
 } from '@panoptes/core';
 import {
+  isMockOrTestHelperPath,
   isStaticAnalysisRuleContent,
   isStaticAnalysisRulePath,
-  isTestOrFixturePath,
 } from '../code/classification.js';
 import type { DetectedCryptoAsset, PqcReadinessSummary } from './cbom.js';
 import type { TlsHandshakeReading, TlsPqcEvaluation } from './tls-probe.js';
@@ -47,6 +47,13 @@ export const HNDL_MAX_OVERRIDES = 200;
 const MAX_LINE_SCAN_CHARS = 2_048;
 const MAX_CONTEXT_CHARS = 4_096;
 const MAX_DIR_DEPTH = 12;
+
+export const HNDL_EVIDENCE_BASES = [
+  'declared_policy',
+  'verified_schema_evidence',
+  'unverified_default',
+] as const;
+export type HndlEvidenceBasis = (typeof HNDL_EVIDENCE_BASES)[number];
 
 export const HNDL_DATA_CLASSIFICATIONS = [
   'regulated_health_finance_pii',
@@ -89,6 +96,7 @@ export type HndlMigrationWaveId =
 
 export type HndlCryptoRole =
   | 'tls_key_exchange'
+  | 'tls_min_floor'
   | 'asymmetric_encryption_or_wrap'
   | 'trust_root_signature'
   | 'application_signature'
@@ -248,6 +256,7 @@ export interface HndlAssetAssessment {
   hndlConfidentialityExposed: boolean;
   hybridPairedWith: string | null;
   dataClassification: HndlDataClassification;
+  evidenceBasis: HndlEvidenceBasis;
   classificationEvidence: string[];
   policyOverrideApplied: string | null;
   mosca: HndlMoscaEvaluation;
@@ -352,6 +361,7 @@ export interface HndlSarifResult {
     wave: HndlMigrationWaveId;
     urgencyScore: number;
     dataClassification: HndlDataClassification;
+    evidenceBasis: HndlEvidenceBasis;
     moscaShelfLifeYears: number;
     moscaMigrationLeadYears: number;
     moscaThreatHorizonYears: number;
@@ -445,6 +455,18 @@ const SKIPPED_WALK_DIRS: ReadonlySet<string> = new Set([
   'tests',
   '__tests__',
   '__mocks__',
+  'mock',
+  'mocks',
+  'stub',
+  'stubs',
+  '__stubs__',
+  'fake',
+  'fakes',
+  '__fakes__',
+  'test-helpers',
+  'test_helpers',
+  'test-utils',
+  'test_utils',
   'e2e',
   'fixtures',
   '__fixtures__',
@@ -455,6 +477,7 @@ const SKIPPED_WALK_DIRS: ReadonlySet<string> = new Set([
 
 const CONTEXT_FILE_EXTENSIONS: ReadonlySet<string> = new Set([
   '.sql',
+  '.prisma',
   '.sh',
   '.bash',
   '.yaml',
@@ -636,6 +659,16 @@ const RULE_METADATA: Readonly<
     cwe: 'CWE-327',
     defaultLevel: 'error',
     defaultScore: '8.0',
+  },
+  'pqc_hndl:plan_tls_min_floor': {
+    name: 'PlanTlsCompatibilityFloorTransition',
+    shortDescription: 'TLS 1.2 minimum compatibility floor configured alongside TLS 1.3',
+    fullDescription:
+      'A server or client TLS configuration sets TLS 1.2 as a minimum compatibility floor while still allowing TLS 1.3. Modern clients negotiate TLS 1.3 (and hybrid PQC where enabled), while legacy TLS 1.2 fallback lacks standard ML-KEM key exchange.',
+    help: 'Track TLS 1.2 client traffic and schedule raising the minimum protocol floor to TLS 1.3 with X25519MLKEM768 once legacy clients are retired.',
+    cwe: 'CWE-327',
+    defaultLevel: 'note',
+    defaultScore: '3.0',
   },
   'pqc_hndl:plan_classical_asymmetric': {
     name: 'PlanClassicalAsymmetricTransition',
@@ -1173,28 +1206,174 @@ const EPHEMERAL_PUBLIC_SIGNALS: readonly SignalMatcher[] = [
   },
 ];
 
-const REGULATED_HEALTH_FINANCE_PII_SIGNALS: readonly SignalMatcher[] = [
-  {
-    tag: 'hipaa_phi',
-    pattern:
-      /\b(?:hipaa|phi|ehr|emr|patient|patients|medical|clinical|diagnosis|prescription|health[-_]?record|hl7|fhir|dicom)\b/i,
-  },
-  {
-    tag: 'pci_financial',
-    pattern:
-      /\b(?:pci|cardholder|card[-_]?number|card[-_]?last4|payment|payments|billing|invoice|invoices|ledger|payroll|treasury|iban|routing[-_]?number|bank[-_]?account|wire[-_]?transfer|settlement|checkout|stripe[-_]?webhook)\b/i,
-  },
-  {
-    tag: 'pii_identity_tax',
-    pattern:
-      /\b(?:ssn|social[-_]?security|tax[-_]?id|taxpayer|kyc|aml|passport|national[-_]?id|drivers?[-_]?license|biometric|pii|gdpr|ccpa|personal[-_]?data|date[-_]?of[-_]?birth)\b/i,
-  },
-  {
-    tag: 'customer_archive',
-    pattern:
-      /\b(?:customer[-_]?archive|regulated[-_]?archive|compliance[-_]?archive|audit[-_]?archive)\b/i,
-  },
-];
+const VERIFIED_PHI_TABLE_RE =
+  /^(?:[a-z0-9_]+\.)?(?:patients?|patient_records?|medical_records?|health_records?|ehr_records?|clinical_notes?|diagnoses|prescriptions|lab_results)$/i;
+const VERIFIED_PHI_COLUMN_RE =
+  /^(?:patient_id|medical_record_number|mrn|diagnosis|diagnosis_code|icd_?10(?:_code)?|prescription|clinical_note|phi_payload|health_plan_id)$/i;
+const VERIFIED_PCI_COLUMN_RE =
+  /^(?:card_number|primary_account_number|pan_encrypted|encrypted_pan|cardholder_name|cvv|cvc|bank_account_number|account_number_encrypted|routing_number|iban|swift_bic)$/i;
+const VERIFIED_GOV_ID_COLUMN_RE =
+  /^(?:ssn|ssn_encrypted|social_security(?:_number)?|tax_id|taxpayer_id|passport_number|national_id|drivers?_license(?:_number)?|biometric_template)$/i;
+
+const SQL_CREATE_TABLE_RE =
+  /\bcreate\s+(?:unlogged\s+|temp(?:orary)?\s+)?table\s+(?:if\s+not\s+exists\s+)?([a-zA-Z0-9_."`[\]]+)\s*\(([\s\S]{1,12000}?)\)\s*;/gi;
+const SQL_ALTER_ADD_COL_RE =
+  /\balter\s+table\s+(?:only\s+)?(?:if\s+exists\s+)?([a-zA-Z0-9_."`[\]]+)\s+add\s+(?:column\s+)?(?:if\s+not\s+exists\s+)?([a-zA-Z0-9_"`[\]]+)/gi;
+const PRISMA_MODEL_RE = /\bmodel\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{([\s\S]{1,8000}?)\}/g;
+const DRIZZLE_TABLE_RE =
+  /\b(?:pgTable|mysqlTable|sqliteTable)\s*\(\s*['"]([A-Za-z0-9_.-]+)['"]\s*,\s*\{([\s\S]{1,8000}?)\}/g;
+
+function stripSchemaComments(raw: string): string {
+  // Strip /* ... */, -- ..., and // ... comments linearly so commented-out keywords never
+  // fabricate verified regulated-data storage evidence.
+  let out = '';
+  let i = 0;
+  const len = raw.length;
+  while (i < len) {
+    const ch = raw[i];
+    const next = raw[i + 1];
+    if (ch === '/' && next === '*') {
+      const end = raw.indexOf('*/', i + 2);
+      if (end < 0) break;
+      out += ' ';
+      i = end + 2;
+      continue;
+    }
+    if ((ch === '-' && next === '-') || (ch === '/' && next === '/')) {
+      const nl = raw.indexOf('\n', i + 2);
+      if (nl < 0) break;
+      out += '\n';
+      i = nl + 1;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+function unquoteSqlIdent(raw: string): string {
+  return raw.replaceAll('"', '').replaceAll('`', '').replaceAll('[', '').replaceAll(']', '').trim();
+}
+
+function classifyRegulatedColumnName(rawName: string): string | null {
+  const ident = unquoteSqlIdent(rawName).toLowerCase();
+  if (!ident) return null;
+  if (VERIFIED_PHI_COLUMN_RE.test(ident)) return 'schema_phi';
+  if (VERIFIED_PCI_COLUMN_RE.test(ident)) return 'schema_pci_pan';
+  if (VERIFIED_GOV_ID_COLUMN_RE.test(ident)) return 'schema_gov_id_pii';
+  return null;
+}
+
+/**
+ * Extracts verified regulated-data storage signals ONLY from concrete SQL DDL (`CREATE TABLE` /
+ * `ALTER TABLE`) or ORM schema (`model` / `pgTable`) table and column definitions after stripping
+ * comments. Generic filenames, variables, comments, and SaaS billing/Stripe metadata never match.
+ */
+export function extractVerifiedSchemaRegulatedSignals(
+  normPath: string,
+  rawContent: string
+): string[] {
+  const lowerPath = normPath.toLowerCase();
+  const isSql = lowerPath.endsWith('.sql');
+  const isPrisma = lowerPath.endsWith('.prisma');
+  const isOrmSchema =
+    !isSql &&
+    !isPrisma &&
+    (lowerPath.includes('schema') || lowerPath.includes('migration')) &&
+    /\.(?:ts|tsx|js|jsx|mjs|cjs)$/.test(lowerPath);
+  if (!isSql && !isPrisma && !isOrmSchema) return [];
+
+  const sample = stripSchemaComments(rawContent.slice(0, 65_536));
+  const tags = new Set<string>();
+
+  if (isSql) {
+    SQL_CREATE_TABLE_RE.lastIndex = 0;
+    for (
+      let m = SQL_CREATE_TABLE_RE.exec(sample);
+      m !== null;
+      m = SQL_CREATE_TABLE_RE.exec(sample)
+    ) {
+      const tableName = unquoteSqlIdent(m[1] ?? '').toLowerCase();
+      if (VERIFIED_PHI_TABLE_RE.test(tableName)) {
+        tags.add(`verified_schema:${normPath}:schema_phi:${tableName}`);
+      }
+      const body = m[2] ?? '';
+      for (const rawClause of body.split(',')) {
+        const trimmed = rawClause.trim();
+        if (
+          !trimmed ||
+          /^(?:primary\s+key|foreign\s+key|unique|check|constraint|exclude)\b/i.test(trimmed)
+        ) {
+          continue;
+        }
+        const colToken = /^([a-zA-Z_"`[][a-zA-Z0-9_"`[\]]*)/.exec(trimmed)?.[1];
+        if (!colToken) continue;
+        const kind = classifyRegulatedColumnName(colToken);
+        if (kind !== null) {
+          tags.add(
+            `verified_schema:${normPath}:${kind}:${unquoteSqlIdent(colToken).toLowerCase()}`
+          );
+        }
+      }
+    }
+
+    SQL_ALTER_ADD_COL_RE.lastIndex = 0;
+    for (
+      let m = SQL_ALTER_ADD_COL_RE.exec(sample);
+      m !== null;
+      m = SQL_ALTER_ADD_COL_RE.exec(sample)
+    ) {
+      const tableName = unquoteSqlIdent(m[1] ?? '').toLowerCase();
+      if (VERIFIED_PHI_TABLE_RE.test(tableName)) {
+        tags.add(`verified_schema:${normPath}:schema_phi:${tableName}`);
+      }
+      const colName = m[2] ?? '';
+      const kind = classifyRegulatedColumnName(colName);
+      if (kind !== null) {
+        tags.add(`verified_schema:${normPath}:${kind}:${unquoteSqlIdent(colName).toLowerCase()}`);
+      }
+    }
+  } else if (isPrisma) {
+    PRISMA_MODEL_RE.lastIndex = 0;
+    for (let m = PRISMA_MODEL_RE.exec(sample); m !== null; m = PRISMA_MODEL_RE.exec(sample)) {
+      const modelName = (m[1] ?? '').toLowerCase();
+      if (VERIFIED_PHI_TABLE_RE.test(modelName)) {
+        tags.add(`verified_schema:${normPath}:schema_phi:${modelName}`);
+      }
+      const body = m[2] ?? '';
+      for (const line of body.split('\n')) {
+        const field = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s+[A-Za-z]/.exec(line)?.[1];
+        if (!field) continue;
+        const snake = field.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
+        const kind = classifyRegulatedColumnName(snake);
+        if (kind !== null) {
+          tags.add(`verified_schema:${normPath}:${kind}:${snake}`);
+        }
+      }
+    }
+  } else if (isOrmSchema) {
+    DRIZZLE_TABLE_RE.lastIndex = 0;
+    for (let m = DRIZZLE_TABLE_RE.exec(sample); m !== null; m = DRIZZLE_TABLE_RE.exec(sample)) {
+      const tableName = (m[1] ?? '').toLowerCase();
+      if (VERIFIED_PHI_TABLE_RE.test(tableName)) {
+        tags.add(`verified_schema:${normPath}:schema_phi:${tableName}`);
+      }
+      const body = m[2] ?? '';
+      for (const line of body.split('\n')) {
+        const prop = /^\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?\s*:/.exec(line)?.[1];
+        if (!prop) continue;
+        const snake = prop.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
+        const kind = classifyRegulatedColumnName(snake);
+        if (kind !== null) {
+          tags.add(`verified_schema:${normPath}:${kind}:${snake}`);
+        }
+      }
+    }
+  }
+
+  return [...tags].sort();
+}
 
 const TRUST_ROOT_SIGNING_SIGNALS: readonly SignalMatcher[] = [
   {
@@ -1291,7 +1470,7 @@ function collectMatches(text: string, matchers: readonly SignalMatcher[]): strin
 }
 
 function isContextReadablePath(relPath: string): boolean {
-  if (isTestOrFixturePath(relPath) || isStaticAnalysisRulePath(relPath)) return false;
+  if (isMockOrTestHelperPath(relPath) || isStaticAnalysisRulePath(relPath)) return false;
   const lower = relPath.toLowerCase();
   const base = path.posix.basename(lower);
   if (base === HNDL_POLICY_FILENAME) return false;
@@ -1354,7 +1533,7 @@ function buildRepoDataContext(
     const normPath = normalizePosixPath(file.path);
     if (path.posix.basename(normPath).toLowerCase() === HNDL_POLICY_FILENAME) continue;
     if (
-      isTestOrFixturePath(normPath) ||
+      isMockOrTestHelperPath(normPath) ||
       isStaticAnalysisRulePath(normPath) ||
       isStaticAnalysisRuleContent(normPath, file.content)
     ) {
@@ -1364,14 +1543,8 @@ function buildRepoDataContext(
       fileContents.set(normPath, file.content);
     }
     const lowerPath = normPath.toLowerCase();
-    const isSqlOrSchema =
-      lowerPath.endsWith('.sql') || lowerPath.includes('migration') || lowerPath.includes('schema');
-
-    if (isSqlOrSchema) {
-      const sample = file.content.slice(0, 32_768);
-      for (const tag of collectMatches(sample, REGULATED_HEALTH_FINANCE_PII_SIGNALS)) {
-        regulated.add(`repo_schema:${normPath}:${tag}`);
-      }
+    for (const signal of extractVerifiedSchemaRegulatedSignals(normPath, file.content)) {
+      regulated.add(signal);
     }
 
     if (
@@ -1420,12 +1593,16 @@ function extractContextWindow(content: string | undefined, lineNumber: number, r
 
 export interface DataClassificationResult {
   classification: HndlDataClassification;
+  evidenceBasis: HndlEvidenceBasis;
   evidence: string[];
 }
 
 /**
- * Deterministically infers data sensitivity and shelf-life class from path/hostname,
- * bounded surrounding context, and repository schema context.
+ * Deterministically classifies data sensitivity and shelf-life class.
+ * Never fabricates `regulated_health_finance_pii` (HIPAA/PCI/GDPR 10y+ shelf life) from weak
+ * unverified filename, hostname, variable, or comment keywords alone; regulated classification
+ * requires either explicit `.panoptes-hndl.json` policy (`declared_policy`) or verified DDL/ORM
+ * storage schema evidence (`verified_schema_evidence`).
  */
 export function classifyDataSensitivity(input: {
   sourceKind: 'cbom' | 'tls_probe';
@@ -1437,8 +1614,9 @@ export function classifyDataSensitivity(input: {
 }): DataClassificationResult {
   const pathTarget = `${input.sourcePath} ${input.hostname ?? ''}`.slice(0, 1_024);
   const fullContext = `${pathTarget}\n${(input.contextText ?? '').slice(0, MAX_CONTEXT_CHARS)}`;
+  const hasVerifiedSchema =
+    input.repoRegulatedSignals !== undefined && input.repoRegulatedSignals.length > 0;
 
-  const regulatedHits = collectMatches(fullContext, REGULATED_HEALTH_FINANCE_PII_SIGNALS);
   const trustRootHits = collectMatches(fullContext, TRUST_ROOT_SIGNING_SIGNALS);
   const backupAuthHits = collectMatches(fullContext, AUTH_SECRETS_BACKUP_SIGNALS);
   const ephemeralHits = collectMatches(fullContext, EPHEMERAL_PUBLIC_SIGNALS);
@@ -1446,10 +1624,8 @@ export function classifyDataSensitivity(input: {
   const customerAppHits = collectMatches(fullContext, CUSTOMER_APP_TRAFFIC_SIGNALS);
 
   // Explicit ephemeral / public static / short-lived non-sensitive assets must be
-  // recognized first when they do NOT simultaneously handle regulated data, backups,
-  // or long-lived trust roots. This eliminates false PQC noise on static sites and 5-min tokens.
+  // recognized first when they do NOT simultaneously handle backups, vaults, or trust roots.
   const hasHighValueOverride =
-    regulatedHits.length > 0 ||
     trustRootHits.length > 0 ||
     backupAuthHits.some(
       (t) =>
@@ -1462,42 +1638,35 @@ export function classifyDataSensitivity(input: {
   if (ephemeralHits.length > 0 && !hasHighValueOverride) {
     return {
       classification: 'ephemeral_public',
+      evidenceBasis: 'unverified_default',
       evidence: ephemeralHits.map((t) => `signal:${t}`),
-    };
-  }
-
-  if (regulatedHits.length > 0) {
-    return {
-      classification: 'regulated_health_finance_pii',
-      evidence: regulatedHits.map((t) => `signal:${t}`),
     };
   }
 
   if (trustRootHits.length > 0) {
     return {
       classification: 'long_lived_trust_roots_and_signing',
+      evidenceBasis: 'unverified_default',
       evidence: trustRootHits.map((t) => `signal:${t}`),
     };
   }
 
   if (backupAuthHits.length > 0) {
-    // If a DB backup or vault archive exists inside a repo with regulated SQL schemas,
-    // elevate to regulated_health_finance_pii because backups copy those regulated tables.
-    if (
-      backupAuthHits.includes('db_backup_archive') &&
-      input.repoRegulatedSignals !== undefined &&
-      input.repoRegulatedSignals.length > 0
-    ) {
+    // Only elevate DB backups/archives to regulated_health_finance_pii when verified schema
+    // storage evidence exists in repository DDL/ORM definitions.
+    if (backupAuthHits.includes('db_backup_archive') && hasVerifiedSchema) {
       return {
         classification: 'regulated_health_finance_pii',
+        evidenceBasis: 'verified_schema_evidence',
         evidence: [
           ...backupAuthHits.map((t) => `signal:${t}`),
-          input.repoRegulatedSignals[0] ?? 'repo_schema:regulated',
+          input.repoRegulatedSignals![0] ?? 'verified_schema:regulated',
         ],
       };
     }
     return {
       classification: 'auth_secrets_and_backups',
+      evidenceBasis: 'unverified_default',
       evidence: backupAuthHits.map((t) => `signal:${t}`),
     };
   }
@@ -1505,15 +1674,14 @@ export function classifyDataSensitivity(input: {
   if (operationalHits.length > 0 && customerAppHits.length === 0) {
     return {
       classification: 'operational_internal',
+      evidenceBasis: 'unverified_default',
       evidence: operationalHits.map((t) => `signal:${t}`),
     };
   }
 
-  // Generic customer application traffic or TLS/ingress endpoints inherit regulated
-  // schema elevation when the repository's SQL migrations store PHI/PCI/PII tables.
+  // Only inherit regulated_health_finance_pii when verified DDL/ORM storage schema evidence exists.
   if (
-    input.repoRegulatedSignals !== undefined &&
-    input.repoRegulatedSignals.length > 0 &&
+    hasVerifiedSchema &&
     (input.sourceKind === 'tls_probe' ||
       input.role === 'tls_key_exchange' ||
       input.role === 'asymmetric_encryption_or_wrap' ||
@@ -1521,11 +1689,12 @@ export function classifyDataSensitivity(input: {
   ) {
     return {
       classification: 'regulated_health_finance_pii',
+      evidenceBasis: 'verified_schema_evidence',
       evidence: [
         ...(customerAppHits.length > 0
           ? customerAppHits.map((t) => `signal:${t}`)
           : ['surface:tls_or_app']),
-        input.repoRegulatedSignals[0] ?? 'repo_schema:regulated',
+        input.repoRegulatedSignals![0] ?? 'verified_schema:regulated',
       ],
     };
   }
@@ -1533,10 +1702,12 @@ export function classifyDataSensitivity(input: {
   if (
     customerAppHits.length > 0 ||
     input.sourceKind === 'tls_probe' ||
-    input.role === 'tls_key_exchange'
+    input.role === 'tls_key_exchange' ||
+    input.role === 'tls_min_floor'
   ) {
     return {
       classification: 'customer_application_traffic',
+      evidenceBasis: 'unverified_default',
       evidence:
         customerAppHits.length > 0
           ? customerAppHits.map((t) => `signal:${t}`)
@@ -1547,12 +1718,14 @@ export function classifyDataSensitivity(input: {
   if (operationalHits.length > 0) {
     return {
       classification: 'operational_internal',
+      evidenceBasis: 'unverified_default',
       evidence: operationalHits.map((t) => `signal:${t}`),
     };
   }
 
   return {
     classification: 'customer_application_traffic',
+    evidenceBasis: 'unverified_default',
     evidence: ['default:application_asset'],
   };
 }
@@ -1565,6 +1738,7 @@ type AlgorithmCategory =
   | 'quantum_safe_symmetric_hash'
   | 'classically_broken'
   | 'classical_confidentiality_kex'
+  | 'tls_compatibility_floor'
   | 'classical_confidentiality_encryption'
   | 'classical_signature'
   | 'grover_reduced_symmetric';
@@ -1594,6 +1768,7 @@ function classifyAlgorithmProfile(input: {
   algorithm: string;
   primitive: PqcPrimitive;
   pqcStatus?: PqcStatus;
+  ruleId?: string;
   keySizeBits: number | null;
   contextText: string;
   sourcePath: string;
@@ -1792,6 +1967,20 @@ function classifyAlgorithmProfile(input: {
     };
   }
 
+  // 7b. TLS 1.2 minimum compatibility floor (allows TLS 1.3; distinct from TLS-1.2-only traffic)
+  if (input.ruleId === 'pqc:tls_1_2_min_floor') {
+    return {
+      category: 'tls_compatibility_floor',
+      role: 'tls_min_floor',
+      quantumThreatVector: 'shor_hndl_confidentiality',
+      hndlConfidentialityExposed: true,
+      cnsa20Status: 'vulnerable_2030',
+      cnsa20Target: 'TLS 1.3 + X25519MLKEM768 (raise minimum protocol floor)',
+      cnsa20Deadline: '2030-12-31 (phase out TLS 1.2 fallback)',
+      weakKeyStrength: false,
+    };
+  }
+
   // 8. Classical TLS / Key Exchange (TRUE HNDL!)
   if (
     input.primitive === 'kem' ||
@@ -1836,7 +2025,7 @@ function selectLeadSurface(
   ) {
     return 'backup_archive';
   }
-  if (profile.role === 'tls_key_exchange') return 'tls';
+  if (profile.role === 'tls_key_exchange' || profile.role === 'tls_min_floor') return 'tls';
   if (profile.role === 'symmetric_cipher' || profile.role === 'cryptographic_hash') {
     return 'symmetric';
   }
@@ -1899,6 +2088,10 @@ function buildRecommendation(
     return `De-prioritized ephemeral/public usage (${algorithm}): no immediate HNDL action required; adopt ${profile.cnsa20Target} during routine dependency upgrades.`;
   }
 
+  if (profile.category === 'tls_compatibility_floor') {
+    return `TLS 1.2 is configured as a minimum compatibility floor alongside TLS 1.3; verify TLS 1.3 + X25519MLKEM768 is active for modern clients and plan raising the minimum version to TLS 1.3 once legacy clients are retired.`;
+  }
+
   if (profile.category === 'classical_confidentiality_kex') {
     return `Enable X25519MLKEM768 (IANA 0x11ec, FIPS 203) hybrid TLS 1.3 key share on edge/origin and phase out classical-only ${algorithm} / TLS 1.2.`;
   }
@@ -1946,6 +2139,9 @@ function selectRuleId(
       ? { ruleId: 'pqc_hndl:urgent_archive_encryption', cwe: 'CWE-327' }
       : { ruleId: 'pqc_hndl:urgent_tls_kex', cwe: 'CWE-327' };
   }
+  if (profile.category === 'tls_compatibility_floor') {
+    return { ruleId: 'pqc_hndl:plan_tls_min_floor', cwe: 'CWE-327' };
+  }
   if (profile.category === 'grover_reduced_symmetric') {
     return { ruleId: 'pqc_hndl:plan_grover_symmetric', cwe: 'CWE-326' };
   }
@@ -1990,6 +2186,29 @@ function evaluateTierAndScore(input: {
       tier: 'immediate_hndl',
       wave: 'wave_0_immediate_hndl',
       severity: severeBroken ? 'critical' : 'high',
+      urgencyScore: score,
+    };
+  }
+
+  if (profile.category === 'tls_compatibility_floor') {
+    if (dataClass === 'ephemeral_public' && !mosca.meetsOrExceedsHorizon) {
+      return {
+        tier: 'ephemeral_low_risk',
+        wave: 'noise_suppressed_ephemeral',
+        severity: 'info',
+        urgencyScore: 10,
+      };
+    }
+    const isStrict = posture === 'cnsa_2_0_strict';
+    const score = clamp(
+      Math.round((isStrict ? 32 : 22) + Math.max(-4, Math.min(4, mosca.moscaMarginYears)) * 2),
+      16,
+      40
+    );
+    return {
+      tier: 'plan_transition',
+      wave: 'wave_2_plan_transition',
+      severity: isStrict ? 'medium' : 'low',
       urgencyScore: score,
     };
   }
@@ -2322,6 +2541,10 @@ function buildRationale(input: {
     return `${algorithm} protects ${dataClass} data with negative Mosca margin (${moscaExpr}); short-lived or public ephemeral usage is not exposed to retroactive HNDL decryption and is de-prioritized to suppress PQC noise.`;
   }
 
+  if (profile.category === 'tls_compatibility_floor') {
+    return `${algorithm} sets a TLS 1.2 minimum compatibility floor while still allowing TLS 1.3 (${moscaExpr}); legacy TLS 1.2 fallback lacks ML-KEM, so track retirement under planned CNSA 2.0 transition rather than active TLS-1.2-only encryption.`;
+  }
+
   if (profile.hndlConfidentialityExposed) {
     return `${algorithm} protects ${dataClass} confidentiality without hybrid ML-KEM; recorded ciphertext is vulnerable to Harvest-Now-Decrypt-Later with Mosca margin ${moscaExpr}.`;
   }
@@ -2352,6 +2575,7 @@ function assessSingleCbomAsset(input: {
     algorithm: asset.algorithm,
     primitive: asset.primitive,
     pqcStatus: asset.pqcStatus,
+    ruleId: asset.ruleId,
     keySizeBits: asset.keySizeBits,
     contextText,
     sourcePath,
@@ -2369,6 +2593,12 @@ function assessSingleCbomAsset(input: {
 
   const override = findPolicyOverride(policy, 'cbom', sourcePath, null);
   const dataClassification = override?.dataClassification ?? inferred.classification;
+  const evidenceBasis: HndlEvidenceBasis =
+    override !== null
+      ? 'declared_policy'
+      : inferred.evidenceBasis === 'verified_schema_evidence'
+        ? 'verified_schema_evidence'
+        : 'unverified_default';
   const role: HndlCryptoRole =
     profile.category === 'classical_signature' &&
     dataClassification === 'long_lived_trust_roots_and_signing'
@@ -2450,6 +2680,7 @@ function assessSingleCbomAsset(input: {
     hndlConfidentialityExposed: effectiveProfile.hndlConfidentialityExposed,
     hybridPairedWith,
     dataClassification,
+    evidenceBasis,
     classificationEvidence: evidence,
     policyOverrideApplied: override ? (override.reason ?? override.pattern ?? 'override') : null,
     mosca,
@@ -2563,6 +2794,12 @@ function assessSingleTlsProbe(input: {
 
   const override = findPolicyOverride(policy, 'tls_probe', sarifUri, probe.hostname);
   const dataClassification = override?.dataClassification ?? inferred.classification;
+  const evidenceBasis: HndlEvidenceBasis =
+    override !== null
+      ? 'declared_policy'
+      : inferred.evidenceBasis === 'verified_schema_evidence'
+        ? 'verified_schema_evidence'
+        : 'unverified_default';
   const leadSurface = selectLeadSurface(profile, dataClassification);
   const shelfLifeYears =
     override?.shelfLifeYears ?? policy.classificationDefaults[dataClassification];
@@ -2616,6 +2853,7 @@ function assessSingleTlsProbe(input: {
     hndlConfidentialityExposed: profile.hndlConfidentialityExposed,
     hybridPairedWith: null,
     dataClassification,
+    evidenceBasis,
     classificationEvidence: evidence,
     policyOverrideApplied: override
       ? (override.reason ?? override.hostPattern ?? 'override')
@@ -3061,6 +3299,7 @@ export function hndlToSarif(
         wave: item.wave,
         urgencyScore: item.urgencyScore,
         dataClassification: item.dataClassification,
+        evidenceBasis: item.evidenceBasis,
         moscaShelfLifeYears: item.mosca.shelfLifeYears,
         moscaMigrationLeadYears: item.mosca.migrationLeadYears,
         moscaThreatHorizonYears: item.mosca.threatHorizonYears,

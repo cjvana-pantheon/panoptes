@@ -245,6 +245,15 @@ export const scannerEngineRecentFailureSchema = z.object({
 });
 export type ScannerEngineRecentFailure = z.output<typeof scannerEngineRecentFailureSchema>;
 
+export const scannerEngineLastGoodRunSchema = z.object({
+  finished_at: z.string(),
+  job_id: z.string().nullable().optional().default(null),
+  commit: z.string().nullable().optional().default(null),
+  repo_name: z.string().nullable().optional().default(null),
+  branch: z.string().nullable().optional().default(null),
+});
+export type ScannerEngineLastGoodRun = z.output<typeof scannerEngineLastGoodRunSchema>;
+
 export const scannerEngineStatusItemSchema = z
   .object({
     engine: z.string(),
@@ -256,8 +265,10 @@ export const scannerEngineStatusItemSchema = z
     status: z
       .enum(['ok', 'partial', 'failing', 'not_run', 'pass', 'warn', 'fail'])
       .default('not_run'),
+    coverage_status: z.enum(['complete', 'degraded', 'failed', 'not_run']).optional(),
     last_run_at: z.string().nullable().optional().default(null),
     last_success_at: z.string().nullable().optional().default(null),
+    last_good_run: scannerEngineLastGoodRunSchema.nullable().optional().default(null),
     last_failure_at: z.string().nullable().optional().default(null),
     last_failure_reason: z.string().nullable().optional().default(null),
     partial_coverage: z.boolean().optional().default(false),
@@ -277,6 +288,15 @@ export const scannerEngineStatusItemSchema = z
             ? 'failing'
             : raw.status;
     const enabled = raw.enabled ?? normalizedStatus !== 'not_run';
+    const coverageStatus: 'complete' | 'degraded' | 'failed' | 'not_run' =
+      raw.coverage_status ??
+      (normalizedStatus === 'ok'
+        ? 'complete'
+        : normalizedStatus === 'not_run'
+          ? 'not_run'
+          : normalizedStatus === 'failing'
+            ? 'failed'
+            : 'degraded');
     return {
       engine: raw.engine,
       ...(raw.label !== undefined ? { label: raw.label } : {}),
@@ -284,8 +304,10 @@ export const scannerEngineStatusItemSchema = z
       license: raw.license ?? null,
       enabled,
       status: normalizedStatus,
+      coverage_status: coverageStatus,
       last_run_at: raw.last_run_at ?? null,
-      last_success_at: raw.last_success_at ?? null,
+      last_success_at: raw.last_success_at ?? raw.last_good_run?.finished_at ?? null,
+      last_good_run: raw.last_good_run ?? null,
       last_failure_at: raw.last_failure_at ?? null,
       last_failure_reason: raw.last_failure_reason ?? null,
       partial_coverage:

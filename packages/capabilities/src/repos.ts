@@ -25,6 +25,12 @@ import {
   pageSchema,
 } from './define.js';
 import { REPOS_DISCOVER } from './scan-queue.js';
+import {
+  emptyBranchEngineHealth,
+  loadBranchEngineHealth,
+  repoBranchCoverageSchema,
+  targetCoverageKey,
+} from './scan-coverage.js';
 
 export { REPOS_DISCOVER };
 
@@ -235,7 +241,7 @@ export const reposList = defineCapability({
   name: 'repos.list',
   title: 'List watched repositories',
   description:
-    'Lists the watched repositories by name, optionally only enabled or paused ones, each with its location, branches, whether it is enabled, and per branch what the last successful inventory read recorded (the commit, when, and how many files and items).',
+    'Lists the watched repositories by name, optionally only enabled or paused ones, each with its location, branches, whether it is enabled, per branch what the last successful inventory read recorded (the commit, when, and how many files and items), and per-branch scanner coverage status (complete, degraded, failed, or not_run) with failed engines, sanitized failure reasons, and last_good_engine_runs.',
   scope: 'read',
   write: false,
   input: z.strictObject({
@@ -243,7 +249,11 @@ export const reposList = defineCapability({
     limit: pageLimitSchema,
     cursor: reposCursorSchema.optional(),
   }),
-  output: pageSchema(repoSchema),
+  output: pageSchema(
+    repoSchema.extend({
+      branch_coverage: z.array(repoBranchCoverageSchema),
+    })
+  ),
   async handler(ctx, input) {
     const { db } = ctx;
     const rows = await db`
@@ -254,10 +264,22 @@ export const reposList = defineCapability({
       order by name collate "C"
       limit ${input.limit + 1}`;
     const repos = rows.map((row) => repoFromRow(row));
+    const pageRepos = repos.slice(0, input.limit);
+    const engineHealthByBranch = await loadBranchEngineHealth(
+      db,
+      pageRepos.map((repo) => repo.name)
+    );
     return pageFrom(
       repos,
       input.limit,
-      (repo) => repo,
+      (repo) => ({
+        ...repo,
+        branch_coverage: repo.branches.map((branch) => ({
+          branch,
+          ...(engineHealthByBranch.get(targetCoverageKey(repo.name, branch)) ??
+            emptyBranchEngineHealth()),
+        })),
+      }),
       (repo) => [repo.name]
     );
   },

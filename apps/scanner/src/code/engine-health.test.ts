@@ -279,34 +279,62 @@ describe('per-engine scanner execution health (end-to-end)', () => {
           });
         }
 
-        // Verify scans.list, scans.get, and repos.status surface partial coverage and failed engines.
+        // Verify scans.list, scans.get, repos.status, and repos.list surface explicit degraded
+        // coverage, sanitized failure reasons, and last_good_engine_runs.
         const listed = (await callRead('scans.list', { repo: 'acme/app' })) as {
           items: {
             id: string;
             state: string;
+            coverage_status: string;
             partial_coverage: boolean;
             failed_engines: string[];
+            engine_failure_reasons: Record<string, string>;
+            last_good_engine_runs: Record<
+              string,
+              { finished_at: Date; job_id: string | null; commit: string | null }
+            >;
           }[];
         };
         expect(listed.items[0]).toMatchObject({
           id: jobId1,
           state: 'done',
+          coverage_status: 'degraded',
           partial_coverage: true,
           failed_engines: ['trivy', 'zizmor'],
+          engine_failure_reasons: {
+            trivy: 'trivy_db_unavailable',
+            zizmor: 'binary_missing',
+          },
         });
+        expect(listed.items[0]?.last_good_engine_runs.opengrep?.job_id).toBe(jobId1);
+        expect(listed.items[0]?.last_good_engine_runs.opengrep?.commit).toMatch(/^[0-9a-f]{40}$/);
+        expect(listed.items[0]?.last_good_engine_runs.trivy).toBeUndefined();
 
         const detail = (await callRead('scans.get', { id: jobId1 })) as {
+          coverage_status: string;
           partial_coverage: boolean;
           failed_engines: string[];
+          engine_failure_reasons: Record<string, string>;
+          last_good_engine_runs: Record<
+            string,
+            { finished_at: Date; job_id: string | null; commit: string | null }
+          >;
           engine_runs: { engine: string; outcome: string; failure_reason: string | null }[];
           result: { untrusted: true; text: string };
         };
+        expect(detail.coverage_status).toBe('degraded');
         expect(detail.partial_coverage).toBe(true);
         expect(detail.failed_engines).toEqual(['trivy', 'zizmor']);
+        expect(detail.engine_failure_reasons).toEqual({
+          trivy: 'trivy_db_unavailable',
+          zizmor: 'binary_missing',
+        });
+        expect(detail.last_good_engine_runs.opengrep?.job_id).toBe(jobId1);
         expect(detail.engine_runs).toHaveLength(7);
         const parsedResult = JSON.parse(detail.result.text) as Record<string, unknown>;
         expect(parsedResult).toMatchObject({
           complete: 0,
+          coverage_status: 'degraded',
           partial_coverage: true,
           failed_engines: ['trivy', 'zizmor'],
           engines_failed: 2,
@@ -317,21 +345,62 @@ describe('per-engine scanner execution health (end-to-end)', () => {
             name: string;
             branches: {
               branch: string;
+              coverage_status: string;
+              last_good_engine_runs: Record<
+                string,
+                { finished_at: Date; job_id: string | null; commit: string | null }
+              >;
               engine_health: {
                 last_scan_at: Date | null;
+                coverage_status: string;
                 partial_coverage: boolean;
                 failed_engines: string[];
                 partial_engines: string[];
+                engine_failure_reasons: Record<string, string>;
+                last_good_engine_runs: Record<
+                  string,
+                  { finished_at: Date; job_id: string | null; commit: string | null }
+                >;
               };
             }[];
           }[];
         };
-        expect(repoStatus.items[0]?.branches[0]?.engine_health).toMatchObject({
-          partial_coverage: true,
-          failed_engines: ['trivy', 'zizmor'],
-          partial_engines: [],
+        expect(repoStatus.items[0]?.branches[0]).toMatchObject({
+          branch: 'main',
+          coverage_status: 'degraded',
+          engine_health: {
+            coverage_status: 'degraded',
+            partial_coverage: true,
+            failed_engines: ['trivy', 'zizmor'],
+            partial_engines: [],
+            engine_failure_reasons: {
+              trivy: 'trivy_db_unavailable',
+              zizmor: 'binary_missing',
+            },
+          },
         });
+        expect(repoStatus.items[0]?.branches[0]?.last_good_engine_runs.opengrep?.job_id).toBe(
+          jobId1
+        );
         expect(repoStatus.items[0]?.branches[0]?.engine_health.last_scan_at).not.toBeNull();
+
+        const reposListed = (await callRead('repos.list', {})) as {
+          items: {
+            name: string;
+            branch_coverage: {
+              branch: string;
+              coverage_status: string;
+              failed_engines: string[];
+              last_good_engine_runs: Record<string, { finished_at: Date; job_id: string | null }>;
+            }[];
+          }[];
+        };
+        const listedApp = reposListed.items.find((r) => r.name === 'acme/app');
+        expect(listedApp?.branch_coverage[0]).toMatchObject({
+          branch: 'main',
+          coverage_status: 'degraded',
+          failed_engines: ['trivy', 'zizmor'],
+        });
 
         // 2. Run code.scan on acme/api@main where trivy succeeds while acme/app@main is still failing:
         //    trivy MUST report status 'partial' (NOT 'ok'!), partial_coverage: true.
@@ -388,6 +457,104 @@ describe('per-engine scanner execution health (end-to-end)', () => {
         expect(trivy3.partial_coverage).toBe(false);
         // zizmor was disabled on the latest scan, so it now reports not_run cleanly.
         expect(status3.engines.find((e) => e.engine === 'zizmor')?.status).toBe('not_run');
+
+        // 4. Subsequent Trivy failure on acme/app@main MUST degrade coverage again while surfacing
+        //    the prior healthy Trivy run timestamp + job_id + commit in last_good_engine_runs!
+        const healthyJobRes = (await callRead('scans.list', {
+          repo: 'acme/app',
+          kind: 'code.scan',
+          limit: 1,
+        })) as typeof listed;
+        const healthyJobId = healthyJobRes.items[0]!.id;
+        expect(healthyJobRes.items[0]?.coverage_status).toBe('complete');
+
+        await launchScans(
+          { db: app, actor: system, now: nextNow() },
+          { repo: 'acme/app', kind: 'code' }
+        );
+        await drainCodeScans(
+          app,
+          'w-health-4',
+          codeScan({
+            scratchDir,
+            now: nextNow,
+            opengrep: { command: opengrepCmd, rulesDir },
+            gitleaks: { command: gitleaksCmd },
+            optionalEngines: {
+              trivy: { command: trivyFailCmd },
+            },
+          }),
+          nextNow
+        );
+
+        const degradedListRes = (await callRead('scans.list', {
+          repo: 'acme/app',
+          kind: 'code.scan',
+          limit: 1,
+        })) as typeof listed;
+        const degradedJobId = degradedListRes.items[0]?.id;
+        expect(degradedJobId).toBeDefined();
+        expect(degradedJobId).not.toBe(healthyJobId);
+        expect(degradedListRes.items[0]?.coverage_status).toBe('degraded');
+        expect(degradedListRes.items[0]?.failed_engines).toEqual(['trivy']);
+        expect(degradedListRes.items[0]?.last_good_engine_runs.trivy?.job_id).toBe(healthyJobId);
+
+        const degradedDetail = (await callRead('scans.get', {
+          id: degradedJobId!,
+        })) as typeof detail;
+        expect(degradedDetail.coverage_status).toBe('degraded');
+        expect(degradedDetail.failed_engines).toEqual(['trivy']);
+        expect(degradedDetail.engine_failure_reasons.trivy).toBe('trivy_db_unavailable');
+        expect(degradedDetail.last_good_engine_runs.trivy).toMatchObject({
+          job_id: healthyJobId,
+        });
+        expect(degradedDetail.last_good_engine_runs.trivy?.commit).toMatch(/^[0-9a-f]{40}$/);
+
+        const repoStatusAfterFail = (await callRead('repos.status', {
+          names: ['acme/app'],
+        })) as typeof repoStatus;
+        expect(repoStatusAfterFail.items[0]?.branches[0]).toMatchObject({
+          branch: 'main',
+          coverage_status: 'degraded',
+        });
+        expect(repoStatusAfterFail.items[0]?.branches[0]?.last_good_engine_runs.trivy?.job_id).toBe(
+          healthyJobId
+        );
+
+        const repoListAfterFail = (await callRead('repos.list', {})) as {
+          items: {
+            name: string;
+            branch_coverage: {
+              branch: string;
+              coverage_status: string;
+              failed_engines: string[];
+              last_good_engine_runs: Record<string, { job_id: string | null; finished_at: string }>;
+            }[];
+          }[];
+        };
+        const listedAppAfterFail = repoListAfterFail.items.find((r) => r.name === 'acme/app');
+        expect(listedAppAfterFail?.branch_coverage[0]).toMatchObject({
+          branch: 'main',
+          coverage_status: 'degraded',
+          failed_engines: ['trivy'],
+        });
+        expect(listedAppAfterFail?.branch_coverage[0]?.last_good_engine_runs.trivy?.job_id).toBe(
+          healthyJobId
+        );
+
+        const statusAfterFail = (await callRead('scans.engines_status', {})) as {
+          engines: {
+            engine: string;
+            status: string;
+            coverage_status: string;
+            last_good_run: { job_id: string | null; commit: string | null } | null;
+          }[];
+        };
+        const trivy4 = statusAfterFail.engines.find((e) => e.engine === 'trivy');
+        expect(trivy4?.status).toBe('failing');
+        expect(trivy4?.coverage_status).toBe('failed');
+        expect(trivy4?.last_good_run?.job_id).toBe(healthyJobId);
+        expect(trivy4?.last_good_run?.commit).toMatch(/^[0-9a-f]{40}$/);
       });
     } finally {
       await rm(tmp, { recursive: true, force: true });

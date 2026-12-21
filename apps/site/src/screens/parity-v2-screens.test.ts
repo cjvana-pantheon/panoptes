@@ -59,9 +59,12 @@ import {
   summarizePqcReadiness,
 } from './pqc.js';
 import { PROVIDER_SETUP_GUIDE, ProvidersScreen } from './providers.js';
+import { ScannerJobsSection } from './jobs.js';
 import {
   RepositoriesScreen,
   SCANNER_ENGINE_CATALOG,
+  ScanDegradedEngineList,
+  ScanJobStatusBadge,
   ScannerEngineCard,
   TEN_SCANNER_ENGINES,
   engineStatusLabel,
@@ -677,6 +680,63 @@ describe('Upgraded screens: 14 scanner engines, HNDL-PQC, 7 frameworks, 5 LLMs, 
     expect(repoHtml).toContain('Scanner engines (14)');
     expect(repoHtml).toContain('0 / 14');
     expect(repoHtml).toContain('SBOM &amp; CBOM');
+
+    // Degraded code.scan jobs MUST render Degraded coverage (never green Done/Complete) with
+    // failed engine names, sanitized failure reasons, and Last good run timestamps.
+    const degradedScanJob = {
+      id: '11111111-1111-4111-8111-111111111111',
+      kind: 'code.scan',
+      state: 'done',
+      coverage_status: 'degraded' as const,
+      repo: 'demo/api-service',
+      branch: 'staging',
+      domain: null,
+      attempts: 1,
+      created_at: '2026-12-20T12:00:00Z',
+      started_at: '2026-12-20T12:00:05Z',
+      finished_at: '2026-12-20T12:01:00Z',
+      counts: { files: 42 },
+      partial_coverage: true,
+      failed_engines: ['trivy'],
+      engine_failure_reasons: { trivy: 'trivy_db_unavailable' },
+      last_good_engine_runs: {
+        trivy: {
+          finished_at: '2026-12-19T12:00:00Z',
+          job_id: '22222222-2222-4222-8222-222222222222',
+          commit: 'abcdef1234567890abcdef1234567890abcdef12',
+        },
+      },
+      error: null,
+    };
+    const degradedBadgeHtml = renderToStaticMarkup(
+      createElement(ScanJobStatusBadge, { job: degradedScanJob })
+    );
+    expect(degradedBadgeHtml).toContain('Degraded coverage');
+    expect(degradedBadgeHtml).toContain('data-tone="stop"');
+    expect(degradedBadgeHtml).not.toContain('data-tone="go"');
+    expect(degradedBadgeHtml).not.toContain('Done');
+
+    const degradedDetailHtml = renderToStaticMarkup(
+      createElement(ScanDegradedEngineList, {
+        failedEngines: degradedScanJob.failed_engines,
+        failureReasons: degradedScanJob.engine_failure_reasons,
+        lastGoodEngineRuns: degradedScanJob.last_good_engine_runs,
+      })
+    );
+    expect(degradedDetailHtml).toContain('trivy');
+    expect(degradedDetailHtml).toContain('trivy_db_unavailable');
+    expect(degradedDetailHtml).toContain('Last good run');
+    expect(degradedDetailHtml).toContain('abcdef1');
+
+    const jobsSectionHtml = renderToStaticMarkup(
+      createElement(ScannerJobsSection, { items: [degradedScanJob] })
+    );
+    expect(jobsSectionHtml).toContain('Scanner jobs');
+    expect(jobsSectionHtml).toContain('demo/api-service@staging');
+    expect(jobsSectionHtml).toContain('Degraded coverage');
+    expect(jobsSectionHtml).toContain('trivy_db_unavailable');
+    expect(jobsSectionHtml).toContain('Last good run');
+    expect(jobsSectionHtml).not.toContain('data-tone="go"');
   });
 
   it('classifies Mosca HNDL urgency tiers and novel scanner finding rule families accurately', () => {

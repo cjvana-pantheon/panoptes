@@ -38,6 +38,7 @@ import {
   setStatus,
 } from '@panoptes/capabilities';
 import {
+  type ScanCoverageStatus,
   type ScanEngineRunOutcome,
   type ScannerEngine,
   codeAnchor,
@@ -443,10 +444,21 @@ export function codeScan(config: ScanConfig): JobHandler {
       const partialEngines = engineRuns
         .filter((entry) => entry.outcome === 'partial')
         .map((entry) => entry.engine);
+      const engineFailureReasons: Record<string, string> = Object.fromEntries(
+        engineRuns
+          .filter(
+            (entry) =>
+              (entry.outcome === 'failed' || entry.outcome === 'partial') &&
+              entry.failureReason !== null
+          )
+          .map((entry) => [entry.engine, entry.failureReason as string])
+      );
       const partialCoverage =
         !wholeTree || !panoptesComplete || failedEngines.length > 0 || partialEngines.length > 0;
       const coreComplete = completed.opengrep && completed.gitleaks && completed.panoptes;
       const complete = coreComplete && failedEngines.length === 0 && partialEngines.length === 0;
+      const coverageStatus: ScanCoverageStatus =
+        complete && !partialCoverage ? 'complete' : 'degraded';
       const at = now();
       const assetKey = `repo:${repo.name}`;
       const counts = { findings_created: 0, findings_closed: 0, suppressed_by_workspace: 0 };
@@ -776,9 +788,12 @@ export function codeScan(config: ScanConfig): JobHandler {
             commit: fetched.commit,
             scanned_at: at.toISOString(),
             complete,
+            coverage_status: coverageStatus,
             partial_coverage: partialCoverage,
             failed_engines: failedEngines,
+            partial_engines: partialEngines,
             engine_outcomes: engineOutcomes,
+            engine_failure_reasons: engineFailureReasons,
             files: written.paths.length,
             files_skipped: filesSkipped,
             truncated: written.truncated,
@@ -807,10 +822,21 @@ export function codeScan(config: ScanConfig): JobHandler {
       const finalPartialEngines = txResult.recordedEngineRuns
         .filter((entry) => entry.outcome === 'partial')
         .map((entry) => entry.engine);
+      const finalEngineFailureReasons: Record<string, string> = Object.fromEntries(
+        txResult.recordedEngineRuns
+          .filter(
+            (entry) =>
+              (entry.outcome === 'failed' || entry.outcome === 'partial') &&
+              entry.failureReason !== null
+          )
+          .map((entry) => [entry.engine, entry.failureReason as string])
+      );
       const finalPartialCoverage =
         partialCoverage || txResult.supersededBySync || finalPartialEngines.length > 0;
       const finalComplete =
         complete && !txResult.supersededBySync && finalPartialEngines.length === 0;
+      const finalCoverageStatus: ScanCoverageStatus =
+        finalComplete && !finalPartialCoverage ? 'complete' : 'degraded';
 
       // The graph of this branch, from the same tree, and its chains. A build that fails leaves the
       // scan's findings as they were committed and says so in the result.
@@ -880,9 +906,12 @@ export function codeScan(config: ScanConfig): JobHandler {
         files: written.paths.length,
         files_skipped: filesSkipped,
         complete: finalComplete ? 1 : 0,
+        coverage_status: finalCoverageStatus,
         partial_coverage: finalPartialCoverage,
         failed_engines: failedEngines,
+        partial_engines: finalPartialEngines,
         engine_outcomes: finalEngineOutcomes,
+        engine_failure_reasons: finalEngineFailureReasons,
         opengrep_hits: opengrepHits.length,
         gitleaks_hits: secretHits.length,
         check_hits: checkHits.length,

@@ -8,6 +8,10 @@ import { untrusted, untrustedJson, untrustedTextSchema } from './untrusted.js';
 export const SCAN_ENGINE_RUN_OUTCOMES = ['ok', 'partial', 'failed', 'not_run'] as const;
 export type ScanEngineRunOutcome = (typeof SCAN_ENGINE_RUN_OUTCOMES)[number];
 
+/** Aggregate coverage status for a scan job, branch, or scanner engine. */
+export const SCAN_COVERAGE_STATUSES = ['complete', 'degraded', 'failed', 'not_run'] as const;
+export type ScanCoverageStatus = (typeof SCAN_COVERAGE_STATUSES)[number];
+
 /** Maximum character length of a sanitized `scan_engine_runs.failure_reason`. */
 export const ENGINE_FAILURE_REASON_MAX = 240;
 

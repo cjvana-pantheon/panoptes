@@ -17,16 +17,19 @@ import {
   isTestOrFixturePath,
 } from '../code/classification.js';
 import {
+  type ActionUpdateProvenance,
   type CapabilityExtractionOptions,
   type CapabilityProfile,
   type IntentDriftFinding,
   type IntentDriftRuleId,
   type IntentDriftSeverity,
   type PackageMetadata,
+  type PullProvenanceContext,
   type SourceFileInput,
   analyzeIntentDrift,
   extractCapabilitiesFromDirectory,
   extractCapabilitiesFromFiles,
+  resolvePullActionProvenance,
 } from './capabilities.js';
 import {
   type DependencyDelta,
@@ -82,6 +85,8 @@ export interface IntentDriftScanInput {
   existingDependencies?: Partial<Record<LockfileEcosystem, readonly string[]>>;
   allowedRegistryHosts?: readonly string[];
   trustedActionOwners?: readonly string[];
+  /** Verified provenance for GitHub Actions moving-tag patch-pin SHA updates. */
+  actionProvenance?: ActionUpdateProvenance;
   typosquatAllowlist?: Partial<Record<LockfileEcosystem, readonly string[]>>;
   extractionOptions?: CapabilityExtractionOptions;
 }
@@ -506,6 +511,9 @@ export function scanIntentDrift(input: IntentDriftScanInput): IntentDriftReport 
         ...(input.trustedActionOwners === undefined
           ? {}
           : { trustedActionOwners: input.trustedActionOwners }),
+        ...(input.actionProvenance === undefined
+          ? {}
+          : { actionProvenance: input.actionProvenance }),
       })
     );
 
@@ -556,6 +564,9 @@ export function scanIntentDrift(input: IntentDriftScanInput): IntentDriftReport 
         ...(input.trustedActionOwners === undefined
           ? {}
           : { trustedActionOwners: input.trustedActionOwners }),
+        ...(input.actionProvenance === undefined
+          ? {}
+          : { actionProvenance: input.actionProvenance }),
       })
     );
 
@@ -750,6 +761,10 @@ export interface PullIntentDriftOptions {
   allowedRegistryHosts?: readonly string[];
   trustedActionOwners?: readonly string[];
   typosquatAllowlist?: readonly string[];
+  /** Authenticated pull-request context for GitHub Actions moving-tag patch-pin provenance. */
+  pullContext?: PullProvenanceContext;
+  /** Explicit verified provenance override (e.g. from signed local commits or release API checks). */
+  actionProvenance?: ActionUpdateProvenance;
 }
 
 export interface PullIntentDriftReport extends IntentDriftReport {
@@ -939,6 +954,8 @@ export function scanPullIntentDrift(options: PullIntentDriftOptions): PullIntent
     // every pre-existing package in afterPkgs as `added` (avoids flooding 500 false findings).
   }
 
+  const resolvedActionProvenance =
+    options.actionProvenance ?? resolvePullActionProvenance(options.pullContext);
   const report = scanIntentDrift({
     deltas,
     existingDependencies: {
@@ -953,6 +970,9 @@ export function scanPullIntentDrift(options: PullIntentDriftOptions): PullIntent
     ...(options.trustedActionOwners === undefined
       ? {}
       : { trustedActionOwners: options.trustedActionOwners }),
+    ...(resolvedActionProvenance === undefined
+      ? {}
+      : { actionProvenance: resolvedActionProvenance }),
     ...(options.typosquatAllowlist === undefined
       ? {}
       : {

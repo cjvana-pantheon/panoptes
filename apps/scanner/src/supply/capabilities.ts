@@ -7,12 +7,15 @@ import { open, readdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { parse as parseToml } from 'smol-toml';
 import {
+  type ActionVersionCommentKind,
   type DependencyDelta,
   type LockfileEcosystem,
   type SemverJumpKind,
+  classifyActionVersionComment,
   classifySemverJump,
   extractHostFromUrl,
   isCanonicalSource,
+  parseSemver,
 } from './lockfile-diff.js';
 
 export type CapabilityKind =
@@ -97,6 +100,32 @@ export interface IntentDriftFinding {
   evidence: Record<string, unknown>;
 }
 
+/** Verified provenance context for a GitHub Actions SHA pin update. */
+export interface ActionUpdateProvenance {
+  /** True only when the update comes from verified automation or release-tag provenance. */
+  verified: boolean;
+  /** Source of the provenance verification for auditability. */
+  source?:
+    'dependabot_pr' | 'dependabot_signed_commit' | 'verified_release_tag' | 'trusted_automation';
+  /** Authenticated actor login (for example `dependabot[bot]`), when known. */
+  actor?: string | null;
+  /** True when the change originates from a fork pull request (never trusted). */
+  fromFork?: boolean;
+  /** Optional resolved exact release versions when verified against upstream tags. */
+  beforeResolvedVersion?: string | null;
+  afterResolvedVersion?: string | null;
+}
+
+/** Pull-request metadata supplied by GitHub API or local signed commit verification. */
+export interface PullProvenanceContext {
+  author?: string | null;
+  fromFork?: boolean;
+  headRef?: string | null;
+  title?: string | null;
+  /** Explicit caller-verified release provenance (never set from untrusted PR text). */
+  verifiedActionRelease?: boolean;
+}
+
 export interface IntentDriftAnalysisInput {
   ecosystem: LockfileEcosystem;
   packageName: string;
@@ -112,6 +141,8 @@ export interface IntentDriftAnalysisInput {
   allowedRegistryHosts?: readonly string[];
   /** Trusted GitHub Action owner namespaces (still checked for floating/retargeted pins). */
   trustedActionOwners?: readonly string[];
+  /** Provenance metadata for GitHub Actions moving-tag patch-pin SHA updates. */
+  actionProvenance?: ActionUpdateProvenance;
 }
 
 export const DEFAULT_MAX_FILES = 400;
@@ -1489,6 +1520,149 @@ const ESCALATION_CAPABILITIES: readonly CapabilityKind[] = [
 
 const DEFAULT_TRUSTED_ACTION_OWNERS = new Set(['actions', 'github']);
 
+const VERIFIED_DEPENDABOT_ACTOR = 'dependabot[bot]';
+
+/**
+ * Resolves GitHub Actions update provenance from authenticated pull-request metadata.
+ * Fork PRs and non-Dependabot actors always fail closed (`verified: false`).
+ */
+export function resolvePullActionProvenance(
+  context: PullProvenanceContext | null | undefined
+): ActionUpdateProvenance | undefined {
+  if (context === null || context === undefined) return undefined;
+  const actor = typeof context.author === 'string' ? context.author.trim() : null;
+  const fromFork = context.fromFork === true;
+  if (fromFork) {
+    return { verified: false, actor, fromFork: true };
+  }
+  const normalizedActor = actor?.toLowerCase() ?? '';
+  const headRef = typeof context.headRef === 'string' ? context.headRef.trim() : null;
+  const headRefAllowed =
+    headRef === null || headRef === '' || headRef.toLowerCase().startsWith('dependabot/');
+  if (normalizedActor === VERIFIED_DEPENDABOT_ACTOR && headRefAllowed) {
+    return {
+      verified: true,
+      source: 'dependabot_pr',
+      actor: VERIFIED_DEPENDABOT_ACTOR,
+      fromFork: false,
+    };
+  }
+  if (context.verifiedActionRelease === true) {
+    return {
+      verified: true,
+      source: 'verified_release_tag',
+      actor,
+      fromFork: false,
+    };
+  }
+  return { verified: false, actor, fromFork: false };
+}
+
+function versionMatchesMovingTag(resolvedVersion: string, movingTag: string): boolean {
+  const parsed = parseSemver(resolvedVersion);
+  if (parsed === null) return false;
+  const parts = movingTag
+    .trim()
+    .replace(/^v/i, '')
+    .split('.')
+    .map((p) => Number.parseInt(p, 10));
+  if (parts.length === 1 && Number.isInteger(parts[0])) {
+    return parsed.major === parts[0];
+  }
+  if (parts.length === 2 && Number.isInteger(parts[0]) && Number.isInteger(parts[1])) {
+    return parsed.major === parts[0] && parsed.minor === parts[1];
+  }
+  return false;
+}
+
+/**
+ * Returns true ONLY when a GitHub Actions same-comment SHA change is a verified patch-pin update
+ * under a coarse moving major/minor tag comment (`# v7`, `# v8`, `# v7.2`) with same owner,
+ * full 40-char SHA pinning preserved, verified non-fork provenance, and zero capability/script
+ * escalation. Exact semver tags (`# v7.2.1`), unverified SHA swaps, owner transfers, capability
+ * escalations, and all non-Actions lockfiles always return false so alerts still fire.
+ */
+export function isVerifiedActionMovingTagPatchPin(input: IntentDriftAnalysisInput): {
+  benign: boolean;
+  tagPrecision: ActionVersionCommentKind;
+  provenanceVerified: boolean;
+} {
+  const { ecosystem, delta } = input;
+  const beforeAct = delta?.before?.action;
+  const afterAct = delta?.after?.action;
+  const tagPrecision: ActionVersionCommentKind =
+    delta?.actionTagPrecision ??
+    afterAct?.versionCommentKind ??
+    classifyActionVersionComment(afterAct?.versionComment ?? beforeAct?.versionComment);
+  const prov = input.actionProvenance;
+  const provenanceVerified = prov?.verified === true && prov.fromFork !== true;
+
+  if (
+    ecosystem !== 'github-actions' ||
+    delta === undefined ||
+    delta.kind !== 'integrity_changed_same_version' ||
+    delta.actionOwnerChanged === true ||
+    beforeAct === undefined ||
+    afterAct === undefined
+  ) {
+    return { benign: false, tagPrecision, provenanceVerified };
+  }
+
+  // Must keep same owner/repo/subpath and remain pinned to 40-char commit SHAs.
+  if (
+    !beforeAct.pinnedBySha ||
+    !afterAct.pinnedBySha ||
+    beforeAct.owner.toLowerCase() !== afterAct.owner.toLowerCase() ||
+    beforeAct.repo.toLowerCase() !== afterAct.repo.toLowerCase() ||
+    beforeAct.subpath !== afterAct.subpath
+  ) {
+    return { benign: false, tagPrecision, provenanceVerified };
+  }
+
+  // Exact immutable semver tags (`# v7.2.1`) and commentless pins NEVER suppress.
+  if (tagPrecision !== 'moving_major_minor' || afterAct.versionComment === null) {
+    return { benign: false, tagPrecision, provenanceVerified };
+  }
+
+  if (!provenanceVerified) {
+    return { benign: false, tagPrecision, provenanceVerified };
+  }
+
+  // If resolved release versions are supplied, verify the release actually advanced within the tag.
+  const beforeResolved = prov?.beforeResolvedVersion?.trim() ?? null;
+  const afterResolved = prov?.afterResolvedVersion?.trim() ?? null;
+  if (
+    beforeResolved !== null &&
+    beforeResolved !== '' &&
+    afterResolved !== null &&
+    afterResolved !== ''
+  ) {
+    if (beforeResolved.replace(/^v/i, '') === afterResolved.replace(/^v/i, '')) {
+      return { benign: false, tagPrecision, provenanceVerified };
+    }
+    if (!versionMatchesMovingTag(afterResolved, afterAct.versionComment)) {
+      return { benign: false, tagPrecision, provenanceVerified };
+    }
+  }
+
+  // Never suppress if install scripts or behavioral capabilities escalated.
+  const beforeCaps = input.beforeCapabilities?.capabilities ?? new Set<CapabilityKind>();
+  const afterCaps = input.afterCapabilities?.capabilities ?? new Set<CapabilityKind>();
+  const beforeMeta = input.beforeMetadata ?? input.beforeCapabilities?.metadata;
+  const afterMeta = input.afterMetadata ?? input.afterCapabilities?.metadata;
+  const hasNewEscalation =
+    delta.installScriptAddedInLockfile ||
+    (beforeMeta?.hasInstallScript === false && afterMeta?.hasInstallScript === true) ||
+    (!beforeCaps.has('lifecycle_install_script') && afterCaps.has('lifecycle_install_script')) ||
+    (!beforeCaps.has('env_harvest') && afterCaps.has('env_harvest')) ||
+    ESCALATION_CAPABILITIES.some((cap) => !beforeCaps.has(cap) && afterCaps.has(cap));
+  if (hasNewEscalation) {
+    return { benign: false, tagPrecision, provenanceVerified };
+  }
+
+  return { benign: true, tagPrecision, provenanceVerified };
+}
+
 /**
  * Intent-Drift Differential Rule Engine.
  * Evaluates before vs after capability profiles, lockfile deltas, registry/provenance metadata,
@@ -1520,36 +1694,48 @@ export function analyzeIntentDrift(input: IntentDriftAnalysisInput): IntentDrift
     (input.afterCapabilities?.evidence ?? []).filter((ev) => caps.includes(ev.capability));
 
   // Rule 1: Same-version integrity hash or tarball URL mutation (CRITICAL).
+  // Verified Dependabot / release-provenance patch-pin updates under coarse moving GitHub Actions
+  // major/minor tags (`# v7`, `# v8`, `# v7.2`) with same owner and no capability escalation are
+  // expected patch pin movements rather than same-version tag repointing attacks.
   if (delta?.kind === 'integrity_changed_same_version') {
-    findings.push({
-      ruleId: 'intent-drift-same-version-hash-mutation',
-      severity: 'critical',
-      title: `${packageName}@${afterVersion} mutated integrity hash or artifact source without a version bump`,
-      description:
-        `The locked artifact for ${packageName} remained at version ${afterVersion} in ${file}, ` +
-        `but its integrity digest or resolved source changed. Mutating an already-published version ` +
-        `is a primary indicator of registry tampering, force-republish, or tag-repointing attacks.`,
-      remediation:
-        'Block the change immediately, verify the artifact digest directly against the upstream ' +
-        'release and maintainer announcement, and pin to a verified immutable digest or commit SHA.',
-      ecosystem,
-      package: packageName,
-      file,
-      line,
-      anchor: `${anchorBase}#hash-mutation`,
-      cwes: ['CWE-829', 'CWE-494'],
-      evidence: {
+    const actionPinCheck = isVerifiedActionMovingTagPatchPin(input);
+    if (!actionPinCheck.benign) {
+      findings.push({
+        ruleId: 'intent-drift-same-version-hash-mutation',
+        severity: 'critical',
+        title: `${packageName}@${afterVersion} mutated integrity hash or artifact source without a version bump`,
+        description:
+          `The locked artifact for ${packageName} remained at version ${afterVersion} in ${file}, ` +
+          `but its integrity digest or resolved source changed. Mutating an already-published version ` +
+          `is a primary indicator of registry tampering, force-republish, or tag-repointing attacks.`,
+        remediation:
+          'Block the change immediately, verify the artifact digest directly against the upstream ' +
+          'release and maintainer announcement, and pin to a verified immutable digest or commit SHA.',
         ecosystem,
         package: packageName,
-        version: afterVersion,
-        before_integrity: delta.before?.integrity ?? null,
-        after_integrity: delta.after?.integrity ?? null,
-        before_resolved_url: delta.before?.resolvedUrl ?? null,
-        after_resolved_url: delta.after?.resolvedUrl ?? null,
-        before_ref: delta.before?.action?.ref ?? null,
-        after_ref: delta.after?.action?.ref ?? null,
-      },
-    });
+        file,
+        line,
+        anchor: `${anchorBase}#hash-mutation`,
+        cwes: ['CWE-829', 'CWE-494'],
+        evidence: {
+          ecosystem,
+          package: packageName,
+          version: afterVersion,
+          before_integrity: delta.before?.integrity ?? null,
+          after_integrity: delta.after?.integrity ?? null,
+          before_resolved_url: delta.before?.resolvedUrl ?? null,
+          after_resolved_url: delta.after?.resolvedUrl ?? null,
+          before_ref: delta.before?.action?.ref ?? null,
+          after_ref: delta.after?.action?.ref ?? null,
+          ...(ecosystem === 'github-actions'
+            ? {
+                action_tag_precision: actionPinCheck.tagPrecision,
+                provenance_verified: actionPinCheck.provenanceVerified,
+              }
+            : {}),
+        },
+      });
+    }
   }
 
   // Rule 2: Patch/minor/prerelease/same-version update introduces lifecycle install script (CRITICAL).

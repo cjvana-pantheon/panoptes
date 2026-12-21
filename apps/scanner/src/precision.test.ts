@@ -120,12 +120,92 @@ describe('Class 1: TLS 1.2 / 1.3 version boundary precision', () => {
     expect(legacy).toEqual([]);
     expect(report.assets.filter((a) => a.pqcStatus === 'deprecated_now')).toEqual([]);
 
-    // TLS 1.2 itself is still inventoried as classical TLS-1.2 (vulnerable_2030).
-    const tls12 = report.assets.filter((a) => a.ruleId === 'pqc:tls_1_2_classical');
-    expect(tls12.length).toBeGreaterThanOrEqual(3);
-    expect(tls12.every((a) => a.algorithm === 'TLS-1.2' && a.pqcStatus === 'vulnerable_2030')).toBe(
-      true
-    );
+    // TLS 1.2 compatibility floors (allowing TLS 1.3) are distinguished from active TLS-1.2-only encryption.
+    const tlsFloors = report.assets.filter((a) => a.ruleId === 'pqc:tls_1_2_min_floor');
+    expect(tlsFloors.map((a) => a.sourcePath).sort()).toEqual([
+      'cmd/server/tls.go',
+      'deploy/nginx.conf',
+      'src/server/tls.ts',
+    ]);
+    expect(
+      tlsFloors.every(
+        (a) =>
+          a.algorithm === 'TLS-1.2' &&
+          a.pqcStatus === 'vulnerable_2030' &&
+          a.scoringCategory === 'tls_compatibility_floor'
+      )
+    ).toBe(true);
+    // backend/tls.py forces PROTOCOL_TLSv1_2 -> classified as active TLS-1.2-only traffic encryption.
+    const tlsOnly = report.assets.filter((a) => a.ruleId === 'pqc:tls_1_2_classical');
+    expect(tlsOnly.map((a) => a.sourcePath)).toEqual(['backend/tls.py']);
+    expect(tlsOnly[0]?.scoringCategory).toBe('traffic_encryption');
+  });
+
+  it('separates TLS 1.2 compatibility floor configs from TLS-1.2-only traffic encryption, excludes mock/stub/fake helpers, and keeps UUIDv5 out of PQC scoring', () => {
+    const report = scanPqcFiles([
+      {
+        path: 'deploy/tls-floor.toml',
+        content: 'tls_min_version = "1.2"\n',
+      },
+      {
+        path: 'deploy/tls-only.conf',
+        content: 'ssl_protocols TLSv1.2;\n',
+      },
+      {
+        path: 'src/server/capped.ts',
+        content: "export const opts = { minVersion: 'TLSv1.2', maxVersion: 'TLSv1.2' };\n",
+      },
+      {
+        path: 'src/ids/uuidv5.ts',
+        content: [
+          "import { createHash } from 'node:crypto';",
+          'export function deriveId(namespace: Buffer, name: string): Buffer {',
+          "  return createHash('sha1').update(namespace).update(name).digest();",
+          '}',
+        ].join('\n'),
+      },
+      {
+        path: 'src/mocks/tls-server.ts',
+        content: "export const legacy = 'SSLv3'; export const weak = 'RSA-1024';\n",
+      },
+      {
+        path: 'src/crypto/mockTls.ts',
+        content: "export const legacy = 'TLSv1.0';\n",
+      },
+      {
+        path: 'src/crypto/fakeKeys.ts',
+        content: "export const weak = 'RSA-512';\n",
+      },
+      {
+        path: 'src/crypto/tls.stub.ts',
+        content: "export const legacy = 'TLSv1.1';\n",
+      },
+    ]);
+
+    // Mock/stub/fake files and RFC 4122 UUIDv5 SHA-1 must produce zero deprecated_now assets.
+    expect(report.summary.deprecatedNow).toBe(0);
+    expect(report.assets.some((a) => a.sourcePath.includes('mock'))).toBe(false);
+    expect(report.assets.some((a) => a.sourcePath.includes('fake'))).toBe(false);
+    expect(report.assets.some((a) => a.sourcePath.includes('stub'))).toBe(false);
+    expect(report.assets.some((a) => a.sourcePath.includes('uuidv5'))).toBe(false);
+
+    const floorAsset = report.assets.find((a) => a.sourcePath === 'deploy/tls-floor.toml');
+    expect(floorAsset?.ruleId).toBe('pqc:tls_1_2_min_floor');
+    expect(floorAsset?.scoringCategory).toBe('tls_compatibility_floor');
+
+    const onlyAsset = report.assets.find((a) => a.sourcePath === 'deploy/tls-only.conf');
+    expect(onlyAsset?.ruleId).toBe('pqc:tls_1_2_classical');
+    expect(onlyAsset?.scoringCategory).toBe('traffic_encryption');
+
+    const cappedAsset = report.assets.find((a) => a.sourcePath === 'src/server/capped.ts');
+    expect(cappedAsset?.ruleId).toBe('pqc:tls_1_2_classical');
+    expect(cappedAsset?.scoringCategory).toBe('traffic_encryption');
+
+    expect(report.summary.byCategory.tls_compatibility_floor.total).toBe(1);
+    expect(report.summary.byCategory.tls_compatibility_floor.readinessScore).toBe(75);
+    expect(report.summary.byCategory.traffic_encryption.total).toBe(2);
+    expect(report.summary.byCategory.traffic_encryption.readinessScore).toBe(35);
+    expect(report.summary.trafficReadinessScore).toBe(35);
   });
 
   it('still flags genuine SSLv3, TLSv1, TLSv1.0, TLSv1.1, TLS_1_0, and VersionTLS10 as deprecated_now', () => {

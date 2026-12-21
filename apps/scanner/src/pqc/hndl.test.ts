@@ -175,16 +175,39 @@ describe('Mosca theorem math and policy posture boundaries', () => {
 });
 
 describe('signal-over-noise real-world HNDL scenarios', () => {
-  it('flags classical-only billing/PII TLS as immediate_hndl (critical) and upgrades to quantum_safe with X25519MLKEM768', () => {
+  it('flags classical-only regulated TLS as immediate_hndl (critical) ONLY with explicit policy or verified schema evidence, and upgrades to quantum_safe with X25519MLKEM768', () => {
     const billingClassical = makeTlsReading({
       hostname: 'billing.northwind.example',
       keyExchangeGroup: 'X25519',
       keyExchangeCode: 0x001d,
     });
-    const before = assessHndlExposure({ tlsProbes: [billingClassical], now: FIXED_NOW });
+    const declaredBillingPolicy = {
+      version: 1 as const,
+      overrides: [
+        {
+          hostPattern: 'billing.northwind.example',
+          dataClassification: 'regulated_health_finance_pii' as const,
+          reason: 'PCI-DSS declared cardholder boundary',
+        },
+      ],
+    };
+
+    // Without declared policy or verified schema evidence, hostname alone NEVER fabricates regulated PII.
+    const unverified = assessHndlExposure({ tlsProbes: [billingClassical], now: FIXED_NOW });
+    expect(unverified.assessments[0]?.dataClassification).toBe('customer_application_traffic');
+    expect(unverified.assessments[0]?.evidenceBasis).toBe('unverified_default');
+    expect(unverified.assessments[0]?.tier).toBe('urgent_migration');
+
+    // With explicit .panoptes-hndl.json policy declaration, escalates cleanly with evidenceBasis = declared_policy.
+    const before = assessHndlExposure({
+      tlsProbes: [billingClassical],
+      policy: declaredBillingPolicy,
+      now: FIXED_NOW,
+    });
     expect(before.assessments).toHaveLength(1);
     const b = before.assessments[0]!;
     expect(b.dataClassification).toBe('regulated_health_finance_pii');
+    expect(b.evidenceBasis).toBe('declared_policy');
     expect(b.mosca.shelfLifeYears).toBe(10);
     expect(b.mosca.moscaMarginYears).toBe(5);
     expect(b.tier).toBe('immediate_hndl');
@@ -198,7 +221,11 @@ describe('signal-over-noise real-world HNDL scenarios', () => {
       keyExchangeGroup: 'X25519MLKEM768',
       keyExchangeCode: 0x11ec,
     });
-    const after = assessHndlExposure({ tlsProbes: [billingHybrid], now: FIXED_NOW });
+    const after = assessHndlExposure({
+      tlsProbes: [billingHybrid],
+      policy: declaredBillingPolicy,
+      now: FIXED_NOW,
+    });
     expect(after.assessments).toHaveLength(1);
     const a = after.assessments[0]!;
     expect(a.tier).toBe('quantum_safe');
@@ -214,7 +241,11 @@ describe('signal-over-noise real-world HNDL scenarios', () => {
       keyExchangeCode: 0x11ed,
       certSigAlg: 'ML-DSA-87',
     });
-    const fullPqc = assessHndlExposure({ tlsProbes: [billingFullPqc], now: FIXED_NOW });
+    const fullPqc = assessHndlExposure({
+      tlsProbes: [billingFullPqc],
+      policy: declaredBillingPolicy,
+      now: FIXED_NOW,
+    });
     expect(fullPqc.assessments[0]?.tier).toBe('quantum_safe');
     expect(fullPqc.assessments[0]?.cnsa20Status).toBe('compliant');
     expect(fullPqc.assessments[0]?.urgencyScore).toBe(0);
@@ -618,6 +649,16 @@ describe('CBOM + TLS bridge, CycloneDX 1.7 roundtrip, Markdown roadmap, and SARI
       cbom: cbomReport,
       tlsProbes,
       files: repoFiles,
+      policy: {
+        version: 1,
+        overrides: [
+          {
+            hostPattern: 'billing.northwind.example',
+            dataClassification: 'regulated_health_finance_pii',
+            reason: 'Declared regulated billing edge',
+          },
+        ],
+      },
       now: FIXED_NOW,
     });
 
@@ -720,13 +761,24 @@ describe('CBOM + TLS bridge, CycloneDX 1.7 roundtrip, Markdown roadmap, and SARI
     expect(urgentOnlySarif.runs[0]?.results).toHaveLength(3);
   });
 
-  it('classifies data sensitivity across all 6 canonical classes cleanly', () => {
-    expect(
-      classifyDataSensitivity({
-        sourceKind: 'cbom',
-        sourcePath: 'src/hipaa/patient-export.ts',
-      }).classification
-    ).toBe('regulated_health_finance_pii');
+  it('classifies data sensitivity across all 6 canonical classes cleanly and requires concrete schema evidence for regulated data', () => {
+    // Weak filename/comment/variable hints without verified schema evidence MUST NOT fabricate regulated PII.
+    const unverifiedPatient = classifyDataSensitivity({
+      sourceKind: 'cbom',
+      sourcePath: 'src/hipaa/patient-export.ts',
+      contextText: '// HIPAA PCI-DSS GDPR comment\nconst patient = card;\n',
+    });
+    expect(unverifiedPatient.classification).toBe('customer_application_traffic');
+    expect(unverifiedPatient.evidenceBasis).toBe('unverified_default');
+
+    // Verified DDL/ORM schema evidence explicitly elevates with evidenceBasis = verified_schema_evidence.
+    const verifiedSchema = classifyDataSensitivity({
+      sourceKind: 'cbom',
+      sourcePath: 'src/api/export.ts',
+      repoRegulatedSignals: ['verified_schema:db/001_phi.sql:schema_phi:patients'],
+    });
+    expect(verifiedSchema.classification).toBe('regulated_health_finance_pii');
+    expect(verifiedSchema.evidenceBasis).toBe('verified_schema_evidence');
     expect(
       classifyDataSensitivity({
         sourceKind: 'cbom',
@@ -766,9 +818,21 @@ describe('CBOM + TLS bridge, CycloneDX 1.7 roundtrip, Markdown roadmap, and SARI
       hostname: 'billing.northwind.example',
       keyExchangeGroup: 'X25519',
     });
-    const { evaluation, hndl } = evaluateTlsHandshakeWithHndl(reading, { now: FIXED_NOW });
+    const { evaluation, hndl } = evaluateTlsHandshakeWithHndl(reading, {
+      policy: {
+        version: 1,
+        overrides: [
+          {
+            hostPattern: 'billing.northwind.example',
+            dataClassification: 'regulated_health_finance_pii',
+          },
+        ],
+      },
+      now: FIXED_NOW,
+    });
     expect(evaluation.cnsa2Verdict).toBe('classical_only');
     expect(hndl?.tier).toBe('immediate_hndl');
+    expect(hndl?.evidenceBasis).toBe('declared_policy');
     expect(hndl?.severity).toBe('critical');
     expect(hndl?.mosca.moscaMarginYears).toBe(5);
   });
@@ -874,8 +938,9 @@ describe('HNDL audit hardening regressions (P1-9, P1-10, P1-11, P1-13, P2-19, P2
     expect(paymentsTls?.policyOverrideApplied).toBe('PCI edge');
 
     const billingTls = report.assessments.find((a) => a.hostname === 'billing.northwind.example');
-    expect(billingTls?.dataClassification).toBe('regulated_health_finance_pii');
-    expect(billingTls?.tier).toBe('immediate_hndl');
+    expect(billingTls?.dataClassification).toBe('customer_application_traffic');
+    expect(billingTls?.evidenceBasis).toBe('unverified_default');
+    expect(billingTls?.tier).toBe('urgent_migration');
     expect(billingTls?.policyOverrideApplied).toBeNull();
   });
 
@@ -1111,5 +1176,87 @@ describe('HNDL audit hardening regressions (P1-9, P1-10, P1-11, P1-13, P2-19, P2
     }
     const container = readReportContainer(JSON.stringify(sarif));
     expect(container).not.toHaveProperty('error');
+  });
+
+  it('never fabricates regulated compliance claims from filenames, variables, comments, or generic SaaS billing tables, while honoring declared policy and verified DDL schemas', () => {
+    const unbackedRepo = [
+      {
+        path: 'src/hipaa/patient-card.ts',
+        content: [
+          '// HIPAA / PCI-DSS / GDPR helper comment mentioning healthcare and financial records',
+          'export const patient = { card: "ui-card-component" };',
+          "export const kex = 'X25519';",
+        ].join('\n'),
+      },
+      {
+        path: 'supabase/migrations/001_billing.sql',
+        content: [
+          '-- Comment mentioning patient ssn card_number must be stripped and ignored',
+          'CREATE TABLE public.invoices (',
+          '  id uuid primary key,',
+          '  stripe_customer_id text,',
+          '  card_last4 text,',
+          '  amount_cents integer',
+          ');',
+        ].join('\n'),
+      },
+      {
+        path: 'deploy/nginx-floor.conf',
+        content: 'ssl_protocols TLSv1.2 TLSv1.3;\n',
+      },
+      {
+        path: 'deploy/nginx-only.conf',
+        content: 'ssl_protocols TLSv1.2;\n',
+      },
+    ];
+
+    const unbacked = scanPqcFilesWithHndl(unbackedRepo, { now: FIXED_NOW });
+    expect(unbacked.hndl.repoContextSignals).toEqual([]);
+    const kexAsset = unbacked.hndl.assessments.find(
+      (a) => a.sourcePath === 'src/hipaa/patient-card.ts'
+    );
+    expect(kexAsset?.dataClassification).toBe('customer_application_traffic');
+    expect(kexAsset?.evidenceBasis).toBe('unverified_default');
+    expect(kexAsset?.mosca.shelfLifeYears).toBe(5);
+    expect(kexAsset?.tier).toBe('urgent_migration');
+
+    // TLS 1.2 min-floor stays lower-urgency plan_transition (low) vs TLS-1.2-only (urgent_migration / high).
+    const floorAsset = unbacked.hndl.assessments.find(
+      (a) => a.sourcePath === 'deploy/nginx-floor.conf'
+    );
+    const onlyAsset = unbacked.hndl.assessments.find(
+      (a) => a.sourcePath === 'deploy/nginx-only.conf'
+    );
+    expect(floorAsset?.role).toBe('tls_min_floor');
+    expect(floorAsset?.tier).toBe('plan_transition');
+    expect(floorAsset?.severity).toBe('low');
+    expect(onlyAsset?.role).toBe('tls_key_exchange');
+    expect(onlyAsset?.tier).toBe('urgent_migration');
+    expect((floorAsset?.urgencyScore ?? 100) < (onlyAsset?.urgencyScore ?? 0)).toBe(true);
+
+    // Verified SQL DDL storing PHI/SSN escalates with explicit `verified_schema_evidence`.
+    const verifiedDdl = scanPqcFilesWithHndl(
+      [
+        ...unbackedRepo,
+        {
+          path: 'supabase/migrations/002_clinical.sql',
+          content: 'CREATE TABLE public.patients (id uuid primary key, diagnosis text, ssn text);',
+        },
+      ],
+      { now: FIXED_NOW }
+    );
+    expect(verifiedDdl.hndl.repoContextSignals.length).toBeGreaterThanOrEqual(2);
+    const kexWithSchema = verifiedDdl.hndl.assessments.find(
+      (a) => a.sourcePath === 'src/hipaa/patient-card.ts'
+    );
+    expect(kexWithSchema?.dataClassification).toBe('regulated_health_finance_pii');
+    expect(kexWithSchema?.evidenceBasis).toBe('verified_schema_evidence');
+    expect(kexWithSchema?.tier).toBe('immediate_hndl');
+
+    const sarif = hndlToSarif(verifiedDdl.hndl);
+    const sarifItem = sarif.runs[0]?.results.find(
+      (r) => r.locations[0]?.physicalLocation.artifactLocation.uri === 'src/hipaa/patient-card.ts'
+    );
+    expect(sarifItem?.properties.evidenceBasis).toBe('verified_schema_evidence');
   });
 });

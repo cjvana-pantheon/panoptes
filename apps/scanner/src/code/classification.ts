@@ -97,6 +97,48 @@ export function isTestOrFixturePath(filePath: string): boolean {
   return false;
 }
 
+const MOCK_OR_TEST_HELPER_DIRS: ReadonlySet<string> = new Set([
+  'mock',
+  'mocks',
+  '__mocks__',
+  'stub',
+  'stubs',
+  '__stubs__',
+  'fake',
+  'fakes',
+  '__fakes__',
+  'test-helpers',
+  'test_helpers',
+  'test-utils',
+  'test_utils',
+  'testing',
+]);
+
+const MOCK_OR_TEST_HELPER_SUFFIX_RE =
+  /(?:[._-](?:mock|mocks|stub|stubs|fake|fakes|fixture|fixtures)|(?:test[-_]?helper|test[-_]?util)s?)\.[a-z0-9]+$/i;
+const MOCK_OR_TEST_HELPER_PREFIX_RE =
+  /^(?:mock|fake|stub)(?:[-_.]|$)|^(?:mock|fake|stub)[A-Z]|^(?:test[-_]?helper|test[-_]?util|testHelper|testUtil)/;
+
+/**
+ * Returns true when `filePath` is a test, fixture, mock, stub, fake, or test-helper file
+ * that should be excluded from production PQC/HNDL cryptographic inventory and scoring.
+ */
+export function isMockOrTestHelperPath(filePath: string): boolean {
+  if (isTestOrFixturePath(filePath)) return true;
+  const normalized = normalizeClassificationPath(filePath);
+  if (normalized.length === 0) return false;
+  const segments = normalized.split('/').filter((s) => s.length > 0);
+  if (segments.length === 0) return false;
+  const folders = segments.slice(0, -1);
+  const rawName = segments[segments.length - 1] ?? '';
+  for (const folder of folders) {
+    if (MOCK_OR_TEST_HELPER_DIRS.has(folder.toLowerCase())) return true;
+  }
+  if (MOCK_OR_TEST_HELPER_SUFFIX_RE.test(rawName)) return true;
+  if (MOCK_OR_TEST_HELPER_PREFIX_RE.test(rawName)) return true;
+  return false;
+}
+
 /**
  * Returns true when `filePath` sits inside a known OpenGrep/Semgrep rule or rule-case directory,
  * such as `.semgrep/`, `.opengrep/`, `rules/opengrep/`, `rules/semgrep/`, `opengrep-rules/`,

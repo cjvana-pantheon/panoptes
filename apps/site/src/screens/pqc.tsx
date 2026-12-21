@@ -133,23 +133,25 @@ export function hndlUrgencyLabel(tier: HndlUrgencyTier): string {
 export function classifyAssetHndl(asset: PqcAssetItem): AssetHndlAssessment {
   const threatHorizon = 7;
   const pathLower = asset.source_path.text.toLowerCase();
-  const isEphemeral = /\b(test|spec|mock|fixture|example|dev|tmp|cache)\b/.test(pathLower);
-  const isRegulated =
-    /\b(health|hipaa|patient|billing|payment|card|pci|finance|pii|kyc|vault|backup|archive)\b/.test(
-      pathLower
-    );
-  const isAuthOrRoot = /\b(auth|jwt|oauth|oidc|kms|cert|ca|root|tls|ssl|key|secret|sign)\b/.test(
+  const isEphemeral = /\b(test|spec|mock|stub|fake|fixture|example|dev|tmp|cache)\b/.test(
     pathLower
   );
+  // Never infer regulated HIPAA/PCI/GDPR data from weak filename keywords alone; only
+  // treat concrete backup/vault/archive key stores as 7y long-lived secret storage.
+  const isBackupOrVault = /\b(vault|backup|archive|kms)\b/.test(pathLower);
+  const isAuthOrRoot = /\b(auth|jwt|oauth|oidc|cert|ca|root|tls|ssl|key|secret|sign)\b/.test(
+    pathLower
+  );
+  const isTlsMinFloor = asset.rule_id === 'pqc:tls_1_2_min_floor';
 
   const shelfLifeYears =
     asset.hndl_shelf_life_years ??
     (isEphemeral
       ? 0.5
-      : isRegulated
-        ? 10
+      : isBackupOrVault
+        ? 7
         : isAuthOrRoot || asset.asset_type === 'certificate' || asset.asset_type === 'key'
-          ? 8
+          ? 7
           : asset.asset_type === 'protocol'
             ? 5
             : 2);
@@ -177,12 +179,15 @@ export function classifyAssetHndl(asset: PqcAssetItem): AssetHndlAssessment {
   if (isEphemeral) {
     return { urgency: 'ephemeral_low_risk', shelfLifeYears, migrationLeadYears, marginYears };
   }
+  if (isTlsMinFloor) {
+    return { urgency: 'plan_transition', shelfLifeYears, migrationLeadYears, marginYears };
+  }
   if (
     marginYears < 0 &&
     (asset.primitive === 'kem' ||
       asset.primitive === 'tls' ||
       asset.asset_type === 'protocol' ||
-      isRegulated)
+      isBackupOrVault)
   ) {
     return { urgency: 'immediate_hndl', shelfLifeYears, migrationLeadYears, marginYears };
   }
