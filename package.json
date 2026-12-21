@@ -47,6 +47,7 @@
     "guides:print": "node scripts/print-guides.mjs",
     "investigator": "tsx scripts/investigator.ts",
     "eval:investigator": "tsx scripts/eval-investigator.ts",
+    "benchmark:triage": "tsx scripts/benchmark-triage.ts",
     "backup": "node scripts/backup.mjs",
     "restore": "node scripts/restore.mjs",
     "autoupdate": "node scripts/autoupdate.mjs",

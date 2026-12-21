@@ -22,7 +22,7 @@ Read `investigator.status` or `investigator.list` for the active `blocker` (mirr
 
 Drafts should explain the strongest supported observation, a competing explanation and one check for a reviewer. Server normalization strips benign formatting quirks (light markdown emphasis, inline backticks around action or field names, headings, and leading bullet markers) into plain prose sentences before redaction while still failing closed on NUL bytes, credentials redacted to empty prose, out-of-range citations, and unsupported `true_positive` or `benign` verdicts with empty `evidence`. A server retry after an invalid result on unchanged evidence requests shorter, strictly formatted prose. It receives no rejected text. A case without signals can only receive a draft that needs more data.
 
-To verify prompt framing, normalization, fail-closed guards, latency, and cost metrics completely offline at zero spend, run `pnpm eval:investigator`.
+To verify prompt framing, normalization, fail-closed guards, latency, and cost metrics completely offline at zero spend, run `pnpm eval:investigator`. For the broader 30-case labeled synthetic triage benchmark (`bench-01` through `bench-30`, separating deterministic zero-LLM fixture invariants from pluggable scripted model profiles tagged `live_model_verified: false` across true positives, benign operations, abstention, duplicate alerts, stale mid-run mutations, and adversarial fail-closed guards), run `pnpm benchmark:triage` (or `npx tsx scripts/benchmark-triage.ts --json`). Scripted profiles measure harness enforcement and benchmark sensitivity offline at zero spend; measuring real provider accuracy still requires an authorized live model evaluation run.
 
 ## What a draft includes
 
