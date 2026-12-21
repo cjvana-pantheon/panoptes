@@ -119,17 +119,23 @@ Shell variables take precedence over Compose settings. Check for prior overrides
 
 ## Sign in and add people
 
-If someone already manages the installation, choose **Copy access request** on the sign-in screen. Paste the message in a private channel to your workspace administrator. If copying fails, select the message on screen. No request leaves the browser until you send it.
+On non-gateway installations (`PANOPTES_LOCAL_AUTH_ENABLED` enabled by default), `/signin` supports **Email & Password** sign-in, **WebAuthn / FIDO2 Passkeys**, optional **OIDC SSO**, and **one-time sign-in links**:
 
-For a new installation, expand **Setting up this installation?** and choose **Copy command**, or use the example below. Run it in the project folder on the host with your own name, email and a new private output file.
+- If someone already manages the installation and you do not yet have a password, passkey, or SSO configured, choose **Copy access request** on `/signin` and paste the message in a private channel to your workspace administrator. No request leaves the browser until you send it.
+- For a new installation, expand **Setting up this installation?** on `/signin` to copy the exact bootstrap command for **Local checkout** (`pnpm admin:create`), **Docker Compose** (`docker compose exec -T api node /opt/desk/api/bin/admin-create.js --email ... --name "..." --password-stdin`), or **Kubernetes** (`kubectl exec -i deploy/panoptes-api -- node /opt/desk/api/bin/admin-create.js --email ... --name "..." --password-stdin`).
 
 ```sh
+# Local checkout (one-time link written to a private file)
 pnpm admin:create --email owner@example.test --name "Desk owner" --out "$HOME/first.signin"
+
+# Docker Compose container (bundled CLI, password piped via stdin, never CLI args)
+printf '%s\n' 'REPLACE_WITH_STRONG_PASSWORD' | docker compose exec -T api \
+  node /opt/desk/api/bin/admin-create.js --email owner@example.test --name "Desk owner" --password-stdin
 ```
 
-Open the URL in the file locally, then discard the file. The command creates an administrator or issues another link for the same active administrator. It refuses to promote a member or reactivate a suspended account. The link works once for 15 minutes. A session lasts 12 hours. No email is sent. To replace an expired link, run the command with a new output filename.
+When using `--out`, open the URL in the private file locally, then discard the file. The command creates an administrator or updates/issues credentials for the same active administrator; it refuses to promote a member or reactivate a suspended account. One-time links work once for 15 minutes, sessions last 12 hours, and no email is sent. Once signed in, open **Account menu -> Account security** to set or rotate your local password (12 to 128 characters, scrypt-hashed) and register up to 10 discoverable WebAuthn passkeys.
 
-Use [Team access](./access.md) to add members, issue private links, change roles and suspend access. An administrator manages accounts, API tokens, workflow settings and approvals. A member can read shared evidence, triage work and use supported run operations. Changing a role or suspending access revokes that account's sign-in links, sessions and keys. Review [integration permissions](api.md) before issuing replacements. Connecting an [AI drafting provider](investigations.md) is a separate, optional step.
+Use [Team access](./access.md) to add members, issue private links, reset a teammate's local password or passkeys, change roles, and suspend access. Administrators can also configure live OIDC SSO without restarting containers under **Settings -> Integrations** (`/providers`; see [OIDC SSO](oidc-sso.md)). An administrator manages accounts, API tokens, workflow settings and approvals. A member can read shared evidence, triage work and use supported run operations. Changing a role or suspending access revokes that account's sign-in links, sessions and keys. Review [integration permissions](api.md) before issuing replacements. Connecting an [AI drafting provider](investigations.md) is a separate, optional step.
 
 ## Check the installation
 

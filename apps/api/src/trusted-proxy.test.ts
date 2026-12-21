@@ -525,6 +525,204 @@ describe('Trusted Forward-Auth Proxy presets, shared secret, and header injectio
     });
   });
 
+  it('supports pangolin preset with Remote-Email/Name/User/Role, email-only OTP fallback, required group, peer CIDR, and shared secret', async () => {
+    // Fail-closed startup invariants identical to authelia/authentik.
+    expect(() =>
+      readTrustedProxyConfig({ PANOPTES_TRUSTED_PROXY_PRESET: 'pangolin' }, origin)
+    ).toThrow(/Configure at least one/);
+    expect(() =>
+      readTrustedProxyConfig(
+        {
+          PANOPTES_TRUSTED_PROXY_PRESET: 'pangolin',
+          PANOPTES_TRUSTED_PROXY_SECRET: proxySecret,
+          PANOPTES_TRUSTED_PROXY_DOMAINS: 'northwind.example',
+        },
+        origin
+      )
+    ).toThrow(/PANOPTES_TRUSTED_PROXY_SECRET_FILE/);
+
+    const pangolin = readTrustedProxyConfig(
+      {
+        PANOPTES_TRUSTED_PROXY_PRESET: 'pangolin',
+        PANOPTES_TRUSTED_PROXY_IPS: '172.18.0.0/16',
+        PANOPTES_TRUSTED_PROXY_SECRET_FILE: secretFile,
+        PANOPTES_TRUSTED_PROXY_DOMAINS: 'northwind.example',
+        PANOPTES_TRUSTED_PROXY_REQUIRED_GROUP: 'admin',
+      },
+      origin
+    )!;
+
+    expect(pangolin.meta).toEqual({
+      kind: 'trusted-proxy',
+      providerName: 'Pangolin',
+      logoutUrl: undefined,
+      logoutNote: 'Sign out of Pangolin to end your upstream proxy session.',
+    });
+    expect(pangolin.assertionHeaders).toEqual(
+      expect.arrayContaining([
+        'remote-email',
+        'remote-name',
+        'remote-user',
+        'remote-role',
+        'x-panoptes-proxy-secret',
+      ])
+    );
+
+    // Full header extraction: Remote-Email, Remote-Name, Remote-User, Remote-Role.
+    expect(
+      await pangolin.decide(
+        reqInfo('172.18.0.25', {
+          'x-panoptes-proxy-secret': proxySecret,
+          'remote-email': 'Alice@Northwind.Example',
+          'remote-name': 'Alice Operator',
+          'remote-user': 'Alice-01',
+          'remote-role': 'viewer, admin',
+        }),
+        now
+      )
+    ).toMatchObject({
+      identity: {
+        email: 'alice@northwind.example',
+        subject: 'proxy:pangolin:alice-01',
+      },
+    });
+
+    // Email-only OTP fallback: missing or blank Remote-User derives subject from Remote-Email.
+    expect(
+      await pangolin.decide(
+        reqInfo('172.18.0.25', {
+          'x-panoptes-proxy-secret': proxySecret,
+          'remote-email': 'OTP.User@Northwind.Example',
+          'remote-name': 'OTP User',
+          'remote-role': 'admin',
+        }),
+        now
+      )
+    ).toMatchObject({
+      identity: {
+        email: 'otp.user@northwind.example',
+        subject: 'proxy:pangolin:otp.user@northwind.example',
+      },
+    });
+    expect(
+      await pangolin.decide(
+        reqInfo('172.18.0.25', {
+          'x-panoptes-proxy-secret': proxySecret,
+          'remote-email': 'otp.user@northwind.example',
+          'remote-user': '   ',
+          'remote-role': 'admin',
+        }),
+        now
+      )
+    ).toMatchObject({
+      identity: {
+        email: 'otp.user@northwind.example',
+        subject: 'proxy:pangolin:otp.user@northwind.example',
+      },
+    });
+
+    // PANOPTES_TRUSTED_PROXY_REQUIRED_GROUP enforces exact role match against Remote-Role.
+    expect(
+      await pangolin.decide(
+        reqInfo('172.18.0.25', {
+          'x-panoptes-proxy-secret': proxySecret,
+          'remote-email': 'alice@northwind.example',
+          'remote-user': 'alice',
+        }),
+        now
+      )
+    ).toEqual({ refused: 'missing_group' });
+    expect(
+      await pangolin.decide(
+        reqInfo('172.18.0.25', {
+          'x-panoptes-proxy-secret': proxySecret,
+          'remote-email': 'alice@northwind.example',
+          'remote-user': 'alice',
+          'remote-role': 'super-admin-extra',
+        }),
+        now
+      )
+    ).toEqual({ refused: 'missing_group' });
+
+    // Email/domain allowlist rejection.
+    expect(
+      await pangolin.decide(
+        reqInfo('172.18.0.25', {
+          'x-panoptes-proxy-secret': proxySecret,
+          'remote-email': 'outsider@other.example',
+          'remote-role': 'admin',
+        }),
+        now
+      )
+    ).toEqual({ refused: 'not_allowed' });
+
+    // Untrusted TCP peer IP rejected fail-closed even when X-Forwarded-For spoofs a trusted IP.
+    expect(
+      await pangolin.decide(
+        reqInfo('203.0.113.9', {
+          'x-forwarded-for': '172.18.0.25',
+          'x-panoptes-proxy-secret': proxySecret,
+          'remote-email': 'alice@northwind.example',
+          'remote-user': 'alice',
+          'remote-role': 'admin',
+        }),
+        now
+      )
+    ).toEqual({ refused: 'untrusted_peer' });
+
+    // Shared secret verification when PANOPTES_TRUSTED_PROXY_SECRET_FILE is configured.
+    expect(
+      await pangolin.decide(
+        reqInfo('172.18.0.25', {
+          'remote-email': 'alice@northwind.example',
+          'remote-role': 'admin',
+        }),
+        now
+      )
+    ).toEqual({ refused: 'missing_secret' });
+    expect(
+      await pangolin.decide(
+        reqInfo('172.18.0.25', {
+          'x-panoptes-proxy-secret': 'wrong-secret-value',
+          'remote-email': 'alice@northwind.example',
+          'remote-role': 'admin',
+        }),
+        now
+      )
+    ).toEqual({ refused: 'invalid_secret' });
+
+    // Header override and label/logout URL customization continue to work cleanly.
+    const overridden = readTrustedProxyConfig(
+      {
+        PANOPTES_TRUSTED_PROXY_PRESET: 'pangolin',
+        PANOPTES_TRUSTED_PROXY_EMAILS: 'alice@northwind.example',
+        PANOPTES_TRUSTED_PROXY_GROUPS_HEADER: 'x-pangolin-roles',
+        PANOPTES_TRUSTED_PROXY_REQUIRED_GROUP: 'secops',
+        PANOPTES_TRUSTED_PROXY_LABEL: 'Pangolin Edge',
+        PANOPTES_TRUSTED_PROXY_LOGOUT_URL: 'https://auth.northwind.example/logout',
+      },
+      origin
+    )!;
+    expect(overridden.meta).toMatchObject({
+      providerName: 'Pangolin Edge',
+      logoutUrl: 'https://auth.northwind.example/logout',
+    });
+    expect(
+      await overridden.decide(
+        reqInfo('127.0.0.1', {
+          'remote-email': 'alice@northwind.example',
+          'x-pangolin-roles': 'secops',
+        }),
+        now
+      )
+    ).toMatchObject({
+      identity: {
+        email: 'alice@northwind.example',
+        subject: 'proxy:pangolin:alice@northwind.example',
+      },
+    });
+  });
+
   it('blocks untrusted peers, duplicate headers, control chars, oversize headers, and malformed emails', async () => {
     const gw = readTrustedProxyConfig(
       {
@@ -2053,5 +2251,145 @@ describe('End-to-end TCP socket + PostgreSQL gateway flows', () => {
       expect(pinnedAddrs[0]).toBe(pinnedAddrs[1]);
       // 10.250.0.1 IS in gateway.trustedProxyCidrs, so distinct cf-connecting-ip values hash distinctly.
       expect(pinnedAddrs[2]).not.toBe(pinnedAddrs[3]);
+    }));
+
+  it('completes end-to-end Pangolin session exchange (including email-only OTP), rejects untrusted peers, and blocks Remote-Role on clientsOnly', () =>
+    withRuntimeTestDb(async (db) => {
+      const tempDir = mkdtempSync(join(tmpdir(), 'panoptes-pangolin-e2e-'));
+      const secretPath = join(tempDir, 'trusted_proxy_secret');
+      const secretVal = 'pangolin-e2e-shared-secret-0123456789';
+      writeFileSync(secretPath, secretVal + '\n', { mode: 0o400 });
+      chmodSync(secretPath, 0o400);
+
+      const adminId = randomUUID();
+      await db`insert into accounts(id,role,email,display_name) values
+        (${adminId},'admin','alice@northwind.example','Alice')`;
+      const grant = mintToken();
+      await db`insert into api_tokens(owner_account_id,name,token_hash,prefix,scopes,expires_at) values
+        (${adminId},'Pangolin CLI',${grant.hash},${grant.prefix},array['read'],now()+interval '1 hour')`;
+
+      const fixed = new Date('2026-11-05T12:00:00Z');
+      const primaryOrigin = 'https://desk.northwind.example';
+      const clientPort = await freePort();
+
+      const pangolin = readTrustedProxyConfig(
+        {
+          PANOPTES_TRUSTED_PROXY_PRESET: 'pangolin',
+          PANOPTES_TRUSTED_PROXY_IPS: '127.0.0.1,::1',
+          PANOPTES_TRUSTED_PROXY_SECRET_FILE: secretPath,
+          PANOPTES_TRUSTED_PROXY_DOMAINS: 'northwind.example',
+          PANOPTES_TRUSTED_PROXY_REQUIRED_GROUP: 'admin',
+        },
+        primaryOrigin
+      )!;
+
+      const running = await startServer({
+        db,
+        hostname: '127.0.0.1',
+        port: 0,
+        clientPort,
+        publicUrl: primaryOrigin,
+        trustedProxy: pangolin,
+        now: () => fixed,
+        log: () => {},
+      });
+
+      try {
+        // 1. Exchange verified Pangolin identity with email-only OTP (no Remote-User header).
+        const otpOpen = await sendHttp(running.port, '/api/v1/session/access', {
+          method: 'POST',
+          headers: {
+            host: 'desk.northwind.example',
+            origin: primaryOrigin,
+            'content-type': 'application/json',
+            'x-panoptes-proxy-secret': secretVal,
+            'remote-email': 'alice@northwind.example',
+            'remote-name': 'Alice',
+            'remote-role': 'admin',
+          },
+          body: '{}',
+        });
+        expect(otpOpen.status).toBe(200);
+        expect(JSON.parse(otpOpen.text)).toMatchObject({
+          account: { id: adminId, email: 'alice@northwind.example', role: 'admin' },
+        });
+
+        // 2. Missing Remote-Role fails closed.
+        const missingRole = await sendHttp(running.port, '/api/v1/session/access', {
+          method: 'POST',
+          headers: {
+            host: 'desk.northwind.example',
+            origin: primaryOrigin,
+            'content-type': 'application/json',
+            'x-panoptes-proxy-secret': secretVal,
+            'remote-email': 'alice@northwind.example',
+          },
+          body: '{}',
+        });
+        expect(missingRole.status).toBe(401);
+
+        // 3. HTML recovery page displays Pangolin metadata.
+        const recovery = await sendHttp(running.port, '/cases', {
+          headers: { host: 'desk.northwind.example', accept: 'text/html' },
+        });
+        expect(recovery.status).toBe(401);
+        expect(recovery.text).toContain('Pangolin');
+        expect(recovery.text).toContain('Sign out of Pangolin to end your upstream proxy session.');
+
+        // 4. Private clientsOnly listener blocks Pangolin's Remote-Role header with 403.
+        const blockedRoleHeader = await sendHttp(clientPort, '/api/v1/capabilities', {
+          headers: {
+            authorization: `Bearer ${grant.token}`,
+            'remote-role': 'admin',
+          },
+        });
+        expect(blockedRoleHeader.status).toBe(403);
+      } finally {
+        await running.stop(500);
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+
+      // 5. Untrusted TCP peer fails closed on both session exchange and /healthz.
+      const pangolinApp = createApp({
+        db,
+        log: () => {},
+        trustedProxy: readTrustedProxyConfig(
+          {
+            PANOPTES_TRUSTED_PROXY_PRESET: 'pangolin',
+            PANOPTES_TRUSTED_PROXY_IPS: '10.250.0.1/32',
+            PANOPTES_TRUSTED_PROXY_DOMAINS: 'northwind.example',
+          },
+          primaryOrigin
+        ),
+        mcp: {
+          publicUrl: new URL(primaryOrigin),
+          allowedOrigins: [],
+          port: () => 58080,
+        },
+      });
+      const untrustedSession = await pangolinApp.fetch(
+        new Request(`${primaryOrigin}/api/v1/session/access`, {
+          method: 'POST',
+          headers: {
+            host: 'desk.northwind.example',
+            origin: primaryOrigin,
+            'content-type': 'application/json',
+            'x-forwarded-for': '10.250.0.1',
+            'remote-email': 'alice@northwind.example',
+            'remote-role': 'admin',
+          },
+          body: '{}',
+        }),
+        { incoming: { socket: { remoteAddress: '203.0.113.42', remotePort: 54321 } } }
+      );
+      expect(untrustedSession.status).toBe(401);
+
+      const untrustedHealth = await pangolinApp.fetch(
+        new Request('http://127.0.0.1:58080/healthz', {
+          headers: { host: '127.0.0.1:58080' },
+        }),
+        { incoming: { socket: { remoteAddress: '203.0.113.42', remotePort: 54322 } } }
+      );
+      expect(untrustedHealth.status).toBe(403);
     }));
 });

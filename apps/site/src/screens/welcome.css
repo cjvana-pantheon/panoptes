@@ -103,7 +103,7 @@
   grid-area: login;
   align-self: start;
   min-width: 0;
-  padding: clamp(36px, 50dvh - 298px, 252px) var(--inset) 62px;
+  padding: clamp(24px, 44dvh - 320px, 180px) var(--inset) 62px;
 }
 .welcome-card {
   display: grid;
@@ -133,10 +133,37 @@
 .entry-action > p {
   text-wrap: pretty;
 }
+.signin-form {
+  display: grid;
+  gap: 12px;
+}
+.signin-form .desk-field {
+  min-height: 40px;
+}
+.signin-submit,
+.passkey-signin-action {
+  min-height: 48px;
+  width: 100%;
+  font: 620 15px/1.35 var(--face-body);
+  letter-spacing: -0.016em;
+  border-radius: var(--control-radius);
+  gap: 10px;
+}
+.passkey-signin {
+  display: grid;
+  gap: 8px;
+}
+.signin-note {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink-muted);
+}
+.setup-targets {
+  justify-self: start;
+}
 .oidc-signin {
   display: grid;
   gap: var(--space-4);
-  margin-top: var(--space-2);
 }
 .oidc-signin-action {
   min-height: 48px;

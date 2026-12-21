@@ -119,6 +119,77 @@ export const signinLinkSchema = signinLinkRecord.schema;
 export const signinLinkFromRow = signinLinkRecord.fromRow;
 export type SigninLink = z.output<typeof signinLinkSchema>;
 
+const accountPasswordRecord = direct(
+  z.object({
+    account_id: uuid,
+    password_hash: text,
+    updated_at: time,
+  })
+);
+export const accountPasswordSchema = accountPasswordRecord.schema;
+export type AccountPassword = z.output<typeof accountPasswordSchema>;
+
+const accountPasskeyRecord = direct(
+  z.object({
+    id: uuid,
+    account_id: uuid,
+    credential_id: text,
+    public_key_spki: z.instanceof(Uint8Array),
+    algorithm: number,
+    sign_count: sequence,
+    transports: z.array(text),
+    label: text,
+    created_at: time,
+    last_used_at: time.nullable(),
+  })
+);
+export const accountPasskeySchema = accountPasskeyRecord.schema;
+export type AccountPasskey = z.output<typeof accountPasskeySchema>;
+
+const webauthnChallengeRecord = direct(
+  z.object({
+    id: uuid,
+    challenge: text,
+    kind: z.enum(['register', 'authenticate']),
+    account_id: uuid.nullable(),
+    expires_at: time,
+    created_at: time,
+  })
+);
+export const webauthnChallengeSchema = webauthnChallengeRecord.schema;
+export type WebauthnChallenge = z.output<typeof webauthnChallengeSchema>;
+
+const oidcSettingsRecord = direct(
+  z.object({
+    singleton: flag,
+    enabled: flag,
+    issuer: text,
+    client_id: text,
+    label: text,
+    allowed_domains: z.array(text),
+    allowed_emails: z.array(text),
+    admin_groups: z.array(text),
+    scopes: text,
+    state_cookie_key: text,
+    updated_by_account_id: uuid.nullable(),
+    updated_at: time,
+  })
+);
+export const oidcSettingsSchema = oidcSettingsRecord.schema;
+export type OidcSettingsRow = z.output<typeof oidcSettingsSchema>;
+
+const oidcClientSecretRecord = direct(
+  z.object({
+    singleton: flag,
+    ciphertext: text,
+    secret_masked: text,
+    secret_fingerprint: text,
+    updated_at: time,
+  })
+);
+export const oidcClientSecretSchema = oidcClientSecretRecord.schema;
+export type OidcClientSecretRow = z.output<typeof oidcClientSecretSchema>;
+
 const sessionRecord = direct(
   z.object({
     id: uuid,
@@ -668,6 +739,11 @@ export type IdentityRisk = z.output<typeof identityRiskSchema>;
 
 export const TABLE_RECORDS = {
   accounts: accountRecord,
+  account_passwords: accountPasswordRecord,
+  account_passkeys: accountPasskeyRecord,
+  webauthn_challenges: webauthnChallengeRecord,
+  oidc_settings: oidcSettingsRecord,
+  oidc_client_secrets: oidcClientSecretRecord,
   signin_links: signinLinkRecord,
   sessions: sessionRecord,
   api_tokens: apiTokenRecord,

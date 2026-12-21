@@ -16,11 +16,11 @@ You can deploy using either of two paths:
 Verify the signed GHCR container digests before deploying:
 
 ```sh
-gh attestation verify oci://ghcr.io/eventools-io/panoptes/desk:v1.1.2 --owner eventools-io
-gh attestation verify oci://ghcr.io/eventools-io/panoptes/scanner:v1.1.2 --owner eventools-io
+gh attestation verify oci://ghcr.io/eventools-io/panoptes/desk:v1.2.0 --owner eventools-io
+gh attestation verify oci://ghcr.io/eventools-io/panoptes/scanner:v1.2.0 --owner eventools-io
 ```
 
-Both paths below work identically with either the OCI registry chart (`oci://ghcr.io/eventools-io/charts/panoptes --version 1.1.2`) or a local checkout (`./charts/panoptes`).
+Both paths below work identically with either the OCI registry chart (`oci://ghcr.io/eventools-io/charts/panoptes --version 1.2.0`) or a local checkout (`./charts/panoptes`).
 
 ## Path A: Fastest single-cluster install (built-in PostgreSQL 17)
 
@@ -36,7 +36,7 @@ kubectl -n panoptes create secret generic panoptes-postgresql \
   --from-literal=PANOPTES_APP_DB_PASSWORD="$(openssl rand -hex 24)"
 
 helm upgrade --install panoptes oci://ghcr.io/eventools-io/charts/panoptes \
-  --version 1.1.2 \
+  --version 1.2.0 \
   --namespace panoptes \
   --set postgresql.enabled=true \
   --set config.publicUrl=http://127.0.0.1:58080 \
@@ -45,7 +45,7 @@ helm upgrade --install panoptes oci://ghcr.io/eventools-io/charts/panoptes \
 
 On initial install with `postgresql.enabled=true`, `job-migrate` runs as a regular `batch/v1` Job with `PANOPTES_MIGRATE_WAIT_SECONDS=90` so it waits cleanly while PostgreSQL initializes its PVC. On subsequent `helm upgrade` runs, `job-migrate` automatically runs as a `pre-upgrade` hook against the running StatefulSet.
 
-To expose Panoptes behind an Ingress with TLS instead of local port-forward, set `config.publicUrl=https://panoptes.example.com`, configure `ingress.*`, and allow your Ingress controller namespace under `networkPolicy` (see [NetworkPolicy and Ingress reachability](#networkpolicy-and-ingress-reachability)).
+To expose Panoptes behind an Ingress with TLS instead of local port-forward, set `config.publicUrl=https://panoptes.example.com`, configure `ingress.*`, and allow your Ingress controller namespace under `networkPolicy` (see [NetworkPolicy and Ingress reachability](#networkpolicy-and-ingress-reachability)). If an external reverse proxy (such as Pangolin, Cloudflare Tunnel, or an upstream load balancer) terminates TLS in front of your cluster's Traefik or NGINX Ingress, leave `ingress.tls: []` while keeping `config.publicUrl: 'https://panoptes.example.com'`.
 
 ## Path B: Production install (external or managed PostgreSQL 17)
 
@@ -169,7 +169,7 @@ Deploy Panoptes with Helm. In external-database mode, `job-migrate.yaml` creates
 
 ```sh
 helm upgrade --install panoptes oci://ghcr.io/eventools-io/charts/panoptes \
-  --version 1.1.2 \
+  --version 1.2.0 \
   --namespace panoptes \
   --values values-prod.yaml \
   --wait
@@ -196,7 +196,9 @@ The chart enables default-deny ingress and egress `NetworkPolicy` resources by d
   - Cloudflare Tunnel (`cloudflared`): match the namespace running `cloudflared`, or deploy `cloudflared` in the same namespace (already allowed via `podSelector: {}`)
 - **Advanced Gateway API / multi-namespace peers:** Supply custom `NetworkPolicyPeer` entries in `networkPolicy.ingressFrom`.
 - **LoadBalancer / NodePort Services:** When `service.type` is `LoadBalancer` or `NodePort` (and `networkPolicy.ingressFrom` is empty), or when `networkPolicy.allowExternalIngress: true`, the chart omits `from:` on `api.port` so external LoadBalancer/NodePort traffic is not dropped while keeping the cluster-internal MCP Service restricted.
-- **Outbound HTTPS for LLMs, GitHub, cloud APIs, and webhooks:** `networkPolicy.allowExternalHttpsEgress.{api,worker,scanner}` defaults to `false` (blocking private, CGNAT, loopback, and cloud metadata CIDRs even when enabled). API HTTPS egress is automatically enabled when `config.access`, `config.oidc`, or `config.gatewayJwt` is active. Set `worker: true` and/or `scanner: true` (and `api: true` if calling external LLM APIs from API routes) when enabling external integrations.
+- **External reverse-proxy TLS termination:** When an external reverse proxy or tunnel terminates TLS in front of Traefik or NGINX Ingress, keep `ingress.tls: []` while setting `config.publicUrl: 'https://panoptes.example.com'` so session cookies and OIDC redirect URLs use HTTPS without creating an unused cluster TLS secret.
+- **Outbound HTTPS for LLMs, GitHub, cloud APIs, and webhooks:** `networkPolicy.allowExternalHttpsEgress.{api,worker,scanner}` defaults to `false` (blocking private, CGNAT, loopback, and cloud metadata CIDRs even when enabled). API HTTPS egress is automatically enabled when `config.access`, `config.oidc`, or `config.gatewayJwt` is active. Set `worker: true` and/or `scanner: true` (and `api: true` when enabling live UI OIDC or external LLM APIs from API routes) as needed.
+- **Pinning OIDC egress CIDRs and IPv4-only CNIs:** Set `networkPolicy.externalHttpsEgressCidrs: ['203.0.113.20/32']` to restrict outbound TCP `443` strictly to your IdP or API peer IPs instead of broad `0.0.0.0/0` / `::/0` rules, and set `networkPolicy.enableIpv6Egress: false` on IPv4-only CNIs -- zero manual template edits required.
 - **Temporary isolation check:** When diagnosing connectivity issues on a new CNI, you can temporarily test with `--set networkPolicy.enabled=false` to confirm whether a NetworkPolicy peer selector is blocking traffic, then re-enable `networkPolicy.enabled=true` with the matching selector.
 
 ## Separate browser and cluster-internal MCP listeners
@@ -207,10 +209,37 @@ When connecting autonomous agents or CI jobs via REST (`/api/v1/capabilities/*`)
 - `api.mcpPort.enabled: true` requires an active access mode (validated fail-fast during `helm template` and `helm install`). Without an access mode, REST and MCP clients already use the main API listener.
 - Configure **at most one** external access mode in `values.yaml` (enforced fail-fast by the chart):
   - **Cloudflare Access** ([shared desk](shared-access.md)): set `config.access.enabled: true` together with `config.access.issuer`, `config.access.audience`, and `config.access.emails`.
-  - **OIDC SSO** ([OIDC SSO](oidc-sso.md)): configure `config.oidc` (`enabled: true`, issuer, client ID, client secret Secret, and allowlists) -- leave `config.access.enabled: false`.
-  - **Trusted Forward-Auth Proxy** ([universal access gateways](access-gateways.md)): configure `config.trustedProxy` (`enabled: true`, preset/headers, trusted peer CIDRs, optional shared secret) -- leave `config.access.enabled: false`.
+  - **OIDC SSO** ([OIDC SSO](oidc-sso.md), including [Authentik OIDC setup](oidc-sso.md#authentik-oidc-setup)): configure `config.oidc` (`enabled: true`, issuer, client ID, client secret Secret, and allowlists) for read-only Helm-managed SSO, or leave `config.oidc.enabled: false` and configure OIDC SSO live in the web console under **Settings -> Integrations** (`/providers`) with zero pod restarts (enable `networkPolicy.allowExternalHttpsEgress.api: true` and optionally pin `networkPolicy.externalHttpsEgressCidrs: ['<idp-ip>/32']` so API pods can reach your IdP over HTTPS) -- leave `config.access.enabled: false`.
+  - **Trusted Forward-Auth Proxy** ([universal access gateways](access-gateways.md)): configure `config.trustedProxy` (`enabled: true`, preset such as `pangolin`/`authelia`/`authentik`/`oauth2-proxy`/`tailscale`/`custom`, trusted peer CIDRs, optional shared secret) -- leave `config.access.enabled: false`.
   - **Gateway JWT** ([universal access gateways](access-gateways.md)): configure `config.gatewayJwt` (`enabled: true`, provider, JWKS/issuer/audience/signer settings) -- leave `config.access.enabled: false`.
 - Scope allowed caller namespaces via `networkPolicy.mcpClientNamespaceSelector`.
+
+### Pangolin trusted-proxy `values.yaml` example
+
+When running Panoptes behind Pangolin / Newt in Kubernetes, use the first-class `pangolin` preset (`PANOPTES_TRUSTED_PROXY_PRESET=pangolin`), which reads Pangolin's native `Remote-Email`, `Remote-Name`, `Remote-User` (optional for email-only OTP), and `Remote-Role` headers while keeping MCP/CLI bearer traffic on the cluster-internal Service:
+
+```yaml
+config:
+  publicUrl: 'https://panoptes.example.com'
+  trustedProxy:
+    enabled: true
+    preset: pangolin
+    ips: '10.42.0.0/16'
+    domains: 'example.com'
+    requiredGroup: 'admin'
+    secretExistingSecret: 'panoptes-trusted-proxy'
+    secretKey: trusted-proxy-secret
+
+api:
+  mcpPort:
+    enabled: true
+
+service:
+  mcp:
+    enabled: true
+```
+
+Scope `config.trustedProxy.ips` strictly to your Newt/Traefik pod CIDR (never `0.0.0.0/0`), strip client-supplied `Remote-Email`, `Remote-Name`, `Remote-User`, `Remote-Role`, and `X-Panoptes-Proxy-Secret` headers at the proxy, and store the matching shared secret in the `panoptes-trusted-proxy` Kubernetes Secret under `trusted-proxy-secret`.
 
 ## Security hardening defaults
 
@@ -235,6 +264,13 @@ kubectl -n panoptes rollout status deployment/panoptes-api
 kubectl -n panoptes rollout status deployment/panoptes-worker
 kubectl -n panoptes port-forward svc/panoptes 58080:80
 curl -fsSL -H "Host: 127.0.0.1:58080" http://127.0.0.1:58080/healthz
+```
+
+Create your first administrator account directly inside the running API pod using the bundled `/opt/desk/api/bin/admin-create.js` CLI (reads the password from stdin or a restricted `--password-file`, never command-line arguments; set `config.localAuthEnabled: false` to disable local password and passkey sign-in when relying exclusively on OIDC). Once signed in on `/signin`, operators can manage their local password and register WebAuthn passkeys from **Account menu -> Account security**:
+
+```sh
+printf '%s\n' 'REPLACE_WITH_STRONG_PASSWORD' | kubectl -n panoptes exec -i deploy/panoptes-api -- \
+  node /opt/desk/api/bin/admin-create.js --email admin@example.com --name "Platform Admin" --password-stdin
 ```
 
 Before every upgrade, take a verified logical PostgreSQL backup per [backup and recovery](recovery.md), pin the exact GHCR digest (`image.digest` and `scanner.image.digest`), and run `helm upgrade` so the `pre-upgrade` migration hook completes before rolling pods.

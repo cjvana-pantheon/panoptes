@@ -161,6 +161,7 @@ const list = defineCapability({
   name: 'timeline.list',
   scope: 'read',
   write: false,
+  repeatableRead: true,
   title: 'Read case history',
   description:
     'Read chronological case changes, activity coverage, decisions and signed conclusions. Each page is tied to one case revision and filter.',

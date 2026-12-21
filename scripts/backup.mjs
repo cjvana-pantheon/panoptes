@@ -19,6 +19,9 @@ const migrations = join(root, 'packages/db/migrations');
 export const omitted = [
   'signin_links',
   'sessions',
+  'webauthn_challenges',
+  'oidc_settings',
+  'oidc_client_secrets',
   'investigator_preferences',
   'model_settings',
   'model_provider_secrets',
@@ -30,6 +33,8 @@ export const omitted = [
 // Parent rows precede their dependents. Self-references load in a single statement.
 export const tables = [
   'accounts',
+  'account_passwords',
+  'account_passkeys',
   'api_tokens',
   'audit_log',
   'assets',

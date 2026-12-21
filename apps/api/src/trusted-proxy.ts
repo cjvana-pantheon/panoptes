@@ -1,5 +1,5 @@
 // Universal zero-trust access gateway authentication primitives:
-// 1. Trusted Forward-Auth / Identity Header Proxy (Tailscale, Authelia, Authentik, oauth2-proxy, custom)
+// 1. Trusted Forward-Auth / Identity Header Proxy (Tailscale, Authelia, Authentik, oauth2-proxy, Pangolin, custom)
 // 2. Cloud & Zero-Trust Gateway JWT Verifier (Pomerium, Google Cloud IAP, AWS ALB OIDC, custom-jwt)
 //
 // All paths are strictly fail-closed:
@@ -102,6 +102,7 @@ export const TRUSTED_PROXY_PRESETS = [
   'authelia',
   'authentik',
   'oauth2-proxy',
+  'pangolin',
   'custom',
 ] as const;
 export type TrustedProxyPreset = (typeof TRUSTED_PROXY_PRESETS)[number];
@@ -633,6 +634,14 @@ const PRESET_SPECS: Readonly<Record<Exclude<TrustedProxyPreset, 'custom'>, Prese
     defaultLogoutUrl: '/oauth2/sign_out',
     defaultLogoutNote: 'Signing out ends your oauth2-proxy session.',
   },
+  pangolin: {
+    emailHeader: 'remote-email',
+    nameHeader: 'remote-name',
+    userHeader: 'remote-user',
+    groupsHeader: 'remote-role',
+    defaultLabel: 'Pangolin',
+    defaultLogoutNote: 'Sign out of Pangolin to end your upstream proxy session.',
+  },
 };
 
 export function readTrustedProxyConfig(
@@ -770,7 +779,7 @@ export function readTrustedProxyConfig(
     }
     if (!groupsHeader) {
       throw new Error(
-        'PANOPTES_TRUSTED_PROXY_REQUIRED_GROUP requires a groups header (configure PANOPTES_TRUSTED_PROXY_GROUPS_HEADER or use authelia/authentik/oauth2-proxy).'
+        'PANOPTES_TRUSTED_PROXY_REQUIRED_GROUP requires a groups header (configure PANOPTES_TRUSTED_PROXY_GROUPS_HEADER or use authelia/authentik/oauth2-proxy/pangolin).'
       );
     }
     requiredGroup = requiredGroupRaw;

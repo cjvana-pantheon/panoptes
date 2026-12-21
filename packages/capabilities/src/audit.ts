@@ -227,7 +227,7 @@ export async function writeAudit(db: Sql | TransactionSql, record: AuditRecord):
 // signed assertion, a fixed reason code.
 
 /** The kind of credential a request presented. */
-export type CredentialKind = 'token' | 'session' | 'signin_link';
+export type CredentialKind = 'token' | 'session' | 'signin_link' | 'password' | 'passkey';
 
 const PLATFORM: Actor = { kind: 'system' };
 

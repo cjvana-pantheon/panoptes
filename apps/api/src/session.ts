@@ -5,6 +5,7 @@ import {
   SIGNIN_TOKEN_FORMAT,
   auditSessionEvent,
   scopesForRole,
+  verifyPassword,
   writeAudit,
 } from '@panoptes/capabilities';
 import { ACCOUNT_ROLES, type AccountRole } from '@panoptes/core';
@@ -53,6 +54,90 @@ export async function signIn(
     const value = await issue(tx, account.id, previous, peer, time, expires);
     return { value, account };
   });
+}
+
+// Verifies an email + local password without holding DB locks during scrypt, then rechecks
+// account status and password hash under a row lock before issuing the session cookie.
+export async function signInWithPassword(
+  db: Sql,
+  now: () => Date,
+  email: string,
+  password: string,
+  previous: string | undefined,
+  peer: string
+) {
+  const normalizedEmail = email.trim();
+  if (!normalizedEmail || normalizedEmail.length > 254) {
+    await verifyPassword(password, null);
+    return null;
+  }
+  const [candidate] = await db<
+    { id: string; disabled_at: Date | null; password_hash: string | null }[]
+  >`
+    select a.id, a.disabled_at, p.password_hash
+    from accounts a
+    left join account_passwords p on p.account_id = a.id
+    where a.email = ${normalizedEmail}::citext`;
+  const storedHash = candidate && candidate.disabled_at === null ? candidate.password_hash : null;
+  const verified = await verifyPassword(password, storedHash);
+  if (!verified || !candidate || candidate.disabled_at !== null || storedHash === null) {
+    return null;
+  }
+  return db.begin(async (tx) => {
+    await tx`set local lock_timeout='5s'`;
+    const [owner] = await tx<
+      {
+        id: string;
+        display_name: string;
+        email: string;
+        role: AccountRole;
+        password_hash: string;
+      }[]
+    >`
+      select a.id, a.display_name, a.email::text as email, a.role, p.password_hash
+      from accounts a
+      join account_passwords p on p.account_id = a.id
+      where a.id = ${candidate.id} and a.disabled_at is null
+      for update of a`;
+    if (!owner || owner.password_hash !== storedHash) return null;
+    const account = profile.parse(owner);
+    const time = now();
+    const expires = new Date(time.getTime() + lifetimeSeconds * 1000);
+    const value = await issue(tx, account.id, previous, peer, time, expires);
+    return { value, account };
+  });
+}
+
+// Issues a session inside an existing transaction after passkey cryptographic verification.
+export async function issuePasskeySession(
+  tx: TransactionSql,
+  now: () => Date,
+  accountId: string,
+  previous: string | undefined,
+  peer: string
+) {
+  await tx`set local lock_timeout='5s'`;
+  const [owner] = await tx`
+    select id, display_name, email::text as email, role
+    from accounts
+    where id = ${accountId} and disabled_at is null
+    for update`;
+  if (!owner) return null;
+  const account = profile.parse(owner);
+  const time = now();
+  const expires = new Date(time.getTime() + lifetimeSeconds * 1000);
+  const value = await issue(tx, account.id, previous, peer, time, expires);
+  return { value, account };
+}
+
+export async function signInWithPasskey(
+  db: Sql,
+  now: () => Date,
+  accountId: string,
+  previous: string | undefined,
+  peer: string
+) {
+  return db.begin((tx) => issuePasskeySession(tx, now, accountId, previous, peer));
 }
 
 async function issue(

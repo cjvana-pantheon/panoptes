@@ -77,6 +77,7 @@ const peopleUpdate = defineCapability({
     await db`update accounts set role=${role},disabled_at=${op === 'suspend' ? clock : null},
       access_valid_after=greatest(access_valid_after,${clock}) where id=${target.id}`;
     await db`delete from sessions where account_id=${target.id}`;
+    await db`delete from webauthn_challenges where account_id=${target.id}`;
     await db`update signin_links set used_at=${clock} where account_id=${target.id} and used_at is null`;
     await db`update api_tokens set revoked_at=${clock} where owner_account_id=${target.id} and revoked_at is null`;
     await db`update investigator_preferences set enabled=false,paired_id=null,checked_at=null,runner_state=null,revision=revision+1 where account_id=${target.id}`;

@@ -2,20 +2,40 @@ import {
   CaretDown,
   Check,
   Copy,
+  Key,
   SignIn,
   TerminalWindow,
   WarningCircle,
 } from '@phosphor-icons/react';
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from 'react';
 import { z } from 'zod';
 import type { SiteAnalytics } from '../analytics.js';
+import { errorCodeOf, type Account } from '../api.js';
+import {
+  DEFAULT_AUTH_METHODS,
+  fetchAuthMethods,
+  requestPasskeyLoginOptions,
+  signInWithPassword,
+  verifyPasskeyLogin,
+  type AuthMethods,
+} from '../auth-api.js';
 import { gatewayMetaInfo, signOutOfAccess, type AccessProblem } from '../access.js';
 import { SIGNIN_FAILED_SENTENCE, errorSentence } from '../errors.js';
-import { Button } from '../ui.js';
+import { Button, Field, INPUT } from '../ui.js';
 import { customInstanceTag, getInstanceName } from '../brand-mark.js';
+import { classifyWebAuthnError, invokePasskeyLogin, isWebAuthnSupported } from '../webauthn.js';
 import assembly from './assembly.webp';
 import smallAssembly from './assembly-small.webp';
 import './welcome.css';
+
+export { authMethodsSchema, fetchAuthMethods, type AuthMethods } from '../auth-api.js';
 
 export type SignedOutReason = 'failed' | 'expired' | null;
 
@@ -47,14 +67,48 @@ export async function fetchOidcStatus(
   }
 }
 
-const command =
-  'pnpm admin:create --email you@example.com --name "Your name" --out "$HOME/first.signin"';
+type SetupTarget = 'local' | 'compose' | 'k8s';
+
+const SETUP_COMMANDS: Record<
+  SetupTarget,
+  { label: string; intro: string; command: string; outro: string }
+> = {
+  local: {
+    label: 'Local checkout',
+    intro:
+      'On the host, open the project folder. Replace the email and name in this command with your own.',
+    command:
+      'pnpm admin:create --email you@example.com --name "Your name" --out "$HOME/first.signin"',
+    outro:
+      'Open the link in the private file, then delete the file. Use a new filename to request another link.',
+  },
+  compose: {
+    label: 'Docker Compose',
+    intro:
+      'In the deployment folder, create an administrator with a local password read from standard input.',
+    command:
+      'docker compose exec -T api node /opt/desk/api/bin/admin-create.js --email you@example.com --name "Your name" --password-stdin',
+    outro:
+      'Pipe a 12+ character password into standard input (never pass passwords as command-line arguments), then sign in above.',
+  },
+  k8s: {
+    label: 'Kubernetes',
+    intro:
+      'Run the bundled CLI inside the API Deployment to create an administrator with a local password.',
+    command:
+      'kubectl exec -i deploy/panoptes-api -- node /opt/desk/api/bin/admin-create.js --email you@example.com --name "Your name" --password-stdin',
+    outro:
+      'Pipe a 12+ character password into standard input (add -n panoptes if deployed in a dedicated namespace), then sign in above.',
+  },
+};
 
 function SetupSteps() {
+  const [target, setTarget] = useState<SetupTarget>('local');
   const [copy, setCopy] = useState<'copied' | 'failed' | 'idle'>('idle');
+  const active = SETUP_COMMANDS[target];
   async function copyCommand() {
     try {
-      await navigator.clipboard.writeText(command);
+      await navigator.clipboard.writeText(active.command);
       setCopy('copied');
     } catch {
       setCopy('failed');
@@ -73,12 +127,24 @@ function SetupSteps() {
         <CaretDown aria-hidden="true" size={16} />
       </summary>
       <div>
-        <p>
-          On the host, open the project folder. Replace the email and name in this command with your
-          own.
-        </p>
+        <div className="option-track setup-targets" role="group" aria-label="Deployment method">
+          {(['local', 'compose', 'k8s'] as const).map((key) => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={target === key}
+              onClick={() => {
+                setTarget(key);
+                setCopy('idle');
+              }}
+            >
+              {SETUP_COMMANDS[key].label}
+            </button>
+          ))}
+        </div>
+        <p>{active.intro}</p>
         <code dir="ltr" tabIndex={0}>
-          {command}
+          {active.command}
         </code>
         <div className="copy-example">
           <Button onClick={() => void copyCommand()}>
@@ -97,10 +163,7 @@ function SetupSteps() {
                 : ''}
           </span>
         </div>
-        <p>
-          Open the link in the private file, then delete the file. Use a new filename to request
-          another link.
-        </p>
+        <p>{active.outro}</p>
       </div>
     </details>
   );
@@ -309,30 +372,147 @@ export function SigninScreen({
   reason,
   analytics,
   oidcStatus,
+  authMethods,
+  onSignedIn,
 }: {
   reason: SignedOutReason;
   analytics: SiteAnalytics;
   oidcStatus?: OidcStatus;
+  authMethods?: AuthMethods;
+  onSignedIn?: (account: Account) => void;
 }): ReactNode {
   const main = useRef<HTMLElement>(null);
-  const [loadedOidc, setLoadedOidc] = useState<OidcStatus>(oidcStatus ?? DEFAULT_OIDC_STATUS);
-  const oidc = oidcStatus ?? loadedOidc;
+  const emailRef = useRef<HTMLInputElement>(null);
+  const passwordRef = useRef<HTMLInputElement>(null);
+
+  const [loadedMethods, setLoadedMethods] = useState<AuthMethods>(
+    authMethods ??
+      (oidcStatus !== undefined
+        ? { password: false, passkey: false, gateway: false, oidc: oidcStatus }
+        : DEFAULT_AUTH_METHODS)
+  );
+  const methods: AuthMethods =
+    authMethods ??
+    (oidcStatus !== undefined
+      ? { password: false, passkey: false, gateway: false, oidc: oidcStatus }
+      : loadedMethods);
+
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [passwordBusy, setPasswordBusy] = useState(false);
+  const [passkeyBusy, setPasskeyBusy] = useState(false);
+  const [authError, setAuthError] = useState('');
+  const [authStatus, setAuthStatus] = useState('');
+  const [invalidField, setInvalidField] = useState<'email' | 'password' | null>(null);
+
+  const webAuthnSupported = isWebAuthnSupported();
+  const hasDirectSignIn = methods.password || methods.passkey || methods.oidc.enabled;
+
   useLayoutEffect(() => {
     window.scrollTo(0, 0);
     main.current?.focus({ preventScroll: true });
   }, []);
+
   useEffect(() => {
-    if (oidcStatus !== undefined) return;
+    if (authMethods !== undefined || oidcStatus !== undefined) return;
     const controller = new AbortController();
-    void fetchOidcStatus(controller.signal).then((status) => {
-      if (!controller.signal.aborted) setLoadedOidc(status);
+    void fetchAuthMethods(controller.signal).then((result) => {
+      if (!controller.signal.aborted) setLoadedMethods(result);
     });
     return () => controller.abort();
-  }, [oidcStatus]);
+  }, [authMethods, oidcStatus]);
+
   useEffect(() => {
     if (reason === null) return;
     analytics.track('error_shown', { code: 'unauthenticated', surface: 'page', capability: null });
   }, [analytics, reason]);
+
+  async function handlePasswordSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    if (passwordBusy || passkeyBusy) return;
+    setAuthError('');
+    setAuthStatus('');
+    setInvalidField(null);
+
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail) {
+      setInvalidField('email');
+      setAuthError('Enter your email address and password.');
+      emailRef.current?.focus();
+      return;
+    }
+    if (!password) {
+      setInvalidField('password');
+      setAuthError('Enter your email address and password.');
+      passwordRef.current?.focus();
+      return;
+    }
+
+    setPasswordBusy(true);
+    try {
+      const account = await signInWithPassword(trimmedEmail, password);
+      setPassword('');
+      onSignedIn?.(account);
+    } catch (error) {
+      const code = errorCodeOf(error);
+      if (code === 'unauthenticated') {
+        setAuthError('Invalid email or password.');
+      } else if (code === 'rate_limited') {
+        setAuthError('Too many sign-in attempts. Wait a minute and try again.');
+      } else if (code === 'forbidden') {
+        setAuthError('Local password sign-in is disabled on this installation.');
+      } else {
+        setAuthError('Sign-in failed. Check your connection and try again.');
+      }
+    } finally {
+      setPasswordBusy(false);
+    }
+  }
+
+  async function handlePasskeySignIn(): Promise<void> {
+    if (passkeyBusy || passwordBusy || !webAuthnSupported) return;
+    setAuthError('');
+    setAuthStatus('');
+    setInvalidField(null);
+    setPasskeyBusy(true);
+    try {
+      const options = await requestPasskeyLoginOptions();
+      let assertion;
+      try {
+        assertion = await invokePasskeyLogin(options);
+      } catch (webAuthnError) {
+        const classified = classifyWebAuthnError(webAuthnError, 'login');
+        if (classified.cancelled) {
+          setAuthStatus(classified.message);
+        } else {
+          setAuthError(classified.message);
+        }
+        return;
+      }
+      const account = await verifyPasskeyLogin(assertion);
+      onSignedIn?.(account);
+    } catch (error) {
+      const code = errorCodeOf(error);
+      if (code === 'unauthenticated') {
+        setAuthError(
+          'Passkey sign-in was not recognized. Try another passkey or sign in with your password.'
+        );
+      } else if (code === 'rate_limited') {
+        setAuthError('Too many sign-in attempts. Wait a minute and try again.');
+      } else if (code === 'forbidden') {
+        setAuthError('Passkey sign-in is disabled on this installation.');
+      } else {
+        setAuthError('Passkey sign-in failed. Check your connection and try again.');
+      }
+    } finally {
+      setPasskeyBusy(false);
+    }
+  }
+
+  if (methods.gateway) {
+    return <AccessProblemScreen reason={reason === 'expired' ? 'expired' : 'offline'} />;
+  }
+
   return (
     <main ref={main} tabIndex={-1} id="main" className="welcome">
       <div className="welcome-inner">
@@ -364,16 +544,124 @@ export function SigninScreen({
                   </p>
                 </div>
               ) : null}
-              {oidc.enabled ? (
-                <div className="oidc-signin">
-                  <a href="/auth/oidc/start" className="primary-action oidc-signin-action">
-                    <SignIn size={18} weight="bold" aria-hidden="true" />
-                    Sign in with {oidc.label}
-                  </a>
-                  <p className="oidc-divider" aria-hidden="true">
-                    <span>Or use a one-time link</span>
-                  </p>
+              {methods.password ? (
+                <form
+                  className="signin-form ph-no-capture"
+                  onSubmit={(e) => void handlePasswordSubmit(e)}
+                  noValidate
+                >
+                  <Field label="Email" htmlFor="signin-email">
+                    <input
+                      ref={emailRef}
+                      id="signin-email"
+                      name="email"
+                      type="email"
+                      autoComplete="username"
+                      spellCheck={false}
+                      maxLength={254}
+                      className={`${INPUT} ph-no-capture`}
+                      value={email}
+                      disabled={passwordBusy || passkeyBusy}
+                      aria-invalid={invalidField === 'email' || undefined}
+                      onChange={(e) => {
+                        setEmail(e.target.value);
+                        if (invalidField === 'email') setInvalidField(null);
+                        if (authError) setAuthError('');
+                      }}
+                    />
+                  </Field>
+                  <Field label="Password" htmlFor="signin-password">
+                    <input
+                      ref={passwordRef}
+                      id="signin-password"
+                      name="password"
+                      type="password"
+                      autoComplete="current-password"
+                      maxLength={128}
+                      className={`${INPUT} ph-no-capture`}
+                      value={password}
+                      disabled={passwordBusy || passkeyBusy}
+                      aria-invalid={invalidField === 'password' || undefined}
+                      onChange={(e) => {
+                        setPassword(e.target.value);
+                        if (invalidField === 'password') setInvalidField(null);
+                        if (authError) setAuthError('');
+                      }}
+                    />
+                  </Field>
+                  {authError ? (
+                    <div role="alert" className="signin-error">
+                      <WarningCircle size={19} aria-hidden="true" />
+                      <p>{authError}</p>
+                    </div>
+                  ) : null}
+                  {authStatus ? (
+                    <p role="status" className="signin-note">
+                      {authStatus}
+                    </p>
+                  ) : null}
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    className="signin-submit"
+                    busy={passwordBusy}
+                    busyLabel="Signing in..."
+                    disabled={passkeyBusy}
+                  >
+                    Sign in
+                  </Button>
+                </form>
+              ) : null}
+              {!methods.password && authError ? (
+                <div role="alert" className="signin-error">
+                  <WarningCircle size={19} aria-hidden="true" />
+                  <p>{authError}</p>
                 </div>
+              ) : null}
+              {!methods.password && authStatus ? (
+                <p role="status" className="signin-note">
+                  {authStatus}
+                </p>
+              ) : null}
+              {methods.passkey ? (
+                <div className="passkey-signin">
+                  <Button
+                    type="button"
+                    variant={methods.password || methods.oidc.enabled ? 'secondary' : 'primary'}
+                    className="passkey-signin-action"
+                    busy={passkeyBusy}
+                    busyLabel="Waiting for passkey..."
+                    disabled={!webAuthnSupported || passwordBusy}
+                    onClick={() => void handlePasskeySignIn()}
+                  >
+                    <Key size={18} aria-hidden="true" />
+                    Sign in with Passkey
+                  </Button>
+                  {!webAuthnSupported ? (
+                    <p className="signin-note">Passkeys are not supported in this browser.</p>
+                  ) : null}
+                </div>
+              ) : null}
+              {methods.oidc.enabled ? (
+                <div className="oidc-signin">
+                  <a
+                    href="/auth/oidc/start"
+                    className={
+                      methods.password
+                        ? 'press oidc-signin-action'
+                        : 'primary-action oidc-signin-action'
+                    }
+                    data-variant={methods.password ? 'secondary' : undefined}
+                  >
+                    <SignIn size={18} weight="bold" aria-hidden="true" />
+                    Sign in with {methods.oidc.label}
+                  </a>
+                </div>
+              ) : null}
+              {hasDirectSignIn ? (
+                <p className="oidc-divider" aria-hidden="true">
+                  <span>Or use a one-time link</span>
+                </p>
               ) : null}
               {reason === 'failed' ? null : (
                 <p>
@@ -381,7 +669,7 @@ export function SigninScreen({
                   within <strong>15 minutes</strong>. Each link works once.
                 </p>
               )}
-              <RequestLink variant={oidc.enabled ? 'secondary' : 'primary'} />
+              <RequestLink variant={hasDirectSignIn ? 'secondary' : 'primary'} />
             </div>
             <div className="entry-help">
               <SetupSteps />

@@ -38,19 +38,21 @@ Protect both passwords, both database URLs and the installation's usage secret. 
 
 ## Shared installation
 
-Panoptes supports operating behind any of the seven [universal access gateways](./access-gateways.md) (Localhost, Tailscale Serve, Cloudflare Access, reverse proxy with built-in/Authelia/Authentik/oauth2-proxy/Custom forward-auth, OIDC SSO, Gateway JWT for Pomerium/Google Cloud IAP/AWS ALB/Custom JWKS, and private WireGuard/VPN/LAN) with [shared desk operations](shared-access.md).
+Panoptes supports operating behind any of the seven [universal access gateways](./access-gateways.md) (Localhost, Tailscale Serve, Cloudflare Access, reverse proxy with built-in/Authelia/Authentik/oauth2-proxy/Pangolin/Custom forward-auth, OIDC SSO, Gateway JWT for Pomerium/Google Cloud IAP/AWS ALB/Custom JWKS, and private WireGuard/VPN/LAN) with [shared desk operations](shared-access.md).
 
 For Cloudflare Access deployments, [the Access overlay](../compose.access.yaml) sets the API and worker origin to `PANOPTES_ACCESS_ORIGIN`, removes the local ChatGPT volume from the API and trusts the client address header replaced by the tunnel for the short-lived failed sign-in limit and local audit tag. The API requires `PANOPTES_ACCESS_ISSUER`, `PANOPTES_ACCESS_AUDIENCE` and `PANOPTES_ACCESS_EMAILS`. Across any gateway or OIDC deployment, the optional separated bearer/MCP/CLI listener uses `PANOPTES_ACCESS_CLIENT_PORT` internally (`PANOPTES_CLIENT_PORT`, default `58081`, in Compose) and `PANOPTES_ALLOWED_HOSTS` permits additional exact `Host` headers without wildcards. Use distinct ports and choose explicit ports other than the default HTTP port 80 for both shared listeners.
 
 For a paired computer with a private forward, set `PANOPTES_INVESTIGATOR_BROWSER_ORIGIN` to the public HTTPS origin and `PANOPTES_INVESTIGATOR_ORIGIN` to the matching IPv4 loopback origin. Pass `--provider <openrouter|anthropic|openai|gemini|ollama|codex>` (or `PANOPTES_INVESTIGATOR_PROVIDER`). Use [the two-address example](shared-access.md#connect-a-computer). Leave the browser setting unset for a single-origin installation.
 
-## Optional OIDC SSO
+## Optional OIDC SSO and local authentication
+
+Local email+password (scrypt) and WebAuthn passkey authentication start **on** (`PANOPTES_LOCAL_AUTH_ENABLED=true`) when no external access gateway is configured, alongside one-time sign-in links. Set `PANOPTES_LOCAL_AUTH_ENABLED=false` to disable local password and passkey sign-in/management cleanly (returning HTTP `403`) while keeping OIDC SSO and one-time sign-in links available. When Cloudflare Access, Trusted Forward-Auth Proxy, or Gateway JWT is active, local password and passkey endpoints are always disabled (`403`) regardless of `PANOPTES_LOCAL_AUTH_ENABLED`.
 
 OIDC SSO starts **off** and cannot be combined with Cloudflare Access, Trusted Proxy, or Gateway JWT. See [OIDC single sign-on](./oidc-sso.md) for setup, SSRF boundaries, and claim enforcement. Configure the API with `PANOPTES_OIDC_ISSUER`, `PANOPTES_OIDC_CLIENT_ID`, `PANOPTES_OIDC_CLIENT_SECRET_FILE` (a `0400` file, never a raw env secret), and at least one of `PANOPTES_OIDC_ALLOWED_DOMAINS` or `PANOPTES_OIDC_ALLOWED_EMAILS`. Optional settings are `PANOPTES_OIDC_LABEL` (default `SSO`), `PANOPTES_OIDC_ADMIN_GROUPS`, and `PANOPTES_OIDC_SCOPES` (default `openid email profile`).
 
 ## Universal access gateways and multi-host access
 
-Panoptes also supports fail-closed forward-auth proxies (`PANOPTES_TRUSTED_PROXY_*` for Tailscale, Authelia, Authentik, oauth2-proxy, and custom proxies), cloud/zero-trust Gateway JWT verification (`PANOPTES_GATEWAY_JWT_*` for Pomerium, Google Cloud IAP, AWS ALB OIDC, and custom HTTPS JWKS), additional allowed `Host` headers (`PANOPTES_ALLOWED_HOSTS`), and generalized private loopback client listener separation (`PANOPTES_ACCESS_CLIENT_PORT`) across any active gateway or OIDC mode. See [Universal access gateways](./access-gateways.md) for complete variable references, peer CIDR allowlists, shared `0400` proxy secrets, and setup wizard flags.
+Panoptes also supports fail-closed forward-auth proxies (`PANOPTES_TRUSTED_PROXY_*` for Tailscale, Authelia, Authentik, oauth2-proxy, Pangolin, and custom proxies), cloud/zero-trust Gateway JWT verification (`PANOPTES_GATEWAY_JWT_*` for Pomerium, Google Cloud IAP, AWS ALB OIDC, and custom HTTPS JWKS), additional allowed `Host` headers (`PANOPTES_ALLOWED_HOSTS`), and generalized private loopback client listener separation (`PANOPTES_ACCESS_CLIENT_PORT`) across any active gateway or OIDC mode. See [Universal access gateways](./access-gateways.md) for complete variable references, peer CIDR allowlists, shared `0400` proxy secrets, and setup wizard flags.
 
 ## Optional live demo seeding
 

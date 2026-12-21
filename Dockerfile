@@ -63,7 +63,7 @@ RUN set -eu; \
 
 FROM dependencies AS build
 COPY LICENSE ./
-COPY scripts/notices.mjs scripts/entrypoint.mjs scripts/backup.mjs scripts/restore.mjs scripts/demo-seed.mjs scripts/
+COPY scripts/notices.mjs scripts/entrypoint.mjs scripts/backup.mjs scripts/restore.mjs scripts/demo-seed.mjs scripts/admin-create.ts scripts/
 COPY third-party/ third-party/
 COPY vendor/cloudflare-security-audit-skill/ vendor/cloudflare-security-audit-skill/
 COPY apps/ apps/

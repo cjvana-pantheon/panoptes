@@ -141,22 +141,46 @@ function git(
   }
 ): Promise<Buffer> {
   return new Promise((resolve, reject) => {
+    if (options.signal.aborted) {
+      reject(new GitFailed(`git ${options.what} could not run`));
+      return;
+    }
+    const useProcessGroup = process.platform !== 'win32';
     const child = spawn('git', args, {
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
-      signal: options.signal,
-      timeout: GIT_TIMEOUT_MS,
-      killSignal: 'SIGKILL',
+      detached: useProcessGroup,
     });
+    const killTree = () => {
+      if (useProcessGroup && child.pid !== undefined) {
+        try {
+          process.kill(-child.pid, 'SIGKILL');
+        } catch {
+          // Process group already exited.
+        }
+      }
+      child.kill('SIGKILL');
+    };
     const chunks: Buffer[] = [];
     let size = 0;
     let stderr = '';
     let tooLarge = false;
+    let settled = false;
+    const timer = setTimeout(killTree, GIT_TIMEOUT_MS);
+    timer.unref();
+    const onAbort = () => {
+      killTree();
+    };
+    options.signal.addEventListener('abort', onAbort, { once: true });
+    const disarm = () => {
+      clearTimeout(timer);
+      options.signal.removeEventListener('abort', onAbort);
+    };
     child.stdout.on('data', (chunk: Buffer) => {
       size += chunk.length;
       if (options.maxBytes !== undefined && size > options.maxBytes) {
         tooLarge = true;
-        child.kill('SIGKILL');
+        killTree();
         return;
       }
       chunks.push(chunk);
@@ -165,9 +189,15 @@ function git(
       if (stderr.length < STDERR_KEEP) stderr += chunk.toString('utf8');
     });
     child.on('error', () => {
+      if (settled) return;
+      settled = true;
+      disarm();
       reject(new GitFailed(`git ${options.what} could not run`));
     });
     child.on('close', (code) => {
+      if (settled) return;
+      settled = true;
+      disarm();
       if (tooLarge) {
         reject(
           new GitFailed(
@@ -308,7 +338,8 @@ export async function fetchHistory(options: {
   watchMs?: number;
 }): Promise<FetchedHistory> {
   const dir = await mkdtemp(path.join(options.scratchDir, 'history-'));
-  const cleanup = (): Promise<void> => rm(dir, { recursive: true, force: true });
+  const cleanup = (): Promise<void> =>
+    rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   try {
     const env = gitEnvironment({
       home: dir,
@@ -487,7 +518,8 @@ export async function directoryBytes(dir: string): Promise<number> {
  */
 export async function fetchBranch(options: FetchOptions): Promise<FetchedBranch> {
   const dir = await mkdtemp(path.join(options.scratchDir, options.prefix ?? 'sync-'));
-  const cleanup = (): Promise<void> => rm(dir, { recursive: true, force: true });
+  const cleanup = (): Promise<void> =>
+    rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   try {
     const env = gitEnvironment({
       home: dir,

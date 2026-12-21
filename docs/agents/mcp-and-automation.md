@@ -45,7 +45,7 @@ Panoptes exposes stateless Streamable HTTP MCP at `POST <client-origin>/mcp` acc
 - **CLI entry points:**
   - `pnpm report` (`scripts/import-report.ts`) -- Always preview before apply; pass the returned `digest` on apply; never use the reserved `scanner` channel.
   - `pnpm release:check` (`scripts/release-check.ts`) -- Evaluates a candidate commit against a pinned baseline and policy version.
-  - `pnpm admin:create` -- Local standalone desk sign-in link issuance only (never available on shared Access deployments).
+  - `pnpm admin:create` (also bundled in the `desk` container image at `/opt/desk/api/bin/admin-create.js`) -- Creates or reuses an active admin account and sets a local scrypt password (`--password-stdin` or restricted `--password-file`, never argv) and/or writes a mode-`0600` one-time sign-in link (`--out`). Local password/passkey and sign-in link auth remain disabled when an upstream access gateway is active.
   - `pnpm backup` / `pnpm restore` -- Host-side database snapshot and side-by-side recovery commands.
 
 ## Read vs human-approval write boundaries

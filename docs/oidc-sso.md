@@ -2,7 +2,7 @@
 
 [Operator handbook](./README.md) / [Access and permissions](./access.md) / [Configuration](./configuration.md)
 
-Panoptes supports standard OpenID Connect (OIDC) Authorization Code Flow with PKCE (`S256`) and JWKS signature verification using built-in Node.js `node:crypto` and `fetch`. OIDC SSO is **off by default** and requires explicit allowlists and a server-side `0400` client secret file before starting.
+Panoptes supports standard OpenID Connect (OIDC) Authorization Code Flow with PKCE (`S256`) and JWKS signature verification using built-in Node.js `node:crypto` and `fetch`. OIDC SSO is **off by default** and can be configured either via environment variables (read-only precedence, requiring a `0400`/`0440` client secret file) or live in the web console under **Settings -> Integrations** (`/providers`, backed by `oidc.config_get`, `oidc.config_save`, `oidc.config_clear`, and `POST /api/v1/auth/oidc/test`) with zero pod restarts.
 
 ## Supported identity providers
 
@@ -29,6 +29,15 @@ All `PANOPTES_OIDC_*` variables apply to the API service only. Leave all of them
 | `PANOPTES_OIDC_ADMIN_GROUPS`       | Optional   | Comma-separated OIDC `groups` claim values that grant the Panoptes `admin` role. Users outside these groups receive the `member` role. When unset, existing account roles stay unchanged. |
 | `PANOPTES_OIDC_SCOPES`             | Optional   | Space-separated OIDC scopes. Defaults to `openid email profile`. Must include `openid`.                                                                                                   |
 
+### Live database-backed configuration (Settings -> Integrations, zero restarts)
+
+When no `PANOPTES_OIDC_ISSUER` environment variable and no upstream access gateway (`PANOPTES_ACCESS_ISSUER`, `PANOPTES_TRUSTED_PROXY_PRESET`, `PANOPTES_GATEWAY_JWT_PROVIDER`) is configured, signed-in administrators can configure, test discovery, enable, disable, and clear OIDC SSO directly from **Settings -> Integrations** (`/providers`) in the **OIDC single sign-on (SSO)** panel (backed by `oidc.config_get`, `oidc.config_save`, `oidc.config_clear`, and `POST /api/v1/auth/oidc/test`):
+
+- **Copyable callback URL and discovery test:** The Integrations panel displays the exact callback URL (`<publicUrl>/auth/oidc/callback`) with one-click copy and a **Test discovery** action that validates `/.well-known/openid-configuration` over SSRF-guarded HTTPS before enabling SSO.
+- **Hot reload across all replicas:** Changes written to `oidc_settings` take effect immediately on `/signin`, `/auth/oidc/status`, `/api/v1/auth/methods`, `/auth/oidc/start`, and `/auth/oidc/callback` without restarting API pods. A shared 32-byte `state_cookie_key` (derived via HKDF-SHA256, mixed with the host vault key when present) allows `/auth/oidc/start` on one API replica and `/auth/oidc/callback` on another replica to seal and open `panoptes_oidc_state` cookies seamlessly.
+- **Encrypted optional client secret:** Confidential OIDC clients encrypt `client_secret` at rest in `oidc_client_secrets` using AES-256-GCM under `PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE` with AAD `panoptes:oidc_client_secret:v1`. Public PKCE (`S256`) clients omit `client_secret` and work even when `PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE` is not set.
+- **Environment precedence and backup exclusion:** If `PANOPTES_OIDC_ISSUER` is set in the environment, the Integrations panel renders a read-only **Managed by environment** summary (`source: "env"`, `locked_by_env: true`) with a working **Test discovery** check, and `oidc.config_save` / `oidc.config_clear` fail closed with HTTP `409`. Both `oidc_settings` and `oidc_client_secrets` are excluded from logical backups (`scripts/backup.mjs`) and have zero privileges for `panoptes_scanner`.
+
 ### Create the client secret file
 
 Store the OIDC client secret in a dedicated `0400` file mounted into the API container, never in `.env`:
@@ -46,6 +55,37 @@ chmod 0400 /etc/panoptes/oidc-client-secret
 3. **Callback (`GET /auth/oidc/callback`):** Clears `panoptes_oidc_state` immediately, checks `state` in constant time, exchanges `code` + `code_verifier` at `token_endpoint` over an SSRF-guarded DNS-pinned HTTPS connection (no redirects), fetches and caches `jwks_uri` (with one key-rotation refresh retry on unknown `kid`), and verifies the `id_token` signature (`RS256`, `ES256`, or `EdDSA`) using `node:crypto`.
 4. **Claim enforcement:** Requires exact `iss`, `aud` (plus `azp` when multiple audiences are present), unexpired `exp`, bounded `iat`/`nbf`, constant-time `nonce` match, strict `email_verified === true`, and an explicit match in `PANOPTES_OIDC_ALLOWED_DOMAINS` or `PANOPTES_OIDC_ALLOWED_EMAILS`.
 5. **Account resolution and session issuance:** Upserts or resolves the active Panoptes account in PostgreSQL, refuses disabled/suspended accounts (`403`), records `auth.signin` (or `auth.failed` with a fixed reason code on refusal) in the append-only `audit_log`, sets the standard `panoptes_session` `HttpOnly; SameSite=Strict` cookie, and redirects to `/`.
+
+## Authentik OIDC setup
+
+When connecting **Authentik** as an OAuth2/OpenID Connect provider (either via environment variables or live under **Settings -> Integrations**):
+
+1. Create an **OAuth2/OpenID Provider** in Authentik:
+   - **Client type:** Confidential (with `PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE` or mounted `PANOPTES_OIDC_CLIENT_SECRET_FILE`) or Public (PKCE `S256`, no client secret required).
+   - **Redirect URIs / Origins (Strict):** `https://<your-panoptes-origin>/auth/oidc/callback` (exact match, matching the **Callback URL** shown in `/providers`).
+   - **Include claims in ID token:** **Enabled** (Panoptes verifies identity claims directly from the signed `id_token`).
+2. **Required `email_verified` Scope Mapping:** Authentik's built-in `authentik default OAuth Mapping: OpenID 'email'` emits `email_verified: false` unless explicitly mapped, which Panoptes rejects fail-closed (`401` with `email_unverified` in `audit_log`). Create a custom **Scope Mapping** with scope name `email`:
+
+```python
+# Standard top-level user attribute:
+return {
+    "email": request.user.email,
+    "email_verified": bool(request.user.attributes.get("email_verified", False)),
+}
+```
+
+If your Authentik flow stores verification status under nested `settings.email_verified`, use:
+
+```python
+settings = request.user.attributes.get("settings")
+verified = isinstance(settings, dict) and bool(settings.get("email_verified", False))
+return {
+    "email": request.user.email,
+    "email_verified": verified or bool(request.user.attributes.get("email_verified", False)),
+}
+```
+
+3. **Replace the default `email` mapping on the provider:** Under **Advanced protocol settings -> Scopes**, select your custom `email` Scope Mapping and **remove** Authentik's default `OpenID 'email'` mapping (do not combine both, or Authentik may merge them unpredictably). Only set `email_verified: true` on user accounts after verifying that the person controls that email address.
 
 ## Troubleshooting
 

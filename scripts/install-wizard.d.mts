@@ -26,7 +26,8 @@ export type AccessMode =
   | 'gateway-jwt'
   | 'vpn-lan';
 export type ProxyType = 'caddy' | 'nginx' | 'traefik' | 'pangolin' | 'haproxy';
-export type ProxyAuthMode = 'builtin' | 'authelia' | 'authentik' | 'oauth2-proxy' | 'custom';
+export type ProxyAuthMode =
+  'builtin' | 'authelia' | 'authentik' | 'oauth2-proxy' | 'pangolin' | 'custom';
 export type TailscaleAuthMode = 'tailscale-identity' | 'builtin';
 export type GatewayJwtProviderChoice = 'pomerium' | 'google-iap' | 'aws-alb' | 'custom-jwt';
 export type VpnTlsTemplate = 'none' | 'caddy' | 'nginx';

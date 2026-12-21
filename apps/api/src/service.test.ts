@@ -360,6 +360,7 @@ it('keeps configuration limited to local service requirements and rejects invali
     'clientAddressHeader',
     'databaseUrl',
     'hostname',
+    'localAuthEnabled',
     'planDirectory',
     'port',
     'publicUrl',

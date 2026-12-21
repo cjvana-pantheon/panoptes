@@ -1,5 +1,5 @@
-// Accounts: the scopes a role grants, and the accounts.create and accounts.create_signin_link
-// capabilities.
+// Accounts: the scopes a role grants, and the accounts.create, accounts.create_signin_link,
+// and accounts.reset_credentials capabilities.
 
 import {
   ACCOUNT_ROLES,
@@ -120,5 +120,72 @@ export const accountsCreateSigninLink = defineCapability({
       issued_by: ctx.actor.kind === 'system' ? 'system' : 'admin',
     });
     return { account_id: input.account_id, signin_token: signinToken, expires_at: expiresAt };
+  },
+});
+
+export const accountsResetCredentials = defineCapability({
+  name: 'accounts.reset_credentials',
+  title: 'Reset local credentials',
+  description:
+    'Clears a user account local password and/or registered WebAuthn passkeys, removes pending ' +
+    'WebAuthn challenges, and revokes active sessions. Admin only.',
+  scope: 'admin',
+  accountOnly: true,
+  write: true,
+  mcp: false,
+  input: z
+    .strictObject({
+      account_id: z.guid(),
+      clear_password: z.boolean().default(false),
+      clear_passkeys: z.boolean().default(false),
+    })
+    .refine((value) => value.clear_password || value.clear_passkeys, {
+      message: 'choose clear_password, clear_passkeys, or both',
+    }),
+  output: z.object({
+    account_id: z.guid(),
+    password_cleared: z.boolean(),
+    passkeys_cleared: z.int().min(0),
+    sessions_revoked: z.int().min(0),
+  }),
+  async handler(ctx, input) {
+    if (ctx.actor.kind !== 'account') {
+      throw new PanoptesError('forbidden', 'a signed-in administrator is required');
+    }
+    const actorId = ctx.actor.id;
+    // Lock acting admin and target in sorted id order, matching lockAdmin and people.update.
+    const locked = await ctx.db<{ id: string; role: string; disabled_at: Date | null }[]>`
+      select id, role, disabled_at from accounts
+      where id in (${actorId}, ${input.account_id})
+      order by id for update`;
+    const admin = locked.find((row) => row.id === actorId);
+    if (!admin || admin.role !== 'admin' || admin.disabled_at !== null) {
+      throw new PanoptesError('forbidden', 'administrator access changed');
+    }
+    const target = locked.find((row) => row.id === input.account_id);
+    if (!target) {
+      throw new PanoptesError('not_found', 'no account has this id');
+    }
+    let passwordCleared = false;
+    if (input.clear_password) {
+      const removed = await ctx.db<{ account_id: string }[]>`
+        delete from account_passwords where account_id = ${target.id} returning account_id`;
+      passwordCleared = removed.length > 0;
+    }
+    let passkeysCleared = 0;
+    if (input.clear_passkeys) {
+      const removed = await ctx.db<{ id: string }[]>`
+        delete from account_passkeys where account_id = ${target.id} returning id`;
+      passkeysCleared = removed.length;
+    }
+    await ctx.db`delete from webauthn_challenges where account_id = ${target.id}`;
+    const revokedSessions = await ctx.db<{ id: string }[]>`
+      delete from sessions where account_id = ${target.id} returning id`;
+    return {
+      account_id: target.id,
+      password_cleared: passwordCleared,
+      passkeys_cleared: passkeysCleared,
+      sessions_revoked: revokedSessions.length,
+    };
   },
 });

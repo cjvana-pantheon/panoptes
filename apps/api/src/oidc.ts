@@ -149,9 +149,19 @@ export type OidcDecision =
   | { identity: OidcIdentity; refused?: never; forbidden?: never }
   | { refused: OidcRefusal; forbidden?: boolean; identity?: never };
 
+export interface OidcProviderSummary {
+  readonly clientId: string;
+  readonly allowedDomains: readonly string[];
+  readonly allowedEmails: readonly string[];
+  readonly adminGroups: readonly string[];
+  readonly scopes: string;
+  readonly hasClientSecret: boolean;
+}
+
 export interface OidcProvider {
   readonly label: string;
   readonly issuer: string;
+  readonly summary?: OidcProviderSummary;
   startAuthorization(now: Date): Promise<{ authorizeUrl: string; cookieValue: string }>;
   completeCallback(params: {
     code: string | undefined;
@@ -160,6 +170,32 @@ export interface OidcProvider {
     cookieValue: string | undefined;
     now: Date;
   }): Promise<OidcDecision>;
+}
+
+export type OidcService = OidcProvider;
+
+export interface OidcConfigInput {
+  readonly issuer: string;
+  readonly clientId: string;
+  /** Present for confidential clients; omit for public PKCE S256 clients. */
+  readonly clientSecret?: string | (() => string) | undefined;
+  /** Pre-derived 32-byte AES-256-GCM state cookie key (derived from clientSecret when omitted). */
+  readonly stateCookieKey?: Buffer | undefined;
+  readonly label?: string | undefined;
+  readonly allowedDomains: readonly string[];
+  readonly allowedEmails: readonly string[];
+  readonly adminGroups?: readonly string[] | undefined;
+  readonly scopes?: string | undefined;
+  readonly publicUrl: string;
+}
+
+export interface OidcDiscoveryTestResult {
+  readonly ok: boolean;
+  readonly issuer?: string;
+  readonly authorization_endpoint?: string;
+  readonly token_endpoint?: string;
+  readonly jwks_uri?: string;
+  readonly error?: string;
 }
 
 export type ResolveHostFn = (hostname: string) => Promise<readonly string[]>;
@@ -778,31 +814,15 @@ const OIDC_ENV_KEYS = [
   'PANOPTES_OIDC_SCOPES',
 ] as const;
 
-export function readOidcConfig(
-  env: Readonly<Record<string, string | undefined>>,
-  publicUrl: string,
+export function createOidcServiceFromConfig(
+  config: OidcConfigInput,
   options: OidcConfigOptions = {}
-): OidcProvider | undefined {
-  const anySet = OIDC_ENV_KEYS.some((key) => {
-    const value = env[key];
-    return value !== undefined && value.trim() !== '';
-  });
-  if (!anySet) return undefined;
-
-  if (
-    env.PANOPTES_OIDC_CLIENT_SECRET !== undefined &&
-    env.PANOPTES_OIDC_CLIENT_SECRET.trim() !== ''
-  ) {
-    throw new Error(
-      'PANOPTES_OIDC_CLIENT_SECRET is not supported; use PANOPTES_OIDC_CLIENT_SECRET_FILE with mode 0400.'
-    );
-  }
-
+): OidcService {
   const allowInsecureLoopback = options.allowInsecureLoopback === true;
   const resolveHost = options.resolveHost ?? defaultResolveHost;
   const jwksCooldownMs = options.jwksRefreshCooldownMs ?? JWKS_REFRESH_COOLDOWN_MS;
 
-  const rawIssuer = env.PANOPTES_OIDC_ISSUER?.trim();
+  const rawIssuer = config.issuer.trim();
   if (!rawIssuer) throw new Error('Set PANOPTES_OIDC_ISSUER to enable OIDC SSO.');
   const { url: issuerUrl } = validateUrlSyntax(rawIssuer, allowInsecureLoopback, 'issuer');
   if (issuerUrl.search !== '') {
@@ -810,26 +830,19 @@ export function readOidcConfig(
   }
   const issuer = rawIssuer;
 
-  const clientId = env.PANOPTES_OIDC_CLIENT_ID?.trim();
+  const clientId = config.clientId.trim();
   if (!clientId || clientId.length > 256 || /\s/.test(clientId)) {
     throw new Error('Set a valid PANOPTES_OIDC_CLIENT_ID to enable OIDC SSO.');
   }
 
-  const secretFile = env.PANOPTES_OIDC_CLIENT_SECRET_FILE?.trim();
-  if (!secretFile) {
-    throw new Error('Set PANOPTES_OIDC_CLIENT_SECRET_FILE to enable OIDC SSO.');
-  }
-  // Fail-fast on startup if the secret file is missing, symlinked, or over-permissioned.
-  readOidcSecretFile(secretFile);
-
-  const label = (env.PANOPTES_OIDC_LABEL?.trim() || DEFAULT_LABEL).trim();
+  const label = (config.label?.trim() || DEFAULT_LABEL).trim();
   if (!LABEL_PATTERN.test(label) || /[<>]/.test(label)) {
     throw new Error('PANOPTES_OIDC_LABEL must be 1 to 48 printable ASCII characters.');
   }
 
   const allowedDomains = new Set<string>();
-  for (const rawDomain of parseCommaList(env.PANOPTES_OIDC_ALLOWED_DOMAINS)) {
-    const domain = rawDomain.toLowerCase();
+  for (const rawDomain of config.allowedDomains) {
+    const domain = rawDomain.trim().toLowerCase();
     if (!DOMAIN_PATTERN.test(domain) || isIP(domain) !== 0) {
       throw new Error('PANOPTES_OIDC_ALLOWED_DOMAINS contains an invalid domain.');
     }
@@ -837,8 +850,8 @@ export function readOidcConfig(
   }
 
   const allowedEmails = new Set<string>();
-  for (const rawEmail of parseCommaList(env.PANOPTES_OIDC_ALLOWED_EMAILS)) {
-    const parsed = emailSchema.safeParse(rawEmail);
+  for (const rawEmail of config.allowedEmails) {
+    const parsed = emailSchema.safeParse(rawEmail.trim());
     if (!parsed.success) {
       throw new Error('PANOPTES_OIDC_ALLOWED_EMAILS contains an invalid email address.');
     }
@@ -852,14 +865,15 @@ export function readOidcConfig(
   }
 
   const adminGroups = new Set<string>();
-  for (const group of parseCommaList(env.PANOPTES_OIDC_ADMIN_GROUPS)) {
-    if (group.length > 128) {
+  for (const rawGroup of config.adminGroups ?? []) {
+    const group = rawGroup.trim();
+    if (group.length === 0 || group.length > 128) {
       throw new Error('PANOPTES_OIDC_ADMIN_GROUPS contains an invalid group name.');
     }
     adminGroups.add(group);
   }
 
-  const rawScopes = env.PANOPTES_OIDC_SCOPES?.trim() || DEFAULT_SCOPES;
+  const rawScopes = config.scopes?.trim() || DEFAULT_SCOPES;
   const scopeList = rawScopes.split(/\s+/).filter(Boolean);
   if (
     scopeList.length === 0 ||
@@ -871,7 +885,18 @@ export function readOidcConfig(
   }
   const scopes = scopeList.join(' ');
 
-  const redirectOrigin = validatePublicRedirectOrigin(publicUrl, allowInsecureLoopback);
+  if (config.stateCookieKey !== undefined && config.stateCookieKey.byteLength !== 32) {
+    throw new Error('Invalid OIDC state cookie key.');
+  }
+  if (config.stateCookieKey === undefined && config.clientSecret === undefined) {
+    throw new Error('OIDC SSO requires a client secret or state cookie key.');
+  }
+
+  const staticStateCookieKey =
+    config.stateCookieKey !== undefined ? Buffer.from(config.stateCookieKey) : undefined;
+  const clientSecretSource = config.clientSecret;
+
+  const redirectOrigin = validatePublicRedirectOrigin(config.publicUrl, allowInsecureLoopback);
   const redirectUri = `${redirectOrigin}/auth/oidc/callback`;
   const discoveryUrl = `${issuer.replace(/\/+$/, '')}/.well-known/openid-configuration`;
 
@@ -979,27 +1004,43 @@ export function readOidcConfig(
     return { key: compatible[0]! };
   }
 
-  function loadSecret(): string {
+  function loadClientSecret(): string | undefined {
+    if (clientSecretSource === undefined) return undefined;
+    if (typeof clientSecretSource === 'string') return clientSecretSource;
     try {
-      return readOidcSecretFile(secretFile!);
+      return clientSecretSource();
     } catch {
       throw new OidcUnavailableError();
     }
   }
 
+  function resolveStateCookieKey(secret: string | undefined): Buffer {
+    if (staticStateCookieKey !== undefined) return staticStateCookieKey;
+    if (secret === undefined) throw new OidcUnavailableError();
+    return deriveCookieKey(secret, issuer, clientId);
+  }
+
   return {
     label,
     issuer,
+    summary: Object.freeze({
+      clientId,
+      allowedDomains: [...allowedDomains],
+      allowedEmails: [...allowedEmails],
+      adminGroups: [...adminGroups],
+      scopes,
+      hasClientSecret: clientSecretSource !== undefined,
+    }),
 
     async startAuthorization(now: Date) {
       const discovery = await getDiscovery(now.getTime());
-      const secret = loadSecret();
+      const secret = loadClientSecret();
       const state = randomBytes(32).toString('base64url');
       const nonce = randomBytes(32).toString('base64url');
       const codeVerifier = randomBytes(32).toString('base64url');
       const codeChallenge = createHash('sha256').update(codeVerifier).digest('base64url');
 
-      const cookieKey = deriveCookieKey(secret, issuer, clientId);
+      const cookieKey = resolveStateCookieKey(secret);
       const cookieValue = sealStateCookie(cookieKey, {
         state,
         nonce,
@@ -1033,8 +1074,8 @@ export function readOidcConfig(
         return { refused: 'missing_cookie' };
       }
 
-      const secret = loadSecret();
-      const cookieKey = deriveCookieKey(secret, issuer, clientId);
+      const secret = loadClientSecret();
+      const cookieKey = resolveStateCookieKey(secret);
       const saved = openStateCookie(cookieKey, cookieValue);
       if (!saved) {
         return { refused: 'cookie_invalid' };
@@ -1053,9 +1094,11 @@ export function readOidcConfig(
         code,
         redirect_uri: redirectUri,
         client_id: clientId,
-        client_secret: secret,
         code_verifier: saved.code_verifier,
       });
+      if (secret !== undefined) {
+        form.set('client_secret', secret);
+      }
 
       const tokenRes = await fetchJsonGuarded(discovery.token_endpoint, {
         method: 'POST',
@@ -1191,4 +1234,153 @@ export function readOidcConfig(
       };
     },
   };
+}
+
+/**
+ * Tests OIDC discovery (`/.well-known/openid-configuration`) for the given issuer URL using the
+ * exact SSRF-guarded, DNS-pinned HTTPS engine without leaking raw network or internal host details.
+ */
+export async function testOidcDiscovery(
+  issuer: string,
+  options: OidcConfigOptions = {}
+): Promise<OidcDiscoveryTestResult> {
+  const allowInsecureLoopback = options.allowInsecureLoopback === true;
+  const resolveHost = options.resolveHost ?? defaultResolveHost;
+
+  const trimmed = issuer.trim();
+  let issuerUrl: URL;
+  try {
+    ({ url: issuerUrl } = validateUrlSyntax(trimmed, allowInsecureLoopback, 'issuer'));
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : 'Invalid OIDC issuer URL.',
+    };
+  }
+  if (issuerUrl.search !== '') {
+    return { ok: false, error: 'OIDC issuer URL must not contain query parameters.' };
+  }
+
+  const discoveryUrl = `${trimmed.replace(/\/+$/, '')}/.well-known/openid-configuration`;
+  let res: { status: number; json: unknown };
+  try {
+    res = await fetchJsonGuarded(discoveryUrl, {
+      method: 'GET',
+      allowInsecureLoopback,
+      resolveHost,
+      fetcher: options.fetcher,
+    });
+  } catch (error) {
+    if (error instanceof OidcUnavailableError) {
+      return {
+        ok: false,
+        error:
+          'OIDC discovery endpoint could not be reached or was blocked by network safety policy.',
+      };
+    }
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : 'OIDC discovery request failed.',
+    };
+  }
+
+  if (res.status !== 200) {
+    return { ok: false, error: `OIDC discovery endpoint returned HTTP ${res.status}.` };
+  }
+  const parsed = discoverySchema.safeParse(res.json);
+  if (!parsed.success) {
+    return { ok: false, error: 'OIDC discovery document is missing required endpoints.' };
+  }
+  if (parsed.data.issuer !== trimmed) {
+    return {
+      ok: false,
+      error: 'OIDC discovery document issuer does not match the configured issuer URL.',
+    };
+  }
+
+  try {
+    validateUrlSyntax(
+      parsed.data.authorization_endpoint,
+      allowInsecureLoopback,
+      'authorization_endpoint'
+    );
+    validateUrlSyntax(parsed.data.token_endpoint, allowInsecureLoopback, 'token_endpoint');
+    validateUrlSyntax(parsed.data.jwks_uri, allowInsecureLoopback, 'jwks_uri');
+    await resolveAndCheckOutboundUrl(
+      parsed.data.token_endpoint,
+      allowInsecureLoopback,
+      resolveHost
+    );
+    await resolveAndCheckOutboundUrl(parsed.data.jwks_uri, allowInsecureLoopback, resolveHost);
+  } catch (error) {
+    if (error instanceof OidcUnavailableError) {
+      return {
+        ok: false,
+        error: 'OIDC discovery document references an endpoint blocked by network safety policy.',
+      };
+    }
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : 'OIDC discovery document has invalid URLs.',
+    };
+  }
+
+  return {
+    ok: true,
+    issuer: parsed.data.issuer,
+    authorization_endpoint: parsed.data.authorization_endpoint,
+    token_endpoint: parsed.data.token_endpoint,
+    jwks_uri: parsed.data.jwks_uri,
+  };
+}
+
+export function readOidcConfig(
+  env: Readonly<Record<string, string | undefined>>,
+  publicUrl: string,
+  options: OidcConfigOptions = {}
+): OidcProvider | undefined {
+  const anySet = OIDC_ENV_KEYS.some((key) => {
+    const value = env[key];
+    return value !== undefined && value.trim() !== '';
+  });
+  if (!anySet) return undefined;
+
+  if (
+    env.PANOPTES_OIDC_CLIENT_SECRET !== undefined &&
+    env.PANOPTES_OIDC_CLIENT_SECRET.trim() !== ''
+  ) {
+    throw new Error(
+      'PANOPTES_OIDC_CLIENT_SECRET is not supported; use PANOPTES_OIDC_CLIENT_SECRET_FILE with mode 0400.'
+    );
+  }
+
+  const rawIssuer = env.PANOPTES_OIDC_ISSUER?.trim();
+  if (!rawIssuer) throw new Error('Set PANOPTES_OIDC_ISSUER to enable OIDC SSO.');
+
+  const clientId = env.PANOPTES_OIDC_CLIENT_ID?.trim();
+  if (!clientId || clientId.length > 256 || /\s/.test(clientId)) {
+    throw new Error('Set a valid PANOPTES_OIDC_CLIENT_ID to enable OIDC SSO.');
+  }
+
+  const secretFile = env.PANOPTES_OIDC_CLIENT_SECRET_FILE?.trim();
+  if (!secretFile) {
+    throw new Error('Set PANOPTES_OIDC_CLIENT_SECRET_FILE to enable OIDC SSO.');
+  }
+  // Fail-fast on startup if the secret file is missing, symlinked, or over-permissioned.
+  readOidcSecretFile(secretFile);
+
+  return createOidcServiceFromConfig(
+    {
+      issuer: rawIssuer,
+      clientId,
+      clientSecret: () => readOidcSecretFile(secretFile),
+      label: env.PANOPTES_OIDC_LABEL,
+      allowedDomains: parseCommaList(env.PANOPTES_OIDC_ALLOWED_DOMAINS),
+      allowedEmails: parseCommaList(env.PANOPTES_OIDC_ALLOWED_EMAILS),
+      adminGroups: parseCommaList(env.PANOPTES_OIDC_ADMIN_GROUPS),
+      scopes: env.PANOPTES_OIDC_SCOPES,
+      publicUrl,
+    },
+    options
+  );
 }
