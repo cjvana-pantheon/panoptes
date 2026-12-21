@@ -1,6 +1,6 @@
 # Operation reference
 
-Find the scope and tool name for each of the 264 operations in this checkout. Check `GET /api/v1/capabilities` or MCP `tools/list` to see which ones your account or token can discover.
+Find the scope and tool name for each of the 267 operations in this checkout. Check `GET /api/v1/capabilities` or MCP `tools/list` to see which ones your account or token can discover.
 
 See [API access and permissions](api.md) for authentication and requests, [the agent guide](agents.md) for tool use and [the JSON reference](operations.json) for descriptions and schemas.
 
@@ -610,20 +610,23 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 
 ## Workflow
 
-| Operation                     | Purpose                    | Scope    | Writes | Account only | MCP tool                      |
-| ----------------------------- | -------------------------- | -------- | ------ | ------------ | ----------------------------- |
-| `workflow.applications`       | Read rule history          | `admin`  | No     | No           | `workflow_applications`       |
-| `workflow.claim`              | Claim an available ticket  | `triage` | Yes    | No           | `workflow_claim`              |
-| `workflow.due_get`            | Read deadlines             | `read`   | No     | No           | `workflow_due_get`            |
-| `workflow.due_set`            | Update the deadline policy | `admin`  | Yes    | No           | `workflow_due_set`            |
-| `workflow.exceptions_decide`  | Decide a timed request     | `admin`  | Yes    | Yes          | None                          |
-| `workflow.exceptions_list`    | Review exception history   | `read`   | No     | No           | `workflow_exceptions_list`    |
-| `workflow.exceptions_request` | Request a timed exception  | `triage` | Yes    | No           | `workflow_exceptions_request` |
-| `workflow.rules_list`         | List routing rules         | `admin`  | No     | No           | `workflow_rules_list`         |
-| `workflow.rules_preview`      | Preview routing            | `admin`  | No     | No           | `workflow_rules_preview`      |
-| `workflow.rules_remove`       | Retire a routing rule      | `admin`  | Yes    | No           | `workflow_rules_remove`       |
-| `workflow.rules_save`         | Activate a previewed rule  | `admin`  | Yes    | No           | `workflow_rules_save`         |
-| `workflow.tickets`            | List active tickets        | `read`   | No     | No           | `workflow_tickets`            |
+| Operation                     | Purpose                             | Scope    | Writes | Account only | MCP tool                      |
+| ----------------------------- | ----------------------------------- | -------- | ------ | ------------ | ----------------------------- |
+| `workflow.applications`       | Read rule history                   | `admin`  | No     | No           | `workflow_applications`       |
+| `workflow.claim`              | Claim an available ticket           | `triage` | Yes    | No           | `workflow_claim`              |
+| `workflow.due_get`            | Read deadlines                      | `read`   | No     | No           | `workflow_due_get`            |
+| `workflow.due_set`            | Update the deadline policy          | `admin`  | Yes    | No           | `workflow_due_set`            |
+| `workflow.exceptions_accept`  | Accept risk with a formal exception | `admin`  | Yes    | Yes          | None                          |
+| `workflow.exceptions_decide`  | Decide a timed request              | `admin`  | Yes    | Yes          | None                          |
+| `workflow.exceptions_list`    | Review risk exception register      | `read`   | No     | No           | `workflow_exceptions_list`    |
+| `workflow.exceptions_renew`   | Renew a risk exception              | `triage` | Yes    | No           | `workflow_exceptions_renew`   |
+| `workflow.exceptions_request` | Request a timed risk exception      | `triage` | Yes    | No           | `workflow_exceptions_request` |
+| `workflow.exceptions_revoke`  | Revoke an active risk exception     | `admin`  | Yes    | Yes          | None                          |
+| `workflow.rules_list`         | List routing rules                  | `admin`  | No     | No           | `workflow_rules_list`         |
+| `workflow.rules_preview`      | Preview routing                     | `admin`  | No     | No           | `workflow_rules_preview`      |
+| `workflow.rules_remove`       | Retire a routing rule               | `admin`  | Yes    | No           | `workflow_rules_remove`       |
+| `workflow.rules_save`         | Activate a previewed rule           | `admin`  | Yes    | No           | `workflow_rules_save`         |
+| `workflow.tickets`            | List active tickets                 | `read`   | No     | No           | `workflow_tickets`            |
 
 ## Workspaces
 

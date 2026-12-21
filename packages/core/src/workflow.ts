@@ -10,11 +10,16 @@ export const workflowExportSize = z.union([
   z.literal('over_limit'),
 ]);
 export const EXCEPTION_STATUSES = ['open', 'triaged', 'awaiting_promotion'] as const;
-export const EXCEPTION_SEVERITIES = ['info', 'low', 'medium', 'high'] as const;
+export const RULE_EXCEPTION_SEVERITIES = ['info', 'low', 'medium', 'high'] as const;
+export const EXCEPTION_SEVERITIES = ['info', 'low', 'medium', 'high', 'critical'] as const;
+export const EXCEPTION_MAX_DAYS = 90;
+export const CRITICAL_EXCEPTION_MAX_DAYS = 30;
+export const EXCEPTION_EXPIRING_SOON_DAYS = 7;
 export const EXCEPTION_STATES = [
   'pending',
   'approved',
   'declined',
+  'revoked',
   'expired',
   'superseded',
 ] as const;
@@ -68,7 +73,7 @@ const request = z.object({
   initial_status: z.enum(EXCEPTION_STATUSES),
   severity: z.enum(EXCEPTION_SEVERITIES),
   reason: z.string(),
-  days: z.int().min(1).max(90),
+  days: z.int().min(1).max(EXCEPTION_MAX_DAYS),
   requested_at: date,
   requested_by_account_id: id.nullable(),
   rule_id: id.nullable(),
@@ -76,6 +81,12 @@ const request = z.object({
   decided_at: date.nullable(),
   review_note: z.string().nullable(),
   expires_at: date.nullable(),
+  compensating_controls: z.string().nullable(),
+  risk_owner_account_id: id.nullable(),
+  revoked_by_account_id: id.nullable(),
+  revoked_at: date.nullable(),
+  revocation_note: z.string().nullable(),
+  renewed_from_id: id.nullable(),
 });
 
 // Preserve an explicit origin marker on all free text and JSON at the API boundary.
@@ -127,14 +138,19 @@ export const workflowRecords = {
     schema: request.extend({
       reason: untrustedTextSchema,
       review_note: untrustedTextSchema.nullable(),
+      compensating_controls: untrustedTextSchema.nullable(),
+      revocation_note: untrustedTextSchema.nullable(),
     }),
-    untrusted: ['reason', 'review_note'],
+    untrusted: ['reason', 'review_note', 'compensating_controls', 'revocation_note'],
     fromRow(raw: unknown) {
       const item = request.parse(raw);
       return {
         ...item,
         reason: untrusted(item.reason),
         review_note: item.review_note === null ? null : untrusted(item.review_note),
+        compensating_controls:
+          item.compensating_controls === null ? null : untrusted(item.compensating_controls),
+        revocation_note: item.revocation_note === null ? null : untrusted(item.revocation_note),
       };
     },
   },

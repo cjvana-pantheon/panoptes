@@ -83,11 +83,11 @@ test('move between sections by keyboard, apply the deadline policy and claim a c
   await page.keyboard.press('Home');
   await expect(queue).toBeFocused();
   await page.keyboard.press('ArrowRight');
-  await expect(button(page, 'Exceptions')).toBeFocused();
+  await expect(button(page, 'Risk exceptions')).toBeFocused();
   await page.keyboard.press('Space');
-  await expect(page.getByRole('heading', { name: 'Team requests' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Risk exception register' })).toBeVisible();
   await fail(page, 'workflow.due_get');
-  await button(page, 'Exceptions').press('End');
+  await button(page, 'Risk exceptions').press('End');
   await page.keyboard.press('Enter');
   await button(page, 'Retry').click();
   await field(page, 'High days').fill('5');
@@ -266,12 +266,12 @@ test('avoid incomplete exports after a failed page, a large selection or a chang
   await interruptDownload(
     page,
     async () => {
-      await button(page, 'Exceptions').click();
-      await expect(page.getByRole('heading', { name: 'Team requests' })).toBeVisible();
+      await button(page, 'Risk exceptions').click();
+      await expect(page.getByRole('heading', { name: 'Risk exception register' })).toBeVisible();
     },
     true
   );
-  await expect(page.getByText('No matching requests.')).toBeVisible();
+  await expect(page.getByText('No matching risk exceptions.')).toBeVisible();
   expect(files).toEqual(['work-queue.json']);
 });
 
@@ -713,16 +713,16 @@ test('renew an expired preview, page rule receipts and exceptions, then recover 
   await expect(receipts).toHaveCount(3);
   await previous(page, receipts);
   await fail(page, 'workflow.exceptions_list');
-  await button(page, 'Exceptions').click();
+  await button(page, 'Risk exceptions').click();
   await button(page, 'Retry').click();
-  const requests = list(page, 'Exception requests').getByRole('link');
+  const requests = list(page, 'Risk exception register').getByRole('link');
   await forward(page, requests, 3);
   await previous(page, requests);
   const href = z.string().parse(await requests.first().getAttribute('href'));
   await requests.first().press('Enter');
   await expect(page).toHaveURL(desk.origin + href);
-  await expect(page.getByText('Exception pending')).toBeVisible();
-  await button(page, 'View requests').click();
+  await expect(page.getByRole('heading', { name: 'Pending risk exception' })).toBeVisible();
+  await button(page, 'View in risk register').click();
   await expect(requests).toHaveCount(1);
   await button(page, 'Workflow rules').click();
   const retire = button(page, 'Retire');
@@ -737,10 +737,10 @@ test('renew an expired preview, page rule receipts and exceptions, then recover 
   await confirm.click();
   await expect(page.getByText(/Rule retired/)).toBeVisible();
   await expect(receipts).toHaveCount(20);
-  await button(page, 'Exceptions').click();
-  await field(page, 'Decision').selectOption('pending');
-  await expect(page.getByText('No matching requests.')).toBeVisible();
-  await field(page, 'Decision').selectOption('superseded');
+  await button(page, 'Risk exceptions').click();
+  await field(page, 'State').selectOption('pending');
+  await expect(page.getByText('No matching risk exceptions.')).toBeVisible();
+  await field(page, 'State').selectOption('superseded');
   await expect(requests).toHaveCount(20);
 });
 
@@ -798,7 +798,7 @@ test('keep an independent decision when another reviewer has the approval dialog
   );
   await desk.app`update workflow_policy set require_review=true`;
   await page.goto(desk.origin + '/work');
-  await button(page, 'Exceptions').click();
+  await button(page, 'Risk exceptions').click();
   const decline = button(page, 'Decline');
   await decline.press('Enter');
   await page.keyboard.press('Escape');
@@ -833,7 +833,7 @@ test('keep an independent decision when another reviewer has the approval dialog
   await expect(note).toHaveValue('Reviewed today');
   await button(page, 'Cancel').click();
   await button(page, 'Refresh').click();
-  const requests = list(page, 'Exception requests');
+  const requests = list(page, 'Risk exception register');
   await expect(requests).toContainText('Keep working');
   await expect(requests).toContainText('Declined');
   await expect(approve).toHaveCount(0);
@@ -850,50 +850,59 @@ test('validate request duration, supersede an approval and lapse an undecided re
   const status = field(page, 'New status');
   const request = status.locator('option[value="request"]');
   await status.selectOption('request');
-  const days = field(page, 'Days requested');
-  await expect(days).toHaveValue('7');
-  const reason = field(page, 'Reason');
+  const days = field(page, 'Duration (days)');
+  await expect(days).toHaveValue('30');
+  await page.getByLabel('Submit as pending for review instead of accepting immediately').check();
+  const reason = field(page, 'Business justification');
   await reason.fill('Wait for review');
   for (const value of ['0', '1.5', '91', '']) {
     await days.fill(value);
-    await button(page, 'Request exception').click();
+    await button(page, 'Request risk exception').click();
     await expect(page.locator('input:invalid')).toHaveCount(1);
     await expect(days).toBeFocused();
   }
   await days.fill('90');
-  await button(page, 'Request exception').click();
-  await expect(page.getByText('Exception pending')).toBeVisible();
+  await button(page, 'Request risk exception').click();
+  await expect(page.getByRole('heading', { name: 'Pending risk exception' })).toBeVisible();
   await expect(request).toHaveCount(0);
-  await button(page, 'View requests').click();
-  await expect(list(page, 'Exception requests')).toContainText('requested 90 days');
+  await button(page, 'View in risk register').click();
+  await expect(list(page, 'Risk exception register')).toContainText('requested 90 days');
   await button(page, 'Approve').click();
   await field(page, 'Decision note').fill('Review again next quarter');
   await button(page, 'Confirm approval').click();
   await expect(page.getByText('Exception approved.')).toBeVisible();
-  await list(page, 'Exception requests').getByRole('link').click();
-  await expect(page.getByText('Exception approved', { exact: true })).toBeVisible();
+  await list(page, 'Risk exception register').getByRole('link').click();
+  await expect(page.getByRole('heading', { name: 'Active accepted risk' })).toBeVisible();
   await expect(request).toHaveCount(0);
   await status.selectOption('triaged');
-  await reason.fill('Return to active review');
+  await field(page, 'Reason').fill('Return to active review');
   await button(page, 'Save status').click();
   await expect(page.getByText('triaged - Return to active review')).toBeVisible();
   await status.selectOption('request');
+  await page.getByLabel('Submit as pending for review instead of accepting immediately').check();
   await days.fill('1');
-  await reason.fill('One more day');
-  await button(page, 'Request exception').click();
-  await expect(page.getByText('Exception pending')).toBeVisible();
+  await field(page, 'Business justification').fill('One more day');
+  await button(page, 'Request risk exception').click();
+  await expect(page.getByRole('heading', { name: 'Pending risk exception' })).toBeVisible();
   await processWorkflow(desk.app, new Date(Date.now() + 8 * 86400000));
-  await button(page, 'View requests').click();
-  const requests = list(page, 'Exception requests');
+  await button(page, 'View in risk register').click();
+  const requests = list(page, 'Risk exception register');
   await expect(requests).toContainText('Expired');
   await expect(requests).toContainText('Superseded');
   await expect(button(page, 'Approve')).toHaveCount(0);
   await processWorkflow(desk.app, new Date(Date.now() + 91 * 86400000));
   expect(await desk.app`select status from findings`).toEqual([{ status: 'triaged' }]);
+  // Critical findings support formal risk exceptions capped at 30 days with required compensating controls.
   await desk.app`update findings set severity='critical'`;
   await page.goto(url);
   await expect(status).toBeVisible();
-  await expect(request).toHaveCount(0);
+  await status.selectOption('request');
+  await expect(field(page, 'Duration (days)')).toHaveValue('14');
+  await expect(field(page, 'Duration (days)')).toHaveAttribute('max', '30');
+  await expect(field(page, 'Compensating controls (required for critical)')).toHaveAttribute(
+    'required',
+    ''
+  );
 });
 
 test('read long report sections and the latest comments, then leave a missing finding', async ({
@@ -1146,4 +1155,49 @@ test('preserve the rule draft after a name conflict or the active rule limit', a
   await button(page, 'Cancel').click();
   await expect(list(page, 'Active rules').getByRole('listitem')).toHaveCount(100);
   await expect(page.getByText('Spacing', { exact: true })).toHaveCount(0);
+});
+
+test('accept a critical finding as formal risk, revoke early, and export neutralized risk register CSV', async ({
+  page,
+  desk,
+}) => {
+  const finding = await findings(desk.app);
+  await desk.app`update findings set severity = 'critical', title = '=CMD("calc") Critical TLS issue' where id = ${finding}`;
+  await page.goto(desk.origin + '/findings/' + finding);
+  const status = field(page, 'New status');
+  await status.selectOption('request');
+  await expect(field(page, 'Duration (days)')).toHaveValue('14');
+  await field(page, 'Compensating controls (required for critical)').fill(
+    'mTLS ingress allowlist enforced on private VPC'
+  );
+  await field(page, 'Business justification').fill('Deferred until scheduled maintenance window');
+  await button(page, 'Accept risk (formal exception)').click();
+  await expect(page.getByText('Risk exception approved and recorded.')).toBeVisible();
+  const activeCard = page.getByRole('region', { name: 'Active accepted risk' });
+  await expect(activeCard).toBeVisible();
+  await expect(activeCard).toContainText('mTLS ingress allowlist enforced on private VPC');
+
+  await button(page, 'Revoke early').click();
+  await field(page, 'Revocation note').fill('Patch shipped ahead of schedule');
+  await button(page, 'Confirm revocation').click();
+  await expect(
+    page.getByText('Risk exception revoked. Finding returned to active queue.')
+  ).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Active accepted risk' })).toHaveCount(0);
+
+  await page.goto(desk.origin + '/work');
+  await button(page, 'Risk exceptions').click();
+  await expect(page.getByRole('heading', { name: 'Risk exception register' })).toBeVisible();
+  const register = list(page, 'Risk exception register');
+  await expect(register).toContainText('Revoked');
+  await expect(register).toContainText('Patch shipped ahead of schedule');
+  await expect(register).toContainText('mTLS ingress allowlist enforced on private VPC');
+
+  const downloadPromise = page.waitForEvent('download');
+  await button(page, 'Export CSV').click();
+  const download = await downloadPromise;
+  expect(download.suggestedFilename()).toBe('panoptes-risk-exceptions.csv');
+  const csv = await readFile(await download.path(), 'utf8');
+  expect(csv).toContain('"\'=CMD(""calc"") Critical TLS issue"');
+  expect(csv).toContain('Patch shipped ahead of schedule');
 });

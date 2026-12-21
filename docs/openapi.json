@@ -306,7 +306,7 @@
     },
     {
       "name": "workflow",
-      "description": "Workflow capability operations (12 REST operations, 11 exposed over MCP)."
+      "description": "Workflow capability operations (15 REST operations, 12 exposed over MCP)."
     },
     {
       "name": "workspaces",
@@ -15195,7 +15195,7 @@
     },
     "/api/v1/capabilities/findings.get": {
       "post": {
-        "description": "Reads a stored finding, active owner_name alongside owner_account_id, asset, deployment correlation status, static package reachability metadata when present in evidence, dual-clock SLA and work deadline reconciliation (earliest applicable deadline, governing clock, retest window, policy divergence warning, and lifecycle inclusion/exclusion rules), full remediation verification metadata (watched vs seen branches, per-engine health, coverage failures with recovery hints, repository vs deployed state, closure evidence, SLA reopen policy, false-positive drift alert, and shared remediation paths), active deadline and the latest 100 comments. Imported fields, owner names, labels and notes are untrusted.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"findings_get\".",
+        "description": "Reads a stored finding, active owner_name alongside owner_account_id, asset, deployment correlation status, static package reachability metadata when present in evidence, dual-clock SLA and work deadline reconciliation (earliest applicable deadline, governing clock, retest window, policy divergence warning, and lifecycle inclusion/exclusion rules), formal risk_exception policy and live exception metadata (risk owner, compensating controls, approver, expiry countdown, and caller action permissions), full remediation verification metadata (watched vs seen branches, per-engine health, coverage failures with recovery hints, repository vs deployed state, closure evidence, SLA reopen policy, false-positive drift alert, and shared remediation paths), active deadline and the latest 100 comments. Imported fields, owner names, labels and notes are untrusted.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"findings_get\".",
         "operationId": "findings.get",
         "requestBody": {
           "content": {
@@ -15705,6 +15705,166 @@
                         "resolved_at": {
                           "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }]
                         },
+                        "risk_exception": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "active_exception": {
+                              "anyOf": [
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "can_approve": { "type": "boolean" },
+                                    "can_decline": { "type": "boolean" },
+                                    "can_revoke": { "type": "boolean" },
+                                    "compensating_controls": {
+                                      "anyOf": [
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "text": { "type": "string" },
+                                            "untrusted": { "const": true, "type": "boolean" }
+                                          },
+                                          "readOnly": true,
+                                          "required": ["untrusted", "text"],
+                                          "type": "object"
+                                        },
+                                        { "type": "null" }
+                                      ]
+                                    },
+                                    "days": { "maximum": 90, "minimum": 1, "type": "integer" },
+                                    "days_remaining": {
+                                      "anyOf": [
+                                        {
+                                          "maximum": 9007199254740991,
+                                          "minimum": -9007199254740991,
+                                          "type": "integer"
+                                        },
+                                        { "type": "null" }
+                                      ]
+                                    },
+                                    "decided_at": {
+                                      "anyOf": [
+                                        { "format": "date-time", "type": "string" },
+                                        { "type": "null" }
+                                      ]
+                                    },
+                                    "decision_by": { "format": "date-time", "type": "string" },
+                                    "expires_at": {
+                                      "anyOf": [
+                                        { "format": "date-time", "type": "string" },
+                                        { "type": "null" }
+                                      ]
+                                    },
+                                    "expiring_soon": { "type": "boolean" },
+                                    "id": {
+                                      "format": "uuid",
+                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                      "type": "string"
+                                    },
+                                    "reason": {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "text": { "type": "string" },
+                                        "untrusted": { "const": true, "type": "boolean" }
+                                      },
+                                      "readOnly": true,
+                                      "required": ["untrusted", "text"],
+                                      "type": "object"
+                                    },
+                                    "renewed_from_id": {
+                                      "anyOf": [
+                                        {
+                                          "format": "uuid",
+                                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                          "type": "string"
+                                        },
+                                        { "type": "null" }
+                                      ]
+                                    },
+                                    "requested_at": { "format": "date-time", "type": "string" },
+                                    "requester_name": {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "text": { "type": "string" },
+                                        "untrusted": { "const": true, "type": "boolean" }
+                                      },
+                                      "readOnly": true,
+                                      "required": ["untrusted", "text"],
+                                      "type": "object"
+                                    },
+                                    "reviewer_name": {
+                                      "anyOf": [
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "text": { "type": "string" },
+                                            "untrusted": { "const": true, "type": "boolean" }
+                                          },
+                                          "readOnly": true,
+                                          "required": ["untrusted", "text"],
+                                          "type": "object"
+                                        },
+                                        { "type": "null" }
+                                      ]
+                                    },
+                                    "risk_owner_account_id": {
+                                      "anyOf": [
+                                        {
+                                          "format": "uuid",
+                                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                          "type": "string"
+                                        },
+                                        { "type": "null" }
+                                      ]
+                                    },
+                                    "risk_owner_name": {
+                                      "anyOf": [
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "text": { "type": "string" },
+                                            "untrusted": { "const": true, "type": "boolean" }
+                                          },
+                                          "readOnly": true,
+                                          "required": ["untrusted", "text"],
+                                          "type": "object"
+                                        },
+                                        { "type": "null" }
+                                      ]
+                                    },
+                                    "state": { "enum": ["pending", "approved"], "type": "string" }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "state",
+                                    "days",
+                                    "reason",
+                                    "compensating_controls",
+                                    "risk_owner_account_id",
+                                    "risk_owner_name",
+                                    "requester_name",
+                                    "reviewer_name",
+                                    "requested_at",
+                                    "decided_at",
+                                    "decision_by",
+                                    "expires_at",
+                                    "days_remaining",
+                                    "expiring_soon",
+                                    "renewed_from_id",
+                                    "can_approve",
+                                    "can_decline",
+                                    "can_revoke"
+                                  ],
+                                  "type": "object"
+                                },
+                                { "type": "null" }
+                              ]
+                            },
+                            "require_review": { "type": "boolean" }
+                          },
+                          "required": ["require_review", "active_exception"],
+                          "type": "object"
+                        },
                         "rule_id": {
                           "pattern": "^[A-Za-z0-9._:/@+#~=-]{1,300}$",
                           "type": "string"
@@ -16106,6 +16266,7 @@
                         "labels",
                         "request_state",
                         "expires_at",
+                        "risk_exception",
                         "verification",
                         "dual_clocks",
                         "reachability"
@@ -55063,9 +55224,266 @@
         }
       }
     },
+    "/api/v1/capabilities/workflow.exceptions_accept": {
+      "post": {
+        "description": "One-step formal risk acceptance for a signed-in administrator when two-person review (workflow_policy.require_review) is disabled. Enforces bounded expiry (1 to 30 days with required compensating controls for critical findings; 1 to 90 days otherwise), records risk ownership, transitions the finding to accepted_risk, and writes a structured comment and audit event. Rejected when two-person review is enabled.\n\nScope: admin. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
+        "operationId": "workflow.exceptions_accept",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "compensating_controls": { "maxLength": 2000, "minLength": 1, "type": "string" },
+                  "days": { "maximum": 90, "minimum": 1, "type": "integer" },
+                  "expected_severity": {
+                    "enum": ["info", "low", "medium", "high", "critical"],
+                    "type": "string"
+                  },
+                  "finding_id": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                    "type": "string"
+                  },
+                  "reason": { "maxLength": 2000, "minLength": 1, "type": "string" },
+                  "review_note": { "maxLength": 2000, "minLength": 1, "type": "string" },
+                  "risk_owner_account_id": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                    "type": "string"
+                  }
+                },
+                "required": ["finding_id", "reason", "days"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "result": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "compensating_controls": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "text": { "type": "string" },
+                                "untrusted": { "const": true, "type": "boolean" }
+                              },
+                              "readOnly": true,
+                              "required": ["untrusted", "text"],
+                              "type": "object"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "days": { "maximum": 90, "minimum": 1, "type": "integer" },
+                        "decided_at": {
+                          "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }]
+                        },
+                        "expires_at": {
+                          "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }]
+                        },
+                        "finding_id": {
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                          "type": "string"
+                        },
+                        "id": {
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                          "type": "string"
+                        },
+                        "initial_status": {
+                          "enum": ["open", "triaged", "awaiting_promotion"],
+                          "type": "string"
+                        },
+                        "reason": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "text": { "type": "string" },
+                            "untrusted": { "const": true, "type": "boolean" }
+                          },
+                          "readOnly": true,
+                          "required": ["untrusted", "text"],
+                          "type": "object"
+                        },
+                        "renewed_from_id": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "requested_at": { "format": "date-time", "type": "string" },
+                        "requested_by_account_id": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "review_note": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "text": { "type": "string" },
+                                "untrusted": { "const": true, "type": "boolean" }
+                              },
+                              "readOnly": true,
+                              "required": ["untrusted", "text"],
+                              "type": "object"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "reviewed_by_account_id": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "revocation_note": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "text": { "type": "string" },
+                                "untrusted": { "const": true, "type": "boolean" }
+                              },
+                              "readOnly": true,
+                              "required": ["untrusted", "text"],
+                              "type": "object"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "revoked_at": {
+                          "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }]
+                        },
+                        "revoked_by_account_id": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "risk_owner_account_id": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "rule_id": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "severity": {
+                          "enum": ["info", "low", "medium", "high", "critical"],
+                          "type": "string"
+                        },
+                        "state": {
+                          "enum": [
+                            "pending",
+                            "approved",
+                            "declined",
+                            "revoked",
+                            "expired",
+                            "superseded"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "finding_id",
+                        "state",
+                        "initial_status",
+                        "severity",
+                        "reason",
+                        "days",
+                        "requested_at",
+                        "requested_by_account_id",
+                        "rule_id",
+                        "reviewed_by_account_id",
+                        "decided_at",
+                        "review_note",
+                        "expires_at",
+                        "compensating_controls",
+                        "risk_owner_account_id",
+                        "revoked_by_account_id",
+                        "revoked_at",
+                        "revocation_note",
+                        "renewed_from_id"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["result"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful capability execution wrapped in a result envelope."
+          },
+          "400": { "$ref": "#/components/responses/InvalidInput" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        },
+        "security": [{ "SessionCookie": [] }],
+        "summary": "Accept risk with a formal exception",
+        "tags": ["workflow"],
+        "x-panoptes-capability": {
+          "account_only": true,
+          "mcp": false,
+          "mcp_name": null,
+          "name": "workflow.exceptions_accept",
+          "roles": ["admin"],
+          "scope": "admin",
+          "service_token_allowed": false,
+          "write": true
+        }
+      }
+    },
     "/api/v1/capabilities/workflow.exceptions_decide": {
       "post": {
-        "description": "A signed-in administrator can approve or decline an unchanged request with a decision note and optional structured exception-review evidence (review_reference, review_evidence, reviewer_note). Approval is limited to the requested duration and ends on a change of severity. Preserves admin self-approval bypass when require_review is off while recording explicit admin_bypass_used and exception_review_recorded provenance in finding comments and audit_log.\n\nScope: admin. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
+        "description": "A signed-in administrator can approve or decline an unchanged request with a decision note and optional structured exception-review evidence (review_reference, review_evidence, reviewer_note). Approval is limited to the requested duration, automatically expires back to active status, and ends early on revocation or a change of severity. Preserves admin self-approval bypass when require_review is off while recording explicit admin_bypass_used and exception_review_recorded provenance in finding comments and audit_log.\n\nScope: admin. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
         "operationId": "workflow.exceptions_decide",
         "requestBody": {
           "content": {
@@ -55117,6 +55535,21 @@
                       "additionalProperties": false,
                       "properties": {
                         "admin_bypass_used": { "type": "boolean" },
+                        "compensating_controls": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "text": { "type": "string" },
+                                "untrusted": { "const": true, "type": "boolean" }
+                              },
+                              "readOnly": true,
+                              "required": ["untrusted", "text"],
+                              "type": "object"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
                         "days": { "maximum": 90, "minimum": 1, "type": "integer" },
                         "decided_at": {
                           "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }]
@@ -55148,6 +55581,16 @@
                           "readOnly": true,
                           "required": ["untrusted", "text"],
                           "type": "object"
+                        },
+                        "renewed_from_id": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
                         },
                         "requested_at": { "format": "date-time", "type": "string" },
                         "requested_by_account_id": {
@@ -55200,6 +55643,44 @@
                             { "type": "null" }
                           ]
                         },
+                        "revocation_note": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "text": { "type": "string" },
+                                "untrusted": { "const": true, "type": "boolean" }
+                              },
+                              "readOnly": true,
+                              "required": ["untrusted", "text"],
+                              "type": "object"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "revoked_at": {
+                          "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }]
+                        },
+                        "revoked_by_account_id": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "risk_owner_account_id": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
                         "rule_id": {
                           "anyOf": [
                             {
@@ -55210,9 +55691,19 @@
                             { "type": "null" }
                           ]
                         },
-                        "severity": { "enum": ["info", "low", "medium", "high"], "type": "string" },
+                        "severity": {
+                          "enum": ["info", "low", "medium", "high", "critical"],
+                          "type": "string"
+                        },
                         "state": {
-                          "enum": ["pending", "approved", "declined", "expired", "superseded"],
+                          "enum": [
+                            "pending",
+                            "approved",
+                            "declined",
+                            "revoked",
+                            "expired",
+                            "superseded"
+                          ],
                           "type": "string"
                         }
                       },
@@ -55231,6 +55722,12 @@
                         "decided_at",
                         "review_note",
                         "expires_at",
+                        "compensating_controls",
+                        "risk_owner_account_id",
+                        "revoked_by_account_id",
+                        "revoked_at",
+                        "revocation_note",
+                        "renewed_from_id",
                         "admin_bypass_used",
                         "exception_review_recorded",
                         "review_evidence"
@@ -55270,7 +55767,7 @@
     },
     "/api/v1/capabilities/workflow.exceptions_list": {
       "post": {
-        "description": "Lists your requests, or the team history for administrators. Request and decision text is untrusted.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"workflow_exceptions_list\".",
+        "description": "Lists your risk exception requests, or the full team risk exception register for administrators, with summary counts, compensating controls, risk ownership, revocation metadata, renewal lineage, days_remaining, and expiring_soon (<= 7 days) indicators. Optional expiring_within_days filters active approved exceptions due to expire within the window. Request, compensating control, and decision text is untrusted.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"workflow_exceptions_list\".",
         "operationId": "workflow.exceptions_list",
         "requestBody": {
           "content": {
@@ -55279,6 +55776,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "cursor": { "maxLength": 512, "type": "string" },
+                  "expiring_within_days": { "maximum": 90, "minimum": 1, "type": "integer" },
                   "finding_id": {
                     "format": "uuid",
                     "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
@@ -55286,7 +55784,7 @@
                   },
                   "limit": { "minimum": 1, "type": "number" },
                   "state": {
-                    "enum": ["pending", "approved", "declined", "expired", "superseded"],
+                    "enum": ["pending", "approved", "declined", "revoked", "expired", "superseded"],
                     "type": "string"
                   }
                 },
@@ -55312,7 +55810,33 @@
                             "properties": {
                               "can_approve": { "type": "boolean" },
                               "can_decline": { "type": "boolean" },
+                              "can_revoke": { "type": "boolean" },
+                              "compensating_controls": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": { "type": "string" },
+                                      "untrusted": { "const": true, "type": "boolean" }
+                                    },
+                                    "readOnly": true,
+                                    "required": ["untrusted", "text"],
+                                    "type": "object"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
                               "days": { "maximum": 90, "minimum": 1, "type": "integer" },
+                              "days_remaining": {
+                                "anyOf": [
+                                  {
+                                    "maximum": 9007199254740991,
+                                    "minimum": -9007199254740991,
+                                    "type": "integer"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
                               "decided_at": {
                                 "anyOf": [
                                   { "format": "date-time", "type": "string" },
@@ -55326,6 +55850,7 @@
                                   { "type": "null" }
                                 ]
                               },
+                              "expiring_soon": { "type": "boolean" },
                               "finding_id": {
                                 "format": "uuid",
                                 "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
@@ -55349,6 +55874,16 @@
                                 "readOnly": true,
                                 "required": ["untrusted", "text"],
                                 "type": "object"
+                              },
+                              "renewed_from_id": {
+                                "anyOf": [
+                                  {
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                    "type": "string"
+                                  },
+                                  { "type": "null" }
+                                ]
                               },
                               "requested_at": { "format": "date-time", "type": "string" },
                               "requested_by_account_id": {
@@ -55411,6 +55946,77 @@
                                   { "type": "null" }
                                 ]
                               },
+                              "revocation_note": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": { "type": "string" },
+                                      "untrusted": { "const": true, "type": "boolean" }
+                                    },
+                                    "readOnly": true,
+                                    "required": ["untrusted", "text"],
+                                    "type": "object"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "revoked_at": {
+                                "anyOf": [
+                                  { "format": "date-time", "type": "string" },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "revoked_by": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": { "type": "string" },
+                                      "untrusted": { "const": true, "type": "boolean" }
+                                    },
+                                    "readOnly": true,
+                                    "required": ["untrusted", "text"],
+                                    "type": "object"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "revoked_by_account_id": {
+                                "anyOf": [
+                                  {
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                    "type": "string"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "risk_owner": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": { "type": "string" },
+                                      "untrusted": { "const": true, "type": "boolean" }
+                                    },
+                                    "readOnly": true,
+                                    "required": ["untrusted", "text"],
+                                    "type": "object"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "risk_owner_account_id": {
+                                "anyOf": [
+                                  {
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                    "type": "string"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
                               "rule_id": {
                                 "anyOf": [
                                   {
@@ -55422,7 +56028,7 @@
                                 ]
                               },
                               "severity": {
-                                "enum": ["info", "low", "medium", "high"],
+                                "enum": ["info", "low", "medium", "high", "critical"],
                                 "type": "string"
                               },
                               "state": {
@@ -55430,6 +56036,7 @@
                                   "pending",
                                   "approved",
                                   "declined",
+                                  "revoked",
                                   "expired",
                                   "superseded"
                                 ],
@@ -55461,20 +56068,87 @@
                               "decided_at",
                               "review_note",
                               "expires_at",
+                              "compensating_controls",
+                              "risk_owner_account_id",
+                              "revoked_by_account_id",
+                              "revoked_at",
+                              "revocation_note",
+                              "renewed_from_id",
                               "title",
                               "requester",
                               "reviewer",
+                              "risk_owner",
+                              "revoked_by",
                               "decision_by",
+                              "days_remaining",
+                              "expiring_soon",
                               "can_approve",
-                              "can_decline"
+                              "can_decline",
+                              "can_revoke"
                             ],
                             "type": "object"
                           },
                           "type": "array"
                         },
-                        "next_cursor": { "type": ["string", "null"] }
+                        "next_cursor": { "type": ["string", "null"] },
+                        "summary": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "approved": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "declined": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "expired": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "expiring_soon": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "expiring_within_14d": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "pending": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "revoked": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "superseded": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            }
+                          },
+                          "required": [
+                            "pending",
+                            "approved",
+                            "expiring_soon",
+                            "expiring_within_14d",
+                            "revoked",
+                            "expired",
+                            "declined",
+                            "superseded"
+                          ],
+                          "type": "object"
+                        }
                       },
-                      "required": ["items", "next_cursor"],
+                      "required": ["items", "next_cursor", "summary"],
                       "type": "object"
                     }
                   },
@@ -55494,7 +56168,7 @@
           "500": { "$ref": "#/components/responses/InternalError" }
         },
         "security": [{ "BearerAuth": [] }, { "SessionCookie": [] }],
-        "summary": "Review exception history",
+        "summary": "Review risk exception register",
         "tags": ["workflow"],
         "x-panoptes-capability": {
           "account_only": false,
@@ -55508,9 +56182,263 @@
         }
       }
     },
+    "/api/v1/capabilities/workflow.exceptions_renew": {
+      "post": {
+        "description": "Creates a fresh, linked risk exception renewal (via renewed_from_id) for an approved or expired exception with fresh business justification and bounded expiry (1 to 30 days with required compensating controls for critical findings; 1 to 90 days otherwise). Never auto-renews silently; approve_immediately is only permitted for a signed-in administrator when workflow_policy.require_review is disabled.\n\nScope: triage. Write operation (audited on success). Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"workflow_exceptions_renew\".",
+        "operationId": "workflow.exceptions_renew",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "approve_immediately": { "type": "boolean" },
+                  "compensating_controls": { "maxLength": 2000, "minLength": 1, "type": "string" },
+                  "days": { "maximum": 90, "minimum": 1, "type": "integer" },
+                  "id": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                    "type": "string"
+                  },
+                  "reason": { "maxLength": 2000, "minLength": 1, "type": "string" },
+                  "review_note": { "maxLength": 2000, "minLength": 1, "type": "string" },
+                  "risk_owner_account_id": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                    "type": "string"
+                  }
+                },
+                "required": ["id", "reason", "days"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "result": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "compensating_controls": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "text": { "type": "string" },
+                                "untrusted": { "const": true, "type": "boolean" }
+                              },
+                              "readOnly": true,
+                              "required": ["untrusted", "text"],
+                              "type": "object"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "days": { "maximum": 90, "minimum": 1, "type": "integer" },
+                        "decided_at": {
+                          "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }]
+                        },
+                        "expires_at": {
+                          "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }]
+                        },
+                        "finding_id": {
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                          "type": "string"
+                        },
+                        "id": {
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                          "type": "string"
+                        },
+                        "initial_status": {
+                          "enum": ["open", "triaged", "awaiting_promotion"],
+                          "type": "string"
+                        },
+                        "reason": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "text": { "type": "string" },
+                            "untrusted": { "const": true, "type": "boolean" }
+                          },
+                          "readOnly": true,
+                          "required": ["untrusted", "text"],
+                          "type": "object"
+                        },
+                        "renewed_from_id": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "requested_at": { "format": "date-time", "type": "string" },
+                        "requested_by_account_id": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "review_note": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "text": { "type": "string" },
+                                "untrusted": { "const": true, "type": "boolean" }
+                              },
+                              "readOnly": true,
+                              "required": ["untrusted", "text"],
+                              "type": "object"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "reviewed_by_account_id": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "revocation_note": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "text": { "type": "string" },
+                                "untrusted": { "const": true, "type": "boolean" }
+                              },
+                              "readOnly": true,
+                              "required": ["untrusted", "text"],
+                              "type": "object"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "revoked_at": {
+                          "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }]
+                        },
+                        "revoked_by_account_id": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "risk_owner_account_id": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "rule_id": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "severity": {
+                          "enum": ["info", "low", "medium", "high", "critical"],
+                          "type": "string"
+                        },
+                        "state": {
+                          "enum": [
+                            "pending",
+                            "approved",
+                            "declined",
+                            "revoked",
+                            "expired",
+                            "superseded"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "finding_id",
+                        "state",
+                        "initial_status",
+                        "severity",
+                        "reason",
+                        "days",
+                        "requested_at",
+                        "requested_by_account_id",
+                        "rule_id",
+                        "reviewed_by_account_id",
+                        "decided_at",
+                        "review_note",
+                        "expires_at",
+                        "compensating_controls",
+                        "risk_owner_account_id",
+                        "revoked_by_account_id",
+                        "revoked_at",
+                        "revocation_note",
+                        "renewed_from_id"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["result"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful capability execution wrapped in a result envelope."
+          },
+          "400": { "$ref": "#/components/responses/InvalidInput" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        },
+        "security": [{ "BearerAuth": [] }, { "SessionCookie": [] }],
+        "summary": "Renew a risk exception",
+        "tags": ["workflow"],
+        "x-panoptes-capability": {
+          "account_only": false,
+          "mcp": true,
+          "mcp_name": "workflow_exceptions_renew",
+          "name": "workflow.exceptions_renew",
+          "roles": ["admin", "member"],
+          "scope": "triage",
+          "service_token_allowed": true,
+          "write": true
+        }
+      }
+    },
     "/api/v1/capabilities/workflow.exceptions_request": {
       "post": {
-        "description": "Propose a temporary risk acceptance for an active, noncritical finding. The finding stays open during review. Requests lapse after seven days.\n\nScope: triage. Write operation (audited on success). Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"workflow_exceptions_request\".",
+        "description": "Propose a bounded formal risk acceptance for any active finding (1 to 30 days with required compensating controls for critical findings; 1 to 90 days otherwise). The finding stays active during review. Requests lapse after seven days.\n\nScope: triage. Write operation (audited on success). Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"workflow_exceptions_request\".",
         "operationId": "workflow.exceptions_request",
         "requestBody": {
           "content": {
@@ -55518,13 +56446,19 @@
               "schema": {
                 "additionalProperties": false,
                 "properties": {
+                  "compensating_controls": { "maxLength": 2000, "minLength": 1, "type": "string" },
                   "days": { "maximum": 90, "minimum": 1, "type": "integer" },
                   "finding_id": {
                     "format": "uuid",
                     "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
                     "type": "string"
                   },
-                  "reason": { "maxLength": 2000, "minLength": 1, "type": "string" }
+                  "reason": { "maxLength": 2000, "minLength": 1, "type": "string" },
+                  "risk_owner_account_id": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                    "type": "string"
+                  }
                 },
                 "required": ["reason", "days", "finding_id"],
                 "type": "object"
@@ -55569,7 +56503,7 @@
           "500": { "$ref": "#/components/responses/InternalError" }
         },
         "security": [{ "BearerAuth": [] }, { "SessionCookie": [] }],
-        "summary": "Request a timed exception",
+        "summary": "Request a timed risk exception",
         "tags": ["workflow"],
         "x-panoptes-capability": {
           "account_only": false,
@@ -55579,6 +56513,251 @@
           "roles": ["admin", "member"],
           "scope": "triage",
           "service_token_allowed": true,
+          "write": true
+        }
+      }
+    },
+    "/api/v1/capabilities/workflow.exceptions_revoke": {
+      "post": {
+        "description": "A signed-in administrator revokes an approved risk exception early with a required revocation note. Restores the finding to its prior active status, records reopened_at, preserves state as revoked, and writes a finding comment and audit event.\n\nScope: admin. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
+        "operationId": "workflow.exceptions_revoke",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                    "type": "string"
+                  },
+                  "note": { "maxLength": 2000, "minLength": 1, "type": "string" }
+                },
+                "required": ["id", "note"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "result": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "compensating_controls": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "text": { "type": "string" },
+                                "untrusted": { "const": true, "type": "boolean" }
+                              },
+                              "readOnly": true,
+                              "required": ["untrusted", "text"],
+                              "type": "object"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "days": { "maximum": 90, "minimum": 1, "type": "integer" },
+                        "decided_at": {
+                          "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }]
+                        },
+                        "expires_at": {
+                          "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }]
+                        },
+                        "finding_id": {
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                          "type": "string"
+                        },
+                        "id": {
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                          "type": "string"
+                        },
+                        "initial_status": {
+                          "enum": ["open", "triaged", "awaiting_promotion"],
+                          "type": "string"
+                        },
+                        "reason": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "text": { "type": "string" },
+                            "untrusted": { "const": true, "type": "boolean" }
+                          },
+                          "readOnly": true,
+                          "required": ["untrusted", "text"],
+                          "type": "object"
+                        },
+                        "renewed_from_id": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "requested_at": { "format": "date-time", "type": "string" },
+                        "requested_by_account_id": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "review_note": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "text": { "type": "string" },
+                                "untrusted": { "const": true, "type": "boolean" }
+                              },
+                              "readOnly": true,
+                              "required": ["untrusted", "text"],
+                              "type": "object"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "reviewed_by_account_id": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "revocation_note": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "text": { "type": "string" },
+                                "untrusted": { "const": true, "type": "boolean" }
+                              },
+                              "readOnly": true,
+                              "required": ["untrusted", "text"],
+                              "type": "object"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "revoked_at": {
+                          "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }]
+                        },
+                        "revoked_by_account_id": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "risk_owner_account_id": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "rule_id": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "severity": {
+                          "enum": ["info", "low", "medium", "high", "critical"],
+                          "type": "string"
+                        },
+                        "state": {
+                          "enum": [
+                            "pending",
+                            "approved",
+                            "declined",
+                            "revoked",
+                            "expired",
+                            "superseded"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "finding_id",
+                        "state",
+                        "initial_status",
+                        "severity",
+                        "reason",
+                        "days",
+                        "requested_at",
+                        "requested_by_account_id",
+                        "rule_id",
+                        "reviewed_by_account_id",
+                        "decided_at",
+                        "review_note",
+                        "expires_at",
+                        "compensating_controls",
+                        "risk_owner_account_id",
+                        "revoked_by_account_id",
+                        "revoked_at",
+                        "revocation_note",
+                        "renewed_from_id"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["result"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful capability execution wrapped in a result envelope."
+          },
+          "400": { "$ref": "#/components/responses/InvalidInput" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        },
+        "security": [{ "SessionCookie": [] }],
+        "summary": "Revoke an active risk exception",
+        "tags": ["workflow"],
+        "x-panoptes-capability": {
+          "account_only": true,
+          "mcp": false,
+          "mcp_name": null,
+          "name": "workflow.exceptions_revoke",
+          "roles": ["admin"],
+          "scope": "admin",
+          "service_token_allowed": false,
           "write": true
         }
       }
@@ -57886,7 +59065,7 @@
           "methods": ["initialize", "tools/list", "tools/call"],
           "protocol_version": "2025-11-25",
           "stateless": true,
-          "tool_count": 169,
+          "tool_count": 170,
           "transport": "streamable-http"
         }
       }

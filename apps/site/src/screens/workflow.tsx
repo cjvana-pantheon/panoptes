@@ -164,7 +164,7 @@ const exportPage = pageOf(ticket).extend({
 });
 const routes = {
   queue: 'Queue',
-  exceptions: 'Exceptions',
+  exceptions: 'Risk exceptions',
   rules: 'Workflow rules',
   deadlines: 'Deadlines',
 };

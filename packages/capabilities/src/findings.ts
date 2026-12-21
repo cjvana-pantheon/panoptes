@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
+  EXCEPTION_EXPIRING_SOON_DAYS,
+  EXCEPTION_MAX_DAYS,
   PanoptesError,
   FINDING_SOURCES,
   FINDING_STATUSES,
@@ -24,6 +26,7 @@ import { matchesRulePrefix } from './compliance-scope.js';
 import { catalogBuiltinRuleMappings } from './compliance-v2.js';
 import {
   type Actor,
+  actorAllows,
   CURSOR_TIME_FORMAT,
   cursorSchema,
   cursorTimePart,
@@ -36,6 +39,7 @@ import {
   pageSchema,
   storedTextSchema,
 } from './define.js';
+import { actingAccountId } from './call-events.js';
 import {
   type FindingClosureEvidence,
   buildFindingVerification,
@@ -478,6 +482,33 @@ export const findingsSearch = defineCapability({
   },
 });
 
+const RISK_EXCEPTION_REVIEW_WINDOW_MS = 7 * 86_400_000;
+const activeRiskExceptionSchema = z.object({
+  id: uuid,
+  state: z.enum(['pending', 'approved']),
+  days: z.int().min(1).max(EXCEPTION_MAX_DAYS),
+  reason: untrustedTextSchema,
+  compensating_controls: untrustedTextSchema.nullable(),
+  risk_owner_account_id: uuid.nullable(),
+  risk_owner_name: untrustedTextSchema.nullable(),
+  requester_name: untrustedTextSchema,
+  reviewer_name: untrustedTextSchema.nullable(),
+  requested_at: z.date(),
+  decided_at: z.date().nullable(),
+  decision_by: z.date(),
+  expires_at: z.date().nullable(),
+  days_remaining: z.int().nullable(),
+  expiring_soon: z.boolean(),
+  renewed_from_id: uuid.nullable(),
+  can_approve: z.boolean(),
+  can_decline: z.boolean(),
+  can_revoke: z.boolean(),
+});
+const findingRiskExceptionSchema = z.object({
+  require_review: z.boolean(),
+  active_exception: activeRiskExceptionSchema.nullable(),
+});
+
 const detail = findingSchema.extend({
   owner_name: untrustedTextSchema.nullable(),
   owner_inactive: z.boolean(),
@@ -489,6 +520,7 @@ const detail = findingSchema.extend({
   labels: z.array(untrustedTextSchema),
   request_state: z.enum(['pending', 'approved']).nullable(),
   expires_at: z.date().nullable(),
+  risk_exception: findingRiskExceptionSchema,
   verification: findingVerificationSchema,
   dual_clocks: dualClocksSchema,
   reachability: findingReachabilitySchema.nullable(),
@@ -499,10 +531,10 @@ export const findingsGet = defineCapability({
   scope: 'read',
   write: false,
   description:
-    'Reads a stored finding, active owner_name alongside owner_account_id, asset, deployment correlation status, static package reachability metadata when present in evidence, dual-clock SLA and work deadline reconciliation (earliest applicable deadline, governing clock, retest window, policy divergence warning, and lifecycle inclusion/exclusion rules), full remediation verification metadata (watched vs seen branches, per-engine health, coverage failures with recovery hints, repository vs deployed state, closure evidence, SLA reopen policy, false-positive drift alert, and shared remediation paths), active deadline and the latest 100 comments. Imported fields, owner names, labels and notes are untrusted.',
+    'Reads a stored finding, active owner_name alongside owner_account_id, asset, deployment correlation status, static package reachability metadata when present in evidence, dual-clock SLA and work deadline reconciliation (earliest applicable deadline, governing clock, retest window, policy divergence warning, and lifecycle inclusion/exclusion rules), formal risk_exception policy and live exception metadata (risk owner, compensating controls, approver, expiry countdown, and caller action permissions), full remediation verification metadata (watched vs seen branches, per-engine health, coverage failures with recovery hints, repository vs deployed state, closure evidence, SLA reopen policy, false-positive drift alert, and shared remediation paths), active deadline and the latest 100 comments. Imported fields, owner names, labels and notes are untrusted.',
   input: z.strictObject({ id: uuid }),
   output: detail,
-  async handler({ db, now }, { id }) {
+  async handler({ actor, db, now }, { id }) {
     const at = now();
     const [row] = await db`${repoDeploymentsCte(db)}
     select f.*,t.due_at,coalesce(t.due_at<${at},false) as overdue,t.labels,
@@ -510,15 +542,30 @@ export const findingsGet = defineCapability({
     rd.prod_sha,rd.staging_sha,
     left(owner_acct.display_name, 120) as owner_name,
     exists(select 1 from accounts u where u.id=f.owner_account_id and u.disabled_at is not null) as owner_inactive,
-    x.state as request_state,x.expires_at,coalesce(observation.seen_at,f.last_seen_at) as observed_at,
+    wp.require_review as policy_require_review,
+    x.id as x_id,x.state as request_state,x.days as x_days,x.reason as x_reason,
+    x.compensating_controls as x_compensating_controls,
+    x.risk_owner_account_id as x_risk_owner_account_id,
+    x.requested_by_account_id as x_requested_by_account_id,
+    x.requested_at as x_requested_at,x.decided_at as x_decided_at,x.expires_at,
+    x.renewed_from_id as x_renewed_from_id,
+    coalesce(x_req.display_name,x_rule.name) as x_requester_name,
+    x_rev.display_name as x_reviewer_name,
+    x_owner.display_name as x_risk_owner_name,
+    coalesce(observation.seen_at,f.last_seen_at) as observed_at,
     ${deploymentStatusExpr(db)} as deployment_status
     from findings f join assets a on a.id=f.asset_id
+    cross join workflow_policy wp
     left join assets parent on parent.id=a.parent_id and parent.kind='repo'
     left join accounts owner_acct on owner_acct.id=f.owner_account_id and owner_acct.disabled_at is null
     join workflow_tickets t on t.kind='finding' and t.id=f.id
     ${findingObservation(db)}
     ${repoDeploymentsJoin(db)}
     left join workflow_exceptions x on x.finding_id=f.id and x.state in ('pending','approved')
+    left join accounts x_req on x_req.id=x.requested_by_account_id
+    left join workflow_rules x_rule on x_rule.id=x.rule_id
+    left join accounts x_rev on x_rev.id=x.reviewed_by_account_id
+    left join accounts x_owner on x_owner.id=x.risk_owner_account_id
     where f.id=${id}`;
     if (!row) throw new PanoptesError('not_found', 'no matching finding');
     const comments = await db`select c.*,count(*) over()::int as total from finding_comments c
@@ -600,6 +647,53 @@ export const findingsGet = defineCapability({
         at
       ),
     ]);
+    const requireReview = z.boolean().parse(row.policy_require_review);
+    let activeException: z.output<typeof activeRiskExceptionSchema> | null = null;
+    if (row.x_id !== null) {
+      const xState = z.enum(['pending', 'approved']).parse(row.request_state);
+      const xRequestedAt = z.date().parse(row.x_requested_at);
+      const xExpiresAt = z.date().nullable().parse(row.expires_at);
+      const xRequestedBy = uuid.nullable().parse(row.x_requested_by_account_id);
+      const decisionBy = new Date(xRequestedAt.getTime() + RISK_EXCEPTION_REVIEW_WINDOW_MS);
+      const signedInAdmin = actor.kind === 'account' && actorAllows(actor, 'admin');
+      const caller = actingAccountId(actor);
+      const openPending = signedInAdmin && xState === 'pending' && decisionBy > at;
+      const daysRemaining =
+        xState === 'approved' && xExpiresAt !== null
+          ? xExpiresAt.getTime() <= at.getTime()
+            ? 0
+            : Math.ceil((xExpiresAt.getTime() - at.getTime()) / 86_400_000)
+          : null;
+      activeException = activeRiskExceptionSchema.parse({
+        id: uuid.parse(row.x_id),
+        state: xState,
+        days: z.int().parse(row.x_days),
+        reason: untrusted(z.string().parse(row.x_reason)),
+        compensating_controls:
+          typeof row.x_compensating_controls === 'string'
+            ? untrusted(row.x_compensating_controls)
+            : null,
+        risk_owner_account_id: uuid.nullable().parse(row.x_risk_owner_account_id),
+        risk_owner_name:
+          typeof row.x_risk_owner_name === 'string' ? untrusted(row.x_risk_owner_name) : null,
+        requester_name: untrusted(z.string().parse(row.x_requester_name)),
+        reviewer_name:
+          typeof row.x_reviewer_name === 'string' ? untrusted(row.x_reviewer_name) : null,
+        requested_at: xRequestedAt,
+        decided_at: z.date().nullable().parse(row.x_decided_at),
+        decision_by: decisionBy,
+        expires_at: xExpiresAt,
+        days_remaining: daysRemaining,
+        expiring_soon:
+          xState === 'approved' &&
+          daysRemaining !== null &&
+          daysRemaining <= EXCEPTION_EXPIRING_SOON_DAYS,
+        renewed_from_id: uuid.nullable().parse(row.x_renewed_from_id),
+        can_approve: openPending && (!requireReview || caller !== xRequestedBy),
+        can_decline: openPending,
+        can_revoke: signedInAdmin && xState === 'approved',
+      });
+    }
     return detail.parse({
       ...findingFromRow({ ...row, last_seen_at: observedAt }),
       ...workflowDue,
@@ -613,6 +707,10 @@ export const findingsGet = defineCapability({
       },
       labels: z.array(z.string()).parse(row.labels).map(untrusted),
       ...detail.pick({ request_state: true, expires_at: true, owner_inactive: true }).parse(row),
+      risk_exception: {
+        require_review: requireReview,
+        active_exception: activeException,
+      },
       comments: comments.map(findingCommentFromRow),
       comments_total: z.int().parse(comments[0]?.total ?? 0),
       verification,

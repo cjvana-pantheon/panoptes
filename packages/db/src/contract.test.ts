@@ -2827,6 +2827,176 @@ describe('database contract', () => {
       });
     }));
 
+  it('upgrades to 0078_formal_risk_exceptions atomically with critical bounds, revocation checks, lineage, and least-privilege grants', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        const step = '0078_formal_risk_exceptions.sql';
+        for (const name of await readdir(MIGRATIONS_DIR)) {
+          if (name.endsWith('.sql') && name < '0078_')
+            await writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+        }
+        await migrate(owner, dir);
+
+        const [admin] = await owner<{ id: string }[]>`
+          insert into accounts(role, email, display_name)
+          values ('admin', 'risk-admin@example.test', 'Risk Admin') returning id`;
+        const [asset] = await owner<{ id: string }[]>`
+          insert into assets(kind, key, name)
+          values ('repo', 'repo:acme/risk-exc', 'acme/risk-exc') returning id`;
+        const [highFinding] = await owner<{ id: string }[]>`
+          insert into findings(asset_id, fingerprint, source, rule_id, severity, title)
+          values (${asset!.id}, 'fp-high-0078', 'scanner', 'rule.high', 'high', 'High finding')
+          returning id`;
+        const [critFinding] = await owner<{ id: string }[]>`
+          insert into findings(asset_id, fingerprint, source, rule_id, severity, title)
+          values (${asset!.id}, 'fp-crit-0078', 'scanner', 'rule.crit', 'critical', 'Critical finding')
+          returning id`;
+        const [rule] = await owner<{ id: string }[]>`
+          insert into workflow_rules(name, kind, filters, actions)
+          values ('Auto rule', 'finding', '{"repo":"acme/risk-exc"}'::jsonb, '{"label":"watch"}'::jsonb)
+          returning id`;
+
+        const preAt = new Date('2026-12-10T00:00:00.000Z');
+        const [preException] = await owner<{ id: string }[]>`
+          insert into workflow_exceptions
+            (finding_id, initial_status, severity, reason, days, requested_at, requested_by_account_id)
+          values
+            (${highFinding!.id}, 'open', 'high', 'Pre-0078 pending exception', 30, ${preAt}, ${admin!.id})
+          returning id`;
+
+        // Pre-0078 rejects critical severity and revoked state.
+        await expect(
+          owner`
+            insert into workflow_exceptions
+              (finding_id, initial_status, severity, reason, days, requested_at, requested_by_account_id)
+            values
+              (${critFinding!.id}, 'open', 'critical', 'Critical pre-0078', 14, ${preAt}, ${admin!.id})`
+        ).rejects.toMatchObject({ code: '23514' });
+
+        // Atomic rollback test.
+        await writeFile(join(dir, step), await readFile(join(MIGRATIONS_DIR, step)));
+        const bad = join(dir, '0079_rollback_test.sql');
+        await writeFile(bad, 'select 1/0;');
+        await expect(migrate(owner, dir)).rejects.toThrow('Failed to apply 0079_rollback_test.sql');
+        expect(
+          await owner`
+            select column_name from information_schema.columns
+            where table_schema = 'public' and table_name = 'workflow_exceptions'
+              and column_name in ('compensating_controls', 'risk_owner_account_id', 'revoked_by_account_id', 'revoked_at', 'revocation_note', 'renewed_from_id')`
+        ).toHaveLength(0);
+        await rm(bad);
+
+        expect(await migrate(owner, dir)).toEqual([step]);
+        expect(await migrate(owner, dir)).toEqual([]);
+
+        // Existing pre-0078 row preserves safe null defaults.
+        expect(
+          await owner`
+            select compensating_controls, risk_owner_account_id, revoked_by_account_id,
+                   revoked_at, revocation_note, renewed_from_id
+            from workflow_exceptions where id = ${preException!.id}`
+        ).toEqual([
+          {
+            compensating_controls: null,
+            risk_owner_account_id: null,
+            revoked_by_account_id: null,
+            revoked_at: null,
+            revocation_note: null,
+            renewed_from_id: null,
+          },
+        ]);
+
+        // DB CHECK constraints strictly reject:
+        // 1. rule-created critical exceptions
+        // 2. critical exceptions > 30 days
+        // 3. critical exceptions without compensating controls (null or blank)
+        // 4. revoked exceptions missing revoked_by_account_id / revoked_at / revocation_note
+        // 5. self-referential renewed_from_id
+        for (const badWrite of [
+          owner`
+            insert into workflow_exceptions
+              (finding_id, initial_status, severity, reason, days, requested_at, rule_id, compensating_controls)
+            values
+              (${critFinding!.id}, 'open', 'critical', 'Rule critical', 14, ${preAt}, ${rule!.id}, 'WAF rule')`,
+          owner`
+            insert into workflow_exceptions
+              (finding_id, initial_status, severity, reason, days, requested_at, requested_by_account_id, compensating_controls)
+            values
+              (${critFinding!.id}, 'open', 'critical', 'Too long critical', 31, ${preAt}, ${admin!.id}, 'WAF rule')`,
+          owner`
+            insert into workflow_exceptions
+              (finding_id, initial_status, severity, reason, days, requested_at, requested_by_account_id, compensating_controls)
+            values
+              (${critFinding!.id}, 'open', 'critical', 'Missing controls', 14, ${preAt}, ${admin!.id}, null)`,
+          owner`
+            insert into workflow_exceptions
+              (finding_id, initial_status, severity, reason, days, requested_at, requested_by_account_id, compensating_controls)
+            values
+              (${critFinding!.id}, 'open', 'critical', 'Blank controls', 14, ${preAt}, ${admin!.id}, '   ')`,
+          owner`
+            update workflow_exceptions
+            set state = 'revoked', revoked_by_account_id = ${admin!.id}, revoked_at = ${preAt}, revocation_note = null
+            where id = ${preException!.id}`,
+          owner`
+            update workflow_exceptions
+            set renewed_from_id = id
+            where id = ${preException!.id}`,
+        ]) {
+          await expect(badWrite).rejects.toMatchObject({ code: '23514' });
+        }
+
+        // Valid critical exception (human requester, <= 30d, compensating controls) and revocation succeed.
+        const [critExc] = await owner<{ id: string }[]>`
+          insert into workflow_exceptions
+            (finding_id, state, initial_status, severity, reason, days, requested_at,
+             requested_by_account_id, reviewed_by_account_id, decided_at, review_note,
+             expires_at, compensating_controls, risk_owner_account_id)
+          values
+            (${critFinding!.id}, 'approved', 'open', 'critical', 'Freeze window', 30, ${preAt},
+             ${admin!.id}, ${admin!.id}, ${preAt}, 'Approved with WAF',
+             ${new Date(preAt.getTime() + 30 * 86_400_000)}, 'WAF virtual patch enforced', ${admin!.id})
+          returning id`;
+        expect(critExc?.id).toBeTruthy();
+
+        await owner`
+          update workflow_exceptions
+          set state = 'revoked',
+              revoked_by_account_id = ${admin!.id},
+              revoked_at = ${new Date(preAt.getTime() + 86_400_000)},
+              revocation_note = 'Patch deployed early'
+          where id = ${critExc!.id}`;
+
+        // Least-privilege grants preserved for panoptes_app and panoptes_scanner.
+        expect(
+          await owner`
+            select
+              has_table_privilege('panoptes_app', 'public.workflow_exceptions', 'SELECT') as app_sel,
+              has_table_privilege('panoptes_app', 'public.workflow_exceptions', 'INSERT') as app_ins,
+              has_table_privilege('panoptes_app', 'public.workflow_exceptions', 'UPDATE') as app_upd,
+              has_table_privilege('panoptes_app', 'public.workflow_exceptions', 'DELETE') as app_del,
+              has_table_privilege('panoptes_app', 'public.workflow_exceptions', 'TRUNCATE') as app_trunc,
+              has_table_privilege('panoptes_scanner', 'public.workflow_exceptions', 'SELECT') as sc_sel,
+              has_table_privilege('panoptes_scanner', 'public.workflow_exceptions', 'INSERT') as sc_ins,
+              has_table_privilege('panoptes_scanner', 'public.workflow_exceptions', 'UPDATE') as sc_upd,
+              has_table_privilege('panoptes_scanner', 'public.workflow_exceptions', 'DELETE') as sc_del,
+              has_table_privilege('panoptes_scanner', 'public.workflow_exceptions', 'TRUNCATE') as sc_trunc`
+        ).toEqual([
+          {
+            app_sel: true,
+            app_ins: true,
+            app_upd: true,
+            app_del: false,
+            app_trunc: false,
+            sc_sel: true,
+            sc_ins: false,
+            sc_upd: true,
+            sc_del: false,
+            sc_trunc: false,
+          },
+        ]);
+      });
+    }));
+
   it('removes a failed isolated database and preserves the original callback error', async () => {
     let name = '';
     await expect(

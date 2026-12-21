@@ -7,6 +7,7 @@ import type { Actor } from './define.js';
 import { findingsCapabilities } from './findings.js';
 import { refinedCapabilities } from './refined.js';
 import { invokeWith } from './invoke.js';
+import { mcpTools } from './index.js';
 import { processWorkflow, workflowCapabilities } from './workflow.js';
 import { NOW, SYSTEM, ctxFor, expectCode, insertAccount, tokenActor } from './test-support.js';
 
@@ -994,6 +995,530 @@ it('surfaces asset/revision context on all finding tickets, preserves distinct C
         reference: 'CAB-2026-88',
         evidence: 'WAF rule and isolated VLAN confirmed.',
         reviewer_note: 'Review again in 30 days.',
+      },
+    });
+  }));
+
+it('enforces single-admin formal risk acceptance, critical 30d + compensating controls, two-person review, and automatic expiry with inbox notifications', () =>
+  withRuntimeTestDb(async (db) => {
+    const { call, admin, member, finding } = await fixture(db);
+    const secondAdmin: Actor = {
+      kind: 'account',
+      id: await insertAccount(db, { role: 'admin' }),
+      scopes: ['admin'],
+    };
+
+    // Human-approval exception write operations are strictly excluded from MCP.
+    expect(mcpTools.has('workflow_exceptions_accept')).toBe(false);
+    expect(mcpTools.has('workflow_exceptions_decide')).toBe(false);
+    expect(mcpTools.has('workflow_exceptions_revoke')).toBe(false);
+
+    const critFinding = objectId.parse(
+      await call('findings.file', {
+        ...initial,
+        anchor: 'crit-formal',
+        severity: 'critical',
+        title: 'Critical TLS downgrade on staging gateway',
+      })
+    ).id;
+    await call('findings.triage', {
+      id: critFinding,
+      status: 'triaged',
+      reason: 'Confirmed staging exposure',
+    });
+
+    // Critical exception bounds: > 30d or missing compensating controls rejected.
+    await expectCode(
+      call('workflow.exceptions_accept', {
+        finding_id: critFinding,
+        days: 31,
+        reason: 'Waiting for maintenance window',
+        compensating_controls: 'mTLS ingress allowlist',
+      }),
+      'invalid_input'
+    );
+    await expectCode(
+      call('workflow.exceptions_accept', {
+        finding_id: critFinding,
+        days: 14,
+        reason: 'Waiting for maintenance window',
+      }),
+      'invalid_input'
+    );
+    await expectCode(
+      call('workflow.exceptions_accept', {
+        finding_id: critFinding,
+        days: 14,
+        reason: 'Waiting for maintenance window',
+        compensating_controls: 'mTLS ingress allowlist',
+        expected_severity: 'high',
+      }),
+      'conflict'
+    );
+
+    // Non-admin, SYSTEM, and API tokens are strictly forbidden from direct acceptance.
+    for (const actor of [member, SYSTEM, tokenActor(randomUUID(), ['admin'])]) {
+      await expectCode(
+        call(
+          'workflow.exceptions_accept',
+          {
+            finding_id: critFinding,
+            days: 14,
+            reason: 'Unauthorized direct accept',
+            compensating_controls: 'WAF rule',
+          },
+          actor
+        ),
+        'forbidden'
+      );
+    }
+
+    // Single-admin formal risk acceptance on critical finding (<= 30d + compensating controls + risk owner).
+    const accepted = z
+      .object({
+        id: z.guid(),
+        state: z.literal('approved'),
+        days: z.literal(14),
+        risk_owner_account_id: z.guid(),
+        compensating_controls: z.object({ untrusted: z.literal(true), text: z.string() }),
+        expires_at: z.date(),
+      })
+      .parse(
+        await call('workflow.exceptions_accept', {
+          finding_id: critFinding,
+          days: 14,
+          reason: 'Deferred until scheduled Q4 gateway cutover',
+          compensating_controls: 'Restricted to private VPC with mTLS ingress allowlist',
+          risk_owner_account_id: member.id,
+          expected_severity: 'critical',
+        })
+      );
+    expect(accepted.risk_owner_account_id).toBe(member.id);
+    expect(accepted.expires_at).toEqual(day(14));
+
+    // findings.get exposes rich risk_exception metadata alongside backwards-compatible fields.
+    expect(await call('findings.get', { id: critFinding }, admin, day(10))).toMatchObject({
+      status: 'accepted_risk',
+      request_state: 'approved',
+      expires_at: day(14),
+      risk_exception: {
+        require_review: false,
+        active_exception: {
+          id: accepted.id,
+          state: 'approved',
+          days: 14,
+          compensating_controls: {
+            untrusted: true,
+            text: 'Restricted to private VPC with mTLS ingress allowlist',
+          },
+          risk_owner_account_id: member.id,
+          days_remaining: 4,
+          expiring_soon: true,
+          can_approve: false,
+          can_decline: false,
+          can_revoke: true,
+        },
+      },
+    });
+    expect(
+      await db`select capability from audit_log where capability = 'workflow.exception.accepted'`
+    ).toHaveLength(1);
+
+    // Automatic expiry via processWorkflow restores initial_status ('triaged'), sets reopened_at,
+    // adds comment, writes workflow.expire audit row, and emits a deduplicated inbox notification.
+    await processWorkflow(db, day(14));
+    expect(await call('findings.get', { id: critFinding }, admin, day(14))).toMatchObject({
+      status: 'triaged',
+      request_state: null,
+      expires_at: null,
+      resolved_at: null,
+      reopened_at: day(14),
+      risk_exception: {
+        require_review: false,
+        active_exception: null,
+      },
+    });
+    expect(await db`select state from workflow_exceptions where id = ${accepted.id}`).toEqual([
+      { state: 'expired' },
+    ]);
+    const notices = await db<
+      {
+        id: string;
+        kind: string;
+        subject: string;
+        subject_id: string;
+        event_key: string;
+        severity: string;
+      }[]
+    >`
+      select id, kind, subject, subject_id, event_key, severity
+      from inbox_notices
+      where kind = 'workflow' and event_key = ${accepted.id}`;
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatchObject({
+      kind: 'workflow',
+      subject: 'finding',
+      subject_id: critFinding,
+      event_key: accepted.id,
+      severity: 'critical',
+    });
+    // All active accounts (admin, member/risk owner, secondAdmin) received an inbox recipient entry.
+    expect(
+      await db`select account_id from inbox_recipients where notice_id = ${notices[0]!.id}`
+    ).toHaveLength(3);
+    // Re-running processWorkflow is completely idempotent (no duplicate notice or audit row).
+    await processWorkflow(db, day(15));
+    expect(
+      await db`select id from inbox_notices where kind = 'workflow' and event_key = ${accepted.id}`
+    ).toHaveLength(1);
+    expect(
+      await db`select id from audit_log where capability = 'workflow.expire' and args->>'request_id' = ${accepted.id}`
+    ).toHaveLength(1);
+
+    // Enable two-person review: direct acceptance is now strictly forbidden.
+    const currentPolicy = defaults.parse(await call('workflow.due_get'));
+    await call('workflow.due_set', { ...currentPolicy, require_review: true });
+    await expectCode(
+      call('workflow.exceptions_accept', {
+        finding_id: finding,
+        days: 10,
+        reason: 'Attempt direct accept under two-person policy',
+      }),
+      'forbidden'
+    );
+
+    // Critical request via workflow.exceptions_request requires compensating controls & <= 30d,
+    // forbids self-approval under require_review=true, succeeds with second admin, and expires cleanly.
+    await expectCode(
+      call('workflow.exceptions_request', {
+        finding_id: critFinding,
+        days: 31,
+        reason: 'Too long critical request',
+        compensating_controls: 'WAF rule',
+      }),
+      'invalid_input'
+    );
+    const critReq = objectId.parse(
+      await call(
+        'workflow.exceptions_request',
+        {
+          finding_id: critFinding,
+          days: 10,
+          reason: 'Two-person critical exception',
+          compensating_controls: 'Network ACL and egress proxy restriction',
+          risk_owner_account_id: member.id,
+        },
+        admin,
+        day(16)
+      )
+    );
+    await expectCode(
+      call(
+        'workflow.exceptions_decide',
+        { id: critReq.id, decision: 'approve', note: 'Self-approve blocked' },
+        admin,
+        day(16)
+      ),
+      'forbidden'
+    );
+    await call(
+      'workflow.exceptions_decide',
+      { id: critReq.id, decision: 'approve', note: 'Independently verified ACL' },
+      secondAdmin,
+      day(16)
+    );
+    expect(await call('findings.get', { id: critFinding }, secondAdmin, day(16))).toMatchObject({
+      status: 'accepted_risk',
+      expires_at: day(26),
+    });
+    await processWorkflow(db, day(26));
+    expect(await call('findings.get', { id: critFinding }, secondAdmin, day(26))).toMatchObject({
+      status: 'triaged',
+      request_state: null,
+      reopened_at: day(26),
+    });
+    expect(
+      await db`select capability from audit_log where capability in ('workflow.exception.requested','workflow.exception.approved')`
+    ).toHaveLength(2);
+  }));
+
+it('supports early revocation preserving revoked state, linked renewals across single-admin and two-person policies, and register summaries/filters', () =>
+  withRuntimeTestDb(async (db) => {
+    const { call, admin, member, finding } = await fixture(db);
+    const secondAdmin: Actor = {
+      kind: 'account',
+      id: await insertAccount(db, { role: 'admin' }),
+      scopes: ['admin'],
+    };
+
+    await call('findings.triage', {
+      id: finding,
+      status: 'awaiting_promotion',
+      reason: 'Ready for staged rollout',
+    });
+
+    // Accept risk directly under default single-admin policy.
+    const first = objectId.parse(
+      await call(
+        'workflow.exceptions_accept',
+        {
+          finding_id: finding,
+          days: 20,
+          reason: 'Initial formal acceptance',
+          compensating_controls: 'Feature flag disabled in production',
+          risk_owner_account_id: member.id,
+        },
+        admin,
+        NOW
+      )
+    );
+
+    // Non-admin / token cannot revoke; blank note rejected.
+    for (const actor of [member, SYSTEM, tokenActor(randomUUID(), ['admin'])]) {
+      await expectCode(
+        call('workflow.exceptions_revoke', { id: first.id, note: 'Unauthorized' }, actor, day(2)),
+        'forbidden'
+      );
+    }
+    await expectCode(
+      call('workflow.exceptions_revoke', { id: first.id, note: '   ' }, admin, day(2)),
+      'invalid_input'
+    );
+
+    // Signed-in admin revokes early: state stays 'revoked' (NOT 'superseded'), finding restores to
+    // 'awaiting_promotion' with reopened_at populated, and comment + audit event are written.
+    const revoked = z
+      .object({
+        id: z.guid(),
+        state: z.literal('revoked'),
+        revoked_by_account_id: z.guid(),
+        revoked_at: z.date(),
+        revocation_note: z.object({ untrusted: z.literal(true), text: z.string() }),
+      })
+      .parse(
+        await call(
+          'workflow.exceptions_revoke',
+          { id: first.id, note: 'Compensating feature flag was re-enabled' },
+          admin,
+          day(2)
+        )
+      );
+    expect(revoked.revoked_by_account_id).toBe(admin.id);
+    expect(revoked.revoked_at).toEqual(day(2));
+    expect(revoked.revocation_note.text).toBe('Compensating feature flag was re-enabled');
+
+    expect(await call('findings.get', { id: finding }, admin, day(2))).toMatchObject({
+      status: 'awaiting_promotion',
+      request_state: null,
+      resolved_at: null,
+      suppressed_reason: null,
+      reopened_at: day(2),
+    });
+    expect(await db`select state from workflow_exceptions where id = ${first.id}`).toEqual([
+      { state: 'revoked' },
+    ]);
+    // Revoking again conflicts; worker expiry does not clobber 'revoked'.
+    await expectCode(
+      call('workflow.exceptions_revoke', { id: first.id, note: 'Already revoked' }, admin, day(3)),
+      'conflict'
+    );
+    await processWorkflow(db, day(25));
+    expect(await db`select state from workflow_exceptions where id = ${first.id}`).toEqual([
+      { state: 'revoked' },
+    ]);
+
+    // Accept again, then renew immediately under single-admin policy (verifies workflow_end_review
+    // does not double-supersede the renewed row and renewed_from_id links cleanly).
+    const second = objectId.parse(
+      await call(
+        'workflow.exceptions_accept',
+        {
+          finding_id: finding,
+          days: 10,
+          reason: 'Second acceptance window',
+          compensating_controls: 'Rate limiter active',
+        },
+        admin,
+        day(3)
+      )
+    );
+    // API token / non-admin cannot use approve_immediately on renew.
+    await expectCode(
+      call(
+        'workflow.exceptions_renew',
+        {
+          id: second.id,
+          days: 15,
+          reason: 'Token immediate renew attempt',
+          approve_immediately: true,
+        },
+        tokenActor(randomUUID(), ['admin']),
+        day(8)
+      ),
+      'forbidden'
+    );
+    await expectCode(
+      call(
+        'workflow.exceptions_renew',
+        {
+          id: second.id,
+          days: 15,
+          reason: 'Member immediate renew attempt',
+          approve_immediately: true,
+        },
+        member,
+        day(8)
+      ),
+      'forbidden'
+    );
+
+    const renewed = z
+      .object({
+        id: z.guid(),
+        state: z.literal('approved'),
+        renewed_from_id: z.guid(),
+        expires_at: z.date(),
+      })
+      .parse(
+        await call(
+          'workflow.exceptions_renew',
+          {
+            id: second.id,
+            days: 12,
+            reason: 'Extended rollout window after staging soak',
+            compensating_controls: 'Rate limiter + IP allowlist active',
+            risk_owner_account_id: member.id,
+            approve_immediately: true,
+          },
+          admin,
+          day(8)
+        )
+      );
+    expect(renewed.renewed_from_id).toBe(second.id);
+    expect(renewed.expires_at).toEqual(day(20));
+    expect(await db`select state from workflow_exceptions where id = ${second.id}`).toEqual([
+      { state: 'superseded' },
+    ]);
+    expect(await call('findings.get', { id: finding }, admin, day(15))).toMatchObject({
+      status: 'accepted_risk',
+      request_state: 'approved',
+      expires_at: day(20),
+      risk_exception: {
+        active_exception: {
+          id: renewed.id,
+          renewed_from_id: second.id,
+          days_remaining: 5,
+          expiring_soon: true,
+        },
+      },
+    });
+
+    // Check workflow.exceptions_list summary counts and expiring_within_days filter at day(15) (5d left).
+    const registerAt15 = z
+      .object({
+        items: z.array(
+          z.object({
+            id: z.guid(),
+            days_remaining: z.int().nullable(),
+            expiring_soon: z.boolean(),
+            can_revoke: z.boolean(),
+            renewed_from_id: z.guid().nullable(),
+          })
+        ),
+        summary: z.object({
+          pending: z.int(),
+          approved: z.int(),
+          expiring_soon: z.int(),
+          expiring_within_14d: z.int(),
+          revoked: z.int(),
+          expired: z.int(),
+          declined: z.int(),
+          superseded: z.int(),
+        }),
+      })
+      .parse(await call('workflow.exceptions_list', { expiring_within_days: 7 }, admin, day(15)));
+    expect(registerAt15.items).toHaveLength(1);
+    expect(registerAt15.items[0]).toMatchObject({
+      id: renewed.id,
+      days_remaining: 5,
+      expiring_soon: true,
+      can_revoke: true,
+      renewed_from_id: second.id,
+    });
+    expect(registerAt15.summary).toEqual({
+      pending: 0,
+      approved: 1,
+      expiring_soon: 1,
+      expiring_within_14d: 1,
+      revoked: 1,
+      expired: 0,
+      declined: 0,
+      superseded: 1,
+    });
+
+    // Renewed exception expires automatically via processWorkflow and restores initial_status!
+    await processWorkflow(db, day(20));
+    expect(await call('findings.get', { id: finding }, admin, day(20))).toMatchObject({
+      status: 'awaiting_promotion',
+      request_state: null,
+      reopened_at: day(20),
+    });
+    expect(await db`select state from workflow_exceptions where id = ${renewed.id}`).toEqual([
+      { state: 'expired' },
+    ]);
+
+    // Turn on two-person review and renew the expired exception: immediate approval is forbidden,
+    // pending renewal links renewed_from_id, and second admin approves cleanly!
+    const policy = defaults.parse(await call('workflow.due_get'));
+    await call('workflow.due_set', { ...policy, require_review: true });
+    await expectCode(
+      call(
+        'workflow.exceptions_renew',
+        {
+          id: renewed.id,
+          days: 7,
+          reason: 'Attempt immediate renew under two-person policy',
+          approve_immediately: true,
+        },
+        admin,
+        day(21)
+      ),
+      'forbidden'
+    );
+    const pendingRenewal = z
+      .object({
+        id: z.guid(),
+        state: z.literal('pending'),
+        renewed_from_id: z.guid(),
+      })
+      .parse(
+        await call(
+          'workflow.exceptions_renew',
+          {
+            id: renewed.id,
+            days: 7,
+            reason: 'Needs one more week after dependency release',
+          },
+          admin,
+          day(21)
+        )
+      );
+    expect(pendingRenewal.renewed_from_id).toBe(renewed.id);
+    await call(
+      'workflow.exceptions_decide',
+      { id: pendingRenewal.id, decision: 'approve', note: 'Approved final 7-day extension' },
+      secondAdmin,
+      day(21)
+    );
+    expect(await call('findings.get', { id: finding }, secondAdmin, day(21))).toMatchObject({
+      status: 'accepted_risk',
+      expires_at: day(28),
+      risk_exception: {
+        require_review: true,
+        active_exception: {
+          id: pendingRenewal.id,
+          renewed_from_id: renewed.id,
+        },
       },
     });
   }));

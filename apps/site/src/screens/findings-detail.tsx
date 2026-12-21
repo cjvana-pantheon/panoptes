@@ -30,7 +30,19 @@ import {
   remediationBriefRunSchema,
 } from './remediation-brief-api.js';
 import { navigate } from '../navigation.js';
-import { Button, Field, INPUT, Link, Mark, Text, useApp } from '../ui.js';
+import { Button, Dialog, Field, INPUT, Link, Mark, Text, useApp } from '../ui.js';
+import {
+  activeOwnersSchema,
+  canDirectAcceptRisk,
+  defaultExceptionDaysForSeverity,
+  exceptionDurationHint,
+  exceptionOptionLabel,
+  exceptionStateTone,
+  findingRiskExceptionSchema,
+  maxExceptionDaysForSeverity,
+  requiresCompensatingControls,
+  validateRiskExceptionInput,
+} from './risk-exceptions-model.js';
 import {
   Days,
   Deadline,
@@ -225,6 +237,7 @@ const record = z.object({
   location: outside.nullable(),
   request_state: z.enum(['pending', 'approved']).nullable(),
   expires_at: z.string().nullable(),
+  risk_exception: findingRiskExceptionSchema.optional(),
   comments_total: z.int(),
   comments: z.array(
     z.object({ id: z.guid(), body: outside, author_kind: z.string(), created_at: z.string() })
@@ -638,14 +651,39 @@ function Decide({ item, saved }: { item: Item; saved: () => void }): ReactNode {
   const { api, account } = useApp();
   const write = useAction();
   const assignment = useAction();
+  const exceptionAction = useAction({ focusSuccess: true });
   const [status, setStatus] = useState('');
+  const [submitAsPending, setSubmitAsPending] = useState(false);
   const [problem, setProblem] = useState('');
-  const eligible =
-    ['open', 'triaged', 'awaiting_promotion'].includes(item.status) &&
-    item.severity !== 'critical' &&
-    !item.request_state;
+  const [controlsProblem, setControlsProblem] = useState('');
+  const [daysProblem, setDaysProblem] = useState('');
+  const [decisionModal, setDecisionModal] = useState<'approve' | 'decline' | null>(null);
+  const [revokeModal, setRevokeModal] = useState(false);
+  const [renewModal, setRenewModal] = useState(false);
+  const [dialogProblem, setDialogProblem] = useState('');
+  const [renewControlsProblem, setRenewControlsProblem] = useState('');
+  const [renewDaysProblem, setRenewDaysProblem] = useState('');
+  const [renewApproveNow, setRenewApproveNow] = useState(false);
+
+  const isActive = ['open', 'triaged', 'awaiting_promotion'].includes(item.status);
+  const eligible = isActive && !item.request_state;
+  const requireReview = item.risk_exception?.require_review ?? false;
+  const activeException = item.risk_exception?.active_exception ?? null;
+  const canDirectAccept = canDirectAcceptRisk({ role: account.role, requireReview });
   const pending = status === 'request';
+  const willAcceptDirectly = pending && canDirectAccept && !submitAsPending;
+  const maxDays = maxExceptionDaysForSeverity(item.severity);
+  const defaultDays = defaultExceptionDaysForSeverity(item.severity);
+  const controlsRequired = requiresCompensatingControls(item.severity);
   const mine = item.owner_account_id === account.id && !item.owner_inactive;
+
+  const ownersLoad = useLoad(
+    () => api.call('workflow.rules_list', {}, activeOwnersSchema),
+    'risk-owners-' + account.id,
+    { enabled: account.role === 'admin' && (pending || renewModal) }
+  );
+  const ownerOptions = ownersLoad.data?.owners ?? [];
+
   function assign(): void {
     assignment.run(async () => {
       await api.call(
@@ -661,34 +699,178 @@ function Decide({ item, saved }: { item: Item; saved: () => void }): ReactNode {
       return mine ? 'Owner cleared.' : 'Assigned to you.';
     });
   }
+
   function submit(e: FormEvent<HTMLFormElement>): void {
     const node = e.currentTarget;
     const fields = form(e);
     const reason = field(fields, 'reason');
+    if (pending) {
+      const checkResult = validateRiskExceptionInput({
+        severity: item.severity,
+        daysRaw: field(fields, 'days'),
+        reasonRaw: reason,
+        compensatingControlsRaw: field(fields, 'compensating_controls'),
+      });
+      if (!checkResult.ok) {
+        if (checkResult.field === 'days') {
+          setDaysProblem(checkResult.message);
+          node.querySelector<HTMLElement>('input[name="days"]')?.focus();
+        } else if (checkResult.field === 'compensating_controls') {
+          setControlsProblem(checkResult.message);
+          node.querySelector<HTMLElement>('textarea[name="compensating_controls"]')?.focus();
+        } else {
+          setProblem(checkResult.message);
+          node.querySelector<HTMLElement>('textarea[name="reason"]')?.focus();
+        }
+        return;
+      }
+      const selectedRiskOwner = field(fields, 'risk_owner_account_id') || undefined;
+      const direct = willAcceptDirectly;
+      write.run(async () => {
+        if (direct) {
+          await api.call(
+            'workflow.exceptions_accept',
+            {
+              finding_id: item.id,
+              days: checkResult.days,
+              reason: checkResult.reason,
+              ...(checkResult.compensatingControls
+                ? { compensating_controls: checkResult.compensatingControls }
+                : {}),
+              ...(selectedRiskOwner ? { risk_owner_account_id: selectedRiskOwner } : {}),
+              expected_severity: item.severity,
+            },
+            ack
+          );
+        } else {
+          await api.call(
+            'workflow.exceptions_request',
+            {
+              finding_id: item.id,
+              days: checkResult.days,
+              reason: checkResult.reason,
+              ...(checkResult.compensatingControls
+                ? { compensating_controls: checkResult.compensatingControls }
+                : {}),
+              ...(selectedRiskOwner ? { risk_owner_account_id: selectedRiskOwner } : {}),
+            },
+            ack
+          );
+        }
+        setStatus('');
+        setSubmitAsPending(false);
+        node.reset();
+        saved();
+        return direct
+          ? 'Risk exception approved and recorded.'
+          : 'Risk exception request sent for review.';
+      });
+      return;
+    }
     if (!reason || !status) {
       setProblem('Choose a status and enter a reason.');
-      e.currentTarget.querySelector('textarea')?.focus();
+      e.currentTarget.querySelector<HTMLElement>('textarea[name="reason"]')?.focus();
       return;
     }
     write.run(async () => {
-      if (pending)
-        await api.call(
-          'workflow.exceptions_request',
-          { finding_id: item.id, days: Number(field(fields, 'days')), reason },
-          ack
-        );
-      else
-        await api.call(
-          'findings.triage',
-          { id: item.id, status, reason, expected_severity: item.severity },
-          ack
-        );
+      await api.call(
+        'findings.triage',
+        { id: item.id, status, reason, expected_severity: item.severity },
+        ack
+      );
       setStatus('');
       node.reset();
       saved();
-      return pending ? 'Request sent for review.' : 'Status saved.';
+      return 'Status saved.';
     });
   }
+
+  function submitDecision(e: FormEvent<HTMLFormElement>): void {
+    const noteText = field(form(e), 'note');
+    if (!decisionModal || !activeException) return;
+    if (!noteText) {
+      setDialogProblem('Enter a decision note.');
+      e.currentTarget.querySelector('textarea')?.focus();
+      return;
+    }
+    const mode = decisionModal;
+    exceptionAction.run(async () => {
+      await api.call(
+        'workflow.exceptions_decide',
+        { id: activeException.id, decision: mode, note: noteText },
+        ack
+      );
+      setDecisionModal(null);
+      saved();
+      return mode === 'approve' ? 'Exception approved.' : 'Exception declined.';
+    });
+  }
+
+  function submitRevoke(e: FormEvent<HTMLFormElement>): void {
+    const noteText = field(form(e), 'note');
+    if (!activeException) return;
+    if (!noteText) {
+      setDialogProblem('Enter a revocation reason.');
+      e.currentTarget.querySelector('textarea')?.focus();
+      return;
+    }
+    exceptionAction.run(async () => {
+      await api.call('workflow.exceptions_revoke', { id: activeException.id, note: noteText }, ack);
+      setRevokeModal(false);
+      saved();
+      return 'Risk exception revoked. Finding returned to active queue.';
+    });
+  }
+
+  function submitRenew(e: FormEvent<HTMLFormElement>): void {
+    const node = e.currentTarget;
+    const fields = form(e);
+    if (!activeException) return;
+    const checkResult = validateRiskExceptionInput({
+      severity: item.severity,
+      daysRaw: field(fields, 'days'),
+      reasonRaw: field(fields, 'reason'),
+      compensatingControlsRaw: field(fields, 'compensating_controls'),
+    });
+    if (!checkResult.ok) {
+      if (checkResult.field === 'days') {
+        setRenewDaysProblem(checkResult.message);
+        node.querySelector<HTMLElement>('input[name="days"]')?.focus();
+      } else if (checkResult.field === 'compensating_controls') {
+        setRenewControlsProblem(checkResult.message);
+        node.querySelector<HTMLElement>('textarea[name="compensating_controls"]')?.focus();
+      } else {
+        setDialogProblem(checkResult.message);
+        node.querySelector<HTMLElement>('textarea[name="reason"]')?.focus();
+      }
+      return;
+    }
+    const selectedRiskOwner = field(fields, 'risk_owner_account_id') || undefined;
+    const immediate = canDirectAccept && renewApproveNow;
+    exceptionAction.run(async () => {
+      await api.call(
+        'workflow.exceptions_renew',
+        {
+          id: activeException.id,
+          days: checkResult.days,
+          reason: checkResult.reason,
+          ...(checkResult.compensatingControls
+            ? { compensating_controls: checkResult.compensatingControls }
+            : {}),
+          ...(selectedRiskOwner ? { risk_owner_account_id: selectedRiskOwner } : {}),
+          ...(immediate ? { approve_immediately: true } : {}),
+        },
+        ack
+      );
+      setRenewModal(false);
+      setRenewApproveNow(false);
+      saved();
+      return immediate
+        ? 'Risk exception renewed and approved.'
+        : 'Risk exception renewal submitted for review.';
+    });
+  }
+
   return (
     <aside className={card + ' finding-review self-start text-sm'}>
       <h2 className="font-semibold">Owner</h2>
@@ -721,12 +903,194 @@ function Decide({ item, saved }: { item: Item; saved: () => void }): ReactNode {
       ) : (
         assignment.feedback
       )}
+      {activeException?.state === 'pending' ? (
+        <section
+          aria-label="Pending risk exception"
+          className={column + ' ph-no-capture border-t border-line pt-4'}
+        >
+          <div className={bar + ' justify-between'}>
+            <h2 className="font-semibold">Pending risk exception</h2>
+            <StatusPill tone="warn">Pending review</StatusPill>
+          </div>
+          <p className={hint}>
+            <Text value={activeException.requester_name} /> requested {activeException.days}{' '}
+            {activeException.days === 1 ? 'day' : 'days'} on{' '}
+            {formatTime(activeException.requested_at)}. Review by{' '}
+            {formatTime(activeException.decision_by)}.
+          </p>
+          {activeException.risk_owner_name ? (
+            <p className="text-xs text-muted">
+              Risk owner:{' '}
+              <strong className="text-ink">
+                <Text value={activeException.risk_owner_name} />
+              </strong>
+            </p>
+          ) : null}
+          <div className="space-y-1">
+            <p className="text-xs font-medium text-muted">Business justification</p>
+            <p className="whitespace-pre-wrap">
+              <Text value={activeException.reason} />
+            </p>
+          </div>
+          {activeException.compensating_controls ? (
+            <div className="space-y-1 rounded-[var(--radius-control)] border border-line bg-sunken p-2.5">
+              <p className="text-xs font-medium text-muted">Compensating controls</p>
+              <p className="whitespace-pre-wrap">
+                <Text value={activeException.compensating_controls} />
+              </p>
+            </div>
+          ) : null}
+          {activeException.can_decline ? (
+            <div className={bar}>
+              {activeException.can_approve ? (
+                <Button
+                  variant="primary"
+                  onClick={() => {
+                    setDialogProblem('');
+                    exceptionAction.reset();
+                    setDecisionModal('approve');
+                  }}
+                >
+                  Approve
+                </Button>
+              ) : (
+                <span className={hint}>A different administrator must approve this request.</span>
+              )}
+              <Button
+                onClick={() => {
+                  setDialogProblem('');
+                  exceptionAction.reset();
+                  setDecisionModal('decline');
+                }}
+              >
+                Decline
+              </Button>
+            </div>
+          ) : null}
+          <div className={bar}>
+            <Button
+              variant="quiet"
+              onClick={() =>
+                navigate('/work', { state: { view: 'exceptions', finding_id: item.id } })
+              }
+            >
+              View in risk register
+            </Button>
+          </div>
+        </section>
+      ) : null}
+      {item.status === 'accepted_risk' || activeException?.state === 'approved' ? (
+        <section
+          aria-label="Active accepted risk"
+          className={column + ' ph-no-capture border-t border-line pt-4'}
+        >
+          <div className={bar + ' justify-between'}>
+            <h2 className="font-semibold">Active accepted risk</h2>
+            <StatusPill
+              tone={exceptionStateTone('approved', activeException?.days_remaining ?? null)}
+            >
+              {activeException?.expiring_soon && activeException.days_remaining !== null
+                ? `Expiring soon (${activeException.days_remaining}d)`
+                : activeException?.days_remaining !== null &&
+                    activeException?.days_remaining !== undefined
+                  ? `${activeException.days_remaining}d remaining`
+                  : 'Accepted risk'}
+            </StatusPill>
+          </div>
+          <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-xs">
+            {activeException?.risk_owner_name ? (
+              <>
+                <dt className="text-muted">Risk owner</dt>
+                <dd className="text-ink">
+                  <Text value={activeException.risk_owner_name} />
+                </dd>
+              </>
+            ) : null}
+            {activeException?.reviewer_name ? (
+              <>
+                <dt className="text-muted">Approved by</dt>
+                <dd className="text-ink">
+                  <Text value={activeException.reviewer_name} />
+                  {activeException.decided_at
+                    ? ` on ${formatTime(activeException.decided_at)}`
+                    : ''}
+                </dd>
+              </>
+            ) : null}
+            {activeException?.expires_at || item.expires_at ? (
+              <>
+                <dt className="text-muted">Expires</dt>
+                <dd className="text-ink">
+                  <time dateTime={activeException?.expires_at ?? item.expires_at ?? undefined}>
+                    {formatTime(activeException?.expires_at ?? item.expires_at)}
+                  </time>
+                </dd>
+              </>
+            ) : null}
+            {activeException?.renewed_from_id ? (
+              <>
+                <dt className="text-muted">Lineage</dt>
+                <dd className="text-ink">
+                  Renewed from <code>{shortId(activeException.renewed_from_id)}</code>
+                </dd>
+              </>
+            ) : null}
+          </dl>
+          {activeException?.compensating_controls ? (
+            <div className="space-y-1 rounded-[var(--radius-control)] border border-line bg-sunken p-2.5">
+              <p className="text-xs font-medium text-muted">Compensating controls</p>
+              <p className="whitespace-pre-wrap">
+                <Text value={activeException.compensating_controls} />
+              </p>
+            </div>
+          ) : null}
+          <div className={bar}>
+            {activeException?.can_revoke ? (
+              <Button
+                variant="danger"
+                onClick={() => {
+                  setDialogProblem('');
+                  exceptionAction.reset();
+                  setRevokeModal(true);
+                }}
+              >
+                Revoke early
+              </Button>
+            ) : null}
+            {activeException ? (
+              <Button
+                onClick={() => {
+                  setDialogProblem('');
+                  setRenewControlsProblem('');
+                  setRenewDaysProblem('');
+                  setRenewApproveNow(canDirectAccept);
+                  exceptionAction.reset();
+                  setRenewModal(true);
+                }}
+              >
+                Renew
+              </Button>
+            ) : null}
+            <Button
+              variant="quiet"
+              onClick={() =>
+                navigate('/work', { state: { view: 'exceptions', finding_id: item.id } })
+              }
+            >
+              Risk register
+            </Button>
+          </div>
+        </section>
+      ) : null}
+      {!decisionModal && !revokeModal && !renewModal ? exceptionAction.feedback : null}
       <form
         onSubmit={submit}
         className={column + ' border-t border-line pt-4'}
         onChange={() => {
           write.reset();
           setProblem('');
+          setControlsProblem('');
+          setDaysProblem('');
         }}
       >
         <h2 className="font-semibold">Triage</h2>
@@ -743,7 +1107,13 @@ function Decide({ item, saved }: { item: Item; saved: () => void }): ReactNode {
               className={INPUT}
               value={status}
               required
-              onChange={(e) => setStatus(e.target.value)}
+              onChange={(e) => {
+                setStatus(e.target.value);
+                setSubmitAsPending(false);
+                setProblem('');
+                setControlsProblem('');
+                setDaysProblem('');
+              }}
             >
               <option value="">Select a status</option>
               {decisions.map((v) => (
@@ -751,18 +1121,94 @@ function Decide({ item, saved }: { item: Item; saved: () => void }): ReactNode {
                   {label(v)}
                 </option>
               ))}
-              {eligible ? <option value="request">Request timed exception</option> : null}
+              {eligible ? (
+                <option value="request">
+                  {exceptionOptionLabel({ role: account.role, requireReview })}
+                </option>
+              ) : null}
             </select>
           </Field>
           {pending ? (
-            <>
-              <Days title="Days requested" name="days" initial={7} max={90} required />
-              <p className={hint}>
-                Request 1 to 90 days. The finding stays active until an administrator approves.
-              </p>
-            </>
+            <div
+              className={
+                column + ' rounded-[var(--radius-control)] border border-line bg-sunken p-3'
+              }
+            >
+              <Days
+                key={`${item.id}-${item.severity}`}
+                title="Duration (days)"
+                name="days"
+                initial={defaultDays}
+                max={maxDays}
+                required
+              />
+              {daysProblem ? (
+                <p className="text-sm text-danger" role="alert">
+                  {daysProblem}
+                </p>
+              ) : null}
+              <p className={hint}>{exceptionDurationHint(item.severity)}</p>
+              <TextArea
+                title={
+                  controlsRequired
+                    ? 'Compensating controls (required for critical)'
+                    : 'Compensating controls (recommended)'
+                }
+                name="compensating_controls"
+                required={controlsRequired}
+                problem={controlsProblem}
+                placeholder="Document WAF rules, network segmentation, feature flags, or monitoring controls reducing exposure."
+              />
+              {ownerOptions.length > 0 ? (
+                <Field label="Risk owner" htmlFor="risk-owner-select">
+                  <select
+                    id="risk-owner-select"
+                    name="risk_owner_account_id"
+                    className={INPUT}
+                    defaultValue={account.id}
+                  >
+                    {ownerOptions.map((owner) => (
+                      <option key={owner.id} value={owner.id}>
+                        {owner.name.text}
+                        {owner.id === account.id ? ' (You)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              ) : (
+                <p className={hint}>
+                  Risk owner: <strong className="text-ink">{account.display_name}</strong> (defaults
+                  to you)
+                </p>
+              )}
+              {canDirectAccept ? (
+                <label className="flex min-h-9 cursor-pointer items-center gap-2 text-xs text-muted">
+                  <input
+                    type="checkbox"
+                    checked={submitAsPending}
+                    onChange={(e) => setSubmitAsPending(e.target.checked)}
+                  />
+                  Submit as pending for review instead of accepting immediately
+                </label>
+              ) : (
+                <p className={hint}>
+                  {requireReview
+                    ? 'Two-person review is enabled. Another administrator must approve this request before the finding leaves the active queue.'
+                    : 'A signed-in administrator must approve this request. The finding remains active until approved.'}
+                </p>
+              )}
+            </div>
           ) : null}
-          <TextArea problem={problem} title="Reason" name="reason" />
+          <TextArea
+            problem={problem}
+            title={pending ? 'Business justification' : 'Reason'}
+            name="reason"
+            placeholder={
+              pending
+                ? 'Explain why remediation is deferred, business impact, and planned remediation timeline.'
+                : undefined
+            }
+          />
         </fieldset>
         <Button
           type="submit"
@@ -772,7 +1218,11 @@ function Decide({ item, saved }: { item: Item; saved: () => void }): ReactNode {
           disabled={!status || assignment.busy || write.error === 'conflict'}
           busyLabel="Saving..."
         >
-          {pending ? 'Request exception' : 'Save status'}
+          {pending
+            ? willAcceptDirectly
+              ? 'Accept risk (formal exception)'
+              : 'Request risk exception'
+            : 'Save status'}
         </Button>
       </form>
       {write.error === 'conflict' && !pending ? (
@@ -793,7 +1243,7 @@ function Decide({ item, saved }: { item: Item; saved: () => void }): ReactNode {
       ) : (
         write.feedback
       )}
-      {item.request_state ? (
+      {!activeException && item.request_state ? (
         <div className={bar}>
           <span>Exception {item.request_state}</span>
           <Button
@@ -806,6 +1256,202 @@ function Decide({ item, saved }: { item: Item; saved: () => void }): ReactNode {
           </Button>
         </div>
       ) : null}
+      <Dialog
+        open={decisionModal !== null && activeException !== null}
+        title={decisionModal === 'approve' ? 'Approve risk exception' : 'Decline risk exception'}
+        onClose={() => {
+          if (!exceptionAction.busy) setDecisionModal(null);
+        }}
+      >
+        {decisionModal && activeException ? (
+          <form
+            onSubmit={submitDecision}
+            className={column + ' ph-no-capture text-sm [overflow-wrap:anywhere]'}
+            onChange={() => {
+              setDialogProblem('');
+              exceptionAction.reset();
+            }}
+          >
+            <p className="font-medium">
+              <Text value={item.title} />
+            </p>
+            <p className={hint}>
+              {decisionModal === 'approve'
+                ? `This finding will be recorded as accepted risk for ${activeException.days} ${activeException.days === 1 ? 'day' : 'days'} and will automatically reopen on expiry.`
+                : 'The finding will remain in the active queue.'}
+            </p>
+            <fieldset disabled={exceptionAction.busy}>
+              <TextArea problem={dialogProblem} name="note" title="Decision note" />
+            </fieldset>
+            {exceptionAction.feedback}
+            <div className={bar + ' justify-end'}>
+              <Button onClick={() => setDecisionModal(null)} disabled={exceptionAction.busy}>
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                variant="primary"
+                busy={exceptionAction.busy}
+                busyLabel="Saving..."
+              >
+                Confirm {decisionModal === 'approve' ? 'approval' : 'decline'}
+              </Button>
+            </div>
+          </form>
+        ) : null}
+      </Dialog>
+      <Dialog
+        open={revokeModal && activeException !== null}
+        title="Revoke risk exception early"
+        onClose={() => {
+          if (!exceptionAction.busy) setRevokeModal(false);
+        }}
+      >
+        {revokeModal && activeException ? (
+          <form
+            onSubmit={submitRevoke}
+            className={column + ' ph-no-capture text-sm [overflow-wrap:anywhere]'}
+            onChange={() => {
+              setDialogProblem('');
+              exceptionAction.reset();
+            }}
+          >
+            <p className="font-medium">
+              <Text value={item.title} />
+            </p>
+            <p className={hint}>
+              Revoking this exception immediately returns the finding to its prior active status and
+              records a permanent revocation audit trail.
+            </p>
+            <fieldset disabled={exceptionAction.busy}>
+              <TextArea
+                problem={dialogProblem}
+                name="note"
+                title="Revocation note"
+                placeholder="Explain why this accepted risk is being revoked early."
+              />
+            </fieldset>
+            {exceptionAction.feedback}
+            <div className={bar + ' justify-end'}>
+              <Button onClick={() => setRevokeModal(false)} disabled={exceptionAction.busy}>
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                variant="danger"
+                busy={exceptionAction.busy}
+                busyLabel="Revoking..."
+              >
+                Confirm revocation
+              </Button>
+            </div>
+          </form>
+        ) : null}
+      </Dialog>
+      <Dialog
+        open={renewModal && activeException !== null}
+        title="Renew risk exception"
+        onClose={() => {
+          if (!exceptionAction.busy) setRenewModal(false);
+        }}
+      >
+        {renewModal && activeException ? (
+          <form
+            onSubmit={submitRenew}
+            className={column + ' ph-no-capture text-sm [overflow-wrap:anywhere]'}
+            onChange={() => {
+              setDialogProblem('');
+              setRenewControlsProblem('');
+              setRenewDaysProblem('');
+              exceptionAction.reset();
+            }}
+          >
+            <p className="font-medium">
+              <Text value={item.title} />
+            </p>
+            <p className={hint}>
+              Creates a linked renewal record referencing exception{' '}
+              <code>{shortId(activeException.id)}</code>. {exceptionDurationHint(item.severity)}
+            </p>
+            <fieldset className={column} disabled={exceptionAction.busy}>
+              <Days
+                title="Renewal duration (days)"
+                name="days"
+                initial={Math.min(activeException.days, maxDays)}
+                max={maxDays}
+                required
+              />
+              {renewDaysProblem ? (
+                <p className="text-sm text-danger" role="alert">
+                  {renewDaysProblem}
+                </p>
+              ) : null}
+              <TextArea
+                problem={dialogProblem}
+                name="reason"
+                title="Fresh business justification"
+                placeholder="Document updated justification and new remediation target date."
+              />
+              <TextArea
+                problem={renewControlsProblem}
+                name="compensating_controls"
+                title={
+                  controlsRequired
+                    ? 'Compensating controls (required for critical)'
+                    : 'Compensating controls (recommended)'
+                }
+                required={controlsRequired}
+                defaultValue={activeException.compensating_controls?.text ?? ''}
+              />
+              {ownerOptions.length > 0 ? (
+                <Field label="Risk owner" htmlFor="renew-risk-owner-finding">
+                  <select
+                    id="renew-risk-owner-finding"
+                    name="risk_owner_account_id"
+                    className={INPUT}
+                    defaultValue={activeException.risk_owner_account_id ?? account.id}
+                  >
+                    {ownerOptions.map((owner) => (
+                      <option key={owner.id} value={owner.id}>
+                        {owner.name.text}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              ) : null}
+              {canDirectAccept ? (
+                <label className="flex min-h-9 cursor-pointer items-center gap-2 text-xs text-muted">
+                  <input
+                    type="checkbox"
+                    checked={renewApproveNow}
+                    onChange={(e) => setRenewApproveNow(e.target.checked)}
+                  />
+                  Approve renewal immediately under single-admin policy
+                </label>
+              ) : (
+                <p className={hint}>
+                  Submitting a renewal supersedes the active exception and requires administrator
+                  approval.
+                </p>
+              )}
+            </fieldset>
+            {exceptionAction.feedback}
+            <div className={bar + ' justify-end'}>
+              <Button onClick={() => setRenewModal(false)} disabled={exceptionAction.busy}>
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                variant="primary"
+                busy={exceptionAction.busy}
+                busyLabel="Saving..."
+              >
+                {canDirectAccept && renewApproveNow ? 'Renew and approve' : 'Submit renewal'}
+              </Button>
+            </div>
+          </form>
+        ) : null}
+      </Dialog>
     </aside>
   );
 }

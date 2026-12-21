@@ -250,11 +250,17 @@ export function TextArea({
   name,
   max = 2000,
   problem = '',
+  required = true,
+  defaultValue,
+  placeholder,
 }: {
   title: string;
   name: string;
   max?: number;
   problem?: string;
+  required?: boolean;
+  defaultValue?: string | undefined;
+  placeholder?: string | undefined;
 }): ReactNode {
   const id = useId();
   return (
@@ -263,9 +269,11 @@ export function TextArea({
         className={INPUT + ' ph-no-capture py-2'}
         id={id}
         name={name}
-        required
+        required={required}
         rows={3}
         maxLength={max}
+        defaultValue={defaultValue}
+        placeholder={placeholder}
         aria-invalid={problem ? true : undefined}
         aria-describedby={problem ? id + '-error' : undefined}
       />
