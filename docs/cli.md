@@ -18,20 +18,21 @@ When installed via the package `bin` entry (`"panoptes": "./scripts/panoptes-cli
 
 ## Subcommand reference
 
-| Subcommand                                                                                                                 | Target or behavior                                                                                                                                                                                        |
-| -------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `panoptes doctor [--dir <path>] [--health-url <url>] [--json]`                                                             | Runs read-only runtime, permission, secret hygiene, Compose, `/healthz`, and scheduled timer checks.                                                                                                      |
-| `panoptes status [--dir <path>] [--health-url <url>] [--json]`                                                             | Prints a concise snapshot of Node.js, container runtime, running Compose containers, and `/healthz`.                                                                                                      |
-| `panoptes mcp-config [--port <port>] [--format claude\|codex\|cursor\|json]`                                               | Prints redacted Streamable HTTP MCP client snippets for `http://127.0.0.1:<port>/mcp`.                                                                                                                    |
-| `panoptes scan [--dir <path>] [--engines <list>] [--base-ref <ref>] [--sarif <file>] [--attack-delta-out <file>] [--json]` | Runs any subset or all 5 flagship native deterministic analyzers (`agent-guard`, `auth-parity`, `intent-drift`, `attack-delta`, `hndl-pqc`) locally or in CI and emits merged SARIF 2.1.0 / JSON reports. |
-| `panoptes install [args...]`                                                                                               | Forwards arguments verbatim to `scripts/install-wizard.mjs` ([setup](./setup.md)).                                                                                                                        |
-| `panoptes autoupdate [args...]`                                                                                            | Forwards arguments verbatim to `scripts/autoupdate.mjs` ([auto-updates](./auto-updates.md)).                                                                                                              |
-| `panoptes backup [args...]`                                                                                                | Forwards arguments verbatim to `scripts/backup.mjs` ([recovery](./recovery.md)).                                                                                                                          |
-| `panoptes restore [args...]`                                                                                               | Forwards arguments verbatim to `scripts/restore.mjs` ([recovery](./recovery.md)).                                                                                                                         |
-| `panoptes demo [args...]`                                                                                                  | Forwards arguments verbatim to `scripts/demo-seed.mjs` (requires `PANOPTES_DEMO_SEED=true`).                                                                                                              |
-| `panoptes sarif [args...]`                                                                                                 | Forwards arguments verbatim to `scripts/panoptes-sarif-gate.mjs` ([GitHub Action](./github-action.md)).                                                                                                   |
-| `panoptes dogfood [args...]`                                                                                               | Forwards arguments verbatim to `scripts/panoptes-dogfood.mjs` ([defensive security dogfooding](./security-dogfooding.md)).                                                                                |
-| `panoptes --version` / `panoptes --help`                                                                                   | Prints the CLI version or usage summary and exits `0`.                                                                                                                                                    |
+| Subcommand                                                                                                                                                          | Target or behavior                                                                                                                                                                                  |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `panoptes doctor [--dir <path>] [--health-url <url>] [--json]`                                                                                                      | Runs read-only runtime, permission, secret hygiene, Compose, `/healthz`, and scheduled timer checks.                                                                                                |
+| `panoptes status [--dir <path>] [--health-url <url>] [--json]`                                                                                                      | Prints a concise snapshot of Node.js, container runtime, running Compose containers, and `/healthz`.                                                                                                |
+| `panoptes mcp test [--url <url>] [--port <port>] [--token-file <path>] [--origin <origin>] [--json]`                                                                | Runs a strictly read-only Streamable HTTP MCP probe (`initialize` + `tools/list`) with server/tool breakdown, latency, and HTTP 401/403 troubleshooting.                                            |
+| `panoptes mcp config [--topology local\|tailscale\|kubernetes\|ssh] [--port <port>] [--public-url <url>] [--format claude\|codex\|cursor\|json]`                    | Prints redacted MCP client snippets (default private client port `8090` for dual-listener setups), public-vs-private port guidance, and OS secret-store recipes. Alias: `panoptes mcp-config`.      |
+| `panoptes scan [--dir <path>] [--engines <list>] [--base-ref <ref>] [--format sarif\|json\|markdown\|table] [--summary-markdown <file>] [--fail-on-partial-engine]` | Runs any subset or all 5 flagship native deterministic analyzers (`agent-guard`, `auth-parity`, `intent-drift`, `attack-delta`, `hndl-pqc`) locally or in CI with SARIF/JSON/Markdown/table output. |
+| `panoptes install [args...]`                                                                                                                                        | Forwards arguments verbatim to `scripts/install-wizard.mjs` ([setup](./setup.md)).                                                                                                                  |
+| `panoptes autoupdate [args...]`                                                                                                                                     | Forwards arguments verbatim to `scripts/autoupdate.mjs` ([auto-updates](./auto-updates.md)).                                                                                                        |
+| `panoptes backup [args...]`                                                                                                                                         | Forwards arguments verbatim to `scripts/backup.mjs` ([recovery](./recovery.md)).                                                                                                                    |
+| `panoptes restore [args...]`                                                                                                                                        | Forwards arguments verbatim to `scripts/restore.mjs` ([recovery](./recovery.md)).                                                                                                                   |
+| `panoptes demo [args...]`                                                                                                                                           | Forwards arguments verbatim to `scripts/demo-seed.mjs` (requires `PANOPTES_DEMO_SEED=true`).                                                                                                        |
+| `panoptes sarif [args...]`                                                                                                                                          | Forwards arguments verbatim to `scripts/panoptes-sarif-gate.mjs` ([GitHub Action](./github-action.md)).                                                                                             |
+| `panoptes dogfood [args...]`                                                                                                                                        | Forwards arguments verbatim to `scripts/panoptes-dogfood.mjs` ([defensive security dogfooding](./security-dogfooding.md)).                                                                          |
+| `panoptes --version` / `panoptes --help`                                                                                                                            | Prints the CLI version or usage summary and exits `0`.                                                                                                                                              |
 
 ## Read-only host diagnostics (`panoptes doctor`)
 
@@ -77,42 +78,99 @@ pnpm panoptes status --json
 Run Panoptes's 5 flagship native deterministic analyzers directly against any local repository or pull request diff without starting PostgreSQL or Docker:
 
 ```sh
-# Run all 5 flagship native analyzers and export a merged SARIF 2.1.0 report:
+# Run all 5 flagship native analyzers and export SARIF 2.1.0, Attack-Path Delta, and Markdown summary:
 pnpm panoptes scan --dir . \
   --engines agent-guard,auth-parity,intent-drift,attack-delta,hndl-pqc \
   --base-ref origin/main \
   --sarif panoptes-native.sarif \
-  --attack-delta-out attack-delta.json
+  --attack-delta-out attack-delta.json \
+  --summary-markdown panoptes-summary.md \
+  --fail-on-partial-engine
 
-# Run offline repository checks without a git base ref (JSON summary output):
-pnpm panoptes scan --dir . --engines agent-guard,auth-parity,hndl-pqc --json
+# Emit SARIF 2.1.0 or sanitized Markdown directly to stdout:
+pnpm panoptes scan --dir . --engines agent-guard,auth-parity,hndl-pqc --format sarif
+pnpm panoptes scan --dir . --engines agent-guard,auth-parity,hndl-pqc --format markdown
+
+# Run offline repository checks with JSON summary output:
+pnpm panoptes scan --dir . --engines agent-guard,auth-parity,hndl-pqc --format json
 ```
 
-| Flag                        | Purpose                                                                                                                                       |
-| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--dir <path>`              | Target repository directory to scan (defaults to the current working directory).                                                              |
-| `--engines <list>`          | Comma-separated native engines to run: `agent-guard`, `auth-parity`, `intent-drift`, `attack-delta`, `hndl-pqc` (defaults to all applicable). |
-| `--base-ref <git-ref>`      | Base Git ref used to compute PR diffs, lockfile before/after pairs (`intent-drift`), and baseline graphs (`attack-delta`).                    |
-| `--sarif <path>`            | Writes merged SARIF 2.1.0 findings across all executed native engines (compatible with `panoptes sarif` and GitHub Code Scanning).            |
-| `--attack-delta-out <path>` | Writes the structured JSON Attack-Path Delta report for downstream gating with `panoptes sarif --attack-delta`.                               |
-| `--json`                    | Prints a machine-readable JSON summary to stdout.                                                                                             |
+| Flag                                    | Purpose                                                                                                                                           |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--dir <path>`                          | Target repository directory to scan (defaults to the current working directory).                                                                  |
+| `--engines <list>`                      | Comma-separated native engines to run: `agent-guard`, `auth-parity`, `intent-drift`, `attack-delta`, `hndl-pqc` (defaults to all applicable).     |
+| `--base-ref <git-ref>`                  | Base Git ref used to compute PR diffs, lockfile before/after pairs (`intent-drift`), and baseline graphs (`attack-delta`).                        |
+| `--format sarif\|json\|markdown\|table` | Controls stdout output format: `table` (default), `json`, `markdown` (sanitized Markdown summary), or `sarif` (merged redacted SARIF 2.1.0).      |
+| `--sarif <path>`                        | Writes merged SARIF 2.1.0 findings across all executed native engines (compatible with `panoptes sarif` and GitHub Code Scanning).                |
+| `--summary-markdown <path>`             | Writes a strictly sanitized Markdown summary table (severity counts, engine coverage, partial-engine warning, and top findings with `file:line`). |
+| `--github-step-summary`                 | Appends the sanitized Markdown summary table to `$GITHUB_STEP_SUMMARY` when set in CI.                                                            |
+| `--fail-on <level>`                     | Fails with exit code `1` when findings meet or exceed `critical`, `high`, `medium`, or `low` (`none` disables severity failure).                  |
+| `--fail-on-partial-engine`              | Fails with exit code `1` when any requested engine fails or reports `not_run` so CI never greenwashes incomplete coverage.                        |
+| `--attack-delta-out <path>`             | Writes the structured JSON Attack-Path Delta report for downstream gating with `panoptes sarif --attack-delta`.                                   |
+| `--json`                                | Alias for `--format json`; prints a machine-readable JSON summary to stdout.                                                                      |
 
-## Redacted MCP client snippets (`panoptes mcp-config`)
+## Live read-only MCP probe (`panoptes mcp test`)
 
-Generate ready-to-paste Streamable HTTP MCP client configurations pointing at your loopback listener (`http://127.0.0.1:<port>/mcp`). Every snippet uses the literal `<PASTE_TOKEN_FROM_/tokens>` placeholder and never embeds real credentials. Create a least-privilege expiring token (start with `read`) in Panoptes at `/tokens` before replacing the placeholder; see [integrations and permissions](./api.md) and [agent operating guide](./agents.md).
+Verify a running Streamable HTTP `/mcp` endpoint without triggering any mutating tools. `panoptes mcp test` sends strictly read-only JSON-RPC `initialize` (with `MCP-Protocol-Version: 2025-11-25` and `Accept: application/json, text/event-stream`) followed by `tools/list`, then prints server identity (`name`, `version`), negotiated protocol version, discovered tool counts (read-only vs write breakdown), per-step latency in milliseconds, and actionable troubleshooting for HTTP `401` and `403` errors.
+
+Bearer tokens are read ONLY from `--token-file <path>`, `PANOPTES_MCP_TOKEN`, or `PANOPTES_TOKEN`. Raw secret tokens on CLI arguments (`--token`) are explicitly rejected (exit `2`) so credentials never appear in process listings, and token values are never printed in output or error diagnostics.
 
 ```sh
-# Claude Code (.mcp.json and CLI registration command):
-pnpm panoptes mcp-config --port 8080 --format claude
+# Probe using an env token loaded from your OS secret store:
+PANOPTES_MCP_TOKEN="$(security find-generic-password -a "$USER" -s panoptes-mcp-token -w)" \
+  pnpm panoptes mcp test --url http://127.0.0.1:8090
 
-# Codex CLI (~/.codex/config.toml):
-pnpm panoptes mcp-config --port 8080 --format codex
+# Probe in CI/automation using a chmod 0400 token file and JSON output:
+pnpm panoptes mcp test \
+  --url http://127.0.0.1:8090 \
+  --token-file ~/.config/panoptes/mcp.token \
+  --json
 
-# Cursor (.cursor/mcp.json):
-pnpm panoptes mcp-config --port 8080 --format cursor
-
-# Combined JSON bundle for all supported clients (default):
-pnpm panoptes mcp-config --port 58081 --format json
+# Test Origin validation behavior explicitly:
+pnpm panoptes mcp test --url http://127.0.0.1:8090 --origin http://127.0.0.1:8090
 ```
 
-On shared installations behind any external access gateway or OIDC SSO ([universal access gateways](./access-gateways.md) -- Tailscale Serve, Cloudflare Access, reverse proxy forward-auth, OIDC SSO, or Gateway JWT), point `--port` at the private loopback client listener (`PANOPTES_ACCESS_CLIENT_PORT` / `PANOPTES_CLIENT_PORT`: default `58081` in Compose / `compose.access.yaml`, or `8081` when configured by the interactive setup wizard).
+| Flag                  | Purpose                                                                                                                                                           |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--url <url>`         | Target Panoptes base URL or `/mcp` endpoint (automatically appends `/mcp` when omitted). Falls back to `PANOPTES_MCP_URL`, `PANOPTES_URL`, or `127.0.0.1:<port>`. |
+| `--port <port>`       | Loopback shortcut (`http://127.0.0.1:<port>/mcp`) when `--url` is omitted (default `8090` for dual-listener setups).                                              |
+| `--token-file <path>` | Reads a single-line bearer token from a restricted file (takes precedence over `PANOPTES_MCP_TOKEN` and `PANOPTES_TOKEN`).                                        |
+| `--origin <origin>`   | Optional `Origin` header to include on `/mcp` requests. Helpful for validating `Unexpected request origin` HTTP `403` enforcement.                                |
+| `--timeout-ms <ms>`   | Per-request HTTP timeout in milliseconds (`100` to `60000`, default `10000`).                                                                                     |
+| `--json`              | Emits a machine-readable JSON probe report for CI and operator automation.                                                                                        |
+
+- **Exit code `0`:** Both `initialize` and `tools/list` succeeded.
+- **Exit code `1`:** Endpoint unreachable, redirect blocked, HTTP `401`/`403`/`5xx`, or JSON-RPC failure (with diagnosis and troubleshooting steps).
+- **Exit code `2`:** Invalid CLI flag, missing token, or forbidden `--token` argument.
+
+## Redacted MCP client configuration (`panoptes mcp config`)
+
+Generate ready-to-paste Streamable HTTP MCP client configurations with topology awareness (`local`, `tailscale`, `kubernetes`, or `ssh`), explicit separation between your public browser URL (for SSO and `/tokens`) and private MCP client port (default `8090` for dual-listener setups), and OS secret-store recipes (macOS Keychain, Linux `secret-tool`, 1Password `op`, and `chmod 600` env files). Every snippet uses `<PASTE_TOKEN_FROM_/tokens>` or `PANOPTES_MCP_TOKEN` and never hardcodes real credentials. Create a least-privilege expiring token (start with `read`) at `/tokens`; see [integrations and permissions](./api.md) and [agent operating guide](./agents.md).
+
+`panoptes mcp-config` remains supported as an alias for `panoptes mcp config`.
+
+```sh
+# Local / loopback dual-listener default (private client port 8090):
+pnpm panoptes mcp config --topology local --port 8090 --format claude
+
+# Private Tailnet / VPN route (no SSH tunnel):
+pnpm panoptes mcp config --topology tailscale --port 8090 --public-url https://panoptes.example.com --format codex
+
+# Kubernetes in-cluster Service endpoint:
+pnpm panoptes mcp config --topology kubernetes --port 8090 --format json
+
+# Optional SSH local port-forward fallback:
+pnpm panoptes mcp config --topology ssh --port 8090 --format claude
+
+# Cursor (.cursor/mcp.json):
+pnpm panoptes mcp config --port 8090 --format cursor
+```
+
+| Flag                                           | Purpose                                                                                                                                                              |
+| ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--topology local\|tailscale\|kubernetes\|ssh` | Selects the client network topology (`local` default). `ssh` includes a hardened `ssh -N -L` command matching the private client port on both ends.                  |
+| `--port <port>`                                | Private client listener port for MCP bearer traffic (`1` to `65535`). Defaults to `PANOPTES_ACCESS_CLIENT_PORT`, `PANOPTES_CLIENT_PORT`, `PANOPTES_PORT`, or `8090`. |
+| `--public-url <url>`                           | Public browser URL where operators sign in and manage `/tokens` (default `PANOPTES_PUBLIC_URL` or `https://panoptes.example.com`). Kept separate from MCP port.      |
+| `--format claude\|codex\|cursor\|json`         | Output format (`json` default includes structured `secretStores`, `originGuidance`, and all client snippets).                                                        |
+
+On shared installations behind any external access gateway or OIDC SSO ([universal access gateways](./access-gateways.md) -- Tailscale Serve, Cloudflare Access, reverse proxy forward-auth, OIDC SSO, or Gateway JWT), always point `--port` at the private client listener (`PANOPTES_ACCESS_CLIENT_PORT`, default `8090` in dual-listener setups, `58081` in Compose `compose.access.yaml`, or `8081` in interactive local setup).

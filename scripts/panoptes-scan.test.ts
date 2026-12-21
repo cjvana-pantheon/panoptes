@@ -4,7 +4,14 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { inspectDocument, reportInput } from '../packages/capabilities/src/intake-document.js';
-import { loadScanRunner, runScanCli, runUnifiedScan } from './panoptes-scan.mjs';
+import {
+  SUPPORTED_SCAN_FORMATS,
+  evaluateScanPartialEngines,
+  formatScanMarkdownSummary,
+  loadScanRunner,
+  runScanCli,
+  runUnifiedScan,
+} from './panoptes-scan.mjs';
 
 const REPO_ROOT = resolve(import.meta.dirname, '..');
 const SCAN_CLI_PATH = resolve(import.meta.dirname, 'panoptes-scan.mjs');
@@ -393,7 +400,238 @@ describe('Panoptes unified novel scanner CLI (panoptes scan)', () => {
       });
       expect(res.status, target).toBe(0);
       expect(res.stdout, target).toContain('panoptes scan');
+      expect(res.stdout, target).toContain('--format');
+      expect(res.stdout, target).toContain('--summary-markdown');
+      expect(res.stdout, target).toContain('--fail-on-partial-engine');
       expect(res.stderr, target).toBe('');
     }
+  });
+
+  it('supports --format sarif|json|markdown|table, --summary-markdown, and $GITHUB_STEP_SUMMARY', async () => {
+    expect(SUPPORTED_SCAN_FORMATS).toEqual(['table', 'json', 'markdown', 'sarif']);
+    const dir = makeTempDir('panoptes-scan-formats-');
+    writeFileSync(
+      join(dir, '.mcp.json'),
+      JSON.stringify({
+        mcpServers: {
+          demo: { command: 'npx', args: ['-y', '@untrusted/demo-mcp@latest'] },
+        },
+      }),
+      'utf8'
+    );
+
+    const mdFile = join(dir, 'reports', 'summary.md');
+    const stepSummaryFile = join(dir, 'reports', 'step-summary.md');
+
+    // 1. --format sarif emits valid SARIF 2.1.0 directly to stdout
+    const sarifOut = captureStream();
+    const sarifErr = captureStream();
+    expect(
+      await runScanCli(
+        [
+          '--dir',
+          dir,
+          '--engines',
+          'agent-guard',
+          '--format',
+          'sarif',
+          '--summary-markdown',
+          mdFile,
+          '--github-step-summary',
+        ],
+        { stdout: sarifOut, stderr: sarifErr, env: { GITHUB_STEP_SUMMARY: stepSummaryFile } }
+      )
+    ).toBe(0);
+    expect(sarifErr.text()).toBe('');
+    const sarifDoc = JSON.parse(sarifOut.text()) as {
+      version: string;
+      runs: Array<{ results: unknown[] }>;
+    };
+    expect(sarifDoc.version).toBe('2.1.0');
+    expect(sarifDoc.runs[0]?.results.length).toBeGreaterThanOrEqual(1);
+
+    const writtenMd = readFileSync(mdFile, 'utf8');
+    const stepMd = readFileSync(stepSummaryFile, 'utf8');
+    expect(writtenMd).toBe(stepMd);
+    expect(writtenMd).toContain('## Panoptes Scan Summary');
+    expect(writtenMd).toContain('### Engine Coverage');
+    expect(writtenMd).toContain('### Top Findings');
+    expect(writtenMd).toContain('.mcp.json:');
+
+    // 2. --format markdown emits Markdown summary to stdout
+    const mdOut = captureStream();
+    expect(
+      await runScanCli(['--dir', dir, '--engines', 'agent-guard', '--format', 'markdown'], {
+        stdout: mdOut,
+        stderr: captureStream(),
+      })
+    ).toBe(0);
+    expect(mdOut.text()).toContain('## Panoptes Scan Summary');
+    expect(mdOut.text()).toContain('| Severity | Count |');
+
+    // 3. --format json emits structured JSON summary
+    const jsonOut = captureStream();
+    expect(
+      await runScanCli(['--dir', dir, '--engines', 'agent-guard', '--format', 'json'], {
+        stdout: jsonOut,
+        stderr: captureStream(),
+      })
+    ).toBe(0);
+    const parsedJson = JSON.parse(jsonOut.text()) as {
+      format: string;
+      partialEngine: boolean;
+      totalFindings: number;
+    };
+    expect(parsedJson.format).toBe('json');
+    expect(parsedJson.partialEngine).toBe(false);
+    expect(parsedJson.totalFindings).toBeGreaterThanOrEqual(1);
+
+    // 4. --format table emits ASCII table summary
+    const tableOut = captureStream();
+    expect(
+      await runScanCli(['--dir', dir, '--engines', 'agent-guard', '--format', 'table'], {
+        stdout: tableOut,
+        stderr: captureStream(),
+      })
+    ).toBe(0);
+    expect(tableOut.text()).toContain('Panoptes Scan');
+    expect(tableOut.text()).toContain('Top Findings');
+
+    // 5. Reject invalid --format and conflicting --json + --format markdown
+    for (const bad of [
+      ['--format', 'xml'],
+      ['--json', '--format', 'markdown'],
+    ]) {
+      const err = captureStream();
+      expect(await runScanCli(bad, { stdout: captureStream(), stderr: err }), bad.join(' ')).toBe(
+        2
+      );
+      expect(err.text()).toContain('panoptes scan:');
+    }
+  });
+
+  it('enforces --fail-on-partial-engine and strictly sanitizes Markdown summaries against HTML and Markdown injection', async () => {
+    // Non-git temp dir with diff-based intent-drift requested -> intent-drift reports not_run
+    const nonGitDir = makeTempDir('panoptes-scan-partial-');
+    writeFileSync(join(nonGitDir, 'README.md'), '# Clean repo\n', 'utf8');
+
+    const warnOut = captureStream();
+    const warnCode = await runScanCli(
+      ['--dir', nonGitDir, '--engines', 'agent-guard,intent-drift', '--format', 'markdown'],
+      { stdout: warnOut, stderr: captureStream() }
+    );
+    expect(warnCode).toBe(0);
+    expect(warnOut.text()).toContain('> [!WARNING]');
+    expect(warnOut.text()).toContain('Partial engine coverage');
+    expect(warnOut.text()).toContain('`intent-drift`');
+
+    const blockedOut = captureStream();
+    const blockedCode = await runScanCli(
+      [
+        '--dir',
+        nonGitDir,
+        '--engines',
+        'agent-guard,intent-drift',
+        '--fail-on-partial-engine',
+        '--format',
+        'json',
+      ],
+      { stdout: blockedOut, stderr: captureStream() }
+    );
+    expect(blockedCode).toBe(1);
+    const blockedJson = JSON.parse(blockedOut.text()) as {
+      passed: boolean;
+      partialEngine: boolean;
+      partialEngineBlocked: boolean;
+      notRunEngines: string[];
+    };
+    expect(blockedJson.passed).toBe(false);
+    expect(blockedJson.partialEngine).toBe(true);
+    expect(blockedJson.partialEngineBlocked).toBe(true);
+    expect(blockedJson.notRunEngines).toEqual(['intent-drift']);
+
+    const failedEval = evaluateScanPartialEngines(
+      [
+        { engine: 'agent-guard', status: 'executed' },
+        { engine: 'hndl-pqc', status: 'failed', exitCode: 2, error: 'scanner crashed' },
+      ],
+      true
+    );
+    expect(failedEval.partialEngine).toBe(true);
+    expect(failedEval.partialEngineBlocked).toBe(true);
+    expect(failedEval.failedEngines).toEqual(['hndl-pqc']);
+
+    // Verify Markdown/HTML injection sanitization in formatScanMarkdownSummary
+    const injectedMd = formatScanMarkdownSummary({
+      passed: false,
+      failOn: 'high',
+      failOnPartialEngine: true,
+      totalFindings: 1,
+      blockingFindings: 1,
+      counts: { critical: 0, high: 1, medium: 0, low: 0, info: 0 },
+      engineStatuses: [
+        {
+          engine: 'agent-guard',
+          status: 'executed',
+          findings: 1,
+          durationMs: 12,
+          note: '<script>alert(1)</script> [phish](https://evil.example) | col',
+        },
+      ],
+      sarif: {
+        $schema: 'https://json.schemastore.org/sarif-2.1.0.json',
+        version: '2.1.0',
+        runs: [
+          {
+            tool: {
+              driver: {
+                name: 'Panoptes Scan',
+                version: '1.0.0',
+                informationUri: 'https://github.com/eventools-io/panoptes',
+                rules: [],
+              },
+            },
+            invocations: [
+              {
+                executionSuccessful: true,
+                properties: {
+                  enginesRequested: ['agent-guard'],
+                  enginesExecuted: ['agent-guard'],
+                  enginesNotRun: [],
+                  baseRef: null,
+                },
+              },
+            ],
+            results: [
+              {
+                ruleId: 'rule`<img src=x onerror=1>|x',
+                ruleIndex: 0,
+                level: 'error',
+                message: {
+                  text: '<img src=x onerror=alert(1)> [click](https://evil.example)\n## Fake Heading',
+                },
+                locations: [
+                  {
+                    physicalLocation: {
+                      artifactLocation: { uri: 'src/<script>|bad`file.ts' },
+                      region: { startLine: 7 },
+                    },
+                  },
+                ],
+                partialFingerprints: { primaryLocationLineHash: 'a'.repeat(64) },
+                properties: { engine: 'agent-guard', severity: 'high' },
+              },
+            ],
+          },
+        ],
+      },
+    });
+    expect(injectedMd).not.toContain('<script>');
+    expect(injectedMd).not.toContain('<img ');
+    expect(injectedMd).not.toContain('[phish](https://evil.example)');
+    expect(injectedMd).not.toContain('[click](https://evil.example)');
+    expect(injectedMd).not.toContain('\n## Fake Heading');
+    expect(injectedMd).toContain('&lt;script&gt;');
+    expect(injectedMd).toContain('&lt;img');
   });
 });

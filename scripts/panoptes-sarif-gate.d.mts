@@ -76,6 +76,7 @@ export interface SarifDocument {
       properties: {
         enginesRequested: string[];
         enginesExecuted: string[];
+        enginesFailed: string[];
         enginesNotRun: string[];
       };
     }>;
@@ -123,6 +124,11 @@ export interface GateEvaluation {
   passed: boolean;
   exitCode: 0 | 1;
   failOn: FailOnLevel;
+  failOnPartialEngine?: boolean;
+  partialEngine?: boolean;
+  partialEngineCount?: number;
+  partialEngineBlocked?: boolean;
+  partialEngineReasons?: string[];
   totalCount: number;
   blockingCount: number;
   counts: Record<GateSeverity, number>;
@@ -171,8 +177,16 @@ export interface AttackDeltaGateEvaluation {
 
 export interface EngineStatusRow {
   engine: string;
-  status: 'executed' | 'not_run';
+  status: 'executed' | 'failed' | 'not_run';
   findings: number;
+  exitCode?: number;
+  error?: string;
+}
+
+export interface EngineFailureSpec {
+  engine: string;
+  exitCode?: number;
+  error?: string;
 }
 
 export interface CliOptions {
@@ -180,11 +194,15 @@ export interface CliOptions {
   inputs: Array<{ engine: string; file: string }>;
   inputDir: string;
   engines: string[];
+  engineStatusFile?: string;
+  failedEngines?: Array<string | EngineFailureSpec>;
   rootDir: string;
   failOn: string;
+  failOnPartialEngine?: boolean;
   attackDelta?: string;
   failOnNewAttackPaths?: boolean;
   failOnToxicCombinations?: boolean;
+  summaryMarkdown?: string;
   prCommentOut?: string;
   output: string;
   summaryJson: string;
@@ -206,11 +224,19 @@ export interface SarifGateResult {
     gateResult: 'pass' | 'fail';
     exitCode: 0 | 1;
     failOn: FailOnLevel;
+    failOnPartialEngine: boolean;
+    partialEngine: boolean;
+    partialEngineCount: number;
+    partialEngineBlocked: boolean;
+    partialEngineReasons: string[];
+    failedEngines: string[];
+    notRunEngines: string[];
     totalCount: number;
     blockingCount: number;
     duplicatesRemoved: number;
     counts: Record<GateSeverity, number>;
     sarifOutput: string;
+    summaryMarkdownOutput: string | null;
     engineStatuses: EngineStatusRow[];
     attackDelta: AttackDeltaGateSummary;
     receiptId: string | null;
@@ -220,6 +246,14 @@ export interface SarifGateResult {
 }
 
 export function redactSecretsInText(value: string): string;
+export function sanitizeMarkdownText(value: unknown, maxLen?: number): string;
+export function sanitizeMarkdownCodeSpan(value: unknown, maxLen?: number): string;
+export function parseEngineStatusRecords(rawText: string): Array<{
+  engine: string;
+  status: 'executed' | 'failed' | 'not_run';
+  exitCode?: number;
+  error?: string;
+}>;
 export function redactSecretValue(secret: string): RedactedSecretSummary;
 export function normalizeEngineName(name: string): string | null;
 export function normalizeSeverity(raw: unknown, fallback?: GateSeverity): GateSeverity;
@@ -239,6 +273,7 @@ export function buildSarifDocument(
     toolName?: string;
     enginesRequested?: string[];
     enginesExecuted?: string[];
+    enginesFailed?: string[];
     enginesNotRun?: string[];
   }
 ): SarifDocument;
@@ -249,7 +284,8 @@ export function evaluateGate(
 export function formatSummaryTable(
   gate: GateEvaluation,
   engineStatuses?: readonly EngineStatusRow[],
-  attackDelta?: AttackDeltaGateSummary | null
+  attackDelta?: AttackDeltaGateSummary | null,
+  findings?: readonly NormalizedGateFinding[]
 ): string;
 export function formatAttackDeltaMarkdownSection(
   attackDelta?: AttackDeltaGateSummary | null
@@ -258,7 +294,8 @@ export function formatMarkdownSummary(
   gate: GateEvaluation,
   engineStatuses?: readonly EngineStatusRow[],
   sarifPath?: string,
-  attackDelta?: AttackDeltaGateSummary | null
+  attackDelta?: AttackDeltaGateSummary | null,
+  findings?: readonly NormalizedGateFinding[]
 ): string;
 export function parseAttackDeltaReport(
   rawDocument: unknown,

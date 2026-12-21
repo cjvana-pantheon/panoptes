@@ -6,10 +6,13 @@ import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   CLI_VERSION,
+  DEFAULT_MCP_PORT,
   FORBIDDEN_ENV_SECRET_KEYS,
+  MCP_PROTOCOL_VERSION,
   MCP_TOKEN_PLACEHOLDER,
   SUBCOMMAND_SCRIPTS,
   SUPPORTED_MCP_FORMATS,
+  SUPPORTED_MCP_TOPOLOGIES,
   checkNodeRuntime,
   detectContainerRuntime,
   dispatchSubcommand,
@@ -17,14 +20,17 @@ import {
   extractSafeBindHostFromEnv,
   extractSafePortFromEnv,
   formatDoctorReport,
+  formatMcpTestReport,
   formatStatusReport,
   renderMcpConfig,
   runCli,
   runDoctor,
+  runMcpTest,
   runStatus,
   type DoctorReport,
   type ExecFn,
   type ExecResult,
+  type McpTestReport,
   type StatusReport,
 } from './panoptes-cli.mjs';
 
@@ -957,5 +963,397 @@ describe('subcommand dispatch argv safety and env key parsing', () => {
     ]);
     expect(JSON.stringify(keys)).not.toContain('never_return_this_value');
     expect(extractSafePortFromEnv(sample)).toBe(58080);
+  });
+});
+
+interface MockMcpRequestRecord {
+  method: string;
+  url: string;
+  headers: Record<string, string | string[] | undefined>;
+  body: Record<string, unknown>;
+}
+
+function startMockMcpServer(
+  handler: (req: MockMcpRequestRecord) => {
+    status: number;
+    contentType?: string;
+    headers?: Record<string, string>;
+    body: unknown;
+  }
+): Promise<{
+  baseUrl: string;
+  mcpUrl: string;
+  port: number;
+  requests: MockMcpRequestRecord[];
+  close: () => Promise<void>;
+}> {
+  return new Promise((resolveServer, rejectServer) => {
+    const requests: MockMcpRequestRecord[] = [];
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
+      req.on('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        let body: Record<string, unknown>;
+        try {
+          body = JSON.parse(raw) as Record<string, unknown>;
+        } catch {
+          body = {};
+        }
+        const record: MockMcpRequestRecord = {
+          method: req.method ?? 'GET',
+          url: req.url ?? '/',
+          headers: req.headers,
+          body,
+        };
+        requests.push(record);
+        const outcome = handler(record);
+        res.statusCode = outcome.status;
+        res.setHeader('Content-Type', outcome.contentType ?? 'application/json');
+        if (outcome.headers) {
+          for (const [k, v] of Object.entries(outcome.headers)) {
+            res.setHeader(k, v);
+          }
+        }
+        res.end(typeof outcome.body === 'string' ? outcome.body : JSON.stringify(outcome.body));
+      });
+    });
+    server.on('error', rejectServer);
+    server.listen(0, '127.0.0.1', () => {
+      openServers.push(server);
+      const addr = server.address();
+      if (!addr || typeof addr === 'string') {
+        rejectServer(new Error('Failed to bind ephemeral mock MCP server port.'));
+        return;
+      }
+      resolveServer({
+        baseUrl: `http://127.0.0.1:${addr.port}`,
+        mcpUrl: `http://127.0.0.1:${addr.port}/mcp`,
+        port: addr.port,
+        requests,
+        close: () =>
+          new Promise<void>((resClose) => {
+            server.close(() => resClose());
+          }),
+      });
+    });
+  });
+}
+
+describe('panoptes mcp test (read-only live MCP probe)', () => {
+  it('succeeds against an ephemeral local MCP server over JSON and SSE, reports tool breakdown, and never prints tokens', async () => {
+    const secretToken = 'synthetic_mcp_bearer_token_do_not_print_987654321';
+    const expectedOrigin = 'http://127.0.0.1:8090';
+    let sseMode = false;
+
+    const server = await startMockMcpServer((req) => {
+      if (req.url !== '/mcp' || req.method !== 'POST') {
+        return { status: 404, body: { error: 'Not found' } };
+      }
+      if (req.headers.authorization !== `Bearer ${secretToken}`) {
+        return { status: 401, body: { error: 'Unauthorized' } };
+      }
+      const rpcMethod = typeof req.body.method === 'string' ? req.body.method : '';
+      if (rpcMethod === 'initialize') {
+        const payload = {
+          jsonrpc: '2.0',
+          id: 1,
+          result: {
+            protocolVersion: MCP_PROTOCOL_VERSION,
+            capabilities: { tools: {} },
+            serverInfo: { name: 'panoptes', version: '2.4.0' },
+          },
+        };
+        if (sseMode) {
+          return {
+            status: 200,
+            contentType: 'text/event-stream',
+            headers: { 'Mcp-Session-Id': 'sess-northwind-1' },
+            body: `event: message\ndata: ${JSON.stringify(payload)}\n\n`,
+          };
+        }
+        return { status: 200, body: payload };
+      }
+      if (rpcMethod === 'tools/list') {
+        const payload = {
+          jsonrpc: '2.0',
+          id: 2,
+          result: {
+            tools: [
+              { name: 'findings_list', annotations: { readOnlyHint: true } },
+              { name: 'cases_list', annotations: { readOnlyHint: true } },
+              { name: 'assets_summary', annotations: { readOnlyHint: true } },
+              { name: 'cases_triage_update', annotations: { readOnlyHint: false } },
+            ],
+          },
+        };
+        if (sseMode) {
+          return {
+            status: 200,
+            contentType: 'text/event-stream',
+            body: `data: ${JSON.stringify(payload)}\n\n`,
+          };
+        }
+        return { status: 200, body: payload };
+      }
+      return { status: 400, body: { error: `Unexpected method ${rpcMethod}` } };
+    });
+
+    // 1. JSON transport via PANOPTES_MCP_TOKEN and --origin + --json
+    const stdout = captureStream();
+    const stderr = captureStream();
+    const exitCode = await runCli(
+      ['mcp', 'test', '--url', server.baseUrl, '--origin', expectedOrigin, '--json'],
+      {
+        env: { PANOPTES_MCP_TOKEN: secretToken },
+        stdout,
+        stderr,
+      }
+    );
+
+    expect(exitCode).toBe(0);
+    expect(stderr.text()).toBe('');
+    expect(stdout.text()).not.toContain(secretToken);
+
+    const report = JSON.parse(stdout.text()) as McpTestReport;
+    expect(report.command).toBe('mcp test');
+    expect(report.ok).toBe(true);
+    expect(report.status).toBe('pass');
+    expect(report.endpoint).toBe(server.mcpUrl);
+    expect(report.tokenSource).toBe('PANOPTES_MCP_TOKEN');
+    expect(report.originSent).toBe(expectedOrigin);
+    expect(report.server).toEqual({ name: 'panoptes', version: '2.4.0' });
+    expect(report.protocolVersion).toBe(MCP_PROTOCOL_VERSION);
+    expect(report.tools).toEqual({
+      total: 4,
+      readOnly: 3,
+      write: 1,
+      unspecified: 0,
+      readOnlyNames: ['assets_summary', 'cases_list', 'findings_list'],
+      writeNames: ['cases_triage_update'],
+      unspecifiedNames: [],
+    });
+    expect(report.latencyMs).toBeGreaterThanOrEqual(0);
+    expect(report.steps.initialize.ok).toBe(true);
+    expect(report.steps.toolsList.ok).toBe(true);
+
+    // Strictly read-only: only initialize and tools/list were invoked (never tools/call).
+    expect(server.requests.map((r) => r.body.method)).toEqual(['initialize', 'tools/list']);
+    expect(server.requests[0]?.headers['mcp-protocol-version']).toBe(MCP_PROTOCOL_VERSION);
+    expect(server.requests[0]?.headers.accept).toBe('application/json, text/event-stream');
+    expect(server.requests[0]?.headers.origin).toBe(expectedOrigin);
+
+    const formatted = formatMcpTestReport(report);
+    expect(formatted).toContain('[PASS]');
+    expect(formatted).toContain('panoptes 2.4.0');
+    expect(formatted).toContain('4 total (3 read-only, 1 write)');
+    expect(formatted).not.toContain(secretToken);
+
+    // 2. SSE transport + --token-file (with trailing newline)
+    sseMode = true;
+    const tokenDir = makeTempDir('panoptes-mcp-token-');
+    const tokenFile = join(tokenDir, 'mcp.token');
+    writeFileSync(tokenFile, `${secretToken}\n`, { mode: 0o600 });
+    const sseOut = captureStream();
+    const sseErr = captureStream();
+    const sseCode = await runCli(
+      ['mcp', 'test', '--url', server.mcpUrl, '--token-file', tokenFile],
+      { env: {}, stdout: sseOut, stderr: sseErr }
+    );
+    expect(sseCode).toBe(0);
+    expect(sseErr.text()).toBe('');
+    expect(sseOut.text()).toContain('Token source: token-file');
+    expect(sseOut.text()).toContain('4 total (3 read-only, 1 write)');
+    expect(sseOut.text()).not.toContain(secretToken);
+    expect(server.requests[3]?.headers['mcp-session-id']).toBe('sess-northwind-1');
+  });
+
+  it('reports actionable 403 origin mismatch troubleshooting and never prints the secret token', async () => {
+    const secretToken = 'synthetic_origin_fail_token_99887766';
+    const server = await startMockMcpServer((req) => {
+      if (req.headers.origin && req.headers.origin !== `http://127.0.0.1:${server.port}`) {
+        return {
+          status: 403,
+          body: {
+            error: 'forbidden',
+            message: `Unexpected request origin. Echoed header Bearer ${secretToken}`,
+          },
+        };
+      }
+      return { status: 200, body: { jsonrpc: '2.0', id: 1, result: {} } };
+    });
+
+    const stdout = captureStream();
+    const stderr = captureStream();
+    const code = await runCli(
+      [
+        'mcp',
+        'test',
+        '--url',
+        server.baseUrl,
+        '--origin',
+        'https://panoptes.example.com',
+        '--json',
+      ],
+      { env: { PANOPTES_TOKEN: secretToken }, stdout, stderr }
+    );
+
+    expect(code).toBe(1);
+    expect(stderr.text()).toBe('');
+    expect(stdout.text()).not.toContain(secretToken);
+
+    const report = JSON.parse(stdout.text()) as McpTestReport;
+    expect(report.ok).toBe(false);
+    expect(report.httpStatus).toBe(403);
+    expect(report.errorKind).toBe('origin_rejected');
+    expect(report.tokenSource).toBe('PANOPTES_TOKEN');
+    expect(report.summary).toContain('Unexpected request origin');
+    expect(report.summary).not.toContain(secretToken);
+    expect(report.troubleshooting.join(' ')).toContain('PANOPTES_ACCESS_CLIENT_PORT');
+    expect(report.troubleshooting.join(' ')).toContain(String(DEFAULT_MCP_PORT));
+  });
+
+  it('reports actionable 401 unauthorized troubleshooting and rejects raw --token CLI arguments', async () => {
+    const secretToken = 'synthetic_unauthorized_token_55443322';
+    const server = await startMockMcpServer(() => ({
+      status: 401,
+      body: { error: 'unauthorized', message: 'Invalid or expired bearer token.' },
+    }));
+
+    const report = await runMcpTest(
+      { url: server.baseUrl },
+      { env: { PANOPTES_MCP_TOKEN: secretToken } }
+    );
+    expect(report.ok).toBe(false);
+    expect(report.exitCode).toBe(1);
+    expect(report.httpStatus).toBe(401);
+    expect(report.errorKind).toBe('unauthorized');
+    expect(JSON.stringify(report)).not.toContain(secretToken);
+    expect(report.troubleshooting.join(' ')).toContain('/tokens');
+    expect(report.troubleshooting.join(' ')).toContain(String(DEFAULT_MCP_PORT));
+
+    const human = formatMcpTestReport(report);
+    expect(human).toContain('[FAIL] HTTP 401');
+    expect(human).toContain('Troubleshooting:');
+    expect(human).not.toContain(secretToken);
+
+    // Explicitly reject raw --token on argv (exit 2)
+    for (const badArgv of [
+      ['mcp', 'test', '--url', server.baseUrl, '--token', secretToken],
+      ['mcp', 'test', '--url', server.baseUrl, `--token=${secretToken}`],
+      ['mcp', 'config', '--token', secretToken],
+    ]) {
+      const out = captureStream();
+      const err = captureStream();
+      const rc = await runCli(badArgv, { stdout: out, stderr: err });
+      expect(rc, badArgv.join(' ')).toBe(2);
+      expect(out.text()).toBe('');
+      expect(err.text()).toContain('not accepted on --token');
+      expect(err.text()).not.toContain(secretToken);
+    }
+
+    // Missing token fails cleanly with exit 2
+    const noTokErr = captureStream();
+    const noTokCode = await runCli(['mcp', 'test', '--url', server.baseUrl], {
+      env: {},
+      stdout: captureStream(),
+      stderr: noTokErr,
+    });
+    expect(noTokCode).toBe(2);
+    expect(noTokErr.text()).toContain('No bearer token supplied');
+  });
+});
+
+describe('panoptes mcp config topologies and secret-store guidance', () => {
+  it('supports local, tailscale, kubernetes, and ssh topologies with default dual-listener port 8090 and OS secret-store recipes', async () => {
+    expect(DEFAULT_MCP_PORT).toBe(8090);
+    expect(SUPPORTED_MCP_TOPOLOGIES).toEqual(['local', 'tailscale', 'kubernetes', 'ssh']);
+
+    const expectedEndpoints: Record<string, string> = {
+      local: 'http://127.0.0.1:8090/mcp',
+      tailscale: 'http://<tailscale-ip>:8090/mcp',
+      kubernetes: 'http://panoptes-api.<namespace>.svc.cluster.local:8090/mcp',
+      ssh: 'http://127.0.0.1:8090/mcp',
+    };
+
+    for (const topology of SUPPORTED_MCP_TOPOLOGIES) {
+      const stdout = captureStream();
+      const stderr = captureStream();
+      const code = await runCli(
+        [
+          'mcp',
+          'config',
+          '--topology',
+          topology,
+          '--public-url',
+          'https://desk.northwind.example',
+          '--format',
+          'json',
+        ],
+        { env: {}, stdout, stderr }
+      );
+      expect(code, topology).toBe(0);
+      expect(stderr.text(), topology).toBe('');
+      const parsed = JSON.parse(stdout.text()) as {
+        topology: string;
+        publicUrl: string;
+        privateClientPort: number;
+        endpoint: string;
+        tunnelCommand: string | null;
+        placeholder: string;
+        secretStores: Array<{ id: string; label: string; commands: string[] }>;
+      };
+      expect(parsed.topology).toBe(topology);
+      expect(parsed.publicUrl).toBe('https://desk.northwind.example');
+      expect(parsed.privateClientPort).toBe(8090);
+      expect(parsed.endpoint).toBe(expectedEndpoints[topology]);
+      expect(parsed.placeholder).toBe(MCP_TOKEN_PLACEHOLDER);
+      expect(parsed.secretStores.map((s) => s.id)).toEqual([
+        'keychain',
+        'secret-tool',
+        'onepassword',
+        'env-file',
+      ]);
+      if (topology === 'ssh') {
+        expect(parsed.tunnelCommand).toContain('127.0.0.1:8090:127.0.0.1:8090');
+      } else {
+        expect(parsed.tunnelCommand).toBeNull();
+      }
+    }
+
+    // Claude and Codex text formats include public-vs-private port distinction and OS secret-store commands
+    const claudeSsh = renderMcpConfig({
+      topology: 'ssh',
+      port: 8090,
+      format: 'claude',
+      publicUrl: 'https://desk.northwind.example',
+    });
+    expect(claudeSsh).toContain('Public browser URL:  https://desk.northwind.example');
+    expect(claudeSsh).toContain('Private client port: 8090');
+    expect(claudeSsh).toContain('ssh -N -o ExitOnForwardFailure=yes -o ForwardAgent=no');
+    expect(claudeSsh).toContain('security find-generic-password');
+    expect(claudeSsh).toContain('secret-tool lookup');
+    expect(claudeSsh).toContain("op read 'op://Security/Panoptes MCP/token'");
+    expect(claudeSsh).toContain('chmod 600 ~/.config/panoptes/mcp.env');
+    expect(claudeSsh).toContain(MCP_TOKEN_PLACEHOLDER);
+
+    const codexK8s = renderMcpConfig({
+      topology: 'kubernetes',
+      port: 58081,
+      format: 'codex',
+    });
+    expect(codexK8s).toContain('http://panoptes-api.<namespace>.svc.cluster.local:58081/mcp');
+    expect(codexK8s).toContain('bearer_token_env_var = "PANOPTES_MCP_TOKEN"');
+    expect(codexK8s).toContain('secret-tool lookup');
+
+    // Invalid topology exits 2
+    const badTopoErr = captureStream();
+    expect(
+      await runCli(['mcp', 'config', '--topology', 'ftp'], {
+        stdout: captureStream(),
+        stderr: badTopoErr,
+      })
+    ).toBe(2);
+    expect(badTopoErr.text()).toContain('Unsupported --topology');
   });
 });

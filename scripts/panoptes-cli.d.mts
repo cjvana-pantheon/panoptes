@@ -1,8 +1,17 @@
 export const DEFAULT_PORT: number;
+export const DEFAULT_MCP_PORT: number;
 export const DEFAULT_HEALTH_URL: string;
 export const DEFAULT_INSTALL_DIR: string;
 export const MCP_TOKEN_PLACEHOLDER: '<PASTE_TOKEN_FROM_/tokens>';
+export const MCP_PROTOCOL_VERSION: '2025-11-25';
+export const DEFAULT_PUBLIC_URL: string;
 export const SUPPORTED_MCP_FORMATS: readonly ('claude' | 'codex' | 'cursor' | 'json')[];
+export const SUPPORTED_MCP_TOPOLOGIES: readonly ('local' | 'tailscale' | 'kubernetes' | 'ssh')[];
+export const MCP_SECRET_STORE_GUIDANCE: ReadonlyArray<{
+  readonly id: string;
+  readonly label: string;
+  readonly commands: readonly string[];
+}>;
 export const FORBIDDEN_ENV_SECRET_KEYS: readonly string[];
 export const SUBCOMMAND_SCRIPTS: Readonly<
   Record<
@@ -15,6 +24,54 @@ export const CLI_VERSION: string;
 export type CheckStatus = 'pass' | 'warn' | 'fail' | 'not_run';
 export type RuntimeMode = 'docker' | 'podman' | 'nerdctl' | 'bare-metal';
 export type McpConfigFormat = 'claude' | 'codex' | 'cursor' | 'json';
+export type McpTopology = 'local' | 'tailscale' | 'kubernetes' | 'ssh';
+export type McpTokenSource = 'token-file' | 'PANOPTES_MCP_TOKEN' | 'PANOPTES_TOKEN';
+
+export interface McpTestOptions {
+  url?: string;
+  port?: number | null;
+  tokenFile?: string;
+  origin?: string;
+  timeoutMs?: number;
+}
+
+export interface McpTestStepResult {
+  ok: boolean;
+  httpStatus: number | null;
+  latencyMs: number;
+}
+
+export interface McpTestReport {
+  command: 'mcp test';
+  version: string;
+  checkedAt: string;
+  endpoint: string;
+  tokenSource: McpTokenSource;
+  originSent: string | null;
+  ok: boolean;
+  status: 'pass' | 'fail';
+  exitCode: 0 | 1;
+  httpStatus: number | null;
+  errorKind: string | null;
+  server: { name: string; version: string } | null;
+  protocolVersion: string | null;
+  tools: {
+    total: number;
+    readOnly: number;
+    write: number;
+    unspecified: number;
+    readOnlyNames: string[];
+    writeNames: string[];
+    unspecifiedNames: string[];
+  } | null;
+  latencyMs: number;
+  steps: {
+    initialize: McpTestStepResult;
+    toolsList: McpTestStepResult;
+  };
+  summary: string;
+  troubleshooting: string[];
+}
 
 export class CliUsageError extends Error {
   exitCode: number;
@@ -153,6 +210,8 @@ export function resolveCliVersion(rootDir?: string): string;
 export function usageText(): string;
 export function validatePort(raw: string | number, label?: string): number;
 export function validateHealthUrl(raw: string, label?: string): string;
+export function validateMcpUrl(raw: string, label?: string): string;
+export function validateOriginHeader(raw: string, label?: string): string;
 export function extractEnvKeyNames(content: string): string[];
 export function extractSafePortFromEnv(content: string): number | null;
 export function extractSafeBindHostFromEnv(content: string): string | null;
@@ -171,7 +230,14 @@ export function runDoctor(options?: DoctorOptions, deps?: CliDeps): Promise<Doct
 export function formatDoctorReport(report: DoctorReport): string;
 export function runStatus(options?: DoctorOptions, deps?: CliDeps): Promise<StatusReport>;
 export function formatStatusReport(report: StatusReport): string;
-export function renderMcpConfig(options?: { port?: number; format?: string }): string;
+export function runMcpTest(options?: McpTestOptions, deps?: CliDeps): Promise<McpTestReport>;
+export function formatMcpTestReport(report: McpTestReport): string;
+export function renderMcpConfig(options?: {
+  port?: number;
+  format?: string;
+  topology?: string;
+  publicUrl?: string;
+}): string;
 export function dispatchSubcommand(
   subcommand: string,
   forwardedArgs?: string[],

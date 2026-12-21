@@ -12,13 +12,17 @@ import {
   deduplicateFindings,
   evaluateAttackDeltaGate,
   evaluateGate,
+  formatMarkdownSummary,
   formatSummaryTable,
   normalizeEngineFindings,
   parseAttackDeltaReport,
   parseCliArgs,
+  parseEngineStatusRecords,
   redactSecretValue,
   redactSecretsInText,
   runSarifGate,
+  sanitizeMarkdownCodeSpan,
+  sanitizeMarkdownText,
 } from './panoptes-sarif-gate.mjs';
 
 const SYNTHETIC_GH_TOKEN = ['ghp', '_SyntheticNorthwindToken9876543210ABCDE'].join('');
@@ -31,7 +35,11 @@ describe('Panoptes SARIF 2.1.0 PR Gate', () => {
     const parsed = parse(raw) as {
       name: string;
       inputs: Record<string, { default?: string }>;
-      runs: { using: string; steps: Array<{ uses?: string; run?: string }> };
+      outputs: Record<string, { value?: string }>;
+      runs: {
+        using: string;
+        steps: Array<{ uses?: string; run?: string; env?: Record<string, string> }>;
+      };
     };
     expect(parsed.name).toBe('Panoptes Security Gate');
     expect(parsed.runs.using).toBe('composite');
@@ -48,6 +56,17 @@ describe('Panoptes SARIF 2.1.0 PR Gate', () => {
     expect(parsed.inputs['fail-on-new-attack-paths']?.default).toBe('false');
     expect(parsed.inputs['fail-on-toxic-combinations']?.default).toBe('false');
     expect(parsed.inputs['base-ref']?.default).toBe('');
+    expect(parsed.inputs['write-job-summary']?.default).toBe('true');
+    expect(parsed.inputs['fail-on-partial-engine']?.default).toBe('false');
+
+    expect(parsed.outputs['sarif-file']?.value).toBe('${{ steps.gate.outputs.sarif-file }}');
+    expect(parsed.outputs['sarif-output']?.value).toBe('${{ steps.gate.outputs.sarif-output }}');
+    expect(parsed.outputs['partial-engine']?.value).toBe(
+      '${{ steps.gate.outputs.partial-engine }}'
+    );
+    expect(parsed.outputs['partial-engine-count']?.value).toBe(
+      '${{ steps.gate.outputs.partial-engine-count }}'
+    );
 
     const uploadStep = parsed.runs.steps.find((step) =>
       step.uses?.startsWith('github/codeql-action/upload-sarif@')
@@ -57,16 +76,23 @@ describe('Panoptes SARIF 2.1.0 PR Gate', () => {
       'github.event.pull_request.head.repo.full_name == github.repository'
     );
 
-    // Verify P0 fixes in action.yml: 1536m /tmp tmpfs, glob-free actionlint, and novel scanner runner.
+    // Verify P0 fixes and partial-engine tracking in action.yml.
     const gateStep = parsed.runs.steps[0];
+    expect(gateStep?.env?.PANOPTES_WRITE_JOB_SUMMARY).toBe('${{ inputs.write-job-summary }}');
+    expect(gateStep?.env?.PANOPTES_FAIL_ON_PARTIAL_ENGINE).toBe(
+      '${{ inputs.fail-on-partial-engine }}'
+    );
     expect(gateStep?.run).toContain('size=1536m');
     expect(gateStep?.run).not.toContain('.github/workflows/*.yaml');
     expect(gateStep?.run).toContain('/opt/desk/scanner/bin/scan.js');
     expect(gateStep?.run).toContain('agent-guard|auth-parity|intent-drift|hndl-pqc');
     expect(gateStep?.run).toContain('attack-delta');
+    expect(gateStep?.run).toContain('engine-status.jsonl');
+    expect(gateStep?.run).toContain('--fail-on-partial-engine');
 
     for (const step of parsed.runs.steps) {
       if (step.run) {
+        expect(step.run).not.toContain('${{');
         expect(step.run).not.toContain('${{ inputs.');
         expect(step.run).not.toContain('${{ github.event.');
       }
@@ -907,6 +933,247 @@ describe('Panoptes SARIF 2.1.0 PR Gate', () => {
       expect(agFindings[0]?.engine).toBe('agent-guard');
       expect(agFindings[0]?.path).toBe('.mcp.json');
       expect(agFindings[0]?.severity).toBe('high');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('writes --summary-markdown and $GITHUB_STEP_SUMMARY with top findings and strict Markdown/HTML injection sanitization', async () => {
+    expect(
+      sanitizeMarkdownText('<script>alert(1)</script> [evil](https://evil.example) | col')
+    ).not.toContain('<script>');
+    expect(sanitizeMarkdownCodeSpan('src/`bad`/<img src=x>|col\n## Fake')).not.toContain('<img');
+    expect(sanitizeMarkdownCodeSpan('src/`bad`/<img src=x>|col\n## Fake')).not.toContain('`');
+    expect(sanitizeMarkdownCodeSpan('src/`bad`/<img src=x>|col\n## Fake')).not.toContain('\n');
+
+    const dir = mkdtempSync(join(tmpdir(), 'panoptes-sarif-md-'));
+    try {
+      const opengrepFile = join(dir, 'opengrep.json');
+      const sarifOut = join(dir, 'out.sarif');
+      const summaryMdOut = join(dir, 'summary.md');
+      const stepSummaryOut = join(dir, 'step-summary.md');
+
+      writeFileSync(
+        opengrepFile,
+        JSON.stringify({
+          version: '2.2.0',
+          results: [
+            {
+              check_id: 'panoptes-sqli',
+              path: '/work/apps/api/src/query.ts',
+              start: { line: 42, col: 5 },
+              end: { line: 42, col: 40 },
+              extra: {
+                severity: 'ERROR',
+                message: `<img src=x onerror=alert(1)> [Click here](https://evil.example) | table breakout | secret=${SYNTHETIC_GH_TOKEN}\n## Injected Heading`,
+              },
+            },
+          ],
+        }),
+        'utf8'
+      );
+
+      const result = await runSarifGate(
+        parseCliArgs([
+          '--input',
+          `opengrep=${opengrepFile}`,
+          '--engines',
+          'opengrep',
+          '--root',
+          '/work',
+          '--fail-on',
+          'none',
+          '--output',
+          sarifOut,
+          '--summary-markdown',
+          summaryMdOut,
+          '--github-step-summary',
+        ]),
+        { GITHUB_STEP_SUMMARY: stepSummaryOut }
+      );
+
+      expect(result.gate.passed).toBe(true);
+      expect(result.summary.summaryMarkdownOutput).toBe(summaryMdOut);
+
+      const md = readFileSync(summaryMdOut, 'utf8');
+      const stepMd = readFileSync(stepSummaryOut, 'utf8');
+      expect(md).toBe(stepMd);
+      expect(md).toContain('## Panoptes Security Gate');
+      expect(md).toContain('### Engine Coverage');
+      expect(md).toContain('### Top Findings');
+      expect(md).toContain('`apps/api/src/query.ts:42`');
+      expect(md).not.toContain('<img ');
+      expect(md).not.toContain('[Click here](https://evil.example)');
+      expect(md).not.toContain('\n## Injected Heading');
+      expect(md).not.toContain(SYNTHETIC_GH_TOKEN);
+      expect(md).toContain('&lt;img');
+
+      // Direct call to formatMarkdownSummary with adversarial finding fields must also neutralize injections
+      const directMd = formatMarkdownSummary(
+        {
+          passed: false,
+          exitCode: 1,
+          failOn: 'high',
+          totalCount: 1,
+          blockingCount: 1,
+          counts: { critical: 1, high: 0, medium: 0, low: 0, info: 0 },
+          blockingFindings: [],
+        },
+        [
+          {
+            engine: 'trivy',
+            status: 'failed',
+            findings: 0,
+            exitCode: 2,
+            error: '<script>alert(1)</script> ![exfil](https://evil.example/a.png) | pipe',
+          },
+        ],
+        'panoptes`<script>`.sarif',
+        null,
+        [
+          {
+            engine: 'opengrep',
+            ruleId: 'rule`<script>`|x',
+            severity: 'critical',
+            path: 'src/<details>|evil.ts',
+            startLine: 9,
+            endLine: 9,
+            title: 'Adversarial title',
+            message: '<a href="javascript:alert(1)">click</a>\n# Spoofed',
+          },
+        ]
+      );
+      expect(directMd).not.toContain('<script>');
+      expect(directMd).not.toContain('<details>');
+      expect(directMd).not.toContain('<a href=');
+      expect(directMd).not.toContain('![exfil](');
+      expect(directMd).not.toContain('\n# Spoofed');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('surfaces partial-engine failures (JSONL status file, --failed-engine, corrupt JSON, not_run) and blocks when --fail-on-partial-engine is enabled', async () => {
+    const parsedRecords = parseEngineStatusRecords(
+      [
+        '{"engine":"trivy","status":"failed","exitCode":2,"error":"trivy exited with code 2"}',
+        '{"engine":"osv-scanner","status":"failed","exit_code":137,"message":"killed by OOM"}',
+      ].join('\n')
+    );
+    expect(parsedRecords).toEqual([
+      { engine: 'trivy', status: 'failed', exitCode: 2, error: 'trivy exited with code 2' },
+      { engine: 'osv-scanner', status: 'failed', exitCode: 137, error: 'killed by OOM' },
+    ]);
+
+    const dir = mkdtempSync(join(tmpdir(), 'panoptes-sarif-partial-'));
+    try {
+      const rawDir = join(dir, 'raw');
+      const sarifOut = join(dir, 'out.sarif');
+      const summaryJson = join(dir, 'summary.json');
+      const summaryMd = join(dir, 'summary.md');
+      writeFileSync(join(dir, 'opengrep.json'), JSON.stringify({ version: '2.2.0', results: [] }));
+      writeFileSync(join(dir, 'gitleaks.json'), '{not valid json');
+      writeFileSync(
+        join(dir, 'engine-status.jsonl'),
+        '{"engine":"trivy","status":"failed","exitCode":2,"error":"trivy crashed with exit code 2"}\n',
+        'utf8'
+      );
+
+      // 1. Backward-compatible default (without --fail-on-partial-engine): passes gate,
+      //    but honestly records failed/not_run engines in SARIF, JSON summary, and Markdown warning!
+      const warnResult = await runSarifGate(
+        parseCliArgs([
+          '--input',
+          `opengrep=${join(dir, 'opengrep.json')}`,
+          '--input',
+          `gitleaks=${join(dir, 'gitleaks.json')}`,
+          '--input-dir',
+          rawDir,
+          '--engine-status-file',
+          join(dir, 'engine-status.jsonl'),
+          '--engines',
+          'opengrep,gitleaks,trivy,zizmor',
+          '--fail-on',
+          'high',
+          '--output',
+          sarifOut,
+          '--summary-json',
+          summaryJson,
+          '--summary-markdown',
+          summaryMd,
+        ]),
+        {}
+      );
+      expect(warnResult.gate.passed).toBe(true);
+      expect(warnResult.summary.partialEngine).toBe(true);
+      expect(warnResult.summary.partialEngineCount).toBe(3);
+      expect(warnResult.summary.partialEngineBlocked).toBe(false);
+      expect(warnResult.summary.failedEngines).toEqual(['gitleaks', 'trivy']);
+      expect(warnResult.summary.notRunEngines).toEqual(['zizmor']);
+      expect(warnResult.sarif.runs[0]?.invocations[0]?.executionSuccessful).toBe(false);
+      expect(warnResult.sarif.runs[0]?.invocations[0]?.properties.enginesFailed).toEqual([
+        'gitleaks',
+        'trivy',
+      ]);
+      expect(warnResult.sarif.runs[0]?.invocations[0]?.properties.enginesNotRun).toEqual([
+        'zizmor',
+      ]);
+
+      const mdText = readFileSync(summaryMd, 'utf8');
+      expect(mdText).toContain('> [!WARNING]');
+      expect(mdText).toContain('Partial engine coverage');
+      expect(mdText).toContain('`trivy`');
+      expect(mdText).toContain('`gitleaks`');
+      expect(mdText).toContain('`zizmor`');
+      expect(warnResult.table).toContain('WARNING partial engine coverage');
+
+      // 2. With --fail-on-partial-engine: NEVER greenwashes crashed/missing engines (exit 1)!
+      const blockResult = await runSarifGate(
+        parseCliArgs([
+          '--input',
+          `opengrep=${join(dir, 'opengrep.json')}`,
+          '--failed-engine',
+          'trivy=database unavailable',
+          '--engines',
+          'opengrep,trivy',
+          '--fail-on',
+          'none',
+          '--fail-on-partial-engine',
+          '--output',
+          sarifOut,
+        ]),
+        {}
+      );
+      expect(blockResult.gate.passed).toBe(false);
+      expect(blockResult.gate.exitCode).toBe(1);
+      expect(blockResult.summary.gateResult).toBe('fail');
+      expect(blockResult.summary.partialEngineBlocked).toBe(true);
+      expect(blockResult.summary.failedEngines).toEqual(['trivy']);
+      expect(blockResult.markdownSummary).toContain(
+        'Gate blocked because `fail-on-partial-engine` is enabled.'
+      );
+      expect(blockResult.table).toContain('BLOCKED partial engine coverage');
+
+      // 3. CLI exit code is 1 when --fail-on-partial-engine triggers
+      const cliPath = resolve(import.meta.dirname, 'panoptes-sarif-gate.mjs');
+      const cliRes = spawnSync(
+        process.execPath,
+        [
+          cliPath,
+          '--input',
+          `opengrep=${join(dir, 'opengrep.json')}`,
+          '--engines',
+          'opengrep,trivy',
+          '--fail-on',
+          'none',
+          '--fail-on-partial-engine',
+          '--output',
+          sarifOut,
+        ],
+        { encoding: 'utf8', timeout: 15_000 }
+      );
+      expect(cliRes.status).toBe(1);
+      expect(cliRes.stdout).toContain('BLOCKED partial engine coverage');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

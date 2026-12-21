@@ -11,10 +11,49 @@ const SCRIPTS_DIR = import.meta.dirname;
 const REPO_ROOT = resolve(SCRIPTS_DIR, '..');
 
 export const DEFAULT_PORT = 8080;
+export const DEFAULT_MCP_PORT = 8090;
 export const DEFAULT_HEALTH_URL = `http://127.0.0.1:${DEFAULT_PORT}/healthz`;
 export const DEFAULT_INSTALL_DIR = join(homedir(), '.local', 'share', 'panoptes');
 export const MCP_TOKEN_PLACEHOLDER = '<PASTE_TOKEN_FROM_/tokens>';
+export const MCP_PROTOCOL_VERSION = '2025-11-25';
+export const DEFAULT_PUBLIC_URL = 'https://panoptes.example.com';
 export const SUPPORTED_MCP_FORMATS = Object.freeze(['claude', 'codex', 'cursor', 'json']);
+export const SUPPORTED_MCP_TOPOLOGIES = Object.freeze(['local', 'tailscale', 'kubernetes', 'ssh']);
+
+export const MCP_SECRET_STORE_GUIDANCE = Object.freeze([
+  Object.freeze({
+    id: 'keychain',
+    label: 'macOS Keychain',
+    commands: Object.freeze([
+      'security add-generic-password -U -a "$USER" -s panoptes-mcp-token -w',
+      'export PANOPTES_MCP_TOKEN="$(security find-generic-password -a "$USER" -s panoptes-mcp-token -w)"',
+    ]),
+  }),
+  Object.freeze({
+    id: 'secret-tool',
+    label: 'Linux Secret Service (secret-tool)',
+    commands: Object.freeze([
+      'secret-tool store --label="Panoptes MCP token" service panoptes account mcp',
+      'export PANOPTES_MCP_TOKEN="$(secret-tool lookup service panoptes account mcp)"',
+    ]),
+  }),
+  Object.freeze({
+    id: 'onepassword',
+    label: '1Password CLI (op)',
+    commands: Object.freeze([
+      'export PANOPTES_MCP_TOKEN="$(op read \'op://Security/Panoptes MCP/token\')"',
+    ]),
+  }),
+  Object.freeze({
+    id: 'env-file',
+    label: 'Restricted env file (chmod 600)',
+    commands: Object.freeze([
+      'install -m 600 /dev/null ~/.config/panoptes/mcp.env',
+      'chmod 600 ~/.config/panoptes/mcp.env',
+      '# Store PANOPTES_MCP_TOKEN=... inside ~/.config/panoptes/mcp.env (never commit tokens to agent JSON files)',
+    ]),
+  }),
+]);
 
 export const FORBIDDEN_ENV_SECRET_KEYS = Object.freeze([
   'PANOPTES_OPENROUTER_KEY',
@@ -121,8 +160,13 @@ export function usageText() {
     '      Run read-only runtime, file permission, secret hygiene, Compose, /healthz, and timer checks.',
     '  status [--dir <path>] [--health-url <url>] [--json]',
     '      Show a quick snapshot of Node.js, container runtime, containers, and /healthz.',
-    '  mcp-config [--port <port>] [--format claude|codex|cursor|json]',
-    '      Print redacted MCP client configuration snippets with <PASTE_TOKEN_FROM_/tokens>.',
+    '  mcp test [--url <url>] [--port <port>] [--token-file <path>] [--origin <origin>] [--json]',
+    '      Run a strictly read-only MCP initialize + tools/list probe against <url>/mcp.',
+    '      Reads bearer token from --token-file, PANOPTES_MCP_TOKEN, or PANOPTES_TOKEN (never --token).',
+    '  mcp config [--topology local|tailscale|kubernetes|ssh] [--port <port>] [--public-url <url>] [--format claude|codex|cursor|json]',
+    '      Print redacted MCP client snippets, private client port guidance (default 8090), and OS secret-store recipes.',
+    '  mcp-config [options]',
+    '      Alias for "panoptes mcp config".',
     '',
     'Operator workflows (forwarded directly without shell interpolation):',
     '  install [args...]       Run the interactive or non-interactive installation wizard',
@@ -138,6 +182,8 @@ export function usageText() {
     '  panoptes doctor --dir ~/.local/share/panoptes',
     '  panoptes doctor --json',
     '  panoptes status --health-url http://127.0.0.1:58080/healthz',
+    '  panoptes mcp test --url http://127.0.0.1:8090 --json',
+    '  panoptes mcp config --topology tailscale --port 8090 --format claude',
     '  panoptes mcp-config --port 8080 --format claude',
   ].join('\n');
 }
@@ -1392,7 +1438,686 @@ export function formatStatusReport(report) {
   return lines.join('\n') + '\n';
 }
 
-export function renderMcpConfig({ port = DEFAULT_PORT, format = 'json' } = {}) {
+function scrubMcpDetail(raw, secret = '') {
+  let text = String(raw ?? '');
+  if (secret && secret.length >= 4) {
+    text = text.replaceAll(secret, '[REDACTED]');
+  }
+  return scrubBriefDetail(text);
+}
+
+export function validateMcpUrl(raw, label = '--url') {
+  const validated = validateHealthUrl(raw, label);
+  const parsed = new URL(validated);
+  const normalizedPath = parsed.pathname.replace(/\/+$/, '');
+  if (!normalizedPath) {
+    parsed.pathname = '/mcp';
+  } else if (normalizedPath !== '/mcp' && !normalizedPath.endsWith('/mcp')) {
+    parsed.pathname = `${normalizedPath}/mcp`;
+  } else {
+    parsed.pathname = normalizedPath;
+  }
+  parsed.search = '';
+  parsed.hash = '';
+  return parsed.toString();
+}
+
+export function validateOriginHeader(raw, label = '--origin') {
+  const validated = validateHealthUrl(raw, label);
+  const parsed = new URL(validated);
+  return parsed.origin;
+}
+
+function readBearerTokenFile(filePath) {
+  let fd;
+  try {
+    fd = openSync(filePath, 'r');
+  } catch (error) {
+    const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : 'EIO';
+    throw new CliUsageError(`Unable to open --token-file "${filePath}" (${code}).`);
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      throw new CliUsageError(`--token-file "${filePath}" must be a regular file.`);
+    }
+    const raw = readFileSync(fd, 'utf8').trim();
+    if (!raw) {
+      throw new CliUsageError(`--token-file "${filePath}" is empty.`);
+    }
+    if (/[\r\n\0]/.test(raw)) {
+      throw new CliUsageError(
+        `--token-file "${filePath}" must contain a single-line bearer token.`
+      );
+    }
+    return raw;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function resolveMcpBearerToken(options, env) {
+  if (options.tokenFile) {
+    return {
+      token: readBearerTokenFile(options.tokenFile),
+      source: 'token-file',
+    };
+  }
+  const fromMcpEnv =
+    typeof env.PANOPTES_MCP_TOKEN === 'string' ? env.PANOPTES_MCP_TOKEN.trim() : '';
+  if (fromMcpEnv) {
+    if (/[\r\n\0]/.test(fromMcpEnv)) {
+      throw new CliUsageError('PANOPTES_MCP_TOKEN must be a single-line bearer token.');
+    }
+    return { token: fromMcpEnv, source: 'PANOPTES_MCP_TOKEN' };
+  }
+  const fromTokenEnv = typeof env.PANOPTES_TOKEN === 'string' ? env.PANOPTES_TOKEN.trim() : '';
+  if (fromTokenEnv) {
+    if (/[\r\n\0]/.test(fromTokenEnv)) {
+      throw new CliUsageError('PANOPTES_TOKEN must be a single-line bearer token.');
+    }
+    return { token: fromTokenEnv, source: 'PANOPTES_TOKEN' };
+  }
+  throw new CliUsageError(
+    'No bearer token supplied. Provide --token-file <path>, PANOPTES_MCP_TOKEN, or PANOPTES_TOKEN (never pass raw tokens via --token).'
+  );
+}
+
+function resolveMcpDefaultPortFromEnv(env = process.env) {
+  for (const key of ['PANOPTES_ACCESS_CLIENT_PORT', 'PANOPTES_CLIENT_PORT', 'PANOPTES_PORT']) {
+    const val = typeof env[key] === 'string' ? env[key].trim() : '';
+    if (val && PORT_RE.test(val)) {
+      const parsed = Number.parseInt(val, 10);
+      if (Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= 65535) {
+        return parsed;
+      }
+    }
+  }
+  return DEFAULT_MCP_PORT;
+}
+
+function resolveMcpTestEndpoint(options, env = process.env) {
+  if (options.url) {
+    return validateMcpUrl(options.url, '--url');
+  }
+  if (options.port !== undefined && options.port !== null && String(options.port).trim() !== '') {
+    const validPort = validatePort(options.port, '--port');
+    return `http://127.0.0.1:${validPort}/mcp`;
+  }
+  if (typeof env.PANOPTES_MCP_URL === 'string' && env.PANOPTES_MCP_URL.trim()) {
+    return validateMcpUrl(env.PANOPTES_MCP_URL.trim(), 'PANOPTES_MCP_URL');
+  }
+  if (typeof env.PANOPTES_URL === 'string' && env.PANOPTES_URL.trim()) {
+    return validateMcpUrl(env.PANOPTES_URL.trim(), 'PANOPTES_URL');
+  }
+  const fallbackPort = resolveMcpDefaultPortFromEnv(env);
+  return `http://127.0.0.1:${fallbackPort}/mcp`;
+}
+
+function parseJsonRpcFromSse(rawText, expectedId) {
+  const candidates = [];
+  let dataLines = [];
+  const flush = () => {
+    if (dataLines.length === 0) return;
+    const payload = dataLines.join('\n').trim();
+    dataLines = [];
+    if (!payload || payload === '[DONE]') return;
+    try {
+      const parsed = JSON.parse(payload);
+      if (parsed && typeof parsed === 'object') {
+        candidates.push(parsed);
+      }
+    } catch {
+      // Ignore non-JSON SSE frames.
+    }
+  };
+  for (const line of String(rawText ?? '').split(/\r?\n/)) {
+    if (line.trim() === '') {
+      flush();
+    } else if (line.startsWith('data:')) {
+      dataLines.push(line.slice(5).trimStart());
+    }
+  }
+  flush();
+  return (
+    candidates.find((item) => item.id === expectedId) ??
+    candidates.find((item) => 'result' in item || 'error' in item) ??
+    null
+  );
+}
+
+async function parseMcpRpcResponse(response, expectedId, secret) {
+  const rawText = await response.text();
+  const contentType = String(response.headers?.get?.('content-type') ?? '').toLowerCase();
+  let parsed = null;
+  if (contentType.includes('text/event-stream')) {
+    parsed = parseJsonRpcFromSse(rawText, expectedId);
+  } else {
+    try {
+      const json = JSON.parse(rawText);
+      if (json && typeof json === 'object') parsed = json;
+    } catch {
+      if (rawText.includes('data:')) {
+        parsed = parseJsonRpcFromSse(rawText, expectedId);
+      }
+    }
+  }
+  return {
+    parsed,
+    snippet: scrubMcpDetail(rawText, secret),
+  };
+}
+
+function buildMcpHttpTroubleshooting({ status, snippet, endpoint, originSent }) {
+  const parsedUrl = new URL(endpoint);
+  const targetPort = parsedUrl.port || (parsedUrl.protocol === 'https:' ? '443' : '80');
+  const lowerSnippet = snippet.toLowerCase();
+  const isOriginMismatch =
+    lowerSnippet.includes('unexpected request origin') ||
+    (status === 403 && lowerSnippet.includes('origin'));
+
+  if (status === 403 && isOriginMismatch) {
+    return {
+      errorKind: 'origin_rejected',
+      troubleshooting: [
+        `Server rejected the Origin header (${originSent ?? 'browser/proxy Origin'}) with "Unexpected request origin".`,
+        `For dual-listener / gateway deployments (PANOPTES_ACCESS_CLIENT_PORT, default ${DEFAULT_MCP_PORT}), omit Origin on non-browser MCP clients or send http://127.0.0.1:${targetPort} (never the public browser URL).`,
+        'On single-listener deployments, match PANOPTES_PUBLIC_URL or add the expected origin to PANOPTES_ALLOWED_ORIGINS.',
+      ],
+    };
+  }
+
+  if (status === 403) {
+    return {
+      errorKind: 'forbidden',
+      troubleshooting: [
+        'Check Origin validation: if a client or proxy injects an Origin header, Panoptes rejects unexpected origins with HTTP 403.',
+        `Check listener port: on gateway or OIDC deployments, send bearer MCP requests to the private client listener (PANOPTES_ACCESS_CLIENT_PORT, default ${DEFAULT_MCP_PORT}) rather than the public browser port (current target port: ${targetPort}).`,
+        'Check token scope and status at /tokens: ensure the token has at least "read" scope, is not revoked or expired, and is not blocked by an upstream access gateway.',
+      ],
+    };
+  }
+
+  if (status === 401) {
+    return {
+      errorKind: 'unauthorized',
+      troubleshooting: [
+        'Verify the bearer token in --token-file, PANOPTES_MCP_TOKEN, or PANOPTES_TOKEN is active, unexpired, and not revoked at /tokens.',
+        'Check for accidental quotes, trailing spaces, or stale values in your OS secret store or chmod 600 env file.',
+        `On gateway/OIDC deployments, verify you are targeting the private client listener port (default ${DEFAULT_MCP_PORT}) instead of the browser SSO port.`,
+      ],
+    };
+  }
+
+  if (status === 404 || status === 405) {
+    return {
+      errorKind: status === 404 ? 'not_found' : 'method_not_allowed',
+      troubleshooting: [
+        `Confirm ${endpoint} targets the Panoptes Streamable HTTP /mcp endpoint (POST only).`,
+        `Verify you are connecting to the API or private client listener port (default ${DEFAULT_MCP_PORT} for dual-listener setups, ${DEFAULT_PORT} for local installs).`,
+      ],
+    };
+  }
+
+  if (status === 400 && lowerSnippet.includes('protocol')) {
+    return {
+      errorKind: 'unsupported_protocol',
+      troubleshooting: [
+        `The server rejected MCP-Protocol-Version ${MCP_PROTOCOL_VERSION}. Upgrade Panoptes API to a release supporting Streamable HTTP MCP ${MCP_PROTOCOL_VERSION}.`,
+      ],
+    };
+  }
+
+  return {
+    errorKind: 'http_error',
+    troubleshooting: [
+      `Verify Panoptes API is healthy (/healthz) and serving /mcp at ${endpoint}.`,
+      `If behind a reverse proxy or access gateway, connect directly to the private client port (default ${DEFAULT_MCP_PORT}) over loopback, Tailscale/VPN, Kubernetes ClusterIP, or SSH port-forward.`,
+    ],
+  };
+}
+
+function classifyDiscoveredTools(rawTools) {
+  const readOnlyNames = [];
+  const writeNames = [];
+  const unspecifiedNames = [];
+
+  for (const item of rawTools) {
+    if (!item || typeof item !== 'object' || typeof item.name !== 'string') continue;
+    const name = item.name.trim();
+    if (!name) continue;
+    const ann = item.annotations && typeof item.annotations === 'object' ? item.annotations : null;
+    if (ann && ann.readOnlyHint === true) {
+      readOnlyNames.push(name);
+    } else if (ann && (ann.readOnlyHint === false || ann.destructiveHint === true)) {
+      writeNames.push(name);
+    } else {
+      unspecifiedNames.push(name);
+    }
+  }
+
+  readOnlyNames.sort();
+  writeNames.sort();
+  unspecifiedNames.sort();
+
+  return {
+    total: readOnlyNames.length + writeNames.length + unspecifiedNames.length,
+    readOnly: readOnlyNames.length,
+    write: writeNames.length,
+    unspecified: unspecifiedNames.length,
+    readOnlyNames,
+    writeNames,
+    unspecifiedNames,
+  };
+}
+
+export async function runMcpTest(options = {}, deps = {}) {
+  const env = deps.env ?? process.env;
+  const fetchFn = deps.fetch ?? fetch;
+  const now = deps.now ?? (() => new Date());
+  const nowMs = deps.nowMs ?? (() => Date.now());
+  const version = deps.version ?? CLI_VERSION;
+
+  const endpoint = resolveMcpTestEndpoint(options, env);
+  const { token, source: tokenSource } = resolveMcpBearerToken(options, env);
+  const originSent = options.origin ? validateOriginHeader(options.origin, '--origin') : null;
+  const timeoutMs =
+    options.timeoutMs !== undefined && options.timeoutMs !== null
+      ? Number(options.timeoutMs)
+      : 10_000;
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 60_000) {
+    throw new CliUsageError('--timeout-ms must be an integer between 100 and 60000.');
+  }
+
+  const baseHeaders = (protocolVersion, sessionId = null) => ({
+    Authorization: `Bearer ${token}`,
+    'Content-Type': 'application/json',
+    Accept: 'application/json, text/event-stream',
+    'MCP-Protocol-Version': protocolVersion,
+    ...(originSent ? { Origin: originSent } : {}),
+    ...(sessionId ? { 'Mcp-Session-Id': sessionId } : {}),
+  });
+
+  const makeFailure = ({
+    httpStatus = null,
+    errorKind,
+    summary,
+    troubleshooting,
+    server = null,
+    protocolVersion = null,
+    initStep,
+    toolsStep,
+    totalLatencyMs,
+  }) => ({
+    command: 'mcp test',
+    version,
+    checkedAt: now().toISOString(),
+    endpoint,
+    tokenSource,
+    originSent,
+    ok: false,
+    status: 'fail',
+    exitCode: 1,
+    httpStatus,
+    errorKind,
+    server,
+    protocolVersion,
+    tools: null,
+    latencyMs: totalLatencyMs,
+    steps: {
+      initialize: initStep,
+      toolsList: toolsStep,
+    },
+    summary: scrubMcpDetail(summary, token),
+    troubleshooting: troubleshooting.map((line) => scrubMcpDetail(line, token)),
+  });
+
+  const startedAll = nowMs();
+
+  // Step 1: Strictly read-only JSON-RPC initialize
+  const initStarted = nowMs();
+  let initResponse;
+  try {
+    initResponse = await fetchFn(endpoint, {
+      method: 'POST',
+      redirect: 'error',
+      headers: baseHeaders(MCP_PROTOCOL_VERSION),
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: MCP_PROTOCOL_VERSION,
+          capabilities: {},
+          clientInfo: { name: 'panoptes-cli', version },
+        },
+      }),
+      signal: globalThis.AbortSignal.timeout(timeoutMs),
+    });
+  } catch (error) {
+    const initLatencyMs = Math.max(0, nowMs() - initStarted);
+    const totalLatencyMs = Math.max(0, nowMs() - startedAll);
+    const rawMsg = error instanceof Error ? error.message : 'connection failed';
+    const cleanReason = scrubMcpDetail(rawMsg, token) || 'connection failed';
+    const isRedirect = /redirect/i.test(rawMsg);
+    return makeFailure({
+      httpStatus: null,
+      errorKind: isRedirect ? 'redirect_blocked' : 'network_error',
+      summary: isRedirect
+        ? `MCP initialize failed: unexpected HTTP redirect at ${endpoint}.`
+        : `MCP initialize failed: ${endpoint} is unreachable (${cleanReason}).`,
+      troubleshooting: isRedirect
+        ? [
+            'Redirects are rejected on /mcp. This commonly happens when targeting a public SSO/OIDC or Cloudflare Access browser URL instead of the private client listener.',
+            `Target the private client listener port (PANOPTES_ACCESS_CLIENT_PORT, default ${DEFAULT_MCP_PORT}) over loopback, Tailscale/VPN, Kubernetes Service, or SSH port-forward.`,
+          ]
+        : [
+            `Verify Panoptes is running and reachable at ${endpoint}.`,
+            `For dual-listener setups, verify the private client port (default ${DEFAULT_MCP_PORT}) or local port (${DEFAULT_PORT}) and any Tailscale/Kubernetes/SSH tunnel.`,
+          ],
+      initStep: { ok: false, httpStatus: null, latencyMs: initLatencyMs },
+      toolsStep: { ok: false, httpStatus: null, latencyMs: 0 },
+      totalLatencyMs,
+    });
+  }
+
+  const initLatencyMs = Math.max(0, nowMs() - initStarted);
+  const initBody = await parseMcpRpcResponse(initResponse, 1, token);
+
+  if (!initResponse.ok) {
+    const totalLatencyMs = Math.max(0, nowMs() - startedAll);
+    const diag = buildMcpHttpTroubleshooting({
+      status: initResponse.status,
+      snippet: initBody.snippet,
+      endpoint,
+      originSent,
+    });
+    const detailSuffix = initBody.snippet ? ` (${initBody.snippet})` : '';
+    return makeFailure({
+      httpStatus: initResponse.status,
+      errorKind: diag.errorKind,
+      summary: `MCP initialize returned HTTP ${initResponse.status}${detailSuffix}.`,
+      troubleshooting: diag.troubleshooting,
+      initStep: { ok: false, httpStatus: initResponse.status, latencyMs: initLatencyMs },
+      toolsStep: { ok: false, httpStatus: null, latencyMs: 0 },
+      totalLatencyMs,
+    });
+  }
+
+  if (!initBody.parsed || typeof initBody.parsed !== 'object') {
+    const totalLatencyMs = Math.max(0, nowMs() - startedAll);
+    return makeFailure({
+      httpStatus: initResponse.status,
+      errorKind: 'invalid_response',
+      summary: `MCP initialize returned HTTP ${initResponse.status} without a valid JSON-RPC payload.`,
+      troubleshooting: [
+        `Confirm ${endpoint} routes directly to the Panoptes Streamable HTTP /mcp endpoint rather than a static site or HTML error page.`,
+      ],
+      initStep: { ok: false, httpStatus: initResponse.status, latencyMs: initLatencyMs },
+      toolsStep: { ok: false, httpStatus: null, latencyMs: 0 },
+      totalLatencyMs,
+    });
+  }
+
+  if (initBody.parsed.error) {
+    const totalLatencyMs = Math.max(0, nowMs() - startedAll);
+    const rpcMsg = scrubMcpDetail(
+      initBody.parsed.error?.message ?? 'JSON-RPC initialize error',
+      token
+    );
+    return makeFailure({
+      httpStatus: initResponse.status,
+      errorKind: 'jsonrpc_error',
+      summary: `MCP initialize returned JSON-RPC error: ${rpcMsg}.`,
+      troubleshooting: [
+        `Confirm the server supports MCP protocol version ${MCP_PROTOCOL_VERSION} and Streamable HTTP transport.`,
+      ],
+      initStep: { ok: false, httpStatus: initResponse.status, latencyMs: initLatencyMs },
+      toolsStep: { ok: false, httpStatus: null, latencyMs: 0 },
+      totalLatencyMs,
+    });
+  }
+
+  const initResult =
+    initBody.parsed.result && typeof initBody.parsed.result === 'object'
+      ? initBody.parsed.result
+      : {};
+  const serverInfo =
+    initResult.serverInfo && typeof initResult.serverInfo === 'object' ? initResult.serverInfo : {};
+  const server = {
+    name:
+      typeof serverInfo.name === 'string' && serverInfo.name.trim()
+        ? scrubMcpDetail(serverInfo.name, token)
+        : 'unknown',
+    version:
+      typeof serverInfo.version === 'string' && serverInfo.version.trim()
+        ? scrubMcpDetail(serverInfo.version, token)
+        : 'unknown',
+  };
+  const negotiatedProtocol =
+    typeof initResult.protocolVersion === 'string' && initResult.protocolVersion.trim()
+      ? scrubMcpDetail(initResult.protocolVersion, token)
+      : MCP_PROTOCOL_VERSION;
+  const sessionId =
+    typeof initResponse.headers?.get?.('mcp-session-id') === 'string'
+      ? initResponse.headers.get('mcp-session-id').trim() || null
+      : null;
+
+  // Step 2: Strictly read-only JSON-RPC tools/list
+  const toolsStarted = nowMs();
+  let toolsResponse;
+  try {
+    toolsResponse = await fetchFn(endpoint, {
+      method: 'POST',
+      redirect: 'error',
+      headers: baseHeaders(negotiatedProtocol, sessionId),
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/list',
+        params: {},
+      }),
+      signal: globalThis.AbortSignal.timeout(timeoutMs),
+    });
+  } catch (error) {
+    const toolsLatencyMs = Math.max(0, nowMs() - toolsStarted);
+    const totalLatencyMs = Math.max(0, nowMs() - startedAll);
+    const reason = scrubMcpDetail(
+      error instanceof Error ? error.message : 'connection failed',
+      token
+    );
+    return makeFailure({
+      httpStatus: null,
+      errorKind: 'network_error',
+      summary: `MCP tools/list failed after initialize succeeded (${reason || 'connection failed'}).`,
+      troubleshooting: [
+        'Verify the MCP connection remained stable between initialize and tools/list and that no reverse proxy timed out or dropped POST requests.',
+      ],
+      server,
+      protocolVersion: negotiatedProtocol,
+      initStep: { ok: true, httpStatus: initResponse.status, latencyMs: initLatencyMs },
+      toolsStep: { ok: false, httpStatus: null, latencyMs: toolsLatencyMs },
+      totalLatencyMs,
+    });
+  }
+
+  const toolsLatencyMs = Math.max(0, nowMs() - toolsStarted);
+  const toolsBody = await parseMcpRpcResponse(toolsResponse, 2, token);
+  const totalLatencyMs = Math.max(0, nowMs() - startedAll);
+
+  if (!toolsResponse.ok) {
+    const diag = buildMcpHttpTroubleshooting({
+      status: toolsResponse.status,
+      snippet: toolsBody.snippet,
+      endpoint,
+      originSent,
+    });
+    const detailSuffix = toolsBody.snippet ? ` (${toolsBody.snippet})` : '';
+    return makeFailure({
+      httpStatus: toolsResponse.status,
+      errorKind: diag.errorKind,
+      summary: `MCP tools/list returned HTTP ${toolsResponse.status}${detailSuffix}.`,
+      troubleshooting: diag.troubleshooting,
+      server,
+      protocolVersion: negotiatedProtocol,
+      initStep: { ok: true, httpStatus: initResponse.status, latencyMs: initLatencyMs },
+      toolsStep: { ok: false, httpStatus: toolsResponse.status, latencyMs: toolsLatencyMs },
+      totalLatencyMs,
+    });
+  }
+
+  if (!toolsBody.parsed || typeof toolsBody.parsed !== 'object' || toolsBody.parsed.error) {
+    const rpcMsg = toolsBody.parsed?.error
+      ? scrubMcpDetail(toolsBody.parsed.error?.message ?? 'JSON-RPC tools/list error', token)
+      : 'missing valid JSON-RPC payload';
+    return makeFailure({
+      httpStatus: toolsResponse.status,
+      errorKind: toolsBody.parsed?.error ? 'jsonrpc_error' : 'invalid_response',
+      summary: `MCP tools/list failed: ${rpcMsg}.`,
+      troubleshooting: [
+        'Confirm your bearer token is authorized for MCP tool discovery at /tokens.',
+      ],
+      server,
+      protocolVersion: negotiatedProtocol,
+      initStep: { ok: true, httpStatus: initResponse.status, latencyMs: initLatencyMs },
+      toolsStep: { ok: false, httpStatus: toolsResponse.status, latencyMs: toolsLatencyMs },
+      totalLatencyMs,
+    });
+  }
+
+  const rawTools = Array.isArray(toolsBody.parsed.result?.tools)
+    ? toolsBody.parsed.result.tools
+    : [];
+  const tools = classifyDiscoveredTools(rawTools);
+  const advisories = [];
+  if (tools.total === 0) {
+    advisories.push(
+      'Zero MCP tools were returned for this bearer token. CI and collector tokens intentionally receive an empty MCP tool list; create an interactive token with read (or triage/run) scope at /tokens if agents need MCP tools.'
+    );
+  }
+
+  return {
+    command: 'mcp test',
+    version,
+    checkedAt: now().toISOString(),
+    endpoint,
+    tokenSource,
+    originSent,
+    ok: true,
+    status: 'pass',
+    exitCode: 0,
+    httpStatus: toolsResponse.status,
+    errorKind: null,
+    server,
+    protocolVersion: negotiatedProtocol,
+    tools,
+    latencyMs: totalLatencyMs,
+    steps: {
+      initialize: { ok: true, httpStatus: initResponse.status, latencyMs: initLatencyMs },
+      toolsList: { ok: true, httpStatus: toolsResponse.status, latencyMs: toolsLatencyMs },
+    },
+    summary: `Connected to ${server.name} ${server.version} (MCP ${negotiatedProtocol}): ${tools.total} tool(s) discovered (${tools.readOnly} read-only, ${tools.write} write) in ${totalLatencyMs} ms.`,
+    troubleshooting: advisories,
+  };
+}
+
+export function formatMcpTestReport(report) {
+  const lines = [
+    `Panoptes MCP probe (v${report.version})`,
+    `Endpoint:     ${report.endpoint}`,
+    `Token source: ${report.tokenSource} (value never printed)`,
+    ...(report.originSent ? [`Origin sent:  ${report.originSent}`] : []),
+    `Status:       [${report.ok ? 'PASS' : 'FAIL'}]${report.httpStatus ? ` HTTP ${report.httpStatus}` : ''}`,
+  ];
+
+  if (report.server) {
+    lines.push(`Server:       ${report.server.name} ${report.server.version}`);
+  }
+  if (report.protocolVersion) {
+    lines.push(`Protocol:     ${report.protocolVersion}`);
+  }
+  if (report.tools) {
+    const extra = report.tools.unspecified > 0 ? `, ${report.tools.unspecified} unspecified` : '';
+    lines.push(
+      `Tools:        ${report.tools.total} total (${report.tools.readOnly} read-only, ${report.tools.write} write${extra})`
+    );
+  }
+  lines.push(
+    `Latency:      ${report.latencyMs} ms (initialize: ${report.steps.initialize.latencyMs} ms, tools/list: ${report.steps.toolsList.latencyMs} ms)`,
+    `Summary:      ${report.summary}`
+  );
+
+  if (Array.isArray(report.troubleshooting) && report.troubleshooting.length > 0) {
+    lines.push('', report.ok ? 'Notes:' : 'Troubleshooting:');
+    for (let i = 0; i < report.troubleshooting.length; i += 1) {
+      lines.push(`  ${i + 1}. ${report.troubleshooting[i]}`);
+    }
+  }
+
+  return `${lines.join('\n')}\n`;
+}
+
+function buildTopologySpec(topology, port, publicUrl) {
+  switch (topology) {
+    case 'tailscale':
+      return {
+        topology: 'tailscale',
+        title: 'Private network / Tailscale / WireGuard',
+        endpoint: `http://<tailscale-ip>:${port}/mcp`,
+        tunnelCommand: null,
+        publicVsPrivateNote: `Public browser UI & /tokens stay on ${publicUrl}; private MCP bearer clients connect directly to private client port ${port} over your Tailnet/VPN without SSH.`,
+        originGuidance: `If an Origin header is sent to port ${port}, Panoptes rejects unexpected origins with HTTP 403. Omit Origin on CLI/MCP clients or forward locally so Origin matches http://127.0.0.1:${port}.`,
+      };
+    case 'kubernetes':
+      return {
+        topology: 'kubernetes',
+        title: 'Kubernetes in-cluster Service',
+        endpoint: `http://panoptes-api.<namespace>.svc.cluster.local:${port}/mcp`,
+        tunnelCommand: null,
+        publicVsPrivateNote: `Public browser Ingress (${publicUrl}) handles SSO and /tokens; in-cluster agents call the ClusterIP Service on private client port ${port} (or <fullname>-mcp when enabled in Helm) with no SSH required.`,
+        originGuidance: `Omit Origin on in-cluster MCP clients. Sending the public Ingress origin (${publicUrl}) to the private client port (${port}) returns HTTP 403 ("Unexpected request origin").`,
+      };
+    case 'ssh':
+      return {
+        topology: 'ssh',
+        title: 'SSH local port-forward fallback',
+        endpoint: `http://127.0.0.1:${port}/mcp`,
+        tunnelCommand: `ssh -N -o ExitOnForwardFailure=yes -o ForwardAgent=no -L 127.0.0.1:${port}:127.0.0.1:${port} <desk-host>`,
+        publicVsPrivateNote: `Browser UI & /tokens stay on ${publicUrl}; forward the remote private client port (${port}) to 127.0.0.1:${port} on your workstation.`,
+        originGuidance: `Omit Origin on CLI/MCP clients or send http://127.0.0.1:${port}. Never send ${publicUrl} as Origin against the private client listener.`,
+      };
+    case 'local':
+    default:
+      return {
+        topology: 'local',
+        title: 'Local / loopback direct',
+        endpoint: `http://127.0.0.1:${port}/mcp`,
+        tunnelCommand: null,
+        publicVsPrivateNote: `Public browser UI & /tokens use ${publicUrl} (or http://127.0.0.1:${DEFAULT_PORT} locally); dual-listener MCP bearer traffic targets private client port ${port} (default ${DEFAULT_MCP_PORT}).`,
+        originGuidance: `Omit Origin on non-browser CLI/MCP clients, or send http://127.0.0.1:${port} on dual-listener ports. Unexpected origins return HTTP 403.`,
+      };
+  }
+}
+
+function formatSecretStoreComments() {
+  const lines = [
+    '# Store your bearer token in an OS secret store or chmod 600 env file (never hardcode real tokens):',
+  ];
+  for (const store of MCP_SECRET_STORE_GUIDANCE) {
+    lines.push(`#   ${store.label}:`);
+    for (const cmd of store.commands) {
+      lines.push(`#     ${cmd}`);
+    }
+  }
+  return lines;
+}
+
+export function renderMcpConfig({
+  port = DEFAULT_MCP_PORT,
+  format = 'json',
+  topology = 'local',
+  publicUrl = DEFAULT_PUBLIC_URL,
+} = {}) {
   const validPort = validatePort(port, '--port');
   const normalizedFormat = String(format ?? 'json')
     .trim()
@@ -1402,7 +2127,17 @@ export function renderMcpConfig({ port = DEFAULT_PORT, format = 'json' } = {}) {
       `Unsupported --format "${format}". Choose one of: ${SUPPORTED_MCP_FORMATS.join(', ')}.`
     );
   }
-  const endpoint = `http://127.0.0.1:${validPort}/mcp`;
+  const normalizedTopology = String(topology ?? 'local')
+    .trim()
+    .toLowerCase();
+  if (!SUPPORTED_MCP_TOPOLOGIES.includes(normalizedTopology)) {
+    throw new CliUsageError(
+      `Unsupported --topology "${topology}". Choose one of: ${SUPPORTED_MCP_TOPOLOGIES.join(', ')}.`
+    );
+  }
+  const validPublicUrl = new URL(validateHealthUrl(publicUrl, '--public-url')).origin;
+  const spec = buildTopologySpec(normalizedTopology, validPort, validPublicUrl);
+  const endpoint = spec.endpoint;
   const placeholder = MCP_TOKEN_PLACEHOLDER;
 
   if (normalizedFormat === 'claude') {
@@ -1422,8 +2157,17 @@ export function renderMcpConfig({ port = DEFAULT_PORT, format = 'json' } = {}) {
       2
     );
     return [
-      `# Claude Code MCP configuration for Panoptes (${endpoint})`,
-      '# Create a least-privilege bearer token at /tokens and replace the placeholder.',
+      `# Claude Code MCP configuration for Panoptes (${spec.title})`,
+      `# Topology:            ${spec.topology}`,
+      `# Public browser URL:  ${validPublicUrl} (manage tokens at ${validPublicUrl}/tokens)`,
+      `# Private client port: ${validPort} (MCP endpoint: ${endpoint})`,
+      `# Note: ${spec.publicVsPrivateNote}`,
+      `# Origin rule: ${spec.originGuidance}`,
+      ...(spec.tunnelCommand
+        ? ['', '# Start SSH port-forward first:', `#   ${spec.tunnelCommand}`]
+        : []),
+      '',
+      ...formatSecretStoreComments(),
       '',
       '# Option 1: Register with the Claude CLI:',
       `claude mcp add --transport http panoptes ${endpoint} --header "Authorization: Bearer ${placeholder}"`,
@@ -1436,7 +2180,18 @@ export function renderMcpConfig({ port = DEFAULT_PORT, format = 'json' } = {}) {
 
   if (normalizedFormat === 'codex') {
     return [
-      `# Codex CLI MCP configuration for Panoptes (${endpoint})`,
+      `# Codex CLI MCP configuration for Panoptes (${spec.title})`,
+      `# Topology:            ${spec.topology}`,
+      `# Public browser URL:  ${validPublicUrl} (manage tokens at ${validPublicUrl}/tokens)`,
+      `# Private client port: ${validPort} (MCP endpoint: ${endpoint})`,
+      `# Note: ${spec.publicVsPrivateNote}`,
+      `# Origin rule: ${spec.originGuidance}`,
+      ...(spec.tunnelCommand
+        ? ['', '# Start SSH port-forward first:', `#   ${spec.tunnelCommand}`]
+        : []),
+      '',
+      ...formatSecretStoreComments(),
+      '',
       '# Create a least-privilege bearer token at /tokens and export it before launch:',
       `#   export PANOPTES_MCP_TOKEN='${placeholder}'`,
       '',
@@ -1469,9 +2224,17 @@ export function renderMcpConfig({ port = DEFAULT_PORT, format = 'json' } = {}) {
   return (
     JSON.stringify(
       {
-        note: `Create a least-privilege bearer token in Panoptes at /tokens and replace ${placeholder}. Never commit bearer tokens to source control.`,
+        note: `Create a least-privilege bearer token in Panoptes at ${validPublicUrl}/tokens and replace ${placeholder}. Never hardcode or commit real bearer tokens.`,
+        topology: spec.topology,
+        topologyTitle: spec.title,
+        publicUrl: validPublicUrl,
+        privateClientPort: validPort,
         endpoint,
+        tunnelCommand: spec.tunnelCommand,
+        publicVsPrivateNote: spec.publicVsPrivateNote,
+        originGuidance: spec.originGuidance,
         placeholder,
+        secretStores: MCP_SECRET_STORE_GUIDANCE,
         claude: {
           command: `claude mcp add --transport http panoptes ${endpoint} --header "Authorization: Bearer ${placeholder}"`,
           mcpServers: {
@@ -1580,15 +2343,18 @@ function parseDoctorOrStatusArgs(command, argv) {
 }
 
 function parseMcpConfigArgs(argv, env = process.env) {
-  const defaultPort =
-    env.PANOPTES_PORT && PORT_RE.test(env.PANOPTES_PORT.trim())
-      ? Number.parseInt(env.PANOPTES_PORT.trim(), 10)
-      : DEFAULT_PORT;
+  const defaultPort = resolveMcpDefaultPortFromEnv(env);
+  const defaultPublicUrl =
+    typeof env.PANOPTES_PUBLIC_URL === 'string' && env.PANOPTES_PUBLIC_URL.trim()
+      ? env.PANOPTES_PUBLIC_URL.trim()
+      : DEFAULT_PUBLIC_URL;
 
   const options = {
     help: false,
     port: defaultPort,
     format: 'json',
+    topology: 'local',
+    publicUrl: defaultPublicUrl,
   };
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -1602,7 +2368,7 @@ function parseMcpConfigArgs(argv, env = process.env) {
       i += 1;
       const val = argv[i];
       if (val === undefined || val.startsWith('-')) {
-        throw new CliUsageError(`Missing value for ${flag} in "panoptes mcp-config".`);
+        throw new CliUsageError(`Missing value for ${flag} in "panoptes mcp config".`);
       }
       return val;
     };
@@ -1618,9 +2384,87 @@ function parseMcpConfigArgs(argv, env = process.env) {
       case '--format':
         options.format = nextValue();
         break;
+      case '--topology':
+        options.topology = nextValue();
+        break;
+      case '--public-url':
+        options.publicUrl = nextValue();
+        break;
+      case '--token':
+        throw new CliUsageError(
+          'Raw bearer tokens are not accepted on --token. Store tokens in an OS secret store or chmod 600 env file instead.'
+        );
       default:
         throw new CliUsageError(
-          `Unknown option "${flag}" for "panoptes mcp-config". Run "panoptes --help" for usage.`
+          `Unknown option "${flag}" for "panoptes mcp config". Run "panoptes --help" for usage.`
+        );
+    }
+  }
+  return options;
+}
+
+function parseMcpTestArgs(argv) {
+  const options = {
+    help: false,
+    json: false,
+    url: '',
+    port: null,
+    tokenFile: '',
+    origin: '',
+    timeoutMs: 10_000,
+  };
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i];
+    if (!token) continue;
+    const eqIndex = token.indexOf('=');
+    const flag = eqIndex >= 0 ? token.slice(0, eqIndex) : token;
+    const inlineValue = eqIndex >= 0 ? token.slice(eqIndex + 1) : null;
+    const nextValue = () => {
+      if (inlineValue !== null) return inlineValue;
+      i += 1;
+      const val = argv[i];
+      if (val === undefined || val.startsWith('-')) {
+        throw new CliUsageError(`Missing value for ${flag} in "panoptes mcp test".`);
+      }
+      return val;
+    };
+
+    switch (flag) {
+      case '--help':
+      case '-h':
+        options.help = true;
+        break;
+      case '--json':
+        options.json = true;
+        break;
+      case '--url':
+        options.url = nextValue();
+        break;
+      case '--port':
+        options.port = validatePort(nextValue(), '--port');
+        break;
+      case '--token-file':
+        options.tokenFile = nextValue();
+        break;
+      case '--origin':
+        options.origin = nextValue();
+        break;
+      case '--timeout-ms': {
+        const rawTimeout = nextValue().trim();
+        if (!/^[0-9]+$/.test(rawTimeout)) {
+          throw new CliUsageError('--timeout-ms must be an integer between 100 and 60000.');
+        }
+        options.timeoutMs = Number.parseInt(rawTimeout, 10);
+        break;
+      }
+      case '--token':
+        throw new CliUsageError(
+          'Raw bearer tokens are not accepted on --token because CLI arguments appear in process listings. Use --token-file <path>, PANOPTES_MCP_TOKEN, or PANOPTES_TOKEN instead.'
+        );
+      default:
+        throw new CliUsageError(
+          `Unknown option "${flag}" for "panoptes mcp test". Run "panoptes --help" for usage.`
         );
     }
   }
@@ -1678,6 +2522,40 @@ export async function runCli(argv = process.argv.slice(2), deps = {}) {
         stdout.write(formatStatusReport(report));
       }
       return report.exitCode;
+    }
+
+    if (command === 'mcp') {
+      const [sub, ...subRest] = rest;
+      if (!sub || sub === '--help' || sub === '-h' || sub === 'help') {
+        stdout.write(usageText() + '\n');
+        return 0;
+      }
+      if (sub === 'test') {
+        const options = parseMcpTestArgs(subRest);
+        if (options.help) {
+          stdout.write(usageText() + '\n');
+          return 0;
+        }
+        const report = await runMcpTest(options, deps);
+        if (options.json) {
+          stdout.write(JSON.stringify(report, null, 2) + '\n');
+        } else {
+          stdout.write(formatMcpTestReport(report));
+        }
+        return report.exitCode;
+      }
+      if (sub === 'config') {
+        const options = parseMcpConfigArgs(subRest, env);
+        if (options.help) {
+          stdout.write(usageText() + '\n');
+          return 0;
+        }
+        stdout.write(renderMcpConfig(options));
+        return 0;
+      }
+      throw new CliUsageError(
+        `Unknown mcp subcommand "${sub}". Use "panoptes mcp test" or "panoptes mcp config".`
+      );
     }
 
     if (command === 'mcp-config') {
