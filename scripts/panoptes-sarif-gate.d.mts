@@ -197,11 +197,15 @@ export interface CliOptions {
   engineStatusFile?: string;
   failedEngines?: Array<string | EngineFailureSpec>;
   rootDir: string;
+  gitRoot?: string;
+  diffBase?: string;
   failOn: string;
   failOnPartialEngine?: boolean;
   attackDelta?: string;
   failOnNewAttackPaths?: boolean;
   failOnToxicCombinations?: boolean;
+  includeFixHints?: boolean;
+  format?: 'table' | 'pr-markdown';
   summaryMarkdown?: string;
   prCommentOut?: string;
   output: string;
@@ -237,11 +241,17 @@ export interface SarifGateResult {
     counts: Record<GateSeverity, number>;
     sarifOutput: string;
     summaryMarkdownOutput: string | null;
+    diffBase?: string;
+    changedFilesScanned: number;
+    changed_files_scanned: number;
+    totalUnfilteredFindings?: number;
+    filteredOutFindings?: number;
     engineStatuses: EngineStatusRow[];
     attackDelta: AttackDeltaGateSummary;
     receiptId: string | null;
   };
   markdownSummary: string;
+  prCommentMarkdown: string;
   table: string;
 }
 
@@ -295,7 +305,38 @@ export function formatMarkdownSummary(
   engineStatuses?: readonly EngineStatusRow[],
   sarifPath?: string,
   attackDelta?: AttackDeltaGateSummary | null,
-  findings?: readonly NormalizedGateFinding[]
+  findings?: readonly NormalizedGateFinding[],
+  options?: {
+    includeFixHints?: boolean;
+    diffScope?: {
+      mode?: string;
+      ref?: string | null;
+      changedFilesScanned?: number;
+      filteredOutFindings?: number;
+      hasLockfileChange?: boolean;
+    } | null;
+  }
+): string;
+export function formatPrCommentMarkdown(
+  gate: GateEvaluation,
+  engineStatuses?: readonly EngineStatusRow[],
+  sarifPath?: string,
+  attackDelta?: AttackDeltaGateSummary | null,
+  findings?: readonly NormalizedGateFinding[],
+  options?: {
+    includeFixHints?: boolean;
+    diffScope?: {
+      mode?: 'diff' | 'staged';
+      ref?: string | null;
+      baseCommit?: string | null;
+      changedFiles?: string[];
+      changedFilesScanned: number;
+      hasLockfileChange?: boolean;
+      totalUnfilteredFindings?: number;
+      filteredOutFindings?: number;
+      fastPathEmptyDiff?: boolean;
+    } | null;
+  }
 ): string;
 export function parseAttackDeltaReport(
   rawDocument: unknown,

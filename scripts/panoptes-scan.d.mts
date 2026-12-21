@@ -5,11 +5,14 @@ import type {
   ScanCliOptions,
   UnifiedScanResult as BaseUnifiedScanResult,
 } from '../apps/scanner/src/bin/scan.js';
+import type { PrMarkdownDiffScope } from './panoptes-pr-gate.mjs';
 
 export const CLI_VERSION: string;
-export const SUPPORTED_SCAN_FORMATS: readonly ('table' | 'json' | 'markdown' | 'sarif')[];
+export const SUPPORTED_SCAN_FORMATS: readonly (
+  'table' | 'json' | 'markdown' | 'pr-markdown' | 'sarif'
+)[];
 
-export type ScanOutputFormat = 'table' | 'json' | 'markdown' | 'sarif';
+export type ScanOutputFormat = 'table' | 'json' | 'markdown' | 'pr-markdown' | 'sarif';
 
 export class ScanWrapperUsageError extends Error {
   exitCode: 2;
@@ -28,6 +31,9 @@ export interface PartialEngineEvaluation {
 export interface ScanWrapperArgs {
   coreArgv: string[];
   format: ScanOutputFormat;
+  diffRef: string;
+  staged: boolean;
+  includeFixHints: boolean;
   summaryMarkdown: string;
   githubStepSummary: boolean;
   failOnPartialEngine: boolean;
@@ -35,7 +41,16 @@ export interface ScanWrapperArgs {
   version: boolean;
 }
 
-export interface UnifiedScanResult extends BaseUnifiedScanResult {
+export interface UnifiedScanResult extends Omit<BaseUnifiedScanResult, 'engineStatuses'> {
+  engineStatuses: Array<{
+    engine: NovelEngineName;
+    status: 'executed' | 'not_run' | 'skipped' | 'failed';
+    findings: number;
+    durationMs: number;
+    note?: string;
+    error?: string;
+    exitCode?: number;
+  }>;
   failOnPartialEngine: boolean;
   partialEngine: boolean;
   partialEngineCount: number;
@@ -44,6 +59,15 @@ export interface UnifiedScanResult extends BaseUnifiedScanResult {
   partialEngineBlocked: boolean;
   partialEngineReasons: string[];
   summaryMarkdownOutput: string | null;
+  diffScope: PrMarkdownDiffScope | null;
+  diffMode?: 'diff' | 'staged';
+  diffRef?: string | null;
+  changedFiles?: string[];
+  changedFilesScanned?: number;
+  changed_files_scanned?: number;
+  totalUnfilteredFindings?: number;
+  filteredOutFindings?: number;
+  fastPathEmptyDiff?: boolean;
 }
 
 export interface ScanTopFinding {
@@ -53,6 +77,12 @@ export interface ScanTopFinding {
   path: string;
   startLine: number;
   message: string;
+}
+
+export interface ScanExtractedFinding extends ScanTopFinding {
+  title?: string;
+  remediation?: string;
+  properties: Record<string, unknown>;
 }
 
 export interface ScanRunnerModule {
@@ -86,6 +116,10 @@ export function evaluateScanPartialEngines(
   }>,
   failOnPartialEngine?: boolean
 ): PartialEngineEvaluation;
+export function extractScanFindings(
+  sarif: BaseUnifiedScanResult['sarif'] | null | undefined,
+  maxItems?: number
+): ScanExtractedFinding[];
 export function extractScanTopFindings(
   sarif: BaseUnifiedScanResult['sarif'] | null | undefined,
   maxItems?: number
@@ -93,15 +127,30 @@ export function extractScanTopFindings(
 export function formatScanMarkdownSummary(
   result: Partial<UnifiedScanResult> &
     Pick<
-      BaseUnifiedScanResult,
+      UnifiedScanResult,
       'passed' | 'totalFindings' | 'blockingFindings' | 'counts' | 'engineStatuses' | 'sarif'
     >,
   options?: { failOnPartialEngine?: boolean; maxFindings?: number }
+): string;
+export function formatScanPrMarkdown(
+  result: Partial<UnifiedScanResult> &
+    Pick<
+      UnifiedScanResult,
+      'passed' | 'totalFindings' | 'blockingFindings' | 'counts' | 'engineStatuses' | 'sarif'
+    >,
+  options?: {
+    failOnPartialEngine?: boolean;
+    includeFixHints?: boolean;
+    maxFindings?: number;
+  }
 ): string;
 export function formatScanTableSummary(result: UnifiedScanResult): string;
 export function runUnifiedScan(
   options: Omit<ScanCliOptions, 'help' | 'version' | 'json'> & {
     failOnPartialEngine?: boolean;
+    diffRef?: string;
+    staged?: boolean;
+    execGit?: (rootDir: string, args: readonly string[]) => string;
   }
 ): Promise<UnifiedScanResult>;
 export function runScanCli(

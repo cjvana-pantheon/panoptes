@@ -1,10 +1,13 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import { inspectDocument, reportInput } from '../packages/capabilities/src/intake-document.js';
+import { runPrCommentCli, upsertStickyPrComment } from './panoptes-pr-comment.mjs';
+import { PR_GATE_STICKY_MARKER } from './panoptes-pr-gate.mjs';
 import {
   SARIF_SCHEMA_URI,
   SARIF_VERSION,
@@ -13,6 +16,7 @@ import {
   evaluateAttackDeltaGate,
   evaluateGate,
   formatMarkdownSummary,
+  formatPrCommentMarkdown,
   formatSummaryTable,
   normalizeEngineFindings,
   parseAttackDeltaReport,
@@ -56,6 +60,9 @@ describe('Panoptes SARIF 2.1.0 PR Gate', () => {
     expect(parsed.inputs['fail-on-new-attack-paths']?.default).toBe('false');
     expect(parsed.inputs['fail-on-toxic-combinations']?.default).toBe('false');
     expect(parsed.inputs['base-ref']?.default).toBe('');
+    expect(parsed.inputs['diff-base']?.default).toBe('');
+    expect(parsed.inputs['post-pr-comment']?.default).toBe('false');
+    expect(parsed.inputs['include-fix-hints']?.default).toBe('true');
     expect(parsed.inputs['write-job-summary']?.default).toBe('true');
     expect(parsed.inputs['fail-on-partial-engine']?.default).toBe('false');
 
@@ -67,6 +74,9 @@ describe('Panoptes SARIF 2.1.0 PR Gate', () => {
     expect(parsed.outputs['partial-engine-count']?.value).toBe(
       '${{ steps.gate.outputs.partial-engine-count }}'
     );
+    expect(parsed.outputs['changed-files-scanned']?.value).toBe(
+      '${{ steps.gate.outputs.changed-files-scanned }}'
+    );
 
     const uploadStep = parsed.runs.steps.find((step) =>
       step.uses?.startsWith('github/codeql-action/upload-sarif@')
@@ -76,12 +86,15 @@ describe('Panoptes SARIF 2.1.0 PR Gate', () => {
       'github.event.pull_request.head.repo.full_name == github.repository'
     );
 
-    // Verify P0 fixes and partial-engine tracking in action.yml.
+    // Verify P0 fixes, partial-engine tracking, diff-base, fix hints, and opt-in sticky PR comment step.
     const gateStep = parsed.runs.steps[0];
     expect(gateStep?.env?.PANOPTES_WRITE_JOB_SUMMARY).toBe('${{ inputs.write-job-summary }}');
     expect(gateStep?.env?.PANOPTES_FAIL_ON_PARTIAL_ENGINE).toBe(
       '${{ inputs.fail-on-partial-engine }}'
     );
+    expect(gateStep?.env?.PANOPTES_DIFF_BASE).toBe('${{ inputs.diff-base }}');
+    expect(gateStep?.env?.PANOPTES_POST_PR_COMMENT).toBe('${{ inputs.post-pr-comment }}');
+    expect(gateStep?.env?.PANOPTES_INCLUDE_FIX_HINTS).toBe('${{ inputs.include-fix-hints }}');
     expect(gateStep?.run).toContain('size=1536m');
     expect(gateStep?.run).not.toContain('.github/workflows/*.yaml');
     expect(gateStep?.run).toContain('/opt/desk/scanner/bin/scan.js');
@@ -89,6 +102,26 @@ describe('Panoptes SARIF 2.1.0 PR Gate', () => {
     expect(gateStep?.run).toContain('attack-delta');
     expect(gateStep?.run).toContain('engine-status.jsonl');
     expect(gateStep?.run).toContain('--fail-on-partial-engine');
+    expect(gateStep?.run).toContain('--diff-base');
+    expect(gateStep?.run).toContain('--include-fix-hints');
+    expect(gateStep?.run).toContain('--pr-comment-out');
+
+    const commentStepIndex = parsed.runs.steps.findIndex((step) =>
+      step.run?.includes('panoptes-pr-comment.mjs')
+    );
+    const enforceStepIndex = parsed.runs.steps.findIndex((step) =>
+      step.run?.includes('Panoptes security gate failed')
+    );
+    expect(commentStepIndex).toBeGreaterThan(0);
+    expect(enforceStepIndex).toBeGreaterThan(commentStepIndex);
+    const commentStep = parsed.runs.steps[commentStepIndex] as
+      { if?: string; env?: Record<string, string>; run?: string } | undefined;
+    expect(commentStep?.if).toContain("inputs.post-pr-comment == 'true'");
+    expect(commentStep?.if).toContain("github.event_name == 'pull_request'");
+    expect(commentStep?.if).toContain(
+      'github.event.pull_request.head.repo.full_name == github.repository'
+    );
+    expect(commentStep?.env?.GITHUB_TOKEN).toBe('${{ github.token }}');
 
     for (const step of parsed.runs.steps) {
       if (step.run) {
@@ -1175,6 +1208,302 @@ describe('Panoptes SARIF 2.1.0 PR Gate', () => {
       expect(cliRes.status).toBe(1);
       expect(cliRes.stdout).toContain('BLOCKED partial engine coverage');
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('filters gate findings by --diff-base + --git-root and emits sticky PR comment markdown with fix hints and collapsible overflow', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'panoptes-sarif-diff-base-'));
+    const gitExec = (args: string[]) => {
+      const res = spawnSync('git', args, {
+        cwd: dir,
+        encoding: 'utf8',
+        shell: false,
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: 'Panoptes Test',
+          GIT_AUTHOR_EMAIL: 'test@northwind.example',
+          GIT_COMMITTER_NAME: 'Panoptes Test',
+          GIT_COMMITTER_EMAIL: 'test@northwind.example',
+        },
+      });
+      if (res.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${res.stderr}`);
+    };
+    try {
+      gitExec(['init', '-b', 'main']);
+      mkdirSync(join(dir, 'src'), { recursive: true });
+      writeFileSync(join(dir, 'src', 'legacy.ts'), 'export const old = 1;\n', 'utf8');
+      writeFileSync(join(dir, 'src', 'changed.ts'), 'export const v = 1;\n', 'utf8');
+      writeFileSync(join(dir, 'package.json'), '{"name":"demo-app","version":"1.0.0"}\n', 'utf8');
+      writeFileSync(join(dir, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n", 'utf8');
+      gitExec(['add', '.']);
+      gitExec(['commit', '-m', 'chore: baseline']);
+
+      // Modify src/changed.ts and pnpm-lock.yaml only; leave src/legacy.ts untouched
+      writeFileSync(join(dir, 'src', 'changed.ts'), 'export const v = 2;\n', 'utf8');
+      writeFileSync(join(dir, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n# updated\n", 'utf8');
+
+      const opengrepFile = join(dir, 'opengrep.json');
+      const trivyFile = join(dir, 'trivy.json');
+      const sarifOut = join(dir, 'out.sarif');
+      const prCommentOut = join(dir, 'pr-comment.md');
+      const summaryJsonOut = join(dir, 'summary.json');
+
+      writeFileSync(
+        opengrepFile,
+        JSON.stringify({
+          version: '2.2.0',
+          results: [
+            {
+              check_id: 'panoptes-legacy-bug',
+              path: '/work/src/legacy.ts',
+              start: { line: 1, col: 1 },
+              extra: { severity: 'ERROR', message: 'Legacy issue outside PR diff' },
+            },
+            {
+              check_id: 'panoptes-changed-bug',
+              path: '/work/src/changed.ts',
+              start: { line: 1, col: 1 },
+              extra: {
+                severity: 'ERROR',
+                message: 'Issue inside PR diff',
+                metadata: { remediation: 'Validate untrusted input before execution.' },
+              },
+            },
+          ],
+        }),
+        'utf8'
+      );
+      writeFileSync(
+        trivyFile,
+        JSON.stringify({
+          Results: [
+            {
+              Target: '/work/package.json',
+              Vulnerabilities: [
+                {
+                  VulnerabilityID: 'CVE-2026-0001',
+                  PkgName: 'northwind-parser',
+                  InstalledVersion: '1.2.3',
+                  FixedVersion: '1.2.4',
+                  Severity: 'HIGH',
+                  Title: 'Prototype pollution in northwind-parser',
+                },
+              ],
+            },
+          ],
+        }),
+        'utf8'
+      );
+
+      // Flag injection on --diff-base must be rejected immediately
+      expect(() => parseCliArgs(['--diff-base', '--upload-pack=evil'])).toThrow(
+        /Invalid --diff-base/
+      );
+
+      const result = await runSarifGate(
+        parseCliArgs([
+          '--input',
+          `opengrep=${opengrepFile}`,
+          '--input',
+          `trivy=${trivyFile}`,
+          '--engines',
+          'opengrep,trivy',
+          '--root',
+          '/work',
+          '--git-root',
+          dir,
+          '--diff-base',
+          'HEAD',
+          '--fail-on',
+          'high',
+          '--include-fix-hints',
+          '--output',
+          sarifOut,
+          '--summary-json',
+          summaryJsonOut,
+          '--pr-comment-out',
+          prCommentOut,
+        ]),
+        {}
+      );
+
+      // Legacy finding filtered out; changed.ts + package.json (retained via pnpm-lock.yaml change) kept!
+      expect(result.gate.passed).toBe(false);
+      expect(result.summary.changedFilesScanned).toBe(2);
+      expect(result.summary.changed_files_scanned).toBe(2);
+      expect(result.summary.totalCount).toBe(2);
+      expect(result.summary.filteredOutFindings).toBe(1);
+      expect(result.summary.totalUnfilteredFindings).toBe(3);
+
+      const commentMd = readFileSync(prCommentOut, 'utf8');
+      expect(commentMd.startsWith(PR_GATE_STICKY_MARKER)).toBe(true);
+      expect(commentMd).toContain('## Panoptes Security Gate: FAIL');
+      expect(commentMd).toContain('2 changed file(s) scanned');
+      expect(commentMd).toContain('lockfile changed');
+      expect(commentMd).toContain('src/changed.ts:1');
+      expect(commentMd).toContain('package.json:1');
+      expect(commentMd).not.toContain('src/legacy.ts');
+      expect(commentMd).toContain('Suggested Fix');
+
+      // Direct formatPrCommentMarkdown with >15 findings renders collapsible <details>
+      const manyFindings = Array.from({ length: 18 }, (_, i) => ({
+        engine: 'opengrep',
+        ruleId: `panoptes:rule-${i}`,
+        severity: 'high' as const,
+        path: `src/f-${i}.ts`,
+        startLine: i + 1,
+        endLine: i + 1,
+        title: `Finding ${i}`,
+        message: `Message ${i}`,
+      }));
+      const overflowComment = formatPrCommentMarkdown(
+        evaluateGate(manyFindings, 'high'),
+        [{ engine: 'opengrep', status: 'executed', findings: 18 }],
+        'out.sarif',
+        null,
+        manyFindings,
+        { includeFixHints: true }
+      );
+      expect(overflowComment.startsWith(PR_GATE_STICKY_MARKER)).toBe(true);
+      expect(overflowComment).toContain('<details>');
+      expect(overflowComment).toContain('<summary>Show remaining 3 finding(s)</summary>');
+      expect(overflowComment).toContain('</details>');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('upserts a single sticky PR comment idempotently and fails open on 403 or missing token without leaking secrets', async () => {
+    const comments: Array<{ id: number; body: string }> = [];
+    let forceStatus: number | null = null;
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        if (forceStatus !== null) {
+          res.writeHead(forceStatus, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ message: 'Resource not accessible by integration' }));
+          return;
+        }
+        const raw = Buffer.concat(chunks).toString('utf8');
+        if (req.method === 'GET' && req.url?.includes('/issues/42/comments')) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(comments));
+          return;
+        }
+        if (req.method === 'POST' && req.url?.endsWith('/issues/42/comments')) {
+          const parsed = JSON.parse(raw) as { body: string };
+          const item = { id: comments.length + 101, body: parsed.body };
+          comments.push(item);
+          res.writeHead(201, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(item));
+          return;
+        }
+        if (req.method === 'PATCH' && req.url?.endsWith('/issues/comments/101')) {
+          const parsed = JSON.parse(raw) as { body: string };
+          const existing = comments.find((c) => c.id === 101);
+          if (existing) existing.body = parsed.body;
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(existing));
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+    });
+
+    await new Promise<void>((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
+    const addr = server.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+    const apiUrl = `http://127.0.0.1:${port}`;
+    const dir = mkdtempSync(join(tmpdir(), 'panoptes-pr-comment-test-'));
+
+    try {
+      const bodyFile = join(dir, 'pr-comment.md');
+      writeFileSync(
+        bodyFile,
+        `${PR_GATE_STICKY_MARKER}\n\n## Panoptes Security Gate: PASS\n\nLeaked test: ${SYNTHETIC_GH_TOKEN}\n`,
+        'utf8'
+      );
+
+      // 1. First invocation creates comment #101 and redacts any credential-like substring
+      const first = await upsertStickyPrComment({
+        token: 'synthetic-github-token-123456',
+        repo: 'demo/northwind',
+        prNumber: 42,
+        apiUrl,
+        body: readFileSync(bodyFile, 'utf8'),
+      });
+      expect(first).toEqual({ ok: true, action: 'created', commentId: 101 });
+      expect(comments).toHaveLength(1);
+      expect(comments[0]?.body.startsWith(PR_GATE_STICKY_MARKER)).toBe(true);
+      expect(comments[0]?.body).not.toContain(SYNTHETIC_GH_TOKEN);
+      expect(comments[0]?.body).toContain('[REDACTED]');
+
+      // 2. Second invocation updates existing sticky comment #101 in place (zero duplicates!)
+      writeFileSync(
+        bodyFile,
+        `${PR_GATE_STICKY_MARKER}\n\n## Panoptes Security Gate: FAIL\n`,
+        'utf8'
+      );
+      const second = await upsertStickyPrComment({
+        token: 'synthetic-github-token-123456',
+        repo: 'demo/northwind',
+        prNumber: 42,
+        apiUrl,
+        body: readFileSync(bodyFile, 'utf8'),
+      });
+      expect(second).toEqual({ ok: true, action: 'updated', commentId: 101 });
+      expect(comments).toHaveLength(1);
+      expect(comments[0]?.body).toContain('## Panoptes Security Gate: FAIL');
+
+      // 3. HTTP 403 (missing pull-requests: write) fails OPEN (exit 0 + ::warning::)
+      forceStatus = 403;
+      const warnLines: string[] = [];
+      const code403 = await runPrCommentCli(
+        [
+          '--body-file',
+          bodyFile,
+          '--repo',
+          'demo/northwind',
+          '--pr-number',
+          '42',
+          '--api-url',
+          apiUrl,
+        ],
+        {
+          stdout: { write: (chunk: string) => warnLines.push(chunk) },
+          env: { GITHUB_TOKEN: 'synthetic-github-token-123456' },
+        }
+      );
+      expect(code403).toBe(0);
+      expect(warnLines.join('')).toContain('::warning::');
+      expect(warnLines.join('')).toContain('403');
+      expect(warnLines.join('')).not.toContain('synthetic-github-token-123456');
+
+      // 4. Missing GITHUB_TOKEN also fails OPEN (exit 0 + ::warning::)
+      const missingTokenLines: string[] = [];
+      const codeNoToken = await runPrCommentCli(
+        [
+          '--body-file',
+          bodyFile,
+          '--repo',
+          'demo/northwind',
+          '--pr-number',
+          '42',
+          '--api-url',
+          apiUrl,
+        ],
+        {
+          stdout: { write: (chunk: string) => missingTokenLines.push(chunk) },
+          env: {},
+        }
+      );
+      expect(codeNoToken).toBe(0);
+      expect(missingTokenLines.join('')).toContain('::warning::');
+    } finally {
+      server.close();
       rmSync(dir, { recursive: true, force: true });
     }
   });

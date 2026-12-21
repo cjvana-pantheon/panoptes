@@ -14,6 +14,13 @@ import {
 } from 'node:fs';
 import { dirname, posix, resolve } from 'node:path';
 import { isCommand } from './entrypoint.mjs';
+import {
+  filterFindingsByChangedFiles,
+  formatPrMarkdownReport,
+  resolveDeterministicFixHint,
+  resolveGitChangedFiles,
+  validateGitDiffRef,
+} from './panoptes-pr-gate.mjs';
 
 export const SARIF_SCHEMA_URI = 'https://json.schemastore.org/sarif-2.1.0.json';
 export const SARIF_VERSION = '2.1.0';
@@ -1298,10 +1305,13 @@ export function formatMarkdownSummary(
   engineStatuses = [],
   sarifPath = 'panoptes-results.sarif',
   attackDelta = null,
-  findings = []
+  findings = [],
+  options = {}
 ) {
   const safeSarifPath = sanitizeMarkdownCodeSpan(sarifPath || 'panoptes-results.sarif', 200);
   const safeFailOn = sanitizeMarkdownCodeSpan(gate.failOn, 32);
+  const includeFixHints = Boolean(options?.includeFixHints);
+  const diffScope = options?.diffScope ?? null;
   const failedRows = engineStatuses.filter((row) => row.status === 'failed');
   const notRunRows = engineStatuses.filter((row) => row.status === 'not_run');
   const partialCount = failedRows.length + notRunRows.length;
@@ -1313,6 +1323,20 @@ export function formatMarkdownSummary(
     `- **Findings:** ${gate.totalCount} total (${gate.blockingCount} blocking)`,
     `- **SARIF 2.1.0 report:** \`${safeSarifPath}\``,
   ];
+
+  if (diffScope && typeof diffScope === 'object') {
+    const refPart = diffScope.ref
+      ? ` against \`${sanitizeMarkdownCodeSpan(diffScope.ref, 120)}\``
+      : '';
+    const filteredPart =
+      typeof diffScope.filteredOutFindings === 'number' && diffScope.filteredOutFindings > 0
+        ? `, ${diffScope.filteredOutFindings} outside diff excluded`
+        : '';
+    const lockfilePart = diffScope.hasLockfileChange ? ', lockfile/manifest findings included' : '';
+    lines.push(
+      `- **Diff scope:** \`${sanitizeMarkdownCodeSpan(diffScope.mode || 'diff', 16)}\`${refPart} (${diffScope.changedFilesScanned ?? 0} changed file(s) scanned${filteredPart}${lockfilePart})`
+    );
+  }
 
   if (partialCount > 0) {
     const details = [];
@@ -1376,14 +1400,7 @@ export function formatMarkdownSummary(
   if (displayFindings.length > 0) {
     const maxShown = 15;
     const shown = displayFindings.slice(0, maxShown);
-    lines.push(
-      '',
-      '### Top Findings',
-      '',
-      '| Severity | Engine | Rule | Location | Message |',
-      '| -------- | ------ | ---- | -------- | ------- |'
-    );
-    for (const item of shown) {
+    const renderRow = (item) => {
       const safeSev = sanitizeMarkdownCodeSpan(String(item.severity).toUpperCase(), 16);
       const safeEngine = sanitizeMarkdownCodeSpan(item.engine, 40);
       const safeRule = sanitizeMarkdownCodeSpan(item.ruleId, 96);
@@ -1392,15 +1409,42 @@ export function formatMarkdownSummary(
         120
       );
       const safeMessage = sanitizeMarkdownText(item.message || item.title || item.ruleId, 140);
-      lines.push(
-        `| **${safeSev}** | \`${safeEngine}\` | \`${safeRule}\` | \`${safeLocation}\` | ${safeMessage} |`
-      );
+      if (includeFixHints) {
+        const safeFix = sanitizeMarkdownText(resolveDeterministicFixHint(item), 160);
+        return `| **${safeSev}** | \`${safeEngine}\` | \`${safeRule}\` | \`${safeLocation}\` | ${safeMessage} | ${safeFix || '-'} |`;
+      }
+      return `| **${safeSev}** | \`${safeEngine}\` | \`${safeRule}\` | \`${safeLocation}\` | ${safeMessage} |`;
+    };
+    const headerRow = includeFixHints
+      ? '| Severity | Engine | Rule | Location | Message | Suggested Fix |'
+      : '| Severity | Engine | Rule | Location | Message |';
+    const delimRow = includeFixHints
+      ? '| -------- | ------ | ---- | -------- | ------- | ------------- |'
+      : '| -------- | ------ | ---- | -------- | ------- |';
+    lines.push('', '### Top Findings', '', headerRow, delimRow);
+    for (const item of shown) {
+      lines.push(renderRow(item));
     }
     if (displayFindings.length > shown.length) {
+      const remaining = displayFindings.slice(maxShown, maxShown + 200);
       lines.push(
         '',
-        `_Showing top ${shown.length} of ${displayFindings.length} finding(s). Inspect the SARIF 2.1.0 report for the complete list._`
+        '<details>',
+        `<summary>Show remaining ${displayFindings.length - shown.length} finding(s)</summary>`,
+        '',
+        headerRow,
+        delimRow
       );
+      for (const item of remaining) {
+        lines.push(renderRow(item));
+      }
+      if (displayFindings.length > maxShown + remaining.length) {
+        lines.push(
+          '',
+          `_Showing top ${maxShown + remaining.length} of ${displayFindings.length} finding(s). Inspect the SARIF 2.1.0 report for the complete list._`
+        );
+      }
+      lines.push('', '</details>');
     }
   }
 
@@ -1409,6 +1453,44 @@ export function formatMarkdownSummary(
     lines.push(deltaSection);
   }
   return `${lines.join('\n')}\n`;
+}
+
+export function formatPrCommentMarkdown(
+  gate,
+  engineStatuses = [],
+  sarifPath = 'panoptes-results.sarif',
+  attackDelta = null,
+  findings = [],
+  options = {}
+) {
+  const displayFindings =
+    Array.isArray(findings) && findings.length > 0
+      ? findings
+      : Array.isArray(gate.blockingFindings)
+        ? gate.blockingFindings
+        : [];
+  const deltaSection = formatAttackDeltaMarkdownSection(attackDelta);
+  return formatPrMarkdownReport(
+    {
+      passed: Boolean(gate.passed),
+      failOn: gate.failOn,
+      failOnPartialEngine: Boolean(gate.failOnPartialEngine),
+      partialEngine: Boolean(gate.partialEngine),
+      partialEngineCount: gate.partialEngineCount,
+      partialEngineBlocked: Boolean(gate.partialEngineBlocked),
+      totalFindings: gate.totalCount,
+      blockingFindings: gate.blockingCount,
+      counts: gate.counts,
+      engineStatuses,
+      findings: displayFindings,
+      sarifOutput: sarifPath,
+      diffScope: options?.diffScope ?? null,
+    },
+    {
+      includeFixHints: options?.includeFixHints !== false,
+      ...(deltaSection ? { attackDeltaMarkdown: deltaSection } : {}),
+    }
+  );
 }
 
 /**
@@ -1868,13 +1950,18 @@ export function usageText() {
     '  --engine-status-file <file>  Optional JSON/JSONL file listing per-engine failures or exit codes',
     '  --failed-engine <eng[=msg]>  Record a scanner engine failure explicitly (repeatable)',
     '  --root <dir>                 Workspace root used to relativize paths',
+    '  --git-root <dir>             Host git directory for --diff-base (defaults to --root)',
+    '  --diff-base <git-ref>        Filter findings to files changed since <git-ref> (plus lockfiles/manifests when a lockfile changes)',
     '  --fail-on <level>            critical | high | medium | low | none (default: high)',
     '  --fail-on-partial-engine     Fail the gate (exit 1) when any requested engine failed or did not run',
     '  --attack-delta <file>        Optional Pre-Merge Attack-Path Delta JSON report',
     '  --fail-on-new-attack-paths   Fail when the attack-delta report adds new attack paths',
     '  --fail-on-toxic-combinations Fail when the attack-delta report adds new toxic combinations',
+    '  --include-fix-hints          Include deterministic zero-LLM suggested fix hints in Markdown summaries and PR comments (default: on)',
+    '  --no-include-fix-hints       Omit suggested fix hints in Markdown summaries and PR comments',
+    '  --format <fmt>               Stdout format: table | pr-markdown (default: table)',
     '  --summary-markdown <file>    Optional path to write strictly sanitized Markdown summary table',
-    '  --pr-comment-out <file>      Optional path to write Markdown PR comment summary',
+    '  --pr-comment-out <file>      Optional path to write sticky PR comment Markdown report',
     '  --output <file>              Output SARIF 2.1.0 path (default: panoptes-results.sarif)',
     '  --summary-json <file>        Optional JSON gate summary output path',
     '  --github-step-summary        Append Markdown summary to $GITHUB_STEP_SUMMARY when set',
@@ -1898,11 +1985,15 @@ export function parseCliArgs(argv) {
     engineStatusFile: '',
     failedEngines: [],
     rootDir: process.cwd(),
+    gitRoot: '',
+    diffBase: '',
     failOn: 'high',
     failOnPartialEngine: false,
     attackDelta: '',
     failOnNewAttackPaths: false,
     failOnToxicCombinations: false,
+    includeFixHints: true,
+    format: 'table',
     summaryMarkdown: '',
     prCommentOut: '',
     output: 'panoptes-results.sarif',
@@ -1968,6 +2059,26 @@ export function parseCliArgs(argv) {
       case '--root':
         options.rootDir = next();
         break;
+      case '--git-root':
+        options.gitRoot = next();
+        break;
+      case '--diff-base':
+        options.diffBase = validateGitDiffRef(next(), '--diff-base');
+        break;
+      case '--include-fix-hints':
+        options.includeFixHints = true;
+        break;
+      case '--no-include-fix-hints':
+        options.includeFixHints = false;
+        break;
+      case '--format': {
+        const rawFmt = next().trim().toLowerCase();
+        if (rawFmt !== 'table' && rawFmt !== 'pr-markdown') {
+          throw new Error(`Unsupported --format "${rawFmt}". Expected table or pr-markdown.`);
+        }
+        options.format = rawFmt;
+        break;
+      }
       case '--fail-on':
         options.failOn = next();
         break;
@@ -2184,6 +2295,46 @@ export async function runSarifGate(options, env = process.env) {
         toxicCombinations: [],
       };
 
+  let diffScope = null;
+  let effectiveRawFindings = rawFindings;
+  let effectiveAttackDeltaFindings = attackDeltaFindings;
+  const effectivePerEngineCounts = new Map(perEngineCounts);
+
+  if (options.diffBase) {
+    const gitTargetDir = options.gitRoot || options.rootDir || process.cwd();
+    const gitDiff = resolveGitChangedFiles(gitTargetDir, {
+      mode: 'diff',
+      ref: options.diffBase,
+      flagLabel: '--diff-base',
+    });
+    const rawFiltered = filterFindingsByChangedFiles(rawFindings, gitDiff.changedFiles, {
+      hasLockfileChange: gitDiff.hasLockfileChange,
+    });
+    const deltaFiltered = filterFindingsByChangedFiles(attackDeltaFindings, gitDiff.changedFiles, {
+      hasLockfileChange: gitDiff.hasLockfileChange,
+    });
+    effectiveRawFindings = rawFiltered.findings;
+    effectiveAttackDeltaFindings = deltaFiltered.findings;
+    effectivePerEngineCounts.clear();
+    for (const item of effectiveRawFindings) {
+      effectivePerEngineCounts.set(
+        item.engine,
+        (effectivePerEngineCounts.get(item.engine) ?? 0) + 1
+      );
+    }
+    diffScope = {
+      mode: 'diff',
+      ref: gitDiff.ref,
+      baseCommit: gitDiff.baseCommit,
+      changedFiles: gitDiff.changedFiles,
+      changedFilesScanned: gitDiff.changedFilesScanned,
+      hasLockfileChange: gitDiff.hasLockfileChange,
+      totalUnfilteredFindings: rawFiltered.totalBeforeFilter + deltaFiltered.totalBeforeFilter,
+      filteredOutFindings: rawFiltered.filteredOutCount + deltaFiltered.filteredOutCount,
+      fastPathEmptyDiff: gitDiff.changedFilesScanned === 0,
+    };
+  }
+
   const allTrackedEngines = [
     ...new Set([...requested, ...executedSet, ...failedEnginesMap.keys()]),
   ].filter((engine) => !(attackDeltaSummary && engine === 'attack-delta'));
@@ -2208,14 +2359,14 @@ export async function runSarifGate(options, env = process.env) {
     return {
       engine,
       status: executedSet.has(engine) ? 'executed' : 'not_run',
-      findings: perEngineCounts.get(engine) ?? 0,
+      findings: effectivePerEngineCounts.get(engine) ?? 0,
     };
   });
   if (attackDeltaSummary) {
     engineStatuses.push({
       engine: 'attack-delta',
       status: 'executed',
-      findings: attackDeltaFindings.length,
+      findings: effectiveAttackDeltaFindings.length,
     });
   }
 
@@ -2235,10 +2386,10 @@ export async function runSarifGate(options, env = process.env) {
   const partialEngineBlocked = failOnPartialEngine && partialEngine;
 
   const { findings: dedupedStatic, duplicatesRemoved: staticDupes } =
-    deduplicateFindings(rawFindings);
+    deduplicateFindings(effectiveRawFindings);
   const { findings: deduped, duplicatesRemoved } = deduplicateFindings([
-    ...rawFindings,
-    ...attackDeltaFindings,
+    ...effectiveRawFindings,
+    ...effectiveAttackDeltaFindings,
   ]);
   const sarif = buildSarifDocument(deduped, {
     enginesRequested: attackDeltaSummary ? [...new Set([...requested, 'attack-delta'])] : requested,
@@ -2250,7 +2401,7 @@ export async function runSarifGate(options, env = process.env) {
   });
   const staticGate = evaluateGate(dedupedStatic, options.failOn);
   const severityGate = evaluateGate(deduped, options.failOn);
-  const attackDeltaSeverityGate = evaluateGate(attackDeltaFindings, options.failOn);
+  const attackDeltaSeverityGate = evaluateGate(effectiveAttackDeltaFindings, options.failOn);
   const allCounts = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
   for (const item of deduped) {
     allCounts[item.severity] = (allCounts[item.severity] ?? 0) + 1;
@@ -2327,6 +2478,18 @@ export async function runSarifGate(options, env = process.env) {
     counts: gate.counts,
     sarifOutput: options.output,
     summaryMarkdownOutput: options.summaryMarkdown || null,
+    ...(diffScope
+      ? {
+          diffBase: diffScope.ref,
+          changedFilesScanned: diffScope.changedFilesScanned,
+          changed_files_scanned: diffScope.changedFilesScanned,
+          totalUnfilteredFindings: diffScope.totalUnfilteredFindings,
+          filteredOutFindings: diffScope.filteredOutFindings,
+        }
+      : {
+          changedFilesScanned: 0,
+          changed_files_scanned: 0,
+        }),
     engineStatuses,
     attackDelta: {
       status: attackDeltaState.status,
@@ -2367,6 +2530,15 @@ export async function runSarifGate(options, env = process.env) {
       counts: summary.counts,
       sarifOutput: summary.sarifOutput,
       summaryMarkdownOutput: summary.summaryMarkdownOutput,
+      changedFilesScanned: summary.changedFilesScanned,
+      changed_files_scanned: summary.changed_files_scanned,
+      ...(diffScope
+        ? {
+            diffBase: diffScope.ref,
+            totalUnfilteredFindings: diffScope.totalUnfilteredFindings,
+            filteredOutFindings: diffScope.filteredOutFindings,
+          }
+        : {}),
       engineStatuses: summary.engineStatuses,
       attackDelta: summary.attackDelta,
       receiptUploaded: receiptId !== null,
@@ -2374,12 +2546,22 @@ export async function runSarifGate(options, env = process.env) {
     writeFileSync(options.summaryJson, `${JSON.stringify(diskSummary, null, 2)}\n`, 'utf8');
   }
 
+  const includeFixHints = options.includeFixHints !== false;
   const markdownSummary = formatMarkdownSummary(
     gate,
     engineStatuses,
     options.output,
     attackDeltaSummary ? attackDeltaState : null,
-    deduped
+    deduped,
+    { includeFixHints, diffScope }
+  );
+  const prCommentMarkdown = formatPrCommentMarkdown(
+    gate,
+    engineStatuses,
+    options.output,
+    attackDeltaSummary ? attackDeltaState : null,
+    deduped,
+    { includeFixHints, diffScope }
   );
 
   if (options.summaryMarkdown) {
@@ -2389,7 +2571,7 @@ export async function runSarifGate(options, env = process.env) {
 
   if (options.prCommentOut) {
     mkdirSync(dirname(resolve(options.prCommentOut)), { recursive: true });
-    writeFileSync(options.prCommentOut, markdownSummary, 'utf8');
+    writeFileSync(options.prCommentOut, prCommentMarkdown, 'utf8');
   }
 
   if (options.githubStepSummary && env.GITHUB_STEP_SUMMARY) {
@@ -2401,6 +2583,7 @@ export async function runSarifGate(options, env = process.env) {
     gate,
     summary,
     markdownSummary,
+    prCommentMarkdown,
     table: formatSummaryTable(
       gate,
       engineStatuses,
@@ -2418,9 +2601,13 @@ if (isCommand(import.meta)) {
       process.exitCode = 0;
     } else {
       const result = await runSarifGate(options, process.env);
-      console.log(result.table);
-      if (result.summary.receiptId) {
-        console.log(`Panoptes receipt: ${result.summary.receiptId}`);
+      if (options.format === 'pr-markdown') {
+        process.stdout.write(result.prCommentMarkdown);
+      } else {
+        console.log(result.table);
+        if (result.summary.receiptId) {
+          console.log(`Panoptes receipt: ${result.summary.receiptId}`);
+        }
       }
       if (!options.noExitOnFail) {
         process.exitCode = result.gate.exitCode;

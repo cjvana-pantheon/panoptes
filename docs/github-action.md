@@ -57,6 +57,9 @@ jobs:
 | `working-directory`          | `'.'`                                                                            | Relative directory to scan within the checked-out repository.                                                                                                                                   |
 | `channel`                    | `'Panoptes Action'`                                                              | Intake channel label used when uploading receipts to Panoptes.                                                                                                                                  |
 | `base-ref`                   | `''`                                                                             | Optional git base ref or commit SHA for diff-based engines (`intent-drift`, `attack-delta`). Defaults to the pull request base SHA when available.                                              |
+| `diff-base`                  | `''`                                                                             | Optional git base ref or commit SHA for PR diff-scoped scanning. Filters findings to changed files since `diff-base` while retaining lockfile/manifest findings when a lockfile changes.        |
+| `post-pr-comment`            | `'false'`                                                                        | Strictly opt-in sticky PR comment (`<!-- panoptes-pr-gate -->`) on same-repository `pull_request` events (`true` or `false`). Requires `pull-requests: write`; fails open on permission errors. |
+| `include-fix-hints`          | `'true'`                                                                         | Include deterministic zero-LLM suggested fix hints (from `packages/core/src/remediation-recipes.ts`) in Job Summary and sticky PR comments (`true` or `false`).                                 |
 | `attack-delta-path`          | `''`                                                                             | Optional workspace-relative path to a Pre-Merge Attack-Path Delta JSON report (see [Attack-Path Delta Scanner](attack-path-delta-scanner.md)).                                                  |
 | `fail-on-new-attack-paths`   | `'false'`                                                                        | Fail the gate when the attack-delta report introduces new attack paths or barrier-zero shortened paths (`true` or `false`).                                                                     |
 | `fail-on-toxic-combinations` | `'false'`                                                                        | Fail the gate when the attack-delta report introduces new multi-layer toxic combinations (`true` or `false`).                                                                                   |
@@ -73,6 +76,40 @@ jobs:
 - `attack-delta-verdict`: `block`, `warn`, `pass`, `improved`, or `not_run` when `attack-delta-path` is omitted.
 - `new-attack-paths`: count of newly introduced attack paths from the attack-delta report.
 - `new-toxic-combinations`: count of newly introduced multi-layer toxic combinations from the attack-delta report.
+- `changed-files-scanned`: count of changed files scanned when `diff-base` is configured (`0` when `diff-base` is empty or the diff is empty).
+
+## Optional PR diff scoping and sticky PR comments
+
+Enable `diff-base` to scope gate findings to files changed in a pull request (while automatically retaining lockfile and manifest findings whenever a lockfile changes), and opt in to `post-pr-comment: 'true'` (granting `pull-requests: write` on the job) to post or update a single idempotent `<!-- panoptes-pr-gate -->` PR comment with deterministic zero-LLM suggested fix hints and collapsible `<details>` overflow when more than 15 findings are present:
+
+```yaml
+jobs:
+  panoptes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write
+      pull-requests: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Run Panoptes PR Security Gate
+        uses: eventools-io/panoptes@v1
+        with:
+          fail-on: high
+          diff-base: ${{ github.event.pull_request.base.sha }}
+          post-pr-comment: 'true'
+          include-fix-hints: 'true'
+          fail-on-partial-engine: 'true'
+```
+
+- Sticky comment upsert (`scripts/panoptes-pr-comment.mjs`) runs only on same-repository `pull_request` events, redacts secrets before sending, and **fails open** with a workflow warning if `pull-requests: write` is absent or the GitHub API returns an error so comment permissions never mask the actual security gate exit code.
+- Degraded or partial engine runs are labeled explicitly (`DEGRADED COVERAGE`) and never masquerade as a clean `PASS`.
 
 ## Optional receipt upload to a self-hosted Panoptes desk
 
@@ -104,7 +141,7 @@ node scripts/panoptes-sarif-gate.mjs \
   --output panoptes-results.sarif
 ```
 
-To enforce pre-merge blast-radius gating alongside engine scans, pass `--attack-delta <file>` with optional `--fail-on-new-attack-paths`, `--fail-on-toxic-combinations`, and `--pr-comment-out <file>` flags. See [Pre-Merge Attack-Path Delta Scanner](attack-path-delta-scanner.md).
+To enforce pre-merge blast-radius gating alongside engine scans, pass `--attack-delta <file>` with optional `--fail-on-new-attack-paths`, `--fail-on-toxic-combinations`, `--diff-base <git-ref>`, `--include-fix-hints` / `--no-include-fix-hints`, `--format pr-markdown`, and `--pr-comment-out <file>` flags. See [Pre-Merge Attack-Path Delta Scanner](attack-path-delta-scanner.md).
 
 Partial-engine honesty is enforced across both CLI and GitHub Action runs:
 

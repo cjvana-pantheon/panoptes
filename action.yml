@@ -68,6 +68,26 @@ inputs:
       Defaults to the pull request base SHA when available.
     required: false
     default: ''
+  diff-base:
+    description: >-
+      Optional git base ref or commit SHA for PR diff-scoped scanning (filters findings down to
+      files changed since diff-base while always retaining lockfile/manifest findings when a
+      lockfile changes).
+    required: false
+    default: ''
+  post-pr-comment:
+    description: >-
+      Post or update a single sticky PR security gate comment (<!-- panoptes-pr-gate -->) on
+      same-repository pull_request events (true|false). Fails open if pull-requests: write is
+      unavailable so the gate exit code is never masked.
+    required: false
+    default: 'false'
+  include-fix-hints:
+    description: >-
+      Include deterministic zero-LLM suggested fix hints in the Job Summary and PR comment
+      (true|false).
+    required: false
+    default: 'true'
   write-job-summary:
     description: 'Append a sanitized Markdown summary table to the GitHub Actions Job Summary (true|false).'
     required: false
@@ -110,6 +130,9 @@ outputs:
   new-toxic-combinations:
     description: 'Count of newly introduced multi-layer toxic combinations from the attack-delta report.'
     value: ${{ steps.gate.outputs.new-toxic-combinations }}
+  changed-files-scanned:
+    description: 'Count of changed files scanned when diff-base is configured (0 when diff-base is empty or diff is empty).'
+    value: ${{ steps.gate.outputs.changed-files-scanned }}
 
 runs:
   using: 'composite'
@@ -131,8 +154,13 @@ runs:
         PANOPTES_FAIL_ON_TOXIC_COMBINATIONS: ${{ inputs.fail-on-toxic-combinations }}
         PANOPTES_WRITE_JOB_SUMMARY: ${{ inputs.write-job-summary }}
         PANOPTES_FAIL_ON_PARTIAL_ENGINE: ${{ inputs.fail-on-partial-engine }}
+        PANOPTES_DIFF_BASE: ${{ inputs.diff-base }}
+        PANOPTES_POST_PR_COMMENT: ${{ inputs.post-pr-comment }}
+        PANOPTES_INCLUDE_FIX_HINTS: ${{ inputs.include-fix-hints }}
         PANOPTES_BASE_REF: ${{ inputs.base-ref || github.event.pull_request.base.sha || '' }}
         PANOPTES_GITHUB_BASE_REF: ${{ github.base_ref || '' }}
+        PANOPTES_EVENT_NAME: ${{ github.event_name }}
+        PANOPTES_IS_SAME_REPO_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
         PANOPTES_ACTION_PATH: ${{ github.action_path }}
         PANOPTES_REPO: ${{ github.repository }}
         PANOPTES_BRANCH: ${{ github.head_ref || github.ref_name }}
@@ -197,6 +225,29 @@ runs:
             ;;
         esac
 
+        case "$PANOPTES_POST_PR_COMMENT" in
+          true|false) ;;
+          *)
+            echo "::error::Invalid post-pr-comment value '$PANOPTES_POST_PR_COMMENT'. Expected true or false."
+            exit 2
+            ;;
+        esac
+
+        case "$PANOPTES_INCLUDE_FIX_HINTS" in
+          true|false) ;;
+          *)
+            echo "::error::Invalid include-fix-hints value '$PANOPTES_INCLUDE_FIX_HINTS'. Expected true or false."
+            exit 2
+            ;;
+        esac
+
+        if [ -n "$PANOPTES_DIFF_BASE" ]; then
+          if [[ "$PANOPTES_DIFF_BASE" == -* ]] || [[ "$PANOPTES_DIFF_BASE" == :* ]] || [[ "$PANOPTES_DIFF_BASE" == *".."* ]] || [[ "$PANOPTES_DIFF_BASE" == *"//"* ]] || [[ "$PANOPTES_DIFF_BASE" == *"@{"* ]] || [[ "$PANOPTES_DIFF_BASE" =~ [[:space:]] ]]; then
+            echo "::error::Invalid diff-base value '$PANOPTES_DIFF_BASE'."
+            exit 2
+          fi
+        fi
+
         SCAN_ROOT="$(cd "$PANOPTES_WORKDIR" && pwd)"
         TMP_BASE="$(mktemp -d "${RUNNER_TEMP:-/tmp}/panoptes-gate.XXXXXX")"
         chmod 0700 "$TMP_BASE"
@@ -258,6 +309,9 @@ runs:
         fi
 
         RESOLVED_BASE_REF="$PANOPTES_BASE_REF"
+        if [ -z "$RESOLVED_BASE_REF" ] && [ -n "$PANOPTES_DIFF_BASE" ]; then
+          RESOLVED_BASE_REF="$PANOPTES_DIFF_BASE"
+        fi
         if [ -z "$RESOLVED_BASE_REF" ] && [ -n "$PANOPTES_GITHUB_BASE_REF" ]; then
           if git -C "$SCAN_ROOT" rev-parse --verify "origin/${PANOPTES_GITHUB_BASE_REF}^{commit}" >/dev/null 2>&1; then
             RESOLVED_BASE_REF="origin/${PANOPTES_GITHUB_BASE_REF}"
@@ -463,6 +517,23 @@ runs:
           GATE_ARGS+=(--github-step-summary)
         fi
 
+        if [ "$PANOPTES_INCLUDE_FIX_HINTS" = "true" ]; then
+          GATE_ARGS+=(--include-fix-hints)
+        else
+          GATE_ARGS+=(--no-include-fix-hints)
+        fi
+
+        if [ -n "$PANOPTES_DIFF_BASE" ]; then
+          GATE_ARGS+=(--diff-base "$PANOPTES_DIFF_BASE" --git-root "$SCAN_ROOT")
+        fi
+
+        PR_COMMENT_FILE=""
+        if [ "$PANOPTES_POST_PR_COMMENT" = "true" ] && [ "$PANOPTES_EVENT_NAME" = "pull_request" ] && [ "$PANOPTES_IS_SAME_REPO_PR" = "true" ]; then
+          PR_COMMENT_FILE="$(mktemp "${RUNNER_TEMP:-/tmp}/panoptes-pr-comment.XXXXXX.md")"
+          chmod 0600 "$PR_COMMENT_FILE"
+          GATE_ARGS+=(--pr-comment-out "$PR_COMMENT_FILE")
+        fi
+
         if [ "$PANOPTES_FAIL_ON_PARTIAL_ENGINE" = "true" ]; then
           GATE_ARGS+=(--fail-on-partial-engine)
         fi
@@ -516,7 +587,11 @@ runs:
           fs.appendFileSync(out, `attack-delta-verdict=${delta.verdict || "not_run"}\n`);
           fs.appendFileSync(out, `new-attack-paths=${delta.newPathCount ?? 0}\n`);
           fs.appendFileSync(out, `new-toxic-combinations=${delta.newToxicCombinationCount ?? 0}\n`);
-        ' "$SUMMARY_JSON"
+          fs.appendFileSync(out, `changed-files-scanned=${summary.changedFilesScanned ?? 0}\n`);
+          if (process.argv[2]) {
+            fs.appendFileSync(out, `pr-comment-file=${process.argv[2]}\n`);
+          }
+        ' "$SUMMARY_JSON" "$PR_COMMENT_FILE"
 
     - name: Upload redacted SARIF 2.1.0 to GitHub Code Scanning
       if: ${{ inputs.upload-sarif == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
@@ -524,6 +599,29 @@ runs:
       with:
         sarif_file: ${{ inputs.sarif-output }}
         category: panoptes-security-gate
+
+    - name: Post or update Panoptes PR Security Gate comment
+      if: ${{ inputs.post-pr-comment == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && steps.gate.outputs.pr-comment-file != '' }}
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+        GITHUB_REPOSITORY: ${{ github.repository }}
+        GITHUB_API_URL: ${{ github.api_url }}
+        PANOPTES_PR_NUMBER: ${{ github.event.pull_request.number }}
+        PANOPTES_PR_COMMENT_FILE: ${{ steps.gate.outputs.pr-comment-file }}
+        PANOPTES_ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        cleanup_pr_comment() {
+          if [ -n "${PANOPTES_PR_COMMENT_FILE:-}" ] && [ -f "$PANOPTES_PR_COMMENT_FILE" ]; then
+            rm -f "$PANOPTES_PR_COMMENT_FILE"
+          fi
+        }
+        trap cleanup_pr_comment EXIT
+        node "${PANOPTES_ACTION_PATH}/scripts/panoptes-pr-comment.mjs" \
+          --body-file "$PANOPTES_PR_COMMENT_FILE" \
+          --repo "$GITHUB_REPOSITORY" \
+          --pr-number "$PANOPTES_PR_NUMBER"
 
     - name: Enforce Panoptes severity gate verdict
       shell: bash
