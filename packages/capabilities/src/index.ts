@@ -146,6 +146,7 @@ export * from './oidc-config.js';
 export * from './models-multi.js';
 export * from './compliance-v2.js';
 export * from './ctem-threat.js';
+export * from './risk-score.js';
 export * from './ptaas.js';
 export { INVOKE_TIMEOUT_MS, UNKNOWN_CAPABILITY, isAbandonedCall } from './invoke.js';
 export const registry: readonly Capability<unknown, unknown>[] = Object.freeze([

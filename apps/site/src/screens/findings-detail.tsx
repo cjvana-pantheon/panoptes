@@ -1,5 +1,6 @@
 import { ArrowClockwise, Copy, Sparkle } from '@phosphor-icons/react';
 import { Activity, type FormEvent, type ReactNode, useId, useState } from 'react';
+import { findingReachabilitySchema } from '@panoptes/core/reachability';
 import { z } from 'zod';
 import { errorCodeOf } from '../api.js';
 import { FINDING_SOURCES, FINDING_STATUSES, SEVERITIES, label } from '../enums.js';
@@ -16,6 +17,11 @@ import { alertHistory, alertSelection } from './dependabot-schema.js';
 import { DEPLOYMENT_STATUSES, deploymentPill } from './desktop-feeds-api.js';
 import { FindingStatusBadge } from './finding-status.js';
 import { StatusPill, type Tone, formatMicros } from './parity-ui.js';
+import {
+  ReachabilityBadge,
+  ReachabilityCard,
+  resolveFindingReachability,
+} from './reachability-badge.js';
 import {
   type RemediationBriefView,
   formatPrChecklistMarkdown,
@@ -212,6 +218,7 @@ const record = z.object({
   closure_evidence: closureEvidenceSchema.nullable().optional(),
   verification: verificationSchema.optional(),
   dual_clocks: dualClocksSchema.optional(),
+  reachability: findingReachabilitySchema.nullable().optional(),
   description: outside.nullable(),
   remediation: outside.nullable(),
   evidence: outside.nullable(),
@@ -409,6 +416,7 @@ export function FindingDetail({ id }: { id: string }): ReactNode {
   const { api } = useApp();
   const info = useTicketDetail(id, () => api.call('findings.get', { id }, record));
   const item = info.editor;
+  const reachability = item ? resolveFindingReachability(item.reachability, item.evidence) : null;
   const previous = useListState();
   const alerts = alertSelection(previous);
   return (
@@ -466,6 +474,7 @@ export function FindingDetail({ id }: { id: string }): ReactNode {
                   </span>
                 ) : null;
               })()}
+              <ReachabilityBadge reachability={reachability} />
               <code className="text-muted" title={item.id}>
                 ID {shortId(item.id)}
               </code>
@@ -552,6 +561,7 @@ export function FindingDetail({ id }: { id: string }): ReactNode {
               })}
             </article>
             <Decide item={item} saved={info.reload} />
+            {reachability ? <ReachabilityCard reachability={reachability} /> : null}
             {item.dual_clocks ? <DualClocksPanel clocks={item.dual_clocks} /> : null}
             {item.verification ? (
               <VerificationPanel

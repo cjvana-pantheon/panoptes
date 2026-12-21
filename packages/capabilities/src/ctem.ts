@@ -16,9 +16,11 @@ import {
   type CtemRiskScore,
   type FindingSource,
   type FindingStatus,
+  type ReachabilityStatus,
   type Severity,
   ctemRiskScoreFromRow,
   ctemRiskScoreSchema,
+  extractFindingReachability,
   untrusted,
   untrustedTextSchema,
 } from '@panoptes/core';
@@ -41,6 +43,7 @@ import {
   type TargetValue,
 } from './graph/model.js';
 import { computeBlastRadius, type FindingBlastRadius } from './graph/paths.js';
+import { reachabilityRiskAdjustment } from './risk-score.js';
 
 const BASE_SEVERITY_SCORE: Readonly<Record<Severity, number>> = Object.freeze({
   critical: 45,
@@ -77,6 +80,7 @@ export interface CtemScoreInputs {
   readonly sla_at_risk: boolean;
   readonly pqc_deprecated: boolean;
   readonly pqc_vulnerable_2030: boolean;
+  readonly reachability?: ReachabilityStatus | null;
 }
 
 export interface ComputedCtemScore {
@@ -132,6 +136,11 @@ export function computeCtemScore(input: CtemScoreInputs): ComputedCtemScore {
       : 0;
 
   const slaBreachBonus = input.sla_breached ? 10 : input.sla_at_risk ? 4 : 0;
+  const reachabilityAdj = reachabilityRiskAdjustment(input.reachability, {
+    inKev: input.kev,
+    maliciousPackage: input.malicious_package,
+  });
+  const reachabilityDelta = reachabilityAdj?.delta ?? 0;
 
   const rawScore =
     base * crownJewelWeight * exposureMultiplier +
@@ -140,7 +149,8 @@ export function computeCtemScore(input: CtemScoreInputs): ComputedCtemScore {
     blastRadiusBonus +
     secretBonus +
     pqcHarvestBonus +
-    slaBreachBonus;
+    slaBreachBonus +
+    reachabilityDelta;
   const compositeScore = round2(Math.min(100, Math.max(0, rawScore)));
 
   return {
@@ -159,6 +169,9 @@ export function computeCtemScore(input: CtemScoreInputs): ComputedCtemScore {
       secret_bonus: secretBonus,
       pqc_harvest_bonus: pqcHarvestBonus,
       sla_breach_bonus: slaBreachBonus,
+      reachability_status: reachabilityAdj?.status ?? null,
+      reachability_delta: reachabilityDelta,
+      reachability_reason: reachabilityAdj?.reason ?? null,
       internet_exposed: input.internet_exposed,
       live_in_prod: input.live_in_prod,
       direct_crown_jewel: input.direct_crown_jewel,
@@ -554,6 +567,7 @@ export const ctemRecompute = defineCapability({
       const slaAtRisk = !isResolved && sla.atRisk;
 
       const pqcStatus = pqcStatusByFinding.get(finding.id);
+      const findingReachability = extractFindingReachability(finding.evidence);
       const scored = computeCtemScore({
         severity: finding.severity,
         source: finding.source,
@@ -572,6 +586,7 @@ export const ctemRecompute = defineCapability({
         sla_at_risk: slaAtRisk,
         pqc_deprecated: pqcStatus === 'deprecated_now',
         pqc_vulnerable_2030: pqcStatus === 'vulnerable_2030',
+        reachability: findingReachability?.status ?? null,
       });
 
       const finalScore = isResolved ? 0 : scored.composite_score;

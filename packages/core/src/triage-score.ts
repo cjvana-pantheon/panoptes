@@ -3,6 +3,7 @@
 // and investigation drafts can cite the exact priority calculation.
 
 import type { Severity } from './enums.js';
+import { REACHABILITY_RISK_DELTAS, type ReachabilityStatus } from './reachability.js';
 
 export const RISK_TIERS = ['p0_immediate', 'p1_urgent', 'p2_scheduled', 'p3_backlog'] as const;
 export type RiskTier = (typeof RISK_TIERS)[number];
@@ -31,12 +32,17 @@ export const RISK_WEIGHTS = Object.freeze({
   crownJewel: 10,
   directReachable: 6,
   unreachableTransitive: -14,
+  directProdImported: REACHABILITY_RISK_DELTAS.direct_prod_imported,
+  devOrTestOnly: REACHABILITY_RISK_DELTAS.dev_or_test_only,
+  notImportedInSource: REACHABILITY_RISK_DELTAS.not_imported_in_source,
+  transitiveOrUnknown: REACHABILITY_RISK_DELTAS.transitive_or_unknown,
   nonShippedPath: -28,
   slaBreached: 12,
   slaAtRisk: 6,
 });
 
-export type ReachabilityState = 'direct_reachable' | 'unreachable_transitive' | 'unknown';
+export type ReachabilityState =
+  'direct_reachable' | 'unreachable_transitive' | 'unknown' | ReachabilityStatus;
 export type SlaStatus = 'breached' | 'at_risk' | 'on_track' | 'none';
 
 export interface RiskScoreFactor {
@@ -229,6 +235,7 @@ export function computeFindingRiskScore(input: RiskScoreInput): RiskScoreResult 
     });
   }
 
+  const highThreatActive = input.inKev === true || input.publicExploit === true;
   if (input.reachability === 'direct_reachable') {
     factors.push({
       code: 'reachability_direct',
@@ -240,6 +247,37 @@ export function computeFindingRiskScore(input: RiskScoreInput): RiskScoreResult 
       code: 'reachability_unreachable_transitive',
       delta: RISK_WEIGHTS.unreachableTransitive,
       reason: 'Transitive dependency has no reachable call path from application code.',
+    });
+  } else if (input.reachability === 'direct_prod_imported') {
+    factors.push({
+      code: 'reachability_direct_prod_imported',
+      delta: RISK_WEIGHTS.directProdImported,
+      reason: 'Vulnerable package is directly imported in production source code (+10).',
+    });
+  } else if (input.reachability === 'dev_or_test_only') {
+    const delta = highThreatActive ? 0 : RISK_WEIGHTS.devOrTestOnly;
+    factors.push({
+      code: 'reachability_dev_or_test_only',
+      delta,
+      reason: highThreatActive
+        ? 'Package is only referenced in dev/test code; negative attenuation suppressed to preserve KEV/active-exploit priority.'
+        : 'Package is only referenced in dev or test code (-15).',
+    });
+  } else if (input.reachability === 'not_imported_in_source') {
+    const delta = highThreatActive ? 0 : RISK_WEIGHTS.notImportedInSource;
+    factors.push({
+      code: 'reachability_not_imported_in_source',
+      delta,
+      reason: highThreatActive
+        ? 'Direct dependency has no static source import; negative attenuation suppressed to preserve KEV/active-exploit priority.'
+        : 'Declared direct dependency has no static source import (-8; dynamic loading remains possible).',
+    });
+  } else if (input.reachability === 'transitive_or_unknown') {
+    factors.push({
+      code: 'reachability_transitive_or_unknown',
+      delta: RISK_WEIGHTS.transitiveOrUnknown,
+      reason:
+        'Package is transitive or static reachability could not be confirmed (no score adjustment).',
     });
   }
 

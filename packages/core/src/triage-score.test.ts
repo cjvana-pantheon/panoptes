@@ -124,6 +124,66 @@ describe('computeFindingRiskScore', () => {
     expect(devAndTest.factors.filter((f) => f.code === 'deployment_non_shipped')).toHaveLength(1);
   });
 
+  it('applies static package reachability deltas and preserves KEV/active-exploit priority', () => {
+    const prod = computeFindingRiskScore({
+      severity: 'high',
+      reachability: 'direct_prod_imported',
+    });
+    expect(prod.score).toBe(48);
+    expect(prod.factors.find((f) => f.code === 'reachability_direct_prod_imported')?.delta).toBe(
+      10
+    );
+
+    const devOnly = computeFindingRiskScore({
+      severity: 'high',
+      reachability: 'dev_or_test_only',
+    });
+    expect(devOnly.score).toBe(23);
+    expect(devOnly.factors.find((f) => f.code === 'reachability_dev_or_test_only')?.delta).toBe(
+      -15
+    );
+
+    const unusedDirect = computeFindingRiskScore({
+      severity: 'high',
+      reachability: 'not_imported_in_source',
+    });
+    expect(unusedDirect.score).toBe(30);
+    expect(
+      unusedDirect.factors.find((f) => f.code === 'reachability_not_imported_in_source')?.delta
+    ).toBe(-8);
+
+    const transitive = computeFindingRiskScore({
+      severity: 'high',
+      reachability: 'transitive_or_unknown',
+    });
+    expect(transitive.score).toBe(38);
+    expect(
+      transitive.factors.find((f) => f.code === 'reachability_transitive_or_unknown')?.delta
+    ).toBe(0);
+
+    // KEV and active-exploit findings preserve high priority (negative attenuation suppressed).
+    const kevDevOnly = computeFindingRiskScore({
+      severity: 'high',
+      inKev: true,
+      reachability: 'dev_or_test_only',
+    });
+    expect(kevDevOnly.score).toBe(63);
+    expect(kevDevOnly.tier).toBe('p1_urgent');
+    expect(kevDevOnly.factors.find((f) => f.code === 'reachability_dev_or_test_only')?.delta).toBe(
+      0
+    );
+
+    const exploitUnused = computeFindingRiskScore({
+      severity: 'high',
+      publicExploit: true,
+      reachability: 'not_imported_in_source',
+    });
+    expect(exploitUnused.score).toBe(52);
+    expect(
+      exploitUnused.factors.find((f) => f.code === 'reachability_not_imported_in_source')?.delta
+    ).toBe(0);
+  });
+
   it('applies SLA urgency and duplicate instance boosts (+3..6)', () => {
     expect(computeFindingRiskScore({ severity: 'medium', slaStatus: 'breached' }).score).toBe(32);
     expect(computeFindingRiskScore({ severity: 'medium', slaStatus: 'at_risk' }).score).toBe(26);

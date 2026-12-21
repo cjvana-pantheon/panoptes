@@ -99,6 +99,12 @@ import {
   parseOpengrepReport,
 } from './opengrep.js';
 import {
+  type RepoImportIndex,
+  analyzePackageReachability,
+  buildRepoImportIndex,
+  extractScaTargetFromEvidence,
+} from './reachability.js';
+import {
   DEFAULT_PUBLIC_VALUES,
   GENERIC_SECRET_RULES,
   type PublicValue,
@@ -252,7 +258,7 @@ export interface Report {
   severity: 'critical' | 'high' | 'medium' | 'low' | 'info';
   anchor: string;
   location: Record<string, string | number>;
-  evidence: Record<string, string | number | boolean | null>;
+  evidence: Record<string, unknown>;
   description: string;
   remediation: string;
   /** The file and line a mark in the code is read at. */
@@ -614,7 +620,7 @@ export function codeScan(config: ScanConfig): JobHandler {
             priorMarked.size > 0 && [...activeBranches].every((b) => priorMarked.has(b));
 
           // Never overwrite a human's false-positive decision with mark or workspace rule provenance.
-          const evidenceBase: Record<string, string | number | boolean | null> = Object.fromEntries(
+          const evidenceBase: Record<string, unknown> = Object.fromEntries(
             Object.entries(report.evidence).filter(
               ([field]) =>
                 field !== 'suppressed_by' &&
@@ -1702,9 +1708,36 @@ export async function scanTree(
       });
     }
   }
+  // Build deterministic static package reachability index once per whole-tree branch scan
+  // whenever OSV / Trivy SCA findings are present. Never suppresses, lowers, or drops findings.
+  let reachabilityIndex: RepoImportIndex | null = null;
+  if (keepCheck === undefined) {
+    const hasScaFindings = optionalResult.findings
+      .slice(0, ENGINE_FINDINGS_MAX)
+      .some(
+        (hit) =>
+          hit.namespace !== 'nuclei_passive' &&
+          !isStaticAnalysisRulePath(hit.path) &&
+          extractScaTargetFromEvidence(hit.namespace, hit.evidence, hit.path) !== null
+      );
+    if (hasScaFindings) {
+      reachabilityIndex = await buildRepoImportIndex(tree, { signal: ctx.signal });
+    }
+  }
   for (const hit of optionalResult.findings.slice(0, ENGINE_FINDINGS_MAX)) {
     if (hit.namespace === 'nuclei_passive') continue;
     if (isStaticAnalysisRulePath(hit.path)) continue;
+    const scaTarget =
+      reachabilityIndex === null
+        ? null
+        : extractScaTargetFromEvidence(hit.namespace, hit.evidence, hit.path);
+    const evidence: Record<string, unknown> =
+      reachabilityIndex !== null && scaTarget !== null
+        ? {
+            ...hit.evidence,
+            reachability: analyzePackageReachability(reachabilityIndex, scaTarget),
+          }
+        : { ...hit.evidence };
     reports.push({
       namespace: hit.namespace,
       rule_id: hit.ruleId,
@@ -1712,7 +1745,7 @@ export async function scanTree(
       severity: hit.severity,
       anchor: cutText(hit.anchor, 2_000),
       location: hit.location,
-      evidence: hit.evidence,
+      evidence,
       description: cutText(hit.description, FIELD_TEXT_MAX),
       remediation: cutText(hit.remediation, FIELD_TEXT_MAX),
       path: hit.path,

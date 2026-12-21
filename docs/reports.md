@@ -96,6 +96,10 @@ Separately, the worker reduces event IP addresses older than 30 days to IPv4 `/2
 | Exposure and graph context | Crown-jewel asset                               | `+10`                          |
 | Reachability and scope     | Direct / imported reachable dependency          | `+6`                           |
 | Reachability and scope     | Unreachable / unused transitive package         | `-14`                          |
+| Reachability and scope     | Static SCA `direct_prod_imported`               | `+10`                          |
+| Reachability and scope     | Static SCA `dev_or_test_only` (non-KEV/exploit) | `-15`                          |
+| Reachability and scope     | Static SCA `not_imported_in_source` (non-KEV)   | `-8`                           |
+| Reachability and scope     | Static SCA `transitive_or_unknown`              | `0`                            |
 | Reachability and scope     | Non-shipped dev, test, or fixture path          | `-28`                          |
 | Operational urgency        | SLA breached / SLA at risk                      | `+12` / `+6`                   |
 | Operational urgency        | Duplicate instances across branches/repos       | `+3..6`                        |

@@ -2,6 +2,7 @@ import { useFilterReset } from './filter-reset.js';
 import { CaretRight, MagnifyingGlass } from '@phosphor-icons/react';
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from 'react';
 import './work-list.css';
+import { findingReachabilitySchema } from '@panoptes/core/reachability';
 import { z } from 'zod';
 import { pageOf } from '../api.js';
 import { FINDING_SOURCES, FINDING_STATUSES, SEVERITIES, label } from '../enums.js';
@@ -13,6 +14,7 @@ import { DEPLOYMENT_STATUSES, deploymentPill } from './desktop-feeds-api.js';
 import { FindingStatusBadge } from './finding-status.js';
 import { FindingDetail, decisions } from './findings-detail.js';
 import { StatusPill, type Tone } from './parity-ui.js';
+import { ReachabilityBadge } from './reachability-badge.js';
 import {
   Deadline,
   Select,
@@ -65,6 +67,7 @@ const finding = z.object({
   overdue: z.boolean(),
   deployment_status: z.enum(DEPLOYMENT_STATUSES).optional(),
   verification_summary: verificationSummary.optional(),
+  reachability: findingReachabilitySchema.nullable().optional(),
 });
 type FindingRow = z.output<typeof finding>;
 
@@ -689,6 +692,7 @@ function FindingRowItem({
           {summary && summary.shared_remediation_count > 1 ? (
             <StatusPill tone="signal">{summary.shared_remediation_count} shared paths</StatusPill>
           ) : null}
+          <ReachabilityBadge reachability={item.reachability} />
           {fam ? <StatusPill tone={fam.tone}>{fam.label}</StatusPill> : null}
           <span className="finding-source">{label(item.source)}</span>
           <code className="finding-asset">{item.asset_key}</code>

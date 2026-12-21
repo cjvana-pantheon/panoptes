@@ -27,7 +27,8 @@
     "./views": "./src/views.ts",
     "./controls": "./src/controls.ts",
     "./search": "./src/search.ts",
-    "./parity-v2": "./src/parity-v2.ts"
+    "./parity-v2": "./src/parity-v2.ts",
+    "./reachability": "./src/reachability.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
