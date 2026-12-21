@@ -1038,13 +1038,28 @@ export async function buildFindingVerification(
       }
     }
     for (const branch of watchedBranches) {
-      const observedCommit = readBranchSyncState(repo.sync_state, branch)?.commit ?? null;
+      const syncInfo = readBranchSyncState(repo.sync_state, branch);
+      const observedCommit = syncInfo?.commit ?? null;
       if (observedCommit === null) continue;
+      const scanInfo =
+        engineInfo.scanKind === PQC_SCAN
+          ? null
+          : readBranchScanState(repo.scan_state, branch, engineInfo.engine);
       const scannedCommit =
         engineInfo.scanKind === PQC_SCAN
           ? (latestCbomByBranch.get(branch) ?? null)
-          : (readBranchScanState(repo.scan_state, branch, engineInfo.engine)?.commit ?? null);
-      if (scannedCommit !== null && scannedCommit.toLowerCase() !== observedCommit.toLowerCase()) {
+          : (scanInfo?.commit ?? null);
+      const scanIsNewerThanSync =
+        syncInfo?.syncedAt !== null &&
+        syncInfo?.syncedAt !== undefined &&
+        scanInfo?.scannedAt !== null &&
+        scanInfo?.scannedAt !== undefined &&
+        scanInfo.scannedAt.getTime() > syncInfo.syncedAt.getTime();
+      if (
+        scannedCommit !== null &&
+        scannedCommit.toLowerCase() !== observedCommit.toLowerCase() &&
+        !scanIsNewerThanSync
+      ) {
         hasStaleObservedCommit = true;
       }
     }
