@@ -1282,14 +1282,19 @@ export function createApp(deps: AppDeps) {
       capabilityName === 'oidc.config_get' ||
       capabilityName === 'oidc.config_save' ||
       capabilityName === 'oidc.config_clear';
-    const invokeEnv = isOidcConfigCap ? oidcCapabilityEnv() : deps.env;
+    const baseEnv = deps.env ?? process.env;
+    const defaultCapabilityEnv: Readonly<Record<string, string | undefined>> =
+      baseEnv.PANOPTES_PUBLIC_URL?.trim()
+        ? baseEnv
+        : { ...baseEnv, PANOPTES_PUBLIC_URL: mcp.publicUrl.origin };
+    const invokeEnv = isOidcConfigCap ? oidcCapabilityEnv() : defaultCapabilityEnv;
     const result = await invoke(
       {
         db,
         actor,
         now,
         signal: c.req.raw.signal,
-        ...(invokeEnv !== undefined && { env: invokeEnv }),
+        env: invokeEnv,
       },
       capabilityName,
       args
@@ -1297,8 +1302,12 @@ export function createApp(deps: AppDeps) {
     return c.json({ result });
   });
   app.all('/mcp', (c) => serveMcp(c, access, mcp));
-  app.get('*', (c) =>
-    siteResponse(deps.siteDir, c.req.path, gatewayMeta ?? false, deps.clientPort)
-  );
+  app.get('*', (c) => {
+    const effectiveEnv = deps.env ?? process.env;
+    return siteResponse(deps.siteDir, c.req.path, gatewayMeta ?? false, deps.clientPort, {
+      instanceName: effectiveEnv.PANOPTES_INSTANCE_NAME,
+      publicOrigin: effectiveEnv.PANOPTES_PUBLIC_URL?.trim() || mcp.publicUrl.origin,
+    });
+  });
   return app;
 }

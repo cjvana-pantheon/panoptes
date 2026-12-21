@@ -261,7 +261,7 @@
     },
     {
       "name": "services",
-      "description": "Services capability operations (8 REST operations, 2 exposed over MCP)."
+      "description": "Services capability operations (9 REST operations, 3 exposed over MCP)."
     },
     {
       "name": "sharing",
@@ -5941,11 +5941,22 @@
                           "type": "object"
                         },
                         "filename": { "type": "string" },
+                        "installation": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "host": { "type": ["string", "null"] },
+                            "instance_name": { "type": "string" },
+                            "public_origin": { "type": ["string", "null"] }
+                          },
+                          "required": ["instance_name", "public_origin", "host"],
+                          "type": "object"
+                        },
                         "not_audit_attestation_notice": { "type": "string" },
                         "note": { "type": "string" }
                       },
                       "required": [
                         "export",
+                        "installation",
                         "filename",
                         "digest_sha256",
                         "note",
@@ -16365,6 +16376,7 @@
                         "pattern": "^[A-Za-z0-9._:/@+#~=-]{1,300}$",
                         "type": "string"
                       },
+                      "branch": { "maxLength": 256, "minLength": 1, "type": "string" },
                       "include_pulls": { "type": "boolean" },
                       "overdue": { "type": "boolean" },
                       "q": { "maxLength": 200, "minLength": 1, "type": "string" },
@@ -16469,7 +16481,7 @@
     },
     "/api/v1/capabilities/findings.groups": {
       "post": {
-        "description": "Groups matching open records by asset, source and rule. Provides an opaque key and revision for scoped changes. Titles are untrusted.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"findings_groups\".",
+        "description": "Groups matching open records by asset, source and rule, and returns exact total_groups and total_findings across the full matching filter set alongside severity-first pagination. Provides an opaque key and revision for scoped changes. Titles are untrusted.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"findings_groups\".",
         "operationId": "findings.groups",
         "requestBody": {
           "content": {
@@ -16478,6 +16490,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "asset_key": { "pattern": "^[A-Za-z0-9._:/@+#~=-]{1,300}$", "type": "string" },
+                  "branch": { "maxLength": 256, "minLength": 1, "type": "string" },
                   "cursor": { "maxLength": 512, "type": "string" },
                   "include_pulls": { "type": "boolean" },
                   "limit": { "minimum": 1, "type": "number" },
@@ -16609,9 +16622,19 @@
                           },
                           "type": "array"
                         },
-                        "next_cursor": { "type": ["string", "null"] }
+                        "next_cursor": { "type": ["string", "null"] },
+                        "total_findings": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "total_groups": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        }
                       },
-                      "required": ["items", "next_cursor"],
+                      "required": ["items", "next_cursor", "total_groups", "total_findings"],
                       "type": "object"
                     }
                   },
@@ -17397,6 +17420,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "asset_key": { "pattern": "^[A-Za-z0-9._:/@+#~=-]{1,300}$", "type": "string" },
+                  "branch": { "maxLength": 256, "minLength": 1, "type": "string" },
                   "cursor": { "maxLength": 512, "type": "string" },
                   "group": { "pattern": "^[0-9a-f]{32}$", "type": "string" },
                   "include_pulls": { "type": "boolean" },
@@ -18235,6 +18259,8 @@
                           },
                           "type": "array"
                         },
+                        "export_disabled_reason": { "type": ["string", "null"] },
+                        "export_enabled": { "type": "boolean" },
                         "invalid": {
                           "maximum": 9007199254740991,
                           "minimum": -9007199254740991,
@@ -18463,6 +18489,8 @@
                         "total",
                         "matching",
                         "invalid",
+                        "export_enabled",
+                        "export_disabled_reason",
                         "partial",
                         "clipped",
                         "names_only",
@@ -18536,6 +18564,7 @@
                     "result": {
                       "additionalProperties": false,
                       "properties": {
+                        "configured": { "type": "boolean" },
                         "due": {
                           "maximum": 9007199254740991,
                           "minimum": -9007199254740991,
@@ -18547,6 +18576,8 @@
                           "minimum": -9007199254740991,
                           "type": "integer"
                         },
+                        "export_disabled_reason": { "type": ["string", "null"] },
+                        "export_enabled": { "type": "boolean" },
                         "invalid": {
                           "maximum": 9007199254740991,
                           "minimum": -9007199254740991,
@@ -18772,6 +18803,7 @@
                               "minimum": 0,
                               "type": "integer"
                             },
+                            "configured": { "type": "boolean" },
                             "empty_scope_warning": { "type": "boolean" },
                             "identity_ids": {
                               "items": {
@@ -18789,6 +18821,7 @@
                               "minimum": -9007199254740991,
                               "type": "integer"
                             },
+                            "unconfigured_reason": { "type": ["string", "null"] },
                             "version": {
                               "maximum": 9007199254740991,
                               "minimum": 0,
@@ -18802,7 +18835,9 @@
                             "selected",
                             "active_subjects",
                             "empty_scope_warning",
-                            "scope_warnings"
+                            "scope_warnings",
+                            "configured",
+                            "unconfigured_reason"
                           ],
                           "type": "object"
                         },
@@ -18817,7 +18852,8 @@
                           "maximum": 9007199254740991,
                           "minimum": -9007199254740991,
                           "type": "integer"
-                        }
+                        },
+                        "unconfigured_reason": { "type": ["string", "null"] }
                       },
                       "required": [
                         "items",
@@ -18827,6 +18863,10 @@
                         "matching",
                         "invalid",
                         "policy",
+                        "configured",
+                        "unconfigured_reason",
+                        "export_enabled",
+                        "export_disabled_reason",
                         "due",
                         "removals",
                         "excluded",
@@ -19026,6 +19066,7 @@
                           "minimum": 0,
                           "type": "integer"
                         },
+                        "configured": { "type": "boolean" },
                         "empty_scope_warning": { "type": "boolean" },
                         "identity_ids": {
                           "items": {
@@ -19043,6 +19084,7 @@
                           "minimum": -9007199254740991,
                           "type": "integer"
                         },
+                        "unconfigured_reason": { "type": ["string", "null"] },
                         "version": { "maximum": 9007199254740991, "minimum": 0, "type": "integer" }
                       },
                       "required": [
@@ -19052,7 +19094,9 @@
                         "selected",
                         "active_subjects",
                         "empty_scope_warning",
-                        "scope_warnings"
+                        "scope_warnings",
+                        "configured",
+                        "unconfigured_reason"
                       ],
                       "type": "object"
                     }
@@ -19131,6 +19175,7 @@
                           "minimum": 0,
                           "type": "integer"
                         },
+                        "configured": { "type": "boolean" },
                         "empty_scope_warning": { "type": "boolean" },
                         "identity_ids": {
                           "items": {
@@ -19148,6 +19193,7 @@
                           "minimum": -9007199254740991,
                           "type": "integer"
                         },
+                        "unconfigured_reason": { "type": ["string", "null"] },
                         "version": { "maximum": 9007199254740991, "minimum": 0, "type": "integer" }
                       },
                       "required": [
@@ -19157,7 +19203,9 @@
                         "selected",
                         "active_subjects",
                         "empty_scope_warning",
-                        "scope_warnings"
+                        "scope_warnings",
+                        "configured",
+                        "unconfigured_reason"
                       ],
                       "type": "object"
                     }
@@ -40444,6 +40492,16 @@
                           "required": ["hosted", "desktop"],
                           "type": "object"
                         },
+                        "installation": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "host": { "type": ["string", "null"] },
+                            "instance_name": { "type": "string" },
+                            "public_origin": { "type": ["string", "null"] }
+                          },
+                          "required": ["instance_name", "public_origin", "host"],
+                          "type": "object"
+                        },
                         "kev_exposure": {
                           "additionalProperties": false,
                           "properties": {
@@ -41037,7 +41095,8 @@
                         "ciem_dspm_summary",
                         "hosted_and_desktop_drift",
                         "framework_readiness",
-                        "live_telemetry_health"
+                        "live_telemetry_health",
+                        "installation"
                       ],
                       "type": "object"
                     }
@@ -43603,7 +43662,7 @@
     },
     "/api/v1/capabilities/rundown.list": {
       "post": {
-        "description": "Ranks open findings, open cases, alerts that are new or under investigation, and high-impact open attack-path chains in one list. Act now holds critical severity, anything past its deadline, untriaged alerts, known exploited (KEV) advisories, and high-impact attack paths (high or critical finding or chain severity). This week holds high severity, deadlines within seven days, public exploits, other attack paths, and exposed medium issues. Watching holds the rest. Within each segment the order is overdue first, exploit/path/exposure signal boost, severity, earliest deadline with undated work last, oldest opening time, kind, then id. An alert held by an open case is listed once as the case, and an attack path attached to an active finding enriches that finding with its stepped path. Totals cover the whole list at the instant in at. A cursor keeps the instant of its first page, so segments do not move between pages. Reasons are closed codes with one line each. Titles, names, locations and path labels are untrusted.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"rundown_list\".",
+        "description": "Ranks open findings, open cases, alerts that are new or under investigation, and high-impact open attack-path chains in one list. Act now holds critical severity, anything past its deadline, untriaged alerts, known exploited (KEV) advisories, and high-impact attack paths (high or critical finding or chain severity). This week holds high severity, deadlines within seven days, public exploits, other attack paths, and exposed medium issues. Watching holds the rest. Enriches every item with repo, branch_or_pr, workspace, source_path, asset_key, explicit segment_reason, and dual_clocks reconciling workflow_policy work queue deadlines against compliance_sla_rules remediation and retest SLAs (highlighting earliest_applicable_due_at and policy_divergence_warning). Supports optional owner (all, mine, unassigned, or account UUID), due (all, overdue, week, future, none), and exact literal repo filters. Totals cover the filtered list at the instant in at. A cursor keeps the instant of its first page, so segments do not move between pages. Reasons are closed codes with one line each. Titles, names, locations and path labels are untrusted.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"rundown_list\".",
         "operationId": "rundown.list",
         "requestBody": {
           "content": {
@@ -43612,7 +43671,19 @@
                 "additionalProperties": false,
                 "properties": {
                   "cursor": { "maxLength": 512, "type": "string" },
-                  "limit": { "minimum": 1, "type": "number" }
+                  "due": { "enum": ["all", "overdue", "week", "future", "none"], "type": "string" },
+                  "limit": { "minimum": 1, "type": "number" },
+                  "owner": {
+                    "anyOf": [
+                      { "enum": ["all", "mine", "unassigned"], "type": "string" },
+                      {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "repo": { "type": "string" }
                 },
                 "type": "object"
               }
@@ -43631,6 +43702,183 @@
                       "additionalProperties": false,
                       "properties": {
                         "at": { "format": "date-time", "type": "string" },
+                        "can_triage": { "type": "boolean" },
+                        "clock_policy": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "at_risk_vs_due_soon_note": { "type": "string" },
+                            "critical_at_risk_after_hours": { "minimum": 0, "type": "number" },
+                            "escalate_at_pct": { "maximum": 99, "minimum": 10, "type": "integer" },
+                            "explanation": { "type": "string" },
+                            "framework_remediation_sla": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "clock_start": {
+                                  "const": "findings.first_seen_at",
+                                  "type": "string"
+                                },
+                                "critical_at_risk_after_hours": { "minimum": 0, "type": "number" },
+                                "critical_hours": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "critical_retest_hours": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "escalate_at_pct": {
+                                  "maximum": 99,
+                                  "minimum": 10,
+                                  "type": "integer"
+                                },
+                                "governs": { "type": "string" },
+                                "high_at_risk_after_hours": { "minimum": 0, "type": "number" },
+                                "high_hours": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "high_retest_hours": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "info_at_risk_after_hours": { "minimum": 0, "type": "number" },
+                                "info_hours": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "info_retest_hours": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "low_at_risk_after_hours": { "minimum": 0, "type": "number" },
+                                "low_hours": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "low_retest_hours": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "medium_at_risk_after_hours": { "minimum": 0, "type": "number" },
+                                "medium_hours": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "medium_retest_hours": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "scope": { "type": "string" },
+                                "source": { "const": "compliance_sla_rules", "type": "string" }
+                              },
+                              "required": [
+                                "source",
+                                "clock_start",
+                                "scope",
+                                "critical_hours",
+                                "high_hours",
+                                "medium_hours",
+                                "low_hours",
+                                "info_hours",
+                                "critical_retest_hours",
+                                "high_retest_hours",
+                                "medium_retest_hours",
+                                "low_retest_hours",
+                                "info_retest_hours",
+                                "escalate_at_pct",
+                                "critical_at_risk_after_hours",
+                                "high_at_risk_after_hours",
+                                "medium_at_risk_after_hours",
+                                "low_at_risk_after_hours",
+                                "info_at_risk_after_hours",
+                                "governs"
+                              ],
+                              "type": "object"
+                            },
+                            "policy_divergence_summary": { "type": ["string", "null"] },
+                            "policy_divergence_warning": { "type": "boolean" },
+                            "work_queue_deadline": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "clock_start": {
+                                  "const": "finding_first_seen_or_case_opened",
+                                  "type": "string"
+                                },
+                                "critical_days": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "critical_hours": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 24,
+                                  "type": "integer"
+                                },
+                                "governs": { "type": "string" },
+                                "high_days": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "low_days": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "medium_days": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "source": { "const": "workflow_policy", "type": "string" },
+                                "week_window_days": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                }
+                              },
+                              "required": [
+                                "source",
+                                "clock_start",
+                                "critical_days",
+                                "critical_hours",
+                                "high_days",
+                                "medium_days",
+                                "low_days",
+                                "week_window_days",
+                                "governs"
+                              ],
+                              "type": "object"
+                            },
+                            "work_queue_week_window_days": {
+                              "maximum": 9007199254740991,
+                              "minimum": 1,
+                              "type": "integer"
+                            }
+                          },
+                          "required": [
+                            "work_queue_deadline",
+                            "framework_remediation_sla",
+                            "critical_at_risk_after_hours",
+                            "escalate_at_pct",
+                            "work_queue_week_window_days",
+                            "policy_divergence_warning",
+                            "policy_divergence_summary",
+                            "at_risk_vs_due_soon_note",
+                            "explanation"
+                          ],
+                          "type": "object"
+                        },
                         "coverage": {
                           "additionalProperties": false,
                           "properties": {
@@ -43657,6 +43905,36 @@
                           "items": {
                             "additionalProperties": false,
                             "properties": {
+                              "asset_key": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": { "type": "string" },
+                                      "untrusted": { "const": true, "type": "boolean" }
+                                    },
+                                    "readOnly": true,
+                                    "required": ["untrusted", "text"],
+                                    "type": "object"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "branch_or_pr": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": { "type": "string" },
+                                      "untrusted": { "const": true, "type": "boolean" }
+                                    },
+                                    "readOnly": true,
+                                    "required": ["untrusted", "text"],
+                                    "type": "object"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
                               "chain_id": {
                                 "anyOf": [
                                   {
@@ -43675,6 +43953,147 @@
                                   "unknown"
                                 ],
                                 "type": "string"
+                              },
+                              "dual_clocks": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "earliest_applicable_due_at": {
+                                    "anyOf": [
+                                      { "format": "date-time", "type": "string" },
+                                      { "type": "null" }
+                                    ]
+                                  },
+                                  "framework_sla_clock": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "at_risk": { "type": "boolean" },
+                                      "at_risk_after_hours": { "minimum": 0, "type": "number" },
+                                      "breached": { "type": "boolean" },
+                                      "due_at": {
+                                        "anyOf": [
+                                          { "format": "date-time", "type": "string" },
+                                          { "type": "null" }
+                                        ]
+                                      },
+                                      "escalate_at_pct": {
+                                        "maximum": 100,
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      },
+                                      "exclusion_reason": { "type": ["string", "null"] },
+                                      "framework": { "type": "string" },
+                                      "included": { "type": "boolean" },
+                                      "inclusion_rule": { "type": "string" },
+                                      "remediate_within_hours": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      },
+                                      "retest_due_at": {
+                                        "anyOf": [
+                                          { "format": "date-time", "type": "string" },
+                                          { "type": "null" }
+                                        ]
+                                      },
+                                      "retest_within_hours": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      },
+                                      "start_at": {
+                                        "anyOf": [
+                                          { "format": "date-time", "type": "string" },
+                                          { "type": "null" }
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "framework",
+                                      "remediate_within_hours",
+                                      "retest_within_hours",
+                                      "escalate_at_pct",
+                                      "at_risk_after_hours",
+                                      "start_at",
+                                      "due_at",
+                                      "retest_due_at",
+                                      "included",
+                                      "inclusion_rule",
+                                      "exclusion_reason",
+                                      "breached",
+                                      "at_risk"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "governing_clock": {
+                                    "enum": ["framework_sla", "workflow_due", "equal", "none"],
+                                    "type": "string"
+                                  },
+                                  "lifecycle_note": { "type": ["string", "null"] },
+                                  "policy_divergence_explanation": { "type": ["string", "null"] },
+                                  "policy_divergence_warning": { "type": "boolean" },
+                                  "workflow_clock": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "due_at": {
+                                        "anyOf": [
+                                          { "format": "date-time", "type": "string" },
+                                          { "type": "null" }
+                                        ]
+                                      },
+                                      "exclusion_reason": { "type": ["string", "null"] },
+                                      "included": { "type": "boolean" },
+                                      "inclusion_rule": { "type": "string" },
+                                      "overdue": { "type": "boolean" },
+                                      "start_at": {
+                                        "anyOf": [
+                                          { "format": "date-time", "type": "string" },
+                                          { "type": "null" }
+                                        ]
+                                      },
+                                      "window_days": {
+                                        "anyOf": [
+                                          {
+                                            "maximum": 9007199254740991,
+                                            "minimum": 1,
+                                            "type": "integer"
+                                          },
+                                          { "type": "null" }
+                                        ]
+                                      },
+                                      "window_hours": {
+                                        "anyOf": [
+                                          {
+                                            "maximum": 9007199254740991,
+                                            "minimum": 1,
+                                            "type": "integer"
+                                          },
+                                          { "type": "null" }
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "window_days",
+                                      "window_hours",
+                                      "start_at",
+                                      "due_at",
+                                      "included",
+                                      "inclusion_rule",
+                                      "exclusion_reason",
+                                      "overdue"
+                                    ],
+                                    "type": "object"
+                                  }
+                                },
+                                "required": [
+                                  "workflow_clock",
+                                  "framework_sla_clock",
+                                  "earliest_applicable_due_at",
+                                  "governing_clock",
+                                  "policy_divergence_warning",
+                                  "policy_divergence_explanation",
+                                  "lifecycle_note"
+                                ],
+                                "type": "object"
                               },
                               "due_at": {
                                 "anyOf": [
@@ -43782,6 +44201,21 @@
                                 "minItems": 1,
                                 "type": "array"
                               },
+                              "repo": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": { "type": "string" },
+                                      "untrusted": { "const": true, "type": "boolean" }
+                                    },
+                                    "readOnly": true,
+                                    "required": ["untrusted", "text"],
+                                    "type": "object"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
                               "repository": {
                                 "anyOf": [
                                   {
@@ -43801,6 +44235,7 @@
                                 "enum": ["act_now", "this_week", "watching"],
                                 "type": "string"
                               },
+                              "segment_reason": { "type": "string" },
                               "severity": {
                                 "enum": ["info", "low", "medium", "high", "critical"],
                                 "type": "string"
@@ -43819,6 +44254,21 @@
                                       "cloud_posture"
                                     ],
                                     "type": "string"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "source_path": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": { "type": "string" },
+                                      "untrusted": { "const": true, "type": "boolean" }
+                                    },
+                                    "readOnly": true,
+                                    "required": ["untrusted", "text"],
+                                    "type": "object"
                                   },
                                   { "type": "null" }
                                 ]
@@ -43869,6 +44319,7 @@
                               "id",
                               "rank",
                               "segment",
+                              "segment_reason",
                               "title",
                               "why",
                               "reasons",
@@ -43877,6 +44328,10 @@
                               "source",
                               "repository",
                               "workspace",
+                              "asset_key",
+                              "repo",
+                              "branch_or_pr",
+                              "source_path",
                               "owner_account_id",
                               "owner_name",
                               "owner_inactive",
@@ -43884,6 +44339,7 @@
                               "due_at",
                               "overdue",
                               "opened_at",
+                              "dual_clocks",
                               "path",
                               "chain_id",
                               "exploited",
@@ -43896,6 +44352,60 @@
                           "type": "array"
                         },
                         "next_cursor": { "type": ["string", "null"] },
+                        "policy_divergences": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "diverges": { "type": "boolean" },
+                              "severity": {
+                                "enum": ["info", "low", "medium", "high", "critical"],
+                                "type": "string"
+                              },
+                              "sla_at_risk_hours": { "minimum": 0, "type": "number" },
+                              "sla_escalate_at_pct": {
+                                "maximum": 100,
+                                "minimum": 1,
+                                "type": "integer"
+                              },
+                              "sla_remediate_hours": {
+                                "maximum": 9007199254740991,
+                                "minimum": 1,
+                                "type": "integer"
+                              },
+                              "sla_retest_hours": {
+                                "maximum": 9007199254740991,
+                                "minimum": 1,
+                                "type": "integer"
+                              },
+                              "summary": { "type": "string" },
+                              "workflow_days": {
+                                "anyOf": [
+                                  { "maximum": 9007199254740991, "minimum": 1, "type": "integer" },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "workflow_hours": {
+                                "anyOf": [
+                                  { "maximum": 9007199254740991, "minimum": 1, "type": "integer" },
+                                  { "type": "null" }
+                                ]
+                              }
+                            },
+                            "required": [
+                              "severity",
+                              "workflow_days",
+                              "workflow_hours",
+                              "sla_remediate_hours",
+                              "sla_retest_hours",
+                              "sla_escalate_at_pct",
+                              "sla_at_risk_hours",
+                              "diverges",
+                              "summary"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
                         "totals": {
                           "additionalProperties": false,
                           "properties": {
@@ -43941,7 +44451,16 @@
                           "type": "object"
                         }
                       },
-                      "required": ["items", "next_cursor", "at", "totals", "coverage"],
+                      "required": [
+                        "items",
+                        "next_cursor",
+                        "at",
+                        "totals",
+                        "coverage",
+                        "can_triage",
+                        "clock_policy",
+                        "policy_divergences"
+                      ],
                       "type": "object"
                     }
                   },
@@ -48188,6 +48707,258 @@
           "mcp": true,
           "mcp_name": "services_list",
           "name": "services.list",
+          "roles": ["admin", "member"],
+          "scope": "read",
+          "service_token_allowed": true,
+          "write": false
+        }
+      }
+    },
+    "/api/v1/capabilities/services.mapping_preview": {
+      "post": {
+        "description": "Read-only guided mapping preview listing discovered unmapped repositories and workspace prefixes that report CI receipts or active findings, together with active finding counts and suggested service names. Exposes no write actions, account identifiers, or credentials.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"services_mapping_preview\".",
+        "operationId": "services.mapping_preview",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": { "limit": { "minimum": 1, "type": "number" } },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "result": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "items": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "active": {
+                                "maximum": 9007199254740991,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "branch": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": { "type": "string" },
+                                      "untrusted": { "const": true, "type": "boolean" }
+                                    },
+                                    "readOnly": true,
+                                    "required": ["untrusted", "text"],
+                                    "type": "object"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "can_register_with_workspace": { "type": "boolean" },
+                              "commit_sha": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": { "type": "string" },
+                                      "untrusted": { "const": true, "type": "boolean" }
+                                    },
+                                    "readOnly": true,
+                                    "required": ["untrusted", "text"],
+                                    "type": "object"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "evidence": {
+                                "anyOf": [
+                                  {
+                                    "enum": ["recent", "missing", "empty", "partial", "stale"],
+                                    "type": "string"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "format": {
+                                "anyOf": [
+                                  {
+                                    "enum": [
+                                      "issues",
+                                      "sarif",
+                                      "cyclonedx",
+                                      "opengrep",
+                                      "burp",
+                                      "zap",
+                                      "nuclei",
+                                      "trivy",
+                                      "csv",
+                                      "markdown"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "issues_at": {
+                                "anyOf": [
+                                  {
+                                    "format": "date-time",
+                                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$",
+                                    "type": "string"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "latest_report_id": {
+                                "anyOf": [
+                                  {
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                    "type": "string"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "overdue": {
+                                "maximum": 9007199254740991,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "reported_at": {
+                                "anyOf": [
+                                  {
+                                    "format": "date-time",
+                                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$",
+                                    "type": "string"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "repository": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "text": { "type": "string" },
+                                  "untrusted": { "const": true, "type": "boolean" }
+                                },
+                                "readOnly": true,
+                                "required": ["untrusted", "text"],
+                                "type": "object"
+                              },
+                              "source": {
+                                "enum": ["intake_report", "findings_asset"],
+                                "type": "string"
+                              },
+                              "suggested_service_name": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "text": { "type": "string" },
+                                  "untrusted": { "const": true, "type": "boolean" }
+                                },
+                                "readOnly": true,
+                                "required": ["untrusted", "text"],
+                                "type": "object"
+                              },
+                              "unassigned": {
+                                "maximum": 9007199254740991,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "urgent": {
+                                "maximum": 9007199254740991,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "workspace": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "text": { "type": "string" },
+                                  "untrusted": { "const": true, "type": "boolean" }
+                                },
+                                "readOnly": true,
+                                "required": ["untrusted", "text"],
+                                "type": "object"
+                              }
+                            },
+                            "required": [
+                              "repository",
+                              "workspace",
+                              "suggested_service_name",
+                              "source",
+                              "can_register_with_workspace",
+                              "active",
+                              "urgent",
+                              "overdue",
+                              "unassigned",
+                              "latest_report_id",
+                              "branch",
+                              "commit_sha",
+                              "format",
+                              "evidence",
+                              "issues_at",
+                              "reported_at"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "registered_services": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "unmapped_active_findings": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "unmapped_workspaces": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "registered_services",
+                        "unmapped_workspaces",
+                        "unmapped_active_findings",
+                        "items"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["result"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful capability execution wrapped in a result envelope."
+          },
+          "400": { "$ref": "#/components/responses/InvalidInput" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        },
+        "security": [{ "BearerAuth": [] }, { "SessionCookie": [] }],
+        "summary": "Preview unmapped reporting workspaces",
+        "tags": ["services"],
+        "x-panoptes-capability": {
+          "account_only": false,
+          "mcp": true,
+          "mcp_name": "services_mapping_preview",
+          "name": "services.mapping_preview",
           "roles": ["admin", "member"],
           "scope": "read",
           "service_token_allowed": true,
@@ -53745,7 +54516,7 @@
                           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
                           "type": "string"
                         },
-                        "kind": { "enum": ["search", "hunt"], "type": "string" },
+                        "kind": { "enum": ["search", "hunt", "findings"], "type": "string" },
                         "mine": { "type": "boolean" },
                         "name": {
                           "additionalProperties": false,
@@ -53838,7 +54609,7 @@
                     "type": "object"
                   },
                   "cursor": { "maxLength": 512, "type": "string" },
-                  "kind": { "enum": ["search", "hunt"], "type": "string" },
+                  "kind": { "enum": ["search", "hunt", "findings"], "type": "string" },
                   "limit": { "minimum": 1, "type": "number" }
                 },
                 "required": ["kind"],
@@ -53867,7 +54638,7 @@
                                 "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
                                 "type": "string"
                               },
-                              "kind": { "enum": ["search", "hunt"], "type": "string" },
+                              "kind": { "enum": ["search", "hunt", "findings"], "type": "string" },
                               "mine": { "type": "boolean" },
                               "name": {
                                 "additionalProperties": false,
@@ -54006,7 +54777,7 @@
                           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
                           "type": "string"
                         },
-                        "kind": { "enum": ["search", "hunt"], "type": "string" },
+                        "kind": { "enum": ["search", "hunt", "findings"], "type": "string" },
                         "mine": { "type": "boolean" },
                         "name": {
                           "additionalProperties": false,
@@ -54082,7 +54853,7 @@
     },
     "/api/v1/capabilities/views.save": {
       "post": {
-        "description": "Save a private, fixed set of filter fields and a fixed or rolling window. No query is executed.\n\nScope: triage. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
+        "description": "Save a private, fixed set of event search, hunt, or findings filter fields. No query is executed.\n\nScope: triage. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
         "operationId": "views.save",
         "requestBody": {
           "content": {
@@ -54410,6 +55181,90 @@
                               "groups"
                             ],
                             "type": "object"
+                          },
+                          {
+                            "additionalProperties": false,
+                            "properties": {
+                              "branch": { "maxLength": 256, "type": "string" },
+                              "family": {
+                                "default": "",
+                                "enum": [
+                                  "",
+                                  "agent-guard",
+                                  "intent-drift",
+                                  "auth-parity",
+                                  "attack-delta",
+                                  "hndl-pqc",
+                                  "dogfood"
+                                ],
+                                "type": "string"
+                              },
+                              "group_by": {
+                                "default": "groups",
+                                "enum": ["groups", "all", "shared_remediation"],
+                                "type": "string"
+                              },
+                              "kind": { "const": "findings", "type": "string" },
+                              "overdue": { "default": false, "type": "boolean" },
+                              "q": { "maxLength": 200, "type": "string" },
+                              "repo": { "maxLength": 295, "type": "string" },
+                              "severity": {
+                                "anyOf": [
+                                  {
+                                    "enum": ["info", "low", "medium", "high", "critical"],
+                                    "type": "string"
+                                  },
+                                  { "const": "", "type": "string" }
+                                ]
+                              },
+                              "source": {
+                                "anyOf": [
+                                  {
+                                    "enum": [
+                                      "scanner",
+                                      "intel",
+                                      "deep_analysis",
+                                      "detection",
+                                      "posture",
+                                      "pentest",
+                                      "pqc",
+                                      "cloud_posture"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  { "const": "", "type": "string" }
+                                ]
+                              },
+                              "status": {
+                                "anyOf": [
+                                  {
+                                    "enum": [
+                                      "open",
+                                      "triaged",
+                                      "accepted_risk",
+                                      "false_positive",
+                                      "awaiting_promotion",
+                                      "fixed",
+                                      "retired"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  { "const": "", "type": "string" }
+                                ]
+                              },
+                              "workspace": { "maxLength": 300, "type": "string" }
+                            },
+                            "required": [
+                              "kind",
+                              "repo",
+                              "branch",
+                              "workspace",
+                              "severity",
+                              "status",
+                              "source",
+                              "q"
+                            ],
+                            "type": "object"
                           }
                         ]
                       },
@@ -54451,7 +55306,7 @@
                           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
                           "type": "string"
                         },
-                        "kind": { "enum": ["search", "hunt"], "type": "string" },
+                        "kind": { "enum": ["search", "hunt", "findings"], "type": "string" },
                         "mine": { "type": "boolean" },
                         "name": {
                           "additionalProperties": false,
@@ -54511,7 +55366,7 @@
           "500": { "$ref": "#/components/responses/InternalError" }
         },
         "security": [{ "SessionCookie": [] }],
-        "summary": "Save event view",
+        "summary": "Save view",
         "tags": ["views"],
         "x-panoptes-capability": {
           "account_only": true,
@@ -54579,7 +55434,7 @@
                           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
                           "type": "string"
                         },
-                        "kind": { "enum": ["search", "hunt"], "type": "string" },
+                        "kind": { "enum": ["search", "hunt", "findings"], "type": "string" },
                         "mine": { "type": "boolean" },
                         "name": {
                           "additionalProperties": false,
@@ -59065,7 +59920,7 @@
           "methods": ["initialize", "tools/list", "tools/call"],
           "protocol_version": "2025-11-25",
           "stateless": true,
-          "tool_count": 170,
+          "tool_count": 171,
           "transport": "streamable-http"
         }
       }

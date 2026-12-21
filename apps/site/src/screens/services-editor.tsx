@@ -18,7 +18,7 @@ import { Button, Dialog, Field, INPUT, useApp } from '../ui.js';
 import { bar, column, hint, useRows } from './workflow-ui.js';
 
 export type ServiceTask =
-  | { kind: 'register'; workspace?: ServiceWorkspace }
+  | { kind: 'register'; workspace?: ServiceWorkspace; suggestedName?: string }
   | { kind: 'edit' | 'restore' | 'archive' | 'add'; service: ServiceEntry }
   | { kind: 'remove'; service: ServiceEntry; workspace: ServiceWorkspace }
   | { kind: 'assign'; workspace: ServiceWorkspace };
@@ -138,7 +138,9 @@ export function ServiceEditor({
   const [owner, setOwner] = useState<ServiceOwner | null>(
     service?.owner_active ? service.owner : null
   );
-  const [name, setName] = useState(service?.name.text ?? '');
+  const [name, setName] = useState(
+    service?.name.text ?? ('suggestedName' in task ? (task.suggestedName ?? '') : '')
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [denied, setDenied] = useState(false);

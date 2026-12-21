@@ -12,11 +12,15 @@ export const policyInput = z.strictObject({
   review_days: z.int().min(1).max(365),
   version: z.int().min(0),
 });
+export const UNCONFIGURED_ACCESS_REVIEW_REASON =
+  'No user or API key identities are selected for periodic access review. Configure review scope in /governance before attesting or exporting access review records.';
 export const policyView = policyInput.extend({
   selected: z.int(),
   active_subjects: z.int().min(0),
   empty_scope_warning: z.boolean(),
   scope_warnings: z.array(z.string()),
+  configured: z.boolean(),
+  unconfigured_reason: z.string().nullable(),
 });
 
 export interface AccessReviewScopeHealth {
@@ -68,12 +72,16 @@ function visibleScope(
   health: AccessReviewScopeHealth
 ) {
   const edit = ctx.actor.kind === 'account' && ctx.actor.scopes.includes('admin');
+  const selected = scope.identity_ids.length;
+  const configured = selected > 0;
   return {
     ...scope,
-    selected: scope.identity_ids.length,
+    selected,
     active_subjects: health.active_count,
     empty_scope_warning: health.empty_scope_warning,
     scope_warnings: health.scope_warnings,
+    configured,
+    unconfigured_reason: configured ? null : UNCONFIGURED_ACCESS_REVIEW_REASON,
     identity_ids: edit ? scope.identity_ids : [],
   };
 }

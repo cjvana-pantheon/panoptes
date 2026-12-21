@@ -14,6 +14,13 @@ import { z } from 'zod';
 import { actingAccountId } from './call-events.js';
 import { alertsSearch } from './cases.js';
 import {
+  clockPolicySchema,
+  dualClockSummarySchema,
+  evaluateRundownDualClocks,
+  loadEffectiveClockRules,
+  policyDivergenceSchema,
+} from './clock-policy.js';
+import {
   CURSOR_TIME_FORMAT,
   actorAllows,
   cursorSchema,
@@ -25,7 +32,9 @@ import {
   pageSchema,
 } from './define.js';
 import { GRAPH_EDGE_KINDS } from './graph/model.js';
-import { receiptContext, ticketContext, ticketReceipt } from './ticket-receipt.js';
+import { repoScopeSql } from './repo-scope.js';
+import { repoNameSchema } from './repos.js';
+import { receiptContext, ticketContext } from './ticket-receipt.js';
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
@@ -33,6 +42,14 @@ const MAX_PATH_STEPS = 8;
 
 export const RUNDOWN_KINDS = ['finding', 'alert', 'case', 'chain'] as const;
 export const RUNDOWN_SEGMENTS = ['act_now', 'this_week', 'watching'] as const;
+export const RUNDOWN_DUE_FILTERS = ['all', 'overdue', 'week', 'future', 'none'] as const;
+export const rundownOwnerFilterSchema = z.union([
+  z.enum(['all', 'mine', 'unassigned']),
+  z.guid().toLowerCase(),
+]);
+export type RundownOwnerFilter = z.output<typeof rundownOwnerFilterSchema>;
+export type RundownDueFilter = (typeof RUNDOWN_DUE_FILTERS)[number];
+
 /** Why an item sits where it does. The site and other clients may word a code themselves. */
 export const RUNDOWN_REASONS = [
   'overdue',
@@ -67,6 +84,8 @@ const item = z.object({
   id: z.guid(),
   rank: z.int(),
   segment: z.enum(RUNDOWN_SEGMENTS),
+  /** Plain-English reason explaining why this item is placed in its segment, with exact due date. */
+  segment_reason: z.string(),
   title: untrustedTextSchema,
   /** One short line per reason, built from fixed words and computed numbers only. */
   why: z.array(z.string()).min(1),
@@ -77,6 +96,14 @@ const item = z.object({
   /** Where a finding came from. Null for a case, alert or chain. */
   source: z.enum(FINDING_SOURCES).nullable(),
   ...ticketContext,
+  /** Registered asset key for findings (e.g. repo:<repo> or pull:<repo>#<n>), or null. */
+  asset_key: untrustedTextSchema.nullable(),
+  /** Resolved repository name (from asset, PR asset, intake receipt, chain, or location). */
+  repo: untrustedTextSchema.nullable(),
+  /** Resolved branch name or pull request label (e.g. main or PR #42), or null. */
+  branch_or_pr: untrustedTextSchema.nullable(),
+  /** Source file path from finding location metadata, or null. */
+  source_path: untrustedTextSchema.nullable(),
   owner_account_id: z.guid().nullable(),
   owner_name: untrustedTextSchema.nullable(),
   owner_inactive: z.boolean(),
@@ -84,6 +111,8 @@ const item = z.object({
   due_at: z.date().nullable(),
   overdue: z.boolean(),
   opened_at: z.date(),
+  /** Reconciled work queue deadline (workflow_policy) vs compliance framework SLA (compliance_sla_rules). */
+  dual_clocks: dualClockSummarySchema,
   /** Ordered attack path steps from entry point to target, or null when no open chain links it. */
   path: z.array(rundownPathStepSchema).min(1).nullable(),
   /** Open chain id backing path (equal to id when kind is chain), or null. */
@@ -110,7 +139,14 @@ const coverage = z.object({
   feeds: z.int(),
   feeds_fresh: z.int(),
 });
-const output = pageSchema(item).extend({ at: z.date(), totals, coverage });
+const output = pageSchema(item).extend({
+  at: z.date(),
+  totals,
+  coverage,
+  can_triage: z.boolean(),
+  clock_policy: clockPolicySchema,
+  policy_divergences: z.array(policyDivergenceSchema),
+});
 export type Rundown = z.infer<typeof output>;
 
 // The instant of the first page, then the ordering fields of the last row returned.
@@ -128,6 +164,13 @@ const after = cursorSchema(
   ])
 );
 type Cursor = z.infer<typeof after>;
+
+export interface RundownFilters {
+  readonly owner?: RundownOwnerFilter | undefined;
+  readonly due?: RundownDueFilter | undefined;
+  readonly repo?: string | undefined;
+  readonly me?: string | null | undefined;
+}
 
 const row = z.object({
   kind: z.enum(RUNDOWN_KINDS),
@@ -147,7 +190,11 @@ const row = z.object({
   due_at: z.date().nullable(),
   overdue: z.boolean(),
   opened_at: z.date(),
+  reopened_at: z.date().nullable(),
+  verified_absent_at: z.date().nullable(),
+  last_seen_at: z.date().nullable(),
   chain_id: z.guid().nullable(),
+  chain_severity: z.enum(SEVERITIES).nullable(),
   live_confirmed: z.boolean(),
   exploited: z.boolean(),
   exploit_available: z.boolean(),
@@ -155,6 +202,15 @@ const row = z.object({
   overly_permissive: z.boolean(),
   sensitive_data: z.boolean(),
   deployment_status: deploymentStatusSchema,
+  asset_key: z.string().nullable(),
+  repo_name: z.string().nullable(),
+  repository: z.string().nullable(),
+  workspace: z.string().nullable(),
+  source_path: z.string().nullable(),
+  direct_branch_or_pr: z.string().nullable(),
+  receipt_branch: z.string().nullable(),
+  chain_branch: z.string().nullable(),
+  seen_on: z.record(z.string(), z.unknown()).nullable(),
   due_pointer: z.string(),
   opened_pointer: z.string(),
 });
@@ -195,6 +251,33 @@ function parseNatural(natural: string | null | undefined): { kind: string; label
 function safeVia(kind: string | undefined): string | null {
   if (!kind) return null;
   return EDGE_KIND_SET.has(kind) ? kind : null;
+}
+
+function latestBranchFromSeenOn(seenOn: Record<string, unknown> | null): string | null {
+  if (!seenOn) return null;
+  let bestBranch: string | null = null;
+  let bestStamp = '';
+  for (const [branch, stamp] of Object.entries(seenOn)) {
+    const cleanBranch = branch.trim();
+    if (!cleanBranch || cleanBranch.length > 256) continue;
+    const stampStr = typeof stamp === 'string' ? stamp : '';
+    if (
+      bestBranch === null ||
+      stampStr > bestStamp ||
+      (stampStr === bestStamp && cleanBranch < bestBranch)
+    ) {
+      bestBranch = cleanBranch;
+      bestStamp = stampStr;
+    }
+  }
+  return bestBranch;
+}
+
+function resolveBranchOrPr(entry: Row): string | null {
+  if (entry.direct_branch_or_pr) return entry.direct_branch_or_pr;
+  if (entry.chain_branch) return entry.chain_branch;
+  if (entry.receipt_branch) return entry.receipt_branch;
+  return latestBranchFromSeenOn(entry.seen_on);
 }
 
 /** Loads stepped attack paths for all chain ids referenced on the current page. */
@@ -295,6 +378,108 @@ function span(ms: number): string {
 }
 const SEVERITY_LINE = { critical: 'Critical severity', high: 'High severity' } as const;
 
+function utcDateText(value: Date): string {
+  return value.toISOString().slice(0, 10);
+}
+
+function dueContextLabel(due: Date, at: Date): string {
+  const iso = utcDateText(due);
+  const left = due.getTime() - at.getTime();
+  if (left < 0) return `overdue since ${iso}`;
+  if (left <= 7 * DAY_MS) return `due ${iso}`;
+  const monthsDiff =
+    (due.getUTCFullYear() - at.getUTCFullYear()) * 12 + (due.getUTCMonth() - at.getUTCMonth());
+  if (monthsDiff === 1) return `due next month: ${iso}`;
+  return `due ${iso}`;
+}
+
+/** Plain-English explanation of why this item sits in its segment, always including exact due date when present. */
+export function explainSegment(
+  entry: Pick<
+    Row,
+    | 'kind'
+    | 'status'
+    | 'severity'
+    | 'due_at'
+    | 'chain_id'
+    | 'chain_severity'
+    | 'exploited'
+    | 'exploit_available'
+    | 'exposed_domain'
+    | 'overly_permissive'
+    | 'sensitive_data'
+  >,
+  segment: (typeof RUNDOWN_SEGMENTS)[number],
+  at: Date
+): string {
+  const due = entry.due_at;
+  const left = due === null ? null : due.getTime() - at.getTime();
+  const dueClause = due === null ? '' : ` (${dueContextLabel(due, at)})`;
+
+  if (segment === 'act_now') {
+    const triggers: string[] = [];
+    if (left !== null && left < 0) triggers.push('Overdue');
+    if (entry.exploited) triggers.push('Known exploited (KEV)');
+    if (
+      entry.chain_id !== null &&
+      (entry.severity === 'critical' ||
+        entry.severity === 'high' ||
+        entry.chain_severity === 'critical' ||
+        entry.chain_severity === 'high')
+    ) {
+      triggers.push(
+        entry.kind === 'chain'
+          ? 'High-impact open attack path'
+          : 'Connected to high-impact attack path'
+      );
+    }
+    if (entry.severity === 'critical') triggers.push('Critical severity');
+    if (entry.kind === 'alert' && entry.status === 'new') {
+      triggers.push('New alert awaiting triage');
+    }
+    const reasonText = triggers.length > 0 ? triggers.join('; ') : 'Immediate action required';
+    return `In Act Now: ${reasonText}${dueClause}`;
+  }
+
+  if (segment === 'this_week') {
+    const triggers: string[] = [];
+    if (left !== null && left >= 0 && left <= 7 * DAY_MS) {
+      triggers.push('Due within 7 days');
+    }
+    if (entry.severity === 'high') {
+      if (entry.kind === 'finding' && entry.status === 'open') {
+        triggers.push('High-severity finding awaiting triage');
+      } else if (entry.kind === 'finding' && entry.status === 'awaiting_promotion') {
+        triggers.push('High-severity finding fixed pending verification');
+      } else if (entry.kind === 'finding') {
+        triggers.push('High-severity finding');
+      } else if (entry.kind === 'case') {
+        triggers.push('High-severity case');
+      } else {
+        triggers.push('High severity');
+      }
+    }
+    if (entry.exploit_available) triggers.push('Public exploit available');
+    if (entry.chain_id !== null) triggers.push('Connected to an open attack path');
+    if (
+      (entry.exposed_domain || entry.overly_permissive || entry.sensitive_data) &&
+      entry.severity === 'medium'
+    ) {
+      triggers.push('Exposed medium-severity finding');
+    }
+    const reasonText = triggers.length > 0 ? triggers.join('; ') : 'Prioritized for this week';
+    return `In This Week: ${reasonText}${dueClause}`;
+  }
+
+  if (due !== null) {
+    return `In Watching: Scheduled follow-up (${dueContextLabel(due, at)})`;
+  }
+  if (entry.kind === 'alert') {
+    return 'In Watching: Alert under investigation (no deadline)';
+  }
+  return 'In Watching: Monitoring backlog (no deadline)';
+}
+
 /** The reasons for an item, most pressing first, each with its line. */
 function explain(
   entry: Pick<
@@ -363,19 +548,89 @@ export const rundownQuery = (
   at: Date,
   alerts: boolean,
   limit: number,
-  cursor?: Cursor
-) => db`
+  cursor?: Cursor,
+  filters: RundownFilters = {}
+) => {
+  const repoFilter = filters.repo;
+  const ownerFilter = filters.owner ?? 'all';
+  const dueFilter = filters.due ?? 'all';
+  const me = filters.me ?? null;
+
+  const ownerPredicate =
+    ownerFilter === 'all'
+      ? db``
+      : ownerFilter === 'mine'
+        ? me !== null
+          ? db`and kind in ('finding', 'case') and holder_id = ${me}::uuid`
+          : db`and false`
+        : ownerFilter === 'unassigned'
+          ? db`and kind in ('finding', 'case') and holder_id is null`
+          : db`and kind in ('finding', 'case') and holder_id = ${ownerFilter}::uuid`;
+
+  const duePredicate =
+    dueFilter === 'all'
+      ? db``
+      : dueFilter === 'overdue'
+        ? db`and due_at is not null and due_at < ${at}`
+        : dueFilter === 'week'
+          ? db`and due_at is not null and due_at >= ${at} and due_at <= ${at}::timestamptz + interval '7 days'`
+          : dueFilter === 'future'
+            ? db`and due_at is not null and due_at > ${at}::timestamptz + interval '7 days'`
+            : db`and due_at is null`;
+
+  return db`
 with active_findings as materialized (
   select f.id, f.asset_id, f.source, f.rule_id, f.evidence, f.location, f.seen_on,
+    f.reopened_at, f.verified_absent_at, f.last_seen_at,
     a.kind as asset_kind, a.key as asset_key, r.id as repo_id,
     case
       when coalesce(parent.key, a.key) like 'repo:%' then substr(coalesce(parent.key, a.key), 6)
-    end as repo_name
+      when a.key ~ '^pull:[^#]+#[0-9]+$' then regexp_replace(a.key, '^pull:([^#]+)#[0-9]+$', '\\1')
+      when jsonb_typeof(f.location -> 'repository') = 'string'
+        and length(btrim(f.location ->> 'repository')) between 1 and 295
+        then btrim(f.location ->> 'repository')
+      when jsonb_typeof(f.location -> 'repo') = 'string'
+        and length(btrim(f.location ->> 'repo')) between 1 and 295
+        then btrim(f.location ->> 'repo')
+    end as repo_name,
+    case
+      when jsonb_typeof(f.location -> 'workspace') = 'string'
+        and length(btrim(f.location ->> 'workspace')) between 1 and 300
+        then btrim(f.location ->> 'workspace')
+    end as loc_workspace,
+    case
+      when jsonb_typeof(f.location -> 'path') = 'string'
+        and length(btrim(f.location ->> 'path')) between 1 and 1024
+        then btrim(f.location ->> 'path')
+      when jsonb_typeof(f.location -> 'file') = 'string'
+        and length(btrim(f.location ->> 'file')) between 1 and 1024
+        then btrim(f.location ->> 'file')
+    end as source_path,
+    case
+      when a.key ~ '^pull:[^#]+#[0-9]+$'
+        then 'PR #' || regexp_replace(a.key, '^pull:[^#]+#([0-9]+)$', '\\1')
+      when jsonb_typeof(f.location -> 'branch') = 'string'
+        and length(btrim(f.location ->> 'branch')) between 1 and 256
+        then btrim(f.location ->> 'branch')
+    end as direct_branch_or_pr
   from findings f
     left join assets a on a.id = f.asset_id
     left join assets parent on parent.id = a.parent_id and parent.kind = 'repo'
     left join repos r on coalesce(parent.key, a.key) = 'repo:' || r.name
   where f.status in ('open', 'triaged', 'awaiting_promotion')
+    ${
+      repoFilter !== undefined
+        ? db`and (
+            ${repoScopeSql(db, repoFilter, true, { asset: 'a', parent: 'parent' })}
+            or (jsonb_typeof(f.location -> 'repository') = 'string' and btrim(f.location ->> 'repository') = ${repoFilter})
+            or (jsonb_typeof(f.location -> 'repo') = 'string' and btrim(f.location ->> 'repo') = ${repoFilter})
+            or exists (
+              select 1 from intake_entries ie join intake_reports ir on ir.id = ie.report_id
+              where ie.finding_id = f.id and ir.repository = ${repoFilter}
+            )
+          )`
+        : db``
+    }
 ), repo_deployments as materialized (
   select
     dc.repo_name,
@@ -387,7 +642,7 @@ with active_findings as materialized (
   group by dc.repo_name, r.sync_state
 ), open_chains as materialized (
   select c.id, c.entry_node, c.target_node, c.steps, c.score, c.severity, c.title, c.rule,
-    c.repo, c.first_seen_at, (c.live_state = 'confirmed') as live_confirmed
+    c.repo, c.branch, c.first_seen_at, (c.live_state = 'confirmed') as live_confirmed
   from chains c
   where c.status = 'open' and c.live_state <> 'contradicted'
 ), chain_nodes as materialized (
@@ -523,6 +778,9 @@ with active_findings as materialized (
 ), items as (
   select t.kind, t.id, t.title, t.severity, t.status, t.opened_at, t.due_at, t.owner_account_id,
     holder.id as holder_id, holder.display_name as owner_name, af.source,
+    af.reopened_at, af.verified_absent_at, af.last_seen_at,
+    af.asset_key, af.repo_name, af.loc_workspace, af.source_path, af.direct_branch_or_pr,
+    af.seen_on,
     chain_match.chain_id,
     chain_match.chain_severity,
     coalesce(chain_match.live_confirmed, false) as live_confirmed,
@@ -551,7 +809,8 @@ with active_findings as materialized (
       ) then 'staging_only'
       else 'unknown'
     end as deployment_status,
-    null::text as chain_repo
+    null::text as chain_repo,
+    null::text as chain_branch
   from workflow_tickets t
     left join accounts holder on holder.id = t.owner_account_id and holder.disabled_at is null
     left join active_findings af on t.kind = 'finding' and af.id = t.id
@@ -562,21 +821,31 @@ with active_findings as materialized (
     left join finding_ciem_match ciem_match on t.kind = 'finding' and ciem_match.finding_id = af.id
     left join finding_dspm_match dspm_match on t.kind = 'finding' and dspm_match.finding_id = af.id
   where t.active
+    ${repoFilter !== undefined ? db`and t.kind = 'finding' and af.id is not null` : db``}
   union all
   select 'alert', al.id, d.title, al.severity, al.state, al.at, null::timestamptz, null::uuid,
     null::uuid, null::text, null::text,
-    null::uuid, null::text, false, false, false, false, false, false, 'unknown'::text, null::text
+    null::timestamptz, null::timestamptz, null::timestamptz,
+    null::text, null::text, null::text, null::text, null::text,
+    null::jsonb,
+    null::uuid, null::text, false, false, false, false, false, false, 'unknown'::text,
+    null::text, null::text
   from alerts al join detections d on d.id = al.detection_id
-  where ${alerts} and al.state in ('new', 'investigating')
+  where ${alerts && repoFilter === undefined} and al.state in ('new', 'investigating')
     and not exists (select 1 from cases c where c.id = al.case_id and c.status = 'open')
   union all
   select 'chain', oc.id, coalesce(nullif(oc.title, ''), oc.rule), oc.severity, 'open'::text,
     oc.first_seen_at, null::timestamptz, null::uuid, null::uuid, null::text, null::text,
-    oc.id, oc.severity, oc.live_confirmed, false, false, false, false, false, 'unknown'::text, nullif(oc.repo, '')
+    null::timestamptz, null::timestamptz, null::timestamptz,
+    null::text, nullif(oc.repo, ''), null::text, null::text, null::text,
+    null::jsonb,
+    oc.id, oc.severity, oc.live_confirmed, false, false, false, false, false, 'unknown'::text,
+    nullif(oc.repo, ''), nullif(oc.branch, '')
   from open_chains oc
     left join active_linked_chains alc on alc.chain_id = oc.id
   where oc.severity in ('critical', 'high')
     and alc.chain_id is null
+    ${repoFilter !== undefined ? db`and oc.repo = ${repoFilter}` : db``}
 ), placed as materialized (
   select items.*, coalesce(due_at < ${at}, false) as overdue,
     case
@@ -607,6 +876,9 @@ with active_findings as materialized (
       else 3 end as boost,
     array_position(array['critical', 'high', 'medium', 'low', 'info'], severity) as sev
   from items
+  where true
+    ${ownerPredicate}
+    ${duePredicate}
 ), ranked as (
   select placed.*,
     row_number() over (order by seg, late, boost, sev, due_at nulls last, opened_at, kind, id)::int as rank
@@ -633,10 +905,19 @@ with active_findings as materialized (
   }
   order by rank limit ${limit + 1}
 ), page_enriched as (
-  select t.*, coalesce(receipt.repository, t.chain_repo) as repository, receipt.workspace,
+  select t.*,
+    coalesce(receipt.repository, t.chain_repo, t.repo_name) as repository,
+    coalesce(receipt.workspace, t.loc_workspace) as workspace,
+    receipt.branch as receipt_branch,
     coalesce(to_char(t.due_at at time zone 'UTC', ${CURSOR_TIME_FORMAT}), 'undated') as due_pointer,
     to_char(t.opened_at at time zone 'UTC', ${CURSOR_TIME_FORMAT}) as opened_pointer
-  from page t ${ticketReceipt(db)}
+  from page t
+  left join lateral (
+    select r.repository, r.workspace, r.branch
+    from intake_entries e join intake_reports r on r.id = e.report_id
+    where t.kind = 'finding' and e.finding_id = t.id
+    order by r.created_at desc, r.id desc limit 1
+  ) as receipt on true
 )
 select
   s.total_open, s.total_act_now, s.total_this_week, s.total_watching, s.total_overdue,
@@ -645,6 +926,7 @@ select
 from summary s
 left join page_enriched p on true
 order by p.rank nulls last`;
+};
 
 /**
  * One page of the rundown as of `at`, with the totals of the whole list at the same instant.
@@ -652,12 +934,25 @@ order by p.rank nulls last`;
  */
 export async function readRundown(
   db: TransactionSql,
-  options: { at: Date; me: string | null; alerts: boolean; limit: number; cursor?: Cursor }
+  options: {
+    at: Date;
+    me: string | null;
+    alerts: boolean;
+    canTriage?: boolean;
+    limit: number;
+    cursor?: Cursor;
+    owner?: RundownOwnerFilter;
+    due?: RundownDueFilter;
+    repo?: string;
+  }
 ): Promise<Rundown> {
-  const { at, me, alerts, limit, cursor } = options;
+  const { at, me, alerts, canTriage = false, limit, cursor, owner, due, repo } = options;
   // Avoid LLVM JIT compilation overhead on multi-CTE queries with jsonb set-returning functions.
   await db`set local jit = off`;
-  const combined = await rundownQuery(db, at, alerts, limit, cursor);
+  const [combined, clockRules] = await Promise.all([
+    rundownQuery(db, at, alerts, limit, cursor, { owner, due, repo, me }),
+    loadEffectiveClockRules(db, null),
+  ]);
   const first = combined[0];
   const parsedTotals =
     first === undefined
@@ -703,17 +998,41 @@ export async function readRundown(
     (raw) => {
       const entry = row.parse(raw);
       const exposed = entry.exposed_domain || entry.overly_permissive || entry.sensitive_data;
+      const segment = RUNDOWN_SEGMENTS[entry.seg] ?? 'watching';
+      const resolvedRepo = entry.repository ?? entry.repo_name;
+      const resolvedBranch = resolveBranchOrPr(entry);
+      const dualClocks = evaluateRundownDualClocks(
+        {
+          kind: entry.kind,
+          severity: entry.severity,
+          status: entry.status,
+          opened_at: entry.opened_at,
+          due_at: entry.due_at,
+          reopened_at: entry.reopened_at,
+          verified_absent_at: entry.verified_absent_at,
+          last_seen_at: entry.last_seen_at,
+          asset_key: entry.asset_key,
+        },
+        clockRules.workflowDays,
+        clockRules.slaBySeverity,
+        at
+      );
       return {
         kind: entry.kind,
         id: entry.id,
         rank: entry.rank,
-        segment: RUNDOWN_SEGMENTS[entry.seg] ?? 'watching',
+        segment,
+        segment_reason: explainSegment(entry, segment, at),
         title: untrusted(entry.title),
         ...explain(entry, at),
         severity: entry.severity,
         status: entry.status,
         source: entry.source,
         ...receiptContext(raw),
+        asset_key: entry.asset_key === null ? null : untrusted(entry.asset_key),
+        repo: resolvedRepo === null ? null : untrusted(resolvedRepo),
+        branch_or_pr: resolvedBranch === null ? null : untrusted(resolvedBranch),
+        source_path: entry.source_path === null ? null : untrusted(entry.source_path),
         owner_account_id: entry.owner_account_id,
         owner_name: entry.owner_name === null ? null : untrusted(entry.owner_name),
         owner_inactive: entry.owner_account_id !== null && entry.holder_id === null,
@@ -721,6 +1040,7 @@ export async function readRundown(
         due_at: entry.due_at,
         overdue: entry.overdue,
         opened_at: entry.opened_at,
+        dual_clocks: dualClocks,
         path: entry.chain_id === null ? null : (pathsByChain.get(entry.chain_id) ?? null),
         chain_id: entry.chain_id,
         exploited: entry.exploited,
@@ -744,18 +1064,32 @@ export async function readRundown(
       ];
     }
   );
-  return { ...page, at, totals: totals.parse(count), coverage: coverage.parse(reach) };
+  return {
+    ...page,
+    at,
+    totals: totals.parse(count),
+    coverage: coverage.parse(reach),
+    can_triage: canTriage,
+    clock_policy: clockRules.clockPolicy,
+    policy_divergences: clockRules.policyDivergences,
+  };
 }
 
 export const rundownList = defineCapability({
   name: 'rundown.list',
   title: 'List the security rundown',
   description:
-    'Ranks open findings, open cases, alerts that are new or under investigation, and high-impact open attack-path chains in one list. Act now holds critical severity, anything past its deadline, untriaged alerts, known exploited (KEV) advisories, and high-impact attack paths (high or critical finding or chain severity). This week holds high severity, deadlines within seven days, public exploits, other attack paths, and exposed medium issues. Watching holds the rest. Within each segment the order is overdue first, exploit/path/exposure signal boost, severity, earliest deadline with undated work last, oldest opening time, kind, then id. An alert held by an open case is listed once as the case, and an attack path attached to an active finding enriches that finding with its stepped path. Totals cover the whole list at the instant in at. A cursor keeps the instant of its first page, so segments do not move between pages. Reasons are closed codes with one line each. Titles, names, locations and path labels are untrusted.',
+    'Ranks open findings, open cases, alerts that are new or under investigation, and high-impact open attack-path chains in one list. Act now holds critical severity, anything past its deadline, untriaged alerts, known exploited (KEV) advisories, and high-impact attack paths (high or critical finding or chain severity). This week holds high severity, deadlines within seven days, public exploits, other attack paths, and exposed medium issues. Watching holds the rest. Enriches every item with repo, branch_or_pr, workspace, source_path, asset_key, explicit segment_reason, and dual_clocks reconciling workflow_policy work queue deadlines against compliance_sla_rules remediation and retest SLAs (highlighting earliest_applicable_due_at and policy_divergence_warning). Supports optional owner (all, mine, unassigned, or account UUID), due (all, overdue, week, future, none), and exact literal repo filters. Totals cover the filtered list at the instant in at. A cursor keeps the instant of its first page, so segments do not move between pages. Reasons are closed codes with one line each. Titles, names, locations and path labels are untrusted.',
   scope: 'read',
   write: false,
   repeatableRead: true,
-  input: z.strictObject({ limit: pageLimitSchema, cursor: after.optional() }),
+  input: z.strictObject({
+    limit: pageLimitSchema,
+    cursor: after.optional(),
+    owner: rundownOwnerFilterSchema.optional(),
+    due: z.enum(RUNDOWN_DUE_FILTERS).optional(),
+    repo: repoNameSchema.optional(),
+  }),
   output,
   async handler({ db, now, actor }, input) {
     const cursor = input.cursor;
@@ -766,8 +1100,12 @@ export const rundownList = defineCapability({
       me: actingAccountId(actor),
       // The rundown shows an alert only to a caller who could list it through alerts.search.
       alerts: actorAllows(actor, alertsSearch.scope),
+      canTriage: actorAllows(actor, 'triage'),
       limit: input.limit,
       ...(cursor ? { cursor } : {}),
+      ...(input.owner ? { owner: input.owner } : {}),
+      ...(input.due ? { due: input.due } : {}),
+      ...(input.repo ? { repo: input.repo } : {}),
     });
   },
 });

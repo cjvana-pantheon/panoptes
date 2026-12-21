@@ -13,6 +13,11 @@ import {
 import { z } from 'zod';
 import { type HandlerCtx, defineCapability } from './define.js';
 import {
+  type InstallationIdentity,
+  installationIdentitySchema,
+  resolveInstallationIdentity,
+} from './installation.js';
+import {
   type ExecutiveDigestSections,
   attackPathsSummary,
   ciemDspmSummary,
@@ -34,11 +39,14 @@ export { executiveDigestSectionsSchema, retentionGet };
 export function executivePostureSchema<T>(time: z.ZodType<T>) {
   return postureSchema(time)
     .extend(executiveDigestSectionsSchema(time).shape)
-    .extend({ markdown: untrustedTextSchema });
+    .extend({ installation: installationIdentitySchema.optional(), markdown: untrustedTextSchema });
 }
 
-export const executivePostureOutput = postureOutput.extend(executiveDigestSections.shape);
-export type ExecutivePostureRecord = PostureRecord & ExecutiveDigestSections;
+export const executivePostureOutput = postureOutput
+  .extend(executiveDigestSections.shape)
+  .extend({ installation: installationIdentitySchema });
+export type ExecutivePostureRecord = PostureRecord &
+  ExecutiveDigestSections & { installation: InstallationIdentity };
 
 const DAY = 86_400_000;
 const SAMPLE = 8;
@@ -183,7 +191,9 @@ export const reportsPosture = defineCapability({
     const hosted_and_desktop_drift = await hostedAndDesktopDriftSummary(fixedClock);
     const framework_readiness = await frameworkReadinessSummary(fixedClock);
     const live_telemetry_health = await liveTelemetryHealthSummary(fixedClock, until);
+    const installation = resolveInstallationIdentity(ctx.env);
     const body: ExecutivePostureRecord = {
+      installation,
       days,
       since,
       until,

@@ -12,6 +12,7 @@
 }
 .rundown-head {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   padding: 20px 24px 16px;
 }
@@ -47,18 +48,22 @@
   text-transform: uppercase;
   white-space: nowrap;
 }
+.rundown-table .c-select {
+  width: 34px;
+  padding-left: 12px;
+}
 .rundown-table .c-rank {
   width: 40px;
   padding-left: 12px;
 }
 .rundown-table .c-where {
-  width: 184px;
+  width: 240px;
 }
 .rundown-table .c-owner {
-  width: 156px;
+  width: 148px;
 }
 .rundown-table .c-due {
-  width: 88px;
+  width: 164px;
   text-align: right;
 }
 .rundown-table .c-sev {
@@ -195,7 +200,8 @@
   text-decoration-color: var(--ink);
 }
 .rundown-repo,
-.rundown-folder {
+.rundown-folder,
+.rundown-branch {
   display: block;
   overflow: hidden;
   font: 500 11px/15px var(--face-data);
@@ -203,10 +209,83 @@
   white-space: nowrap;
 }
 .rundown-repo {
+  color: var(--ink);
+}
+.rundown-branch {
   color: var(--ink-muted);
 }
 .rundown-folder {
   color: var(--label);
+}
+.rundown-clock-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--control-radius);
+  background: var(--surface);
+  font: 400 12px/1.45 var(--face-body);
+  color: var(--ink-muted);
+  overflow-wrap: anywhere;
+}
+.rundown-clock-strip .parity-pill {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.rundown-clock-strip strong {
+  color: var(--ink);
+  font-weight: 500;
+}
+.rundown-filters {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+  align-items: end;
+  gap: 10px;
+  min-width: 0;
+}
+.rundown-filters > * {
+  min-width: 0;
+}
+.rundown-bulk-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--ink-4);
+  border-radius: var(--control-radius);
+  background: var(--surface);
+}
+.rundown-due-sub {
+  display: block;
+  color: var(--label);
+  font: 400 11px/14px var(--face-data);
+  white-space: nowrap;
+}
+.rundown-due-warn {
+  display: block;
+  color: var(--status-warn);
+  font: 500 11px/14px var(--face-data);
+}
+.rundown-where-inline {
+  display: none;
+  color: var(--label);
+  font: 500 11px/15px var(--face-data);
+}
+@media (max-width: 820px) {
+  .rundown-filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 520px) {
+  .rundown-filters {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .rundown-row td.c-owner {
   white-space: nowrap;
@@ -483,10 +562,11 @@ dialog.desk-sheet .insp-scroll {
 }
 .rundown-table[data-layout='stacked'] .rundown-row {
   display: grid;
-  grid-template-columns: 24px auto minmax(0, 1fr) auto 32px;
+  grid-template-columns: 24px auto minmax(0, 1fr) 32px;
   grid-template-areas:
-    'rank issue issue issue open'
-    'rank sev owner due open';
+    'rank issue issue open'
+    'rank sev owner open'
+    'rank due due open';
   align-items: center;
   gap: 2px 8px;
   min-height: 52px;
@@ -525,16 +605,33 @@ dialog.desk-sheet .insp-scroll {
 .rundown-table[data-layout='stacked'] .rundown-row > .c-due {
   grid-area: due;
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 6px;
+  gap: 2px 8px;
+  min-width: 0;
+  text-align: left;
+  white-space: normal;
+}
+.rundown-table[data-layout='stacked'] .rundown-row > .c-due .rundown-due-sub {
+  white-space: normal;
 }
 .rundown-table[data-layout='stacked'] .rundown-row > .c-open {
   grid-area: open;
   display: grid;
   place-items: center;
 }
-.rundown-table[data-layout='stacked'] :is(.rundown-row > .c-where, .rundown-why) {
+.rundown-table[data-layout='stacked'] :is(.rundown-row > .c-where, .rundown-row > .c-select) {
   display: none;
+}
+.rundown-table[data-where='inline'] .rundown-where-inline,
+.rundown-table[data-layout='stacked'] .rundown-where-inline {
+  display: block;
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+.rundown-table[data-layout='stacked'] .rundown-why {
+  white-space: normal;
+  overflow: visible;
 }
 .rundown-table[data-layout='stacked'] .rundown-line {
   flex-wrap: wrap;
@@ -558,7 +655,10 @@ dialog.desk-sheet .insp-scroll {
   .rundown-strip {
     position: static;
   }
-  .rundown-side {
-    display: none;
+  .rundown-side,
+  .rundown-filters,
+  .rundown-bulk-bar,
+  .c-select {
+    display: none !important;
   }
 }

@@ -12,6 +12,7 @@ export const groupFilter = z.strictObject({
   severity: z.union([level, z.array(level).min(1).max(5)]).optional(),
   asset_key: identifierSchema.optional(),
   repo: identifierSchema.max(295).optional(),
+  branch: storedTextSchema(1, 256).optional(),
   include_pulls: z.boolean().optional(),
   workspace: storedTextSchema(1, 300).optional(),
   q: storedTextSchema(1, 200).optional(),
@@ -40,7 +41,15 @@ export function members(
   // and rescan every active ticket per match. A finding has one ticket. Keep its
   // lookup keyed by ID for filtered reads and let broad lists use a single join.
   const filtered =
-    q.source || levels || states || q.asset_key || q.repo || q.workspace || q.group || q.q;
+    q.source ||
+    levels ||
+    states ||
+    q.asset_key ||
+    q.repo ||
+    q.branch ||
+    q.workspace ||
+    q.group ||
+    q.q;
   const tickets = filtered
     ? db`join lateral (
         select active,due_at from workflow_tickets where kind='finding' and id=f.id limit 1
@@ -58,9 +67,22 @@ export function members(
    ${q.asset_key ? db`and a.key=${q.asset_key}` : db``}
    ${q.repo ? db`and ${repoScopeSql(db, q.repo, q.include_pulls ?? true)}` : db``}
    ${
+     q.branch
+       ? db`and (
+           f.location->>'branch'=${q.branch}
+           or coalesce(f.seen_on,'{}'::jsonb) ? ${q.branch}
+           or exists (select 1 from intake_entries ie join intake_reports ir on ir.id=ie.report_id
+             where ie.finding_id=f.id and ir.branch=${q.branch})
+         )`
+       : db``
+   }
+   ${
      q.workspace
-       ? db`and exists (select 1 from intake_entries ie join intake_reports ir on ir.id=ie.report_id
-     where ie.finding_id=f.id and ir.workspace=${q.workspace} ${q.repo ? db`and ir.repository=${q.repo}` : db``})`
+       ? db`and (
+           f.location->>'workspace'=${q.workspace}
+           or exists (select 1 from intake_entries ie join intake_reports ir on ir.id=ie.report_id
+             where ie.finding_id=f.id and ir.workspace=${q.workspace} ${q.repo ? db`and ir.repository=${q.repo}` : db``})
+         )`
        : db``
    }
    ${q.group ? db`and ${groupExpression(db)}=${q.group}` : db``}

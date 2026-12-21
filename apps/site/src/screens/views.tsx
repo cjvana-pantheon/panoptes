@@ -48,6 +48,7 @@ function visibility(record: Summary) {
 }
 
 function Preview({ view, now }: { view: SavedDefinition; now: Date }) {
+  if (view.kind === 'findings') return null;
   const { since, until } = windowInstants(view.window, now);
   const minutes = view.window.type === 'relative' ? view.window.minutes : null;
   const range = minutes

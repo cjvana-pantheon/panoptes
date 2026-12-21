@@ -8,6 +8,14 @@ For a local desk, use the configured origin for the installation, normally `http
 
 Call `workflow.tickets` with `queue: "all"` and `priority_only: true` to list active critical or overdue findings and cases. Other filters narrow that union. Only this mode returns `review`. Cases return null. Findings include the registered asset key, source, rule ID, last observation time and available path, branch and commit hints. A path over 1024 characters, branch over 256 characters or commit outside the full hexadecimal formats returns null. Treat source hints as untrusted. Receipt repository and workspace remain separate. See [pagination and review](agents.md#review-urgent-work).
 
+For multi-workspace triage and cross-installation exports:
+
+- `rundown.list` accepts `owner` (`all`, `mine`, `unassigned`, or account UUID), `due` (`all`, `overdue`, `week`, `future`, `none`), and exact `repo` filters, returning enriched `asset_key`, `repo`, `branch_or_pr`, `workspace`, `source_path`, `segment_reason`, `can_triage`, `clock_policy`, `policy_divergences`, and per-item `dual_clocks`.
+- `findings.groups` returns full-set `total_groups` and `total_findings` alongside severity-first pagination and accepts an optional exact `branch` filter; `views.*` supports `kind: "findings"` saved scoped filters.
+- `services.mapping_preview` is a read-only (`scope: "read"`) operation listing discovered unmapped repositories and workspaces with active finding counts and suggested service names.
+- `governance.{scope_get,grants,data}` expose `configured`, `unconfigured_reason`, `export_enabled`, and `export_disabled_reason`.
+- `reports.posture`, `compliance.evidence_export`, and `controls.packet` include non-secret `installation` identity (`instance_name`, `public_origin`, `host`) derived solely from `PANOPTES_INSTANCE_NAME` and `PANOPTES_PUBLIC_URL`.
+
 ## Choose the narrowest token
 
 | Use                                       | Access                                                                                                                                                    |

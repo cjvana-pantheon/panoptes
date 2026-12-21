@@ -237,6 +237,10 @@ export const governanceGrants = defineCapability({
   output: pageSchema(grant).extend({
     ...totals,
     policy: policyView,
+    configured: z.boolean(),
+    unconfigured_reason: z.string().nullable(),
+    export_enabled: z.boolean(),
+    export_disabled_reason: z.string().nullable(),
     due: z.int(),
     removals: z.int(),
     excluded: z.int(),
@@ -259,8 +263,22 @@ export const governanceGrants = defineCapability({
           ...row.scopes.map((s) => s.text),
         ])
     );
+    const configured = summary.policy.configured;
+    const unconfigured_reason = summary.policy.unconfigured_reason;
+    const export_enabled = subset.length > 0;
+    const export_disabled_reason = export_enabled
+      ? null
+      : !configured
+        ? 'Export is disabled because 0 identities are selected in the access review scope.'
+        : all.length === 0
+          ? 'Export is disabled because none of the selected identities are currently active.'
+          : 'Export is disabled because no active review records match the current filters.';
     const result = {
       ...summary,
+      configured,
+      unconfigured_reason,
+      export_enabled,
+      export_disabled_reason,
       total: all.length,
       due: all.filter((r) => needsReview(r.status)).length,
       removals: all.filter((r) => r.status === 'remove_requested').length,
@@ -285,6 +303,8 @@ export const governanceData = defineCapability({
   }),
   output: pageSchema(label).extend({
     ...totals,
+    export_enabled: z.boolean(),
+    export_disabled_reason: z.string().nullable(),
     partial: z.boolean(),
     clipped: z.int(),
     names_only: z.int(),
@@ -303,7 +323,19 @@ export const governanceData = defineCapability({
       data_class,
       count: all.filter((r) => r.data_class === data_class).length,
     }));
-    const result = { ...summary, total: all.length, counts };
+    const export_enabled = subset.length > 0;
+    const export_disabled_reason = export_enabled
+      ? null
+      : all.length === 0
+        ? 'Export is disabled because no database object assets have been imported for data classification.'
+        : 'Export is disabled because no data classification records match the current filters.';
+    const result = {
+      ...summary,
+      export_enabled,
+      export_disabled_reason,
+      total: all.length,
+      counts,
+    };
     return { ...result, ...page(subset, result, input) };
   },
 });

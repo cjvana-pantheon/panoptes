@@ -11,8 +11,10 @@ import {
   untrusted,
 } from '@panoptes/core';
 import type { ExecutiveDigestSections } from './reports-coverage.js';
+import { type InstallationIdentity, formatInstallationLabel } from './installation.js';
 
-type ReportInput = PostureRecord & Partial<ExecutiveDigestSections>;
+type ReportInput = PostureRecord &
+  Partial<ExecutiveDigestSections> & { installation?: InstallationIdentity };
 
 const FRAMEWORK_LABELS: Record<ComplianceFramework, string> = {
   soc2: 'SOC 2',
@@ -45,6 +47,7 @@ export function reportMarkdown(r: ReportInput): string {
     '',
     '# Operations report',
     '',
+    ...(r.installation ? [`Installation: ${formatInstallationLabel(r.installation)}`, ''] : []),
     `${r.days} ${r.days === 1 ? 'day' : 'days'} from ${instant(r.since)} through ${instant(r.until)}. Dates are UTC.`,
     '',
     `${r.open} open finding${r.open === 1 ? '' : 's'} (${r.overdue} overdue). ${r.cases.active} open case${r.cases.active === 1 ? '' : 's'} (${r.cases.overdue} overdue).`,

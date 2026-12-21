@@ -196,7 +196,19 @@ export function useRows<S extends z.ZodType, E extends z.ZodRawShape = Record<st
       onPrevious={() => move(trail.slice(0, -1))}
     />
   );
-  return { items: data?.items ?? [], data, busy, empty, state, pager, reload, reset, pageStart };
+  return {
+    items: data?.items ?? [],
+    data,
+    pageIndex: trail.length,
+    pageSize: 20,
+    busy,
+    empty,
+    state,
+    pager,
+    reload,
+    reset,
+    pageStart,
+  };
 }
 
 export function field(data: FormData, name: string): string {

@@ -71,6 +71,12 @@ import {
   type AccessReviewScopeHealth,
   evaluateAccessReviewScopeHealth,
 } from './governance-access.js';
+import {
+  type InstallationIdentity,
+  formatInstallationLabel,
+  installationIdentitySchema,
+  resolveInstallationIdentity,
+} from './installation.js';
 
 export const COMPLIANCE_EVIDENCE_NOTE =
   'Automated compliance status summarizes recorded Panoptes findings, posture checks, PQC scans, SBOM snapshots, detection rules, and desk evidence slots. A passing or not_run control is not an external audit attestation.';
@@ -1253,7 +1259,8 @@ function renderEvidenceBundle(
   scorecards: readonly FrameworkScorecard[],
   slaRules: readonly EffectiveSlaRule[],
   coverageScope: ComplianceCoverageScope,
-  clockPolicy: ClockPolicy
+  clockPolicy: ClockPolicy,
+  installation: InstallationIdentity
 ): { content: string; filename: string } {
   const day = asOf.toISOString().slice(0, 10);
   const scopeSlug =
@@ -1284,6 +1291,7 @@ function renderEvidenceBundle(
   if (format === 'json') {
     const payload = {
       format: 'panoptes-compliance-evidence-v2',
+      installation,
       framework,
       as_of: asOf.toISOString(),
       note: COMPLIANCE_EVIDENCE_NOTE,
@@ -1395,6 +1403,7 @@ function renderEvidenceBundle(
       content:
         `# ${COMPLIANCE_EVIDENCE_NOTE}\n` +
         `# ${NOT_AUDIT_ATTESTATION_NOTICE}\n` +
+        `# Installation: ${formatInstallationLabel(installation)}\n` +
         `# Scope: ${coverageScope.summary}\n` +
         `# Clock policy: ${clockPolicy.explanation}\n` +
         `# Clock starts: work_queue=${clockReconciliation.work_queue_clock_start}, framework_sla=${clockReconciliation.framework_sla_clock_start}\n` +
@@ -1416,6 +1425,11 @@ function renderEvidenceBundle(
           version: '2.0.0',
           remarks: `${COMPLIANCE_EVIDENCE_NOTE} ${NOT_AUDIT_ATTESTATION_NOTICE}`,
           props: [
+            { name: 'instance_name', value: installation.instance_name },
+            ...(installation.host ? [{ name: 'host', value: installation.host }] : []),
+            ...(installation.public_origin
+              ? [{ name: 'public_origin', value: installation.public_origin }]
+              : []),
             { name: 'work_queue_clock_start', value: clockReconciliation.work_queue_clock_start },
             {
               name: 'framework_sla_clock_start',
@@ -1528,6 +1542,7 @@ function renderEvidenceBundle(
   const lines: string[] = [
     `# Panoptes Compliance Evidence Bundle (${framework}) -- Automated Check Coverage (Not an Audit Attestation)`,
     '',
+    `- Installation: ${formatInstallationLabel(installation)}`,
     `- Generated at: ${asOf.toISOString()}`,
     `- Framework filter: ${framework}`,
     `- Evaluation scope: ${coverageScope.summary}`,
@@ -1793,6 +1808,7 @@ export const complianceEvidenceExport = defineCapability({
   }),
   output: z.object({
     export: complianceEvidenceExportSchema,
+    installation: installationIdentitySchema,
     filename: z.string(),
     digest_sha256: z.string().regex(/^[0-9a-f]{64}$/),
     note: z.string(),
@@ -1802,6 +1818,7 @@ export const complianceEvidenceExport = defineCapability({
   }),
   async handler(ctx, input) {
     const asOf = ctx.now();
+    const installation = resolveInstallationIdentity(ctx.env);
     const scope = await resolveServiceScope(ctx.db, input.service_id ?? null);
     const targetFrameworks: readonly ComplianceFramework[] =
       input.framework === 'all' ? COMPLIANCE_FRAMEWORKS : [input.framework];
@@ -1826,11 +1843,13 @@ export const complianceEvidenceExport = defineCapability({
       scorecards,
       slaRules,
       coverageScope,
-      clockPolicy
+      clockPolicy,
+      installation
     );
     const digest = createHash('sha256').update(content, 'utf8').digest('hex');
 
     const summary = {
+      installation,
       framework: input.framework,
       format: input.format,
       scope_mode: coverageScope.mode,
@@ -1858,6 +1877,7 @@ export const complianceEvidenceExport = defineCapability({
     }
     return {
       export: complianceEvidenceExportFromRow(saved),
+      installation,
       filename,
       digest_sha256: digest,
       note: COMPLIANCE_EVIDENCE_NOTE,

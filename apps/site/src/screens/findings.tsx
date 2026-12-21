@@ -13,6 +13,11 @@ import { Button, Dialog, Field, INPUT, Link, Mark, ScreenHeader, Text, useApp } 
 import { DEPLOYMENT_STATUSES, deploymentPill } from './desktop-feeds-api.js';
 import { FindingStatusBadge } from './finding-status.js';
 import { FindingDetail, decisions } from './findings-detail.js';
+import {
+  FindingsSavedViews,
+  formatFindingsResultSummary,
+  type FindingsFilterSnapshot,
+} from './findings-saved-views.js';
 import { StatusPill, type Tone } from './parity-ui.js';
 import { ReachabilityBadge } from './reachability-badge.js';
 import {
@@ -236,17 +241,23 @@ export function scannerFamilyOf(ruleId: string): (typeof SCANNER_FAMILIES)[numbe
   return null;
 }
 
+const groupTotals = {
+  total_groups: z.int(),
+  total_findings: z.int(),
+};
 const initial = {
   q: '',
   severity: '',
   source: '',
   family: '',
   repo: '',
+  branch: '',
   workspace: '',
   status: '',
   overdue: false,
 };
 type Filters = typeof initial;
+type ViewMode = 'groups' | 'all' | 'shared_remediation';
 const active = ['open', 'triaged', 'awaiting_promotion'];
 const REPO_PATTERN = /^[A-Za-z0-9._:/@+#~=-]{1,295}$/;
 
@@ -259,7 +270,7 @@ function List(): ReactNode {
   const route = useListState();
   const history = z
     .object({
-      mode: z.enum(['all', 'groups']).optional(),
+      mode: z.enum(['all', 'groups', 'shared_remediation']).optional(),
       q: z.string().max(200).optional(),
       severity: z.enum(SEVERITIES).optional(),
       source: z.enum(FINDING_SOURCES).optional(),
@@ -268,18 +279,22 @@ function List(): ReactNode {
         .optional(),
       status: z.enum(FINDING_STATUSES).optional(),
       repo: z.string().max(295).optional(),
+      branch: z.string().max(256).optional(),
       workspace: z.string().max(300).optional(),
       overdue: z.literal('true').optional(),
     })
     .safeParse(route);
   const { mode, overdue, ...saved } = history.data ?? {};
-  const all = mode ? mode === 'all' : !!(overdue || saved.workspace);
+  const viewMode: ViewMode = mode ?? (overdue || saved.workspace ? 'all' : 'groups');
+  const all = viewMode !== 'groups';
+  const groupShared = viewMode === 'shared_remediation';
   const filters: Filters = {
     q: saved.q ?? '',
     severity: saved.severity ?? '',
     source: saved.source ?? '',
     family: saved.family ?? '',
     repo: saved.repo ?? '',
+    branch: saved.branch ?? '',
     workspace: saved.workspace ?? '',
     status: saved.status ?? '',
     overdue: overdue === 'true',
@@ -300,9 +315,9 @@ function List(): ReactNode {
       api.call('assets.list', { kind: 'repo', limit: 200 }, pageOf(z.object({ key: z.string() }))),
     'repo-options'
   );
-  function apply(patch: Partial<Filters>, showAll = all): void {
+  function apply(patch: Partial<Filters>, nextMode: ViewMode = viewMode): void {
     const next = { ...filters, ...patch };
-    const state: Record<string, string> = { mode: showAll ? 'all' : 'groups' };
+    const state: Record<string, string> = { mode: nextMode };
     for (const [key, value] of Object.entries(next)) if (value) state[key] = String(value);
     navigate('/findings', { state, replace: true });
     select(null);
@@ -321,8 +336,20 @@ function List(): ReactNode {
   if (selectedFamily && !params.q) {
     params.q = selectedFamily.prefixes[0];
   }
-  const grouped = useRows('findings.groups', all ? null : params, group, route);
+  const grouped = useRows('findings.groups', all ? null : params, group, route, groupTotals);
   const individual = useRows('findings.search', all ? params : null, finding, route);
+  const savedSnapshot: FindingsFilterSnapshot = {
+    repo: repoInvalid ? filters.repo : repoInput.trim(),
+    branch: filters.branch,
+    workspace: filters.workspace,
+    severity: filters.severity as FindingsFilterSnapshot['severity'],
+    status: filters.status as FindingsFilterSnapshot['status'],
+    source: filters.source as FindingsFilterSnapshot['source'],
+    family: filters.family as FindingsFilterSnapshot['family'],
+    q: search.trim(),
+    overdue: filters.overdue,
+    group_by: viewMode,
+  };
   useEffect(() => {
     if (notice) result.current?.focus();
   }, [notice]);
@@ -342,7 +369,7 @@ function List(): ReactNode {
             type="button"
             disabled={write.busy}
             aria-pressed={!all}
-            onClick={() => apply({}, false)}
+            onClick={() => apply({}, 'groups')}
           >
             Active groups
           </button>
@@ -350,7 +377,7 @@ function List(): ReactNode {
             type="button"
             disabled={write.busy}
             aria-pressed={all}
-            onClick={() => apply({}, true)}
+            onClick={() => apply({}, 'all')}
           >
             All findings
           </button>
@@ -472,6 +499,16 @@ function List(): ReactNode {
                   ))}
               </datalist>
             </Field>
+            <Field label="Branch" htmlFor="finding-branch">
+              <input
+                id="finding-branch"
+                className={INPUT}
+                placeholder="Any branch"
+                maxLength={256}
+                value={filters.branch}
+                onChange={(event) => apply({ branch: event.target.value.trim() })}
+              />
+            </Field>
             <Field label="Workspace" htmlFor="finding-workspace">
               <input
                 id="finding-workspace"
@@ -493,6 +530,28 @@ function List(): ReactNode {
               />
             ) : null}
           </div>
+          <FindingsSavedViews
+            current={savedSnapshot}
+            disabled={write.busy}
+            onApply={(def) => {
+              setSearch(def.q);
+              setRepoInput(def.repo);
+              apply(
+                {
+                  repo: def.repo,
+                  branch: def.branch,
+                  workspace: def.workspace,
+                  severity: def.severity,
+                  status: def.status,
+                  source: def.source,
+                  family: def.family,
+                  q: def.q,
+                  overdue: def.overdue,
+                },
+                def.group_by
+              );
+            }}
+          />
           {repoInvalid ? (
             <p className={hint} role="status">
               Repository names use letters, numbers, and / . _ - without spaces.
@@ -521,6 +580,8 @@ function List(): ReactNode {
             setNotice(message);
             individual.reload();
           }}
+          groupShared={groupShared}
+          onToggleGroupShared={(checked) => apply({}, checked ? 'shared_remediation' : 'all')}
         />
       ) : selected ? (
         <Selected
@@ -546,7 +607,14 @@ function List(): ReactNode {
               <Empty filtered={!!Object.keys(params).length} />
             ) : (
               <>
-                <ResultLine size={grouped.items.length} grouped />
+                <ResultLine
+                  size={grouped.items.length}
+                  pageIndex={grouped.pageIndex}
+                  pageSize={grouped.pageSize}
+                  totalGroups={grouped.data?.total_groups}
+                  totalFindings={grouped.data?.total_findings}
+                  grouped
+                />
                 <ul
                   className={rows + ' work-list'}
                   ref={(node) => {
@@ -605,13 +673,33 @@ function List(): ReactNode {
   );
 }
 
-function ResultLine({ size, grouped = false }: { size: number; grouped?: boolean }) {
-  const name = grouped ? 'group' : 'finding';
+function ResultLine({
+  size,
+  pageIndex = 0,
+  pageSize = 20,
+  totalGroups,
+  totalFindings,
+  grouped = false,
+}: {
+  size: number;
+  pageIndex?: number;
+  pageSize?: number;
+  totalGroups?: number | undefined;
+  totalFindings?: number | undefined;
+  grouped?: boolean;
+}) {
+  const summary = formatFindingsResultSummary({
+    pageCount: size,
+    pageIndex,
+    pageSize,
+    totalGroups,
+    totalFindings,
+    grouped,
+  });
   return (
     <div className="finding-result">
       <span>
-        <strong>{size.toLocaleString()}</strong> {name}
-        {size === 1 ? '' : 's'} on this page
+        <strong>{summary}</strong>
       </span>
       <span>Highest severity first</span>
     </div>
@@ -1099,13 +1187,19 @@ function FindingRows({
   page,
   filtered,
   onBulkCommitted,
+  groupShared: controlledShared,
+  onToggleGroupShared,
 }: {
   page: ReturnType<typeof useRows<typeof finding>>;
   filtered: boolean;
   onBulkCommitted?: (message: string) => void;
+  groupShared?: boolean;
+  onToggleGroupShared?: (next: boolean) => void;
 }): ReactNode {
   const returnState = useListState();
-  const [groupShared, setGroupShared] = useState(false);
+  const [localShared, setLocalShared] = useState(false);
+  const groupShared = controlledShared ?? localShared;
+  const setGroupShared = onToggleGroupShared ?? setLocalShared;
   const [selectedDrafts, setSelectedDrafts] = useState<BulkTriageDraft[]>([]);
   const [bulkOpen, setBulkOpen] = useState(false);
   const allowBulk = onBulkCommitted !== undefined;

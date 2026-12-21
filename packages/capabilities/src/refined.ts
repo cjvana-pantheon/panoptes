@@ -55,37 +55,60 @@ export const findingsGroups = defineCapability({
   scope: 'read',
   write: false,
   description:
-    'Groups matching open records by asset, source and rule. Provides an opaque key and revision for scoped changes. Titles are untrusted.',
+    'Groups matching open records by asset, source and rule, and returns exact total_groups and total_findings across the full matching filter set alongside severity-first pagination. Provides an opaque key and revision for scoped changes. Titles are untrusted.',
   input: groupFilter.extend({
     limit: pageLimitSchema,
     cursor: cursorSchema(z.tuple([z.enum(SEVERITIES), groupingKey])).optional(),
   }),
-  output: pageSchema(group),
+  output: pageSchema(group).extend({
+    total_groups: z.int().nonnegative(),
+    total_findings: z.int().nonnegative(),
+  }),
   async handler({ db, now }, q) {
     const at = now();
-    const results = await db`with grouped as (
+    const combined = await db`with grouped as materialized (
     select ${groupExpression(db)} as key,${revision(db)} as revision,
      f.source,f.rule_id,a.key as asset_key,min(f.title) as title,
      count(*)::int as count,count(*) filter(where t.due_at<${at})::int as overdue,
      min(t.due_at) as due_at,max(array_position(${SEVERITIES}::text[],f.severity)) as priority
     ${members(db, q, at, true)}
     group by f.asset_id,f.source,f.rule_id,a.key
-   ) select g.*,(${SEVERITIES}::text[])[priority] as severity from grouped g
-   ${q.cursor ? db`where (priority,key)<(${SEVERITIES.indexOf(q.cursor[0]) + 1}::int,${q.cursor[1]})` : db``}
-   order by priority desc,key desc limit ${q.limit + 1}`;
-    return pageFrom(
+   ), totals as (
+    select count(*)::int as total_groups,coalesce(sum(count),0)::int as total_findings
+    from grouped
+   ), page as (
+    select g.*,(${SEVERITIES}::text[])[priority] as severity from grouped g
+    ${q.cursor ? db`where (priority,key)<(${SEVERITIES.indexOf(q.cursor[0]) + 1}::int,${q.cursor[1]})` : db``}
+    order by priority desc,key desc limit ${q.limit + 1}
+   )
+   select t.total_groups,t.total_findings,p.*
+   from totals t left join page p on true
+   order by p.priority desc nulls last,p.key desc nulls last`;
+    const first = combined[0];
+    const parsedTotals =
+      first === undefined
+        ? { total_groups: 0, total_findings: 0 }
+        : z
+            .object({
+              total_groups: z.int().nonnegative(),
+              total_findings: z.int().nonnegative(),
+            })
+            .parse(first);
+    const results = combined.filter((item) => item.key !== null && item.key !== undefined);
+    const paged = pageFrom(
       results.map((item) => row.parse(item)),
       q.limit,
       (item) => {
         // The highest severity belongs to the group, not a specific alert.
         const title =
           item.rule_id === DEPENDABOT_RULE && item.count > 1
-            ? 'Dependabot alerts · ' + item.asset_key.replace(/^repo:/, '')
+            ? 'Dependabot alerts \u00b7 ' + item.asset_key.replace(/^repo:/, '')
             : item.title;
         return { ...item, title: untrusted(title), can_apply: item.count <= maxMembers };
       },
       (item) => [item.severity, item.key]
     );
+    return { ...paged, ...parsedTotals };
   },
 });
 

@@ -144,6 +144,8 @@ export * from './scanners-v2.js';
 export * from './alert-sinks.js';
 export * from './oidc-config.js';
 export * from './models-multi.js';
+export * from './clock-policy.js';
+export * from './installation.js';
 export * from './compliance-v2.js';
 export * from './ctem-threat.js';
 export * from './risk-score.js';

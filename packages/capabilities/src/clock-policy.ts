@@ -1,7 +1,7 @@
 // Shared policy clock metadata explaining the distinction between the
 // operator work queue deadline (workflow_policy, default 7 days / 168h for
 // critical) and compliance framework remediation SLAs (compliance_sla_rules,
-// default 72h for critical).
+// default 72h remediate / 24h retest / 80% escalation for critical).
 
 import {
   type ComplianceFramework,
@@ -13,6 +13,9 @@ import {
 } from '@panoptes/core';
 import type { TransactionSql } from '@panoptes/db';
 import { z } from 'zod';
+
+const HOUR_MS = 3_600_000;
+const PULL_ASSET_RE = /^pull:[^#]+#[0-9]+$/;
 
 export const DEFAULT_WORKFLOW_DAYS = Object.freeze({
   critical: 7,
@@ -38,6 +41,7 @@ export function atRiskAfterHours(remediateWithinHours: number, escalateAtPct: nu
 }
 
 export const GOVERNING_CLOCKS = ['framework_sla', 'workflow_due', 'equal', 'none'] as const;
+export const governingClockSchema = z.enum(GOVERNING_CLOCKS);
 export type GoverningClock = (typeof GOVERNING_CLOCKS)[number];
 
 export const DUAL_CLOCK_LIFECYCLE_STATES = [
@@ -49,6 +53,21 @@ export const DUAL_CLOCK_LIFECYCLE_STATES = [
   'fixed',
 ] as const;
 export type DualClockLifecycleState = (typeof DUAL_CLOCK_LIFECYCLE_STATES)[number];
+
+export interface WorkflowPolicyDays {
+  readonly critical: number;
+  readonly high: number;
+  readonly medium: number;
+  readonly low: number;
+}
+
+export interface EffectiveClockSlaRule {
+  readonly framework: ComplianceFramework | null;
+  readonly severity: Severity;
+  readonly remediate_within_hours: number;
+  readonly retest_within_hours: number;
+  readonly escalate_at_pct: number;
+}
 
 export const clockPolicySchema = z.object({
   work_queue_deadline: z.object({
@@ -132,6 +151,55 @@ export const dualClocksSchema = z.object({
 
 export type DualClocks = z.output<typeof dualClocksSchema>;
 
+export const policyDivergenceSchema = z.object({
+  severity: z.enum(SEVERITIES),
+  workflow_days: z.int().min(1).nullable(),
+  workflow_hours: z.int().min(1).nullable(),
+  sla_remediate_hours: z.int().min(1),
+  sla_retest_hours: z.int().min(1),
+  sla_escalate_at_pct: z.int().min(1).max(100),
+  sla_at_risk_hours: z.number().nonnegative(),
+  diverges: z.boolean(),
+  summary: z.string(),
+});
+
+export type PolicyDivergence = z.output<typeof policyDivergenceSchema>;
+
+export const dualClockSummarySchema = z.object({
+  workflow_clock: z.object({
+    window_days: z.int().min(1).nullable(),
+    window_hours: z.int().min(1).nullable(),
+    start_at: z.date().nullable(),
+    due_at: z.date().nullable(),
+    included: z.boolean(),
+    inclusion_rule: z.string(),
+    exclusion_reason: z.string().nullable(),
+    overdue: z.boolean(),
+  }),
+  framework_sla_clock: z.object({
+    framework: z.string(),
+    remediate_within_hours: z.int().min(1),
+    retest_within_hours: z.int().min(1),
+    escalate_at_pct: z.int().min(1).max(100),
+    at_risk_after_hours: z.number().nonnegative(),
+    start_at: z.date().nullable(),
+    due_at: z.date().nullable(),
+    retest_due_at: z.date().nullable(),
+    included: z.boolean(),
+    inclusion_rule: z.string(),
+    exclusion_reason: z.string().nullable(),
+    breached: z.boolean(),
+    at_risk: z.boolean(),
+  }),
+  earliest_applicable_due_at: z.date().nullable(),
+  governing_clock: governingClockSchema,
+  policy_divergence_warning: z.boolean(),
+  policy_divergence_explanation: z.string().nullable(),
+  lifecycle_note: z.string().nullable(),
+});
+
+export type DualClockSummary = z.output<typeof dualClockSummarySchema>;
+
 export interface DualClockFindingInput {
   readonly status: FindingStatus;
   readonly severity: Severity;
@@ -160,28 +228,42 @@ export interface DualClockSlaRule {
   readonly escalate_at_pct: number;
 }
 
-const HOUR_MS = 3_600_000;
+function isoDay(value: Date): string {
+  return value.toISOString().slice(0, 10);
+}
 
-export function workflowWindowHoursForSeverity(
-  workflowDays: DualClockWorkflowPolicy,
+function roundHours(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+export function workflowWindowDaysForSeverity(
+  workflowDays: WorkflowPolicyDays,
   severity: Severity
 ): number | null {
   switch (severity) {
     case 'critical':
-      return workflowDays.critical * 24;
+      return workflowDays.critical;
     case 'high':
-      return workflowDays.high * 24;
+      return workflowDays.high;
     case 'medium':
-      return workflowDays.medium * 24;
+      return workflowDays.medium;
     case 'low':
-      return workflowDays.low * 24;
+      return workflowDays.low;
     case 'info':
       return null;
   }
 }
 
+export function workflowWindowHoursForSeverity(
+  workflowDays: DualClockWorkflowPolicy,
+  severity: Severity
+): number | null {
+  const days = workflowWindowDaysForSeverity(workflowDays, severity);
+  return days === null ? null : days * 24;
+}
+
 export function isPullRequestAsset(assetKey: string, assetKind?: string | null): boolean {
-  return assetKind === 'pull_request' || /^pull:[^#]+#[0-9]+$/.test(assetKey);
+  return assetKind === 'pull_request' || PULL_ASSET_RE.test(assetKey);
 }
 
 /**
@@ -382,6 +464,300 @@ export function evaluateDualClocks(
   });
 }
 
+export function buildPolicyDivergences(
+  workflowDays: WorkflowPolicyDays,
+  slaBySeverity: ReadonlyMap<Severity, EffectiveClockSlaRule>
+): PolicyDivergence[] {
+  return [...SEVERITIES].reverse().map((severity) => {
+    const wfDays = workflowWindowDaysForSeverity(workflowDays, severity);
+    const wfHours = wfDays === null ? null : wfDays * 24;
+    const fallback = DEFAULT_FRAMEWORK_SLA_HOURS[severity];
+    const rule = slaBySeverity.get(severity) ?? {
+      framework: null,
+      severity,
+      remediate_within_hours: fallback.remediate,
+      retest_within_hours: fallback.retest,
+      escalate_at_pct: fallback.escalate,
+    };
+    const atRiskHours = roundHours((rule.remediate_within_hours * rule.escalate_at_pct) / 100);
+    const diverges = wfHours !== null && wfHours !== rule.remediate_within_hours;
+    const summary =
+      wfHours === null
+        ? `${severity}: no default work queue deadline; framework SLA is ${rule.remediate_within_hours}h remediate / ${rule.retest_within_hours}h retest / ${rule.escalate_at_pct}% (${atRiskHours}h) escalation.`
+        : diverges
+          ? `${severity}: work queue ${wfDays}d (${wfHours}h) differs from framework SLA ${rule.remediate_within_hours}h remediate (${rule.retest_within_hours}h retest, ${rule.escalate_at_pct}% / ${atRiskHours}h escalation).`
+          : `${severity}: work queue ${wfDays}d (${wfHours}h) aligns with framework SLA ${rule.remediate_within_hours}h (${rule.retest_within_hours}h retest, ${rule.escalate_at_pct}% / ${atRiskHours}h escalation).`;
+    return {
+      severity,
+      workflow_days: wfDays,
+      workflow_hours: wfHours,
+      sla_remediate_hours: rule.remediate_within_hours,
+      sla_retest_hours: rule.retest_within_hours,
+      sla_escalate_at_pct: rule.escalate_at_pct,
+      sla_at_risk_hours: atRiskHours,
+      diverges,
+      summary,
+    };
+  });
+}
+
+export interface EvaluateDualClocksInput {
+  readonly kind: 'finding' | 'case' | 'alert' | 'chain';
+  readonly severity: Severity;
+  readonly status: string;
+  readonly opened_at: Date;
+  readonly due_at: Date | null;
+  readonly reopened_at?: Date | null;
+  readonly verified_absent_at?: Date | null;
+  readonly last_seen_at?: Date | null;
+  readonly asset_key?: string | null;
+}
+
+const ACTIVE_FINDING_STATES = new Set(['open', 'triaged', 'awaiting_promotion']);
+const DISMISSED_OR_CLOSED_STATES = new Set(['fixed', 'false_positive', 'accepted_risk', 'retired']);
+
+/**
+ * Pure rundown dual-clock evaluator reconciling workflow_policy deadlines with compliance_sla_rules
+ * across findings, cases, alerts, and chains (covering active, triaged, awaiting_promotion,
+ * reopened, dismissed/retired, and pull-request-only records).
+ */
+export function evaluateRundownDualClocks(
+  entry: EvaluateDualClocksInput,
+  workflowDays: WorkflowPolicyDays,
+  slaBySeverity: ReadonlyMap<Severity, EffectiveClockSlaRule>,
+  now: Date
+): DualClockSummary {
+  const wfDays = workflowWindowDaysForSeverity(workflowDays, entry.severity);
+  const wfHours = wfDays === null ? null : wfDays * 24;
+  const fallback = DEFAULT_FRAMEWORK_SLA_HOURS[entry.severity];
+  const slaRule = slaBySeverity.get(entry.severity) ?? {
+    framework: null,
+    severity: entry.severity,
+    remediate_within_hours: fallback.remediate,
+    retest_within_hours: fallback.retest,
+    escalate_at_pct: fallback.escalate,
+  };
+  const scopeLabel = slaRule.framework ?? 'global';
+  const atRiskHours = roundHours((slaRule.remediate_within_hours * slaRule.escalate_at_pct) / 100);
+  const isPullAsset = typeof entry.asset_key === 'string' && PULL_ASSET_RE.test(entry.asset_key);
+  const pullSuffix = isPullAsset
+    ? ` Pull-request asset (${entry.asset_key}) stays in scope while active.`
+    : '';
+
+  // 1. Evaluate workflow_policy work queue clock.
+  let wfIncluded: boolean;
+  let wfStart: Date | null;
+  let wfDue: Date | null;
+  let wfOverdue: boolean;
+  let wfInclusionRule: string;
+  let wfExclusionReason: string | null = null;
+
+  if (entry.kind === 'finding') {
+    if (DISMISSED_OR_CLOSED_STATES.has(entry.status) || !ACTIVE_FINDING_STATES.has(entry.status)) {
+      wfIncluded = false;
+      wfStart = entry.opened_at;
+      wfDue = null;
+      wfOverdue = false;
+      wfInclusionRule =
+        'Active findings (open, triaged, awaiting_promotion) carry work queue deadlines.';
+      wfExclusionReason = `Excluded from active work queue because status is ${entry.status}.`;
+    } else {
+      wfStart = entry.opened_at;
+      wfDue = entry.due_at;
+      wfIncluded = wfDue !== null;
+      wfOverdue = wfDue !== null && wfDue.getTime() < now.getTime();
+      if (!wfIncluded) {
+        wfInclusionRule = 'Active findings receive workflow_policy deadlines by severity.';
+        wfExclusionReason =
+          entry.severity === 'info'
+            ? 'Informational findings have no default work queue deadline.'
+            : 'No work queue deadline is assigned to this finding.';
+      } else if (entry.reopened_at) {
+        wfInclusionRule = `Active reopened finding (reopened ${isoDay(entry.reopened_at)}); work queue clock continues measuring from original first_seen_at (${isoDay(entry.opened_at)}).${pullSuffix}`;
+      } else if (entry.status === 'awaiting_promotion') {
+        wfInclusionRule = `Fixed pending verification (awaiting_promotion); work queue deadline stays active from first_seen_at (${isoDay(entry.opened_at)}) until verified absent on all watched branches.${pullSuffix}`;
+      } else if (entry.status === 'triaged') {
+        wfInclusionRule = `Triaged active finding; work queue clock runs ${wfDays}d (${wfHours}h) from first_seen_at (${isoDay(entry.opened_at)}).${pullSuffix}`;
+      } else {
+        wfInclusionRule = `Active finding; work queue clock runs ${wfDays}d (${wfHours}h) from first_seen_at (${isoDay(entry.opened_at)}).${pullSuffix}`;
+      }
+    }
+  } else if (entry.kind === 'case') {
+    wfStart = entry.opened_at;
+    wfDue = entry.due_at;
+    wfIncluded = entry.status === 'open' && wfDue !== null;
+    wfOverdue = wfIncluded && wfDue !== null && wfDue.getTime() < now.getTime();
+    wfInclusionRule = `Open incident case; work queue clock runs from opened_at (${isoDay(entry.opened_at)}).`;
+    wfExclusionReason = wfIncluded
+      ? null
+      : entry.status !== 'open'
+        ? `Excluded from active work queue because case status is ${entry.status}.`
+        : 'No work queue deadline is assigned to this case.';
+  } else {
+    wfIncluded = false;
+    wfStart = null;
+    wfDue = null;
+    wfOverdue = false;
+    wfInclusionRule = 'Work queue deadlines apply to findings and open cases.';
+    wfExclusionReason =
+      entry.kind === 'alert'
+        ? 'Alerts do not carry a work queue deadline until escalated to a case.'
+        : 'Attack-path chains inherit deadlines from linked findings rather than standalone workflow_policy deadlines.';
+  }
+
+  // 2. Evaluate compliance_sla_rules framework remediation SLA clock.
+  let slaIncluded: boolean;
+  let slaStart: Date | null;
+  let slaDue: Date | null;
+  let slaRetestDue: Date | null = null;
+  let slaBreached: boolean;
+  let slaAtRisk: boolean;
+  let slaInclusionRule: string;
+  let slaExclusionReason: string | null = null;
+
+  if (entry.kind === 'finding') {
+    if (DISMISSED_OR_CLOSED_STATES.has(entry.status) || !ACTIVE_FINDING_STATES.has(entry.status)) {
+      slaIncluded = false;
+      slaStart = entry.opened_at;
+      slaDue = null;
+      slaRetestDue = null;
+      slaBreached = false;
+      slaAtRisk = false;
+      slaInclusionRule =
+        'Active findings (open, triaged, awaiting_promotion) are evaluated against compliance_sla_rules.';
+      slaExclusionReason = `Excluded from active framework remediation SLA breaches because status is ${entry.status}.`;
+    } else {
+      slaIncluded = true;
+      slaStart = entry.opened_at;
+      const windowMs = slaRule.remediate_within_hours * HOUR_MS;
+      slaDue = new Date(entry.opened_at.getTime() + windowMs);
+      const elapsedMs = Math.max(0, now.getTime() - entry.opened_at.getTime());
+      slaBreached = now.getTime() > slaDue.getTime();
+      slaAtRisk = !slaBreached && elapsedMs >= (windowMs * slaRule.escalate_at_pct) / 100;
+
+      if (entry.status === 'awaiting_promotion' || entry.verified_absent_at != null) {
+        const retestOrigin = entry.verified_absent_at ?? entry.last_seen_at ?? entry.opened_at;
+        slaRetestDue = new Date(retestOrigin.getTime() + slaRule.retest_within_hours * HOUR_MS);
+        slaInclusionRule = `Fixed pending verification (${entry.status}): ${slaRule.retest_within_hours}h retest window (due ${isoDay(slaRetestDue)}) alongside ${slaRule.remediate_within_hours}h remediation SLA from first_seen_at (${isoDay(entry.opened_at)}), escalating at ${slaRule.escalate_at_pct}% (${atRiskHours}h).${pullSuffix}`;
+      } else if (entry.reopened_at) {
+        slaInclusionRule = `Reopened finding (reopened ${isoDay(entry.reopened_at)}): ${slaRule.remediate_within_hours}h remediation SLA continues from original first_seen_at (${isoDay(entry.opened_at)}), retest ${slaRule.retest_within_hours}h, escalating at ${slaRule.escalate_at_pct}% (${atRiskHours}h).${pullSuffix}`;
+      } else if (entry.status === 'triaged') {
+        slaInclusionRule = `Triaged active finding: ${slaRule.remediate_within_hours}h remediation SLA from first_seen_at (${isoDay(entry.opened_at)}), retest ${slaRule.retest_within_hours}h, escalating at ${slaRule.escalate_at_pct}% (${atRiskHours}h).${pullSuffix}`;
+      } else {
+        slaInclusionRule = `Active finding: ${slaRule.remediate_within_hours}h remediation SLA from first_seen_at (${isoDay(entry.opened_at)}), retest ${slaRule.retest_within_hours}h, escalating at ${slaRule.escalate_at_pct}% (${atRiskHours}h).${pullSuffix}`;
+      }
+    }
+  } else {
+    slaIncluded = false;
+    slaStart = null;
+    slaDue = null;
+    slaRetestDue = null;
+    slaBreached = false;
+    slaAtRisk = false;
+    slaInclusionRule =
+      'Framework remediation SLAs evaluate active findings mapped to framework controls.';
+    slaExclusionReason = `Excluded from framework remediation SLA clock because record kind is ${entry.kind}.`;
+  }
+
+  // 3. Reconcile earliest applicable deadline & governing clock.
+  const activeWfDue = wfIncluded ? wfDue : null;
+  const activeSlaDue =
+    slaIncluded && slaDue !== null
+      ? slaRetestDue !== null && slaRetestDue.getTime() < slaDue.getTime()
+        ? slaRetestDue
+        : slaDue
+      : slaIncluded
+        ? slaRetestDue
+        : null;
+
+  let earliest: Date | null = null;
+  let governing: GoverningClock = 'none';
+  if (activeWfDue !== null && activeSlaDue !== null) {
+    if (activeSlaDue.getTime() < activeWfDue.getTime()) {
+      earliest = activeSlaDue;
+      governing = 'framework_sla';
+    } else if (activeWfDue.getTime() < activeSlaDue.getTime()) {
+      earliest = activeWfDue;
+      governing = 'workflow_due';
+    } else {
+      earliest = activeWfDue;
+      governing = 'equal';
+    }
+  } else if (activeSlaDue !== null) {
+    earliest = activeSlaDue;
+    governing = 'framework_sla';
+  } else if (activeWfDue !== null) {
+    earliest = activeWfDue;
+    governing = 'workflow_due';
+  }
+
+  // 4. Policy divergence warning when both policies govern a finding with different windows.
+  const diverges =
+    entry.kind === 'finding' && wfHours !== null && wfHours !== slaRule.remediate_within_hours;
+  const divergenceExplanation = diverges
+    ? `Policy divergence for ${entry.severity}: work queue deadline is ${wfDays}d (${wfHours}h) while framework SLA (${scopeLabel}) is ${slaRule.remediate_within_hours}h remediate / ${slaRule.retest_within_hours}h retest / ${slaRule.escalate_at_pct}% (${atRiskHours}h) escalation. Earliest deadline governs.`
+    : null;
+
+  // 5. Concise lifecycle note for special states (reopened, awaiting_promotion, dismissed, PR-only).
+  const notes: string[] = [];
+  if (entry.kind === 'finding') {
+    if (entry.status === 'triaged') {
+      notes.push('Triaged: both work queue and framework SLA clocks continue from first_seen_at.');
+    } else if (entry.status === 'awaiting_promotion') {
+      notes.push(
+        `Fixed pending verification (awaiting_promotion): ${slaRule.retest_within_hours}h retest window active until verified absent on all watched branches.`
+      );
+    } else if (DISMISSED_OR_CLOSED_STATES.has(entry.status)) {
+      notes.push(
+        `Status ${entry.status}: excluded from active overdue and framework SLA breach clocks.`
+      );
+    }
+    if (entry.reopened_at) {
+      notes.push(
+        `Reopened ${isoDay(entry.reopened_at)}: both clocks measure from original first_seen_at (${isoDay(entry.opened_at)}).`
+      );
+    }
+    if (isPullAsset && entry.asset_key) {
+      notes.push(
+        `PR-only record (${entry.asset_key}): tracked by both clocks while active unless repo scope excludes pull requests.`
+      );
+    }
+  }
+
+  return {
+    workflow_clock: {
+      window_days: wfDays,
+      window_hours: wfHours,
+      start_at: wfStart,
+      due_at: wfDue,
+      included: wfIncluded,
+      inclusion_rule: wfInclusionRule,
+      exclusion_reason: wfExclusionReason,
+      overdue: wfOverdue,
+    },
+    framework_sla_clock: {
+      framework: scopeLabel,
+      remediate_within_hours: slaRule.remediate_within_hours,
+      retest_within_hours: slaRule.retest_within_hours,
+      escalate_at_pct: slaRule.escalate_at_pct,
+      at_risk_after_hours: atRiskHours,
+      start_at: slaStart,
+      due_at: slaDue,
+      retest_due_at: slaRetestDue,
+      included: slaIncluded,
+      inclusion_rule: slaInclusionRule,
+      exclusion_reason: slaExclusionReason,
+      breached: slaBreached,
+      at_risk: slaAtRisk,
+    },
+    earliest_applicable_due_at: earliest,
+    governing_clock: governing,
+    policy_divergence_warning: diverges,
+    policy_divergence_explanation: divergenceExplanation,
+    lifecycle_note: notes.length > 0 ? notes.join(' ') : null,
+  };
+}
+
 export function buildClockPolicy(
   workflowDays: DualClockWorkflowPolicy,
   slaHours: Record<Severity, number>,
@@ -577,10 +953,15 @@ export function buildClockReconciliationSummary(
   };
 }
 
-export async function loadClockPolicy(
+export async function loadEffectiveClockRules(
   db: TransactionSql,
   framework: ComplianceFramework | null = null
-): Promise<ClockPolicy> {
+): Promise<{
+  workflowDays: WorkflowPolicyDays;
+  slaBySeverity: Map<Severity, EffectiveClockSlaRule>;
+  clockPolicy: ClockPolicy;
+  policyDivergences: PolicyDivergence[];
+}> {
   const [policyRows, slaRows] = await Promise.all([
     db<{ critical: number; high: number; medium: number; low: number }[]>`
       select critical, high, medium, low from workflow_policy limit 1`,
@@ -591,48 +972,76 @@ export async function loadClockPolicy(
       order by framework nulls first, severity`,
   ]);
 
-  const wf = policyRows[0] ?? DEFAULT_WORKFLOW_DAYS;
-  const slaHours: Record<Severity, number> = {
-    critical: DEFAULT_FRAMEWORK_SLA_HOURS.critical.remediate,
-    high: DEFAULT_FRAMEWORK_SLA_HOURS.high.remediate,
-    medium: DEFAULT_FRAMEWORK_SLA_HOURS.medium.remediate,
-    low: DEFAULT_FRAMEWORK_SLA_HOURS.low.remediate,
-    info: DEFAULT_FRAMEWORK_SLA_HOURS.info.remediate,
-  };
-  const slaEscalatePct: Record<Severity, number> = {
-    critical: DEFAULT_FRAMEWORK_SLA_HOURS.critical.escalate,
-    high: DEFAULT_FRAMEWORK_SLA_HOURS.high.escalate,
-    medium: DEFAULT_FRAMEWORK_SLA_HOURS.medium.escalate,
-    low: DEFAULT_FRAMEWORK_SLA_HOURS.low.escalate,
-    info: DEFAULT_FRAMEWORK_SLA_HOURS.info.escalate,
-  };
-  const slaRetestHours: Record<Severity, number> = {
-    critical: DEFAULT_FRAMEWORK_SLA_HOURS.critical.retest,
-    high: DEFAULT_FRAMEWORK_SLA_HOURS.high.retest,
-    medium: DEFAULT_FRAMEWORK_SLA_HOURS.medium.retest,
-    low: DEFAULT_FRAMEWORK_SLA_HOURS.low.retest,
-    info: DEFAULT_FRAMEWORK_SLA_HOURS.info.retest,
-  };
+  const workflowDays: WorkflowPolicyDays = policyRows[0] ?? DEFAULT_WORKFLOW_DAYS;
+  const slaBySeverity = new Map<Severity, EffectiveClockSlaRule>();
+  for (const sev of SEVERITIES) {
+    const fallback = DEFAULT_FRAMEWORK_SLA_HOURS[sev];
+    slaBySeverity.set(sev, {
+      framework: null,
+      severity: sev,
+      remediate_within_hours: fallback.remediate,
+      retest_within_hours: fallback.retest,
+      escalate_at_pct: fallback.escalate,
+    });
+  }
   for (const raw of slaRows) {
     const rule = complianceSlaRuleFromRow(raw);
     if (rule.framework === null || rule.framework === framework) {
-      slaHours[rule.severity] = rule.remediate_within_hours;
-      slaEscalatePct[rule.severity] = rule.escalate_at_pct;
-      slaRetestHours[rule.severity] = rule.retest_within_hours;
+      slaBySeverity.set(rule.severity, {
+        framework: rule.framework,
+        severity: rule.severity,
+        remediate_within_hours: Number.isInteger(rule.remediate_within_hours)
+          ? rule.remediate_within_hours
+          : DEFAULT_FRAMEWORK_SLA_HOURS[rule.severity].remediate,
+        retest_within_hours: Number.isInteger(rule.retest_within_hours)
+          ? rule.retest_within_hours
+          : DEFAULT_FRAMEWORK_SLA_HOURS[rule.severity].retest,
+        escalate_at_pct: Number.isInteger(rule.escalate_at_pct)
+          ? rule.escalate_at_pct
+          : DEFAULT_FRAMEWORK_SLA_HOURS[rule.severity].escalate,
+      });
     }
   }
-  for (const sev of SEVERITIES) {
-    if (!Number.isInteger(slaHours[sev])) {
-      slaHours[sev] = DEFAULT_FRAMEWORK_SLA_HOURS[sev].remediate;
-    }
-    if (!Number.isInteger(slaEscalatePct[sev])) {
-      slaEscalatePct[sev] = DEFAULT_FRAMEWORK_SLA_HOURS[sev].escalate;
-    }
-    if (!Number.isInteger(slaRetestHours[sev])) {
-      slaRetestHours[sev] = DEFAULT_FRAMEWORK_SLA_HOURS[sev].retest;
-    }
-  }
-  return buildClockPolicy(wf, slaHours, framework, slaEscalatePct, slaRetestHours);
+  const slaHours: Record<Severity, number> = {
+    critical: slaBySeverity.get('critical')!.remediate_within_hours,
+    high: slaBySeverity.get('high')!.remediate_within_hours,
+    medium: slaBySeverity.get('medium')!.remediate_within_hours,
+    low: slaBySeverity.get('low')!.remediate_within_hours,
+    info: slaBySeverity.get('info')!.remediate_within_hours,
+  };
+  const slaEscalatePct: Record<Severity, number> = {
+    critical: slaBySeverity.get('critical')!.escalate_at_pct,
+    high: slaBySeverity.get('high')!.escalate_at_pct,
+    medium: slaBySeverity.get('medium')!.escalate_at_pct,
+    low: slaBySeverity.get('low')!.escalate_at_pct,
+    info: slaBySeverity.get('info')!.escalate_at_pct,
+  };
+  const slaRetestHours: Record<Severity, number> = {
+    critical: slaBySeverity.get('critical')!.retest_within_hours,
+    high: slaBySeverity.get('high')!.retest_within_hours,
+    medium: slaBySeverity.get('medium')!.retest_within_hours,
+    low: slaBySeverity.get('low')!.retest_within_hours,
+    info: slaBySeverity.get('info')!.retest_within_hours,
+  };
+  return {
+    workflowDays,
+    slaBySeverity,
+    clockPolicy: buildClockPolicy(
+      workflowDays,
+      slaHours,
+      framework,
+      slaEscalatePct,
+      slaRetestHours
+    ),
+    policyDivergences: buildPolicyDivergences(workflowDays, slaBySeverity),
+  };
+}
+
+export async function loadClockPolicy(
+  db: TransactionSql,
+  framework: ComplianceFramework | null = null
+): Promise<ClockPolicy> {
+  return (await loadEffectiveClockRules(db, framework)).clockPolicy;
 }
 
 /**

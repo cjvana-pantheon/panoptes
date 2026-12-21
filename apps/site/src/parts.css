@@ -266,6 +266,11 @@ textarea.desk-field {
     font: 500 11px/1.4 var(--face-data);
     font-variant-numeric: tabular-nums;
   }
+  .desk-shell .print-briefing-install {
+    color: var(--paper-fg);
+    font: 600 11px/1.3 var(--face-data);
+    margin-bottom: 2px;
+  }
   .desk-shell .desk-header,
   .desk-shell .desk-side,
   .desk-shell .area-tabs,

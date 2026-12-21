@@ -28,6 +28,7 @@ import {
   pageSchema,
   storedTextSchema,
 } from './define.js';
+import { resolveInstallationIdentity } from './installation.js';
 import { frameworkMapping } from './reports-coverage.js';
 
 const read = { accountOnly: true, mcp: false, scope: 'read', write: false } as const;
@@ -552,9 +553,11 @@ const packet = defineCapability({
         review_note: r.review_note?.text ?? null,
       })),
     }));
+    const installation = resolveInstallationIdentity(ctx.env);
     const json = JSON.stringify(
       {
         format: 'control-evidence-v1',
+        installation,
         framework: data.framework,
         as_of: data.as_of,
         scope_mode: data.service_scope.mode,

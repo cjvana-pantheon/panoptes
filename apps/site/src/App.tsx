@@ -52,7 +52,13 @@ import {
 import { SIDEBAR_QUERY, useMedia } from './media.js';
 import { areaOf, menu, resolveRoute, tabPath } from './routes.js';
 import { AppContext, Button, Dialog, Link, PlaceContext, useApp } from './ui.js';
-import { PanoptesMark, customInstanceTag, getInstanceName } from './brand-mark.js';
+import {
+  InstallationIdentityBadge,
+  PanoptesMark,
+  customInstanceTag,
+  getInstallationIdentity,
+  getInstanceName,
+} from './brand-mark.js';
 import { InboxLink } from './screens/inbox-link.js';
 import { SpendMeter } from './screens/spend-meter.js';
 import { AccountSecurityDialog } from './screens/account-security.js';
@@ -631,6 +637,7 @@ function Shell({
             </button>
           )}
           <Brand />
+          <InstallationIdentityBadge />
           <span className="mast-space" />
           <CommandPaletteTrigger open={finder} onOpen={openFinder} />
           <div className="mast-tools">
@@ -785,6 +792,9 @@ function Shell({
           <p className="font-semibold">{account.display_name}</p>
           <p className="text-muted">
             {account.email} &middot; {account.role === 'admin' ? 'Administrator' : 'Member'}
+          </p>
+          <p className="mt-1 font-mono text-xs text-muted">
+            Installation: {getInstallationIdentity().summary}
           </p>
         </div>
         <div className="border-y border-line py-1">

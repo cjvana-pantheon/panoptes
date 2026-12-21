@@ -929,6 +929,11 @@ describe('Wave 2 capability registry & UI contract reconciliation', () => {
             created_by: null,
             created_at: SAMPLE_DATE,
           },
+          installation: {
+            instance_name: 'Panoptes',
+            public_origin: 'https://desk.example.com',
+            host: 'desk.example.com',
+          },
           filename: 'panoptes-compliance-soc2-2026-12-19.md',
           digest_sha256: SAMPLE_SHA,
           note: 'Not an external attestation.',

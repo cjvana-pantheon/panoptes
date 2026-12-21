@@ -23,6 +23,7 @@ import {
 } from 'react';
 import type { SiteAnalytics } from './analytics.js';
 import type { Account, ApiClient } from './api.js';
+import { getInstallationIdentity } from './brand-mark.js';
 import { label } from './enums.js';
 import { errorSentence, reportedCode } from './errors.js';
 import { navigate } from './navigation.js';
@@ -525,6 +526,7 @@ export function PrintBriefingHeader({
   generatedAt?: string | null;
 }): ReactNode {
   const [fallbackStamp] = useState(() => new Date().toISOString());
+  const installation = getInstallationIdentity();
   const stamp = generatedAt || fallbackStamp;
   const formatted = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(stamp)
     ? `${stamp.slice(0, 16).replace('T', ' ')} UTC`
@@ -537,6 +539,10 @@ export function PrintBriefingHeader({
         {subtitle ? <span className="print-briefing-sub">{subtitle}</span> : null}
       </div>
       <div className="print-briefing-meta">
+        <span className="print-briefing-kicker">Installation</span>
+        <span className="print-briefing-install" data-print-installation="true">
+          {installation.summary}
+        </span>
         <span className="print-briefing-kicker">Snapshot</span>
         <time dateTime={stamp}>{formatted}</time>
       </div>

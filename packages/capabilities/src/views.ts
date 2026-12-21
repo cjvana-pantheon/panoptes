@@ -1,5 +1,6 @@
 import { PanoptesError, untrusted, untrustedJson } from '@panoptes/core';
 import {
+  encodeSavedViewDefinition,
   savedDefinitionSchema,
   viewDetailSchema,
   viewKindSchema,
@@ -103,13 +104,14 @@ const list = defineCapability({
     const account = await operator(ctx, false);
     const q = brief?.query.trim() ?? '';
     const results = await db`
-      select v.id,v.name,v.shared,v.updated_at,v.revision,v.definition->>'kind' as kind,
+      select v.id,v.name,v.shared,v.updated_at,v.revision,
+        coalesce(nullif(v.definition->>'surface',''),v.definition->>'kind') as kind,
         a.display_name as owner,v.owner_account_id=${account.id} as mine,
         to_char(v.updated_at at time zone 'UTC',${CURSOR_TIME_FORMAT}) as stamp
       from saved_event_views v join accounts a on a.id=v.owner_account_id and a.disabled_at is null
       join accounts reader on reader.id=${account.id} and reader.disabled_at is null
       where (v.owner_account_id=${account.id} or (v.shared and a.role='admin'))
-        and v.definition->>'kind'=${kind}
+        and coalesce(nullif(v.definition->>'surface',''),v.definition->>'kind')=${kind}
         ${q ? db`and strpos(lower(v.name),lower(${q}))>0` : db``}
         ${cursor ? db`and (v.updated_at,v.id)<(${cursor[0]}::timestamptz,${cursor[1]}::uuid)` : db``}
       order by v.updated_at desc,v.id desc limit ${limit + 1}`;
@@ -146,17 +148,18 @@ async function uniqueName(
   kind: string,
   except?: string
 ) {
+  const storageKind = kind === 'findings' ? 'search' : kind;
   const duplicate = await db`select 1 from saved_event_views where owner_account_id=${account.id}
-    and definition->>'kind'=${kind} and lower(name)=lower(${name})
+    and definition->>'kind'=${storageKind} and lower(name)=lower(${name})
     ${except ? db`and id<>${except}` : db``} limit 1`;
   if (duplicate.length) throw new PanoptesError('conflict', 'Choose another view name.');
 }
 const save = defineCapability({
   ...write,
   name: 'views.save',
-  title: 'Save event view',
+  title: 'Save view',
   description:
-    'Save a private, fixed set of filter fields and a fixed or rolling window. No query is executed.',
+    'Save a private, fixed set of event search, hunt, or findings filter fields. No query is executed.',
   input: z.strictObject({
     brief: z.strictObject({ name: viewNameSchema, definition: savedDefinitionSchema }),
   }),
@@ -165,11 +168,14 @@ const save = defineCapability({
     const account = await operator(ctx, true);
     if (definition.kind === 'search' && definition.address && !isAddressOrBlock(definition.address))
       throw new PanoptesError('invalid_input', 'Use a valid address or block.');
+    const stored = encodeSavedViewDefinition(definition);
+    if (JSON.stringify(stored).length > 4096)
+      throw new PanoptesError('invalid_input', 'View definition exceeds maximum size.');
     await uniqueName(ctx, account, name, definition.kind);
     const at = ctx.now();
     const [created] =
       await ctx.db`insert into saved_event_views(owner_account_id,name,definition,created_at,updated_at)
-      values(${account.id},${name},${ctx.db.json(definition)},${at},${at}) returning *`;
+      values(${account.id},${name},${ctx.db.json(stored)},${at},${at}) returning *`;
     return detail(created, account, account.display_name);
   },
 });

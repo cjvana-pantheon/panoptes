@@ -1,6 +1,7 @@
 import type { DATA_CLASSES, REVIEW_DECISIONS } from '@panoptes/core';
 import { z } from 'zod';
 import type { ApiClient } from '../api.js';
+import { getInstallationIdentity } from '../brand-mark.js';
 
 export const classes = [
   'unclassified',
@@ -68,6 +69,8 @@ export const scopeSchema = z.object({
   active_subjects: z.int().optional().default(0),
   empty_scope_warning: z.boolean().optional().default(false),
   scope_warnings: z.array(z.string()).optional().default([]),
+  configured: z.boolean().default(false),
+  unconfigured_reason: z.string().nullable().default(null),
 });
 export const decisionSchema = z.object({
   id: z.string(),
@@ -127,6 +130,10 @@ const grantsPage = z.object({
   ...counts,
   items: z.array(grant),
   policy: scopeSchema,
+  configured: z.boolean().default(false),
+  unconfigured_reason: z.string().nullable().default(null),
+  export_enabled: z.boolean().default(false),
+  export_disabled_reason: z.string().nullable().default(null),
   due: z.int(),
   excluded: z.int(),
   removals: z.int(),
@@ -136,6 +143,8 @@ const grantsPage = z.object({
 const dataPage = z.object({
   ...counts,
   items: z.array(data),
+  export_enabled: z.boolean().default(false),
+  export_disabled_reason: z.string().nullable().default(null),
   names_only: z.int(),
   clipped: z.int(),
   partial: z.boolean(),
@@ -215,14 +224,40 @@ export async function exportRows(
           },
         }
       : {};
+  const identity = getInstallationIdentity();
   return {
     ...page,
     ...policy,
+    installation: {
+      instance_name: identity.instanceName,
+      host: identity.host,
+      public_origin: identity.publicOrigin,
+    },
     items,
     next_cursor: null,
     view,
     exported_at: new Date().toISOString(),
   };
+}
+
+export function buildGovernanceSetupChecklist(
+  reviewDays: number,
+  installationSummary?: string
+): string {
+  return [
+    'Panoptes access-review setup checklist (/governance)',
+    ...(installationSummary ? ['Installation: ' + installationSummary] : []),
+    'Current state: 0 identities selected / Every ' +
+      String(reviewDays) +
+      ' days (Export disabled)',
+    '',
+    'Administrator steps:',
+    '1. Open /governance -> Access reviews in this Panoptes installation.',
+    '2. Choose "Configure review scope & export" (Edit scope).',
+    '3. Select the internal user and API key records to include in periodic review (up to 250) and confirm the review interval (e.g. 90 days).',
+    '4. Save scope so active records enter the review queue, then record Keep or Request removal decisions with business reasons.',
+    '5. Once active matching records exist in scope, use Export JSON to download the scoped attestation snapshot.',
+  ].join('\n');
 }
 
 export function quantity(value: number, singular: string, plural = singular + 's') {

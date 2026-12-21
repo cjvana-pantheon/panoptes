@@ -1,8 +1,26 @@
 import { z } from 'zod';
-import { EVENT_ACTIONS, EVENT_ACTOR_KINDS, EVENT_OUTCOMES } from './enums.js';
+import {
+  EVENT_ACTIONS,
+  EVENT_ACTOR_KINDS,
+  EVENT_OUTCOMES,
+  FINDING_SOURCES,
+  FINDING_STATUSES,
+  IDENTIFIER_PATTERN,
+  SEVERITIES,
+} from './enums.js';
 import { untrusted, untrustedJson, untrustedTextSchema } from './untrusted.js';
 
-export const viewKindSchema = z.enum(['search', 'hunt']);
+export const viewKindSchema = z.enum(['search', 'hunt', 'findings']);
+export const FINDINGS_VIEW_GROUP_MODES = ['groups', 'all', 'shared_remediation'] as const;
+export const FINDINGS_VIEW_FAMILIES = [
+  '',
+  'agent-guard',
+  'intent-drift',
+  'auth-parity',
+  'attack-delta',
+  'hndl-pqc',
+  'dogfood',
+] as const;
 export const viewNameSchema = z
   .string()
   .trim()
@@ -72,15 +90,74 @@ const hunt = z
       Date.parse(d.window.until) - Date.parse(d.window.since) <= 92 * 86400000
   );
 
-export const savedDefinitionSchema = z.discriminatedUnion('kind', [search, hunt]);
+const safeFilterText = (max: number) =>
+  z
+    .string()
+    .max(max)
+    .refine((value) => value.isWellFormed() && !value.includes(String.fromCharCode(0)));
+
+const findings = z.strictObject({
+  kind: z.literal('findings'),
+  repo: z
+    .string()
+    .max(295)
+    .refine((value) => value === '' || IDENTIFIER_PATTERN.test(value)),
+  branch: safeFilterText(256).refine((value) => !/\p{Cc}/u.test(value)),
+  workspace: safeFilterText(300),
+  severity: z.union([z.enum(SEVERITIES), z.literal('')]),
+  status: z.union([z.enum(FINDING_STATUSES), z.literal('')]),
+  source: z.union([z.enum(FINDING_SOURCES), z.literal('')]),
+  family: z.enum(FINDINGS_VIEW_FAMILIES).default(''),
+  q: safeFilterText(200),
+  overdue: z.boolean().default(false),
+  group_by: z.enum(FINDINGS_VIEW_GROUP_MODES).default('groups'),
+});
+
+export const savedDefinitionSchema = z.discriminatedUnion('kind', [search, hunt, findings]);
 export type SavedDefinition = z.infer<typeof savedDefinitionSchema>;
 export type SavedWindow = z.infer<typeof savedWindowSchema>;
+export type SavedFindingsDefinition = Extract<SavedDefinition, { kind: 'findings' }>;
+
+/**
+ * Encodes a typed saved view for storage inside saved_event_views while preserving its existing
+ * schema check constraint (kind in ('search','hunt') and object window) without requiring a migration.
+ */
+export function encodeSavedViewDefinition(definition: SavedDefinition): Record<string, unknown> {
+  if (definition.kind !== 'findings') return definition;
+  const copy: Record<string, unknown> = { ...definition };
+  delete copy.kind;
+  return {
+    kind: 'search',
+    surface: 'findings',
+    window: {},
+    ...copy,
+  };
+}
+
+/** Restores the logical saved view kind from a stored saved_event_views JSONB payload. */
+export function decodeSavedViewDefinition(raw: unknown): unknown {
+  if (
+    raw !== null &&
+    typeof raw === 'object' &&
+    !Array.isArray(raw) &&
+    (raw as Record<string, unknown>).surface === 'findings'
+  ) {
+    const copy: Record<string, unknown> = { ...(raw as Record<string, unknown>) };
+    delete copy.surface;
+    delete copy.window;
+    delete copy.kind;
+    return { kind: 'findings', ...copy };
+  }
+  return raw;
+}
+
+const storedDefinitionSchema = z.preprocess(decodeSavedViewDefinition, savedDefinitionSchema);
 
 const row = z.object({
   id: z.guid(),
   owner_account_id: z.guid(),
   name: viewNameSchema,
-  definition: savedDefinitionSchema,
+  definition: storedDefinitionSchema,
   shared: z.boolean(),
   revision: z.int().positive(),
   created_at: z.date(),

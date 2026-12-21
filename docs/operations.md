@@ -1,6 +1,6 @@
 # Operation reference
 
-Find the scope and tool name for each of the 267 operations in this checkout. Check `GET /api/v1/capabilities` or MCP `tools/list` to see which ones your account or token can discover.
+Find the scope and tool name for each of the 268 operations in this checkout. Check `GET /api/v1/capabilities` or MCP `tools/list` to see which ones your account or token can discover.
 
 See [API access and permissions](api.md) for authentication and requests, [the agent guide](agents.md) for tool use and [the JSON reference](operations.json) for descriptions and schemas.
 
@@ -520,16 +520,17 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 
 ## Services
 
-| Operation             | Purpose                     | Scope   | Writes | Account only | MCP tool              |
-| --------------------- | --------------------------- | ------- | ------ | ------------ | --------------------- |
-| `services.archive`    | Archive a service           | `admin` | Yes    | Yes          | None                  |
-| `services.edit`       | Update service ownership    | `admin` | Yes    | Yes          | None                  |
-| `services.list`       | Browse services             | `read`  | No     | No           | `services_list`       |
-| `services.membership` | Change workspace ownership  | `admin` | Yes    | Yes          | None                  |
-| `services.owners`     | Select a service owner      | `admin` | No     | Yes          | None                  |
-| `services.register`   | Register a service          | `admin` | Yes    | Yes          | None                  |
-| `services.restore`    | Restore an archived service | `admin` | Yes    | Yes          | None                  |
-| `services.workspaces` | Review service workspaces   | `read`  | No     | No           | `services_workspaces` |
+| Operation                  | Purpose                               | Scope   | Writes | Account only | MCP tool                   |
+| -------------------------- | ------------------------------------- | ------- | ------ | ------------ | -------------------------- |
+| `services.archive`         | Archive a service                     | `admin` | Yes    | Yes          | None                       |
+| `services.edit`            | Update service ownership              | `admin` | Yes    | Yes          | None                       |
+| `services.list`            | Browse services                       | `read`  | No     | No           | `services_list`            |
+| `services.mapping_preview` | Preview unmapped reporting workspaces | `read`  | No     | No           | `services_mapping_preview` |
+| `services.membership`      | Change workspace ownership            | `admin` | Yes    | Yes          | None                       |
+| `services.owners`          | Select a service owner                | `admin` | No     | Yes          | None                       |
+| `services.register`        | Register a service                    | `admin` | Yes    | Yes          | None                       |
+| `services.restore`         | Restore an archived service           | `admin` | Yes    | Yes          | None                       |
+| `services.workspaces`      | Review service workspaces             | `read`  | No     | No           | `services_workspaces`      |
 
 ## Sharing
 
@@ -605,7 +606,7 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 | `views.get`    | Preview event view     | `read`   | No     | Yes          | None     |
 | `views.list`   | List saved event views | `read`   | No     | Yes          | None     |
 | `views.rename` | Rename event view      | `triage` | Yes    | Yes          | None     |
-| `views.save`   | Save event view        | `triage` | Yes    | Yes          | None     |
+| `views.save`   | Save view              | `triage` | Yes    | Yes          | None     |
 | `views.share`  | Change team visibility | `triage` | Yes    | Yes          | None     |
 
 ## Workflow

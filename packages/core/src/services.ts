@@ -109,6 +109,29 @@ export const servicePage = z.object({
 });
 export const serviceWorkspacePage = z.object({ ...page, items: z.array(serviceWorkspace) });
 export const serviceOwnerPage = z.object({ ...page, items: z.array(serviceOwner) });
+export const serviceMappingPreviewItem = z.object({
+  repository: label,
+  workspace: label,
+  suggested_service_name: label,
+  source: z.enum(['intake_report', 'findings_asset']),
+  can_register_with_workspace: z.boolean(),
+  ...tally,
+  latest_report_id: id.nullable(),
+  branch: label.nullable(),
+  commit_sha: label.nullable(),
+  format: z.enum(INTAKE_FORMATS).nullable(),
+  evidence: z.enum(SERVICE_EVIDENCE).nullable(),
+  issues_at: instant.nullable(),
+  reported_at: instant.nullable(),
+});
+export const serviceMappingPreview = z.object({
+  registered_services: count,
+  unmapped_workspaces: count,
+  unmapped_active_findings: count,
+  items: z.array(serviceMappingPreviewItem),
+});
 export type ServiceEntry = z.infer<typeof serviceEntry>;
 export type ServiceWorkspace = z.infer<typeof serviceWorkspace>;
 export type ServiceOwner = z.infer<typeof serviceOwner>;
+export type ServiceMappingPreviewItem = z.infer<typeof serviceMappingPreviewItem>;
+export type ServiceMappingPreview = z.infer<typeof serviceMappingPreview>;
