@@ -1942,13 +1942,29 @@ async function settle(tx: TransactionSql, s: Settle): Promise<void> {
       // Preserve human triage acknowledgment while the finding still exists on remaining branches.
       continue;
     }
-    const verificationAnchor = row.reopened_at ?? row.first_seen_at;
     const stagingCleanRun = s.branches.includes('staging')
       ? branchCleanRun('staging', namespace)
       : null;
+    const stagingWasObserved = Object.prototype.hasOwnProperty.call(row.seen_on, 'staging');
+    const stagingObservedRaw = stagingWasObserved ? row.seen_on.staging : undefined;
+    const stagingObservedAt =
+      typeof stagingObservedRaw === 'string' ? Date.parse(stagingObservedRaw) : Number.NaN;
+    // When a finding has only ever been seen on production (never on staging) and was not
+    // reopened, a clean full-coverage staging run from the same sweep proves staging is already
+    // clean regardless of whether staging or main claimed first. If it was observed on staging
+    // or reopened, require a clean staging run strictly at or after that anchor.
+    const stagingAnchor =
+      row.reopened_at !== null
+        ? row.reopened_at.getTime()
+        : stagingWasObserved
+          ? Math.max(
+              row.first_seen_at.getTime(),
+              Number.isFinite(stagingObservedAt) ? stagingObservedAt : 0
+            )
+          : null;
     const stagingCleanForEngine =
       stagingCleanRun !== null &&
-      stagingCleanRun.finishedAt.getTime() >= verificationAnchor.getTime();
+      (stagingAnchor === null || stagingCleanRun.finishedAt.getTime() >= stagingAnchor);
     const hasProd = keep.some((b) => CODE_PRODUCTION_BRANCHES.has(b));
     const status =
       hasProd &&
