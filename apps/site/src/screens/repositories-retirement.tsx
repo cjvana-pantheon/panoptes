@@ -278,7 +278,7 @@ export function RepoRetirementDialog({
               className={INPUT + ' ph-no-capture'}
               required
               maxLength={100}
-              pattern="[A-Za-z0-9._/-]+"
+              pattern="^[A-Za-z0-9._\-]+(?:\/[A-Za-z0-9._\-]+)*$"
               placeholder="acme/legacy-api"
               value={repoInput}
               disabled={busy}

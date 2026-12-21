@@ -1,3 +1,6 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { findingStatusLabel, findingStatusTitle, findingStatusTone } from './finding-status.js';
 import {
@@ -99,5 +102,26 @@ describe('repository retirement UI client helpers', () => {
     expect(key.length).toBeGreaterThanOrEqual(8);
     expect(key.length).toBeLessThanOrEqual(128);
     expect(key).toMatch(/^retire-[A-Za-z0-9-]+$/);
+  });
+
+  it('keeps every HTML5 input pattern attribute across site screens valid under RegExp /v mode', () => {
+    const screensDir = dirname(fileURLToPath(import.meta.url));
+    const tsxFiles = readdirSync(screensDir).filter((name) => name.endsWith('.tsx'));
+    let checked = 0;
+    for (const file of tsxFiles) {
+      const source = readFileSync(join(screensDir, file), 'utf8');
+      for (const match of source.matchAll(/pattern="([^"]+)"/g)) {
+        const raw = match[1];
+        if (raw === undefined) continue;
+        checked += 1;
+        expect(() => new RegExp(raw, 'v'), `${file}: invalid /v pattern ${raw}`).not.toThrow();
+      }
+    }
+    expect(checked).toBeGreaterThan(0);
+    const repoPattern = new RegExp('^[A-Za-z0-9._\\-]+(?:\\/[A-Za-z0-9._\\-]+)*$', 'v');
+    expect(repoPattern.test('acme/legacy-app')).toBe(true);
+    expect(repoPattern.test('acme/web_app.v2')).toBe(true);
+    expect(repoPattern.test('acme/legacy app')).toBe(false);
+    expect(repoPattern.test('/acme/legacy-app')).toBe(false);
   });
 });

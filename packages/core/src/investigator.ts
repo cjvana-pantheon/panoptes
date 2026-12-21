@@ -199,6 +199,7 @@ export const CASE_TARGET_KINDS = [
 const hidden = '[redacted]';
 const secretClause =
   /(?:password|passwd|passphrase|secret|token|credential|authorization|cookie|bearer|webhook|signature|private[_.-]?key|api[_.-]?key|access[_.-]?key|connection[_.-]?string|client[_.-]?key|session[_.-]?(?:id|key)|signing[_.-]?key|recovery[_.-]?code|pairing[_.-]?code|database[_.-]?url|(?:^|[\W_])(?:basic|pwd|auth|jwt|otp|pin|dsn|key|code|mnemonic|passcode|passkey|seed|totp|sid)(?:\b|_)|[=:{}<>])/i;
+const jwtPrefix = /(?:^|[^A-Za-z0-9])eyJ[A-Za-z0-9_-]{6,}/;
 const opaque =
   /[a-z0-9]{16,}|[a-z0-9_-]{25,}|\d{5,}|(?:panoptes|pansl|sk|pk|rk|whsec|gh[pousr]|github_pat|xox[baprs]|sbp|eyj|akia|asia)[_-][a-z0-9]|[a-z]\d[a-z0-9]|\d[a-z]+\d|(?:\d+\.){2}|[^\w.,!?()' -]/i;
 const mixedCase = /[a-z][A-Z][a-zA-Z0-9]+[A-Z]|[A-Z]{10,}/;
@@ -226,7 +227,7 @@ export function redactCaseText(text: string): string {
     // A credential value can contain spaces or line breaks. Never keep a
     // suffix after a credential label, key-value pair or structured fragment.
     const stop = secretClause.test(word);
-    if (stop || opaque.test(word) || mixedCase.test(word)) {
+    if (stop || jwtPrefix.test(word) || opaque.test(word) || mixedCase.test(word)) {
       if (words.at(-1) !== hidden) words.push(hidden);
       if (stop) break;
     } else words.push(word);
@@ -249,7 +250,7 @@ const proseUrl = /^[a-z][a-z0-9+.-]*:\/\//i;
 const proseIpv6 = /^(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}$/i;
 const proseKeyPrefix =
   /(?:^|[^a-z0-9])(?:(?:panoptes|pansl|sk|pk|rk|whsec|gh[pousr]|github_pat|xox[baprs]|sbp|akia|asia|glpat|pypi|npm|sq0(?:atp|csp))[_-][a-z0-9]|sb_secret_[a-z0-9]|aiza[a-z0-9_-]{10,}|age-secret-key-1[a-z0-9]{10,}|sg\.[a-z0-9_-]{8,}\.[a-z0-9_-]{8,})/i;
-const proseJwtPrefix = /(?:^|[^A-Za-z0-9])eyJ[A-Za-z0-9_-]{6,}/;
+const proseJwtPrefix = jwtPrefix;
 const proseAwsKey = /(?:^|[^A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?:$|[^A-Za-z0-9])/;
 const proseOpaque =
   /[a-z0-9]{16,}|[a-z0-9_-]{25,}|\d{5,}|[a-z]\d[a-z0-9]|\d[a-z]+\d|(?:\d+\.){2}|[^\w.,!?()' -]/i;

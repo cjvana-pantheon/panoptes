@@ -166,6 +166,13 @@ describe('plain case text', () => {
       expect(value).toContain('[redacted]');
       expect(redactCaseText(value)).toBe(value);
     }
+    // Short/punctuation-heavy JWT-prefixed tokens are redacted identically by both redactors.
+    for (const shortJwt of ['eyJ--__abcd12', 'eyJ_12-34ab']) {
+      expect(redactCaseText(`Observed ${shortJwt} in logs.`)).toBe('Observed [redacted] in logs.');
+      expect(redactBriefProse(`Observed ${shortJwt} in logs.`)).toBe(
+        'Observed [redacted] in logs.'
+      );
+    }
     for (const value of [
       '192.0.2.31',
       '2030:db8::1',
