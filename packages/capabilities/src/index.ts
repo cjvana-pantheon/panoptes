@@ -31,6 +31,7 @@ import { graphCapabilities } from './graph.js';
 import { imagesCapabilities } from './images.js';
 import { intelCapabilities } from './intel.js';
 import { postureCapabilities } from './posture.js';
+import { chokepointsCapabilities } from './chokepoints.js';
 import { pullsCapabilities } from './pulls.js';
 import { reposCapabilities } from './repos.js';
 import { reposRetirementCapabilities } from './repos-retirement.js';
@@ -125,6 +126,7 @@ export * from './images.js';
 export * from './intel.js';
 export * from './inventory.js';
 export * from './posture.js';
+export * from './chokepoints.js';
 export * from './pulls.js';
 export * from './sbom.js';
 export * from './repos.js';
@@ -214,6 +216,7 @@ export const registry: readonly Capability<unknown, unknown>[] = Object.freeze([
   ...reposRetirementCapabilities,
   ...scansCapabilities,
   ...postureCapabilities,
+  ...chokepointsCapabilities,
   ...intelCapabilities,
   ...supplyCapabilities,
   ...imagesCapabilities,

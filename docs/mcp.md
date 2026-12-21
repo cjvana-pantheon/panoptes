@@ -13,7 +13,7 @@ Panoptes exposes a native, stateless Model Context Protocol (MCP) server directl
 | **Transport**              | Stateless Streamable HTTP on `POST /mcp` (one JSON-RPC 2.0 object per request; zero server-side session state across requests; `GET /mcp` returns `405 Method Not Allowed` with `Allow: POST`).                                                                             |
 | **Server identity**        | Reports `serverInfo: { "name": "panoptes", "version": "<release-version>" }` during `initialize`.                                                                                                                                                                           |
 | **Protocol version**       | `MCP-Protocol-Version: 2025-11-25` (checked on every `POST /mcp` request).                                                                                                                                                                                                  |
-| **Token scopes**           | **Custom permissions -> `read`** exposes 128 read-only tools (zero write tools, `BEGIN READ ONLY`). Adding `triage` (+20 tools) or `run` (+13 tools) widens access explicitly; `admin` is never grantable.                                                                  |
+| **Token scopes**           | **Custom permissions -> `read`** exposes 129 read-only tools (zero write tools, `BEGIN READ ONLY`). Adding `triage` (+20 tools) or `run` (+13 tools) widens access explicitly; `admin` is never grantable.                                                                  |
 | **Account-only actions**   | Administrative and sensitive writes (`account_only: true`, `mcp: false`) such as token issuance, model key vault edits, scanner launches, repository registration/retirement, exception approvals/revocations, and VEX revocation (`vex.revoke`) stay browser-session only. |
 | **CI / collector grants**  | Purpose-limited tokens (**Import reports**, **Check releases**, **OpenTelemetry logs**) intentionally receive **0 MCP tools** (`tools: []`).                                                                                                                                |
 | **Prompt-injection fence** | Every successful `tools/call` output wraps recorded data inside a per-call cryptographic nonce delimiter (`<untrusted-data-<40-hex>>...</untrusted-data-<40-hex>>`) prefixed with an explicit ignore-instructions notice.                                                   |
@@ -333,7 +333,7 @@ curl -fsS -X POST "$MCP_URL" \
 Verify that:
 
 1. `initialize` returns HTTP `200` with `result.serverInfo.name` set to `"panoptes"`, the running version, and `result.protocolVersion` set to `"2025-11-25"`.
-2. `tools/list` returns HTTP `200` with only the tools permitted for your token scope (128 read-only tools with `annotations.readOnlyHint: true` for a `read` token).
+2. `tools/list` returns HTTP `200` with only the tools permitted for your token scope (129 read-only tools with `annotations.readOnlyHint: true` for a `read` token).
 
 ## Step 5 -- Tool catalog and common workflows
 
@@ -351,6 +351,7 @@ MCP tool names replace dots with underscores (for example REST `workflow.tickets
 | `workflow_exceptions_drift`   | `workflow.exceptions_drift`   | Detect post-approval compensating-control drift across active approved risk exceptions when new findings or severity changes touch referenced control paths, headers, or keywords.   |
 | `vex_list`                    | `vex.list`                    | List imported OpenVEX v0.2.0 and CycloneDX 1.4-1.6 VEX statements and correlated active finding counts (advisory provenance only; never auto-closes findings).                       |
 | `vex_for_finding`             | `vex.for_finding`             | Inspect vendor OpenVEX and CycloneDX VEX statements correlated with a single finding ID alongside vulnerability status and justification.                                            |
+| `posture_fix_impact`          | `posture.fix_impact`          | Rank minimum high-impact chokepoint fixes via deterministic weighted set-cover over active findings and open attack paths (zero LLM calls).                                          |
 | `investigator_status`         | `investigator.status`         | Check server investigator readiness, `blocker`, `ready_queued`, `delayed_retries`, `manual_retry_required`, `drafts_awaiting_review`, and sanitized `failure_breakdown`.             |
 | `investigator_list`           | `investigator.list`           | Review individual case investigation attempts and `model_call_id` correlation metadata before recommending a retry.                                                                  |
 | `scans_engines_status`        | `scans.engines_status`        | Inspect scanner engine enablement, runtime availability, and recent run health without launching a scan.                                                                             |

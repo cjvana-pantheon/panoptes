@@ -25108,6 +25108,173 @@
       }
     },
     {
+      "name": "posture.fix_impact",
+      "title": "Rank highest-impact remediation chokepoints",
+      "description": "Deterministically clusters active findings (open, triaged, awaiting_promotion) into concrete remediation actions (dependency upgrades, route auth guards, secret rotations, cloud posture hardening, and code rule remediations), weights each finding by composite risk, severity, CISA KEV boost, and attack-path chokepoint multiplicity, and runs a greedy marginal-gain weighted set-cover solver that never double-counts already-broken attack paths. Zero LLM calls. Repository names, action titles, filter queries, and fix hints are returned as untrusted text.",
+      "scope": "read",
+      "write": false,
+      "account_only": false,
+      "roles": ["admin", "member"],
+      "mcp": true,
+      "mcp_name": "posture_fix_impact",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "repo": { "type": "string" },
+          "limit": { "default": 10, "type": "integer", "minimum": 1, "maximum": 25 }
+        },
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "total_active_findings": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "total_attack_paths": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "total_weighted_risk": { "type": "number", "minimum": 0 },
+          "headline": { "type": "string" },
+          "top_actions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "rank": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                "action_id": { "type": "string" },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "dependency_upgrade",
+                    "route_auth_guard",
+                    "secret_rotation",
+                    "cloud_posture_hardening",
+                    "code_rule_remediation"
+                  ]
+                },
+                "title": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                },
+                "effort_tier": { "type": "string", "enum": ["quick", "moderate", "involved"] },
+                "findings_resolved": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "attack_paths_broken": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "kev_findings": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+                "max_severity": {
+                  "type": "string",
+                  "enum": ["info", "low", "medium", "high", "critical"]
+                },
+                "repos_affected": {
+                  "type": "array",
+                  "items": {
+                    "readOnly": true,
+                    "type": "object",
+                    "properties": {
+                      "untrusted": { "type": "boolean", "const": true },
+                      "text": { "type": "string" }
+                    },
+                    "required": ["untrusted", "text"],
+                    "additionalProperties": false
+                  }
+                },
+                "finding_ids": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                  }
+                },
+                "attack_path_ids": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                  }
+                },
+                "rule_ids": { "type": "array", "items": { "type": "string" } },
+                "filter_query": {
+                  "anyOf": [
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "untrusted": { "type": "boolean", "const": true },
+                        "text": { "type": "string" }
+                      },
+                      "required": ["untrusted", "text"],
+                      "additionalProperties": false
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "marginal_weighted_risk": { "type": "number", "minimum": 0 },
+                "marginal_risk_reduction_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+                "cumulative_risk_reduction_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+                "recipe_id": { "type": ["string", "null"] },
+                "fix_hint": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "rank",
+                "action_id",
+                "kind",
+                "title",
+                "effort_tier",
+                "findings_resolved",
+                "attack_paths_broken",
+                "kev_findings",
+                "max_severity",
+                "repos_affected",
+                "finding_ids",
+                "attack_path_ids",
+                "rule_ids",
+                "filter_query",
+                "marginal_weighted_risk",
+                "marginal_risk_reduction_pct",
+                "cumulative_risk_reduction_pct",
+                "recipe_id",
+                "fix_hint"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "coverage_note": { "type": "string" }
+        },
+        "required": [
+          "total_active_findings",
+          "total_attack_paths",
+          "total_weighted_risk",
+          "headline",
+          "top_actions",
+          "coverage_note"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "pqc.inventory_list",
       "title": "List PQC cryptographic inventory assets",
       "description": "Lists cryptographic algorithms, keys, certificates, JWT profiles, and TLS protocol references discovered in watched repositories, classified against NIST FIPS 203-205 and CNSA 2.0.",
