@@ -545,7 +545,10 @@ export const ctemRecompute = defineCapability({
         !internetExposed &&
         (authCloudAssetIds.has(finding.asset_id) || evidence.exposure === 'authenticated');
 
-      const isResolved = finding.status === 'fixed' || finding.status === 'false_positive';
+      const isResolved =
+        finding.status === 'fixed' ||
+        finding.status === 'false_positive' ||
+        finding.status === 'retired';
       const sla = evaluateFindingSla(finding.first_seen_at, finding.severity, now, slaMap);
       const slaBreached = !isResolved && sla.breached;
       const slaAtRisk = !isResolved && sla.atRisk;
@@ -662,7 +665,7 @@ export const ctemPrioritiesList = defineCapability({
       join findings f on f.id = c.finding_id
       join assets a on a.id = f.asset_id
       where true
-        ${input.include_resolved ? ctx.db`` : ctx.db`and f.status not in ('fixed', 'false_positive')`}
+        ${input.include_resolved ? ctx.db`` : ctx.db`and f.status not in ('fixed', 'false_positive', 'retired')`}
         ${input.min_score === undefined ? ctx.db`` : ctx.db`and c.composite_score >= ${input.min_score}`}
         ${input.sla_breached === undefined ? ctx.db`` : ctx.db`and c.sla_breached = ${input.sla_breached}`}
         ${input.crown_jewels_only === true ? ctx.db`and c.reachable_crown_jewels > 0` : ctx.db``}
@@ -786,13 +789,13 @@ export const ctemCrownJewelsSummary = defineCapability({
           round(avg(c.composite_score), 2)::text as avg_score
         from ctem_risk_scores c
         join findings f on f.id = c.finding_id
-        where f.status not in ('fixed', 'false_positive')`,
+        where f.status not in ('fixed', 'false_positive', 'retired')`,
       db`
         select c.*, f.title, f.severity, f.status, f.source, f.rule_id, a.key as asset_key
         from ctem_risk_scores c
         join findings f on f.id = c.finding_id
         join assets a on a.id = f.asset_id
-        where f.status not in ('fixed', 'false_positive')
+        where f.status not in ('fixed', 'false_positive', 'retired')
         order by c.composite_score desc, c.finding_id asc
         limit ${input.top_findings_limit}`,
     ]);

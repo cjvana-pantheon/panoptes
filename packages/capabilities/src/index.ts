@@ -33,6 +33,7 @@ import { intelCapabilities } from './intel.js';
 import { postureCapabilities } from './posture.js';
 import { pullsCapabilities } from './pulls.js';
 import { reposCapabilities } from './repos.js';
+import { reposRetirementCapabilities } from './repos-retirement.js';
 import { sbomExport } from './sbom.js';
 import { scansCapabilities } from './scans.js';
 import { searchCapabilities } from './search.js';
@@ -123,6 +124,8 @@ export * from './posture.js';
 export * from './pulls.js';
 export * from './sbom.js';
 export * from './repos.js';
+export * from './repo-scope.js';
+export * from './repos-retirement.js';
 export * from './scans.js';
 export * from './supply.js';
 export * from './domains.js';
@@ -199,6 +202,7 @@ export const registry: readonly Capability<unknown, unknown>[] = Object.freeze([
   ...modelsCapabilities,
   ...deepAuditCapabilities,
   ...reposCapabilities,
+  ...reposRetirementCapabilities,
   ...scansCapabilities,
   ...postureCapabilities,
   ...intelCapabilities,

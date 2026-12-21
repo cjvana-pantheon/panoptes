@@ -10,6 +10,7 @@ import { useLoad } from '../load.js';
 import { navigate } from '../navigation.js';
 import { Button, Field, INPUT, Link, Mark, ScreenHeader, Text, useApp } from '../ui.js';
 import { DEPLOYMENT_STATUSES, deploymentPill } from './desktop-feeds-api.js';
+import { FindingStatusBadge } from './finding-status.js';
 import { FindingDetail, decisions } from './findings-detail.js';
 import { StatusPill, type Tone } from './parity-ui.js';
 import {
@@ -522,7 +523,7 @@ function FindingRows({
                   <li key={item.id} className="finding-entry">
                     <div className="work-level">
                       <Mark value={item.severity} />
-                      <span>{label(item.status)}</span>
+                      <FindingStatusBadge status={item.status} />
                     </div>
                     <div className="work-title">
                       <Link

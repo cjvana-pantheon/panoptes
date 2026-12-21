@@ -179,9 +179,9 @@ function Totals({ r }: { r: Report }) {
   );
 }
 
-const metrics = ['Opened', 'Reopened', 'Fixed', 'Accepted', 'False positives'];
+const metrics = ['Opened', 'Reopened', 'Fixed', 'Accepted', 'False positives', 'Retired'];
 function counts(row: Report['total']) {
-  return [row.opened, row.reopened, row.fixed, row.accepted_risk, row.false_positive];
+  return [row.opened, row.reopened, row.fixed, row.accepted_risk, row.false_positive, row.retired];
 }
 
 // A labelled comparison stays legible without color or backgrounds when printed.

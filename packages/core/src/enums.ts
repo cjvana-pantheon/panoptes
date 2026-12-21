@@ -24,6 +24,7 @@ export const FINDING_STATUSES = [
   'false_positive',
   'awaiting_promotion',
   'fixed',
+  'retired',
 ] as const;
 export type FindingStatus = (typeof FINDING_STATUSES)[number];
 

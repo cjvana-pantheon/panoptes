@@ -2,6 +2,7 @@
 // Manage watched git repositories, inspect per-branch sync coverage, review discovered GitHub
 // repositories, and launch or inspect scanner jobs.
 import {
+  Archive,
   ArrowClockwise,
   DownloadSimple,
   Eye,
@@ -56,6 +57,7 @@ import {
   sbomSnapshotsListSchema,
   scannerEnginesStatusSchema,
 } from './parity-v2-api.js';
+import { RepoRetirementDialog, buildRetireAnnouncement } from './repositories-retirement.js';
 import './parity.css';
 import './parity-v2.css';
 
@@ -586,6 +588,10 @@ export function RepositoriesScreen(): ReactNode {
   const [repoUrl, setRepoUrl] = useState('');
   const [repoBranches, setRepoBranches] = useState('main');
   const [removeTarget, setRemoveTarget] = useState<string | null>(null);
+  const [retireDialog, setRetireDialog] = useState<{ open: boolean; repo: string }>({
+    open: false,
+    repo: '',
+  });
 
   // Launch scan form state
   const [launchRepo, setLaunchRepo] = useState('');
@@ -869,6 +875,22 @@ export function RepositoriesScreen(): ReactNode {
 
       {view === 'repos' ? (
         <section className="parity-panel" aria-label="Watched repositories">
+          {isAdmin ? (
+            <div className="parity-panel-head">
+              <div>
+                <h2>Watched repositories</h2>
+                <p className="text-xs text-muted">
+                  Removing a watch stops scanning and clears cached inventory only. Retiring
+                  findings is a separate two-step action that also works for already-unwatched
+                  repositories.
+                </p>
+              </div>
+              <Button onClick={() => setRetireDialog({ open: true, repo: '' })}>
+                <Archive size={15} aria-hidden="true" />
+                Retire unwatched repository
+              </Button>
+            </div>
+          ) : null}
           <TableFrame label="Watched repositories">
             <thead>
               <tr>
@@ -995,6 +1017,13 @@ export function RepositoriesScreen(): ReactNode {
                                 Resume
                               </>
                             )}
+                          </Button>
+                          <Button
+                            onClick={() => setRetireDialog({ open: true, repo: repo.name })}
+                            aria-label={'Retire findings for ' + repo.name}
+                          >
+                            <Archive size={14} aria-hidden="true" />
+                            Retire findings
                           </Button>
                           <Button
                             variant="danger"
@@ -1733,8 +1762,9 @@ export function RepositoriesScreen(): ReactNode {
         onClose={closeRemoveDialog}
       >
         <p className="text-sm text-muted">
-          Stop watching <code className="ph-no-capture text-ink">{removeTarget}</code>? Its cached
-          inventory rows will be removed while existing findings stay on record.
+          Stop watching <code className="ph-no-capture text-ink">{removeTarget}</code>? Removing the
+          watch deletes cached inventory only while existing findings remain open on record. Use{' '}
+          <strong>Retire findings</strong> separately if this repository is decommissioned.
         </p>
         {removeAction.feedback}
         <div className="flex justify-end gap-2">
@@ -1753,6 +1783,17 @@ export function RepositoriesScreen(): ReactNode {
           </Button>
         </div>
       </Dialog>
+
+      <RepoRetirementDialog
+        open={retireDialog.open}
+        initialRepo={retireDialog.repo}
+        onClose={() => setRetireDialog({ open: false, repo: '' })}
+        onRetired={(result) => {
+          setRetireDialog({ open: false, repo: '' });
+          repos.reload();
+          action.announce(buildRetireAnnouncement(result));
+        }}
+      />
     </div>
   );
 }

@@ -2274,6 +2274,182 @@ describe('database contract', () => {
       });
     }));
 
+  it('upgrades to 0073 atomically with retired resolution status, distinct transition history, and repo_retirement_runs grants', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        const step = '0073_retired_resolution.sql';
+        for (const name of await readdir(MIGRATIONS_DIR)) {
+          if (name.endsWith('.sql') && name < '0073_')
+            await writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+        }
+        await migrate(owner, dir);
+        expect(await owner`select to_regclass('repo_retirement_runs') as tbl`).toEqual([
+          { tbl: null },
+        ]);
+
+        const [acct] = await owner<{ id: string }[]>`
+          insert into accounts (role, email, display_name)
+          values ('admin', 'retire-admin@example.test', 'Retire Admin')
+          returning id`;
+        const [asset] = await owner<{ id: string }[]>`
+          insert into assets (kind, key, name)
+          values ('repo', 'repo:acme/legacy', 'acme/legacy')
+          returning id`;
+        const [finding] = await owner<{ id: string }[]>`
+          insert into findings (asset_id, fingerprint, source, rule_id, severity, title, first_seen_at, last_seen_at)
+          values (${asset!.id}, ${'f'.repeat(64)}, 'scanner', 'opengrep:sample', 'critical', 'Legacy finding',
+                  now() - interval '30 days', now() - interval '30 days')
+          returning id`;
+
+        // Pre-0073 rejects status = 'retired'.
+        await expect(
+          owner`update findings set status = 'retired' where id = ${finding!.id}`
+        ).rejects.toMatchObject({ code: '23514' });
+
+        await writeFile(join(dir, step), await readFile(join(MIGRATIONS_DIR, step)));
+        const bad = join(dir, '0074_rollback_test.sql');
+        await writeFile(bad, 'select 1/0;');
+        await expect(migrate(owner, dir)).rejects.toThrow('Failed to apply 0074_rollback_test.sql');
+        expect(await owner`select to_regclass('repo_retirement_runs') as tbl`).toEqual([
+          { tbl: null },
+        ]);
+        await rm(bad);
+
+        expect(await migrate(owner, dir)).toEqual([step]);
+        expect(await migrate(owner, dir)).toEqual([]);
+
+        // Transitioning to 'retired' records transition='retired' with suppressed_reason (never 'fixed')
+        // and excludes the finding from active workflow_tickets.
+        await owner`
+          update findings
+          set status = 'retired',
+              resolved_at = now(),
+              suppressed_reason = 'Repository decommissioned after service migration'
+          where id = ${finding!.id}`;
+        expect(
+          await owner`
+            select transition, reason
+            from report_finding_history
+            where finding_id = ${finding!.id}
+            order by id`
+        ).toEqual([
+          { transition: 'opened', reason: null },
+          { transition: 'retired', reason: 'Repository decommissioned after service migration' },
+        ]);
+        expect(
+          await owner`
+            select active, due_at
+            from workflow_tickets
+            where kind = 'finding' and id = ${finding!.id}`
+        ).toEqual([{ active: false, due_at: null }]);
+
+        // Reopening from 'retired' records 'reopened'.
+        await owner`
+          update findings
+          set status = 'open', resolved_at = null, suppressed_reason = null
+          where id = ${finding!.id}`;
+        expect(
+          await owner<{ transition: string }[]>`
+            select transition
+            from report_finding_history
+            where finding_id = ${finding!.id}
+            order by id`
+        ).toEqual([
+          { transition: 'opened' },
+          { transition: 'retired' },
+          { transition: 'reopened' },
+        ]);
+
+        // capture_finding_history pins search_path = pg_catalog.
+        expect(
+          await owner`
+            select prosecdef, proconfig
+            from pg_proc
+            where pronamespace = 'public'::regnamespace and proname = 'capture_finding_history'`
+        ).toEqual([{ prosecdef: true, proconfig: ['search_path=pg_catalog'] }]);
+
+        // repo_retirement_runs enforces check constraints and per-repo idempotency uniqueness.
+        const digest = 'a'.repeat(64);
+        await owner`
+          insert into repo_retirement_runs
+            (repo_name, include_pulls, idempotency_key, scope_digest, reason,
+             actor_account_id, retired_count, skipped_already_closed, retired_finding_ids)
+          values
+            ('acme/legacy', true, 'retire-key-001', ${digest}, 'Decommissioned after Q4 sunset',
+             ${acct!.id}, 1, 2, array[${finding!.id}]::uuid[])`;
+        await expect(
+          owner`
+            insert into repo_retirement_runs
+              (repo_name, include_pulls, idempotency_key, scope_digest, reason,
+               actor_account_id, retired_count, skipped_already_closed, retired_finding_ids)
+            values
+              ('acme/legacy', true, 'retire-key-001', ${digest}, 'Duplicate key same repo',
+               ${acct!.id}, 1, 0, array[${finding!.id}]::uuid[])`
+        ).rejects.toMatchObject({ code: '23505' });
+
+        // Same idempotency_key is allowed on a different repository, and null idempotency_key repeats cleanly.
+        await owner`
+          insert into repo_retirement_runs
+            (repo_name, include_pulls, idempotency_key, scope_digest, reason,
+             actor_account_id, retired_count, skipped_already_closed, retired_finding_ids)
+          values
+            ('acme/other', true, 'retire-key-001', ${digest}, 'Different repo same key',
+             ${acct!.id}, 0, 0, '{}'::uuid[]),
+            ('acme/legacy', true, null, ${digest}, 'Run without idempotency key one',
+             ${acct!.id}, 0, 0, '{}'::uuid[]),
+            ('acme/legacy', true, null, ${digest}, 'Run without idempotency key two',
+             ${acct!.id}, 0, 0, '{}'::uuid[])`;
+
+        for (const badRun of [
+          owner`
+            insert into repo_retirement_runs
+              (repo_name, scope_digest, reason, actor_account_id, retired_count, skipped_already_closed, retired_finding_ids)
+            values ('../escape', ${digest}, 'Valid decommission reason', ${acct!.id}, 0, 0, '{}'::uuid[])`,
+          owner`
+            insert into repo_retirement_runs
+              (repo_name, scope_digest, reason, actor_account_id, retired_count, skipped_already_closed, retired_finding_ids)
+            values ('acme/legacy', 'not-sha256', 'Valid decommission reason', ${acct!.id}, 0, 0, '{}'::uuid[])`,
+          owner`
+            insert into repo_retirement_runs
+              (repo_name, scope_digest, reason, actor_account_id, retired_count, skipped_already_closed, retired_finding_ids)
+            values ('acme/legacy', ${digest}, 'short', ${acct!.id}, 0, 0, '{}'::uuid[])`,
+          owner`
+            insert into repo_retirement_runs
+              (repo_name, idempotency_key, scope_digest, reason, actor_account_id, retired_count, skipped_already_closed, retired_finding_ids)
+            values ('acme/legacy', 'short', ${digest}, 'Valid decommission reason', ${acct!.id}, 0, 0, '{}'::uuid[])`,
+          owner`
+            insert into repo_retirement_runs
+              (repo_name, scope_digest, reason, actor_account_id, retired_count, skipped_already_closed, retired_finding_ids)
+            values ('acme/legacy', ${digest}, 'Valid decommission reason', ${acct!.id}, 2, 0, '{}'::uuid[])`,
+        ]) {
+          await expect(badRun).rejects.toMatchObject({ code: '23514' });
+        }
+
+        // Least-privilege append-only grants: panoptes_app SELECT+INSERT only, panoptes_scanner none.
+        expect(
+          await owner`
+            select
+              has_table_privilege('panoptes_app', 'public.repo_retirement_runs', 'SELECT') as app_sel,
+              has_table_privilege('panoptes_app', 'public.repo_retirement_runs', 'INSERT') as app_ins,
+              has_table_privilege('panoptes_app', 'public.repo_retirement_runs', 'UPDATE') as app_upd,
+              has_table_privilege('panoptes_app', 'public.repo_retirement_runs', 'DELETE') as app_del,
+              has_table_privilege('panoptes_app', 'public.repo_retirement_runs', 'TRUNCATE') as app_trunc,
+              has_table_privilege('panoptes_scanner', 'public.repo_retirement_runs', 'SELECT') as sc_sel,
+              has_table_privilege('panoptes_scanner', 'public.repo_retirement_runs', 'INSERT') as sc_ins`
+        ).toEqual([
+          {
+            app_sel: true,
+            app_ins: true,
+            app_upd: false,
+            app_del: false,
+            app_trunc: false,
+            sc_sel: false,
+            sc_ins: false,
+          },
+        ]);
+      });
+    }));
+
   it('removes a failed isolated database and preserves the original callback error', async () => {
     let name = '';
     await expect(

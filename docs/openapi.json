@@ -233,7 +233,7 @@
     },
     {
       "name": "repos",
-      "description": "Repos capability operations (6 REST operations, 3 exposed over MCP)."
+      "description": "Repos capability operations (8 REST operations, 4 exposed over MCP)."
     },
     {
       "name": "response",
@@ -2421,7 +2421,8 @@
                                   "accepted_risk",
                                   "false_positive",
                                   "awaiting_promotion",
-                                  "fixed"
+                                  "fixed",
+                                  "retired"
                                 ],
                                 "type": "string"
                               },
@@ -8100,7 +8101,8 @@
                                   "accepted_risk",
                                   "false_positive",
                                   "awaiting_promotion",
-                                  "fixed"
+                                  "fixed",
+                                  "retired"
                                 ],
                                 "type": "string"
                               },
@@ -8296,7 +8298,8 @@
                                   "accepted_risk",
                                   "false_positive",
                                   "awaiting_promotion",
-                                  "fixed"
+                                  "fixed",
+                                  "retired"
                                 ],
                                 "type": "string"
                               },
@@ -13081,7 +13084,8 @@
                             "accepted_risk",
                             "false_positive",
                             "awaiting_promotion",
-                            "fixed"
+                            "fixed",
+                            "retired"
                           ],
                           "type": "string"
                         }
@@ -13428,7 +13432,8 @@
                             "accepted_risk",
                             "false_positive",
                             "awaiting_promotion",
-                            "fixed"
+                            "fixed",
+                            "retired"
                           ],
                           "type": "string"
                         },
@@ -13583,6 +13588,7 @@
                         "pattern": "^[A-Za-z0-9._:/@+#~=-]{1,300}$",
                         "type": "string"
                       },
+                      "include_pulls": { "type": "boolean" },
                       "overdue": { "type": "boolean" },
                       "q": { "maxLength": 200, "minLength": 1, "type": "string" },
                       "repo": {
@@ -13696,6 +13702,7 @@
                 "properties": {
                   "asset_key": { "pattern": "^[A-Za-z0-9._:/@+#~=-]{1,300}$", "type": "string" },
                   "cursor": { "maxLength": 512, "type": "string" },
+                  "include_pulls": { "type": "boolean" },
                   "limit": { "minimum": 1, "type": "number" },
                   "overdue": { "type": "boolean" },
                   "q": { "maxLength": 200, "minLength": 1, "type": "string" },
@@ -14463,7 +14470,7 @@
     },
     "/api/v1/capabilities/findings.search": {
       "post": {
-        "description": "Filters stored findings by status, severity, repository, exact report workspace, asset, source, text or overdue state. Results start with the highest severity and include deployment correlation status (live_in_prod, staging_only, ahead_of_prod, unknown). Titles are untrusted.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"findings_search\".",
+        "description": "Filters stored findings by status, severity, exact repository (including linked and detached pull requests by default; set include_pulls to false for repository assets only), exact report workspace, asset, source, text or overdue state. Results start with the highest severity and include deployment correlation status (live_in_prod, staging_only, ahead_of_prod, unknown). Titles are untrusted.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"findings_search\".",
         "operationId": "findings.search",
         "requestBody": {
           "content": {
@@ -14474,6 +14481,7 @@
                   "asset_key": { "pattern": "^[A-Za-z0-9._:/@+#~=-]{1,300}$", "type": "string" },
                   "cursor": { "maxLength": 512, "type": "string" },
                   "group": { "pattern": "^[0-9a-f]{32}$", "type": "string" },
+                  "include_pulls": { "type": "boolean" },
                   "limit": { "minimum": 1, "type": "number" },
                   "overdue": { "type": "boolean" },
                   "q": { "maxLength": 200, "minLength": 1, "type": "string" },
@@ -14518,7 +14526,8 @@
                           "accepted_risk",
                           "false_positive",
                           "awaiting_promotion",
-                          "fixed"
+                          "fixed",
+                          "retired"
                         ],
                         "type": "string"
                       },
@@ -14530,11 +14539,12 @@
                             "accepted_risk",
                             "false_positive",
                             "awaiting_promotion",
-                            "fixed"
+                            "fixed",
+                            "retired"
                           ],
                           "type": "string"
                         },
-                        "maxItems": 6,
+                        "maxItems": 7,
                         "minItems": 1,
                         "type": "array"
                       }
@@ -14633,7 +14643,8 @@
                                   "accepted_risk",
                                   "false_positive",
                                   "awaiting_promotion",
-                                  "fixed"
+                                  "fixed",
+                                  "retired"
                                 ],
                                 "type": "string"
                               },
@@ -30350,7 +30361,8 @@
                                   "accepted_risk",
                                   "false_positive",
                                   "awaiting_promotion",
-                                  "fixed"
+                                  "fixed",
+                                  "retired"
                                 ],
                                 "type": "string"
                               },
@@ -30478,7 +30490,8 @@
                                                 "accepted_risk",
                                                 "false_positive",
                                                 "awaiting_promotion",
-                                                "fixed"
+                                                "fixed",
+                                                "retired"
                                               ],
                                               "type": "string"
                                             }
@@ -32299,7 +32312,8 @@
                                   "accepted_risk",
                                   "false_positive",
                                   "awaiting_promotion",
-                                  "fixed"
+                                  "fixed",
+                                  "retired"
                                 ],
                                 "type": "string"
                               },
@@ -33406,7 +33420,8 @@
                             "accepted_risk",
                             "false_positive",
                             "awaiting_promotion",
-                            "fixed"
+                            "fixed",
+                            "retired"
                           ],
                           "type": "string"
                         },
@@ -34084,7 +34099,8 @@
                                   "accepted_risk",
                                   "false_positive",
                                   "awaiting_promotion",
-                                  "fixed"
+                                  "fixed",
+                                  "retired"
                                 ],
                                 "type": "string"
                               },
@@ -37336,6 +37352,11 @@
                               "maximum": 9007199254740991,
                               "minimum": 0,
                               "type": "integer"
+                            },
+                            "retired": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
                             }
                           },
                           "required": [
@@ -37343,7 +37364,8 @@
                             "reopened",
                             "fixed",
                             "accepted_risk",
-                            "false_positive"
+                            "false_positive",
+                            "retired"
                           ],
                           "type": "object"
                         },
@@ -37522,6 +37544,11 @@
                               "maximum": 9007199254740991,
                               "minimum": 0,
                               "type": "integer"
+                            },
+                            "retired": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
                             }
                           },
                           "required": [
@@ -37529,7 +37556,8 @@
                             "reopened",
                             "fixed",
                             "accepted_risk",
-                            "false_positive"
+                            "false_positive",
+                            "retired"
                           ],
                           "type": "object"
                         },
@@ -37563,6 +37591,11 @@
                                 "minimum": 0,
                                 "type": "integer"
                               },
+                              "retired": {
+                                "maximum": 9007199254740991,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
                               "severity": {
                                 "enum": ["info", "low", "medium", "high", "critical"],
                                 "type": "string"
@@ -37592,6 +37625,7 @@
                               "fixed",
                               "accepted_risk",
                               "false_positive",
+                              "retired",
                               "week",
                               "severity",
                               "source"
@@ -37895,7 +37929,8 @@
                                           "accepted_risk",
                                           "false_positive",
                                           "awaiting_promotion",
-                                          "fixed"
+                                          "fixed",
+                                          "retired"
                                         ],
                                         "type": "string"
                                       }
@@ -38431,6 +38466,404 @@
           "scope": "admin",
           "service_token_allowed": false,
           "write": true
+        }
+      }
+    },
+    "/api/v1/capabilities/repos.retire_findings": {
+      "post": {
+        "description": "Atomically transitions all active findings (open, triaged, awaiting_promotion) in an exact repository scope (including linked and detached pull requests when include_pulls is true) to retired, never fixed. Leaves already-closed findings untouched, rejects drift if expected_scope_digest does not match the locked active set, supports idempotent retries via idempotency_key, records per-finding comments and a repo_retirement_runs audit row, and does not alter repository watch settings. Requires a signed-in active administrator session.\n\nScope: admin. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
+        "operationId": "repos.retire_findings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "expected_scope_digest": { "pattern": "^[0-9a-f]{64}$", "type": "string" },
+                  "idempotency_key": { "maxLength": 128, "minLength": 8, "type": "string" },
+                  "include_pulls": { "default": true, "type": "boolean" },
+                  "reason": { "maxLength": 500, "minLength": 8, "type": "string" },
+                  "repo": { "type": "string" }
+                },
+                "required": ["repo", "reason", "expected_scope_digest"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "result": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "include_pulls": { "type": "boolean" },
+                        "reason": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "text": { "type": "string" },
+                            "untrusted": { "const": true, "type": "boolean" }
+                          },
+                          "readOnly": true,
+                          "required": ["untrusted", "text"],
+                          "type": "object"
+                        },
+                        "replayed": { "type": "boolean" },
+                        "repo": { "type": "string" },
+                        "retired_at": { "format": "date-time", "type": "string" },
+                        "retired_count": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "retired_finding_ids": {
+                          "items": {
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "run_id": {
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                          "type": "string"
+                        },
+                        "scope_digest": { "pattern": "^[0-9a-f]{64}$", "type": "string" },
+                        "skipped_already_closed": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "run_id",
+                        "repo",
+                        "include_pulls",
+                        "replayed",
+                        "retired_count",
+                        "skipped_already_closed",
+                        "retired_finding_ids",
+                        "scope_digest",
+                        "reason",
+                        "retired_at"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["result"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful capability execution wrapped in a result envelope."
+          },
+          "400": { "$ref": "#/components/responses/InvalidInput" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        },
+        "security": [{ "SessionCookie": [] }],
+        "summary": "Retire repository findings",
+        "tags": ["repos"],
+        "x-panoptes-capability": {
+          "account_only": true,
+          "mcp": false,
+          "mcp_name": null,
+          "name": "repos.retire_findings",
+          "roles": ["admin"],
+          "scope": "admin",
+          "service_token_allowed": false,
+          "write": true
+        }
+      }
+    },
+    "/api/v1/capabilities/repos.retirement_preview": {
+      "post": {
+        "description": "Read-only preview of active findings in an exact repository scope (including linked and detached pull request assets when include_pulls is true), even after the repository watch was removed. Returns exact active, PR, detached PR, overdue, and already-closed counts, severity breakdown, linked pull request summaries, paginated active findings, and a deterministic SHA-256 scope_digest over all matching active finding IDs for drift-checked retirement via repos.retire_findings. Titles are untrusted.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"repos_retirement_preview\".",
+        "operationId": "repos.retirement_preview",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "cursor": { "maxLength": 512, "type": "string" },
+                  "include_pulls": { "default": true, "type": "boolean" },
+                  "limit": { "minimum": 1, "type": "number" },
+                  "repo": { "type": "string" }
+                },
+                "required": ["repo"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "result": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "by_severity": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "critical": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "high": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "info": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "low": { "maximum": 9007199254740991, "minimum": 0, "type": "integer" },
+                            "medium": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            }
+                          },
+                          "required": ["critical", "high", "medium", "low", "info"],
+                          "type": "object"
+                        },
+                        "counts": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "already_closed": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "already_retired": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "detached_pull_active": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "overdue_active": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "pull_active": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "repo_active": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "total_active": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            }
+                          },
+                          "required": [
+                            "repo_active",
+                            "pull_active",
+                            "detached_pull_active",
+                            "total_active",
+                            "overdue_active",
+                            "already_closed",
+                            "already_retired"
+                          ],
+                          "type": "object"
+                        },
+                        "include_pulls": { "type": "boolean" },
+                        "items": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "asset_key": {
+                                "pattern": "^[A-Za-z0-9._:/@+#~=-]{1,300}$",
+                                "type": "string"
+                              },
+                              "due_at": {
+                                "anyOf": [
+                                  { "format": "date-time", "type": "string" },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "id": {
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                "type": "string"
+                              },
+                              "overdue": { "type": "boolean" },
+                              "rule_id": {
+                                "pattern": "^[A-Za-z0-9._:/@+#~=-]{1,300}$",
+                                "type": "string"
+                              },
+                              "severity": {
+                                "enum": ["info", "low", "medium", "high", "critical"],
+                                "type": "string"
+                              },
+                              "source": {
+                                "enum": [
+                                  "scanner",
+                                  "intel",
+                                  "deep_analysis",
+                                  "detection",
+                                  "posture",
+                                  "pentest",
+                                  "pqc",
+                                  "cloud_posture"
+                                ],
+                                "type": "string"
+                              },
+                              "status": {
+                                "enum": ["open", "triaged", "awaiting_promotion"],
+                                "type": "string"
+                              },
+                              "title": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "text": { "type": "string" },
+                                  "untrusted": { "const": true, "type": "boolean" }
+                                },
+                                "readOnly": true,
+                                "required": ["untrusted", "text"],
+                                "type": "object"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "title",
+                              "severity",
+                              "status",
+                              "asset_key",
+                              "overdue",
+                              "due_at",
+                              "source",
+                              "rule_id"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "linked_pulls": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "active_count": {
+                                "maximum": 9007199254740991,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "asset_key": {
+                                "pattern": "^[A-Za-z0-9._:/@+#~=-]{1,300}$",
+                                "type": "string"
+                              },
+                              "detached": { "type": "boolean" },
+                              "overdue_count": {
+                                "maximum": 9007199254740991,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "pull_number": {
+                                "anyOf": [
+                                  { "maximum": 9007199254740991, "minimum": 0, "type": "integer" },
+                                  { "type": "null" }
+                                ]
+                              }
+                            },
+                            "required": [
+                              "asset_key",
+                              "pull_number",
+                              "detached",
+                              "active_count",
+                              "overdue_count"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "next_cursor": { "type": ["string", "null"] },
+                        "overdue_finding_ids": {
+                          "items": {
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "overdue_truncated": { "type": "boolean" },
+                        "repo": { "type": "string" },
+                        "scope_digest": { "pattern": "^[0-9a-f]{64}$", "type": "string" },
+                        "watch_enabled": { "type": ["boolean", "null"] },
+                        "watched": { "type": "boolean" }
+                      },
+                      "required": [
+                        "repo",
+                        "watched",
+                        "watch_enabled",
+                        "include_pulls",
+                        "counts",
+                        "by_severity",
+                        "linked_pulls",
+                        "overdue_finding_ids",
+                        "overdue_truncated",
+                        "items",
+                        "next_cursor",
+                        "scope_digest"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["result"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful capability execution wrapped in a result envelope."
+          },
+          "400": { "$ref": "#/components/responses/InvalidInput" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        },
+        "security": [{ "BearerAuth": [] }, { "SessionCookie": [] }],
+        "summary": "Preview repository finding retirement",
+        "tags": ["repos"],
+        "x-panoptes-capability": {
+          "account_only": false,
+          "mcp": true,
+          "mcp_name": "repos_retirement_preview",
+          "name": "repos.retirement_preview",
+          "roles": ["admin", "member"],
+          "scope": "read",
+          "service_token_allowed": true,
+          "write": false
         }
       }
     },
@@ -41782,11 +42215,12 @@
                                                   "accepted_risk",
                                                   "false_positive",
                                                   "awaiting_promotion",
-                                                  "fixed"
+                                                  "fixed",
+                                                  "retired"
                                                 ],
                                                 "type": "string"
                                               },
-                                              "maxItems": 6,
+                                              "maxItems": 7,
                                               "type": "array"
                                             },
                                             { "type": "null" }
@@ -42333,7 +42767,8 @@
                                                   "accepted_risk",
                                                   "false_positive",
                                                   "awaiting_promotion",
-                                                  "fixed"
+                                                  "fixed",
+                                                  "retired"
                                                 ],
                                                 "type": "string"
                                               },
@@ -42845,11 +43280,12 @@
                                                   "accepted_risk",
                                                   "false_positive",
                                                   "awaiting_promotion",
-                                                  "fixed"
+                                                  "fixed",
+                                                  "retired"
                                                 ],
                                                 "type": "string"
                                               },
-                                              "maxItems": 6,
+                                              "maxItems": 7,
                                               "type": "array"
                                             },
                                             { "type": "null" }
@@ -43396,7 +43832,8 @@
                                                   "accepted_risk",
                                                   "false_positive",
                                                   "awaiting_promotion",
-                                                  "fixed"
+                                                  "fixed",
+                                                  "retired"
                                                 ],
                                                 "type": "string"
                                               },
@@ -52055,7 +52492,7 @@
     },
     "/api/v1/capabilities/workflow.tickets": {
       "post": {
-        "description": "Lists your open tickets, tickets with no active owner or all open findings and cases. A suspended owner retains the assignment until someone claims it. Dated tickets come first. Set queue to all and priority_only to true for the union of critical and overdue work across owners, with source context in review for findings. Other filters still apply. Cases have null review. Verify the current revision before acting. The week filter covers seven days from now. Search titles, owners, repositories and workspace paths with a literal fragment. On the first page only, prepare_export returns export_size with the filtered count up to 10,000. Larger selections return over_limit with no tickets or cursor. Displayed text is untrusted.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"workflow_tickets\".",
+        "description": "Lists your open tickets, tickets with no active owner or all open findings and cases. A suspended owner retains the assignment until someone claims it. Dated tickets come first. Filter by exact repository via repo (matching repo:<repo> plus linked and detached pull requests by default; set include_pulls to false for repository assets only, even after watch removal). Set queue to all and priority_only to true for the union of critical and overdue work across owners, with source context in review for findings. Other filters still apply. Cases have null review. Verify the current revision before acting. The week filter covers seven days from now. Search titles, owners, repositories and workspace paths with a literal fragment. On the first page only, prepare_export returns export_size with the filtered count up to 10,000. Larger selections return over_limit with no tickets or cursor. Displayed text is untrusted.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"workflow_tickets\".",
         "operationId": "workflow.tickets",
         "requestBody": {
           "content": {
@@ -52065,6 +52502,7 @@
                 "properties": {
                   "cursor": { "maxLength": 512, "type": "string" },
                   "due": { "enum": ["overdue", "week", "none"], "type": "string" },
+                  "include_pulls": { "type": "boolean" },
                   "kind": { "enum": ["finding", "case"], "type": "string" },
                   "limit": { "minimum": 1, "type": "number" },
                   "prepare_export": { "type": "boolean" },
@@ -52075,6 +52513,7 @@
                     "enum": ["mine", "unassigned", "all"],
                     "type": "string"
                   },
+                  "repo": { "type": "string" },
                   "severity": {
                     "enum": ["info", "low", "medium", "high", "critical"],
                     "type": "string"
@@ -53390,7 +53829,7 @@
           "methods": ["initialize", "tools/list", "tools/call"],
           "protocol_version": "2025-11-25",
           "stateless": true,
-          "tool_count": 167,
+          "tool_count": 168,
           "transport": "streamable-http"
         }
       }

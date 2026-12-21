@@ -579,7 +579,7 @@ async function evaluateScorecards(
                )::int as at_risk_count
         from findings f
         join cutoffs c on c.severity = f.severity
-        where f.status not in ('fixed', 'false_positive', 'accepted_risk')
+        where f.status not in ('fixed', 'false_positive', 'accepted_risk', 'retired')
         group by f.source, f.rule_id, f.severity
         limit ${SCORECARD_SQL_GROUP_LIMIT}`;
       openFindingAggByProfile.set(profileKey, rows);

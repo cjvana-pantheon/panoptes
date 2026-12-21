@@ -173,6 +173,7 @@ describe('read-only operations reports', () => {
         fixed: 3,
         accepted_risk: 1,
         false_positive: 1,
+        retired: 0,
       });
       expect(r.previous.opened).toBe(2);
       expect(r.resolution).toEqual([

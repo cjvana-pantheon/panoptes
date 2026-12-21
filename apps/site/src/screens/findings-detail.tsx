@@ -14,6 +14,7 @@ import {
 import { Sharing } from './sharing.js';
 import { alertHistory, alertSelection } from './dependabot-schema.js';
 import { DEPLOYMENT_STATUSES, deploymentPill } from './desktop-feeds-api.js';
+import { FindingStatusBadge } from './finding-status.js';
 import { StatusPill, formatMicros } from './parity-ui.js';
 import {
   type RemediationBriefView,
@@ -126,7 +127,7 @@ export function FindingDetail({ id }: { id: string }): ReactNode {
             </h1>
             <div className={bar + ' text-sm'}>
               <Mark value={item.severity} />
-              <span>{label(item.status)}</span>
+              <FindingStatusBadge status={item.status} />
               {(() => {
                 const pill = deploymentPill(item.deployment_status);
                 return pill ? (

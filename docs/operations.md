@@ -1,6 +1,6 @@
 # Operation reference
 
-Find the scope and tool name for each of the 258 operations in this checkout. Check `GET /api/v1/capabilities` or MCP `tools/list` to see which ones your account or token can discover.
+Find the scope and tool name for each of the 260 operations in this checkout. Check `GET /api/v1/capabilities` or MCP `tools/list` to see which ones your account or token can discover.
 
 See [API access and permissions](api.md) for authentication and requests, [the agent guide](agents.md) for tool use and [the JSON reference](operations.json) for descriptions and schemas.
 
@@ -454,14 +454,16 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 
 ## Repos
 
-| Operation          | Purpose                              | Scope   | Writes | Account only | MCP tool           |
-| ------------------ | ------------------------------------ | ------- | ------ | ------------ | ------------------ |
-| `repos.add`        | Watch a repository                   | `admin` | Yes    | Yes          | None               |
-| `repos.discovered` | List the repositories the token sees | `read`  | No     | No           | `repos_discovered` |
-| `repos.list`       | List watched repositories            | `read`  | No     | No           | `repos_list`       |
-| `repos.pause`      | Pause or resume a repository         | `admin` | Yes    | Yes          | None               |
-| `repos.remove`     | Stop watching a repository           | `admin` | Yes    | Yes          | None               |
-| `repos.status`     | Read repository scan status          | `read`  | No     | No           | `repos_status`     |
+| Operation                  | Purpose                               | Scope   | Writes | Account only | MCP tool                   |
+| -------------------------- | ------------------------------------- | ------- | ------ | ------------ | -------------------------- |
+| `repos.add`                | Watch a repository                    | `admin` | Yes    | Yes          | None                       |
+| `repos.discovered`         | List the repositories the token sees  | `read`  | No     | No           | `repos_discovered`         |
+| `repos.list`               | List watched repositories             | `read`  | No     | No           | `repos_list`               |
+| `repos.pause`              | Pause or resume a repository          | `admin` | Yes    | Yes          | None                       |
+| `repos.remove`             | Stop watching a repository            | `admin` | Yes    | Yes          | None                       |
+| `repos.retire_findings`    | Retire repository findings            | `admin` | Yes    | Yes          | None                       |
+| `repos.retirement_preview` | Preview repository finding retirement | `read`  | No     | No           | `repos_retirement_preview` |
+| `repos.status`             | Read repository scan status           | `read`  | No     | No           | `repos_status`             |
 
 ## Response
 

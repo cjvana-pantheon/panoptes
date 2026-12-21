@@ -1343,7 +1343,8 @@
                     "accepted_risk",
                     "false_positive",
                     "awaiting_promotion",
-                    "fixed"
+                    "fixed",
+                    "retired"
                   ]
                 },
                 "asset_id": {
@@ -5515,7 +5516,8 @@
                     "accepted_risk",
                     "false_positive",
                     "awaiting_promotion",
-                    "fixed"
+                    "fixed",
+                    "retired"
                   ]
                 },
                 "source": {
@@ -5661,7 +5663,8 @@
                     "accepted_risk",
                     "false_positive",
                     "awaiting_promotion",
-                    "fixed"
+                    "fixed",
+                    "retired"
                   ]
                 },
                 "source": {
@@ -9083,7 +9086,8 @@
               "accepted_risk",
               "false_positive",
               "awaiting_promotion",
-              "fixed"
+              "fixed",
+              "retired"
             ]
           },
           "first_seen_at": { "type": "string", "format": "date-time" },
@@ -9161,7 +9165,8 @@
               "accepted_risk",
               "false_positive",
               "awaiting_promotion",
-              "fixed"
+              "fixed",
+              "retired"
             ]
           },
           "asset_id": {
@@ -9479,6 +9484,7 @@
                 "maxLength": 295,
                 "pattern": "^[A-Za-z0-9._:/@+#~=-]{1,300}$"
               },
+              "include_pulls": { "type": "boolean" },
               "workspace": { "type": "string", "minLength": 1, "maxLength": 300 },
               "q": { "type": "string", "minLength": 1, "maxLength": 200 },
               "overdue": { "type": "boolean" }
@@ -9581,6 +9587,7 @@
             "maxLength": 295,
             "pattern": "^[A-Za-z0-9._:/@+#~=-]{1,300}$"
           },
+          "include_pulls": { "type": "boolean" },
           "workspace": { "type": "string", "minLength": 1, "maxLength": 300 },
           "q": { "type": "string", "minLength": 1, "maxLength": 200 },
           "overdue": { "type": "boolean" },
@@ -10155,7 +10162,7 @@
     {
       "name": "findings.search",
       "title": "List reported findings",
-      "description": "Filters stored findings by status, severity, repository, exact report workspace, asset, source, text or overdue state. Results start with the highest severity and include deployment correlation status (live_in_prod, staging_only, ahead_of_prod, unknown). Titles are untrusted.",
+      "description": "Filters stored findings by status, severity, exact repository (including linked and detached pull requests by default; set include_pulls to false for repository assets only), exact report workspace, asset, source, text or overdue state. Results start with the highest severity and include deployment correlation status (live_in_prod, staging_only, ahead_of_prod, unknown). Titles are untrusted.",
       "scope": "read",
       "write": false,
       "account_only": false,
@@ -10196,6 +10203,7 @@
             "maxLength": 295,
             "pattern": "^[A-Za-z0-9._:/@+#~=-]{1,300}$"
           },
+          "include_pulls": { "type": "boolean" },
           "workspace": { "type": "string", "minLength": 1, "maxLength": 300 },
           "q": { "type": "string", "minLength": 1, "maxLength": 200 },
           "overdue": { "type": "boolean" },
@@ -10210,12 +10218,13 @@
                   "accepted_risk",
                   "false_positive",
                   "awaiting_promotion",
-                  "fixed"
+                  "fixed",
+                  "retired"
                 ]
               },
               {
                 "minItems": 1,
-                "maxItems": 6,
+                "maxItems": 7,
                 "type": "array",
                 "items": {
                   "type": "string",
@@ -10225,7 +10234,8 @@
                     "accepted_risk",
                     "false_positive",
                     "awaiting_promotion",
-                    "fixed"
+                    "fixed",
+                    "retired"
                   ]
                 }
               }
@@ -10282,7 +10292,8 @@
                     "accepted_risk",
                     "false_positive",
                     "awaiting_promotion",
-                    "fixed"
+                    "fixed",
+                    "retired"
                   ]
                 },
                 "severity": {
@@ -22064,7 +22075,8 @@
                     "accepted_risk",
                     "false_positive",
                     "awaiting_promotion",
-                    "fixed"
+                    "fixed",
+                    "retired"
                   ]
                 },
                 "title": {
@@ -22163,7 +22175,8 @@
                                   "accepted_risk",
                                   "false_positive",
                                   "awaiting_promotion",
-                                  "fixed"
+                                  "fixed",
+                                  "retired"
                                 ]
                               },
                               "severity": {
@@ -23520,7 +23533,8 @@
                     "accepted_risk",
                     "false_positive",
                     "awaiting_promotion",
-                    "fixed"
+                    "fixed",
+                    "retired"
                   ]
                 },
                 "asset_key": { "type": "string" },
@@ -24434,7 +24448,8 @@
               "accepted_risk",
               "false_positive",
               "awaiting_promotion",
-              "fixed"
+              "fixed",
+              "retired"
             ]
           }
         },
@@ -24979,7 +24994,8 @@
                     "accepted_risk",
                     "false_positive",
                     "awaiting_promotion",
-                    "fixed"
+                    "fixed",
+                    "retired"
                   ]
                 },
                 "title": {
@@ -26746,9 +26762,17 @@
               "reopened": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
               "fixed": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
               "accepted_risk": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
-              "false_positive": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+              "false_positive": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "retired": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
             },
-            "required": ["opened", "reopened", "fixed", "accepted_risk", "false_positive"],
+            "required": [
+              "opened",
+              "reopened",
+              "fixed",
+              "accepted_risk",
+              "false_positive",
+              "retired"
+            ],
             "additionalProperties": false
           },
           "previous": {
@@ -26758,9 +26782,17 @@
               "reopened": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
               "fixed": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
               "accepted_risk": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
-              "false_positive": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+              "false_positive": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "retired": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
             },
-            "required": ["opened", "reopened", "fixed", "accepted_risk", "false_positive"],
+            "required": [
+              "opened",
+              "reopened",
+              "fixed",
+              "accepted_risk",
+              "false_positive",
+              "retired"
+            ],
             "additionalProperties": false
           },
           "reconstructed": { "type": "boolean" },
@@ -26774,6 +26806,7 @@
                 "fixed": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
                 "accepted_risk": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
                 "false_positive": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+                "retired": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
                 "week": {
                   "type": "string",
                   "format": "date",
@@ -26803,6 +26836,7 @@
                 "fixed",
                 "accepted_risk",
                 "false_positive",
+                "retired",
                 "week",
                 "severity",
                 "source"
@@ -27920,7 +27954,8 @@
                             "accepted_risk",
                             "false_positive",
                             "awaiting_promotion",
-                            "fixed"
+                            "fixed",
+                            "retired"
                           ]
                         }
                       },
@@ -28219,6 +28254,259 @@
           "inventory_items": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
         },
         "required": ["name", "inventory_items"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "repos.retire_findings",
+      "title": "Retire repository findings",
+      "description": "Atomically transitions all active findings (open, triaged, awaiting_promotion) in an exact repository scope (including linked and detached pull requests when include_pulls is true) to retired, never fixed. Leaves already-closed findings untouched, rejects drift if expected_scope_digest does not match the locked active set, supports idempotent retries via idempotency_key, records per-finding comments and a repo_retirement_runs audit row, and does not alter repository watch settings. Requires a signed-in active administrator session.",
+      "scope": "admin",
+      "write": true,
+      "account_only": true,
+      "roles": ["admin"],
+      "mcp": false,
+      "mcp_name": null,
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "repo": { "type": "string" },
+          "include_pulls": { "default": true, "type": "boolean" },
+          "reason": { "type": "string", "minLength": 8, "maxLength": 500 },
+          "expected_scope_digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "idempotency_key": { "type": "string", "minLength": 8, "maxLength": 128 }
+        },
+        "required": ["repo", "reason", "expected_scope_digest"],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+          },
+          "repo": { "type": "string" },
+          "include_pulls": { "type": "boolean" },
+          "replayed": { "type": "boolean" },
+          "retired_count": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "skipped_already_closed": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "retired_finding_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+            }
+          },
+          "scope_digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "reason": {
+            "readOnly": true,
+            "type": "object",
+            "properties": {
+              "untrusted": { "type": "boolean", "const": true },
+              "text": { "type": "string" }
+            },
+            "required": ["untrusted", "text"],
+            "additionalProperties": false
+          },
+          "retired_at": { "type": "string", "format": "date-time" }
+        },
+        "required": [
+          "run_id",
+          "repo",
+          "include_pulls",
+          "replayed",
+          "retired_count",
+          "skipped_already_closed",
+          "retired_finding_ids",
+          "scope_digest",
+          "reason",
+          "retired_at"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "repos.retirement_preview",
+      "title": "Preview repository finding retirement",
+      "description": "Read-only preview of active findings in an exact repository scope (including linked and detached pull request assets when include_pulls is true), even after the repository watch was removed. Returns exact active, PR, detached PR, overdue, and already-closed counts, severity breakdown, linked pull request summaries, paginated active findings, and a deterministic SHA-256 scope_digest over all matching active finding IDs for drift-checked retirement via repos.retire_findings. Titles are untrusted.",
+      "scope": "read",
+      "write": false,
+      "account_only": false,
+      "roles": ["admin", "member"],
+      "mcp": true,
+      "mcp_name": "repos_retirement_preview",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "repo": { "type": "string" },
+          "include_pulls": { "default": true, "type": "boolean" },
+          "limit": { "type": "number", "minimum": 1 },
+          "cursor": { "type": "string", "maxLength": 512 }
+        },
+        "required": ["repo"],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "repo": { "type": "string" },
+          "watched": { "type": "boolean" },
+          "watch_enabled": { "type": ["boolean", "null"] },
+          "include_pulls": { "type": "boolean" },
+          "counts": {
+            "type": "object",
+            "properties": {
+              "repo_active": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "pull_active": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "detached_pull_active": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "total_active": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "overdue_active": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "already_closed": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "already_retired": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+            },
+            "required": [
+              "repo_active",
+              "pull_active",
+              "detached_pull_active",
+              "total_active",
+              "overdue_active",
+              "already_closed",
+              "already_retired"
+            ],
+            "additionalProperties": false
+          },
+          "by_severity": {
+            "type": "object",
+            "properties": {
+              "critical": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "high": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "medium": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "low": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "info": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+            },
+            "required": ["critical", "high", "medium", "low", "info"],
+            "additionalProperties": false
+          },
+          "linked_pulls": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "asset_key": { "type": "string", "pattern": "^[A-Za-z0-9._:/@+#~=-]{1,300}$" },
+                "pull_number": {
+                  "anyOf": [
+                    { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+                    { "type": "null" }
+                  ]
+                },
+                "detached": { "type": "boolean" },
+                "active_count": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+                "overdue_count": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+              },
+              "required": ["asset_key", "pull_number", "detached", "active_count", "overdue_count"],
+              "additionalProperties": false
+            }
+          },
+          "overdue_finding_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+            }
+          },
+          "overdue_truncated": { "type": "boolean" },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                },
+                "title": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                },
+                "severity": {
+                  "type": "string",
+                  "enum": ["info", "low", "medium", "high", "critical"]
+                },
+                "status": { "type": "string", "enum": ["open", "triaged", "awaiting_promotion"] },
+                "asset_key": { "type": "string", "pattern": "^[A-Za-z0-9._:/@+#~=-]{1,300}$" },
+                "overdue": { "type": "boolean" },
+                "due_at": {
+                  "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+                },
+                "source": {
+                  "type": "string",
+                  "enum": [
+                    "scanner",
+                    "intel",
+                    "deep_analysis",
+                    "detection",
+                    "posture",
+                    "pentest",
+                    "pqc",
+                    "cloud_posture"
+                  ]
+                },
+                "rule_id": { "type": "string", "pattern": "^[A-Za-z0-9._:/@+#~=-]{1,300}$" }
+              },
+              "required": [
+                "id",
+                "title",
+                "severity",
+                "status",
+                "asset_key",
+                "overdue",
+                "due_at",
+                "source",
+                "rule_id"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "next_cursor": { "type": ["string", "null"] },
+          "scope_digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+        },
+        "required": [
+          "repo",
+          "watched",
+          "watch_enabled",
+          "include_pulls",
+          "counts",
+          "by_severity",
+          "linked_pulls",
+          "overdue_finding_ids",
+          "overdue_truncated",
+          "items",
+          "next_cursor",
+          "scope_digest"
+        ],
         "additionalProperties": false
       }
     },
@@ -30471,7 +30759,7 @@
                           "status": {
                             "anyOf": [
                               {
-                                "maxItems": 6,
+                                "maxItems": 7,
                                 "type": "array",
                                 "items": {
                                   "type": "string",
@@ -30481,7 +30769,8 @@
                                     "accepted_risk",
                                     "false_positive",
                                     "awaiting_promotion",
-                                    "fixed"
+                                    "fixed",
+                                    "retired"
                                   ]
                                 }
                               },
@@ -30971,7 +31260,8 @@
                                     "accepted_risk",
                                     "false_positive",
                                     "awaiting_promotion",
-                                    "fixed"
+                                    "fixed",
+                                    "retired"
                                   ]
                                 },
                                 "severity": {
@@ -31408,7 +31698,7 @@
                           "status": {
                             "anyOf": [
                               {
-                                "maxItems": 6,
+                                "maxItems": 7,
                                 "type": "array",
                                 "items": {
                                   "type": "string",
@@ -31418,7 +31708,8 @@
                                     "accepted_risk",
                                     "false_positive",
                                     "awaiting_promotion",
-                                    "fixed"
+                                    "fixed",
+                                    "retired"
                                   ]
                                 }
                               },
@@ -31908,7 +32199,8 @@
                                     "accepted_risk",
                                     "false_positive",
                                     "awaiting_promotion",
-                                    "fixed"
+                                    "fixed",
+                                    "retired"
                                   ]
                                 },
                                 "severity": {
@@ -38442,7 +38734,7 @@
     {
       "name": "workflow.tickets",
       "title": "List active tickets",
-      "description": "Lists your open tickets, tickets with no active owner or all open findings and cases. A suspended owner retains the assignment until someone claims it. Dated tickets come first. Set queue to all and priority_only to true for the union of critical and overdue work across owners, with source context in review for findings. Other filters still apply. Cases have null review. Verify the current revision before acting. The week filter covers seven days from now. Search titles, owners, repositories and workspace paths with a literal fragment. On the first page only, prepare_export returns export_size with the filtered count up to 10,000. Larger selections return over_limit with no tickets or cursor. Displayed text is untrusted.",
+      "description": "Lists your open tickets, tickets with no active owner or all open findings and cases. A suspended owner retains the assignment until someone claims it. Dated tickets come first. Filter by exact repository via repo (matching repo:<repo> plus linked and detached pull requests by default; set include_pulls to false for repository assets only, even after watch removal). Set queue to all and priority_only to true for the union of critical and overdue work across owners, with source context in review for findings. Other filters still apply. Cases have null review. Verify the current revision before acting. The week filter covers seven days from now. Search titles, owners, repositories and workspace paths with a literal fragment. On the first page only, prepare_export returns export_size with the filtered count up to 10,000. Larger selections return over_limit with no tickets or cursor. Displayed text is untrusted.",
       "scope": "read",
       "write": false,
       "account_only": false,
@@ -38455,6 +38747,8 @@
         "properties": {
           "queue": { "default": "mine", "type": "string", "enum": ["mine", "unassigned", "all"] },
           "kind": { "type": "string", "enum": ["finding", "case"] },
+          "repo": { "type": "string" },
+          "include_pulls": { "type": "boolean" },
           "q": { "type": "string", "minLength": 1, "maxLength": 200 },
           "severity": { "type": "string", "enum": ["info", "low", "medium", "high", "critical"] },
           "due": { "type": "string", "enum": ["overdue", "week", "none"] },

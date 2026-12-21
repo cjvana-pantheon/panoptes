@@ -26,6 +26,8 @@ import {
 import { applyRouting, routingTools } from './workflow-routing.js';
 import { endReviews, reviewTools } from './workflow-review.js';
 import { checkOwnerStatus } from './ticket-owner.js';
+import { repoScopeSql } from './repo-scope.js';
+import { repoNameSchema } from './repos.js';
 
 function account(actor: Actor): string {
   const id = actingAccountId(actor);
@@ -131,10 +133,12 @@ const listTickets = defineCapability({
   write: false,
   repeatableRead: true,
   description:
-    'Lists your open tickets, tickets with no active owner or all open findings and cases. A suspended owner retains the assignment until someone claims it. Dated tickets come first. Set queue to all and priority_only to true for the union of critical and overdue work across owners, with source context in review for findings. Other filters still apply. Cases have null review. Verify the current revision before acting. The week filter covers seven days from now. Search titles, owners, repositories and workspace paths with a literal fragment. On the first page only, prepare_export returns export_size with the filtered count up to 10,000. Larger selections return over_limit with no tickets or cursor. Displayed text is untrusted.',
+    'Lists your open tickets, tickets with no active owner or all open findings and cases. A suspended owner retains the assignment until someone claims it. Dated tickets come first. Filter by exact repository via repo (matching repo:<repo> plus linked and detached pull requests by default; set include_pulls to false for repository assets only, even after watch removal). Set queue to all and priority_only to true for the union of critical and overdue work across owners, with source context in review for findings. Other filters still apply. Cases have null review. Verify the current revision before acting. The week filter covers seven days from now. Search titles, owners, repositories and workspace paths with a literal fragment. On the first page only, prepare_export returns export_size with the filtered count up to 10,000. Larger selections return over_limit with no tickets or cursor. Displayed text is untrusted.',
   input: z.strictObject({
     queue: z.enum(['mine', 'unassigned', 'all']).default('mine'),
     kind: ref.shape.kind.optional(),
+    repo: repoNameSchema.optional(),
+    include_pulls: z.boolean().optional(),
     q: storedTextSchema(1, 200).optional(),
     severity: z.enum(SEVERITIES).optional(),
     due: z.enum(['overdue', 'week', 'none']).optional(),
@@ -155,13 +159,15 @@ const listTickets = defineCapability({
      from workflow_tickets t left join accounts a on a.id=t.owner_account_id and a.disabled_at is null
      ${includeReceipt || q.q ? ticketReceipt(db) : db``}
      ${
-       includeReceipt && q.priority_only
+       q.repo !== undefined || (includeReceipt && q.priority_only)
          ? db`left join findings f on t.kind='finding' and f.id=t.id
-       left join assets asset on asset.id=f.asset_id`
+       left join assets asset on asset.id=f.asset_id
+       ${q.repo !== undefined ? db`left join assets repo_parent on repo_parent.id=asset.parent_id and repo_parent.kind='repo'` : db``}`
          : db``
      }
      where t.active and
      ${q.queue === 'mine' ? db`a.id=${owner}` : q.queue === 'unassigned' ? db`a.id is null` : db`true`}
+     ${q.repo !== undefined ? db`and t.kind='finding' and ${repoScopeSql(db, q.repo, q.include_pulls ?? true, { asset: 'asset', parent: 'repo_parent' })}` : db``}
      ${q.q ? db`and strpos(lower(concat_ws(' ',t.title,a.display_name,receipt.repository,receipt.workspace)),lower(${q.q}))>0` : db``}
      ${q.priority_only ? db`and (t.severity='critical' or t.due_at<${at})` : db``}
      ${q.kind ? db`and t.kind=${q.kind}` : db``}

@@ -67,8 +67,9 @@ export function reportMarkdown(r: ReportInput): string {
     row.fixed,
     row.accepted_risk,
     row.false_positive,
+    row.retired,
   ];
-  const headers = ['Opened', 'Reopened', 'Fixed', 'Accepted', 'False positives'];
+  const headers = ['Opened', 'Reopened', 'Fixed', 'Accepted', 'False positives', 'Retired'];
   section(
     'Finding changes',
     'The previous period is the same length.' + (r.reconstructed ? ' ' + REPORT_HISTORY_NOTE : ''),

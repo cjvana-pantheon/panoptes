@@ -48,7 +48,7 @@ type Entry = PostureRecord['weekly'][number];
 type Risk = Omit<PostureRecord['risks'][number], 'title'> & { title: string };
 
 function empty(): Totals {
-  return { opened: 0, reopened: 0, fixed: 0, accepted_risk: 0, false_positive: 0 };
+  return { opened: 0, reopened: 0, fixed: 0, accepted_risk: 0, false_positive: 0, retired: 0 };
 }
 
 async function changes(ctx: HandlerCtx, previousSince: Date, since: Date, until: Date) {
@@ -59,7 +59,8 @@ async function changes(ctx: HandlerCtx, previousSince: Date, since: Date, until:
       count(*) filter (where transition = 'reopened')::int as reopened,
       count(*) filter (where transition = 'fixed')::int as fixed,
       count(*) filter (where transition = 'accepted_risk')::int as accepted_risk,
-      count(*) filter (where transition = 'false_positive')::int as false_positive
+      count(*) filter (where transition = 'false_positive')::int as false_positive,
+      count(*) filter (where transition = 'retired')::int as retired
     from report_finding_history where at >= ${previousSince} and at <= ${until}
     group by 1, 2, 3, 4 order by 1 desc, 2, 3`;
   const total = empty();

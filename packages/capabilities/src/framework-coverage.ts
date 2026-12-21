@@ -209,6 +209,9 @@ export const controlsFrameworkCoverage = defineCapability({
                 matchesPrefix(group.rule_id, rule.rule_prefix)
             );
             if (!hit) continue;
+            if (group.status === 'retired') {
+              continue;
+            }
             matchedAnyHistory = true;
             if (group.status === 'accepted_risk') {
               acceptedCount += group.n;

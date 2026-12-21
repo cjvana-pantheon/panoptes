@@ -2,6 +2,7 @@ import { FINDING_SOURCES, FINDING_STATUSES, SEVERITIES } from '@panoptes/core';
 import type { TransactionSql } from '@panoptes/db';
 import { z } from 'zod';
 import { identifierSchema, storedTextSchema } from './define.js';
+import { repoScopeSql } from './repo-scope.js';
 
 const level = z.enum(SEVERITIES);
 const status = z.enum(FINDING_STATUSES);
@@ -11,13 +12,14 @@ export const groupFilter = z.strictObject({
   severity: z.union([level, z.array(level).min(1).max(5)]).optional(),
   asset_key: identifierSchema.optional(),
   repo: identifierSchema.max(295).optional(),
+  include_pulls: z.boolean().optional(),
   workspace: storedTextSchema(1, 300).optional(),
   q: storedTextSchema(1, 200).optional(),
   overdue: z.boolean().optional(),
 });
 export const searchFilter = groupFilter.extend({
   group: groupingKey.optional(),
-  status: z.union([status, z.array(status).min(1).max(6)]).optional(),
+  status: z.union([status, z.array(status).min(1).max(FINDING_STATUSES.length)]).optional(),
 });
 export function groupExpression(db: TransactionSql) {
   return db`md5(jsonb_build_array(f.asset_id,f.source,f.rule_id)::text)`;
@@ -54,7 +56,7 @@ export function members(
    ${levels ? db`and f.severity=any(${levels}::text[])` : db``}
    ${states ? db`and f.status=any(${states}::text[])` : db``}
    ${q.asset_key ? db`and a.key=${q.asset_key}` : db``}
-   ${q.repo ? db`and coalesce(parent.key,a.key)=${'repo:' + q.repo}` : db``}
+   ${q.repo ? db`and ${repoScopeSql(db, q.repo, q.include_pulls ?? true)}` : db``}
    ${
      q.workspace
        ? db`and exists (select 1 from intake_entries ie join intake_reports ir on ir.id=ie.report_id

@@ -33,7 +33,7 @@ Always request and use the narrowest expiring token that covers the assigned tas
 | Evaluate a release candidate                                            | **Check releases** (purpose-limited)      | REST `releases.evaluate` pinned to one exact source; cannot read history; zero MCP tools.                             |
 | Forward OpenTelemetry activity                                          | **OpenTelemetry logs**                    | `POST /v1/logs` for one `service.name` only; zero capability or MCP access.                                           |
 
-Custom tokens can NEVER grant `admin`, and operations marked `account_only: true` or `mcp: false` (such as `models.key_set`, `models.settings_set`, `repos.add`, `repos.remove`, `scans.launch`, `domains.add`, `graph.mark_target`, `dspm.classify`, `hosted.baseline_set`, `controls.mapping_set`, exception approvals, and manual response approvals) remain exclusively human-signed-in actions.
+Custom tokens can NEVER grant `admin`, and operations marked `account_only: true` or `mcp: false` (such as `models.key_set`, `models.settings_set`, `repos.add`, `repos.remove`, `repos.retire_findings`, `scans.launch`, `domains.add`, `graph.mark_target`, `dspm.classify`, `hosted.baseline_set`, `controls.mapping_set`, exception approvals, and manual response approvals) remain exclusively human-signed-in actions. Read-only `repos_retirement_preview` is available over MCP with `read` scope so agents can inspect repository retirement scope and `scope_digest` before handing execution to a signed-in administrator.
 
 ## Operating over Streamable HTTP MCP (`/mcp`)
 

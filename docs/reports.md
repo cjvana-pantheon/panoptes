@@ -53,7 +53,7 @@ Both report operations require the `read` scope.
 
 ## Interpret the counts
 
-- **Finding changes** counts openings, reopenings, fixes, accepted risks and false positives at the time each occurred. A finding can contribute more than one change. Weekly rows group changes by severity and source starting Monday UTC. The first and last weeks can be partial.
+- **Finding changes** counts openings, reopenings, fixes, accepted risks, false positives and retired repository findings at the time each occurred. Retired findings are tracked separately and never count as code fixes. A finding can contribute more than one change. Weekly rows group changes by severity and source starting Monday UTC. The first and last weeks can be partial.
 - **Time to fix** measures each recorded fix from the initial observation. The on-time percentage uses only fixes with a known deadline. Changing the policy later leaves past deadlines intact. Where older findings predate tracking, the report identifies reconstructed openings and dated resolutions. Earlier reopenings and unknown deadlines remain unmeasured.
 - **Open work** reflects current findings and cases across every period. The risk and overdue lists show up to eight findings each. The decisions list gives up to eight recent acceptances, including the reason recorded at the time. Titles reflect the current finding.
 - **Cases and operator handoffs** counts case openings and recorded closure dates in the period. Handoff counts reflect outcomes operators recorded in the desk. Proposals and approvals alone are excluded. See [Manual incident response](responses.md).

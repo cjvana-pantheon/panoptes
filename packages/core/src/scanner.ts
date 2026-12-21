@@ -252,6 +252,31 @@ export function scanEngineRunFromRow(this: void, input: unknown): ScanEngineRun 
   };
 }
 
+export const repoRetirementRunRow = z.object({
+  id: z.guid(),
+  repo_name: z.string().refine(isRepoName),
+  include_pulls: z.boolean(),
+  idempotency_key: z.string().nullable(),
+  scope_digest: z.string().regex(/^[0-9a-f]{64}$/),
+  reason: z.string(),
+  actor_account_id: z.guid(),
+  retired_count: z.int().min(0),
+  skipped_already_closed: z.int().min(0),
+  retired_finding_ids: z.array(z.guid()),
+  created_at: z.date(),
+});
+export const repoRetirementRunSchema = repoRetirementRunRow.extend({
+  reason: untrustedTextSchema,
+});
+export type RepoRetirementRun = z.output<typeof repoRetirementRunSchema>;
+export function repoRetirementRunFromRow(this: void, input: unknown): RepoRetirementRun {
+  const row = repoRetirementRunRow.parse(input);
+  return {
+    ...row,
+    reason: untrusted(row.reason),
+  };
+}
+
 export const scannerRecords = {
   repos: {
     row: repoRow,
@@ -277,5 +302,11 @@ export const scannerRecords = {
     schema: scanEngineRunSchema,
     untrusted: ['failure_reason'],
     fromRow: scanEngineRunFromRow,
+  },
+  repo_retirement_runs: {
+    row: repoRetirementRunRow,
+    schema: repoRetirementRunSchema,
+    untrusted: ['reason'],
+    fromRow: repoRetirementRunFromRow,
   },
 } as const;
