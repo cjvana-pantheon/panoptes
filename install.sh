@@ -25,6 +25,13 @@ OPT_NON_INTERACTIVE=0
 OPT_YES=0
 OPT_DRY_RUN=0
 OPT_DEMO=0
+OPT_DOCTOR=0
+OPT_JSON=0
+OPT_STRICT=0
+OPT_NO_HEALTH=0
+OPT_ENV_FILE=""
+OPT_BACKUP_DIR=""
+OPT_HEALTH_URL=""
 OPT_MODE=""
 OPT_DIR="${PANOPTES_INSTALL_DIR:-${HOME}/.local/share/panoptes}"
 OPT_CHANNEL="${PANOPTES_CHANNEL:-latest}"
@@ -55,12 +62,33 @@ OPT_TRUSTED_PROXY_GROUPS_HEADER=""
 OPT_CF_TEAM=""
 OPT_CF_AUD=""
 OPT_CF_EMAILS=""
+OPT_OIDC_PRESET=""
 OPT_OIDC_ISSUER=""
 OPT_OIDC_CLIENT_ID=""
 OPT_OIDC_SECRET_FILE=""
 OPT_OIDC_ALLOWED_DOMAINS=""
 OPT_OIDC_ALLOWED_EMAILS=""
+OPT_OIDC_ADMIN_GROUPS=""
+OPT_OIDC_SCOPES=""
 OPT_OIDC_LABEL=""
+OPT_BOOTSTRAP_ADMIN=0
+OPT_ADMIN_EMAIL=""
+OPT_ADMIN_NAME=""
+OPT_ADMIN_PASSWORD_FILE=""
+OPT_K8S_NAMESPACE=""
+OPT_K8S_RELEASE=""
+OPT_K8S_DB_MODE=""
+OPT_K8S_CNPG_CLUSTER=""
+OPT_K8S_CNPG_NAMESPACE=""
+OPT_K8S_DB_HOST=""
+OPT_K8S_DB_CIDR=""
+OPT_K8S_INGRESS_CLASS=""
+OPT_K8S_INGRESS_NS=""
+OPT_K8S_EXTERNAL_TLS=""
+OPT_K8S_EGRESS_CIDRS=""
+OPT_K8S_IPV6_EGRESS=""
+OPT_K8S_STORAGE_SIZE=""
+OPT_K8S_VALUES_OUT=""
 OPT_GATEWAY_JWT_PROVIDER=""
 OPT_GATEWAY_JWT_HEADER=""
 OPT_GATEWAY_JWT_JWKS_URL=""
@@ -114,7 +142,14 @@ Usage: install.sh [options]
 Options:
   --non-interactive          Run without interactive prompts
   --yes, -y                  Accept defaults (implies --non-interactive)
-  --mode <runtime>           docker | podman | nerdctl | bare-metal
+  --doctor                   Run operator diagnostic checks (scripts/doctor.mjs)
+  --json                     Emit JSON output (for --doctor or wizard summary)
+  --strict                   With --doctor, exit 1 on any WARN as well as FAIL
+  --no-health                With --doctor, skip local /healthz probe
+  --env-file <path>          With --doctor, override .env path
+  --backup-dir <path>        With --doctor, override backup directory
+  --health-url <url>         With --doctor, override /healthz URL
+  --mode <runtime>           docker | podman | nerdctl | bare-metal | kubernetes
   --dir <path>               Target directory (default: ~/.local/share/panoptes)
   --channel <tag>            Image channel: latest | main | nightly | vX.Y.Z
   --ref <git-ref>            Git ref for fetching runtime bundle (default: main)
@@ -146,12 +181,15 @@ Options:
   --cf-team <domain>         Cloudflare Access team domain or issuer URL
   --cf-aud <hex64>           Cloudflare Access 64-hex application AUD tag
   --cf-emails <emails>       Comma-separated approved Cloudflare Access emails
+  --oidc-preset <name>       OIDC preset: authentik | authelia | keycloak | okta | google | entra | generic
   --oidc-issuer <url>        OIDC HTTPS issuer URL (origin or IdP path)
   --oidc-client-id <id>      OIDC client ID
   --oidc-secret-file <path>  Host file containing OIDC client secret
   --oidc-allowed-domains <d> Comma-separated allowed email domains for OIDC
   --oidc-allowed-emails <e>  Comma-separated allowed email addresses for OIDC
-  --oidc-label <label>       Optional OIDC button label (default: SSO)
+  --oidc-admin-groups <g>    Optional comma-separated OIDC groups for admin role
+  --oidc-scopes <scopes>     Optional space-separated OIDC scopes (must include openid)
+  --oidc-label <label>       Optional OIDC button label (default: preset name or SSO)
   --gateway-jwt-provider <p> pomerium | google-iap | aws-alb | custom-jwt
   --gateway-jwt-header <h>   Explicit JWT header name (for custom-jwt)
   --gateway-jwt-jwks-url <u> HTTPS JWKS URL
@@ -172,6 +210,26 @@ Options:
   --no-daily-backup          Disable daily local backup timer
   --mcp-config               Generate redacted mcp-quickstart.json
   --no-mcp-config            Skip mcp-quickstart.json generation
+  --bootstrap-admin          Bootstrap local admin safely via --password-stdin
+  --admin-email <email>      Initial local admin email (for --bootstrap-admin)
+  --admin-name <name>        Initial local admin display name
+  --admin-password-file <p>  File containing admin password (piped to stdin, never argv)
+  --k8s-namespace <ns>       Kubernetes namespace (for --mode kubernetes)
+  --k8s-release <name>       Helm release name (for --mode kubernetes)
+  --k8s-db-mode <mode>       Kubernetes DB: bundled | cnpg | external
+  --k8s-cnpg-cluster <name>  CloudNativePG cluster name
+  --k8s-cnpg-namespace <ns>  CloudNativePG namespace
+  --k8s-db-host <host>       External PostgreSQL hostname
+  --k8s-db-cidr <cidrs>      External PostgreSQL NetworkPolicy CIDRs
+  --k8s-ingress-class <cls>  Kubernetes Ingress className
+  --k8s-ingress-ns <ns>      Ingress controller namespace selector
+  --k8s-external-tls         External proxy terminates TLS (ingress.tls: [])
+  --no-k8s-external-tls      Cluster-managed TLS secret on Ingress
+  --k8s-egress-cidrs <cidrs> Pin networkPolicy.externalHttpsEgressCidrs
+  --k8s-ipv6-egress          Emit IPv6 egress NetworkPolicy rules
+  --no-k8s-ipv6-egress       Disable IPv6 egress NetworkPolicy rules
+  --k8s-storage-size <size>  Bundled Postgres PVC size (default: 20Gi)
+  --k8s-values-out <path>    Output path for panoptes-values.yaml
   --help, -h                 Show this help text
 EOF
 }
@@ -215,6 +273,177 @@ parse_args() {
         ;;
       --demo)
         OPT_DEMO=1
+        ;;
+      --doctor)
+        OPT_DOCTOR=1
+        ;;
+      --json)
+        OPT_JSON=1
+        ;;
+      --strict)
+        OPT_STRICT=1
+        ;;
+      --no-health)
+        OPT_NO_HEALTH=1
+        ;;
+      --env-file)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --env-file."; exit 2; }
+        OPT_ENV_FILE="$1"
+        ;;
+      --env-file=*)
+        OPT_ENV_FILE="${1#*=}"
+        ;;
+      --backup-dir)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --backup-dir."; exit 2; }
+        OPT_BACKUP_DIR="$1"
+        ;;
+      --backup-dir=*)
+        OPT_BACKUP_DIR="${1#*=}"
+        ;;
+      --health-url)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --health-url."; exit 2; }
+        OPT_HEALTH_URL="$1"
+        ;;
+      --health-url=*)
+        OPT_HEALTH_URL="${1#*=}"
+        ;;
+      --bootstrap-admin)
+        OPT_BOOTSTRAP_ADMIN=1
+        ;;
+      --admin-email)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --admin-email."; exit 2; }
+        OPT_ADMIN_EMAIL="$1"
+        ;;
+      --admin-email=*)
+        OPT_ADMIN_EMAIL="${1#*=}"
+        ;;
+      --admin-name)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --admin-name."; exit 2; }
+        OPT_ADMIN_NAME="$1"
+        ;;
+      --admin-name=*)
+        OPT_ADMIN_NAME="${1#*=}"
+        ;;
+      --admin-password-file)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --admin-password-file."; exit 2; }
+        OPT_ADMIN_PASSWORD_FILE="$1"
+        ;;
+      --admin-password-file=*)
+        OPT_ADMIN_PASSWORD_FILE="${1#*=}"
+        ;;
+      --k8s-namespace)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --k8s-namespace."; exit 2; }
+        OPT_K8S_NAMESPACE="$1"
+        ;;
+      --k8s-namespace=*)
+        OPT_K8S_NAMESPACE="${1#*=}"
+        ;;
+      --k8s-release)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --k8s-release."; exit 2; }
+        OPT_K8S_RELEASE="$1"
+        ;;
+      --k8s-release=*)
+        OPT_K8S_RELEASE="${1#*=}"
+        ;;
+      --k8s-db-mode)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --k8s-db-mode."; exit 2; }
+        OPT_K8S_DB_MODE="$1"
+        ;;
+      --k8s-db-mode=*)
+        OPT_K8S_DB_MODE="${1#*=}"
+        ;;
+      --k8s-cnpg-cluster)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --k8s-cnpg-cluster."; exit 2; }
+        OPT_K8S_CNPG_CLUSTER="$1"
+        ;;
+      --k8s-cnpg-cluster=*)
+        OPT_K8S_CNPG_CLUSTER="${1#*=}"
+        ;;
+      --k8s-cnpg-namespace)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --k8s-cnpg-namespace."; exit 2; }
+        OPT_K8S_CNPG_NAMESPACE="$1"
+        ;;
+      --k8s-cnpg-namespace=*)
+        OPT_K8S_CNPG_NAMESPACE="${1#*=}"
+        ;;
+      --k8s-db-host)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --k8s-db-host."; exit 2; }
+        OPT_K8S_DB_HOST="$1"
+        ;;
+      --k8s-db-host=*)
+        OPT_K8S_DB_HOST="${1#*=}"
+        ;;
+      --k8s-db-cidr)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --k8s-db-cidr."; exit 2; }
+        OPT_K8S_DB_CIDR="$1"
+        ;;
+      --k8s-db-cidr=*)
+        OPT_K8S_DB_CIDR="${1#*=}"
+        ;;
+      --k8s-ingress-class)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --k8s-ingress-class."; exit 2; }
+        OPT_K8S_INGRESS_CLASS="$1"
+        ;;
+      --k8s-ingress-class=*)
+        OPT_K8S_INGRESS_CLASS="${1#*=}"
+        ;;
+      --k8s-ingress-ns)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --k8s-ingress-ns."; exit 2; }
+        OPT_K8S_INGRESS_NS="$1"
+        ;;
+      --k8s-ingress-ns=*)
+        OPT_K8S_INGRESS_NS="${1#*=}"
+        ;;
+      --k8s-external-tls)
+        OPT_K8S_EXTERNAL_TLS="yes"
+        ;;
+      --no-k8s-external-tls)
+        OPT_K8S_EXTERNAL_TLS="no"
+        ;;
+      --k8s-egress-cidrs)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --k8s-egress-cidrs."; exit 2; }
+        OPT_K8S_EGRESS_CIDRS="$1"
+        ;;
+      --k8s-egress-cidrs=*)
+        OPT_K8S_EGRESS_CIDRS="${1#*=}"
+        ;;
+      --k8s-ipv6-egress)
+        OPT_K8S_IPV6_EGRESS="yes"
+        ;;
+      --no-k8s-ipv6-egress)
+        OPT_K8S_IPV6_EGRESS="no"
+        ;;
+      --k8s-storage-size)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --k8s-storage-size."; exit 2; }
+        OPT_K8S_STORAGE_SIZE="$1"
+        ;;
+      --k8s-storage-size=*)
+        OPT_K8S_STORAGE_SIZE="${1#*=}"
+        ;;
+      --k8s-values-out)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --k8s-values-out."; exit 2; }
+        OPT_K8S_VALUES_OUT="$1"
+        ;;
+      --k8s-values-out=*)
+        OPT_K8S_VALUES_OUT="${1#*=}"
         ;;
       --enable-scanner|--scanner)
         OPT_ENABLE_SCANNER=1
@@ -473,6 +702,14 @@ parse_args() {
       --cf-emails=*)
         OPT_CF_EMAILS="${1#*=}"
         ;;
+      --oidc-preset)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --oidc-preset."; exit 2; }
+        OPT_OIDC_PRESET="$1"
+        ;;
+      --oidc-preset=*)
+        OPT_OIDC_PRESET="${1#*=}"
+        ;;
       --oidc-issuer)
         shift
         [ "$#" -gt 0 ] || { log_err "Missing value for --oidc-issuer."; exit 2; }
@@ -512,6 +749,22 @@ parse_args() {
         ;;
       --oidc-allowed-emails=*)
         OPT_OIDC_ALLOWED_EMAILS="${1#*=}"
+        ;;
+      --oidc-admin-groups)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --oidc-admin-groups."; exit 2; }
+        OPT_OIDC_ADMIN_GROUPS="$1"
+        ;;
+      --oidc-admin-groups=*)
+        OPT_OIDC_ADMIN_GROUPS="${1#*=}"
+        ;;
+      --oidc-scopes)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --oidc-scopes."; exit 2; }
+        OPT_OIDC_SCOPES="$1"
+        ;;
+      --oidc-scopes=*)
+        OPT_OIDC_SCOPES="${1#*=}"
         ;;
       --oidc-label)
         shift
@@ -643,9 +896,9 @@ parse_args() {
 
   if [ -n "$OPT_MODE" ]; then
     case "$OPT_MODE" in
-      docker|podman|nerdctl|bare-metal) ;;
+      docker|podman|nerdctl|bare-metal|kubernetes) ;;
       *)
-        log_err "Unsupported --mode: $OPT_MODE (choose docker, podman, nerdctl, or bare-metal)."
+        log_err "Unsupported --mode: $OPT_MODE (choose docker, podman, nerdctl, bare-metal, or kubernetes)."
         exit 2
         ;;
     esac
@@ -801,7 +1054,7 @@ detect_runtime() {
         fi
         ;;
       nerdctl) DETECTED_COMPOSE_KIND="nerdctl-compose-plugin" ;;
-      bare-metal) DETECTED_COMPOSE_KIND="none" ;;
+      bare-metal|kubernetes) DETECTED_COMPOSE_KIND="none" ;;
     esac
     return 0
   fi
@@ -897,6 +1150,7 @@ stage_runtime_bundle() {
     compose.access.yaml \
     scripts/entrypoint.mjs \
     scripts/install-wizard.mjs \
+    scripts/doctor.mjs \
     scripts/autoupdate.mjs \
     scripts/backup.mjs \
     scripts/restore.mjs \
@@ -1132,6 +1386,32 @@ host_compose_finish() {
   )
 }
 
+run_doctor_on_host() {
+  if [ "$HOST_NODE_OK" -eq 0 ]; then
+    log_err "Operator doctor (--doctor) requires Node.js 24 or later."
+    exit 1
+  fi
+  DOCTOR_SCRIPT=""
+  if [ -f "${OPT_DIR}/scripts/doctor.mjs" ]; then
+    DOCTOR_SCRIPT="${OPT_DIR}/scripts/doctor.mjs"
+  elif [ -n "$LOCAL_REPO_DIR" ] && [ -f "${LOCAL_REPO_DIR}/scripts/doctor.mjs" ]; then
+    DOCTOR_SCRIPT="${LOCAL_REPO_DIR}/scripts/doctor.mjs"
+  else
+    mkdir -p "${OPT_DIR}/scripts"
+    stage_one_file "scripts/entrypoint.mjs"
+    stage_one_file "scripts/doctor.mjs"
+    DOCTOR_SCRIPT="${OPT_DIR}/scripts/doctor.mjs"
+  fi
+  set -- "$DOCTOR_SCRIPT" --dir "$OPT_DIR"
+  [ "$OPT_JSON" -eq 1 ] && set -- "$@" --json
+  [ "$OPT_STRICT" -eq 1 ] && set -- "$@" --strict
+  [ "$OPT_NO_HEALTH" -eq 1 ] && set -- "$@" --no-health
+  [ -n "$OPT_ENV_FILE" ] && set -- "$@" --env-file "$OPT_ENV_FILE"
+  [ -n "$OPT_BACKUP_DIR" ] && set -- "$@" --backup-dir "$OPT_BACKUP_DIR"
+  [ -n "$OPT_HEALTH_URL" ] && set -- "$@" --health-url "$OPT_HEALTH_URL"
+  node "$@"
+}
+
 run_node_wizard_on_host() {
   WIZARD_PATH="${OPT_DIR}/scripts/install-wizard.mjs"
   set -- "$WIZARD_PATH" --dir "$OPT_DIR" --mode "$DETECTED_MODE" --channel "$OPT_CHANNEL"
@@ -1139,6 +1419,7 @@ run_node_wizard_on_host() {
   [ "$OPT_YES" -eq 1 ] && set -- "$@" --yes
   [ "$OPT_DRY_RUN" -eq 1 ] && set -- "$@" --dry-run
   [ "$OPT_DEMO" -eq 1 ] && set -- "$@" --demo
+  [ "$OPT_JSON" -eq 1 ] && set -- "$@" --json
   [ "$OPT_ENABLE_SCANNER" -eq 1 ] && set -- "$@" --enable-scanner
   [ "$OPT_NUCLEI_PASSIVE" -eq 1 ] && set -- "$@" --enable-nuclei-passive
   [ -n "$OPT_NUCLEI_HOSTS" ] && set -- "$@" --nuclei-hosts "$OPT_NUCLEI_HOSTS"
@@ -1165,12 +1446,35 @@ run_node_wizard_on_host() {
   [ -n "$OPT_CF_TEAM" ] && set -- "$@" --cf-team "$OPT_CF_TEAM"
   [ -n "$OPT_CF_AUD" ] && set -- "$@" --cf-aud "$OPT_CF_AUD"
   [ -n "$OPT_CF_EMAILS" ] && set -- "$@" --cf-emails "$OPT_CF_EMAILS"
+  [ -n "$OPT_OIDC_PRESET" ] && set -- "$@" --oidc-preset "$OPT_OIDC_PRESET"
   [ -n "$OPT_OIDC_ISSUER" ] && set -- "$@" --oidc-issuer "$OPT_OIDC_ISSUER"
   [ -n "$OPT_OIDC_CLIENT_ID" ] && set -- "$@" --oidc-client-id "$OPT_OIDC_CLIENT_ID"
   [ -n "$OPT_OIDC_SECRET_FILE" ] && set -- "$@" --oidc-secret-file "$OPT_OIDC_SECRET_FILE"
   [ -n "$OPT_OIDC_ALLOWED_DOMAINS" ] && set -- "$@" --oidc-allowed-domains "$OPT_OIDC_ALLOWED_DOMAINS"
   [ -n "$OPT_OIDC_ALLOWED_EMAILS" ] && set -- "$@" --oidc-allowed-emails "$OPT_OIDC_ALLOWED_EMAILS"
+  [ -n "$OPT_OIDC_ADMIN_GROUPS" ] && set -- "$@" --oidc-admin-groups "$OPT_OIDC_ADMIN_GROUPS"
+  [ -n "$OPT_OIDC_SCOPES" ] && set -- "$@" --oidc-scopes "$OPT_OIDC_SCOPES"
   [ -n "$OPT_OIDC_LABEL" ] && set -- "$@" --oidc-label "$OPT_OIDC_LABEL"
+  [ "$OPT_BOOTSTRAP_ADMIN" -eq 1 ] && set -- "$@" --bootstrap-admin
+  [ -n "$OPT_ADMIN_EMAIL" ] && set -- "$@" --admin-email "$OPT_ADMIN_EMAIL"
+  [ -n "$OPT_ADMIN_NAME" ] && set -- "$@" --admin-name "$OPT_ADMIN_NAME"
+  [ -n "$OPT_ADMIN_PASSWORD_FILE" ] && set -- "$@" --admin-password-file "$OPT_ADMIN_PASSWORD_FILE"
+  [ -n "$OPT_K8S_NAMESPACE" ] && set -- "$@" --k8s-namespace "$OPT_K8S_NAMESPACE"
+  [ -n "$OPT_K8S_RELEASE" ] && set -- "$@" --k8s-release "$OPT_K8S_RELEASE"
+  [ -n "$OPT_K8S_DB_MODE" ] && set -- "$@" --k8s-db-mode "$OPT_K8S_DB_MODE"
+  [ -n "$OPT_K8S_CNPG_CLUSTER" ] && set -- "$@" --k8s-cnpg-cluster "$OPT_K8S_CNPG_CLUSTER"
+  [ -n "$OPT_K8S_CNPG_NAMESPACE" ] && set -- "$@" --k8s-cnpg-namespace "$OPT_K8S_CNPG_NAMESPACE"
+  [ -n "$OPT_K8S_DB_HOST" ] && set -- "$@" --k8s-db-host "$OPT_K8S_DB_HOST"
+  [ -n "$OPT_K8S_DB_CIDR" ] && set -- "$@" --k8s-db-cidr "$OPT_K8S_DB_CIDR"
+  [ -n "$OPT_K8S_INGRESS_CLASS" ] && set -- "$@" --k8s-ingress-class "$OPT_K8S_INGRESS_CLASS"
+  [ -n "$OPT_K8S_INGRESS_NS" ] && set -- "$@" --k8s-ingress-ns "$OPT_K8S_INGRESS_NS"
+  [ "$OPT_K8S_EXTERNAL_TLS" = "yes" ] && set -- "$@" --k8s-external-tls
+  [ "$OPT_K8S_EXTERNAL_TLS" = "no" ] && set -- "$@" --no-k8s-external-tls
+  [ -n "$OPT_K8S_EGRESS_CIDRS" ] && set -- "$@" --k8s-egress-cidrs "$OPT_K8S_EGRESS_CIDRS"
+  [ "$OPT_K8S_IPV6_EGRESS" = "yes" ] && set -- "$@" --k8s-ipv6-egress
+  [ "$OPT_K8S_IPV6_EGRESS" = "no" ] && set -- "$@" --no-k8s-ipv6-egress
+  [ -n "$OPT_K8S_STORAGE_SIZE" ] && set -- "$@" --k8s-storage-size "$OPT_K8S_STORAGE_SIZE"
+  [ -n "$OPT_K8S_VALUES_OUT" ] && set -- "$@" --k8s-values-out "$OPT_K8S_VALUES_OUT"
   [ -n "$OPT_GATEWAY_JWT_PROVIDER" ] && set -- "$@" --gateway-jwt-provider "$OPT_GATEWAY_JWT_PROVIDER"
   [ -n "$OPT_GATEWAY_JWT_HEADER" ] && set -- "$@" --gateway-jwt-header "$OPT_GATEWAY_JWT_HEADER"
   [ -n "$OPT_GATEWAY_JWT_JWKS_URL" ] && set -- "$@" --gateway-jwt-jwks-url "$OPT_GATEWAY_JWT_JWKS_URL"
@@ -1263,11 +1567,14 @@ run_container_node_wizard() {
   [ -n "$OPT_CF_TEAM" ] && set -- "$@" --cf-team "$OPT_CF_TEAM"
   [ -n "$OPT_CF_AUD" ] && set -- "$@" --cf-aud "$OPT_CF_AUD"
   [ -n "$OPT_CF_EMAILS" ] && set -- "$@" --cf-emails "$OPT_CF_EMAILS"
+  [ -n "$OPT_OIDC_PRESET" ] && set -- "$@" --oidc-preset "$OPT_OIDC_PRESET"
   [ -n "$OPT_OIDC_ISSUER" ] && set -- "$@" --oidc-issuer "$OPT_OIDC_ISSUER"
   [ -n "$OPT_OIDC_CLIENT_ID" ] && set -- "$@" --oidc-client-id "$OPT_OIDC_CLIENT_ID"
   [ -n "$CTR_OIDC_SECRET_ARG" ] && set -- "$@" --oidc-secret-file "$CTR_OIDC_SECRET_ARG"
   [ -n "$OPT_OIDC_ALLOWED_DOMAINS" ] && set -- "$@" --oidc-allowed-domains "$OPT_OIDC_ALLOWED_DOMAINS"
   [ -n "$OPT_OIDC_ALLOWED_EMAILS" ] && set -- "$@" --oidc-allowed-emails "$OPT_OIDC_ALLOWED_EMAILS"
+  [ -n "$OPT_OIDC_ADMIN_GROUPS" ] && set -- "$@" --oidc-admin-groups "$OPT_OIDC_ADMIN_GROUPS"
+  [ -n "$OPT_OIDC_SCOPES" ] && set -- "$@" --oidc-scopes "$OPT_OIDC_SCOPES"
   [ -n "$OPT_OIDC_LABEL" ] && set -- "$@" --oidc-label "$OPT_OIDC_LABEL"
   [ -n "$OPT_GATEWAY_JWT_PROVIDER" ] && set -- "$@" --gateway-jwt-provider "$OPT_GATEWAY_JWT_PROVIDER"
   [ -n "$OPT_GATEWAY_JWT_HEADER" ] && set -- "$@" --gateway-jwt-header "$OPT_GATEWAY_JWT_HEADER"
@@ -1312,7 +1619,26 @@ main() {
   check_tty
   detect_local_repo
   check_host_node24
+
+  if [ "$OPT_DOCTOR" -eq 1 ]; then
+    run_doctor_on_host
+    exit $?
+  fi
+
   detect_runtime
+
+  if [ "$DETECTED_MODE" = "kubernetes" ]; then
+    if [ "$HOST_NODE_OK" -eq 0 ]; then
+      log_err "Kubernetes Helm generator (--mode kubernetes) requires Node.js 24 or later."
+      exit 1
+    fi
+    mkdir -p "$OPT_DIR" "${OPT_DIR}/scripts"
+    chmod 0700 "$OPT_DIR"
+    stage_one_file "scripts/entrypoint.mjs"
+    stage_one_file "scripts/install-wizard.mjs"
+    run_node_wizard_on_host
+    exit 0
+  fi
 
   log_info "Panoptes Installer"
   log_info "Detected runtime: ${DETECTED_MODE}"

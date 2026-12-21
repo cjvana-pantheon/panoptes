@@ -2,6 +2,7 @@
 // Zero external dependencies; uses Node.js 24 built-ins only.
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
+import { lookup as dnsLookup } from 'node:dns/promises';
 import { createReadStream } from 'node:fs';
 import {
   chmod,
@@ -12,9 +13,11 @@ import {
   readFile,
   rename,
   stat,
+  statfs,
   unlink,
   writeFile,
 } from 'node:fs/promises';
+import { isIP } from 'node:net';
 import { hostname } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -26,6 +29,8 @@ export const DEFAULT_SCANNER_IMAGE = 'ghcr.io/eventools-io/panoptes/scanner';
 export const DEFAULT_CHANNEL = 'latest';
 export const DEFAULT_HEALTH_TIMEOUT_SEC = 90;
 export const DEFAULT_RETAIN_BACKUPS = 5;
+export const DEFAULT_MIN_DISK_FREE_MB = 1024;
+export const DEFAULT_MIN_DISK_FREE_PCT = 5;
 export const BACKUP_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 export const OVERRIDE_FILENAME = 'compose.autoupdate.override.yaml';
 export const ROLLBACK_STATE_FILENAME = 'rollback-state.json';
@@ -73,6 +78,356 @@ export function isProtectedConfigFile(filePath) {
   return PROTECTED_HOST_FILES.has(basename(filePath));
 }
 
+export function sanitizeAutoupdateText(input) {
+  let text = String(input ?? '');
+  text = text.replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s:@]+):([^/\s@]+)@/gi, '$1[REDACTED]@');
+  text = text.replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, '$1[REDACTED]');
+  text = text.replace(/(Basic\s+)[A-Za-z0-9+/=]{8,}/gi, '$1[REDACTED]');
+  text = text.replace(
+    /\b(?:sk-or-v1-[0-9a-f]{16,}|sk-ant-[A-Za-z0-9_-]{12,}|sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|ghp_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|nfp_[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{12,}|rk_(?:live|test)_[A-Za-z0-9]{8,})\b/g,
+    '[REDACTED]'
+  );
+  text = text.replace(
+    /-----BEGIN [A-Z0-9 ]+-----[\s\S]*?-----END [A-Z0-9 ]+-----/g,
+    '[REDACTED_PEM]'
+  );
+  text = text.replace(
+    /\b([A-Z0-9_]*(?:PASSWORD|SECRET|TOKEN|API_KEY|PRIVATE_KEY|DATABASE_URL)[A-Z0-9_]*)=([^\s"']+|"[^"]*"|'[^']*')/gi,
+    '$1=[REDACTED]'
+  );
+  return text.slice(0, 500);
+}
+
+function isBlockedIpv4(ip) {
+  const parts = ip.split('.').map((n) => Number.parseInt(n, 10));
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+    return true;
+  }
+  const [a = 0, b = 0, c = 0] = parts;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+  if (a === 169 && b === 254) return true; // Link-local / cloud metadata
+  if (a === 172 && b >= 16 && b <= 31) return true; // RFC 1918
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true; // IETF / TEST-NET-1
+  if (a === 192 && b === 168) return true; // RFC 1918
+  if (a === 198 && (b === 18 || b === 19)) return true; // Benchmarking
+  if (a === 198 && b === 51 && c === 100) return true; // TEST-NET-2
+  if (a === 203 && b === 0 && c === 113) return true; // TEST-NET-3
+  if (a >= 224) return true; // Multicast & reserved
+  return false;
+}
+
+function expandIpv6(ip) {
+  const bare = ip.toLowerCase().replace(/^\[|\]$/g, '');
+  if (bare.includes('%')) return null;
+  let working = bare;
+  const lastColon = working.lastIndexOf(':');
+  if (lastColon >= 0 && working.slice(lastColon + 1).includes('.')) {
+    const v4Part = working.slice(lastColon + 1);
+    if (isIP(v4Part) !== 4) return null;
+    const octets = v4Part.split('.').map((n) => Number.parseInt(n, 10));
+    const hi = (((octets[0] ?? 0) << 8) | (octets[1] ?? 0)).toString(16);
+    const lo = (((octets[2] ?? 0) << 8) | (octets[3] ?? 0)).toString(16);
+    working = `${working.slice(0, lastColon)}:${hi}:${lo}`;
+  }
+  const halves = working.split('::');
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const missing = 8 - (left.length + right.length);
+  if (halves.length === 1 && missing !== 0) return null;
+  if (halves.length === 2 && missing < 1) return null;
+  const full = [...left, ...Array(Math.max(0, missing)).fill('0'), ...right];
+  if (full.length !== 8) return null;
+  const words = [];
+  for (const seg of full) {
+    if (!/^[0-9a-f]{1,4}$/.test(seg)) return null;
+    words.push(Number.parseInt(seg, 16));
+  }
+  return words;
+}
+
+export function isBlockedIpAddress(rawIp) {
+  const bare = String(rawIp ?? '')
+    .trim()
+    .replace(/^\[|\]$/g, '');
+  const family = isIP(bare);
+  if (family === 4) return isBlockedIpv4(bare);
+  if (family === 6) {
+    const words = expandIpv6(bare);
+    if (!words) return true;
+    const allZero = words.every((w) => w === 0);
+    if (allZero) return true; // ::
+    const isLoopback = words.slice(0, 7).every((w) => w === 0) && words[7] === 1;
+    if (isLoopback) return true; // ::1
+    // IPv4-mapped ::ffff:a.b.c.d
+    const isV4Mapped =
+      words[0] === 0 &&
+      words[1] === 0 &&
+      words[2] === 0 &&
+      words[3] === 0 &&
+      words[4] === 0 &&
+      words[5] === 0xffff;
+    if (isV4Mapped) {
+      const a = (words[6] >> 8) & 0xff;
+      const b = words[6] & 0xff;
+      const c = (words[7] >> 8) & 0xff;
+      const d = words[7] & 0xff;
+      return isBlockedIpv4(`${a}.${b}.${c}.${d}`);
+    }
+    const w0 = words[0];
+    if ((w0 & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
+    if ((w0 & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+    if ((w0 & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+    if (w0 === 0x0100 && words[1] === 0 && words[2] === 0 && words[3] === 0) return true; // 100::/64 discard
+    if (w0 === 0x0064 && words[1] === 0xff9b) return true; // 64:ff9b::/96 NAT64
+    if (w0 === 0x2001 && words[1] === 0x0db8) return true; // 2001:db8::/32 doc
+    return false;
+  }
+  return true;
+}
+
+export function validateWebhookUrlSyntax(rawUrl) {
+  const text = String(rawUrl ?? '').trim();
+  if (!text) return '';
+  if (/[\r\n\0]/.test(text)) {
+    throw new AutoupdateError(
+      'invalid_webhook_url',
+      'Webhook URL cannot contain control characters.'
+    );
+  }
+  let parsed;
+  try {
+    parsed = new URL(text);
+  } catch {
+    throw new AutoupdateError('invalid_webhook_url', 'Webhook URL is not a valid URL.');
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new AutoupdateError('invalid_webhook_url', 'Webhook URL must use https://.');
+  }
+  if (parsed.username || parsed.password) {
+    throw new AutoupdateError(
+      'invalid_webhook_url',
+      'Webhook URL must not include embedded credentials.'
+    );
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    !host ||
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.home.arpa')
+  ) {
+    throw new AutoupdateError(
+      'invalid_webhook_url',
+      'Webhook URL cannot target localhost or internal hostnames.'
+    );
+  }
+  const ipFamily = isIP(host);
+  if (ipFamily !== 0) {
+    if (isBlockedIpAddress(host)) {
+      throw new AutoupdateError(
+        'invalid_webhook_url',
+        'Webhook URL cannot target private, loopback, link-local, or reserved IP addresses.'
+      );
+    }
+  } else if (!host.includes('.')) {
+    throw new AutoupdateError(
+      'invalid_webhook_url',
+      'Webhook URL hostname must be a fully qualified public domain.'
+    );
+  }
+  return parsed.toString();
+}
+
+export async function validateAndResolveWebhookUrl(rawUrl, deps = {}) {
+  const normalized = validateWebhookUrlSyntax(rawUrl);
+  if (!normalized) return null;
+  const parsed = new URL(normalized);
+  const host = parsed.hostname.replace(/^\[|\]$/g, '');
+  const lookupFn = deps.lookup ?? ((h) => dnsLookup(h, { all: true, verbatim: true }));
+
+  if (isIP(host) === 0) {
+    const records = await lookupFn(host);
+    if (!Array.isArray(records) || records.length === 0) {
+      throw new AutoupdateError('webhook_ssrf_blocked', `Could not resolve webhook host ${host}.`);
+    }
+    for (const rec of records) {
+      const addr = typeof rec === 'string' ? rec : rec?.address;
+      if (!addr || isBlockedIpAddress(addr)) {
+        throw new AutoupdateError(
+          'webhook_ssrf_blocked',
+          `Webhook host ${host} resolved to a blocked private/reserved IP address.`
+        );
+      }
+    }
+  }
+  return { url: normalized, origin: parsed.origin };
+}
+
+const CHANNEL_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-';
+const HEX_ALPHABET = '0123456789abcdef';
+const ALLOWED_WEBHOOK_STATUSES = new Set([
+  'updated',
+  'rolled_back',
+  'rollback_failed',
+  'migration_failed',
+  'insufficient_disk',
+  'pull_failed',
+  'attestation_failed',
+  'backup_failed',
+]);
+
+function rebuildFromAlphabet(raw, alphabet, maxLen) {
+  const input = String(raw ?? '').slice(0, maxLen);
+  let out = '';
+  for (let i = 0; i < input.length; i += 1) {
+    const idx = alphabet.indexOf(input[i]);
+    if (idx >= 0) out += alphabet[idx];
+  }
+  return out;
+}
+
+function canonicalizeChannelTag(raw) {
+  const text = String(raw ?? '').trim();
+  if (!CHANNEL_RE.test(text) || text.includes('..')) return DEFAULT_CHANNEL;
+  if (text === 'latest') return 'latest';
+  if (text === 'main') return 'main';
+  if (text === 'nightly') return 'nightly';
+  return rebuildFromAlphabet(text, CHANNEL_ALPHABET, 128) || DEFAULT_CHANNEL;
+}
+
+function canonicalizeDigest(raw) {
+  const text = String(raw ?? '').trim();
+  if (!DIGEST_RE.test(text)) return null;
+  const hex = rebuildFromAlphabet(text.slice('sha256:'.length), HEX_ALPHABET, 64);
+  return hex.length === 64 ? `sha256:${hex}` : null;
+}
+
+function canonicalizeSha256(raw) {
+  const text = String(raw ?? '')
+    .trim()
+    .toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(text)) return null;
+  const hex = rebuildFromAlphabet(text, HEX_ALPHABET, 64);
+  return hex.length === 64 ? hex : null;
+}
+
+function buildOutboundWebhookPayload(summary) {
+  const status = [...ALLOWED_WEBHOOK_STATUSES].find((s) => s === summary?.status) ?? 'unknown';
+  const services = ['api', 'worker', 'scanner'].filter(
+    (svc) => Array.isArray(summary?.services) && summary.services.includes(svc)
+  );
+  return {
+    schemaVersion: 1,
+    event: 'panoptes.autoupdate',
+    status,
+    ok: status === 'updated',
+    channel: canonicalizeChannelTag(summary?.channel),
+    services,
+    previousDigests: {
+      desk: canonicalizeDigest(summary?.previousDigests?.desk),
+      scanner: canonicalizeDigest(summary?.previousDigests?.scanner),
+    },
+    targetDigests: {
+      desk: canonicalizeDigest(summary?.targetDigests?.desk),
+      scanner: canonicalizeDigest(summary?.targetDigests?.scanner),
+    },
+    migrationsAdvanced: Boolean(summary?.migrationsAdvanced),
+    dbRestored: Boolean(summary?.dbRestored),
+    backupVerified: Boolean(summary?.backupVerified),
+    backupSha256: canonicalizeSha256(summary?.backupSha256),
+    reason: summary?.reason ? sanitizeAutoupdateText(summary.reason) : null,
+    rollbackError: summary?.rollbackError ? sanitizeAutoupdateText(summary.rollbackError) : null,
+    startedAt: typeof summary?.startedAt === 'string' ? summary.startedAt.slice(0, 40) : null,
+    finishedAt: typeof summary?.finishedAt === 'string' ? summary.finishedAt.slice(0, 40) : null,
+    durationMs: Number.isFinite(summary?.durationMs) ? Math.max(0, Number(summary.durationMs)) : 0,
+  };
+}
+
+export async function sendWebhookNotification(rawWebhookUrl, summary, deps = {}) {
+  if (!rawWebhookUrl) return { sent: false, skipped: true };
+  const fetchFn = deps.fetch ?? fetch;
+  const validated = await validateAndResolveWebhookUrl(rawWebhookUrl, deps);
+  if (!validated) return { sent: false, skipped: true };
+
+  const payload = buildOutboundWebhookPayload(summary);
+  const response = await fetchFn(validated.url, {
+    method: 'POST',
+    redirect: 'error',
+    headers: {
+      'content-type': 'application/json',
+      'user-agent': 'panoptes-autoupdate/1',
+    },
+    body: JSON.stringify(payload),
+    signal: globalThis.AbortSignal.timeout(10_000),
+  });
+  return {
+    sent: response.ok,
+    status: response.status,
+    origin: validated.origin,
+  };
+}
+
+async function resolveExistingDirectory(targetPath) {
+  let current = resolve(targetPath);
+  for (let depth = 0; depth < 24; depth += 1) {
+    try {
+      await stat(current);
+      return current;
+    } catch {
+      const parent = dirname(current);
+      if (parent === current) break;
+      current = parent;
+    }
+  }
+  return resolve('.');
+}
+
+export async function checkAutoupdateDiskSpace(
+  targetPath,
+  {
+    minBytes = DEFAULT_MIN_DISK_FREE_MB * 1024 * 1024,
+    minPercent = DEFAULT_MIN_DISK_FREE_PCT,
+  } = {},
+  deps = {}
+) {
+  if (minBytes <= 0 && minPercent <= 0) {
+    return { ok: true, skipped: true, path: targetPath };
+  }
+  const statfsFn = deps.statfs ?? statfs;
+  const probePath = await resolveExistingDirectory(targetPath);
+  const fsInfo = await statfsFn(probePath);
+  const bsize = Number(fsInfo.bsize);
+  const blocks = Number(fsInfo.blocks);
+  const bavail = Number(fsInfo.bavail);
+  if (
+    !Number.isFinite(bsize) ||
+    !Number.isFinite(blocks) ||
+    !Number.isFinite(bavail) ||
+    blocks <= 0
+  ) {
+    return { ok: true, skipped: true, path: probePath };
+  }
+  const totalBytes = bsize * blocks;
+  const availableBytes = bsize * bavail;
+  const availablePercent = Number(((availableBytes / totalBytes) * 100).toFixed(2));
+  const ok =
+    (minBytes <= 0 || availableBytes >= minBytes) &&
+    (minPercent <= 0 || availablePercent >= minPercent);
+  return {
+    ok,
+    path: probePath,
+    availableBytes,
+    totalBytes,
+    availablePercent,
+    minBytes,
+    minPercent,
+  };
+}
+
 export function usageText() {
   return [
     'Usage: node scripts/autoupdate.mjs [options]',
@@ -93,6 +448,9 @@ export function usageText() {
     '  --scanner-image <repo>     Scanner GHCR image repository',
     '  --require-attestation      Require gh attestation verify before updating',
     '  --retain-backups <count>   Minimum pre-update backups to retain (default: 5)',
+    '  --min-disk-mb <mb>         Minimum free disk space in MiB before pull/backup (default: 1024)',
+    '  --min-disk-pct <pct>       Minimum free disk space percentage before pull/backup (default: 5)',
+    '  --webhook-url <https-url>  Optional HTTPS webhook URL for sanitized update/rollback summaries',
     '  --json                     Emit structured JSON logs',
     '  --help                     Show this help text',
   ].join('\n');
@@ -159,6 +517,24 @@ export function parseArgs(argv, env = process.env) {
           100
         )
       : DEFAULT_RETAIN_BACKUPS,
+    minDiskFreeMb: env.PANOPTES_AUTOUPDATE_MIN_DISK_MB
+      ? parsePositiveInt(
+          env.PANOPTES_AUTOUPDATE_MIN_DISK_MB,
+          'PANOPTES_AUTOUPDATE_MIN_DISK_MB',
+          0,
+          1_048_576
+        )
+      : DEFAULT_MIN_DISK_FREE_MB,
+    minDiskFreePct: env.PANOPTES_AUTOUPDATE_MIN_DISK_PCT
+      ? parsePositiveInt(
+          env.PANOPTES_AUTOUPDATE_MIN_DISK_PCT,
+          'PANOPTES_AUTOUPDATE_MIN_DISK_PCT',
+          0,
+          90
+        )
+      : DEFAULT_MIN_DISK_FREE_PCT,
+    webhookUrl: env.PANOPTES_AUTOUPDATE_WEBHOOK_URL || '',
+    webhookUrlFromCli: false,
     dbName: env.PANOPTES_DB_NAME || 'panoptes',
     dbNameFromEnv: Boolean(env.PANOPTES_DB_NAME),
     channelFromCli: false,
@@ -237,6 +613,16 @@ export function parseArgs(argv, env = process.env) {
       case '--retain-backups':
         options.retainBackups = parsePositiveInt(nextValue(), '--retain-backups', 1, 100);
         break;
+      case '--min-disk-mb':
+        options.minDiskFreeMb = parsePositiveInt(nextValue(), '--min-disk-mb', 0, 1_048_576);
+        break;
+      case '--min-disk-pct':
+        options.minDiskFreePct = parsePositiveInt(nextValue(), '--min-disk-pct', 0, 90);
+        break;
+      case '--webhook-url':
+        options.webhookUrl = nextValue().trim();
+        options.webhookUrlFromCli = true;
+        break;
       default:
         throw new AutoupdateError('invalid_argument', `Unknown argument: ${flag}.`);
     }
@@ -272,6 +658,17 @@ export function parseArgs(argv, env = process.env) {
   }
   if (parsedHealth.protocol !== 'http:' && parsedHealth.protocol !== 'https:') {
     throw new AutoupdateError('invalid_argument', '--health-url must use http or https.');
+  }
+
+  if (options.webhookUrl) {
+    try {
+      options.webhookUrl = validateWebhookUrlSyntax(options.webhookUrl);
+    } catch (error) {
+      throw new AutoupdateError(
+        'invalid_argument',
+        error instanceof Error ? error.message : 'Invalid --webhook-url.'
+      );
+    }
   }
 
   if (!options.backupDir) options.backupDir = join(options.composeDir, 'backups', 'autoupdate');
@@ -1000,6 +1397,9 @@ export async function runAutoupdate(options, deps = {}) {
       log('stale_lock_reclaimed', { lockFile: options.lockFile });
     }
 
+    const runStartedAt = now().toISOString();
+    const runStartedMs = nowMs();
+
     const autoupdateEnvChannel = !options.channelFromCli
       ? await readEnvFileValue(
           join(options.composeDir, 'autoupdate.env'),
@@ -1010,8 +1410,17 @@ export async function runAutoupdate(options, deps = {}) {
       autoupdateEnvChannel &&
       CHANNEL_RE.test(autoupdateEnvChannel) &&
       !autoupdateEnvChannel.includes('..')
-        ? autoupdateEnvChannel
-        : options.channel;
+        ? canonicalizeChannelTag(autoupdateEnvChannel)
+        : canonicalizeChannelTag(options.channel);
+
+    const autoupdateEnvWebhook =
+      !options.webhookUrlFromCli && !options.webhookUrl
+        ? await readEnvFileValue(
+            join(options.composeDir, 'autoupdate.env'),
+            'PANOPTES_AUTOUPDATE_WEBHOOK_URL'
+          )
+        : '';
+    const effectiveWebhookUrl = options.webhookUrl || autoupdateEnvWebhook;
 
     const dotEnvDbName =
       !options.dbNameFromEnv && options.dbName === 'panoptes'
@@ -1092,6 +1501,110 @@ export async function runAutoupdate(options, deps = {}) {
       return { exitCode: 0, status: 'dry_run', ...plan, events };
     }
 
+    const emitSummaryAndNotify = async ({
+      status,
+      migrationsAdvanced = false,
+      dbRestored = false,
+      backupVerified = false,
+      backupSha256 = null,
+      reason = null,
+      rollbackError = null,
+    }) => {
+      const finishedAt = now().toISOString();
+      const summary = {
+        schemaVersion: 1,
+        event: 'panoptes.autoupdate',
+        status,
+        ok: status === 'updated',
+        channel: effectiveChannel,
+        services: [...current.services],
+        previousDigests: {
+          desk: current.currentDigests.desk || null,
+          scanner: current.currentDigests.scanner || null,
+        },
+        targetDigests: {
+          desk: remoteDeskDigest,
+          scanner: remoteScannerDigest || null,
+        },
+        migrationsAdvanced,
+        dbRestored,
+        backupVerified,
+        backupSha256,
+        reason: reason ? sanitizeAutoupdateText(reason) : null,
+        rollbackError: rollbackError ? sanitizeAutoupdateText(rollbackError) : null,
+        startedAt: runStartedAt,
+        finishedAt,
+        durationMs: Math.max(0, nowMs() - runStartedMs),
+      };
+      log('update_summary', { summary }, summary.ok ? 'info' : 'error');
+
+      let webhookResult = null;
+      if (effectiveWebhookUrl) {
+        try {
+          webhookResult = await sendWebhookNotification(effectiveWebhookUrl, summary, {
+            fetch: fetchFn,
+            lookup: deps.lookup,
+          });
+          if (webhookResult.sent) {
+            log('webhook_sent', { origin: webhookResult.origin, status: webhookResult.status });
+          } else if (!webhookResult.skipped) {
+            log(
+              'webhook_failed',
+              { origin: webhookResult.origin, status: webhookResult.status },
+              'warn'
+            );
+          }
+        } catch (webhookErr) {
+          const errMsg = sanitizeAutoupdateText(
+            webhookErr instanceof Error ? webhookErr.message : String(webhookErr)
+          );
+          webhookResult = { sent: false, error: errMsg };
+          log('webhook_failed', { error: errMsg }, 'warn');
+        }
+      }
+      return { summary, webhook: webhookResult };
+    };
+
+    // Pre-flight disk check BEFORE pulling images or writing pre-update backup.
+    const minDiskBytes = (options.minDiskFreeMb ?? DEFAULT_MIN_DISK_FREE_MB) * 1024 * 1024;
+    const minDiskPct = options.minDiskFreePct ?? DEFAULT_MIN_DISK_FREE_PCT;
+    const diskCheck = await checkAutoupdateDiskSpace(
+      options.backupDir,
+      { minBytes: minDiskBytes, minPercent: minDiskPct },
+      { statfs: deps.statfs }
+    );
+    if (!diskCheck.ok) {
+      const availMb = Math.floor((diskCheck.availableBytes ?? 0) / (1024 * 1024));
+      const minMb = Math.floor(minDiskBytes / (1024 * 1024));
+      const diskReason = `Insufficient free disk space (${availMb} MiB / ${diskCheck.availablePercent}% free; minimum ${minMb} MiB and ${minDiskPct}% required before image pull and backup).`;
+      log(
+        'disk_space_insufficient',
+        {
+          path: diskCheck.path,
+          availableBytes: diskCheck.availableBytes,
+          totalBytes: diskCheck.totalBytes,
+          availablePercent: diskCheck.availablePercent,
+          minBytes: minDiskBytes,
+          minPercent: minDiskPct,
+        },
+        'error'
+      );
+      const { summary, webhook } = await emitSummaryAndNotify({
+        status: 'insufficient_disk',
+        reason: diskReason,
+      });
+      return {
+        exitCode: 1,
+        status: 'insufficient_disk',
+        reason: diskReason,
+        disk: diskCheck,
+        summary,
+        ...(webhook ? { webhook } : {}),
+        ...plan,
+        events,
+      };
+    }
+
     const targetDeskRef = `${options.deskImage}@${remoteDeskDigest}`;
     const targetScannerRef = remoteScannerDigest
       ? `${options.scannerImage}@${remoteScannerDigest}`
@@ -1111,12 +1624,21 @@ export async function runAutoupdate(options, deps = {}) {
         });
       }
     } catch (error) {
-      log(
-        'pull_failed',
-        { error: error instanceof Error ? error.message : String(error) },
-        'error'
-      );
-      return { exitCode: 1, status: 'pull_failed', ...plan, events };
+      const errMsg = error instanceof Error ? error.message : String(error);
+      log('pull_failed', { error: errMsg }, 'error');
+      const { summary, webhook } = await emitSummaryAndNotify({
+        status: 'pull_failed',
+        reason: errMsg,
+      });
+      return {
+        exitCode: 1,
+        status: 'pull_failed',
+        reason: errMsg,
+        summary,
+        ...(webhook ? { webhook } : {}),
+        ...plan,
+        events,
+      };
     }
 
     // Optional SLSA provenance verification before touching DB or containers.
@@ -1139,12 +1661,21 @@ export async function runAutoupdate(options, deps = {}) {
           scannerRef: targetScannerRef || null,
         });
       } catch (error) {
-        log(
-          'attestation_failed',
-          { error: error instanceof Error ? error.message : String(error) },
-          'error'
-        );
-        return { exitCode: 1, status: 'attestation_failed', ...plan, events };
+        const errMsg = error instanceof Error ? error.message : String(error);
+        log('attestation_failed', { error: errMsg }, 'error');
+        const { summary, webhook } = await emitSummaryAndNotify({
+          status: 'attestation_failed',
+          reason: errMsg,
+        });
+        return {
+          exitCode: 1,
+          status: 'attestation_failed',
+          reason: errMsg,
+          summary,
+          ...(webhook ? { webhook } : {}),
+          ...plan,
+          events,
+        };
       }
     }
 
@@ -1180,12 +1711,21 @@ export async function runAutoupdate(options, deps = {}) {
         bytes: backupMeta.bytes,
       });
     } catch (error) {
-      log(
-        'backup_failed',
-        { backupPath, error: error instanceof Error ? error.message : String(error) },
-        'error'
-      );
-      return { exitCode: 1, status: 'backup_failed', ...plan, events };
+      const errMsg = error instanceof Error ? error.message : String(error);
+      log('backup_failed', { backupPath, error: errMsg }, 'error');
+      const { summary, webhook } = await emitSummaryAndNotify({
+        status: 'backup_failed',
+        reason: errMsg,
+      });
+      return {
+        exitCode: 1,
+        status: 'backup_failed',
+        reason: errMsg,
+        summary,
+        ...(webhook ? { webhook } : {}),
+        ...plan,
+        events,
+      };
     }
 
     const schemaHeadBefore = await querySchemaHead(
@@ -1331,12 +1871,23 @@ export async function runAutoupdate(options, deps = {}) {
         },
         'error'
       );
+      const { summary, webhook } = await emitSummaryAndNotify({
+        status: 'migration_failed',
+        migrationsAdvanced: partiallyAdvanced,
+        dbRestored: dbRestoredOnMigrationFail,
+        backupVerified: true,
+        backupSha256: backupMeta.sha256,
+        reason: rollbackState.error,
+        rollbackError: migrationRollbackError || null,
+      });
       return {
         exitCode: 1,
         status: 'migration_failed',
         dbRestored: dbRestoredOnMigrationFail,
         ...(migrationRollbackError ? { rollbackError: migrationRollbackError } : {}),
         backupPath,
+        summary,
+        ...(webhook ? { webhook } : {}),
         ...plan,
         events,
       };
@@ -1409,11 +1960,20 @@ export async function runAutoupdate(options, deps = {}) {
         backupPath,
         prunedBackups: pruned.length,
       });
+      const { summary, webhook } = await emitSummaryAndNotify({
+        status: 'updated',
+        migrationsAdvanced,
+        dbRestored: false,
+        backupVerified: true,
+        backupSha256: backupMeta.sha256,
+      });
       return {
         exitCode: 0,
         status: 'updated',
         backupPath,
         backupSha256: backupMeta.sha256,
+        summary,
+        ...(webhook ? { webhook } : {}),
         ...plan,
         events,
       };
@@ -1527,6 +2087,15 @@ export async function runAutoupdate(options, deps = {}) {
         },
         'error'
       );
+      const { summary, webhook } = await emitSummaryAndNotify({
+        status: 'rollback_failed',
+        migrationsAdvanced,
+        dbRestored,
+        backupVerified: true,
+        backupSha256: backupMeta.sha256,
+        reason: swapFailureReason,
+        rollbackError,
+      });
       return {
         exitCode: 1,
         status: 'rollback_failed',
@@ -1534,6 +2103,8 @@ export async function runAutoupdate(options, deps = {}) {
         rollbackError,
         dbRestored,
         backupPath,
+        summary,
+        ...(webhook ? { webhook } : {}),
         ...plan,
         events,
       };
@@ -1550,12 +2121,22 @@ export async function runAutoupdate(options, deps = {}) {
       },
       'error'
     );
+    const { summary, webhook } = await emitSummaryAndNotify({
+      status: 'rolled_back',
+      migrationsAdvanced,
+      dbRestored,
+      backupVerified: true,
+      backupSha256: backupMeta.sha256,
+      reason: swapFailureReason,
+    });
     return {
       exitCode: 1,
       status: 'rolled_back',
       reason: swapFailureReason,
       dbRestored,
       backupPath,
+      summary,
+      ...(webhook ? { webhook } : {}),
       ...plan,
       events,
     };

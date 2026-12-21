@@ -3,6 +3,7 @@ import type { Readable, Writable } from 'node:stream';
 export const REPO_URL: string;
 export const DESK_IMAGE_REPO: string;
 export const SCANNER_IMAGE_REPO: string;
+export const CHART_OCI_REF: string;
 export const DEFAULT_INSTALL_DIR: string;
 export const DEFAULT_PORT: number;
 export const DEFAULT_CLIENT_PORT: number;
@@ -14,8 +15,14 @@ export const DEFAULT_DAILY_CAP_USD: number;
 export const DEFAULT_MONTHLY_CAP_USD: number;
 export const DEFAULT_BACKUP_RETAIN_DAYS: number;
 export const DEFAULT_OLLAMA_URL: string;
+export const DEFAULT_K8S_NAMESPACE: string;
+export const DEFAULT_K8S_RELEASE: string;
+export const DEFAULT_K8S_STORAGE_SIZE: string;
 
-export type RuntimeMode = 'docker' | 'podman' | 'nerdctl' | 'bare-metal';
+export type RuntimeMode = 'docker' | 'podman' | 'nerdctl' | 'bare-metal' | 'kubernetes';
+export type K8sDbMode = 'bundled' | 'cnpg' | 'external';
+export type OidcPresetChoice =
+  'authentik' | 'authelia' | 'keycloak' | 'okta' | 'google' | 'entra' | 'generic';
 export type AiProviderChoice = 'none' | 'openrouter' | 'anthropic' | 'openai' | 'gemini' | 'ollama';
 export type AccessMode =
   | 'localhost'
@@ -33,6 +40,22 @@ export type GatewayJwtProviderChoice = 'pomerium' | 'google-iap' | 'aws-alb' | '
 export type VpnTlsTemplate = 'none' | 'caddy' | 'nginx';
 
 export const SUPPORTED_MODES: readonly RuntimeMode[];
+export const SUPPORTED_K8S_DB_MODES: readonly K8sDbMode[];
+export const SUPPORTED_OIDC_PRESETS: readonly OidcPresetChoice[];
+export const OIDC_PROVIDER_PRESETS: Readonly<
+  Record<
+    OidcPresetChoice,
+    {
+      readonly id: OidcPresetChoice;
+      readonly displayName: string;
+      readonly defaultLabel: string;
+      readonly issuerPlaceholder: string;
+      readonly defaultScopes: string;
+      readonly requiresEmailVerifiedHint: boolean;
+      readonly notes: readonly string[];
+    }
+  >
+>;
 export const SUPPORTED_CHANNELS: readonly string[];
 export const SUPPORTED_AI_PROVIDERS: readonly AiProviderChoice[];
 export const SUPPORTED_ACCESS_MODES: readonly AccessMode[];
@@ -59,6 +82,7 @@ export interface ExecSyncResult {
 export interface ExecSyncOptions {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
+  input?: string;
   timeoutMs?: number;
   inheritStdio?: boolean;
 }
@@ -147,12 +171,33 @@ export interface WizardOptions {
   cfTeam: string;
   cfAud: string;
   cfEmails: string;
+  oidcPreset: OidcPresetChoice;
   oidcIssuer: string;
   oidcClientId: string;
   oidcSecretFile: string;
   oidcAllowedDomains: string;
   oidcAllowedEmails: string;
+  oidcAdminGroups: string;
+  oidcScopes: string;
   oidcLabel: string;
+  bootstrapAdmin: boolean;
+  adminEmail: string;
+  adminName: string;
+  adminPasswordFile: string;
+  k8sNamespace: string;
+  k8sRelease: string;
+  k8sDbMode: K8sDbMode;
+  k8sCnpgCluster: string;
+  k8sCnpgNamespace: string;
+  k8sDbHost: string;
+  k8sDbCidrs: string[];
+  k8sIngressClass: string;
+  k8sIngressNs: string;
+  k8sExternalTls: boolean;
+  k8sEgressCidrs: string[];
+  k8sIpv6Egress: boolean;
+  k8sStorageSize: string;
+  k8sValuesOut: string;
   gatewayJwtProvider: GatewayJwtProviderChoice;
   gatewayJwtHeader: string;
   gatewayJwtJwksUrl: string;
@@ -210,6 +255,28 @@ export interface WizardResult {
   mcpUrl?: string;
   channel?: string;
   accessMode?: AccessMode;
+  oidcPreset?: OidcPresetChoice | undefined;
+  oidcCallbackUrl?: string | undefined;
+  oidcNotes?: string[] | undefined;
+  adminBootstrapCommand?: string;
+  adminBootstrap?: {
+    ok: boolean;
+    email: string;
+    detail: string;
+  };
+  kubernetesValuesPath?: string;
+  kubernetesSecretsScriptPath?: string;
+  kubernetes?: {
+    namespace: string;
+    releaseName: string;
+    dbMode: K8sDbMode;
+    cnpgCluster: string;
+    cnpgNamespace: string;
+    externalTls: boolean;
+    egressCidrs: string[];
+    valuesYaml: string;
+    secretsScript: string;
+  };
   scannerEnabled?: boolean;
   nucleiPassive?: boolean;
   nucleiHosts?: string[];
@@ -250,6 +317,11 @@ export function validateAllowedHosts(raw: string, label?: string): string;
 export function validateBindAddress(raw: string, label?: string): string;
 export function validateProxyHeaderName(raw: string, label: string): string;
 export function normalizeTailscaleOrigin(raw: string): string;
+export function validateOidcPreset(raw: string): OidcPresetChoice;
+export function validateOidcScopes(raw: string): string;
+export function validateK8sName(raw: string, label: string): string;
+export function validateK8sStorageSize(raw: string, label?: string): string;
+export function validateEgressCidrs(raw: string, label?: string): string[];
 export function validateProviderKey(provider: string, value: string): boolean;
 export function maskSecretValue(value: string, provider?: string): string;
 export function usageText(): string;
@@ -340,6 +412,56 @@ export function renderReverseProxySnippet(input: {
   secretFileRel?: string;
   internalTls?: boolean;
 }): string;
+export interface OidcPresetTemplate {
+  preset: OidcPresetChoice;
+  displayName: string;
+  label: string;
+  callbackUrl: string;
+  issuerExample: string;
+  scopes: string;
+  requiresEmailVerifiedHint: boolean;
+  notes: string[];
+  envTemplate: string;
+}
+
+export function renderOidcPresetTemplate(input?: {
+  preset?: OidcPresetChoice;
+  publicUrl?: string;
+  issuer?: string;
+  clientId?: string;
+  secretFilePath?: string;
+  allowedDomains?: string;
+  allowedEmails?: string;
+  adminGroups?: string;
+  scopes?: string;
+  label?: string;
+}): OidcPresetTemplate;
+
+export function renderAdminBootstrapCommand(input?: {
+  mode?: RuntimeMode;
+  composeBinary?: string;
+  namespace?: string;
+  releaseName?: string;
+  email?: string;
+  name?: string;
+}): string;
+
+export function bootstrapLocalAdmin(
+  input: {
+    mode?: RuntimeMode;
+    runtime?: DetectedRuntime;
+    composeArgs?: string[];
+    installDir?: string;
+    email: string;
+    name: string;
+    password: string;
+  },
+  deps?: { exec?: ExecSyncFn }
+): { ok: boolean; email: string; detail: string };
+
+export function renderKubernetesValuesYaml(plan: Record<string, unknown>): string;
+export function renderKubernetesSecretsScript(plan: Record<string, unknown>): string;
+
 export function renderMcpQuickstartConfig(input: { mcpUrl: string }): string;
 export function runDailyBackup(
   input: { installDir: string; retainDays?: number },

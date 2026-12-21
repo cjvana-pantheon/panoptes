@@ -10,6 +10,13 @@ For a [shared installation](shared-access.md) behind any supported [access gatew
 
 ## Check the installation
 
+Start with the zero-dependency operator diagnostic tool (`install.sh --doctor` or `node scripts/doctor.mjs`), which checks runtime reachability (Docker/Compose v2, Colima, Podman, or bare-metal Node 24 + `psql`), `.env` `0600` permissions and secret hygiene, `PANOPTES_PUBLIC_URL` HTTPS posture, access/trusted-proxy/OIDC completeness (including Authentik's `email_verified` Scope Mapping hint), local `/healthz` readiness and `clientsOnly` bridge alignment, backup freshness (`>24h` / `>7d` warnings), and disk free space (`<10%` or `<2 GiB` warnings) without printing any secrets:
+
+```sh
+sh install.sh --doctor --dir "$HOME/.local/share/panoptes"
+node scripts/doctor.mjs --dir "$HOME/.local/share/panoptes" --json
+```
+
 Before taking action, confirm the checkout, Compose project, database name and published ports. Shell overrides can select a different installation. If these disagree with your change record, stop and resolve the mismatch.
 
 ```sh

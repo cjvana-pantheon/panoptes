@@ -28,11 +28,11 @@ When a newer immutable digest exists on GHCR, `scripts/autoupdate.mjs` executes 
 
 1. **Exclusive lock:** Acquires an atomic `O_EXCL` lockfile (`mode 0600`) recording the active PID and unique token. Concurrent runs exit `0` cleanly without colliding. Stale lockfiles left by a dead PID are reclaimed safely.
 2. **Digest comparison:** Inspects running `api`, `worker`, and (when active) `scanner` containers against the remote channel digest. Exits `0` with no restart when already current.
-3. **Pre-pull and optional provenance gate:** Pulls `<image>@sha256:...` first. If `docker pull` fails, the script aborts with zero service disruption. When `--require-attestation` (or `PANOPTES_AUTOUPDATE_REQUIRE_ATTESTATION=true`) is enabled, it verifies SLSA build provenance with `gh attestation verify` before touching the database or containers.
+3. **Pre-flight disk check, pre-pull, and optional provenance gate:** Verifies available free disk space on the backup/install volume (`--min-disk-mb`, default `1024` MiB, and `--min-disk-pct`, default `5%`) BEFORE pulling images or writing a pre-update backup. If free disk space is critically low, the updater refuses the upgrade (`status: "insufficient_disk"`, exit `1`) with zero disruption. Otherwise it pulls `<image>@sha256:...` first. If `docker pull` fails, the script aborts with zero service disruption. When `--require-attestation` (or `PANOPTES_AUTOUPDATE_REQUIRE_ATTESTATION=true`) is enabled, it verifies SLSA build provenance with `gh attestation verify` before touching the database or containers.
 4. **Verified pre-update backup:** Invokes [the recovery backup tool](recovery.md) (`scripts/backup.mjs`), verifies gzip integrity, `desk-data-v1` header/trailer markers, and writes a `mode 0600` `.sha256` sidecar. Records previous image digests, active services, and backup checksum in `rollback-state.json`. If backup or verification fails, the run aborts before migrations.
 5. **Forward database migrations:** Writes a managed `compose.autoupdate.override.yaml` pinning only the `image:` fields and runs `docker compose ... run --rm --no-deps migrate`. If migrations fail, the prior override is restored, running containers stay untouched, and the command exits `1`.
 6. **Clean service swap and health verification:** Runs `docker compose ... up -d --no-build --wait` for `api`, `worker`, and active `scanner`, then polls `/healthz` (`ok === true` with non-empty `migrations`) and verifies Docker container health within `--health-timeout` seconds.
-7. **Automatic rollback on failure:** If swap or health verification fails, the updater pins `compose.autoupdate.override.yaml` back to the recorded previous digests. If forward migrations advanced `public.schema_migrations`, it stops the app services, restores the verified pre-update backup via `scripts/restore.mjs` (preserving the failed database copy under `<db>_failed_<timestamp>` for inspection), brings back the previous containers, re-verifies `/healthz`, logs a structured failure event, and exits `1` so systemd flags the failed run.
+7. **Automatic rollback and structured summary notification:** If swap or health verification fails, the updater pins `compose.autoupdate.override.yaml` back to the recorded previous digests. If forward migrations advanced `public.schema_migrations`, it stops the app services, restores the verified pre-update backup via `scripts/restore.mjs` (preserving the failed database copy under `<db>_failed_<timestamp>` for inspection), brings back the previous containers, re-verifies `/healthz`, emits a sanitized `update_summary` JSON event (with zero secrets or host paths), optionally posts that summary to `PANOPTES_AUTOUPDATE_WEBHOOK_URL` (HTTPS-only with DNS/IP SSRF blocking and `redirect: 'error'`), and exits `1` so systemd flags the failed run. On a healthy upgrade, the same sanitized `update_summary` event is emitted and posted with `status: "updated"`.
 
 ## Host-local configuration preservation
 
@@ -85,6 +85,9 @@ node scripts/autoupdate.mjs \
 | `--health-timeout <sec>` | `90`                                    | Seconds to wait for `/healthz` and healthy containers.                  |
 | `--require-attestation`  | `false`                                 | Enforce `gh attestation verify` against `--owner eventools-io`.         |
 | `--retain-backups <n>`   | `5`                                     | Minimum recent backups kept when pruning archives over 14 days.         |
+| `--min-disk-mb <mb>`     | `1024`                                  | Minimum free disk space in MiB required before image pull and backup.   |
+| `--min-disk-pct <pct>`   | `5`                                     | Minimum free disk space percentage required before pull and backup.     |
+| `--webhook-url <url>`    | _(unset)_                               | Optional HTTPS webhook URL for sanitized update/rollback summaries.     |
 | `--json`                 | `false`                                 | Emit structured JSON event lines for journald or log shippers.          |
 
 ## Install the hardened systemd timer
@@ -103,6 +106,10 @@ sudo install -m 0644 infra/systemd/panoptes-autoupdate.timer /etc/systemd/system
 ```sh
 PANOPTES_AUTOUPDATE_CHANNEL=latest
 PANOPTES_AUTOUPDATE_REQUIRE_ATTESTATION=true
+PANOPTES_AUTOUPDATE_MIN_DISK_MB=1024
+PANOPTES_AUTOUPDATE_MIN_DISK_PCT=5
+# Optional SSRF-guarded HTTPS webhook for sanitized update/rollback JSON summaries (zero secrets in payload)
+PANOPTES_AUTOUPDATE_WEBHOOK_URL=https://hooks.example.com/panoptes-updates
 ```
 
 3. Enable and start the timer, then verify status and logs:

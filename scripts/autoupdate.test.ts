@@ -7,9 +7,11 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   acquireLock,
   BACKUP_MAX_AGE_MS,
+  checkAutoupdateDiskSpace,
   DEFAULT_DESK_IMAGE,
   DEFAULT_SCANNER_IMAGE,
   discoverComposeFiles,
+  isBlockedIpAddress,
   isProtectedConfigFile,
   OVERRIDE_FILENAME,
   parseArgs,
@@ -17,6 +19,10 @@ import {
   renderOverrideYaml,
   ROLLBACK_STATE_FILENAME,
   runAutoupdate,
+  sanitizeAutoupdateText,
+  sendWebhookNotification,
+  validateAndResolveWebhookUrl,
+  validateWebhookUrlSyntax,
   verifyBackupArchive,
   type AutoupdateDeps,
   type AutoupdateOptions,
@@ -142,6 +148,10 @@ interface SimulatorConfig {
   healthSequence?: Array<{ status: number; body?: unknown; throwError?: string }>;
   containerHealthAfterSwap?: 'healthy' | 'unhealthy';
   rollbackRecoversHealth?: boolean;
+  diskFreeBytes?: number;
+  diskTotalBytes?: number;
+  webhookResponses?: Array<{ status?: number; throwError?: string }>;
+  lookupResults?: Array<{ address: string; family: number }>;
 }
 
 function createSimulator(config: SimulatorConfig = {}) {
@@ -306,7 +316,31 @@ function createSimulator(config: SimulatorConfig = {}) {
     await Promise.resolve();
   };
 
-  const fetchMock: typeof fetch = () => {
+  const webhookRequests: Array<{
+    url: string;
+    method?: string | undefined;
+    redirect?: string | undefined;
+    body: string;
+  }> = [];
+  let webhookCalls = 0;
+
+  const fetchMock: typeof fetch = (input, init) => {
+    const urlStr =
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (init?.method === 'POST') {
+      webhookCalls += 1;
+      webhookRequests.push({
+        url: urlStr,
+        method: init.method,
+        redirect: init.redirect,
+        body: typeof init.body === 'string' ? init.body : '',
+      });
+      const scriptedWh =
+        config.webhookResponses?.[Math.min(webhookCalls - 1, config.webhookResponses.length - 1)];
+      if (scriptedWh?.throwError) return Promise.reject(new Error(scriptedWh.throwError));
+      return Promise.resolve(new Response('ok', { status: scriptedWh?.status ?? 200 }));
+    }
+
     healthCalls += 1;
     if (rolledBack && (config.rollbackRecoversHealth ?? true)) {
       return Promise.resolve(
@@ -337,16 +371,28 @@ function createSimulator(config: SimulatorConfig = {}) {
     );
   };
 
+  const bsize = 4096;
+  const totalBytes = config.diskTotalBytes ?? 100 * 1024 ** 3;
+  const freeBytes = config.diskFreeBytes ?? 40 * 1024 ** 3;
+
   const deps: AutoupdateDeps = {
     exec,
     fetch: fetchMock,
+    statfs: () =>
+      Promise.resolve({
+        bsize,
+        blocks: Math.floor(totalBytes / bsize),
+        bavail: Math.floor(freeBytes / bsize),
+      }),
+    lookup: () =>
+      Promise.resolve(config.lookupResults ?? [{ address: '93.184.216.34', family: 4 }]),
     sleep,
     now,
     pollIntervalMs: 1000,
     onEvent: () => {},
   };
 
-  return { deps, calls };
+  return { deps, calls, webhookRequests };
 }
 
 afterEach(async () => {
@@ -782,5 +828,179 @@ describe('CLI entrypoint behavior', () => {
       expect(result.stdout).toContain('--dry-run');
       expect(result.stdout).toContain('--channel');
     }
+  });
+});
+
+describe('pre-flight disk check, structured JSON summary, and SSRF-guarded webhook notifications', () => {
+  it('refuses unsafe upgrade before pull or backup when free disk space is critically low', async () => {
+    const fixture = await createHostFixture();
+    const { deps, calls, webhookRequests } = createSimulator({
+      diskTotalBytes: 20 * 1024 ** 3,
+      diskFreeBytes: 256 * 1024 * 1024, // 256 MiB < 1024 MiB threshold
+    });
+
+    const result = await runAutoupdate(
+      baseOptions(fixture, {
+        webhookUrl: 'https://hooks.northwind.example/panoptes-updates',
+      }),
+      deps
+    );
+    expect(result.exitCode).toBe(1);
+    expect(result.status).toBe('insufficient_disk');
+    expect(result.disk?.ok).toBe(false);
+    expect(result.summary?.status).toBe('insufficient_disk');
+    expect(result.summary?.ok).toBe(false);
+    expect(calls.some((c) => c.includes(' pull '))).toBe(false);
+    expect(calls.some((c) => c.includes('backup.mjs'))).toBe(false);
+    expect(calls.some((c) => c.includes('migrate'))).toBe(false);
+    expect(result.events.some((e) => e.event === 'disk_space_insufficient')).toBe(true);
+    expect(result.events.some((e) => e.event === 'update_summary')).toBe(true);
+    expect(webhookRequests).toHaveLength(1);
+    expect(webhookRequests[0]?.redirect).toBe('error');
+
+    // Direct helper check for low percentage
+    const pctLow = await checkAutoupdateDiskSpace(
+      fixture.dir,
+      { minBytes: 512 * 1024 * 1024, minPercent: 10 },
+      {
+        statfs: () =>
+          Promise.resolve({
+            bsize: 4096,
+            blocks: 100_000_000,
+            bavail: 4_000_000, // 4% free
+          }),
+      }
+    );
+    expect(pctLow.ok).toBe(false);
+  });
+
+  it('enforces strict HTTPS and SSRF blocklists for webhook URLs and resolved DNS IPs', async () => {
+    for (const badUrl of [
+      'http://hooks.northwind.example/notify',
+      'file:///etc/passwd',
+      'https://user:pass@hooks.northwind.example/notify',
+      'https://localhost/hook',
+      'https://svc.internal/hook',
+      'https://printer.local/hook',
+      'https://intranet/hook',
+      'https://127.0.0.1/hook',
+      'https://10.0.0.1/hook',
+      'https://169.254.169.254/latest/meta-data',
+      'https://172.16.0.5/hook',
+      'https://192.168.1.10/hook',
+      'https://100.64.0.1/hook',
+      'https://[::1]/hook',
+      'https://[fc00::1]/hook',
+      'https://[fe80::1]/hook',
+    ]) {
+      expect(() => validateWebhookUrlSyntax(badUrl), badUrl).toThrow();
+    }
+
+    expect(() =>
+      parseArgs(['--webhook-url', 'http://hooks.northwind.example/insecure'], {})
+    ).toThrow(/https/);
+    expect(
+      parseArgs(
+        ['--webhook-url', 'https://hooks.northwind.example/updates', '--min-disk-mb', '2048'],
+        {}
+      )
+    ).toMatchObject({
+      webhookUrl: 'https://hooks.northwind.example/updates',
+      minDiskFreeMb: 2048,
+    });
+
+    for (const blockedIp of [
+      '127.0.0.1',
+      '10.1.2.3',
+      '169.254.169.254',
+      '172.20.0.1',
+      '192.168.0.1',
+      '100.64.1.1',
+      '::1',
+      'fc00::1',
+      'fe80::1',
+      '::ffff:127.0.0.1',
+      '::ffff:169.254.169.254',
+    ]) {
+      expect(isBlockedIpAddress(blockedIp), blockedIp).toBe(true);
+    }
+    expect(isBlockedIpAddress('93.184.216.34')).toBe(false);
+
+    // DNS rebinding / private resolution must be blocked
+    await expect(
+      validateAndResolveWebhookUrl('https://rebind.northwind.example/hook', {
+        lookup: () => Promise.resolve([{ address: '169.254.169.254', family: 4 }]),
+      })
+    ).rejects.toThrow(/blocked private\/reserved IP/);
+  });
+
+  it('emits sanitized JSON summary and posts webhook on upgrade success and automatic rollback with zero secret leakage', async () => {
+    const fixture = await createHostFixture();
+    await writeFile(
+      join(fixture.dir, 'autoupdate.env'),
+      'PANOPTES_AUTOUPDATE_WEBHOOK_URL=https://hooks.northwind.example/secops\n',
+      'utf8'
+    );
+
+    // 1. Happy path upgrade posts sanitized summary
+    const okSim = createSimulator({ advanceSchemaOnMigrate: true });
+    const okResult = await runAutoupdate(baseOptions(fixture), okSim.deps);
+    expect(okResult.exitCode).toBe(0);
+    expect(okResult.status).toBe('updated');
+    expect(okResult.summary).toMatchObject({
+      schemaVersion: 1,
+      event: 'panoptes.autoupdate',
+      status: 'updated',
+      ok: true,
+      migrationsAdvanced: true,
+      dbRestored: false,
+      backupVerified: true,
+    });
+    expect(okResult.webhook?.sent).toBe(true);
+    expect(okSim.webhookRequests).toHaveLength(1);
+    const okPayload = JSON.parse(okSim.webhookRequests[0]?.body ?? '{}') as Record<string, unknown>;
+    expect(okPayload.status).toBe('updated');
+    expect(okPayload.backupPath).toBeUndefined();
+
+    // 2. Rollback with secret-shaped error message redacts secrets before webhook emission
+    const rbSim = createSimulator({
+      advanceSchemaOnMigrate: true,
+      healthSequence: [
+        {
+          status: 500,
+          throwError:
+            'failed postgresql://panoptes_app:UltraSecretDbPw99@127.0.0.1:55432/panoptes Bearer eyJhbGciOiJIUzI1NiJ9.topsecret',
+        },
+      ],
+      rollbackRecoversHealth: true,
+    });
+    const rbResult = await runAutoupdate(baseOptions(fixture), rbSim.deps);
+    expect(rbResult.exitCode).toBe(1);
+    expect(rbResult.status).toBe('rolled_back');
+    expect(rbResult.summary?.dbRestored).toBe(true);
+    expect(rbSim.webhookRequests).toHaveLength(1);
+    const rbBody = rbSim.webhookRequests[0]?.body ?? '';
+    expect(rbBody).toContain('"status":"rolled_back"');
+    expect(rbBody).toContain('"dbRestored":true');
+    expect(rbBody).not.toContain('UltraSecretDbPw99');
+    expect(rbBody).not.toContain('eyJhbGciOiJIUzI1NiJ9');
+    expect(rbBody).toContain('[REDACTED]');
+
+    // 3. Webhook transport failure must not flip an updated run to non-zero exit
+    const whFailSim = createSimulator({
+      webhookResponses: [{ throwError: 'webhook timeout' }],
+    });
+    const whFailRes = await runAutoupdate(baseOptions(fixture), whFailSim.deps);
+    expect(whFailRes.exitCode).toBe(0);
+    expect(whFailRes.status).toBe('updated');
+    expect(whFailRes.webhook?.sent).toBe(false);
+    expect(whFailRes.events.some((e) => e.event === 'webhook_failed')).toBe(true);
+
+    // Direct helper test
+    expect(sanitizeAutoupdateText('PANOPTES_OIDC_CLIENT_SECRET=raw-secret-123')).toBe(
+      'PANOPTES_OIDC_CLIENT_SECRET=[REDACTED]'
+    );
+    const skipped = await sendWebhookNotification('', okResult.summary!);
+    expect(skipped.skipped).toBe(true);
   });
 });

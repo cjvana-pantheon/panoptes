@@ -39,6 +39,15 @@ sh install.sh --demo --yes
 sh install.sh --non-interactive --yes --enable-scanner \
   --enable-nuclei-passive --nuclei-hosts app.example.com,*.example.com \
   --autoupdate latest --daily-backup --mcp-config
+
+# Generate hardened Kubernetes Helm values (panoptes-values.yaml) and secret creation snippet (k8s-create-secrets.sh)
+sh install.sh --non-interactive --yes --mode kubernetes --dir "$HOME/.local/share/panoptes" \
+  --k8s-db-mode cnpg --k8s-cnpg-cluster panoptes-pg --k8s-external-tls \
+  --k8s-egress-cidrs 203.0.113.20/32 --public-url https://panoptes.example.com
+
+# Run zero-dependency operator diagnostics (runtime, .env permissions, /healthz, backups, disk space)
+sh install.sh --doctor --dir "$HOME/.local/share/panoptes"
+node scripts/doctor.mjs --dir "$HOME/.local/share/panoptes" --json
 ```
 
 ### Runtime auto-detection
@@ -49,6 +58,7 @@ sh install.sh --non-interactive --yes --enable-scanner \
 2. `podman` with `podman compose` or standalone `podman-compose` (rootless-ready)
 3. `nerdctl` with `nerdctl compose` (Colima, Lima, or containerd)
 4. Bare-metal native fallback when no container runtime is reachable (or whenever `--mode bare-metal` is selected)
+5. Kubernetes Helm generator (`--mode kubernetes`), outputting a hardened `0600` `panoptes-values.yaml` (with `serviceAccount.create: true`, bundled PostgreSQL 17 or external CloudNativePG internal DNS `<cluster>-rw.<ns>.svc.cluster.local:5432`, optional external reverse-proxy `ingress.tls: []`, and pinned `networkPolicy.externalHttpsEgressCidrs`) plus a `0700` `k8s-create-secrets.sh` snippet using `openssl rand -hex 24` and zero plaintext passwords in YAML.
 
 When invoked over a pipe (`curl ... | sh`), `install.sh` re-attaches interactive input to `/dev/tty`. If the host does not have Node.js 24 installed, `install.sh` runs `scripts/install-wizard.mjs` inside `ghcr.io/eventools-io/panoptes/desk:<channel>` without mounting the container socket, or falls back to a POSIX `sh` setup flow while preserving the same `0400`/`0600` secret file boundaries.
 
@@ -58,7 +68,7 @@ When invoked over a pipe (`curl ... | sh`), `install.sh` re-attaches interactive
 2. **Scanner suite and access mode:**
    - Choose **Standard Desk** (API, worker, and PostgreSQL 17 with zero outbound scanners) or **Full Security Scanner Suite** (9 upstream external binaries + native engines: enables OpenGrep, Gitleaks, Kingfisher, Trivy, Syft, OSV-Scanner, Zizmor, Actionlint, native PQC/HNDL, Agent Guard, Auth-Parity, Intent-Drift, Attack-Path Delta, and Cloud/K8s/Host CIS across the 13 core `SCANNER_ENGINES` toggles in `0600` `scanner.env`).
    - Passive Nuclei stays off by default (`PANOPTES_SCANNER_NUCLEI_PASSIVE_ENABLED=false`). When you explicitly opt in (`y` or `--enable-nuclei-passive`), the wizard requires non-empty owned public hostnames in `PANOPTES_SCANNER_NUCLEI_HOSTS` and rejects IP literals, loopback, and `.local`/`.internal` names.
-   - Select how operators reach Panoptes across all 7 [universal access gateway modes](access-gateways.md) (`--access-mode`): **Localhost only** (`localhost`), **Tailscale Serve** (`tailscale`, with Tailscale Identity forward-auth or built-in sign-in links), **Cloudflare Access Zero Trust** (`cloudflare-access`, attaches [compose.access.yaml](../compose.access.yaml) and sets `PANOPTES_ACCESS_*`), **Reverse proxy** (`reverse-proxy`, generates hardened Caddy, Nginx, Traefik, Pangolin, or HAProxy configs with built-in login or fail-closed Authelia, Authentik, oauth2-proxy, or Custom forward-auth), **Standard OIDC SSO** (`oidc`, writes `PANOPTES_OIDC_*` and stores the client secret strictly in `0400` `secrets/oidc-client-secret.private`), **Zero-Trust / Cloud Gateway JWT** (`gateway-jwt`, for Pomerium, Google Cloud IAP, AWS ALB OIDC, or custom HTTPS JWKS), or **Private WireGuard / VPN / LAN** (`vpn-lan`, explicit interface bind with optional internal TLS template).
+   - Select how operators reach Panoptes across all 7 [universal access gateway modes](access-gateways.md) (`--access-mode`): **Localhost only** (`localhost`), **Tailscale Serve** (`tailscale`, with Tailscale Identity forward-auth or built-in sign-in links), **Cloudflare Access Zero Trust** (`cloudflare-access`, attaches [compose.access.yaml](../compose.access.yaml) and sets `PANOPTES_ACCESS_*`), **Reverse proxy** (`reverse-proxy`, generates hardened Caddy, Nginx, Traefik, Pangolin, or HAProxy configs with built-in login or fail-closed Authelia, Authentik, oauth2-proxy, or Custom forward-auth), **Standard OIDC SSO** (`oidc`, with provider presets `--oidc-preset` for `authentik`, `authelia`, `keycloak`, `okta`, `google`, `entra`, and `generic`, generating `PANOPTES_OIDC_*` templates, exact callback URL `<public-url>/auth/oidc/callback`, Authentik's required custom `email` Scope Mapping `email_verified: true` reminder, and storing the client secret strictly in `0400` `secrets/oidc-client-secret.private`), **Zero-Trust / Cloud Gateway JWT** (`gateway-jwt`, for Pomerium, Google Cloud IAP, AWS ALB OIDC, or custom HTTPS JWKS), or **Private WireGuard / VPN / LAN** (`vpn-lan`, explicit interface bind with optional internal TLS template).
 3. **Agent and AI model keys (optional):** The wizard automatically creates a fresh 32-byte AES-256-GCM host vault key at `secrets/model-key-encryption.private` (`mode 0400`) and mounts it read-only via `compose.local.yaml`. Optional provider keys (OpenRouter, Anthropic, OpenAI, Google Gemini, or local Ollama) are read with masked hidden TTY input, never echoed, never written into `.env`, and stored in `0400` `secrets/<provider>.key` mounted via `PANOPTES_<PROVIDER>_KEY_FILE=/run/secrets/...`. All AI features remain draft-only and off until enabled by an administrator.
 4. **Cloud, SCM, identity, and alert integrations (optional):** Repeatable menu (`[0] Done / skip`) writing read-only provider credentials strictly to `0600` `worker.env` and `0400` files under `secrets/`:
    - **AWS** (`PANOPTES_PROVIDER_AWS_ACCOUNTS`, `PANOPTES_PROVIDER_AWS_ACCESS_KEY_ID`, `PANOPTES_PROVIDER_AWS_SECRET_ACCESS_KEY`, optional `PANOPTES_PROVIDER_AWS_S3_BUCKETS`, plus `0400` `secrets/aws-creds.json` for scanner CSPM)
@@ -73,7 +83,7 @@ When invoked over a pipe (`curl ... | sh`), `install.sh` re-attaches interactive
    - Choose `latest` (stable), `main`, `nightly`, or `manual` updates. On Linux, the wizard writes hardened user systemd units (`panoptes-autoupdate.{service,timer}`) running [scripts/autoupdate.mjs](../scripts/autoupdate.mjs) every 15 minutes with pre-update backup and automatic rollback; on macOS, it generates `io.eventools.panoptes.autoupdate.plist` (`launchctl load -w`).
    - Optionally enable automated daily local backups (`panoptes-backup.timer` on Linux or `io.eventools.panoptes.backup.plist` on macOS, running `scripts/install-wizard.mjs --run-daily-backup --retain-days 14`).
    - Optionally write a redacted `0600` `mcp-quickstart.json` containing ready-to-paste Streamable HTTP MCP configs for Claude Code, Codex, Cursor, and Antigravity with `<PASTE_TOKEN_FROM_/tokens>`.
-6. **Hardened config generation and doctor verification:** Generates CSPRNG `base64url` passwords for `postgres`, `panoptes_app`, and `panoptes_scanner` in `0600` `.env`, writes `0600` `compose.local.yaml` without overwriting existing secrets or overlays on re-run, validates `<runtime> compose config -q`, pulls and launches services (skipped under `--dry-run`), checks `/healthz`, and prints a Post-Install Doctor summary with explicit `pass`, `warn`, `fail`, and `not_run` states.
+6. **Hardened config generation, local admin bootstrap, and doctor verification:** Generates CSPRNG `base64url` passwords for `postgres`, `panoptes_app`, and `panoptes_scanner` in `0600` `.env`, writes `0600` `compose.local.yaml` without overwriting existing secrets or overlays on re-run, validates `<runtime> compose config -q`, pulls and launches services (skipped under `--dry-run`), checks `/healthz`, optionally bootstraps the initial local administrator safely via `--password-stdin` (never passing passwords on CLI argv or echoing them to logs; non-interactive automation uses `--bootstrap-admin --admin-email ... --admin-name ... --admin-password-file <path>`), and prints a Post-Install Doctor summary with explicit `pass`, `warn`, `fail`, and `not_run` states. Run `sh install.sh --doctor` (or `node scripts/doctor.mjs`) anytime afterward for ongoing diagnostics.
 
 ## Bare-metal native mode
 
@@ -139,6 +149,7 @@ Use [Team access](./access.md) to add members, issue private links, reset a team
 
 ## Check the installation
 
+- Run the zero-dependency operator doctor (`sh install.sh --doctor --dir "$HOME/.local/share/panoptes"` or `node scripts/doctor.mjs --json`) to verify container/bare-metal runtime health, `.env` `0600` permissions, HTTPS `PANOPTES_PUBLIC_URL`, gateway/OIDC completeness (including Authentik `email_verified` reminders), `/healthz` migration readiness and `clientsOnly` bridge alignment, backup freshness, and free disk space without printing any secrets.
 - Open `http://127.0.0.1:58080/healthz` on the default port. Look for `ok` and the applied migration list. Check **Jobs** for worker activity and **Integrations** for provider state.
 - Preview the [sample issue report](../examples/checkout.issues.json) and a [component inventory](../examples/checkout.cyclonedx.json) in **CI reports**. Choose a disposable installation if you plan to save examples.
 - Expect `db`, `api` and `worker` to be healthy. The one-time `migrate` task should exit with code 0. If those results differ, [inspect the first failure privately](./operations-runbook.md#inspect-a-failure-privately).
