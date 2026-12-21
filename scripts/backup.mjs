@@ -92,6 +92,7 @@ export const tables = [
   'sharing_events',
   'saved_event_views',
   'control_changes',
+  'control_drills',
   'repos',
   'inventory_items',
   'scan_jobs',

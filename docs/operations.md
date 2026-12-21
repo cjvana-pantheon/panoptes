@@ -1,6 +1,6 @@
 # Operation reference
 
-Find the scope and tool name for each of the 261 operations in this checkout. Check `GET /api/v1/capabilities` or MCP `tools/list` to see which ones your account or token can discover.
+Find the scope and tool name for each of the 263 operations in this checkout. Check `GET /api/v1/capabilities` or MCP `tools/list` to see which ones your account or token can discover.
 
 See [API access and permissions](api.md) for authentication and requests, [the agent guide](agents.md) for tool use and [the JSON reference](operations.json) for descriptions and schemas.
 
@@ -98,19 +98,21 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 
 ## Compliance
 
-| Operation                    | Purpose                                         | Scope   | Writes | Account only | MCP tool                     |
-| ---------------------------- | ----------------------------------------------- | ------- | ------ | ------------ | ---------------------------- |
-| `compliance.evidence_export` | Export SHA-256 compliance audit evidence bundle | `run`   | Yes    | No           | `compliance_evidence_export` |
-| `compliance.evidence_list`   | List compliance evidence export receipts        | `read`  | No     | No           | `compliance_evidence_list`   |
-| `compliance.frameworks_list` | List compliance framework catalogs              | `read`  | No     | No           | `compliance_frameworks_list` |
-| `compliance.scorecard_get`   | Evaluate compliance framework scorecard         | `read`  | No     | No           | `compliance_scorecard_get`   |
-| `compliance.sla_list`        | List compliance remediation SLA rules           | `read`  | No     | No           | `compliance_sla_list`        |
-| `compliance.sla_set`         | Set compliance remediation SLA rule             | `admin` | Yes    | Yes          | None                         |
+| Operation                    | Purpose                                    | Scope   | Writes | Account only | MCP tool                     |
+| ---------------------------- | ------------------------------------------ | ------- | ------ | ------------ | ---------------------------- |
+| `compliance.evidence_export` | Export SHA-256 compliance evidence summary | `run`   | Yes    | No           | `compliance_evidence_export` |
+| `compliance.evidence_list`   | List compliance evidence export receipts   | `read`  | No     | No           | `compliance_evidence_list`   |
+| `compliance.frameworks_list` | List compliance framework catalogs         | `read`  | No     | No           | `compliance_frameworks_list` |
+| `compliance.scorecard_get`   | Evaluate compliance framework scorecard    | `read`  | No     | No           | `compliance_scorecard_get`   |
+| `compliance.sla_list`        | List compliance remediation SLA rules      | `read`  | No     | No           | `compliance_sla_list`        |
+| `compliance.sla_set`         | Set compliance remediation SLA rule        | `admin` | Yes    | Yes          | None                         |
 
 ## Controls
 
 | Operation                     | Purpose                                 | Scope   | Writes | Account only | MCP tool                      |
 | ----------------------------- | --------------------------------------- | ------- | ------ | ------------ | ----------------------------- |
+| `controls.drills_list`        | List compliance drill records           | `read`  | No     | No           | `controls_drills_list`        |
+| `controls.drills_record`      | Record an operational control drill     | `admin` | Yes    | Yes          | None                          |
 | `controls.framework_coverage` | Summarize compliance framework coverage | `read`  | No     | No           | `controls_framework_coverage` |
 | `controls.history`            | Read control history                    | `read`  | No     | Yes          | None                          |
 | `controls.mapping_set`        | Set a compliance rule mapping           | `admin` | Yes    | Yes          | None                          |

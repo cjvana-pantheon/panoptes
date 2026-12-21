@@ -2545,6 +2545,120 @@ describe('database contract', () => {
       });
     }));
 
+  it('upgrades to 0075 atomically with service-scoped control metadata, control_drills, and append-only grants', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        const step = '0075_soc2_scoping_and_drills.sql';
+        for (const name of await readdir(MIGRATIONS_DIR)) {
+          if (name.endsWith('.sql') && name < '0075_')
+            await writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+        }
+        await migrate(owner, dir);
+        const [account] = await owner<{ id: string }[]>`
+          insert into accounts(role,email,display_name)
+          values ('admin','compliance@example.test','Compliance Lead') returning id`;
+        const [service] = await owner<{ id: string }[]>`
+          insert into services(name,owner_account_id,criticality,sensitivity,changed_by)
+          values ('Billing API',${account!.id},'high','confidential',${account!.id}) returning id`;
+        const preAt = new Date('2026-12-18T12:00:00.000Z');
+        const preExp = new Date('2027-03-01T00:00:00.000Z');
+        await owner`
+          insert into control_changes
+            (framework,control_id,revision,slot,action,actor_id,reference,summary,expires_at,at)
+          values
+            ('NIST CSF 2.0','ID.AM-02',1,1,'submit',${account!.id},'Pre-0075 Ref','Existing evidence',${preExp},${preAt})`;
+        expect(await owner`select to_regclass('control_drills') as tbl`).toEqual([{ tbl: null }]);
+
+        await writeFile(join(dir, step), await readFile(join(MIGRATIONS_DIR, step)));
+        const bad = join(dir, '0076_rollback_test.sql');
+        await writeFile(bad, 'select 1/0;');
+        await expect(migrate(owner, dir)).rejects.toThrow('Failed to apply 0076_rollback_test.sql');
+        expect(await owner`select to_regclass('control_drills') as tbl`).toEqual([{ tbl: null }]);
+        await rm(bad);
+
+        expect(await migrate(owner, dir)).toEqual([step]);
+        expect(await migrate(owner, dir)).toEqual([]);
+
+        // Existing control_changes rows preserve safe defaults without rewriting history.
+        expect(
+          await owner`
+            select service_id, evidence_owner_account_id, evidence_kind, reviewed_at, drill_outcome, next_due_at
+            from control_changes where control_id = 'ID.AM-02' and revision = 1`
+        ).toEqual([
+          {
+            service_id: null,
+            evidence_owner_account_id: null,
+            evidence_kind: 'document',
+            reviewed_at: null,
+            drill_outcome: null,
+            next_due_at: null,
+          },
+        ]);
+
+        const drillAt = new Date('2026-12-20T12:00:00.000Z');
+        const nextDue = new Date('2027-03-20T12:00:00.000Z');
+        const [drill] = await owner<{ id: string }[]>`
+          insert into control_drills
+            (framework, control_id, service_id, drill_kind, title, owner_account_id, outcome,
+             performed_at, reviewed_at, next_due_at, expires_at, evidence_ref, notes, recorded_by)
+          values
+            ('soc2', 'A1.2', ${service!.id}, 'backup_restore', 'Quarterly Billing restore drill',
+             ${account!.id}, 'passed', ${drillAt}, ${drillAt}, ${nextDue}, ${nextDue},
+             'DRILL-2026-Q4', 'Verified point-in-time restore under 15 minutes.', ${account!.id})
+          returning id`;
+        expect(drill?.id).toBeTruthy();
+
+        // Check constraints reject invalid kinds, outcomes, inverted dates, and drill_outcome on non-drill evidence.
+        for (const badInsert of [
+          owner`
+            insert into control_changes
+              (framework,control_id,revision,slot,action,actor_id,reference,summary,expires_at,at,evidence_kind,drill_outcome)
+            values
+              ('NIST CSF 2.0','ID.AM-02',2,2,'submit',${account!.id},'Doc Ref','Not a drill',${preExp},${drillAt},'document','passed')`,
+          owner`
+            insert into control_drills
+              (framework,control_id,drill_kind,title,outcome,performed_at,recorded_by)
+            values
+              ('unknown','A1.2','backup_restore','Bad framework','passed',${drillAt},${account!.id})`,
+          owner`
+            insert into control_drills
+              (framework,control_id,drill_kind,title,outcome,performed_at,recorded_by)
+            values
+              ('soc2','A1.2','invalid_kind','Bad kind','passed',${drillAt},${account!.id})`,
+          owner`
+            insert into control_drills
+              (framework,control_id,drill_kind,title,outcome,performed_at,next_due_at,recorded_by)
+            values
+              ('soc2','A1.2','backup_restore','Backwards due date','passed',${drillAt},${preAt},${account!.id})`,
+        ]) {
+          await expect(badInsert).rejects.toMatchObject({ code: '23514' });
+        }
+
+        // Least-privilege append-only grants for panoptes_app and zero grants for panoptes_scanner.
+        expect(
+          await owner`
+            select
+              has_table_privilege('panoptes_app', 'public.control_drills', 'SELECT') as app_sel,
+              has_table_privilege('panoptes_app', 'public.control_drills', 'INSERT') as app_ins,
+              has_table_privilege('panoptes_app', 'public.control_drills', 'UPDATE') as app_upd,
+              has_table_privilege('panoptes_app', 'public.control_drills', 'DELETE') as app_del,
+              has_table_privilege('panoptes_app', 'public.control_drills', 'TRUNCATE') as app_trunc,
+              has_table_privilege('panoptes_scanner', 'public.control_drills', 'SELECT') as sc_sel,
+              has_table_privilege('panoptes_scanner', 'public.control_drills', 'INSERT') as sc_ins`
+        ).toEqual([
+          {
+            app_sel: true,
+            app_ins: true,
+            app_upd: false,
+            app_del: false,
+            app_trunc: false,
+            sc_sel: false,
+            sc_ins: false,
+          },
+        ]);
+      });
+    }));
+
   it('removes a failed isolated database and preserves the original callback error', async () => {
     let name = '';
     await expect(

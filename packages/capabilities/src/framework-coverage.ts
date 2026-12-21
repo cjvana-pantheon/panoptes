@@ -1,25 +1,50 @@
-// Compliance framework control mapping and live finding coverage across SOC 2,
-// ISO 27001, NIST CSF 2.0, CIS, OWASP ASVS, OWASP LLM/MCP, and NSA CNSA 2.0 PQC.
+// Compliance framework control mapping, live finding coverage, and append-only
+// operational drill records across SOC 2, ISO 27001, NIST CSF 2.0, CIS,
+// OWASP ASVS, OWASP LLM/MCP, and NSA CNSA 2.0 PQC.
 // Loads declarative baseline mappings from rules/frameworks/*.json, merged with
 // administrator overrides in control_rule_mappings and linked to existing desk
-// control records in control_changes.
+// control records in control_changes and control_drills.
 
 import {
   COMPLIANCE_FRAMEWORKS,
+  CONTROL_DRILL_KINDS,
+  CONTROL_DRILL_OUTCOMES,
+  CONTROL_EXPIRING_SOON_DAYS,
   type ComplianceFramework,
-  PanoptesError,
   FINDING_SOURCES,
   type FindingSource,
+  PanoptesError,
+  REFERENCE_PATTERN,
   type Severity,
   controlRuleMappingFromRow,
   controlRuleMappingSchema,
+  controlsRecords,
   untrusted,
   untrustedTextSchema,
 } from '@panoptes/core';
 import { z } from 'zod';
 import { auditText } from './audit.js';
-import { catalogBuiltinRuleMappings } from './compliance-v2.js';
-import { type HandlerCtx, defineCapability, identifierSchema, storedTextSchema } from './define.js';
+import {
+  buildCoverageScope,
+  complianceCoverageScopeSchema,
+  findingMatchesServiceScopeSql,
+  matchesRulePrefix,
+  resolveServiceScope,
+} from './compliance-scope.js';
+import { catalogBuiltinRuleMappings, loadComplianceCatalog } from './compliance-v2.js';
+import {
+  CURSOR_TIME_FORMAT,
+  type HandlerCtx,
+  cursorSchema,
+  cursorTimePart,
+  cursorUuidPart,
+  defineCapability,
+  identifierSchema,
+  pageFrom,
+  pageLimitSchema,
+  pageSchema,
+  storedTextSchema,
+} from './define.js';
 
 export interface BuiltinControlRule {
   readonly framework: ComplianceFramework;
@@ -35,7 +60,7 @@ export function builtinControlRuleMappings(): readonly BuiltinControlRule[] {
 }
 
 const COVERAGE_NOTE =
-  'Control mappings summarize open findings and recorded posture checks only. A passing or unverified status is not an external audit attestation.';
+  'Automated check coverage summarizes open findings and recorded posture checks within the stated scope only. A passing or unverified status is not an external audit attestation.';
 
 const controlCoverageSchema = z.object({
   control_id: z.string(),
@@ -75,14 +100,6 @@ interface EffectiveRule {
   enabled: boolean;
 }
 
-function matchesPrefix(ruleId: string, prefix: string): boolean {
-  const lowerRule = ruleId.toLowerCase();
-  const lowerPrefix = prefix.toLowerCase();
-  if (lowerPrefix.endsWith(':') || lowerPrefix.endsWith('-'))
-    return lowerRule.startsWith(lowerPrefix);
-  return lowerRule === lowerPrefix || lowerRule.startsWith(`${lowerPrefix}:`);
-}
-
 async function requireActiveAdmin(ctx: HandlerCtx): Promise<string> {
   if (ctx.actor.kind !== 'account' || !ctx.actor.scopes.includes('admin')) {
     throw new PanoptesError('forbidden', 'An active administrator account is required.');
@@ -99,21 +116,24 @@ export const controlsFrameworkCoverage = defineCapability({
   name: 'controls.framework_coverage',
   title: 'Summarize compliance framework coverage',
   description:
-    'Aggregates open and historical findings across SOC 2, ISO 27001, OWASP ASVS and CIS control mappings by combining deterministic built-in prefix mappings with database overrides and linked desk control evidence.',
+    'Aggregates open and historical findings across SOC 2, ISO 27001, NIST CSF 2.0, CIS, OWASP ASVS, OWASP LLM and CNSA 2.0 control mappings (installation-wide or scoped to a single service) by combining deterministic built-in prefix mappings with database overrides and linked desk control evidence. Excludes retired findings from open and passing counts.',
   scope: 'read',
   write: false,
   repeatableRead: true,
   input: z.strictObject({
     framework: z.enum(COMPLIANCE_FRAMEWORKS).optional(),
+    service_id: z.guid().toLowerCase().nullable().optional(),
   }),
   output: z.object({
     as_of: z.date(),
     note: z.string(),
+    coverage_scope: complianceCoverageScopeSchema,
     frameworks: z.array(frameworkSummarySchema),
   }),
   async handler(ctx, input) {
     const { db } = ctx;
     const asOf = ctx.now();
+    const scope = await resolveServiceScope(db, input.service_id ?? null);
     const targetFrameworks: readonly ComplianceFramework[] =
       input.framework === undefined ? COMPLIANCE_FRAMEWORKS : [input.framework];
 
@@ -146,9 +166,13 @@ export const controlsFrameworkCoverage = defineCapability({
     const findingGroups = await db<
       { source: FindingSource; rule_id: string; status: string; severity: Severity; n: number }[]
     >`
-      select source, rule_id, status, severity, count(*)::int as n
-      from findings
-      group by source, rule_id, status, severity`;
+      select f.source, f.rule_id, f.status, f.severity, count(*)::int as n
+      from findings f
+      join assets a on a.id = f.asset_id
+      left join assets parent_a on parent_a.id = a.parent_id and parent_a.kind = 'repo'
+      where f.status <> 'retired'
+        and ${findingMatchesServiceScopeSql(db, scope)}
+      group by f.source, f.rule_id, f.status, f.severity`;
 
     // Approved, non-expired desk control evidence slots per desk control_id.
     const deskEvidenceRows = await db<{ control_id: string; approved: number }[]>`
@@ -157,6 +181,11 @@ export const controlsFrameworkCoverage = defineCapability({
                control_id, action, expires_at
         from control_changes
         where slot > 0
+          ${
+            scope.mode === 'service'
+              ? db`and service_id = ${scope.serviceId}::uuid`
+              : db`and service_id is null`
+          }
         order by framework, control_id, slot, revision desc
       )
       select control_id,
@@ -202,11 +231,11 @@ export const controlsFrameworkCoverage = defineCapability({
           const bySeverity = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
           for (let i = 0; i < findingGroups.length; i += 1) {
             const group = findingGroups[i];
-            if (!group) continue;
+            if (!group || group.status === 'retired') continue;
             const hit = control.rules.some(
               (rule) =>
                 (rule.finding_source === null || rule.finding_source === group.source) &&
-                matchesPrefix(group.rule_id, rule.rule_prefix)
+                matchesRulePrefix(group.rule_id, rule.rule_prefix)
             );
             if (!hit) continue;
             if (group.status === 'retired') {
@@ -256,9 +285,13 @@ export const controlsFrameworkCoverage = defineCapability({
       });
     });
 
+    const totalControls = frameworks.reduce((n, f) => n + f.total_controls, 0);
+    const unverifiedControls = frameworks.reduce((n, f) => n + f.unverified_controls, 0);
+
     return {
       as_of: asOf,
       note: COVERAGE_NOTE,
+      coverage_scope: buildCoverageScope(scope, totalControls, unverifiedControls),
       frameworks,
     };
   },
@@ -268,7 +301,7 @@ export const controlsMappingSet = defineCapability({
   name: 'controls.mapping_set',
   title: 'Set a compliance rule mapping',
   description:
-    'Adds, updates or disables a database override mapping a finding rule prefix to a SOC 2, ISO 27001, OWASP ASVS or CIS control identifier and optional desk control link.',
+    'Adds, updates or disables a database override mapping a finding rule prefix to a SOC 2, ISO 27001, NIST CSF 2.0, CIS, OWASP ASVS, OWASP LLM or CNSA 2.0 control identifier and optional desk control link.',
   scope: 'admin',
   accountOnly: true,
   mcp: false,
@@ -319,7 +352,245 @@ export const controlsMappingSet = defineCapability({
   },
 });
 
+const DAY_MS = 86_400_000;
+const EXPIRING_WINDOW_MS = CONTROL_EXPIRING_SOON_DAYS * DAY_MS;
+
+export const controlDrillItemSchema = z.object({
+  id: z.guid(),
+  framework: z.enum(COMPLIANCE_FRAMEWORKS),
+  control_id: z.string(),
+  service_id: z.guid().nullable(),
+  service_name: untrustedTextSchema.nullable(),
+  drill_kind: z.enum(CONTROL_DRILL_KINDS),
+  title: untrustedTextSchema,
+  owner_name: untrustedTextSchema.nullable(),
+  owner_active: z.boolean(),
+  outcome: z.enum(CONTROL_DRILL_OUTCOMES),
+  performed_at: z.date(),
+  reviewed_at: z.date().nullable(),
+  next_due_at: z.date().nullable(),
+  expires_at: z.date().nullable(),
+  expired: z.boolean(),
+  expiring_soon: z.boolean(),
+  evidence_ref: untrustedTextSchema.nullable(),
+  notes: untrustedTextSchema.nullable(),
+  recorded_by_name: untrustedTextSchema,
+  created_at: z.date(),
+});
+
+function drillFromJoinedRow(raw: Record<string, unknown>, asOf: Date) {
+  const row = controlsRecords.control_drills.fromRow(raw);
+  const expired = row.expires_at !== null && row.expires_at.getTime() <= asOf.getTime();
+  const expiring_soon =
+    !expired &&
+    row.expires_at !== null &&
+    row.expires_at.getTime() - asOf.getTime() <= EXPIRING_WINDOW_MS;
+  return controlDrillItemSchema.parse({
+    id: row.id,
+    framework: row.framework,
+    control_id: row.control_id,
+    service_id: row.service_id,
+    service_name:
+      typeof raw.service_name === 'string' && raw.service_name ? untrusted(raw.service_name) : null,
+    drill_kind: row.drill_kind,
+    title: row.title,
+    owner_name:
+      typeof raw.owner_name === 'string' && raw.owner_name ? untrusted(raw.owner_name) : null,
+    owner_active: raw.owner_active === true,
+    outcome: row.outcome,
+    performed_at: row.performed_at,
+    reviewed_at: row.reviewed_at,
+    next_due_at: row.next_due_at,
+    expires_at: row.expires_at,
+    expired,
+    expiring_soon,
+    evidence_ref: row.evidence_ref,
+    notes: row.notes,
+    recorded_by_name: untrusted(z.string().parse(raw.recorded_by_name)),
+    created_at: row.created_at,
+  });
+}
+
+const drillCursorSchema = cursorSchema(z.tuple([cursorTimePart, cursorUuidPart]));
+
+export const controlsDrillsList = defineCapability({
+  name: 'controls.drills_list',
+  title: 'List compliance drill records',
+  description:
+    'Lists append-only operational drill records (incident response, backup restore, access review, key rotation, failover, tabletop) filtered by framework, control, service, kind, or outcome. Newest performed drills first.',
+  scope: 'read',
+  write: false,
+  input: z.strictObject({
+    framework: z.enum(COMPLIANCE_FRAMEWORKS).optional(),
+    control_id: z
+      .string()
+      .regex(/^[A-Za-z0-9._-]{1,40}$/)
+      .optional(),
+    service_id: z.guid().toLowerCase().nullable().optional(),
+    drill_kind: z.enum(CONTROL_DRILL_KINDS).optional(),
+    outcome: z.enum(CONTROL_DRILL_OUTCOMES).optional(),
+    limit: pageLimitSchema,
+    cursor: drillCursorSchema.optional(),
+  }),
+  output: pageSchema(controlDrillItemSchema),
+  async handler(ctx, input) {
+    const asOf = ctx.now();
+    const { db } = ctx;
+    if (input.service_id) {
+      await resolveServiceScope(db, input.service_id);
+    }
+    const [afterAt, afterId] = input.cursor ?? [null, null];
+    const rows = await db`
+      select d.*,
+             left(s.name, 120) as service_name,
+             left(o.display_name, 120) as owner_name,
+             (o.id is not null and o.disabled_at is null) as owner_active,
+             left(r.display_name, 120) as recorded_by_name,
+             to_char(d.performed_at at time zone 'UTC', ${CURSOR_TIME_FORMAT}) as stamp
+      from control_drills d
+      join accounts r on r.id = d.recorded_by
+      left join accounts o on o.id = d.owner_account_id
+      left join services s on s.id = d.service_id
+      where true
+        ${input.framework === undefined ? db`` : db`and d.framework = ${input.framework}`}
+        ${input.control_id === undefined ? db`` : db`and d.control_id = ${input.control_id}`}
+        ${
+          input.service_id === undefined || input.service_id === null
+            ? db``
+            : db`and d.service_id = ${input.service_id}::uuid`
+        }
+        ${input.drill_kind === undefined ? db`` : db`and d.drill_kind = ${input.drill_kind}`}
+        ${input.outcome === undefined ? db`` : db`and d.outcome = ${input.outcome}`}
+        ${
+          afterAt === null
+            ? db``
+            : db`and (d.performed_at, d.id) < (${afterAt}::timestamptz, ${afterId}::uuid)`
+        }
+      order by d.performed_at desc, d.id desc
+      limit ${input.limit + 1}`;
+    return pageFrom(
+      rows,
+      input.limit,
+      (raw) => drillFromJoinedRow(raw, asOf),
+      (raw) => [z.string().parse(raw.stamp), z.guid().parse(raw.id)]
+    );
+  },
+});
+
+function parseDrillUtcDate(rawDate: string | null | undefined, label: string): Date | null {
+  if (!rawDate) return null;
+  const ts = Date.parse(`${rawDate}T00:00:00Z`) + DAY_MS;
+  if (!Number.isFinite(ts)) {
+    throw new PanoptesError('invalid_input', `Invalid ${label} date.`);
+  }
+  return new Date(ts);
+}
+
+export const controlsDrillsRecord = defineCapability({
+  name: 'controls.drills_record',
+  title: 'Record an operational control drill',
+  description:
+    'Appends an immutable drill or tabletop exercise record (incident response, backup restore, access review, key rotation, failover, or tabletop) for a declared framework control and optional service scope. Requires an active signed-in administrator.',
+  scope: 'admin',
+  accountOnly: true,
+  mcp: false,
+  write: true,
+  input: z.strictObject({
+    framework: z.enum(COMPLIANCE_FRAMEWORKS),
+    control_id: z.string().regex(/^[A-Za-z0-9._-]{1,40}$/),
+    service_id: z.guid().toLowerCase().nullable().optional(),
+    drill_kind: z.enum(CONTROL_DRILL_KINDS),
+    title: storedTextSchema(1, 200).refine(
+      (value) => value.trim().length > 0 && auditText(value) === value
+    ),
+    owner_account_id: z.guid().toLowerCase().nullable().optional(),
+    outcome: z.enum(CONTROL_DRILL_OUTCOMES),
+    performed_date: z.iso.date().optional(),
+    reviewed: z.boolean().default(true),
+    next_due_date: z.iso.date().nullable().optional(),
+    valid_through: z.iso.date().nullable().optional(),
+    evidence_ref: storedTextSchema(1, 96)
+      .refine((v) => REFERENCE_PATTERN.test(v.trim()) && auditText(v) === v)
+      .nullable()
+      .optional(),
+    notes: storedTextSchema(1, 1000)
+      .refine((v) => v.trim().length > 0 && auditText(v) === v)
+      .nullable()
+      .optional(),
+  }),
+  output: controlDrillItemSchema,
+  async handler(ctx, input) {
+    const adminId = await requireActiveAdmin(ctx);
+    const { db } = ctx;
+    const now = ctx.now();
+
+    const catalog = loadComplianceCatalog(input.framework);
+    if (!catalog.controls.some((c) => c.id === input.control_id)) {
+      throw new PanoptesError(
+        'invalid_input',
+        `Control ${input.control_id} is not declared in ${input.framework}.`
+      );
+    }
+    const scope = await resolveServiceScope(db, input.service_id ?? null, { requireActive: true });
+    const ownerAccountId = input.owner_account_id ?? adminId;
+    if (ownerAccountId !== null) {
+      const [ownerRow] = await db<{ id: string }[]>`
+        select id from accounts where id = ${ownerAccountId} and disabled_at is null for share`;
+      if (!ownerRow) {
+        throw new PanoptesError('invalid_input', 'Choose an active drill owner.');
+      }
+    }
+
+    const performedAt = input.performed_date
+      ? new Date(Date.parse(`${input.performed_date}T12:00:00Z`))
+      : now;
+    if (!Number.isFinite(performedAt.getTime())) {
+      throw new PanoptesError('invalid_input', 'Invalid performed_date.');
+    }
+    const nextDueAt = parseDrillUtcDate(input.next_due_date, 'next_due_date');
+    const expiresAt = parseDrillUtcDate(input.valid_through, 'valid_through');
+    if (nextDueAt && nextDueAt.getTime() < performedAt.getTime()) {
+      throw new PanoptesError('invalid_input', 'next_due_date must be on or after the drill date.');
+    }
+    if (expiresAt && expiresAt.getTime() < performedAt.getTime()) {
+      throw new PanoptesError('invalid_input', 'valid_through must be on or after the drill date.');
+    }
+    const reviewedAt = input.reviewed && input.outcome !== 'scheduled' ? now : null;
+
+    const [inserted] = await db<{ id: string }[]>`
+      insert into control_drills
+        (framework, control_id, service_id, drill_kind, title, owner_account_id, outcome,
+         performed_at, reviewed_at, next_due_at, expires_at, evidence_ref, notes, recorded_by, created_at)
+      values
+        (${input.framework}, ${input.control_id}, ${scope.serviceId}, ${input.drill_kind},
+         ${input.title.trim()}, ${ownerAccountId}, ${input.outcome},
+         ${performedAt}, ${reviewedAt}, ${nextDueAt}, ${expiresAt},
+         ${input.evidence_ref?.trim() ?? null}, ${input.notes?.trim() ?? null}, ${adminId}, ${now})
+      returning id`;
+    if (!inserted) {
+      throw new PanoptesError('internal', 'Failed to store control drill record.');
+    }
+    const [joined] = await db`
+      select d.*,
+             left(s.name, 120) as service_name,
+             left(o.display_name, 120) as owner_name,
+             (o.id is not null and o.disabled_at is null) as owner_active,
+             left(r.display_name, 120) as recorded_by_name
+      from control_drills d
+      join accounts r on r.id = d.recorded_by
+      left join accounts o on o.id = d.owner_account_id
+      left join services s on s.id = d.service_id
+      where d.id = ${inserted.id}`;
+    if (!joined) {
+      throw new PanoptesError('internal', 'Failed to read stored control drill record.');
+    }
+    return drillFromJoinedRow(joined, now);
+  },
+});
+
 export const frameworkCoverageCapabilities = [
   controlsFrameworkCoverage,
   controlsMappingSet,
 ] as const;
+
+export const controlsDrillsCapabilities = [controlsDrillsList, controlsDrillsRecord] as const;

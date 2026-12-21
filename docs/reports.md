@@ -71,7 +71,7 @@ The [control map](../rules/frameworks/nist.json) selects identifiers from the [N
 - **N/A** means the supporting records have no applicable finding count.
 - **0** means no open findings in the mapped source families. Check coverage before drawing conclusions.
 
-Use the results as supporting evidence. They do not establish compliance or constitute an audit.
+Use the results as supporting evidence only. Neither operations reports nor [control coverage scorecards](controls.md) establish compliance or constitute an external audit attestation. Note also that work queue deadlines (`workflow_policy`, default 7 days for critical) and framework remediation SLAs (`compliance_sla_rules`, default 72 hours for critical) are separate clocks explained in [Findings and work queues](workflow.md) and [Control evidence](controls.md).
 
 ## Retain evidence
 

@@ -12,11 +12,25 @@ import {
   type Control,
   actions,
   ControlDialog,
+  drillOutcomeLabels,
+  evidenceKindLabels,
   registerView,
 } from './controls-editor.js';
 import { FrameworkCoveragePanel } from './framework-coverage.js';
 
-const saved = z.object({ framework: z.string().max(80), expanded: z.string().max(40) });
+const saved = z.object({
+  framework: z.string().max(80).default(''),
+  expanded: z.string().max(40).default(''),
+  service_id: z.string().max(64).default(''),
+});
+const servicesSummarySchema = z.object({
+  items: z.array(
+    z.object({
+      id: z.guid(),
+      name: z.object({ untrusted: z.literal(true), text: z.string() }).readonly(),
+    })
+  ),
+});
 const labels = {
   approved: 'Approved',
   pending: 'Awaiting review',
@@ -90,8 +104,19 @@ function Details({ row, edit, open }: { row: Control; edit: boolean; open: (a: A
                   <bdi>
                     <Text value={item.reference} />
                   </bdi>
+                  <span className="ml-2 font-mono text-xs font-normal text-muted">
+                    [{evidenceKindLabels[item.evidence_kind]}
+                    {item.drill_outcome ? ` / ${drillOutcomeLabels[item.drill_outcome]}` : ''}]
+                  </span>
                 </h3>
-                <span className={tone(item.status) + ' font-semibold'}>{labels[item.status]}</span>
+                <div className={bar}>
+                  {item.expiring_soon ? (
+                    <span className="text-xs font-semibold text-accent">Expiring soon</span>
+                  ) : null}
+                  <span className={tone(item.status) + ' font-semibold'}>
+                    {labels[item.status]}
+                  </span>
+                </div>
               </div>
               <p className="whitespace-pre-line">
                 <bdi>
@@ -113,9 +138,23 @@ function Details({ row, edit, open }: { row: Control; edit: boolean; open: (a: A
                     <Text value={item.actor} />
                   </bdi>{' '}
                   &middot; {formatTime(item.at)}
+                  {item.evidence_owner ? (
+                    <>
+                      {' '}
+                      &middot; Evidence owner:{' '}
+                      <bdi>
+                        <Text value={item.evidence_owner} />
+                      </bdi>
+                      {item.evidence_owner_active ? '' : ' (inactive)'}
+                    </>
+                  ) : null}
+                  {item.reviewed_at ? <> &middot; Reviewed {formatTime(item.reviewed_at)}</> : null}
                   <span className="block">
                     {item.status === 'expired' ? 'Expired ' : 'Expires '}
                     {formatTime(item.expires_at)}
+                    {item.next_due_at ? (
+                      <> &middot; Next due {formatTime(item.next_due_at)}</>
+                    ) : null}
                   </span>
                 </p>
                 {edit ? (
@@ -177,12 +216,30 @@ export function ControlsScreen() {
   const selection = saved.safeParse(JSON.parse(useHistoryState()));
   const framework = selection.success ? selection.data.framework : '';
   const expanded = selection.success ? selection.data.expanded : '';
+  const serviceId = selection.success ? selection.data.service_id : '';
+  const servicesRead = useLoad(
+    () =>
+      api
+        .call('services.list', { filter: 'active', limit: 100 }, servicesSummarySchema)
+        .catch(() => ({ items: [] })),
+    'active-services'
+  );
+  const serviceOptions = servicesRead.data?.items ?? [];
+  const selectedService = serviceOptions.find((s) => s.id === serviceId) ?? null;
+  const loadKey = `${framework}|${serviceId}`;
   const read = useLoad(
     async () => ({
-      framework,
-      snapshot: await api.call('controls.register', framework ? { framework } : {}, registerView),
+      loadKey,
+      snapshot: await api.call(
+        'controls.register',
+        {
+          ...(framework ? { framework } : {}),
+          ...(serviceId ? { service_id: serviceId } : {}),
+        },
+        registerView
+      ),
     }),
-    framework
+    loadKey
   );
   const [search, setSearch] = useState('');
   const [action, setAction] = useState<Action | null>(null);
@@ -191,11 +248,14 @@ export function ControlsScreen() {
   const [message, setMessage] = useState('');
   const focus = useRef<HTMLElement | null>(null);
   const pendingFocus = useRef<z.output<typeof registerView> | null>(null);
-  const data = !read.loading && read.data?.framework === framework ? read.data.snapshot : null;
-  const change = (name: string, id: string) => {
+  const data = !read.loading && read.data?.loadKey === loadKey ? read.data.snapshot : null;
+  const change = (name: string, id: string, nextServiceId = serviceId) => {
     setMessage('');
     setProblem(null);
-    navigate('/controls', { replace: true, state: { framework: name, expanded: id } });
+    navigate('/controls', {
+      replace: true,
+      state: { framework: name, expanded: id, service_id: nextServiceId },
+    });
   };
   const open = (next: Action) => {
     setMessage('');
@@ -232,7 +292,10 @@ export function ControlsScreen() {
     try {
       const packet = await api.call(
         'controls.packet',
-        { framework: data.framework },
+        {
+          framework: data.framework,
+          ...(serviceId ? { service_id: serviceId } : {}),
+        },
         controlPacket
       );
       download(packet, data.framework);
@@ -297,7 +360,7 @@ export function ControlsScreen() {
       ) : (
         <>
           <div className="flex flex-wrap items-end gap-3 print:hidden">
-            <div className="min-w-48 flex-1">
+            <div className="min-w-44 flex-1">
               <Field label="Framework" htmlFor="control-framework">
                 <select
                   id="control-framework"
@@ -306,11 +369,32 @@ export function ControlsScreen() {
                   disabled={exporting}
                   onChange={(e) => {
                     setSearch('');
-                    change(e.target.value, '');
+                    change(e.target.value, '', serviceId);
                   }}
                 >
                   {data.frameworks.map((f) => (
                     <option key={f}>{f}</option>
+                  ))}
+                </select>
+              </Field>
+            </div>
+            <div className="min-w-44 flex-1">
+              <Field label="Scope" htmlFor="control-scope">
+                <select
+                  id="control-scope"
+                  className={INPUT}
+                  value={serviceId}
+                  disabled={exporting}
+                  onChange={(e) => {
+                    setSearch('');
+                    change(framework, '', e.target.value);
+                  }}
+                >
+                  <option value="">Installation-wide</option>
+                  {serviceOptions.map((svc) => (
+                    <option key={svc.id} value={svc.id}>
+                      Service: {svc.name.text}
+                    </option>
                   ))}
                 </select>
               </Field>
@@ -346,8 +430,19 @@ export function ControlsScreen() {
               without an active owner
             </p>
             <p className="text-xs leading-5 text-muted">
-              As of {formatTime(data.as_of)}. The JSON packet includes every control in this
-              framework, display names and review notes.
+              Scope:{' '}
+              {data.service_scope.mode === 'service' && data.service_scope.service_name ? (
+                <>
+                  Service{' '}
+                  <bdi>
+                    <Text value={data.service_scope.service_name} />
+                  </bdi>
+                </>
+              ) : (
+                'Installation-wide'
+              )}{' '}
+              &middot; As of {formatTime(data.as_of)}. The JSON packet includes every control in
+              this framework for the selected scope, display names and review notes.
             </p>
             {!data.can_edit ? (
               <p className="text-sm text-muted">
@@ -424,7 +519,10 @@ export function ControlsScreen() {
           ) : null}
         </>
       )}
-      <FrameworkCoveragePanel />
+      <FrameworkCoveragePanel
+        serviceId={serviceId || null}
+        serviceName={selectedService?.name.text ?? data?.service_scope.service_name?.text ?? null}
+      />
     </div>
   );
 }

@@ -35,9 +35,15 @@
       "desk_control_id": "SC-12",
       "evidence_types": ["pqc_tls", "pqc_assets", "findings"],
       "mappings": [
-        { "rule_prefix": "pqc_tls:", "finding_source": "pqc" },
-        { "rule_prefix": "pqc:kem", "finding_source": "pqc" },
-        { "rule_prefix": "pqc:dh", "finding_source": "pqc" }
+        { "rule_prefix": "pqc_tls:", "finding_source": null },
+        { "rule_prefix": "pqc:kem", "finding_source": null },
+        { "rule_prefix": "pqc:dh", "finding_source": null },
+        { "rule_prefix": "pqc:classical_kex", "finding_source": null },
+        { "rule_prefix": "pqc:classical_rsa_oaep", "finding_source": null },
+        { "rule_prefix": "pqc:classical_ecies_box", "finding_source": null },
+        { "rule_prefix": "pqc_hndl:immediate_tls_kex", "finding_source": null },
+        { "rule_prefix": "pqc_hndl:urgent_tls_kex", "finding_source": null },
+        { "rule_prefix": "opengrep:panoptes-pqc-classical-kex", "finding_source": null }
       ]
     },
     {
@@ -48,10 +54,21 @@
       "desk_control_id": null,
       "evidence_types": ["pqc_assets", "findings"],
       "mappings": [
-        { "rule_prefix": "pqc:rsa", "finding_source": "pqc" },
-        { "rule_prefix": "pqc:ecdsa", "finding_source": "pqc" },
-        { "rule_prefix": "pqc:jwt", "finding_source": "pqc" },
-        { "rule_prefix": "pqc:sig", "finding_source": "pqc" }
+        { "rule_prefix": "pqc:rsa", "finding_source": null },
+        { "rule_prefix": "pqc:ecdsa", "finding_source": null },
+        { "rule_prefix": "pqc:jwt", "finding_source": null },
+        { "rule_prefix": "pqc:sig", "finding_source": null },
+        { "rule_prefix": "pqc:classical_rsa_key", "finding_source": null },
+        { "rule_prefix": "pqc:classical_ecdsa", "finding_source": null },
+        { "rule_prefix": "pqc:classical_eddsa", "finding_source": null },
+        { "rule_prefix": "pqc:classical_jwt_alg", "finding_source": null },
+        { "rule_prefix": "pqc:jwt_none_algorithm", "finding_source": null },
+        { "rule_prefix": "pqc_hndl:urgent_trust_root_signing", "finding_source": null },
+        { "rule_prefix": "pqc_hndl:plan_classical_asymmetric", "finding_source": null },
+        { "rule_prefix": "opengrep:panoptes-pqc-classical-sign", "finding_source": null },
+        { "rule_prefix": "opengrep:panoptes-pqc-rsa-", "finding_source": null },
+        { "rule_prefix": "opengrep:panoptes-pqc-ecc-", "finding_source": null },
+        { "rule_prefix": "opengrep:panoptes-pqc-jwt-", "finding_source": null }
       ]
     },
     {
@@ -62,9 +79,14 @@
       "desk_control_id": "SC-28",
       "evidence_types": ["pqc_assets", "findings"],
       "mappings": [
-        { "rule_prefix": "pqc:sym", "finding_source": "pqc" },
-        { "rule_prefix": "pqc:aes", "finding_source": "pqc" },
-        { "rule_prefix": "pqc:cipher", "finding_source": "pqc" }
+        { "rule_prefix": "pqc:sym", "finding_source": null },
+        { "rule_prefix": "pqc:aes", "finding_source": null },
+        { "rule_prefix": "pqc:cipher", "finding_source": null },
+        { "rule_prefix": "pqc:deprecated_cipher", "finding_source": null },
+        { "rule_prefix": "pqc:grover_aes_128", "finding_source": null },
+        { "rule_prefix": "pqc_hndl:plan_grover_symmetric", "finding_source": null },
+        { "rule_prefix": "pqc_hndl:immediate_archive_encryption", "finding_source": null },
+        { "rule_prefix": "pqc_hndl:urgent_archive_encryption", "finding_source": null }
       ]
     },
     {
@@ -75,9 +97,11 @@
       "desk_control_id": null,
       "evidence_types": ["pqc_assets", "findings"],
       "mappings": [
-        { "rule_prefix": "pqc:hash", "finding_source": "pqc" },
-        { "rule_prefix": "pqc:sha1", "finding_source": "pqc" },
-        { "rule_prefix": "pqc:md5", "finding_source": "pqc" }
+        { "rule_prefix": "pqc:hash", "finding_source": null },
+        { "rule_prefix": "pqc:sha1", "finding_source": null },
+        { "rule_prefix": "pqc:md5", "finding_source": null },
+        { "rule_prefix": "pqc:deprecated_hash", "finding_source": null },
+        { "rule_prefix": "pqc_hndl:immediate_broken_crypto", "finding_source": null }
       ]
     },
     {
@@ -88,8 +112,13 @@
       "desk_control_id": null,
       "evidence_types": ["pqc_tls", "findings"],
       "mappings": [
-        { "rule_prefix": "pqc_tls:legacy", "finding_source": "pqc" },
-        { "rule_prefix": "pqc:tls", "finding_source": "pqc" },
+        { "rule_prefix": "pqc_tls:legacy", "finding_source": null },
+        { "rule_prefix": "pqc_tls:no_pqc_kex", "finding_source": null },
+        { "rule_prefix": "pqc_tls:weak_cert_key", "finding_source": null },
+        { "rule_prefix": "pqc:tls", "finding_source": null },
+        { "rule_prefix": "pqc:legacy_tls_protocol", "finding_source": null },
+        { "rule_prefix": "pqc:tls_1_2_classical", "finding_source": null },
+        { "rule_prefix": "opengrep:panoptes-pqc-tls-", "finding_source": null },
         { "rule_prefix": "surface:tls", "finding_source": null }
       ]
     },
@@ -100,7 +129,11 @@
       "description": "Automated CycloneDX 1.7 CBOM snapshots and repository scans continuously catalog algorithms, keys, certificates, and libraries.",
       "desk_control_id": "CM-8",
       "evidence_types": ["sbom", "pqc_assets", "findings"],
-      "mappings": [{ "rule_prefix": "pqc:", "finding_source": "pqc" }]
+      "mappings": [
+        { "rule_prefix": "pqc:", "finding_source": null },
+        { "rule_prefix": "pqc_hndl:", "finding_source": null },
+        { "rule_prefix": "opengrep:panoptes-pqc-", "finding_source": null }
+      ]
     },
     {
       "id": "CNSA-CERT",
@@ -110,8 +143,11 @@
       "desk_control_id": null,
       "evidence_types": ["pqc_tls", "pqc_assets", "findings"],
       "mappings": [
-        { "rule_prefix": "pqc_tls:cert", "finding_source": "pqc" },
-        { "rule_prefix": "pqc:cert", "finding_source": "pqc" }
+        { "rule_prefix": "pqc_tls:cert", "finding_source": null },
+        { "rule_prefix": "pqc_tls:weak_cert_key", "finding_source": null },
+        { "rule_prefix": "pqc:cert", "finding_source": null },
+        { "rule_prefix": "pqc:pem_classical_material", "finding_source": null },
+        { "rule_prefix": "pqc:jwk_classical_key", "finding_source": null }
       ]
     },
     {
@@ -122,8 +158,9 @@
       "desk_control_id": "ID.RA-06",
       "evidence_types": ["pqc_assets", "desk_control", "findings"],
       "mappings": [
-        { "rule_prefix": "pqc:library", "finding_source": "pqc" },
-        { "rule_prefix": "pqc:agility", "finding_source": "pqc" }
+        { "rule_prefix": "pqc:library", "finding_source": null },
+        { "rule_prefix": "pqc:agility", "finding_source": null },
+        { "rule_prefix": "pqc_hndl:", "finding_source": null }
       ]
     }
   ]

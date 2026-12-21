@@ -21,12 +21,14 @@ import {
 } from './cloud-posture.js';
 import {
   FrameworkCoveragePanel,
+  NOT_AUDIT_ATTESTATION_HEADING,
   SEVEN_FRAMEWORKS,
   buildAuditEvidenceBundle,
   controlStatusLabel,
   controlStatusTone,
   frameworkReadinessPct,
 } from './framework-coverage.js';
+import { WorkflowScreen, groupTicketsByDuplicate } from './workflow.js';
 import { ModelsScreen, validateProviderKey } from './models.js';
 import {
   LLM_PROVIDER_META,
@@ -784,6 +786,7 @@ describe('Upgraded screens: 14 scanner engines, HNDL-PQC, 7 frameworks, 5 LLMs, 
 
     const bundle = await buildAuditEvidenceBundle('cnsa2_pqc', null, [], 'markdown');
     expect(bundle.content).toContain('CNSA 2.0 PQC');
+    expect(bundle.content).toContain('Not an Audit Attestation');
     expect(bundle.content).toContain('Not run');
     expect(bundle.digest).toMatch(/^[0-9a-f]{64}$/);
 
@@ -791,9 +794,94 @@ describe('Upgraded screens: 14 scanner engines, HNDL-PQC, 7 frameworks, 5 LLMs, 
     for (const [, title] of SEVEN_FRAMEWORKS) {
       expect(fwHtml).toContain(title);
     }
+    expect(fwHtml).toContain(NOT_AUDIT_ATTESTATION_HEADING);
+    expect(fwHtml).not.toContain('Audit Ready');
+    expect(fwHtml).toContain('Framework Remediation SLA');
+    expect(fwHtml).toContain('Work Queue Deadline');
+    expect(fwHtml).toContain('Operational drills &amp; tabletops');
+    expect(fwHtml).toContain('Record drill');
     expect(fwHtml).toContain('Export bundle (MD)');
     expect(fwHtml).toContain('Export bundle (JSON)');
     expect(fwHtml).toContain('Remediation &amp; retest SLA rules');
+
+    const memberFwHtml = makeAppWrapper(
+      'member',
+      'Posture',
+      createElement(FrameworkCoveragePanel, {
+        serviceId: '22222222-2222-4222-8222-222222222222',
+        serviceName: 'Payments Core',
+      })
+    );
+    expect(memberFwHtml).toContain('Payments Core');
+    expect(memberFwHtml).not.toContain('Record drill');
+
+    // Work queue renders clock policy clarity banner and shared-remediation duplicate grouping helper.
+    const workHtml = makeAppWrapper('admin', 'Work', createElement(WorkflowScreen));
+    expect(workHtml).toContain('Work queue deadline (workflow_policy):');
+    expect(workHtml).toContain('Framework SLA (compliance_sla_rules):');
+    expect(workHtml).toContain('View compliance SLAs');
+    expect(workHtml).toContain('Group duplicates');
+
+    const grouped = groupTicketsByDuplicate([
+      {
+        kind: 'finding',
+        id: '11111111-1111-4111-8111-111111111111',
+        title: { untrusted: true, text: 'Lodash CVE in web' },
+        severity: 'critical',
+        status: 'open',
+        owner_account_id: null,
+        owner_name: null,
+        owner_inactive: false,
+        opened_at: '2026-12-19T00:00:00Z',
+        due_at: '2026-12-26T00:00:00Z',
+        overdue: false,
+        comments: 0,
+        labels: [],
+        repository: null,
+        workspace: null,
+        asset_key: { untrusted: true, text: 'repo:acme/payments' },
+        asset_kind: 'repo',
+        source: 'scanner',
+        rule_id: { untrusted: true, text: 'osv:GHSA-1234' },
+        source_path: { untrusted: true, text: 'apps/web/pnpm-lock.yaml' },
+        source_branch: { untrusted: true, text: 'main' },
+        source_commit: 'a'.repeat(40),
+        duplicate_group_key: { untrusted: true, text: 'osv:ghsa-1234@repo:acme/payments' },
+        duplicate_count: 2,
+      },
+      {
+        kind: 'finding',
+        id: '22222222-2222-4222-8222-222222222222',
+        title: { untrusted: true, text: 'Lodash CVE in api' },
+        severity: 'critical',
+        status: 'open',
+        owner_account_id: null,
+        owner_name: null,
+        owner_inactive: false,
+        opened_at: '2026-12-19T00:00:00Z',
+        due_at: '2026-12-26T00:00:00Z',
+        overdue: false,
+        comments: 0,
+        labels: [],
+        repository: null,
+        workspace: null,
+        asset_key: { untrusted: true, text: 'repo:acme/payments' },
+        asset_kind: 'repo',
+        source: 'scanner',
+        rule_id: { untrusted: true, text: 'osv:GHSA-1234' },
+        source_path: { untrusted: true, text: 'apps/api/pnpm-lock.yaml' },
+        source_branch: { untrusted: true, text: 'main' },
+        source_commit: 'a'.repeat(40),
+        duplicate_group_key: { untrusted: true, text: 'osv:ghsa-1234@repo:acme/payments' },
+        duplicate_count: 2,
+      },
+    ]);
+    expect(grouped).toHaveLength(1);
+    expect(grouped[0]?.items.map((i) => i.source_path?.text)).toEqual([
+      'apps/web/pnpm-lock.yaml',
+      'apps/api/pnpm-lock.yaml',
+    ]);
+    expect(grouped[0]?.totalActive).toBe(2);
   });
 
   it('validates all 5 LLM providers and custom Ollama endpoints safely', () => {

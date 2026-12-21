@@ -282,3 +282,161 @@ it('serializes first assignments and competing reviews, then audits only accepte
     expect(log.filter((r) => r.outcome === 'ok')).toHaveLength(3);
     expect(log.filter((r) => r.error_code === 'conflict')).toHaveLength(2);
   }));
+
+it('isolates service-scoped control evidence, tracks evidence owner/kind/review/expiry/drill metadata, and enforces honest non-attestation wording', () =>
+  withRuntimeTestDb(async (db, owner) => {
+    const { admin, member, call, at } = await setup(db, owner);
+    const [svc] = await owner<{ id: string }[]>`
+      insert into services (name, owner_account_id, criticality, sensitivity, created_at, changed_at, changed_by)
+      values ('Payments API', ${admin.id}, 'high', 'confidential', ${NOW}, ${NOW}, ${admin.id})
+      returning id`;
+    const serviceId = svc!.id;
+
+    // Submit installation-wide evidence and distinct service-scoped drill evidence on the same control.
+    await call('update', {
+      ...target,
+      revision: 0,
+      action: 'submit',
+      reference: 'Global-Policy-01',
+      summary: 'Installation-wide inventory review.',
+      valid_through: '2027-06-01',
+      evidence_kind: 'policy',
+      evidence_owner_account_id: member.id,
+    });
+
+    // Reject drill_outcome on non-drill evidence kinds.
+    await expectCode(
+      call('update', {
+        ...target,
+        service_id: serviceId,
+        revision: 0,
+        action: 'submit',
+        reference: 'Bad-Outcome',
+        summary: 'Should fail validation.',
+        valid_through: '2027-01-15',
+        evidence_kind: 'document',
+        drill_outcome: 'passed',
+      }),
+      'invalid_input'
+    );
+
+    // Record service-scoped drill evidence with owner, outcome, and next due date.
+    await call('update', {
+      ...target,
+      service_id: serviceId,
+      revision: 0,
+      action: 'submit',
+      reference: 'DRILL-PAY-Q4',
+      summary: 'Payments API failover and restore tabletop drill.',
+      valid_through: '2026-12-20',
+      evidence_kind: 'drill',
+      evidence_owner_account_id: member.id,
+      drill_outcome: 'passed',
+      next_due_date: '2027-03-15',
+    });
+
+    const scopedPending = controlsRegister.output.parse(
+      await call('register', { framework, service_id: serviceId }, admin)
+    );
+    expect(scopedPending.service_scope).toMatchObject({
+      mode: 'service',
+      service_id: serviceId,
+      service_name: { untrusted: true, text: 'Payments API' },
+    });
+    expect(scopedPending.not_audit_attestation_notice.toLowerCase()).toContain('not');
+
+    const pendingCtrl = scopedPending.controls[0]!;
+    expect(pendingCtrl.evidence).toHaveLength(1);
+    expect(pendingCtrl.evidence[0]).toMatchObject({
+      reference: { untrusted: true, text: 'DRILL-PAY-Q4' },
+      status: 'pending',
+      evidence_kind: 'drill',
+      evidence_owner: { untrusted: true, text: 'Custodian' },
+      evidence_owner_active: true,
+      reviewed_at: null,
+      expiring_soon: true,
+      drill_outcome: 'passed',
+    });
+    expect(pendingCtrl.evidence[0]?.next_due_at).not.toBeNull();
+
+    // Approve service-scoped drill evidence -> sets reviewed_at.
+    at('2026-12-06T09:30:00Z');
+    await call('update', {
+      ...target,
+      service_id: serviceId,
+      revision: pendingCtrl.revision,
+      action: 'approve',
+      slot: 1,
+      review_note: 'Restore RTO verified under 15 minutes.',
+    });
+
+    const scopedApproved = controlsRegister.output.parse(
+      await call('register', { framework, service_id: serviceId }, member)
+    );
+    const approvedSlot = scopedApproved.controls[0]!.evidence[0]!;
+    expect(approvedSlot.status).toBe('approved');
+    expect(approvedSlot.reviewed_at).toEqual(new Date('2026-12-06T09:30:00Z'));
+    expect(approvedSlot.evidence_owner_id).toBeNull();
+
+    // Installation-wide register does NOT include the service-scoped drill evidence.
+    const globalReg = controlsRegister.output.parse(await call('register', { framework }, admin));
+    expect(globalReg.service_scope).toEqual({
+      mode: 'installation',
+      service_id: null,
+      service_name: null,
+    });
+    expect(globalReg.controls[0]!.evidence).toHaveLength(1);
+    expect(globalReg.controls[0]!.evidence[0]!.reference.text).toBe('Global-Policy-01');
+    expect(globalReg.controls[0]!.evidence[0]!.expiring_soon).toBe(false);
+
+    // Scoped packet contains the service name and drill metadata, never internal account IDs.
+    const scopedJson = controlPacket.parse(
+      await call('packet', { framework, service_id: serviceId }, member)
+    ).json.text;
+    expect(scopedJson).not.toContain(admin.id);
+    expect(scopedJson).not.toContain(member.id);
+    const parsedPacket = JSON.parse(scopedJson) as {
+      scope_mode: string;
+      service_name: string | null;
+      not_audit_attestation_notice: string;
+      controls: Array<{
+        evidence: Array<{
+          reference: string;
+          evidence_kind: string;
+          evidence_owner: string;
+          drill_outcome: string;
+          reviewed_at: string;
+        }>;
+      }>;
+    };
+    expect(parsedPacket.scope_mode).toBe('service');
+    expect(parsedPacket.service_name).toBe('Payments API');
+    expect(parsedPacket.not_audit_attestation_notice.toLowerCase()).toContain('not');
+    expect(parsedPacket.controls[0]?.evidence[0]).toMatchObject({
+      reference: 'DRILL-PAY-Q4',
+      evidence_kind: 'drill',
+      evidence_owner: 'Custodian',
+      drill_outcome: 'passed',
+      reviewed_at: '2026-12-06T09:30:00.000Z',
+    });
+
+    // Scoped history only shows service-scoped revisions.
+    const scopedHistory = controlsHistory.output.parse(
+      await call('history', { ...target, service_id: serviceId }, admin)
+    );
+    expect(scopedHistory.items.map((i) => i.action)).toEqual(['approve', 'submit']);
+
+    // Unknown or archived service rejected cleanly.
+    await expectCode(call('register', { framework, service_id: randomUUID() }, admin), 'not_found');
+    await owner`update services set archived_at = ${NOW} where id = ${serviceId}`;
+    await expectCode(
+      call('update', {
+        ...target,
+        service_id: serviceId,
+        revision: scopedApproved.controls[0]!.revision,
+        action: 'assign',
+        owner_account_id: member.id,
+      }),
+      'invalid_input'
+    );
+  }));

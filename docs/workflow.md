@@ -2,7 +2,7 @@
 
 ## Priorities for integrations
 
-A [read-only priority review](agents.md#review-urgent-work) combines critical and overdue work across owners in deadline order. Ticket deadlines use the policy below. A [control scorecard](controls.md) uses separate remediation rules and only counts findings covered by its mappings.
+A [read-only priority review](agents.md#review-urgent-work) combines critical and overdue work across owners in deadline order. Work queue deadlines (`workflow_policy`, default 7 days / 168 hours for critical) govern `/work` due dates and overdue counts. A [control scorecard](controls.md) uses separate compliance framework remediation SLA rules (`compliance_sla_rules`, default 72 hours for critical from `findings.first_seen_at`) and only counts findings covered by its mappings. Because these two clocks have distinct targets, a critical finding past 72 hours can breach its framework SLA while remaining within its 7-day work queue deadline.
 
 ## Review a report
 
@@ -36,7 +36,7 @@ Use **Reset filters** on **My work** to keep the selected assignment and remove 
 
 **Unassigned (inactive owner)** means the recorded owner's access is suspended. **Claim** transfers that ticket to you. If access returns first or someone else claims the ticket, your claim stops. Choose **Refresh** and check **All work** for the current owner. Restoring access reactivates only tickets that person still holds.
 
-Use **Search work** to match a literal part of a title, active owner's name, repository or workspace folder. Each imported finding shows the last receipt's repository and workspace. Cases do not inherit that information. Filter by ticket type, severity and deadline. The queue, filters and list page stay in the browser history entry on reload and when returning from a ticket. Choose **Reset filters** to clear them without leaving the selected queue. The next seven days start at the time of the request. Overdue tickets are separate. Undated tickets appear last.
+Use **Search work** to match a literal part of a title, active owner's name, asset key, rule ID, file path, branch, CI intake receipt repository or workspace folder. Every finding ticket surfaces its asset key, scanner source, rule ID, path, branch and commit alongside distinct CI receipt provenance (`repository` and `workspace` remain empty when no CI intake receipt exists). Use **Group duplicates** to inspect active findings sharing the same rule, normalized asset and optional package together without hiding any individual file paths or ticket counts. Cases do not inherit finding or receipt fields. Filter by ticket type, severity and deadline. The queue, filters and list page stay in the browser history entry on reload and when returning from a ticket. Choose **Reset filters** to clear them without leaving the selected queue. The next seven days start at the time of the request. Overdue tickets are separate. Undated tickets appear last.
 
 ### Export a queue
 
@@ -60,7 +60,7 @@ An administrator can change the following defaults in **My work** under **Deadli
 | Low           |        180 |
 | Informational | No default |
 
-The clock starts when a finding first appears or when a case opens. Each day is 24 hours. Reassignment and reopening keep the original start time. Rules can override defaults, including an informational ticket's missing deadline. When multiple rules specify a deadline, the shortest rule duration wins. Changes to defaults affect active work. Each resolution retains the target in effect when it closed.
+The clock starts when a finding first appears or when a case opens. Each day is 24 hours. Reassignment and reopening keep the original start time. Rules can override defaults, including an informational ticket's missing deadline. When multiple rules specify a deadline, the shortest rule duration wins. Changes to defaults affect active work. Each resolution retains the target in effect when it closed. Both `workflow.due_get` and `workflow.tickets` return `clock_policy` metadata detailing the active work queue deadlines alongside the active compliance framework remediation SLA windows so operators can reconcile the two clocks directly.
 
 **My work** shows deadlines in your local time. For example, a high-severity case opened on March 1 at 14:00 UTC is due on March 31 at 14:00 UTC under the 30-day default. If an administrator changes the default to 14 days, the deadline moves to March 15 at 14:00 UTC. In Brisbane, that's midnight on March 16. Refresh the queue to see the change. A case closed before the edit keeps its original target while closed. Reopening it applies the new deadline, even if it has passed.
 

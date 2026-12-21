@@ -73,7 +73,7 @@
     },
     {
       "name": "controls",
-      "description": "Controls capability operations (7 REST operations, 1 exposed over MCP)."
+      "description": "Controls capability operations (9 REST operations, 2 exposed over MCP)."
     },
     {
       "name": "ctem",
@@ -5739,7 +5739,7 @@
     },
     "/api/v1/capabilities/compliance.evidence_export": {
       "post": {
-        "description": "Generates a deterministic compliance evidence bundle in JSON, CSV, Markdown, or OSCAL summary format for one or all 7 frameworks, stores its SHA-256 content digest in compliance_evidence_exports, and returns the bundle with an explicit non-attestation disclaimer.\n\nScope: run. Write operation (audited on success). Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"compliance_evidence_export\".",
+        "description": "Generates a deterministic automated check coverage summary bundle in JSON, CSV, Markdown, or OSCAL summary format for one or all 7 frameworks (installation-wide or scoped to a single service_id), stores its SHA-256 content digest in compliance_evidence_exports, and returns the bundle with an explicit non-audit-attestation notice.\n\nScope: run. Write operation (audited on success). Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"compliance_evidence_export\".",
         "operationId": "compliance.evidence_export",
         "requestBody": {
           "content": {
@@ -5765,6 +5765,16 @@
                       "all"
                     ],
                     "type": "string"
+                  },
+                  "service_id": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                        "type": "string"
+                      },
+                      { "type": "null" }
+                    ]
                   }
                 },
                 "type": "object"
@@ -5791,6 +5801,83 @@
                           },
                           "readOnly": true,
                           "required": ["untrusted", "text"],
+                          "type": "object"
+                        },
+                        "coverage_scope": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "evaluated_controls": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "mode": { "enum": ["installation", "service"], "type": "string" },
+                            "not_run_controls": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "repositories": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "text": { "type": "string" },
+                                  "untrusted": { "const": true, "type": "boolean" }
+                                },
+                                "readOnly": true,
+                                "required": ["untrusted", "text"],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "service_id": {
+                              "anyOf": [
+                                {
+                                  "format": "uuid",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                  "type": "string"
+                                },
+                                { "type": "null" }
+                              ]
+                            },
+                            "service_name": {
+                              "anyOf": [
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "text": { "type": "string" },
+                                    "untrusted": { "const": true, "type": "boolean" }
+                                  },
+                                  "readOnly": true,
+                                  "required": ["untrusted", "text"],
+                                  "type": "object"
+                                },
+                                { "type": "null" }
+                              ]
+                            },
+                            "summary": { "type": "string" },
+                            "total_controls": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "workspace_count": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            }
+                          },
+                          "required": [
+                            "mode",
+                            "service_id",
+                            "service_name",
+                            "repositories",
+                            "workspace_count",
+                            "evaluated_controls",
+                            "total_controls",
+                            "not_run_controls",
+                            "summary"
+                          ],
                           "type": "object"
                         },
                         "digest_sha256": { "pattern": "^[0-9a-f]{64}$", "type": "string" },
@@ -5854,9 +5941,18 @@
                           "type": "object"
                         },
                         "filename": { "type": "string" },
+                        "not_audit_attestation_notice": { "type": "string" },
                         "note": { "type": "string" }
                       },
-                      "required": ["export", "filename", "digest_sha256", "note", "content"],
+                      "required": [
+                        "export",
+                        "filename",
+                        "digest_sha256",
+                        "note",
+                        "not_audit_attestation_notice",
+                        "coverage_scope",
+                        "content"
+                      ],
                       "type": "object"
                     }
                   },
@@ -5876,7 +5972,7 @@
           "500": { "$ref": "#/components/responses/InternalError" }
         },
         "security": [{ "BearerAuth": [] }, { "SessionCookie": [] }],
-        "summary": "Export SHA-256 compliance audit evidence bundle",
+        "summary": "Export SHA-256 compliance evidence summary",
         "tags": ["compliance"],
         "x-panoptes-capability": {
           "account_only": false,
@@ -6036,7 +6132,7 @@
     },
     "/api/v1/capabilities/compliance.frameworks_list": {
       "post": {
-        "description": "Returns metadata for all 7 declarative Panoptes compliance framework catalogs (SOC 2, ISO/IEC 27001:2022, NIST CSF 2.0, CIS v8.1, OWASP ASVS, OWASP LLM/MCP, and NSA CNSA 2.0 PQC).\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"compliance_frameworks_list\".",
+        "description": "Returns metadata for all 7 declarative Panoptes compliance framework catalogs (SOC 2, ISO/IEC 27001:2022, NIST CSF 2.0, CIS v8.1, OWASP ASVS, OWASP LLM/MCP, and NSA CNSA 2.0 PQC) along with clock_policy contrasting work queue deadlines with framework remediation SLAs and an explicit non-attestation notice.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"compliance_frameworks_list\".",
         "operationId": "compliance.frameworks_list",
         "requestBody": {
           "content": {
@@ -6056,6 +6152,114 @@
                     "result": {
                       "additionalProperties": false,
                       "properties": {
+                        "clock_policy": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "explanation": { "type": "string" },
+                            "framework_remediation_sla": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "clock_start": {
+                                  "const": "findings.first_seen_at",
+                                  "type": "string"
+                                },
+                                "critical_hours": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "governs": { "type": "string" },
+                                "high_hours": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "info_hours": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "low_hours": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "medium_hours": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "scope": { "type": "string" },
+                                "source": { "const": "compliance_sla_rules", "type": "string" }
+                              },
+                              "required": [
+                                "source",
+                                "clock_start",
+                                "scope",
+                                "critical_hours",
+                                "high_hours",
+                                "medium_hours",
+                                "low_hours",
+                                "info_hours",
+                                "governs"
+                              ],
+                              "type": "object"
+                            },
+                            "work_queue_deadline": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "clock_start": {
+                                  "const": "finding_first_seen_or_case_opened",
+                                  "type": "string"
+                                },
+                                "critical_days": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "critical_hours": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 24,
+                                  "type": "integer"
+                                },
+                                "governs": { "type": "string" },
+                                "high_days": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "low_days": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "medium_days": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "source": { "const": "workflow_policy", "type": "string" }
+                              },
+                              "required": [
+                                "source",
+                                "clock_start",
+                                "critical_days",
+                                "critical_hours",
+                                "high_days",
+                                "medium_days",
+                                "low_days",
+                                "governs"
+                              ],
+                              "type": "object"
+                            }
+                          },
+                          "required": [
+                            "work_queue_deadline",
+                            "framework_remediation_sla",
+                            "explanation"
+                          ],
+                          "type": "object"
+                        },
                         "items": {
                           "items": {
                             "additionalProperties": false,
@@ -6116,9 +6320,10 @@
                             "type": "object"
                           },
                           "type": "array"
-                        }
+                        },
+                        "not_audit_attestation_notice": { "type": "string" }
                       },
-                      "required": ["items"],
+                      "required": ["items", "clock_policy", "not_audit_attestation_notice"],
                       "type": "object"
                     }
                   },
@@ -6154,7 +6359,7 @@
     },
     "/api/v1/capabilities/compliance.scorecard_get": {
       "post": {
-        "description": "Evaluates live Panoptes findings, posture checks, PQC assets, TLS 1.3 probes, SBOM snapshots, detection rules, approved desk control evidence, and severity SLAs against one or all 7 compliance frameworks.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"compliance_scorecard_get\".",
+        "description": "Evaluates live Panoptes findings (excluding retired findings), posture checks, PQC assets, TLS 1.3 probes, SBOM snapshots, detection rules, approved desk control evidence, operational drills, and severity SLAs against one or all 7 compliance frameworks, either installation-wide or scoped to a single service_id. Includes explicit clock_policy, coverage_scope, and non-audit-attestation notice.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"compliance_scorecard_get\".",
         "operationId": "compliance.scorecard_get",
         "requestBody": {
           "content": {
@@ -6173,6 +6378,16 @@
                       "cnsa2_pqc"
                     ],
                     "type": "string"
+                  },
+                  "service_id": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                        "type": "string"
+                      },
+                      { "type": "null" }
+                    ]
                   }
                 },
                 "type": "object"
@@ -6192,10 +6407,200 @@
                       "additionalProperties": false,
                       "properties": {
                         "as_of": { "format": "date-time", "type": "string" },
+                        "clock_policy": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "explanation": { "type": "string" },
+                            "framework_remediation_sla": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "clock_start": {
+                                  "const": "findings.first_seen_at",
+                                  "type": "string"
+                                },
+                                "critical_hours": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "governs": { "type": "string" },
+                                "high_hours": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "info_hours": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "low_hours": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "medium_hours": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "scope": { "type": "string" },
+                                "source": { "const": "compliance_sla_rules", "type": "string" }
+                              },
+                              "required": [
+                                "source",
+                                "clock_start",
+                                "scope",
+                                "critical_hours",
+                                "high_hours",
+                                "medium_hours",
+                                "low_hours",
+                                "info_hours",
+                                "governs"
+                              ],
+                              "type": "object"
+                            },
+                            "work_queue_deadline": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "clock_start": {
+                                  "const": "finding_first_seen_or_case_opened",
+                                  "type": "string"
+                                },
+                                "critical_days": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "critical_hours": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 24,
+                                  "type": "integer"
+                                },
+                                "governs": { "type": "string" },
+                                "high_days": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "low_days": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "medium_days": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "source": { "const": "workflow_policy", "type": "string" }
+                              },
+                              "required": [
+                                "source",
+                                "clock_start",
+                                "critical_days",
+                                "critical_hours",
+                                "high_days",
+                                "medium_days",
+                                "low_days",
+                                "governs"
+                              ],
+                              "type": "object"
+                            }
+                          },
+                          "required": [
+                            "work_queue_deadline",
+                            "framework_remediation_sla",
+                            "explanation"
+                          ],
+                          "type": "object"
+                        },
+                        "coverage_scope": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "evaluated_controls": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "mode": { "enum": ["installation", "service"], "type": "string" },
+                            "not_run_controls": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "repositories": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "text": { "type": "string" },
+                                  "untrusted": { "const": true, "type": "boolean" }
+                                },
+                                "readOnly": true,
+                                "required": ["untrusted", "text"],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "service_id": {
+                              "anyOf": [
+                                {
+                                  "format": "uuid",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                  "type": "string"
+                                },
+                                { "type": "null" }
+                              ]
+                            },
+                            "service_name": {
+                              "anyOf": [
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "text": { "type": "string" },
+                                    "untrusted": { "const": true, "type": "boolean" }
+                                  },
+                                  "readOnly": true,
+                                  "required": ["untrusted", "text"],
+                                  "type": "object"
+                                },
+                                { "type": "null" }
+                              ]
+                            },
+                            "summary": { "type": "string" },
+                            "total_controls": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "workspace_count": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            }
+                          },
+                          "required": [
+                            "mode",
+                            "service_id",
+                            "service_name",
+                            "repositories",
+                            "workspace_count",
+                            "evaluated_controls",
+                            "total_controls",
+                            "not_run_controls",
+                            "summary"
+                          ],
+                          "type": "object"
+                        },
                         "frameworks": {
                           "items": {
                             "additionalProperties": false,
                             "properties": {
+                              "automated_coverage_pct": {
+                                "maximum": 100,
+                                "minimum": 0,
+                                "type": "number"
+                              },
                               "controls": {
                                 "items": {
                                   "additionalProperties": false,
@@ -6256,10 +6661,146 @@
                                       "type": "integer"
                                     },
                                     "desk_control_id": { "type": ["string", "null"] },
+                                    "drill_count": {
+                                      "maximum": 9007199254740991,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "earliest_expiry_at": {
+                                      "anyOf": [
+                                        { "format": "date-time", "type": "string" },
+                                        { "type": "null" }
+                                      ]
+                                    },
                                     "evidence_count": {
                                       "maximum": 9007199254740991,
                                       "minimum": 0,
                                       "type": "integer"
+                                    },
+                                    "evidence_owner": {
+                                      "anyOf": [
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "text": { "type": "string" },
+                                            "untrusted": { "const": true, "type": "boolean" }
+                                          },
+                                          "readOnly": true,
+                                          "required": ["untrusted", "text"],
+                                          "type": "object"
+                                        },
+                                        { "type": "null" }
+                                      ]
+                                    },
+                                    "expired_evidence_count": {
+                                      "maximum": 9007199254740991,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "expiring_soon_count": {
+                                      "maximum": 9007199254740991,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "last_reviewed_at": {
+                                      "anyOf": [
+                                        { "format": "date-time", "type": "string" },
+                                        { "type": "null" }
+                                      ]
+                                    },
+                                    "latest_drill": {
+                                      "anyOf": [
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "drill_kind": {
+                                              "enum": [
+                                                "incident_response",
+                                                "backup_restore",
+                                                "access_review",
+                                                "key_rotation",
+                                                "failover",
+                                                "tabletop"
+                                              ],
+                                              "type": "string"
+                                            },
+                                            "expired": { "type": "boolean" },
+                                            "expires_at": {
+                                              "anyOf": [
+                                                { "format": "date-time", "type": "string" },
+                                                { "type": "null" }
+                                              ]
+                                            },
+                                            "id": {
+                                              "format": "uuid",
+                                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                              "type": "string"
+                                            },
+                                            "next_due_at": {
+                                              "anyOf": [
+                                                { "format": "date-time", "type": "string" },
+                                                { "type": "null" }
+                                              ]
+                                            },
+                                            "outcome": {
+                                              "enum": ["passed", "issues_found", "scheduled"],
+                                              "type": "string"
+                                            },
+                                            "owner_name": {
+                                              "anyOf": [
+                                                {
+                                                  "additionalProperties": false,
+                                                  "properties": {
+                                                    "text": { "type": "string" },
+                                                    "untrusted": {
+                                                      "const": true,
+                                                      "type": "boolean"
+                                                    }
+                                                  },
+                                                  "readOnly": true,
+                                                  "required": ["untrusted", "text"],
+                                                  "type": "object"
+                                                },
+                                                { "type": "null" }
+                                              ]
+                                            },
+                                            "performed_at": {
+                                              "format": "date-time",
+                                              "type": "string"
+                                            },
+                                            "reviewed_at": {
+                                              "anyOf": [
+                                                { "format": "date-time", "type": "string" },
+                                                { "type": "null" }
+                                              ]
+                                            },
+                                            "title": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "text": { "type": "string" },
+                                                "untrusted": { "const": true, "type": "boolean" }
+                                              },
+                                              "readOnly": true,
+                                              "required": ["untrusted", "text"],
+                                              "type": "object"
+                                            }
+                                          },
+                                          "required": [
+                                            "id",
+                                            "drill_kind",
+                                            "title",
+                                            "outcome",
+                                            "owner_name",
+                                            "performed_at",
+                                            "reviewed_at",
+                                            "next_due_at",
+                                            "expires_at",
+                                            "expired"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        { "type": "null" }
+                                      ]
                                     },
                                     "open_findings": {
                                       "maximum": 9007199254740991,
@@ -6308,6 +6849,13 @@
                                     "status",
                                     "desk_control_id",
                                     "desk_approved_evidence",
+                                    "evidence_owner",
+                                    "last_reviewed_at",
+                                    "earliest_expiry_at",
+                                    "expiring_soon_count",
+                                    "expired_evidence_count",
+                                    "drill_count",
+                                    "latest_drill",
                                     "evidence_count",
                                     "open_findings",
                                     "accepted_risk_findings",
@@ -6323,7 +6871,99 @@
                                 },
                                 "type": "array"
                               },
+                              "coverage_scope": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "evaluated_controls": {
+                                    "maximum": 9007199254740991,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "mode": { "enum": ["installation", "service"], "type": "string" },
+                                  "not_run_controls": {
+                                    "maximum": 9007199254740991,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "repositories": {
+                                    "items": {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "text": { "type": "string" },
+                                        "untrusted": { "const": true, "type": "boolean" }
+                                      },
+                                      "readOnly": true,
+                                      "required": ["untrusted", "text"],
+                                      "type": "object"
+                                    },
+                                    "type": "array"
+                                  },
+                                  "service_id": {
+                                    "anyOf": [
+                                      {
+                                        "format": "uuid",
+                                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                        "type": "string"
+                                      },
+                                      { "type": "null" }
+                                    ]
+                                  },
+                                  "service_name": {
+                                    "anyOf": [
+                                      {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      { "type": "null" }
+                                    ]
+                                  },
+                                  "summary": { "type": "string" },
+                                  "total_controls": {
+                                    "maximum": 9007199254740991,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "workspace_count": {
+                                    "maximum": 9007199254740991,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  }
+                                },
+                                "required": [
+                                  "mode",
+                                  "service_id",
+                                  "service_name",
+                                  "repositories",
+                                  "workspace_count",
+                                  "evaluated_controls",
+                                  "total_controls",
+                                  "not_run_controls",
+                                  "summary"
+                                ],
+                                "type": "object"
+                              },
                               "description": { "type": "string" },
+                              "drills_recorded": {
+                                "maximum": 9007199254740991,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "expired_evidence": {
+                                "maximum": 9007199254740991,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "expiring_soon_evidence": {
+                                "maximum": 9007199254740991,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
                               "fail_controls": {
                                 "maximum": 9007199254740991,
                                 "minimum": 0,
@@ -6362,6 +7002,7 @@
                                 "type": "array"
                               },
                               "name": { "type": "string" },
+                              "not_audit_attestation_notice": { "type": "string" },
                               "not_run_controls": {
                                 "maximum": 9007199254740991,
                                 "minimum": 0,
@@ -6413,9 +7054,15 @@
                               "warn_controls",
                               "not_run_controls",
                               "readiness_pct",
+                              "automated_coverage_pct",
+                              "coverage_scope",
+                              "not_audit_attestation_notice",
                               "open_findings",
                               "sla_breaches",
                               "sla_at_risk",
+                              "drills_recorded",
+                              "expiring_soon_evidence",
+                              "expired_evidence",
                               "milestones",
                               "controls"
                             ],
@@ -6423,9 +7070,17 @@
                           },
                           "type": "array"
                         },
+                        "not_audit_attestation_notice": { "type": "string" },
                         "note": { "type": "string" }
                       },
-                      "required": ["as_of", "note", "frameworks"],
+                      "required": [
+                        "as_of",
+                        "note",
+                        "not_audit_attestation_notice",
+                        "coverage_scope",
+                        "clock_policy",
+                        "frameworks"
+                      ],
                       "type": "object"
                     }
                   },
@@ -6755,9 +7410,591 @@
         }
       }
     },
+    "/api/v1/capabilities/controls.drills_list": {
+      "post": {
+        "description": "Lists append-only operational drill records (incident response, backup restore, access review, key rotation, failover, tabletop) filtered by framework, control, service, kind, or outcome. Newest performed drills first.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"controls_drills_list\".",
+        "operationId": "controls.drills_list",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "control_id": { "pattern": "^[A-Za-z0-9._-]{1,40}$", "type": "string" },
+                  "cursor": { "maxLength": 512, "type": "string" },
+                  "drill_kind": {
+                    "enum": [
+                      "incident_response",
+                      "backup_restore",
+                      "access_review",
+                      "key_rotation",
+                      "failover",
+                      "tabletop"
+                    ],
+                    "type": "string"
+                  },
+                  "framework": {
+                    "enum": [
+                      "soc2",
+                      "iso27001",
+                      "nist_csf_2",
+                      "cis",
+                      "owasp_asvs",
+                      "owasp_llm",
+                      "cnsa2_pqc"
+                    ],
+                    "type": "string"
+                  },
+                  "limit": { "minimum": 1, "type": "number" },
+                  "outcome": { "enum": ["passed", "issues_found", "scheduled"], "type": "string" },
+                  "service_id": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                        "type": "string"
+                      },
+                      { "type": "null" }
+                    ]
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "result": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "items": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "control_id": { "type": "string" },
+                              "created_at": { "format": "date-time", "type": "string" },
+                              "drill_kind": {
+                                "enum": [
+                                  "incident_response",
+                                  "backup_restore",
+                                  "access_review",
+                                  "key_rotation",
+                                  "failover",
+                                  "tabletop"
+                                ],
+                                "type": "string"
+                              },
+                              "evidence_ref": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": { "type": "string" },
+                                      "untrusted": { "const": true, "type": "boolean" }
+                                    },
+                                    "readOnly": true,
+                                    "required": ["untrusted", "text"],
+                                    "type": "object"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "expired": { "type": "boolean" },
+                              "expires_at": {
+                                "anyOf": [
+                                  { "format": "date-time", "type": "string" },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "expiring_soon": { "type": "boolean" },
+                              "framework": {
+                                "enum": [
+                                  "soc2",
+                                  "iso27001",
+                                  "nist_csf_2",
+                                  "cis",
+                                  "owasp_asvs",
+                                  "owasp_llm",
+                                  "cnsa2_pqc"
+                                ],
+                                "type": "string"
+                              },
+                              "id": {
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                "type": "string"
+                              },
+                              "next_due_at": {
+                                "anyOf": [
+                                  { "format": "date-time", "type": "string" },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "notes": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": { "type": "string" },
+                                      "untrusted": { "const": true, "type": "boolean" }
+                                    },
+                                    "readOnly": true,
+                                    "required": ["untrusted", "text"],
+                                    "type": "object"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "outcome": {
+                                "enum": ["passed", "issues_found", "scheduled"],
+                                "type": "string"
+                              },
+                              "owner_active": { "type": "boolean" },
+                              "owner_name": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": { "type": "string" },
+                                      "untrusted": { "const": true, "type": "boolean" }
+                                    },
+                                    "readOnly": true,
+                                    "required": ["untrusted", "text"],
+                                    "type": "object"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "performed_at": { "format": "date-time", "type": "string" },
+                              "recorded_by_name": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "text": { "type": "string" },
+                                  "untrusted": { "const": true, "type": "boolean" }
+                                },
+                                "readOnly": true,
+                                "required": ["untrusted", "text"],
+                                "type": "object"
+                              },
+                              "reviewed_at": {
+                                "anyOf": [
+                                  { "format": "date-time", "type": "string" },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "service_id": {
+                                "anyOf": [
+                                  {
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                    "type": "string"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "service_name": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": { "type": "string" },
+                                      "untrusted": { "const": true, "type": "boolean" }
+                                    },
+                                    "readOnly": true,
+                                    "required": ["untrusted", "text"],
+                                    "type": "object"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "title": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "text": { "type": "string" },
+                                  "untrusted": { "const": true, "type": "boolean" }
+                                },
+                                "readOnly": true,
+                                "required": ["untrusted", "text"],
+                                "type": "object"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "framework",
+                              "control_id",
+                              "service_id",
+                              "service_name",
+                              "drill_kind",
+                              "title",
+                              "owner_name",
+                              "owner_active",
+                              "outcome",
+                              "performed_at",
+                              "reviewed_at",
+                              "next_due_at",
+                              "expires_at",
+                              "expired",
+                              "expiring_soon",
+                              "evidence_ref",
+                              "notes",
+                              "recorded_by_name",
+                              "created_at"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "next_cursor": { "type": ["string", "null"] }
+                      },
+                      "required": ["items", "next_cursor"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["result"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful capability execution wrapped in a result envelope."
+          },
+          "400": { "$ref": "#/components/responses/InvalidInput" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        },
+        "security": [{ "BearerAuth": [] }, { "SessionCookie": [] }],
+        "summary": "List compliance drill records",
+        "tags": ["controls"],
+        "x-panoptes-capability": {
+          "account_only": false,
+          "mcp": true,
+          "mcp_name": "controls_drills_list",
+          "name": "controls.drills_list",
+          "roles": ["admin", "member"],
+          "scope": "read",
+          "service_token_allowed": true,
+          "write": false
+        }
+      }
+    },
+    "/api/v1/capabilities/controls.drills_record": {
+      "post": {
+        "description": "Appends an immutable drill or tabletop exercise record (incident response, backup restore, access review, key rotation, failover, or tabletop) for a declared framework control and optional service scope. Requires an active signed-in administrator.\n\nScope: admin. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
+        "operationId": "controls.drills_record",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "control_id": { "pattern": "^[A-Za-z0-9._-]{1,40}$", "type": "string" },
+                  "drill_kind": {
+                    "enum": [
+                      "incident_response",
+                      "backup_restore",
+                      "access_review",
+                      "key_rotation",
+                      "failover",
+                      "tabletop"
+                    ],
+                    "type": "string"
+                  },
+                  "evidence_ref": {
+                    "anyOf": [
+                      { "maxLength": 96, "minLength": 1, "type": "string" },
+                      { "type": "null" }
+                    ]
+                  },
+                  "framework": {
+                    "enum": [
+                      "soc2",
+                      "iso27001",
+                      "nist_csf_2",
+                      "cis",
+                      "owasp_asvs",
+                      "owasp_llm",
+                      "cnsa2_pqc"
+                    ],
+                    "type": "string"
+                  },
+                  "next_due_date": {
+                    "anyOf": [
+                      {
+                        "format": "date",
+                        "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$",
+                        "type": "string"
+                      },
+                      { "type": "null" }
+                    ]
+                  },
+                  "notes": {
+                    "anyOf": [
+                      { "maxLength": 1000, "minLength": 1, "type": "string" },
+                      { "type": "null" }
+                    ]
+                  },
+                  "outcome": { "enum": ["passed", "issues_found", "scheduled"], "type": "string" },
+                  "owner_account_id": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                        "type": "string"
+                      },
+                      { "type": "null" }
+                    ]
+                  },
+                  "performed_date": {
+                    "format": "date",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$",
+                    "type": "string"
+                  },
+                  "reviewed": { "default": true, "type": "boolean" },
+                  "service_id": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                        "type": "string"
+                      },
+                      { "type": "null" }
+                    ]
+                  },
+                  "title": { "maxLength": 200, "minLength": 1, "type": "string" },
+                  "valid_through": {
+                    "anyOf": [
+                      {
+                        "format": "date",
+                        "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$",
+                        "type": "string"
+                      },
+                      { "type": "null" }
+                    ]
+                  }
+                },
+                "required": ["framework", "control_id", "drill_kind", "title", "outcome"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "result": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "control_id": { "type": "string" },
+                        "created_at": { "format": "date-time", "type": "string" },
+                        "drill_kind": {
+                          "enum": [
+                            "incident_response",
+                            "backup_restore",
+                            "access_review",
+                            "key_rotation",
+                            "failover",
+                            "tabletop"
+                          ],
+                          "type": "string"
+                        },
+                        "evidence_ref": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "text": { "type": "string" },
+                                "untrusted": { "const": true, "type": "boolean" }
+                              },
+                              "readOnly": true,
+                              "required": ["untrusted", "text"],
+                              "type": "object"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "expired": { "type": "boolean" },
+                        "expires_at": {
+                          "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }]
+                        },
+                        "expiring_soon": { "type": "boolean" },
+                        "framework": {
+                          "enum": [
+                            "soc2",
+                            "iso27001",
+                            "nist_csf_2",
+                            "cis",
+                            "owasp_asvs",
+                            "owasp_llm",
+                            "cnsa2_pqc"
+                          ],
+                          "type": "string"
+                        },
+                        "id": {
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                          "type": "string"
+                        },
+                        "next_due_at": {
+                          "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }]
+                        },
+                        "notes": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "text": { "type": "string" },
+                                "untrusted": { "const": true, "type": "boolean" }
+                              },
+                              "readOnly": true,
+                              "required": ["untrusted", "text"],
+                              "type": "object"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "outcome": {
+                          "enum": ["passed", "issues_found", "scheduled"],
+                          "type": "string"
+                        },
+                        "owner_active": { "type": "boolean" },
+                        "owner_name": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "text": { "type": "string" },
+                                "untrusted": { "const": true, "type": "boolean" }
+                              },
+                              "readOnly": true,
+                              "required": ["untrusted", "text"],
+                              "type": "object"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "performed_at": { "format": "date-time", "type": "string" },
+                        "recorded_by_name": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "text": { "type": "string" },
+                            "untrusted": { "const": true, "type": "boolean" }
+                          },
+                          "readOnly": true,
+                          "required": ["untrusted", "text"],
+                          "type": "object"
+                        },
+                        "reviewed_at": {
+                          "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }]
+                        },
+                        "service_id": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "service_name": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "text": { "type": "string" },
+                                "untrusted": { "const": true, "type": "boolean" }
+                              },
+                              "readOnly": true,
+                              "required": ["untrusted", "text"],
+                              "type": "object"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "title": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "text": { "type": "string" },
+                            "untrusted": { "const": true, "type": "boolean" }
+                          },
+                          "readOnly": true,
+                          "required": ["untrusted", "text"],
+                          "type": "object"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "framework",
+                        "control_id",
+                        "service_id",
+                        "service_name",
+                        "drill_kind",
+                        "title",
+                        "owner_name",
+                        "owner_active",
+                        "outcome",
+                        "performed_at",
+                        "reviewed_at",
+                        "next_due_at",
+                        "expires_at",
+                        "expired",
+                        "expiring_soon",
+                        "evidence_ref",
+                        "notes",
+                        "recorded_by_name",
+                        "created_at"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["result"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful capability execution wrapped in a result envelope."
+          },
+          "400": { "$ref": "#/components/responses/InvalidInput" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        },
+        "security": [{ "SessionCookie": [] }],
+        "summary": "Record an operational control drill",
+        "tags": ["controls"],
+        "x-panoptes-capability": {
+          "account_only": true,
+          "mcp": false,
+          "mcp_name": null,
+          "name": "controls.drills_record",
+          "roles": ["admin"],
+          "scope": "admin",
+          "service_token_allowed": false,
+          "write": true
+        }
+      }
+    },
     "/api/v1/capabilities/controls.framework_coverage": {
       "post": {
-        "description": "Aggregates open and historical findings across SOC 2, ISO 27001, OWASP ASVS and CIS control mappings by combining deterministic built-in prefix mappings with database overrides and linked desk control evidence.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"controls_framework_coverage\".",
+        "description": "Aggregates open and historical findings across SOC 2, ISO 27001, NIST CSF 2.0, CIS, OWASP ASVS, OWASP LLM and CNSA 2.0 control mappings (installation-wide or scoped to a single service) by combining deterministic built-in prefix mappings with database overrides and linked desk control evidence. Excludes retired findings from open and passing counts.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"controls_framework_coverage\".",
         "operationId": "controls.framework_coverage",
         "requestBody": {
           "content": {
@@ -6776,6 +8013,16 @@
                       "cnsa2_pqc"
                     ],
                     "type": "string"
+                  },
+                  "service_id": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                        "type": "string"
+                      },
+                      { "type": "null" }
+                    ]
                   }
                 },
                 "type": "object"
@@ -6795,6 +8042,83 @@
                       "additionalProperties": false,
                       "properties": {
                         "as_of": { "format": "date-time", "type": "string" },
+                        "coverage_scope": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "evaluated_controls": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "mode": { "enum": ["installation", "service"], "type": "string" },
+                            "not_run_controls": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "repositories": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "text": { "type": "string" },
+                                  "untrusted": { "const": true, "type": "boolean" }
+                                },
+                                "readOnly": true,
+                                "required": ["untrusted", "text"],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "service_id": {
+                              "anyOf": [
+                                {
+                                  "format": "uuid",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                  "type": "string"
+                                },
+                                { "type": "null" }
+                              ]
+                            },
+                            "service_name": {
+                              "anyOf": [
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "text": { "type": "string" },
+                                    "untrusted": { "const": true, "type": "boolean" }
+                                  },
+                                  "readOnly": true,
+                                  "required": ["untrusted", "text"],
+                                  "type": "object"
+                                },
+                                { "type": "null" }
+                              ]
+                            },
+                            "summary": { "type": "string" },
+                            "total_controls": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "workspace_count": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            }
+                          },
+                          "required": [
+                            "mode",
+                            "service_id",
+                            "service_name",
+                            "repositories",
+                            "workspace_count",
+                            "evaluated_controls",
+                            "total_controls",
+                            "not_run_controls",
+                            "summary"
+                          ],
+                          "type": "object"
+                        },
                         "frameworks": {
                           "items": {
                             "additionalProperties": false,
@@ -6939,7 +8263,7 @@
                         },
                         "note": { "type": "string" }
                       },
-                      "required": ["as_of", "note", "frameworks"],
+                      "required": ["as_of", "note", "coverage_scope", "frameworks"],
                       "type": "object"
                     }
                   },
@@ -6975,7 +8299,7 @@
     },
     "/api/v1/capabilities/controls.history": {
       "post": {
-        "description": "Ownership and reference changes including the administrator and note at each revision. Newest changes first.\n\nScope: read. Read-only operation. Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
+        "description": "Ownership and reference changes including the administrator, evidence owner, review date, drill metadata, and note at each revision. Newest changes first.\n\nScope: read. Read-only operation. Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
         "operationId": "controls.history",
         "requestBody": {
           "content": {
@@ -6986,7 +8310,17 @@
                   "control_id": { "maxLength": 40, "minLength": 1, "type": "string" },
                   "cursor": { "maxLength": 512, "type": "string" },
                   "framework": { "maxLength": 80, "minLength": 1, "type": "string" },
-                  "limit": { "minimum": 1, "type": "number" }
+                  "limit": { "minimum": 1, "type": "number" },
+                  "service_id": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                        "type": "string"
+                      },
+                      { "type": "null" }
+                    ]
+                  }
                 },
                 "required": ["framework", "control_id"],
                 "type": "object"
@@ -7031,7 +8365,41 @@
                                 "type": "object"
                               },
                               "at": { "format": "date-time", "type": "string" },
+                              "drill_outcome": {
+                                "anyOf": [
+                                  {
+                                    "enum": ["passed", "issues_found", "scheduled"],
+                                    "type": "string"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "evidence_kind": {
+                                "enum": ["document", "check", "drill", "policy", "ticket"],
+                                "type": "string"
+                              },
+                              "evidence_owner": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": { "type": "string" },
+                                      "untrusted": { "const": true, "type": "boolean" }
+                                    },
+                                    "readOnly": true,
+                                    "required": ["untrusted", "text"],
+                                    "type": "object"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
                               "expires_at": {
+                                "anyOf": [
+                                  { "format": "date-time", "type": "string" },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "next_due_at": {
                                 "anyOf": [
                                   { "format": "date-time", "type": "string" },
                                   { "type": "null" }
@@ -7082,10 +8450,26 @@
                                   { "type": "null" }
                                 ]
                               },
+                              "reviewed_at": {
+                                "anyOf": [
+                                  { "format": "date-time", "type": "string" },
+                                  { "type": "null" }
+                                ]
+                              },
                               "revision": {
                                 "exclusiveMinimum": 0,
                                 "maximum": 9007199254740991,
                                 "type": "integer"
+                              },
+                              "service_id": {
+                                "anyOf": [
+                                  {
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                    "type": "string"
+                                  },
+                                  { "type": "null" }
+                                ]
                               },
                               "slot": { "maximum": 5, "minimum": 0, "type": "integer" },
                               "summary": {
@@ -7158,7 +8542,7 @@
     },
     "/api/v1/capabilities/controls.mapping_set": {
       "post": {
-        "description": "Adds, updates or disables a database override mapping a finding rule prefix to a SOC 2, ISO 27001, OWASP ASVS or CIS control identifier and optional desk control link.\n\nScope: admin. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
+        "description": "Adds, updates or disables a database override mapping a finding rule prefix to a SOC 2, ISO 27001, NIST CSF 2.0, CIS, OWASP ASVS, OWASP LLM or CNSA 2.0 control identifier and optional desk control link.\n\nScope: admin. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
         "operationId": "controls.mapping_set",
         "requestBody": {
           "content": {
@@ -7445,7 +8829,7 @@
     },
     "/api/v1/capabilities/controls.packet": {
       "post": {
-        "description": "Current evidence and owner display names for every declared control in the requested framework. Excludes account identifiers and prior revisions.\n\nScope: read. Read-only operation. Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
+        "description": "Current evidence, owners, review dates, expiry status, and drill metadata for every declared control in the requested framework (installation-wide or service-scoped). Excludes account identifiers and prior revisions.\n\nScope: read. Read-only operation. Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
         "operationId": "controls.packet",
         "requestBody": {
           "content": {
@@ -7453,7 +8837,17 @@
               "schema": {
                 "additionalProperties": false,
                 "properties": {
-                  "framework": { "maxLength": 80, "minLength": 1, "type": "string" }
+                  "framework": { "maxLength": 80, "minLength": 1, "type": "string" },
+                  "service_id": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                        "type": "string"
+                      },
+                      { "type": "null" }
+                    ]
+                  }
                 },
                 "required": ["framework"],
                 "type": "object"
@@ -7524,7 +8918,7 @@
     },
     "/api/v1/capabilities/controls.register": {
       "post": {
-        "description": "Declared controls in one selected framework, current owners and the latest five evidence slots. No attachments or third-party checks.\n\nScope: read. Read-only operation. Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
+        "description": "Declared controls in one selected framework (installation-wide or scoped to a single service), current owners, evidence owners, review dates, expiry flags, drill metadata, and the latest five evidence slots. No attachments or third-party checks.\n\nScope: read. Read-only operation. Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
         "operationId": "controls.register",
         "requestBody": {
           "content": {
@@ -7532,7 +8926,17 @@
               "schema": {
                 "additionalProperties": false,
                 "properties": {
-                  "framework": { "maxLength": 80, "minLength": 1, "type": "string" }
+                  "framework": { "maxLength": 80, "minLength": 1, "type": "string" },
+                  "service_id": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                        "type": "string"
+                      },
+                      { "type": "null" }
+                    ]
+                  }
                 },
                 "type": "object"
               }
@@ -7583,7 +8987,53 @@
                                       "type": "object"
                                     },
                                     "at": { "format": "date-time", "type": "string" },
+                                    "drill_outcome": {
+                                      "anyOf": [
+                                        {
+                                          "enum": ["passed", "issues_found", "scheduled"],
+                                          "type": "string"
+                                        },
+                                        { "type": "null" }
+                                      ]
+                                    },
+                                    "evidence_kind": {
+                                      "enum": ["document", "check", "drill", "policy", "ticket"],
+                                      "type": "string"
+                                    },
+                                    "evidence_owner": {
+                                      "anyOf": [
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "text": { "type": "string" },
+                                            "untrusted": { "const": true, "type": "boolean" }
+                                          },
+                                          "readOnly": true,
+                                          "required": ["untrusted", "text"],
+                                          "type": "object"
+                                        },
+                                        { "type": "null" }
+                                      ]
+                                    },
+                                    "evidence_owner_active": { "type": "boolean" },
+                                    "evidence_owner_id": {
+                                      "anyOf": [
+                                        {
+                                          "format": "uuid",
+                                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                          "type": "string"
+                                        },
+                                        { "type": "null" }
+                                      ]
+                                    },
                                     "expires_at": { "format": "date-time", "type": "string" },
+                                    "expiring_soon": { "type": "boolean" },
+                                    "next_due_at": {
+                                      "anyOf": [
+                                        { "format": "date-time", "type": "string" },
+                                        { "type": "null" }
+                                      ]
+                                    },
                                     "owner": {
                                       "anyOf": [
                                         {
@@ -7624,10 +9074,26 @@
                                         { "type": "null" }
                                       ]
                                     },
+                                    "reviewed_at": {
+                                      "anyOf": [
+                                        { "format": "date-time", "type": "string" },
+                                        { "type": "null" }
+                                      ]
+                                    },
                                     "revision": {
                                       "exclusiveMinimum": 0,
                                       "maximum": 9007199254740991,
                                       "type": "integer"
+                                    },
+                                    "service_id": {
+                                      "anyOf": [
+                                        {
+                                          "format": "uuid",
+                                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                          "type": "string"
+                                        },
+                                        { "type": "null" }
+                                      ]
                                     },
                                     "slot": { "maximum": 5, "minimum": 0, "type": "integer" },
                                     "status": {
@@ -7651,12 +9117,20 @@
                                     "action",
                                     "actor",
                                     "owner",
+                                    "evidence_kind",
+                                    "evidence_owner",
+                                    "reviewed_at",
+                                    "drill_outcome",
+                                    "next_due_at",
                                     "reference",
                                     "summary",
                                     "review_note",
                                     "at",
                                     "expires_at",
-                                    "status"
+                                    "status",
+                                    "evidence_owner_id",
+                                    "evidence_owner_active",
+                                    "expiring_soon"
                                   ],
                                   "type": "object"
                                 },
@@ -7712,9 +9186,51 @@
                           "type": "array"
                         },
                         "framework": { "type": "string" },
-                        "frameworks": { "items": { "type": "string" }, "type": "array" }
+                        "frameworks": { "items": { "type": "string" }, "type": "array" },
+                        "not_audit_attestation_notice": { "type": "string" },
+                        "service_scope": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "mode": { "enum": ["installation", "service"], "type": "string" },
+                            "service_id": {
+                              "anyOf": [
+                                {
+                                  "format": "uuid",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                  "type": "string"
+                                },
+                                { "type": "null" }
+                              ]
+                            },
+                            "service_name": {
+                              "anyOf": [
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "text": { "type": "string" },
+                                    "untrusted": { "const": true, "type": "boolean" }
+                                  },
+                                  "readOnly": true,
+                                  "required": ["untrusted", "text"],
+                                  "type": "object"
+                                },
+                                { "type": "null" }
+                              ]
+                            }
+                          },
+                          "required": ["mode", "service_id", "service_name"],
+                          "type": "object"
+                        }
                       },
-                      "required": ["framework", "frameworks", "as_of", "can_edit", "controls"],
+                      "required": [
+                        "framework",
+                        "frameworks",
+                        "as_of",
+                        "can_edit",
+                        "service_scope",
+                        "not_audit_attestation_notice",
+                        "controls"
+                      ],
                       "type": "object"
                     }
                   },
@@ -7750,7 +9266,7 @@
     },
     "/api/v1/capabilities/controls.update": {
       "post": {
-        "description": "Assign an owner, submit or correct a short reference, approve, request changes or expire it. Each signed-in decision appends a new revision.\n\nScope: admin. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
+        "description": "Assign an owner, submit or correct a short reference (optionally scoped to a service with evidence kind, evidence owner, drill outcome, and next due date), approve, request changes or expire it. Each signed-in decision appends a new revision.\n\nScope: admin. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
         "operationId": "controls.update",
         "requestBody": {
           "content": {
@@ -7773,7 +9289,17 @@
                           { "type": "null" }
                         ]
                       },
-                      "revision": { "maximum": 2147483647, "minimum": 0, "type": "integer" }
+                      "revision": { "maximum": 2147483647, "minimum": 0, "type": "integer" },
+                      "service_id": {
+                        "anyOf": [
+                          {
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                            "type": "string"
+                          },
+                          { "type": "null" }
+                        ]
+                      }
                     },
                     "required": [
                       "framework",
@@ -7789,9 +9315,50 @@
                     "properties": {
                       "action": { "const": "submit", "type": "string" },
                       "control_id": { "maxLength": 40, "minLength": 1, "type": "string" },
+                      "drill_outcome": {
+                        "anyOf": [
+                          { "enum": ["passed", "issues_found", "scheduled"], "type": "string" },
+                          { "type": "null" }
+                        ]
+                      },
+                      "evidence_kind": {
+                        "default": "document",
+                        "enum": ["document", "check", "drill", "policy", "ticket"],
+                        "type": "string"
+                      },
+                      "evidence_owner_account_id": {
+                        "anyOf": [
+                          {
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                            "type": "string"
+                          },
+                          { "type": "null" }
+                        ]
+                      },
                       "framework": { "maxLength": 80, "minLength": 1, "type": "string" },
+                      "next_due_date": {
+                        "anyOf": [
+                          {
+                            "format": "date",
+                            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$",
+                            "type": "string"
+                          },
+                          { "type": "null" }
+                        ]
+                      },
                       "reference": { "maxLength": 96, "minLength": 1, "type": "string" },
                       "revision": { "maximum": 2147483647, "minimum": 0, "type": "integer" },
+                      "service_id": {
+                        "anyOf": [
+                          {
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                            "type": "string"
+                          },
+                          { "type": "null" }
+                        ]
+                      },
                       "summary": { "maxLength": 300, "minLength": 1, "type": "string" },
                       "valid_through": {
                         "format": "date",
@@ -7815,9 +9382,50 @@
                     "properties": {
                       "action": { "const": "correct", "type": "string" },
                       "control_id": { "maxLength": 40, "minLength": 1, "type": "string" },
+                      "drill_outcome": {
+                        "anyOf": [
+                          { "enum": ["passed", "issues_found", "scheduled"], "type": "string" },
+                          { "type": "null" }
+                        ]
+                      },
+                      "evidence_kind": {
+                        "default": "document",
+                        "enum": ["document", "check", "drill", "policy", "ticket"],
+                        "type": "string"
+                      },
+                      "evidence_owner_account_id": {
+                        "anyOf": [
+                          {
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                            "type": "string"
+                          },
+                          { "type": "null" }
+                        ]
+                      },
                       "framework": { "maxLength": 80, "minLength": 1, "type": "string" },
+                      "next_due_date": {
+                        "anyOf": [
+                          {
+                            "format": "date",
+                            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$",
+                            "type": "string"
+                          },
+                          { "type": "null" }
+                        ]
+                      },
                       "reference": { "maxLength": 96, "minLength": 1, "type": "string" },
                       "revision": { "maximum": 2147483647, "minimum": 0, "type": "integer" },
+                      "service_id": {
+                        "anyOf": [
+                          {
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                            "type": "string"
+                          },
+                          { "type": "null" }
+                        ]
+                      },
                       "slot": { "maximum": 5, "minimum": 1, "type": "integer" },
                       "summary": { "maxLength": 300, "minLength": 1, "type": "string" },
                       "valid_through": {
@@ -7846,6 +9454,16 @@
                       "framework": { "maxLength": 80, "minLength": 1, "type": "string" },
                       "review_note": { "maxLength": 300, "minLength": 1, "type": "string" },
                       "revision": { "maximum": 2147483647, "minimum": 0, "type": "integer" },
+                      "service_id": {
+                        "anyOf": [
+                          {
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                            "type": "string"
+                          },
+                          { "type": "null" }
+                        ]
+                      },
                       "slot": { "maximum": 5, "minimum": 1, "type": "integer" }
                     },
                     "required": [
@@ -51761,7 +53379,7 @@
     },
     "/api/v1/capabilities/workflow.due_get": {
       "post": {
-        "description": "Returns current days to resolution and the independent review policy. Informational work has no default deadline.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"workflow_due_get\".",
+        "description": "Returns current days to resolution, the independent review policy, and clock_policy explaining how work queue deadlines relate to compliance framework remediation SLAs. Informational work has no default deadline.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"workflow_due_get\".",
         "operationId": "workflow.due_get",
         "requestBody": {
           "content": {
@@ -51781,6 +53399,114 @@
                     "result": {
                       "additionalProperties": false,
                       "properties": {
+                        "clock_policy": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "explanation": { "type": "string" },
+                            "framework_remediation_sla": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "clock_start": {
+                                  "const": "findings.first_seen_at",
+                                  "type": "string"
+                                },
+                                "critical_hours": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "governs": { "type": "string" },
+                                "high_hours": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "info_hours": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "low_hours": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "medium_hours": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "scope": { "type": "string" },
+                                "source": { "const": "compliance_sla_rules", "type": "string" }
+                              },
+                              "required": [
+                                "source",
+                                "clock_start",
+                                "scope",
+                                "critical_hours",
+                                "high_hours",
+                                "medium_hours",
+                                "low_hours",
+                                "info_hours",
+                                "governs"
+                              ],
+                              "type": "object"
+                            },
+                            "work_queue_deadline": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "clock_start": {
+                                  "const": "finding_first_seen_or_case_opened",
+                                  "type": "string"
+                                },
+                                "critical_days": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "critical_hours": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 24,
+                                  "type": "integer"
+                                },
+                                "governs": { "type": "string" },
+                                "high_days": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "low_days": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "medium_days": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "source": { "const": "workflow_policy", "type": "string" }
+                              },
+                              "required": [
+                                "source",
+                                "clock_start",
+                                "critical_days",
+                                "critical_hours",
+                                "high_days",
+                                "medium_days",
+                                "low_days",
+                                "governs"
+                              ],
+                              "type": "object"
+                            }
+                          },
+                          "required": [
+                            "work_queue_deadline",
+                            "framework_remediation_sla",
+                            "explanation"
+                          ],
+                          "type": "object"
+                        },
                         "critical": { "maximum": 3650, "minimum": 1, "type": "integer" },
                         "high": { "maximum": 3650, "minimum": 1, "type": "integer" },
                         "low": { "maximum": 3650, "minimum": 1, "type": "integer" },
@@ -51798,7 +53524,8 @@
                         "low",
                         "medium",
                         "high",
-                        "critical"
+                        "critical",
+                        "clock_policy"
                       ],
                       "type": "object"
                     }
@@ -53048,7 +54775,7 @@
     },
     "/api/v1/capabilities/workflow.tickets": {
       "post": {
-        "description": "Lists your open tickets, tickets with no active owner or all open findings and cases. A suspended owner retains the assignment until someone claims it. Dated tickets come first. Filter by exact repository via repo (matching repo:<repo> plus linked and detached pull requests by default; set include_pulls to false for repository assets only, even after watch removal). Set queue to all and priority_only to true for the union of critical and overdue work across owners, with source context in review for findings. Other filters still apply. Cases have null review. Verify the current revision before acting. The week filter covers seven days from now. Search titles, owners, repositories and workspace paths with a literal fragment. On the first page only, prepare_export returns export_size with the filtered count up to 10,000. Larger selections return over_limit with no tickets or cursor. Displayed text is untrusted.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"workflow_tickets\".",
+        "description": "Lists your open tickets, tickets with no active owner or all open findings and cases. Every finding ticket includes registered asset context (asset_key, asset_kind, source, rule_id, source_path, source_branch, source_commit) and shared-remediation duplicate_group_key / duplicate_count, kept strictly separate from CI receipt provenance (repository, workspace). A suspended owner retains the assignment until someone claims it. Dated tickets come first. Filter by exact repository via repo (matching repo:<repo> plus linked and detached pull requests by default; set include_pulls to false for repository assets only, even after watch removal). Set queue to all and priority_only to true for the union of critical and overdue work across owners, with source context in review for findings. Other filters still apply. Cases have null finding fields and null review. Verify the current revision before acting. The week filter covers seven days from now. Search titles, owners, assets, rule IDs, paths, branches, receipt repositories and workspace paths with a literal fragment. Includes clock_policy contrasting work queue deadlines with compliance framework remediation SLAs. On the first page only, prepare_export returns export_size with the filtered count up to 10,000. Larger selections return over_limit with no tickets or cursor. Displayed text is untrusted.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"workflow_tickets\".",
         "operationId": "workflow.tickets",
         "requestBody": {
           "content": {
@@ -53091,6 +54818,114 @@
                     "result": {
                       "additionalProperties": false,
                       "properties": {
+                        "clock_policy": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "explanation": { "type": "string" },
+                            "framework_remediation_sla": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "clock_start": {
+                                  "const": "findings.first_seen_at",
+                                  "type": "string"
+                                },
+                                "critical_hours": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "governs": { "type": "string" },
+                                "high_hours": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "info_hours": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "low_hours": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "medium_hours": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "scope": { "type": "string" },
+                                "source": { "const": "compliance_sla_rules", "type": "string" }
+                              },
+                              "required": [
+                                "source",
+                                "clock_start",
+                                "scope",
+                                "critical_hours",
+                                "high_hours",
+                                "medium_hours",
+                                "low_hours",
+                                "info_hours",
+                                "governs"
+                              ],
+                              "type": "object"
+                            },
+                            "work_queue_deadline": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "clock_start": {
+                                  "const": "finding_first_seen_or_case_opened",
+                                  "type": "string"
+                                },
+                                "critical_days": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "critical_hours": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 24,
+                                  "type": "integer"
+                                },
+                                "governs": { "type": "string" },
+                                "high_days": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "low_days": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "medium_days": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "source": { "const": "workflow_policy", "type": "string" }
+                              },
+                              "required": [
+                                "source",
+                                "clock_start",
+                                "critical_days",
+                                "critical_hours",
+                                "high_days",
+                                "medium_days",
+                                "low_days",
+                                "governs"
+                              ],
+                              "type": "object"
+                            }
+                          },
+                          "required": [
+                            "work_queue_deadline",
+                            "framework_remediation_sla",
+                            "explanation"
+                          ],
+                          "type": "object"
+                        },
                         "export_size": {
                           "anyOf": [
                             { "maximum": 10000, "minimum": 0, "type": "integer" },
@@ -53101,6 +54936,52 @@
                           "items": {
                             "additionalProperties": false,
                             "properties": {
+                              "asset_key": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": { "type": "string" },
+                                      "untrusted": { "const": true, "type": "boolean" }
+                                    },
+                                    "readOnly": true,
+                                    "required": ["untrusted", "text"],
+                                    "type": "object"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "asset_kind": {
+                                "anyOf": [
+                                  {
+                                    "enum": [
+                                      "repo",
+                                      "branch",
+                                      "package",
+                                      "action_pin",
+                                      "container_image",
+                                      "runtime",
+                                      "database_object",
+                                      "edge_function",
+                                      "site",
+                                      "domain",
+                                      "account",
+                                      "pull_request",
+                                      "cloud_account",
+                                      "vm_instance",
+                                      "storage_bucket",
+                                      "iam_principal",
+                                      "k8s_cluster",
+                                      "k8s_workload",
+                                      "host",
+                                      "llm_endpoint",
+                                      "mcp_server"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
                               "comments": {
                                 "maximum": 9007199254740991,
                                 "minimum": -9007199254740991,
@@ -53109,6 +54990,26 @@
                               "due_at": {
                                 "anyOf": [
                                   { "format": "date-time", "type": "string" },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "duplicate_count": {
+                                "maximum": 9007199254740991,
+                                "minimum": 1,
+                                "type": "integer"
+                              },
+                              "duplicate_group_key": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": { "type": "string" },
+                                      "untrusted": { "const": true, "type": "boolean" }
+                                    },
+                                    "readOnly": true,
+                                    "required": ["untrusted", "text"],
+                                    "type": "object"
+                                  },
                                   { "type": "null" }
                                 ]
                               },
@@ -53264,9 +55165,81 @@
                                   { "type": "null" }
                                 ]
                               },
+                              "rule_id": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": { "type": "string" },
+                                      "untrusted": { "const": true, "type": "boolean" }
+                                    },
+                                    "readOnly": true,
+                                    "required": ["untrusted", "text"],
+                                    "type": "object"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
                               "severity": {
                                 "enum": ["info", "low", "medium", "high", "critical"],
                                 "type": "string"
+                              },
+                              "source": {
+                                "anyOf": [
+                                  {
+                                    "enum": [
+                                      "scanner",
+                                      "intel",
+                                      "deep_analysis",
+                                      "detection",
+                                      "posture",
+                                      "pentest",
+                                      "pqc",
+                                      "cloud_posture"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "source_branch": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": { "type": "string" },
+                                      "untrusted": { "const": true, "type": "boolean" }
+                                    },
+                                    "readOnly": true,
+                                    "required": ["untrusted", "text"],
+                                    "type": "object"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "source_commit": {
+                                "anyOf": [
+                                  {
+                                    "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$",
+                                    "type": "string"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "source_path": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": { "type": "string" },
+                                      "untrusted": { "const": true, "type": "boolean" }
+                                    },
+                                    "readOnly": true,
+                                    "required": ["untrusted", "text"],
+                                    "type": "object"
+                                  },
+                                  { "type": "null" }
+                                ]
                               },
                               "status": {
                                 "enum": ["open", "triaged", "awaiting_promotion"],
@@ -53303,6 +55276,15 @@
                               "id",
                               "repository",
                               "workspace",
+                              "asset_key",
+                              "asset_kind",
+                              "source",
+                              "rule_id",
+                              "source_path",
+                              "source_branch",
+                              "source_commit",
+                              "duplicate_group_key",
+                              "duplicate_count",
                               "owner_account_id",
                               "owner_inactive",
                               "owner_name",
@@ -54385,7 +56367,7 @@
           "methods": ["initialize", "tools/list", "tools/call"],
           "protocol_version": "2025-11-25",
           "stateless": true,
-          "tool_count": 168,
+          "tool_count": 169,
           "transport": "streamable-http"
         }
       }

@@ -44,7 +44,7 @@ import { ciemCapabilities } from './ciem.js';
 import { dspmCapabilities } from './dspm.js';
 import { hostedCapabilities } from './hosted.js';
 import { desktopFeedsCapabilities } from './desktop-feeds.js';
-import { frameworkCoverageCapabilities } from './framework-coverage.js';
+import { controlsDrillsCapabilities, frameworkCoverageCapabilities } from './framework-coverage.js';
 import { suppressionsCapabilities } from './suppressions.js';
 import { remediationBriefCapabilities } from './remediation-brief.js';
 import { scannersV2Capabilities } from './scanners-v2.js';
@@ -218,6 +218,7 @@ export const registry: readonly Capability<unknown, unknown>[] = Object.freeze([
   ...hostedCapabilities,
   ...desktopFeedsCapabilities,
   ...frameworkCoverageCapabilities,
+  ...controlsDrillsCapabilities,
   ...suppressionsCapabilities,
   ...remediationBriefCapabilities,
   ...scannersV2Capabilities,

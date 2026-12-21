@@ -396,7 +396,7 @@ test('Upgraded Alert Sinks (/providers), Multi-LLM (/models), 7-Framework Scorec
   await fwGroup.getByRole('button', { name: /CNSA 2\.0 PQC/ }).click();
   await button(page, 'Export bundle (MD)').click();
   await expect(
-    page.getByRole('status').filter({ hasText: /Last audit evidence bundle SHA-256:/ })
+    page.getByRole('status').filter({ hasText: /Last automated check coverage bundle SHA-256:/ })
   ).toBeVisible();
   await expectNoAxeViolations(page, 'controls-seven-frameworks');
   await fits(page);

@@ -16,7 +16,10 @@
       "mappings": [
         { "rule_prefix": "owasp_llm:llm01", "finding_source": "posture" },
         { "rule_prefix": "owasp_llm:", "finding_source": "posture" },
-        { "rule_prefix": "panoptes:ai-prompt", "finding_source": "scanner" }
+        { "rule_prefix": "panoptes:ai-prompt", "finding_source": null },
+        { "rule_prefix": "agent:", "finding_source": null },
+        { "rule_prefix": "agent-", "finding_source": null },
+        { "rule_prefix": "panoptes:agent-", "finding_source": null }
       ]
     },
     {
@@ -29,8 +32,12 @@
       "posture_engines": ["owasp_llm_mcp"],
       "mappings": [
         { "rule_prefix": "owasp_llm:llm02", "finding_source": "posture" },
-        { "rule_prefix": "panoptes:ai-secret", "finding_source": "scanner" },
-        { "rule_prefix": "dspm:exposed_credentials", "finding_source": "posture" }
+        { "rule_prefix": "panoptes:ai-secret", "finding_source": null },
+        { "rule_prefix": "agent-credential-exfil", "finding_source": null },
+        { "rule_prefix": "agent-markdown-image-exfil", "finding_source": null },
+        { "rule_prefix": "panoptes:agent-credential-exfil", "finding_source": null },
+        { "rule_prefix": "panoptes:agent-markdown-image-exfil", "finding_source": null },
+        { "rule_prefix": "dspm:exposed_credentials", "finding_source": null }
       ]
     },
     {
@@ -42,7 +49,12 @@
       "evidence_types": ["sbom", "findings"],
       "mappings": [
         { "rule_prefix": "owasp_llm:llm03", "finding_source": "posture" },
-        { "rule_prefix": "supply:", "finding_source": null }
+        { "rule_prefix": "supply:", "finding_source": null },
+        { "rule_prefix": "intent-drift-", "finding_source": null },
+        { "rule_prefix": "osv:", "finding_source": null },
+        { "rule_prefix": "trivy_vuln:", "finding_source": null },
+        { "rule_prefix": "CVE-", "finding_source": null },
+        { "rule_prefix": "GHSA-", "finding_source": null }
       ]
     },
     {
@@ -53,7 +65,13 @@
       "desk_control_id": null,
       "evidence_types": ["posture_checks", "findings"],
       "posture_engines": ["owasp_llm_mcp"],
-      "mappings": [{ "rule_prefix": "owasp_llm:llm04", "finding_source": "posture" }]
+      "mappings": [
+        { "rule_prefix": "owasp_llm:llm04", "finding_source": "posture" },
+        { "rule_prefix": "agent-unicode-", "finding_source": null },
+        { "rule_prefix": "panoptes:agent-unicode-", "finding_source": null },
+        { "rule_prefix": "agent-hidden-comment-", "finding_source": null },
+        { "rule_prefix": "panoptes:agent-hidden-comment-", "finding_source": null }
+      ]
     },
     {
       "id": "LLM05",
@@ -78,7 +96,11 @@
       "posture_engines": ["owasp_llm_mcp"],
       "mappings": [
         { "rule_prefix": "owasp_llm:llm06", "finding_source": "posture" },
-        { "rule_prefix": "panoptes:ai-", "finding_source": "scanner" }
+        { "rule_prefix": "panoptes:ai-", "finding_source": null },
+        { "rule_prefix": "agent-guardrail-bypass", "finding_source": null },
+        { "rule_prefix": "panoptes:agent-guardrail-bypass", "finding_source": null },
+        { "rule_prefix": "ide-", "finding_source": null },
+        { "rule_prefix": "panoptes:ide-", "finding_source": null }
       ]
     },
     {
@@ -92,7 +114,9 @@
       "mappings": [
         { "rule_prefix": "owasp_llm:llm07", "finding_source": "posture" },
         { "rule_prefix": "gitleaks:", "finding_source": null },
-        { "rule_prefix": "kingfisher:", "finding_source": null }
+        { "rule_prefix": "kingfisher:", "finding_source": null },
+        { "rule_prefix": "mcp-env-hardcoded-secret", "finding_source": null },
+        { "rule_prefix": "panoptes:mcp-env-hardcoded-secret", "finding_source": null }
       ]
     },
     {
@@ -140,7 +164,10 @@
       "mappings": [
         { "rule_prefix": "mcp_guard:mcp01", "finding_source": "posture" },
         { "rule_prefix": "mcp_guard:", "finding_source": "posture" },
-        { "rule_prefix": "panoptes:cli-", "finding_source": "scanner" }
+        { "rule_prefix": "panoptes:cli-", "finding_source": null },
+        { "rule_prefix": "mcp:", "finding_source": null },
+        { "rule_prefix": "mcp-", "finding_source": null },
+        { "rule_prefix": "panoptes:mcp-", "finding_source": null }
       ]
     },
     {
@@ -153,7 +180,9 @@
       "posture_engines": ["owasp_llm_mcp"],
       "mappings": [
         { "rule_prefix": "mcp_guard:mcp02", "finding_source": "posture" },
-        { "rule_prefix": "panoptes:mcp-", "finding_source": "scanner" }
+        { "rule_prefix": "panoptes:mcp-", "finding_source": null },
+        { "rule_prefix": "mcp-covert-exfil-", "finding_source": null },
+        { "rule_prefix": "panoptes:mcp-covert-exfil-", "finding_source": null }
       ]
     },
     {
@@ -164,7 +193,15 @@
       "desk_control_id": "DE.CM-09",
       "evidence_types": ["posture_checks", "findings"],
       "posture_engines": ["owasp_llm_mcp"],
-      "mappings": [{ "rule_prefix": "mcp_guard:mcp03", "finding_source": "posture" }]
+      "mappings": [
+        { "rule_prefix": "mcp_guard:mcp03", "finding_source": "posture" },
+        { "rule_prefix": "mcp-cross-tool-poisoning", "finding_source": null },
+        { "rule_prefix": "mcp-rug-pull-", "finding_source": null },
+        { "rule_prefix": "mcp-unpinned-", "finding_source": null },
+        { "rule_prefix": "panoptes:mcp-cross-tool-poisoning", "finding_source": null },
+        { "rule_prefix": "panoptes:mcp-rug-pull-", "finding_source": null },
+        { "rule_prefix": "panoptes:mcp-unpinned-", "finding_source": null }
+      ]
     },
     {
       "id": "MCP04",
@@ -174,7 +211,13 @@
       "desk_control_id": null,
       "evidence_types": ["posture_checks", "findings"],
       "posture_engines": ["owasp_llm_mcp"],
-      "mappings": [{ "rule_prefix": "mcp_guard:mcp04", "finding_source": "posture" }]
+      "mappings": [
+        { "rule_prefix": "mcp_guard:mcp04", "finding_source": "posture" },
+        { "rule_prefix": "mcp-remote-cleartext-http", "finding_source": null },
+        { "rule_prefix": "mcp-launcher-", "finding_source": null },
+        { "rule_prefix": "panoptes:mcp-remote-cleartext-http", "finding_source": null },
+        { "rule_prefix": "panoptes:mcp-launcher-", "finding_source": null }
+      ]
     },
     {
       "id": "MCP05",

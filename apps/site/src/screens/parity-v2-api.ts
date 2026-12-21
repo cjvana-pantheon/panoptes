@@ -30,6 +30,8 @@ import {
 } from '@panoptes/core/parity-v2';
 import {
   COMPLIANCE_FRAMEWORKS,
+  CONTROL_DRILL_KINDS,
+  CONTROL_DRILL_OUTCOMES,
   MODEL_KEY_SOURCES,
   MODEL_PROVIDERS,
   SEVERITIES,
@@ -53,6 +55,8 @@ export {
   COMPLIANCE_EXPORT_FORMATS,
   COMPLIANCE_EXPORT_FRAMEWORKS,
   COMPLIANCE_FRAMEWORKS,
+  CONTROL_DRILL_KINDS,
+  CONTROL_DRILL_OUTCOMES,
   INTAKE_FORMATS,
   MODEL_KEY_SOURCES,
   MODEL_PROVIDERS,
@@ -117,6 +121,8 @@ export const PARITY_V2_CAPABILITIES = {
   complianceSlaSet: 'compliance.sla_set',
   complianceEvidenceExport: 'compliance.evidence_export',
   complianceEvidenceList: 'compliance.evidence_list',
+  controlsDrillsList: 'controls.drills_list',
+  controlsDrillsRecord: 'controls.drills_record',
 
   // CTEM, MITRE ATT&CK, STRIDE & LLM/MCP guardrails (Worker 2C)
   ctemPrioritiesList: 'ctem.priorities_list',
@@ -416,11 +422,100 @@ export const complianceSlaListSchema = z.object({
   items: z.array(complianceSlaRuleItemSchema),
 });
 
+export const complianceClockPolicySchema = z.object({
+  work_queue_deadline: z.object({
+    source: z.literal('workflow_policy'),
+    clock_start: z.string(),
+    governs: z.string(),
+    critical_days: z.int(),
+    critical_hours: z.int(),
+    high_days: z.int(),
+    medium_days: z.int(),
+    low_days: z.int(),
+  }),
+  framework_remediation_sla: z.object({
+    source: z.literal('compliance_sla_rules'),
+    clock_start: z.string(),
+    scope: z.string(),
+    governs: z.string(),
+    critical_hours: z.int(),
+    high_hours: z.int(),
+    medium_hours: z.int(),
+    low_hours: z.int(),
+    info_hours: z.int(),
+  }),
+  explanation: z.string(),
+});
+export type ComplianceClockPolicy = z.output<typeof complianceClockPolicySchema>;
+
+export const complianceCoverageScopeSchema = z.object({
+  mode: z.enum(['installation', 'service']),
+  service_id: z.string().nullable(),
+  service_name: safeOutsideNullable,
+  workspace_count: z.int().optional().default(0),
+  repositories: z.array(safeOutside).optional().default([]),
+  evaluated_controls: z.int().optional().default(0),
+  not_run_controls: z.int().optional().default(0),
+  total_controls: z.int().optional().default(0),
+  summary: z.string(),
+});
+export type ComplianceCoverageScope = z.output<typeof complianceCoverageScopeSchema>;
+
+export const complianceLatestDrillSchema = z.object({
+  id: z.string(),
+  drill_kind: z.enum(CONTROL_DRILL_KINDS),
+  title: safeOutside,
+  outcome: z.enum(CONTROL_DRILL_OUTCOMES),
+  owner_name: safeOutsideNullable.optional().default(null),
+  performed_at: z.string(),
+  reviewed_at: z.string().nullable().optional().default(null),
+  next_due_at: z.string().nullable().optional().default(null),
+  expires_at: z.string().nullable().optional().default(null),
+  expired: z.boolean().optional().default(false),
+});
+export type ComplianceLatestDrill = z.output<typeof complianceLatestDrillSchema>;
+
+export const controlDrillItemSchema = z.object({
+  id: z.string(),
+  framework: z.enum(COMPLIANCE_FRAMEWORKS),
+  control_id: z.string(),
+  service_id: z.string().nullable().optional().default(null),
+  service_name: safeOutsideNullable.optional().default(null),
+  drill_kind: z.enum(CONTROL_DRILL_KINDS),
+  title: safeOutside,
+  owner_name: safeOutsideNullable.optional().default(null),
+  owner_active: z.boolean().optional().default(false),
+  outcome: z.enum(CONTROL_DRILL_OUTCOMES),
+  performed_at: z.string(),
+  reviewed_at: z.string().nullable().optional().default(null),
+  next_due_at: z.string().nullable().optional().default(null),
+  expires_at: z.string().nullable().optional().default(null),
+  expired: z.boolean().optional().default(false),
+  expiring_soon: z.boolean().optional().default(false),
+  evidence_ref: safeOutsideNullable.optional().default(null),
+  notes: safeOutsideNullable.optional().default(null),
+  recorded_by_name: safeOutside,
+  created_at: z.string(),
+});
+export type ControlDrillItem = z.output<typeof controlDrillItemSchema>;
+
+export const controlDrillsListSchema = z.object({
+  items: z.array(controlDrillItemSchema),
+  next_cursor: z.string().nullable().optional().default(null),
+});
+
 export const complianceScorecardControlSchema = z.object({
   control_id: z.string(),
   control_title: safeOutside,
   desk_control_id: z.string().nullable().optional().default(null),
   desk_approved_evidence: z.int().optional().default(0),
+  evidence_owner: safeOutsideNullable.optional().default(null),
+  last_reviewed_at: z.string().nullable().optional().default(null),
+  earliest_expiry_at: z.string().nullable().optional().default(null),
+  expiring_soon_count: z.int().optional().default(0),
+  expired_evidence_count: z.int().optional().default(0),
+  drill_count: z.int().optional().default(0),
+  latest_drill: complianceLatestDrillSchema.nullable().optional().default(null),
   rule_prefixes: z.array(z.string()).optional().default([]),
   open_findings: z.int().optional().default(0),
   accepted_risk_findings: z.int().optional().default(0),
@@ -442,6 +537,10 @@ export const complianceScorecardFrameworkSchema = z
     open_findings: z.int(),
     sla_breaches: z.int().optional().default(0),
     readiness_pct: z.number().nullable().optional().default(null),
+    automated_coverage_pct: z.number().nullable().optional(),
+    drills_recorded: z.int().optional().default(0),
+    expiring_soon_evidence: z.int().optional().default(0),
+    expired_evidence: z.int().optional().default(0),
     controls: z.array(complianceScorecardControlSchema),
   })
   .transform((raw) => {
@@ -450,6 +549,7 @@ export const complianceScorecardFrameworkSchema = z
     const warned = raw.warn_controls ?? 0;
     const unverified = raw.unverified_controls ?? raw.not_run_controls ?? 0;
     const evaluated = passing + failing + warned;
+    const coveragePct = evaluated === 0 ? null : (raw.automated_coverage_pct ?? raw.readiness_pct);
     return {
       framework: raw.framework,
       total_controls: raw.total_controls,
@@ -459,7 +559,11 @@ export const complianceScorecardFrameworkSchema = z
       unverified_controls: unverified,
       open_findings: raw.open_findings,
       sla_breaches: raw.sla_breaches,
-      readiness_pct: evaluated === 0 ? null : raw.readiness_pct,
+      readiness_pct: coveragePct,
+      automated_coverage_pct: coveragePct,
+      drills_recorded: raw.drills_recorded,
+      expiring_soon_evidence: raw.expiring_soon_evidence,
+      expired_evidence: raw.expired_evidence,
       controls: raw.controls,
     };
   });
@@ -468,6 +572,9 @@ export type ComplianceScorecardFramework = z.output<typeof complianceScorecardFr
 export const complianceScorecardSchema = z.object({
   as_of: z.string(),
   note: z.string().optional().default(''),
+  not_audit_attestation_notice: z.string().optional().default(''),
+  coverage_scope: complianceCoverageScopeSchema.optional(),
+  clock_policy: complianceClockPolicySchema.optional(),
   frameworks: z.array(complianceScorecardFrameworkSchema),
 });
 
@@ -478,6 +585,8 @@ export const complianceEvidenceExportResultSchema = z
     format: z.enum(COMPLIANCE_EXPORT_FORMATS).optional(),
     filename: z.string().optional(),
     note: z.string().optional(),
+    not_audit_attestation_notice: z.string().optional(),
+    coverage_scope: complianceCoverageScopeSchema.optional(),
     export: z
       .object({
         id: z.string(),
@@ -496,6 +605,8 @@ export const complianceEvidenceExportResultSchema = z
     format: raw.format ?? raw.export?.format ?? ('markdown' as const),
     filename: raw.filename,
     note: raw.note,
+    not_audit_attestation_notice: raw.not_audit_attestation_notice,
+    coverage_scope: raw.coverage_scope,
     digest_sha256: raw.digest_sha256,
     content: raw.content,
     created_at: raw.created_at ?? raw.export?.created_at,

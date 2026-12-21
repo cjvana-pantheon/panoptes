@@ -649,3 +649,252 @@ it('unifies critical and overdue work without changing ordinary tickets or their
       await call('workflow.tickets', { ...urgent, due: 'overdue' }, reader, day(31))
     ).toMatchObject({ export_size: 1, items: [{ id: finding }] });
   }));
+
+it('surfaces asset/revision context on all finding tickets, preserves distinct CI receipt provenance, groups shared duplicates, and exposes 7d vs 72h clock policy', () =>
+  withRuntimeTestDb(async (db) => {
+    const { call, admin } = await fixture(db);
+    const reader = tokenActor(randomUUID(), ['read']);
+
+    await call('assets.upsert', {
+      kind: 'repo',
+      key: 'repo:acme/payments',
+      name: 'acme/payments',
+    });
+    await call('assets.upsert', {
+      kind: 'pull_request',
+      key: 'pull:acme/payments#42',
+      name: 'PR #42',
+      parent_key: 'repo:acme/payments',
+    });
+    await call('assets.upsert', {
+      kind: 'repo',
+      key: 'repo:acme/docs',
+      name: 'acme/docs',
+    });
+
+    const f1 = objectId.parse(
+      await call('findings.file', {
+        source: 'scanner',
+        asset_key: 'repo:acme/payments',
+        rule_id: 'osv:GHSA-9999-test',
+        title: 'Vulnerable lodash in web workspace',
+        severity: 'critical',
+        ref: 'main',
+        anchor: 'apps/web/pnpm-lock.yaml:lodash',
+        location: {
+          path: 'apps/web/pnpm-lock.yaml',
+          branch: 'main',
+          commit: 'c'.repeat(40),
+        },
+        evidence: { package: 'lodash' },
+      })
+    ).id;
+    const f2 = objectId.parse(
+      await call('findings.file', {
+        source: 'scanner',
+        asset_key: 'repo:acme/payments',
+        rule_id: 'osv:GHSA-9999-test',
+        title: 'Vulnerable lodash in api workspace',
+        severity: 'critical',
+        ref: 'main',
+        anchor: 'apps/api/pnpm-lock.yaml:lodash',
+        location: {
+          path: 'apps/api/pnpm-lock.yaml',
+          branch: 'main',
+          commit: 'c'.repeat(40),
+        },
+        evidence: { package: 'lodash' },
+      })
+    ).id;
+    const f3 = objectId.parse(
+      await call('findings.file', {
+        source: 'scanner',
+        asset_key: 'pull:acme/payments#42',
+        rule_id: 'osv:GHSA-9999-test',
+        title: 'Vulnerable lodash in PR #42',
+        severity: 'critical',
+        ref: 'feat/checkout',
+        anchor: 'apps/web/pnpm-lock.yaml:lodash:pr',
+        location: {
+          path: 'apps/web/pnpm-lock.yaml',
+          branch: 'feat/checkout',
+          commit: 'd'.repeat(40),
+        },
+        evidence: { package: 'lodash' },
+      })
+    ).id;
+    const fOther = objectId.parse(
+      await call('findings.file', {
+        source: 'scanner',
+        asset_key: 'repo:acme/docs',
+        rule_id: 'osv:GHSA-9999-test',
+        title: 'Vulnerable lodash in docs repo',
+        severity: 'critical',
+        ref: 'main',
+        anchor: 'pnpm-lock.yaml:lodash',
+        location: {
+          path: 'pnpm-lock.yaml',
+          branch: 'release-v2',
+          commit: 'e'.repeat(40),
+        },
+        evidence: { package: 'lodash' },
+      })
+    ).id;
+
+    // Attach a real CI intake receipt ONLY to fOther so we prove receipt provenance stays distinct.
+    const [docsAsset] = await db<{ id: string }[]>`
+      select id from assets where key = 'repo:acme/docs'`;
+    const [report] = await db<{ id: string }[]>`
+      insert into intake_reports
+        (actor_kind, actor_id, channel, format, digest, repository, workspace, branch, commit_sha, count, skipped, duplicates, created_at)
+      values
+        ('account', ${admin.id}, 'ci', 'sarif', ${'1'.repeat(64)}, 'acme/docs', 'site', 'release-v2', ${'e'.repeat(40)}, 1, 0, 0, ${NOW})
+      returning id`;
+    await db`
+      insert into intake_entries (report_id, ordinal, name, asset_id, finding_id, severity, path)
+      values (${report!.id}, 1, 'osv:GHSA-9999-test', ${docsAsset!.id}, ${fOther}, 'critical', 'pnpm-lock.yaml')`;
+
+    // Non-priority list MUST surface asset/source/rule/revision & duplicate counts WITHOUT faking receipt fields.
+    const ordinary = z
+      .object({
+        items: z.array(
+          z.object({
+            id: z.guid(),
+            repository: z.object({ text: z.string() }).nullable(),
+            workspace: z.object({ text: z.string() }).nullable(),
+            asset_key: z.object({ text: z.string() }).nullable(),
+            asset_kind: z.string().nullable(),
+            source: z.string().nullable(),
+            rule_id: z.object({ text: z.string() }).nullable(),
+            source_path: z.object({ text: z.string() }).nullable(),
+            source_branch: z.object({ text: z.string() }).nullable(),
+            source_commit: z.string().nullable(),
+            duplicate_group_key: z.object({ text: z.string() }).nullable(),
+            duplicate_count: z.int(),
+          })
+        ),
+        clock_policy: z.object({
+          work_queue_deadline: z.object({
+            source: z.literal('workflow_policy'),
+            critical_days: z.int(),
+            critical_hours: z.int(),
+          }),
+          framework_remediation_sla: z.object({
+            source: z.literal('compliance_sla_rules'),
+            critical_hours: z.int(),
+          }),
+          explanation: z.string(),
+        }),
+      })
+      .parse(
+        await call('workflow.tickets', { queue: 'all', severity: 'critical' }, reader, day(4))
+      );
+
+    expect(JSON.stringify(ordinary)).not.toContain('"review"');
+    expect(ordinary.clock_policy.work_queue_deadline).toMatchObject({
+      source: 'workflow_policy',
+      critical_days: 7,
+      critical_hours: 168,
+    });
+    expect(ordinary.clock_policy.framework_remediation_sla).toMatchObject({
+      source: 'compliance_sla_rules',
+      critical_hours: 72,
+    });
+    expect(ordinary.clock_policy.explanation).toContain('7 days / 168 hours');
+    expect(ordinary.clock_policy.explanation).toContain('72 hours');
+
+    const byId = new Map(ordinary.items.map((item) => [item.id, item]));
+    const row1 = byId.get(f1)!;
+    const row2 = byId.get(f2)!;
+    const row3 = byId.get(f3)!;
+    const rowOther = byId.get(fOther)!;
+
+    // Scanner findings without CI intake receipt keep repository/workspace null while surfacing asset context.
+    expect(row1.repository).toBeNull();
+    expect(row1.workspace).toBeNull();
+    expect(row1.asset_key?.text).toBe('repo:acme/payments');
+    expect(row1.asset_kind).toBe('repo');
+    expect(row1.source).toBe('scanner');
+    expect(row1.rule_id?.text).toBe('osv:GHSA-9999-test');
+    expect(row1.source_path?.text).toBe('apps/web/pnpm-lock.yaml');
+    expect(row1.source_branch?.text).toBe('main');
+    expect(row1.source_commit).toBe('c'.repeat(40));
+
+    // Shared-remediation grouping correlates repo + child PR findings while preserving all 3 rows.
+    expect(row1.duplicate_count).toBe(3);
+    expect(row2.duplicate_count).toBe(3);
+    expect(row3.duplicate_count).toBe(3);
+    expect(row1.duplicate_group_key?.text).toBe(row2.duplicate_group_key?.text);
+    expect(row1.duplicate_group_key?.text).toBe(row3.duplicate_group_key?.text);
+    expect(row2.source_path?.text).toBe('apps/api/pnpm-lock.yaml');
+    expect(row3.asset_key?.text).toBe('pull:acme/payments#42');
+
+    // Separate repo stays in its own duplicate group and exposes its real CI intake receipt.
+    expect(rowOther.duplicate_count).toBe(1);
+    expect(rowOther.duplicate_group_key?.text).not.toBe(row1.duplicate_group_key?.text);
+    expect(rowOther.repository?.text).toBe('acme/docs');
+    expect(rowOther.workspace?.text).toBe('site');
+    expect(rowOther.asset_key?.text).toBe('repo:acme/docs');
+
+    // Literal search q matches asset_key, rule_id, source_path, and source_branch.
+    const byAsset = paged.parse(
+      await call('workflow.tickets', { queue: 'all', q: 'acme/payments' }, reader, day(4))
+    );
+    expect(byAsset.items.map((i) => i.id).sort()).toEqual([f1, f2, f3].sort());
+
+    const byRule = paged.parse(
+      await call('workflow.tickets', { queue: 'all', q: 'GHSA-9999-test' }, reader, day(4))
+    );
+    expect(byRule.items).toHaveLength(4);
+
+    const byPath = paged.parse(
+      await call('workflow.tickets', { queue: 'all', q: 'apps/api/pnpm-lock.yaml' }, reader, day(4))
+    );
+    expect(byPath.items.map((i) => i.id)).toEqual([f2]);
+
+    const byBranch = paged.parse(
+      await call('workflow.tickets', { queue: 'all', q: 'release-v2' }, reader, day(4))
+    );
+    expect(byBranch.items.map((i) => i.id)).toEqual([fOther]);
+
+    // workflow.due_get also exposes live clock_policy reflecting workflow_policy edits.
+    const policy = z
+      .object({
+        revision: z.guid(),
+        clock_policy: z.object({
+          work_queue_deadline: z.object({ critical_days: z.int(), critical_hours: z.int() }),
+          framework_remediation_sla: z.object({ critical_hours: z.int() }),
+        }),
+      })
+      .parse(await call('workflow.due_get', {}, admin, day(4)));
+    expect(policy.clock_policy.work_queue_deadline).toEqual({
+      critical_days: 7,
+      critical_hours: 168,
+    });
+    expect(policy.clock_policy.framework_remediation_sla.critical_hours).toBe(72);
+
+    await call(
+      'workflow.due_set',
+      {
+        revision: policy.revision,
+        require_review: false,
+        critical: 5,
+        high: 14,
+        medium: 30,
+        low: 90,
+      },
+      admin,
+      day(4)
+    );
+    const updatedPolicy = z
+      .object({
+        clock_policy: z.object({
+          work_queue_deadline: z.object({ critical_days: z.int(), critical_hours: z.int() }),
+        }),
+      })
+      .parse(await call('workflow.due_get', {}, admin, day(4)));
+    expect(updatedPolicy.clock_policy.work_queue_deadline).toEqual({
+      critical_days: 5,
+      critical_hours: 120,
+    });
+  }));

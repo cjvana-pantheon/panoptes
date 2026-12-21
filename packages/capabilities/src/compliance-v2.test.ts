@@ -7,6 +7,7 @@ import { type Sql, withRuntimeTestDb } from '@panoptes/db';
 import { describe, expect, it } from 'vitest';
 import {
   COMPLIANCE_EVIDENCE_NOTE,
+  NOT_AUDIT_ATTESTATION_NOTICE,
   complianceEvidenceExport,
   complianceEvidenceList,
   complianceFrameworksList,
@@ -16,6 +17,11 @@ import {
   complianceV2Capabilities,
   loadAllComplianceCatalogs,
 } from './compliance-v2.js';
+import {
+  controlsDrillsCapabilities,
+  controlsDrillsList,
+  controlsDrillsRecord,
+} from './framework-coverage.js';
 import { type Actor, exposedOverMcp, mcpToolName } from './define.js';
 import { invoke } from './index.js';
 import { invokeWith } from './invoke.js';
@@ -44,7 +50,12 @@ async function setupActors(owner: Sql) {
 }
 
 function call(db: Sql, actor: Actor, name: string, input: unknown, now = NOW) {
-  return invokeWith(complianceV2Capabilities, ctxFor(db, actor, now), name, input);
+  return invokeWith(
+    [...complianceV2Capabilities, ...controlsDrillsCapabilities],
+    ctxFor(db, actor, now),
+    name,
+    input
+  );
 }
 
 describe('Declarative 7-framework catalogs & capability contracts', () => {
@@ -349,5 +360,250 @@ describe('Compliance v2 scorecard, SLAs, and SHA-256 evidence exports', () => {
           'invalid_input'
         );
       }
+    }));
+
+  it('maps real Panoptes scanner rule prefixes across all 7 frameworks, reports real >72h SLA breaches, and exposes 7d vs 72h clock policy', () =>
+    withRuntimeTestDb(async (app, owner) => {
+      const { readToken } = await setupActors(owner);
+      const [repoAsset] = await owner<{ id: string }[]>`
+        insert into assets (kind, key, name) values ('repo', 'repo:acme/core-api', 'acme/core-api') returning id`;
+      // 100 hours old -> past 72h critical framework SLA, still inside 7-day (168h) work queue deadline!
+      const hundredHoursAgo = new Date(NOW.getTime() - 100 * 3_600_000);
+      const realScannerSamples: ReadonlyArray<readonly [string, string, string]> = [
+        ['scanner', 'osv:GHSA-1111-2222-3333', 'Vulnerable transitive library'],
+        ['scanner', 'trivy_vuln:CVE-2026-1001', 'Container OS CVE'],
+        ['intel', 'CVE-2026-2002', 'Matched advisory CVE'],
+        ['intel', 'github.dependabot', 'Dependabot critical alert'],
+        ['scanner', 'opengrep:panoptes-sql-injection', 'SQL injection in API'],
+        ['scanner', 'gitleaks:generic-api-key', 'Leaked API token'],
+        ['pqc', 'pqc:classical_rsa_key', 'RSA-2048 key pending CNSA 2.0 migration'],
+        ['pqc', 'pqc_hndl:rsa_2048_long_lived', 'Long-lived data at HNDL risk'],
+        ['scanner', 'agent-guard:mcp-tool-poisoning', 'Poisoned MCP tool descriptor'],
+        ['scanner', 'auth-parity:missing-auth-guard', 'Missing auth guard on admin route'],
+        ['scanner', 'cspm:aws:iam_wildcard', 'Wildcard IAM policy'],
+      ];
+      for (let i = 0; i < realScannerSamples.length; i += 1) {
+        const [source, ruleId, title] = realScannerSamples[i]!;
+        await owner`
+          insert into findings
+            (source, asset_id, rule_id, fingerprint, title, severity, status, first_seen_at, last_seen_at)
+          values
+            (${source}, ${repoAsset!.id}, ${ruleId}, ${'fp-real-' + i}, ${title},
+             'critical', 'open', ${hundredHoursAgo}, ${NOW})`;
+      }
+
+      const fwList = complianceFrameworksList.output.parse(
+        await call(app, readToken, 'compliance.frameworks_list', {})
+      );
+      expect(fwList.clock_policy.work_queue_deadline).toMatchObject({
+        source: 'workflow_policy',
+        critical_days: 7,
+        critical_hours: 168,
+      });
+      expect(fwList.clock_policy.framework_remediation_sla).toMatchObject({
+        source: 'compliance_sla_rules',
+        critical_hours: 72,
+      });
+
+      const scorecard = complianceScorecardGet.output.parse(
+        await call(app, readToken, 'compliance.scorecard_get', {})
+      );
+      expect(scorecard.not_audit_attestation_notice).toBe(NOT_AUDIT_ATTESTATION_NOTICE);
+      expect(scorecard.clock_policy.work_queue_deadline.critical_hours).toBe(168);
+      expect(scorecard.clock_policy.framework_remediation_sla.critical_hours).toBe(72);
+
+      // Every one of the 7 built-in frameworks MUST map real scanner findings and report > 0 SLA breaches.
+      for (const fwId of COMPLIANCE_FRAMEWORKS) {
+        const fw = scorecard.frameworks.find((f) => f.framework === fwId);
+        expect(fw, `missing framework ${fwId}`).toBeDefined();
+        expect(fw!.open_findings, `${fwId} open_findings`).toBeGreaterThan(0);
+        expect(fw!.sla_breaches, `${fwId} sla_breaches`).toBeGreaterThan(0);
+      }
+    }));
+
+  it('scopes SOC 2 scorecards and exports strictly to a service, persists append-only drill records, and uses honest non-audit-ready language', () =>
+    withRuntimeTestDb(async (app, owner) => {
+      const { admin, member, readToken, runToken } = await setupActors(owner);
+      await owner`update accounts set display_name = case when id = ${admin.id} then 'Security Lead' else 'SRE Owner' end`;
+
+      // Register two distinct services plus a similarly-named sibling repo to prove exact scope isolation.
+      const [svcPayments] = await owner<{ id: string }[]>`
+        insert into services (name, owner_account_id, criticality, sensitivity, created_at, changed_at, changed_by)
+        values ('Payments Core', ${admin.id}, 'critical', 'restricted', ${NOW}, ${NOW}, ${admin.id})
+        returning id`;
+      const [svcMarketing] = await owner<{ id: string }[]>`
+        insert into services (name, owner_account_id, criticality, sensitivity, created_at, changed_at, changed_by)
+        values ('Marketing Site', ${member.id}, 'low', 'public', ${NOW}, ${NOW}, ${admin.id})
+        returning id`;
+      const [repPay] = await owner<{ id: string }[]>`
+        insert into intake_reports (actor_kind, actor_id, channel, format, digest, repository, workspace, branch, commit_sha, count, skipped, duplicates, created_at)
+        values ('account', ${admin.id}, 'ci', 'sarif', ${'a'.repeat(64)}, 'acme/payments', '.', 'main', ${'1'.repeat(40)}, 0, 0, 0, ${NOW})
+        returning id`;
+      const [repMkt] = await owner<{ id: string }[]>`
+        insert into intake_reports (actor_kind, actor_id, channel, format, digest, repository, workspace, branch, commit_sha, count, skipped, duplicates, created_at)
+        values ('account', ${admin.id}, 'ci', 'sarif', ${'b'.repeat(64)}, 'acme/marketing', '.', 'main', ${'2'.repeat(40)}, 0, 0, 0, ${NOW})
+        returning id`;
+      await owner`
+        insert into service_workspaces (service_id, report_id, repository, workspace, added_by, added_at)
+        values
+          (${svcPayments!.id}, ${repPay!.id}, 'acme/payments', '.', ${admin.id}, ${NOW}),
+          (${svcMarketing!.id}, ${repMkt!.id}, 'acme/marketing', '.', ${admin.id}, ${NOW})`;
+
+      const [assetPay] = await owner<{ id: string }[]>`
+        insert into assets (kind, key, name) values ('repo', 'repo:acme/payments', 'acme/payments') returning id`;
+      const [assetPayDocs] = await owner<{ id: string }[]>`
+        insert into assets (kind, key, name) values ('repo', 'repo:acme/payments-docs', 'acme/payments-docs') returning id`;
+      const [assetMkt] = await owner<{ id: string }[]>`
+        insert into assets (kind, key, name) values ('repo', 'repo:acme/marketing', 'acme/marketing') returning id`;
+
+      const hundredHoursAgo = new Date(NOW.getTime() - 100 * 3_600_000);
+      await owner`
+        insert into findings (source, asset_id, rule_id, fingerprint, title, severity, status, first_seen_at, last_seen_at)
+        values
+          ('scanner', ${assetPay!.id}, 'osv:GHSA-pay-1', 'fp-pay-1', 'Payments vuln', 'critical', 'open', ${hundredHoursAgo}, ${NOW}),
+          ('scanner', ${assetPay!.id}, 'gitleaks:retired-secret', 'fp-pay-retired', 'Retired secret on Payments', 'critical', 'retired', ${hundredHoursAgo}, ${NOW}),
+          ('scanner', ${assetPayDocs!.id}, 'osv:GHSA-pay-docs', 'fp-pay-docs', 'Sibling repo vuln', 'critical', 'open', ${hundredHoursAgo}, ${NOW}),
+          ('scanner', ${assetMkt!.id}, 'gitleaks:aws-key', 'fp-mkt-1', 'Marketing leaked secret', 'critical', 'open', ${hundredHoursAgo}, ${NOW})`;
+
+      // Record an append-only incident-response drill scoped to Payments Core on SOC 2 CC7.4.
+      await expectCode(
+        call(app, member, 'controls.drills_record', {
+          framework: 'soc2',
+          control_id: 'CC7.4',
+          service_id: svcPayments!.id,
+          drill_kind: 'incident_response',
+          title: 'Unauthorized member drill attempt',
+          outcome: 'passed',
+        }),
+        'forbidden'
+      );
+      await expectCode(
+        call(app, admin, 'controls.drills_record', {
+          framework: 'soc2',
+          control_id: 'NONEXISTENT',
+          drill_kind: 'incident_response',
+          title: 'Invalid control',
+          outcome: 'passed',
+        }),
+        'invalid_input'
+      );
+
+      const drill = controlsDrillsRecord.output.parse(
+        await call(app, admin, 'controls.drills_record', {
+          framework: 'soc2',
+          control_id: 'CC7.4',
+          service_id: svcPayments!.id,
+          drill_kind: 'incident_response',
+          title: 'Payments Core Q4 Incident Response Tabletop',
+          owner_account_id: member.id,
+          outcome: 'passed',
+          performed_date: '2026-12-01',
+          next_due_date: '2027-03-01',
+          valid_through: '2026-12-20',
+          evidence_ref: 'IR-DRILL-2026-Q4',
+          notes: 'Pager escalation and DB failover completed inside target window.',
+        })
+      );
+      expect(drill).toMatchObject({
+        framework: 'soc2',
+        control_id: 'CC7.4',
+        service_id: svcPayments!.id,
+        drill_kind: 'incident_response',
+        outcome: 'passed',
+        expiring_soon: true,
+        expired: false,
+        owner_name: { untrusted: true, text: 'SRE Owner' },
+        service_name: { untrusted: true, text: 'Payments Core' },
+      });
+
+      // Append-only enforcement on control_drills: panoptes_app cannot update or delete drills.
+      await expect(app`delete from control_drills where id = ${drill.id}`).rejects.toMatchObject({
+        code: '42501',
+      });
+
+      const drillsList = controlsDrillsList.output.parse(
+        await call(app, readToken, 'controls.drills_list', {
+          framework: 'soc2',
+          service_id: svcPayments!.id,
+        })
+      );
+      expect(drillsList.items).toHaveLength(1);
+      expect(drillsList.items[0]?.id).toBe(drill.id);
+
+      // Service-scoped SOC 2 scorecard sees ONLY Payments Core findings + drill, zero bleed from payments-docs or marketing.
+      const payScore = complianceScorecardGet.output.parse(
+        await call(app, readToken, 'compliance.scorecard_get', {
+          framework: 'soc2',
+          service_id: svcPayments!.id,
+        })
+      );
+      expect(payScore.coverage_scope).toMatchObject({
+        mode: 'service',
+        service_id: svcPayments!.id,
+        service_name: { untrusted: true, text: 'Payments Core' },
+        workspace_count: 1,
+        repositories: [{ untrusted: true, text: 'acme/payments' }],
+      });
+      const soc2Pay = payScore.frameworks[0]!;
+      expect(soc2Pay.open_findings).toBe(1);
+      expect(soc2Pay.sla_breaches).toBe(1);
+      expect(soc2Pay.drills_recorded).toBe(1);
+      expect(soc2Pay.expiring_soon_evidence).toBe(1);
+      // Retired findings are excluded from both open/breached AND passing status (CC6.2 stays not_run).
+      expect(soc2Pay.controls.find((c) => c.control_id === 'CC6.2')?.status).toBe('not_run');
+      const cc74 = soc2Pay.controls.find((c) => c.control_id === 'CC7.4')!;
+      expect(cc74.status).toBe('pass');
+      expect(cc74.drill_count).toBe(1);
+      expect(cc74.evidence_owner?.text).toBe('SRE Owner');
+      expect(cc74.last_reviewed_at).not.toBeNull();
+      expect(cc74.expiring_soon_count).toBe(1);
+      expect(cc74.latest_drill?.outcome).toBe('passed');
+
+      // Marketing scorecard does NOT include Payments Core findings or Payments Core drills.
+      const mktScore = complianceScorecardGet.output.parse(
+        await call(app, readToken, 'compliance.scorecard_get', {
+          framework: 'soc2',
+          service_id: svcMarketing!.id,
+        })
+      );
+      const soc2Mkt = mktScore.frameworks[0]!;
+      expect(soc2Mkt.open_findings).toBe(1);
+      expect(soc2Mkt.drills_recorded).toBe(0);
+      expect(soc2Mkt.controls.find((c) => c.control_id === 'CC7.4')?.drill_count).toBe(0);
+
+      // Exports include honest non-audit-attestation wording, scope, clock policy, and zero misleading "Readiness" header.
+      const mdExport = complianceEvidenceExport.output.parse(
+        await call(app, runToken, 'compliance.evidence_export', {
+          framework: 'soc2',
+          format: 'markdown',
+          service_id: svcPayments!.id,
+        })
+      );
+      expect(mdExport.not_audit_attestation_notice).toBe(NOT_AUDIT_ATTESTATION_NOTICE);
+      expect(mdExport.coverage_scope.mode).toBe('service');
+      expect(mdExport.content.text).toContain('Not an Audit Attestation');
+      expect(mdExport.content.text).toContain('Payments Core');
+      expect(mdExport.content.text).toContain('7 days / 168 hours');
+      expect(mdExport.content.text).toContain('72 hours');
+      expect(mdExport.content.text).not.toContain('| Readiness |');
+
+      const jsonExport = complianceEvidenceExport.output.parse(
+        await call(app, runToken, 'compliance.evidence_export', {
+          framework: 'soc2',
+          format: 'json',
+          service_id: svcPayments!.id,
+        })
+      );
+      const parsedJson = JSON.parse(jsonExport.content.text) as {
+        not_audit_attestation_notice: string;
+        coverage_scope: { mode: string; repositories: string[] };
+        clock_policy: { work_queue_deadline: { critical_hours: number } };
+      };
+      expect(parsedJson.not_audit_attestation_notice).toBe(NOT_AUDIT_ATTESTATION_NOTICE);
+      expect(parsedJson.coverage_scope).toMatchObject({
+        mode: 'service',
+        repositories: ['acme/payments'],
+      });
+      expect(parsedJson.clock_policy.work_queue_deadline.critical_hours).toBe(168);
     }));
 });
