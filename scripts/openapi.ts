@@ -249,6 +249,7 @@ function buildComponentSchemas(): Record<string, JsonObject> {
         origin_check_required: { type: 'string' },
         private_client_port: { anyOf: [{ type: 'integer' }, { type: 'null' }] },
         protocol_version: { type: 'string' },
+        public_mcp_enabled: { type: 'boolean' },
         public_url: { format: 'uri', type: 'string' },
         separate_client_listener: { type: 'boolean' },
         server_name: { const: 'panoptes', type: 'string' },
@@ -262,6 +263,7 @@ function buildComponentSchemas(): Record<string, JsonObject> {
         'public_url',
         'private_client_port',
         'separate_client_listener',
+        'public_mcp_enabled',
         'mcp_available',
         'origin_check_required',
         'has_allowed_origins',
@@ -1101,7 +1103,7 @@ function buildCorePaths(mcpToolCount: number): Record<string, Record<string, Jso
     '/api/v1/mcp/onboarding': {
       get: {
         description:
-          'Returns live Streamable HTTP MCP connection details for the running installation, including exact active port, protocol version, dual-listener status, and Origin header policy.',
+          'Returns live Streamable HTTP MCP connection details for the running installation, including exact active port, protocol version, dual-listener status, opt-in public proxied MCP status, and Origin header policy.',
         operationId: 'mcpOnboardingGet',
         responses: {
           '200': {

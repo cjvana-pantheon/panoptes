@@ -55,6 +55,7 @@ describe('MCP onboarding metadata builder', () => {
       public_url: 'http://127.0.0.1:58080',
       private_client_port: 58080,
       separate_client_listener: false,
+      public_mcp_enabled: false,
       mcp_available: true,
       origin_check_required: expect.stringContaining('403') as string,
       has_allowed_origins: true,
@@ -92,7 +93,45 @@ describe('MCP onboarding metadata builder', () => {
 
     expect(info.private_client_port).toBeNull();
     expect(info.separate_client_listener).toBe(false);
+    expect(info.public_mcp_enabled).toBe(false);
     expect(info.mcp_available).toBe(false);
+  });
+
+  it('reports public_mcp_enabled and mcp_available accurately when opt-in public MCP is enabled', () => {
+    const publicOnly = buildMcpOnboarding({
+      settings: {
+        publicUrl: new URL('https://desk.example.test'),
+        allowedOrigins: [],
+        port: () => 58080,
+      },
+      hasGateway: true,
+      publicMcpEnabled: true,
+    });
+
+    expect(publicOnly.private_client_port).toBeNull();
+    expect(publicOnly.separate_client_listener).toBe(false);
+    expect(publicOnly.public_mcp_enabled).toBe(true);
+    expect(publicOnly.mcp_available).toBe(true);
+    expect(publicOnly.origin_check_required).toContain('https://desk.example.test/mcp');
+    expect(publicOnly.origin_check_required).toContain('403');
+
+    const dualAndPublic = buildMcpOnboarding({
+      settings: {
+        publicUrl: new URL('https://desk.example.test'),
+        allowedOrigins: [],
+        port: () => 58080,
+      },
+      clientPort: 8090,
+      hasGateway: true,
+      publicMcpEnabled: true,
+    });
+
+    expect(dualAndPublic.private_client_port).toBe(8090);
+    expect(dualAndPublic.separate_client_listener).toBe(true);
+    expect(dualAndPublic.public_mcp_enabled).toBe(true);
+    expect(dualAndPublic.mcp_available).toBe(true);
+    expect(dualAndPublic.origin_check_required).toContain('8090');
+    expect(dualAndPublic.origin_check_required).toContain('https://desk.example.test/mcp');
   });
 });
 
@@ -165,6 +204,7 @@ describe('MCP onboarding HTTP endpoint and read-only JSON-RPC probe', () => {
         public_url: 'https://desk.example.test',
         private_client_port: 8090,
         separate_client_listener: true,
+        public_mcp_enabled: false,
         mcp_available: true,
         has_allowed_origins: false,
       });

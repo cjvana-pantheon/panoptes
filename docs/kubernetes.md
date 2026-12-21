@@ -319,6 +319,45 @@ service:
 
 Scope `config.trustedProxy.ips` strictly to your Newt/Traefik pod CIDR (never `0.0.0.0/0`), strip client-supplied `Remote-Email`, `Remote-Name`, `Remote-User`, `Remote-Role`, and `X-Panoptes-Proxy-Secret` headers at the proxy, and store the matching shared secret in the `panoptes-trusted-proxy` Kubernetes Secret under `trusted-proxy-secret`.
 
+### Opt-in public proxied MCP route (`config.publicMcp.enabled` and `ingress.mcp`)
+
+By default, gateway deployments (Pangolin, Cloudflare Access, Trusted Forward-Auth Proxy, Gateway JWT) and dual-listener OIDC deployments (`api.mcpPort.enabled: true`) reject `POST /mcp` on the public browser listener with HTTP `403`. When external MCP clients need to reach `https://<host>/mcp` through Pangolin, Traefik, NGINX, Cloudflare Access, or Gateway API without deploying a separate unguarded secondary API pod, enable the strictly opt-in public MCP carve-out directly on your existing `panoptes-api` pods:
+
+```yaml
+config:
+  publicUrl: 'https://panoptes.example.com'
+  publicMcp:
+    enabled: true
+  trustedProxy:
+    enabled: true
+    preset: pangolin
+    ips: '10.42.0.0/16'
+    domains: 'example.com'
+    requiredGroup: 'admin'
+    secretExistingSecret: 'panoptes-trusted-proxy'
+    secretKey: trusted-proxy-secret
+
+ingress:
+  enabled: true
+  className: traefik
+  hosts:
+    - host: panoptes.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  # Dedicated Ingress (<fullname>-mcp) routing ONLY exact path /mcp directly to the existing
+  # panoptes API Service with higher priority and without browser forward-auth annotations.
+  mcp:
+    enabled: true
+    annotations:
+      traefik.ingress.kubernetes.io/router.priority: '1000'
+```
+
+- **Zero extra Deployments:** `<fullname>-mcp` routes strictly `path: /mcp` (`pathType: Exact`) directly to the existing release `Service/<fullname>` (`service.port`), inheriting the release's exact `NetworkPolicy`, `ServiceAccount`, security context, and image.
+- **Fail-closed API guardrails:** When `PANOPTES_PUBLIC_MCP_ENABLED=true`, ONLY `POST /mcp` is carved out on the public listener, and ONLY when `Host` matches `PANOPTES_PUBLIC_URL` (or `PANOPTES_ALLOWED_HOSTS`), `Cookie` is absent, `Authorization: Bearer <token>` is present, and `Origin` (when sent) matches the allowed origin. Gateway identity headers are never trusted on `/mcp`, and every other route (`/`, `/api/v1/*`, `/signin`, `/v1/logs`, `/healthz`) keeps 100% of its browser gateway or OIDC protections.
+- **Pangolin / proxy bypass rule:** Add an exact-path bypass rule for `/mcp` in Pangolin (or your upstream proxy) so Bearer MCP requests reach the cluster without browser OTP/OIDC redirects while keeping browser authentication enforced on `/*`.
+- **Gateway API (`HTTPRoute`):** When `httpRoute.enabled: true` and `config.publicMcp.enabled: true` (with default `httpRoute.rules: []`), the chart automatically emits an `Exact` `/mcp` rule ahead of the `PathPrefix` `/` rule pointing to the existing API Service.
+
 ## Security hardening defaults
 
 Every Panoptes workload (`deployment-api`, `deployment-worker`, `deployment-scanner`, and `job-migrate`) enforces these controls out of the box (and optional `postgresql` runs as UID `999` with the same read-only, non-root, drop-`ALL`, `RuntimeDefault` posture):

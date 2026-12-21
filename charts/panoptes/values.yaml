@@ -188,6 +188,10 @@ config:
   usageEnabled: false
   # Enable local email/password and WebAuthn passkey authentication when no external gateway is active.
   localAuthEnabled: true
+  # Opt-in public proxied Streamable HTTP MCP route (POST https://<publicUrl>/mcp with Bearer auth).
+  # Disabled by default; keeps browser gateway/OIDC protections intact on every other route.
+  publicMcp:
+    enabled: false
   # Optional Cloudflare Access authentication and listener separation.
   access:
     enabled: false
@@ -444,6 +448,16 @@ ingress:
   #   - secretName: panoptes-tls
   #     hosts:
   #       - panoptes.example.com
+  # Optional dedicated Ingress (<fullname>-mcp) routing ONLY exact path /mcp directly
+  # to the existing release API Service (for example with higher Traefik router.priority
+  # and without browser forward-auth middlewares). Pair with config.publicMcp.enabled=true
+  # on gateway or dual-listener OIDC deployments.
+  mcp:
+    enabled: false
+    className: ''
+    annotations: {}
+    hosts: []
+    tls: []
 
 # Optional Kubernetes Gateway API HTTPRoute (gateway.networking.k8s.io/v1).
 # Alternative to Ingress for Envoy Gateway, Cilium Gateway, Traefik v3 Gateway API, or Istio.

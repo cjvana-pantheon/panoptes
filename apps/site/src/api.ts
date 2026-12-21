@@ -509,6 +509,7 @@ export const mcpOnboardingSchema = z.object({
   public_url: z.string(),
   private_client_port: z.number().int().positive().nullable(),
   separate_client_listener: z.boolean(),
+  public_mcp_enabled: z.boolean(),
   mcp_available: z.boolean(),
   origin_check_required: z.string(),
   has_allowed_origins: z.boolean(),

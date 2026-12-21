@@ -85,6 +85,10 @@ spec:
               value: {{ .Values.config.usageEnabled | quote }}
             - name: PANOPTES_LOCAL_AUTH_ENABLED
               value: {{ .Values.config.localAuthEnabled | quote }}
+            {{- if .Values.config.publicMcp.enabled }}
+            - name: PANOPTES_PUBLIC_MCP_ENABLED
+              value: "true"
+            {{- end }}
             {{- if .Values.config.allowedHosts }}
             - name: PANOPTES_ALLOWED_HOSTS
               value: {{ .Values.config.allowedHosts | quote }}

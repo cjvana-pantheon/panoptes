@@ -29,6 +29,15 @@ spec:
     - {{ toYaml $rule | nindent 6 | trim }}
     {{- end }}
     {{- else }}
+    {{- if .Values.config.publicMcp.enabled }}
+    - matches:
+        - path:
+            type: Exact
+            value: /mcp
+      backendRefs:
+        - name: {{ include "panoptes.fullname" . }}
+          port: {{ .Values.service.port }}
+    {{- end }}
     - matches:
         - path:
             type: PathPrefix

@@ -39,3 +39,55 @@ spec:
           {{- end }}
     {{- end }}
 {{- end }}
+{{- if .Values.ingress.mcp.enabled }}
+{{- if .Values.ingress.enabled }}
+---
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "panoptes.fullname" . }}-mcp
+  labels:
+    {{- include "panoptes.componentLabels" (dict "root" . "component" "api") | nindent 4 }}
+  {{- $mcpAnnotations := mergeOverwrite (deepCopy (.Values.commonAnnotations | default dict)) (deepCopy (.Values.ingress.mcp.annotations | default dict)) }}
+  {{- if $mcpAnnotations }}
+  annotations:
+    {{- toYaml $mcpAnnotations | nindent 4 }}
+  {{- end }}
+spec:
+  {{- $mcpClassName := default .Values.ingress.className .Values.ingress.mcp.className }}
+  {{- if $mcpClassName }}
+  ingressClassName: {{ $mcpClassName }}
+  {{- end }}
+  {{- $mcpTls := .Values.ingress.mcp.tls | default .Values.ingress.tls }}
+  {{- if $mcpTls }}
+  tls:
+    {{- range $mcpTls }}
+    - hosts:
+        {{- range .hosts }}
+        - {{ . | quote }}
+        {{- end }}
+      secretName: {{ .secretName }}
+    {{- end }}
+  {{- end }}
+  rules:
+    {{- $mcpHosts := .Values.ingress.mcp.hosts | default .Values.ingress.hosts }}
+    {{- range $mcpHosts }}
+    {{- $host := "" }}
+    {{- if kindIs "string" . }}
+      {{- $host = . }}
+    {{- else }}
+      {{- $host = .host }}
+    {{- end }}
+    - host: {{ $host | quote }}
+      http:
+        paths:
+          - path: /mcp
+            pathType: Exact
+            backend:
+              service:
+                name: {{ include "panoptes.fullname" $ }}
+                port:
+                  number: {{ $.Values.service.port }}
+    {{- end }}
+{{- end }}

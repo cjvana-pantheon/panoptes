@@ -374,6 +374,7 @@ it('keeps configuration limited to local service requirements and rejects invali
   const env = { PANOPTES_APP_DATABASE_URL: 'local-fixture' };
   const defaults = readConfig(env);
   expect(defaults.hostname).toBe('127.0.0.1');
+  expect(defaults.publicMcpEnabled).toBe(false);
   expect(Object.keys(defaults).sort()).toEqual([
     'allowedOrigins',
     'clientAddressHeader',
@@ -382,6 +383,7 @@ it('keeps configuration limited to local service requirements and rejects invali
     'localAuthEnabled',
     'planDirectory',
     'port',
+    'publicMcpEnabled',
     'publicUrl',
     'siteDir',
   ]);

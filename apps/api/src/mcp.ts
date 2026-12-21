@@ -29,6 +29,7 @@ export interface McpOnboardingInfo {
   public_url: string;
   private_client_port: number | null;
   separate_client_listener: boolean;
+  public_mcp_enabled: boolean;
   mcp_available: boolean;
   origin_check_required: string;
   has_allowed_origins: boolean;
@@ -38,17 +39,23 @@ export function buildMcpOnboarding(options: {
   settings: McpSettings;
   clientPort?: number | undefined;
   hasGateway: boolean;
+  publicMcpEnabled?: boolean | undefined;
 }): McpOnboardingInfo {
   const { settings, clientPort, hasGateway } = options;
+  const publicMcpEnabled = Boolean(options.publicMcpEnabled);
   const separate = clientPort !== undefined;
-  const available = separate || !hasGateway;
-  const effectivePort = separate ? clientPort : available ? settings.port() : null;
+  const available = separate || publicMcpEnabled || !hasGateway;
+  const effectivePort = separate ? clientPort : !hasGateway ? settings.port() : null;
   const hasAllowedOrigins = settings.allowedOrigins.length > 0;
   const originRule = !available
-    ? 'MCP is unavailable because this gateway deployment has no private client listener configured (PANOPTES_ACCESS_CLIENT_PORT is unset).'
-    : separate
-      ? `If an Origin header is sent to /mcp on the private client listener (port ${clientPort}), it must match http://127.0.0.1:${clientPort}; unexpected origins (including ${settings.publicUrl.origin}) are rejected with 403. Non-browser CLI and MCP clients should omit Origin or send http://127.0.0.1:${clientPort}.`
-      : `If an Origin header is sent to /mcp, it must match ${settings.publicUrl.origin}${hasAllowedOrigins ? ' or a configured PANOPTES_ALLOWED_ORIGINS entry' : ''}; unexpected origins are rejected with 403. Non-browser CLI and MCP clients may omit Origin or send ${settings.publicUrl.origin}.`;
+    ? 'MCP is unavailable because this gateway deployment has no private client listener configured (PANOPTES_ACCESS_CLIENT_PORT is unset) and opt-in public proxied MCP is disabled (PANOPTES_PUBLIC_MCP_ENABLED is false).'
+    : separate && publicMcpEnabled
+      ? `If an Origin header is sent to /mcp on the private client listener (port ${clientPort}), it must match http://127.0.0.1:${clientPort}; on the opt-in public route (${settings.publicUrl.origin}/mcp), it must match ${settings.publicUrl.origin}${hasAllowedOrigins ? ' or a configured PANOPTES_ALLOWED_ORIGINS entry' : ''}. Unexpected origins are rejected with 403. Non-browser CLI and MCP clients should omit Origin.`
+      : separate
+        ? `If an Origin header is sent to /mcp on the private client listener (port ${clientPort}), it must match http://127.0.0.1:${clientPort}; unexpected origins (including ${settings.publicUrl.origin}) are rejected with 403. Non-browser CLI and MCP clients should omit Origin or send http://127.0.0.1:${clientPort}.`
+        : publicMcpEnabled && hasGateway
+          ? `Opt-in public proxied MCP is enabled at ${settings.publicUrl.origin}/mcp (Bearer token required, browser cookies rejected). If an Origin header is sent to /mcp, it must match ${settings.publicUrl.origin}${hasAllowedOrigins ? ' or a configured PANOPTES_ALLOWED_ORIGINS entry' : ''}; unexpected origins are rejected with 403. Non-browser CLI and MCP clients should omit Origin or send ${settings.publicUrl.origin}.`
+          : `If an Origin header is sent to /mcp, it must match ${settings.publicUrl.origin}${hasAllowedOrigins ? ' or a configured PANOPTES_ALLOWED_ORIGINS entry' : ''}; unexpected origins are rejected with 403. Non-browser CLI and MCP clients may omit Origin or send ${settings.publicUrl.origin}.`;
 
   return {
     server_name: PANOPTES_SERVER_NAME,
@@ -58,6 +65,7 @@ export function buildMcpOnboarding(options: {
     public_url: settings.publicUrl.origin,
     private_client_port: effectivePort,
     separate_client_listener: separate,
+    public_mcp_enabled: publicMcpEnabled,
     mcp_available: available,
     origin_check_required: originRule,
     has_allowed_origins: hasAllowedOrigins,

@@ -226,6 +226,16 @@ Fail-fast values validation run during helm lint, template, install, and upgrade
 {{- if and .Values.httpRoute.enabled (eq (len .Values.httpRoute.parentRefs) 0) -}}
 {{- fail "httpRoute.enabled requires at least one Gateway reference in httpRoute.parentRefs." -}}
 {{- end -}}
+{{- if .Values.ingress.mcp.enabled -}}
+{{- $mcpHosts := .Values.ingress.mcp.hosts | default .Values.ingress.hosts -}}
+{{- if eq (len $mcpHosts) 0 -}}
+{{- fail "ingress.mcp.enabled requires at least one host in ingress.mcp.hosts or ingress.hosts." -}}
+{{- end -}}
+{{- $requiresPublicMcpOptIn := or .Values.config.access.enabled .Values.config.trustedProxy.enabled .Values.config.gatewayJwt.enabled (and .Values.config.oidc.enabled .Values.api.mcpPort.enabled) -}}
+{{- if and $requiresPublicMcpOptIn (not .Values.config.publicMcp.enabled) -}}
+{{- fail "ingress.mcp.enabled with an active access gateway or separated OIDC client port requires config.publicMcp.enabled=true (otherwise the API rejects /mcp on the public listener with 403)." -}}
+{{- end -}}
+{{- end -}}
 {{- end }}
 
 {{/*

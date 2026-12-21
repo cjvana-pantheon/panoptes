@@ -799,9 +799,13 @@ function McpOnboardingPanel({
 
   const topologies = info ? buildMcpTopologyExamples(info) : [];
   const smokeTest = info ? buildMcpSmokeTestCommand(info) : '';
-  const loopbackUrl =
-    info && info.mcp_available && info.private_client_port !== null
-      ? `http://127.0.0.1:${info.private_client_port}${info.mcp_path}`
+  const primaryUrl =
+    info && info.mcp_available
+      ? info.private_client_port !== null
+        ? `http://127.0.0.1:${info.private_client_port}${info.mcp_path}`
+        : info.public_mcp_enabled
+          ? `${info.public_url}${info.mcp_path}`
+          : null
       : null;
 
   return (
@@ -827,8 +831,10 @@ function McpOnboardingPanel({
             </span>
             <span className="rounded border border-line bg-sunken px-2 py-1 text-ink">
               {info.mcp_available && info.private_client_port !== null
-                ? `${info.separate_client_listener ? 'Private port' : 'Listener port'} ${info.private_client_port}`
-                : 'Private listener unset'}
+                ? `${info.separate_client_listener ? 'Private port' : 'Listener port'} ${info.private_client_port}${info.public_mcp_enabled ? ' + public /mcp' : ''}`
+                : info.public_mcp_enabled
+                  ? 'Public /mcp enabled'
+                  : 'Private listener unset'}
             </span>
             <span className="rounded border border-line bg-sunken px-2 py-1">
               MCP {info.protocol_version}
@@ -865,16 +871,22 @@ function McpOnboardingPanel({
         </div>
       ) : null}
 
-      {info !== null && info.mcp_available && info.private_client_port !== null ? (
+      {info !== null &&
+      info.mcp_available &&
+      (info.private_client_port !== null || info.public_mcp_enabled) ? (
         <div className="flex min-w-0 flex-col gap-5">
           <div className="flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-ink">
-                1. Choose a connection path (port {info.private_client_port})
+                {info.private_client_port !== null
+                  ? `1. Choose a connection path (port ${info.private_client_port})`
+                  : `1. Choose a connection path (${info.public_url}${info.mcp_path})`}
               </h3>
-              {loopbackUrl ? (
-                <Button variant="quiet" onClick={() => void copyText('url', loopbackUrl)}>
-                  Copy loopback MCP URL
+              {primaryUrl ? (
+                <Button variant="quiet" onClick={() => void copyText('url', primaryUrl)}>
+                  {info.private_client_port !== null
+                    ? 'Copy loopback MCP URL'
+                    : 'Copy public MCP URL'}
                 </Button>
               ) : null}
             </div>

@@ -153,6 +153,7 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>) {
   const hasGateway = Boolean(cloudflare || trustedProxy || gatewayJwt);
   const hasAnyAccessMode = Boolean(hasGateway || oidc);
   const localAuthEnabled = env.PANOPTES_LOCAL_AUTH_ENABLED?.trim().toLowerCase() !== 'false';
+  const publicMcpEnabled = env.PANOPTES_PUBLIC_MCP_ENABLED?.trim().toLowerCase() === 'true';
   const clientPort = env.PANOPTES_ACCESS_CLIENT_PORT || undefined;
   const clientHostname = env.PANOPTES_ACCESS_CLIENT_BIND?.trim() || undefined;
   if (hasGateway && port === 80) throw new Error('Use a non-default HTTP port for Access.');
@@ -185,6 +186,7 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>) {
     publicUrl,
     allowedOrigins,
     localAuthEnabled,
+    publicMcpEnabled,
     clientAddressHeader: header?.toLowerCase(),
   };
 }
@@ -214,6 +216,7 @@ export interface ServerOptions {
   allowedOrigins?: readonly string[];
   allowedHosts?: readonly string[];
   localAuthEnabled?: boolean | undefined;
+  publicMcpEnabled?: boolean | undefined;
   clientAddressHeader?: string | undefined;
   siteDir?: string | undefined;
   log?: (line: RequestLogLine) => void;
@@ -245,7 +248,11 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
 
   if (
     options.clientsOnly &&
-    (hasAnyAccessMode || options.siteDir || options.planDirectory || options.publicUrl)
+    (hasAnyAccessMode ||
+      options.siteDir ||
+      options.planDirectory ||
+      options.publicUrl ||
+      options.publicMcpEnabled)
   )
     throw new Error('The private client listener cannot serve a browser application.');
   if (

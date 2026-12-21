@@ -333,6 +333,13 @@
         "clientAddressHeader": { "type": "string" },
         "usageEnabled": { "type": "boolean" },
         "localAuthEnabled": { "type": "boolean" },
+        "publicMcp": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" }
+          }
+        },
         "access": {
           "type": "object",
           "additionalProperties": false,
@@ -660,6 +667,46 @@
               "hosts": {
                 "type": "array",
                 "items": { "type": "string", "minLength": 1 }
+              }
+            }
+          }
+        },
+        "mcp": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "className": { "type": "string" },
+            "annotations": { "$ref": "#/definitions/stringMap" },
+            "hosts": {
+              "type": "array",
+              "items": {
+                "oneOf": [
+                  { "type": "string", "minLength": 1 },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["host"],
+                    "properties": {
+                      "host": { "type": "string", "minLength": 1 }
+                    }
+                  }
+                ]
+              }
+            },
+            "tls": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["secretName"],
+                "properties": {
+                  "secretName": { "type": "string", "minLength": 1 },
+                  "hosts": {
+                    "type": "array",
+                    "items": { "type": "string", "minLength": 1 }
+                  }
+                }
               }
             }
           }

@@ -25,6 +25,7 @@ const DUAL_LISTENER_INFO: McpOnboardingInfo = {
   public_url: 'https://desk.example.test',
   private_client_port: 8090,
   separate_client_listener: true,
+  public_mcp_enabled: false,
   mcp_available: true,
   origin_check_required:
     'If an Origin header is sent to /mcp on the private client listener (port 8090), it must match http://127.0.0.1:8090.',
@@ -122,6 +123,36 @@ describe('MCP onboarding topology and read-only smoke test builders', () => {
     };
     expect(buildMcpTopologyExamples(unavailable)).toEqual([]);
     expect(buildMcpSmokeTestCommand(unavailable)).toBe('');
+  });
+
+  it('surfaces the opt-in public HTTPS MCP route both standalone and alongside a private client port', () => {
+    const publicOnly: McpOnboardingInfo = {
+      ...DUAL_LISTENER_INFO,
+      private_client_port: null,
+      separate_client_listener: false,
+      public_mcp_enabled: true,
+      mcp_available: true,
+    };
+    const publicOnlyExamples = buildMcpTopologyExamples(publicOnly);
+    expect(publicOnlyExamples.map((item) => item.id)).toEqual(['public']);
+    expect(publicOnlyExamples[0]?.endpoint).toBe('https://desk.example.test/mcp');
+    expect(buildMcpSmokeTestCommand(publicOnly)).toContain(
+      'MCP_URL="https://desk.example.test/mcp"'
+    );
+
+    const both: McpOnboardingInfo = {
+      ...DUAL_LISTENER_INFO,
+      public_mcp_enabled: true,
+    };
+    const bothExamples = buildMcpTopologyExamples(both);
+    expect(bothExamples.map((item) => item.id)).toEqual([
+      'public',
+      'local',
+      'vpn',
+      'kubernetes',
+      'ssh',
+    ]);
+    expect(bothExamples[0]?.endpoint).toBe('https://desk.example.test/mcp');
   });
 
   it('builds a strictly read-only initialize + tools/list curl smoke test with no embedded secrets', () => {

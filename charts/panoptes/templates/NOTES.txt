@@ -76,6 +76,16 @@ Panoptes {{ .Chart.AppVersion }} has been deployed into namespace "{{ .Release.N
    http://{{ include "panoptes.fullname" . }}-mcp.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.mcp.port }}/mcp
 {{- $step = add $step 1 }}
 {{- end }}
+{{- if .Values.config.publicMcp.enabled }}
+
+{{ $step }}. Opt-in public proxied Streamable HTTP MCP route (Bearer token required, browser cookies rejected):
+
+   POST {{ .Values.config.publicUrl }}/mcp
+{{- if .Values.ingress.mcp.enabled }}
+   Dedicated exact-path Ingress: {{ include "panoptes.fullname" . }}-mcp (routes ONLY /mcp to Service {{ include "panoptes.fullname" . }}:{{ .Values.service.port }})
+{{- end }}
+{{- $step = add $step 1 }}
+{{- end }}
 
 {{ $step }}. Security and egress posture reminder:
    - All Panoptes workloads run as non-root UID 1000 with readOnlyRootFilesystem, seccomp RuntimeDefault,

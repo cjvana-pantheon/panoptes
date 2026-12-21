@@ -18,7 +18,7 @@ export interface TokenExpirySummary {
 }
 
 export interface McpTopologyExample {
-  id: 'local' | 'vpn' | 'kubernetes' | 'ssh';
+  id: 'public' | 'local' | 'vpn' | 'kubernetes' | 'ssh';
   title: string;
   badge: string;
   endpoint: string;
@@ -69,12 +69,27 @@ export function summarizeTokenExpiry(
 }
 
 export function buildMcpTopologyExamples(info: McpOnboardingInfo): McpTopologyExample[] {
-  if (!info.mcp_available || info.private_client_port === null) return [];
-  const port = info.private_client_port;
+  if (!info.mcp_available) return [];
   const path = info.mcp_path;
+  const examples: McpTopologyExample[] = [];
+
+  if (info.public_mcp_enabled) {
+    examples.push({
+      id: 'public',
+      title: 'Public HTTPS proxied MCP',
+      badge: 'Opt-in bearer',
+      endpoint: `${info.public_url}${path}`,
+      note:
+        'Connect directly over HTTPS using a Bearer token with zero browser cookies. ' +
+        'Protected by Host allowlist, Cookie rejection, Origin validation, and Bearer token auth.',
+    });
+  }
+
+  if (info.private_client_port === null) return examples;
+  const port = info.private_client_port;
   const loopbackUrl = `http://127.0.0.1:${port}${path}`;
 
-  return [
+  examples.push(
     {
       id: 'local',
       title: 'Local / loopback direct',
@@ -110,13 +125,20 @@ export function buildMcpTopologyExamples(info: McpOnboardingInfo): McpTopologyEx
       endpoint: loopbackUrl,
       command: `ssh -N -o ExitOnForwardFailure=yes -o ForwardAgent=no -L 127.0.0.1:${port}:127.0.0.1:${port} <desk-host>`,
       note: `Optional when direct private network or in-cluster routing is unavailable. Match port ${port} on both ends.`,
-    },
-  ];
+    }
+  );
+  return examples;
 }
 
 export function buildMcpSmokeTestCommand(info: McpOnboardingInfo): string {
-  if (!info.mcp_available || info.private_client_port === null) return '';
-  const url = `http://127.0.0.1:${info.private_client_port}${info.mcp_path}`;
+  if (!info.mcp_available) return '';
+  const url =
+    info.private_client_port !== null
+      ? `http://127.0.0.1:${info.private_client_port}${info.mcp_path}`
+      : info.public_mcp_enabled
+        ? `${info.public_url}${info.mcp_path}`
+        : null;
+  if (url === null) return '';
   const protocol = info.protocol_version;
   return [
     '# Read-only MCP smoke test (initialize + tools/list, zero writes)',

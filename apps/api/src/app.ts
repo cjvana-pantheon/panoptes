@@ -86,6 +86,7 @@ export interface AppDeps {
   gateway?: AccessGateway | undefined;
   allowedHosts?: readonly string[] | undefined;
   localAuthEnabled?: boolean | undefined;
+  publicMcpEnabled?: boolean | undefined;
   clientsOnly?:
     { browserOrigin: string; blockedHeaders?: readonly string[] | undefined } | undefined;
   clientPort?: number | undefined;
@@ -182,6 +183,7 @@ export function createApp(deps: AppDeps) {
   const gateway = deps.gateway ?? deps.trustedProxy ?? deps.gatewayJwt;
   const hasGateway = Boolean(deps.cloudflare || gateway);
   const localAuthEnabled = !hasGateway && (deps.localAuthEnabled ?? true);
+  const publicMcpEnabled = Boolean(deps.publicMcpEnabled);
   const gatewayMeta: AccessGatewayMeta | undefined = deps.cloudflare
     ? CLOUDFLARE_GATEWAY_META
     : gateway?.meta;
@@ -318,6 +320,17 @@ export function createApp(deps: AppDeps) {
     }
   });
 
+  // Opt-in carve-out for proxied POST /mcp on the public listener when PANOPTES_PUBLIC_MCP_ENABLED=true.
+  // Fails closed on wrong Host, any browser Cookie header, or missing/non-Bearer Authorization.
+  // Never trusts gateway identity headers; serveMcp still enforces Origin checks and Bearer token auth.
+  function isPublicMcpRequest(c: Context, host: string): boolean {
+    if (!publicMcpEnabled || c.req.method !== 'POST' || c.req.path !== '/mcp') return false;
+    if (!allowedHosts.has(host)) return false;
+    if (c.req.header('cookie') !== undefined) return false;
+    const auth = c.req.header('authorization');
+    return auth !== undefined && /^Bearer +[^\s]+$/i.test(auth);
+  }
+
   // The browser listener never accepts service grants when separated. The optional private
   // listener is a separate socket and serves no site, links or session routes.
   if (hasGateway || deps.clientsOnly || (deps.oidc && deps.clientPort))
@@ -347,6 +360,7 @@ export function createApp(deps: AppDeps) {
         )
           throw new PanoptesError('forbidden', 'A private service grant is required.');
       } else if (hasGateway) {
+        if (isPublicMcpRequest(c, host)) return next();
         if (
           !allowedHosts.has(host) ||
           path === '/healthz' ||
@@ -357,6 +371,7 @@ export function createApp(deps: AppDeps) {
           throw new PanoptesError('forbidden', 'Use the browser origin.');
         await access.checkAssertion(c);
       } else if (deps.oidc && deps.clientPort) {
+        if (isPublicMcpRequest(c, host)) return next();
         if (c.req.header('authorization') !== undefined || path === '/mcp' || path === '/v1/logs')
           throw new PanoptesError(
             'forbidden',
@@ -636,6 +651,7 @@ export function createApp(deps: AppDeps) {
         settings: mcp,
         clientPort: deps.clientPort,
         hasGateway,
+        publicMcpEnabled,
       })
     );
   });
