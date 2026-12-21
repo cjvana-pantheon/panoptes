@@ -16,6 +16,14 @@ Members and administrators can connect a personal runner, set personal 24-hour a
 
 To configure shared team providers on the server, see [Server-side drafts](#server-side-drafts). To run drafts from your own computer with any of the 6 supported providers, [pair your own computer](#pair-your-own-computer). For an optional local ChatGPT Codex profile on the installation, [sign in on the installation](#sign-in-on-the-installation). To check an existing assessment, [review the case](#review-a-case).
 
+## Check server progress
+
+Read `investigator.status` or `investigator.list` for the active `blocker` (mirroring `unavailable_reason`: `switched_off`, `key_missing`, `profile_held`, or `budget_exceeded`), separate queue counts (`ready_queued`, `delayed_retries`, `manual_retry_required`, `active_server_runs`, and `drafts_awaiting_review`, plus the backward-compatible `queued` sum), and recent sanitized `failure_breakdown` counts over up to 25 recent attempts. Each run correlates with `model_calls` via `model_call_id` to report sanitized `failure_category`, `model_call_outcome`, `model_latency_ms`, and `model_cost_micros` without ever storing or displaying raw provider prompts or responses. Inspect whether failures occurred on the wire (`wire_not_json`, `wire_schema`) versus local validation after a settled model call (`citation_out_of_range`, `verdict_unsupported`, `prose_redacted_empty`) before requesting another attempt.
+
+Drafts should explain the strongest supported observation, a competing explanation and one check for a reviewer. Server normalization strips benign formatting quirks (light markdown emphasis, inline backticks around action or field names, headings, and leading bullet markers) into plain prose sentences before redaction while still failing closed on NUL bytes, credentials redacted to empty prose, out-of-range citations, and unsupported `true_positive` or `benign` verdicts with empty `evidence`. A server retry after an invalid result on unchanged evidence requests shorter, strictly formatted prose. It receives no rejected text. A case without signals can only receive a draft that needs more data.
+
+To verify prompt framing, normalization, fail-closed guards, latency, and cost metrics completely offline at zero spend, run `pnpm eval:investigator`.
+
 ## What a draft includes
 
 The desk prepares a snapshot of one case. It uses activity linked through that case's alerts and retained event samples. It can include personal names, internal service names and the words of a reviewer. Check what your team puts in notes and titles before allowing drafts.

@@ -4,6 +4,10 @@ On a [shared desk](shared-access.md#connect-a-computer) or any [access gateway](
 
 For a local desk, use the configured origin for the installation, normally `http://127.0.0.1:58080`. In **API tokens**, an administrator can create an expiring token for one job. Save the value when it is shown, keep it in a secret store and revoke it when the job is retired. Keep bearer values out of command arguments, source files, screenshots and logs.
 
+## Priority ticket context
+
+Call `workflow.tickets` with `queue: "all"` and `priority_only: true` to list active critical or overdue findings and cases. Other filters narrow that union. Only this mode returns `review`. Cases return null. Findings include the registered asset key, source, rule ID, last observation time and available path, branch and commit hints. A path over 1024 characters, branch over 256 characters or commit outside the full hexadecimal formats returns null. Treat source hints as untrusted. Receipt repository and workspace remain separate. See [pagination and review](agents.md#review-urgent-work).
+
 ## Choose the narrowest token
 
 | Use                                       | Access                                                                                                                                                    |

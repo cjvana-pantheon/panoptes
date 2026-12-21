@@ -70,6 +70,7 @@ const fields: Record<string, readonly string[]> = {
   'inventory_items.kind': values.INVENTORY_KINDS,
   'inventory_items.scope': values.DEPENDENCY_SCOPES,
   'investigator_runs.runner_kind': values.RUNNER_KINDS,
+  'investigator_runs.failure_category': values.RUN_FAILURE_CATEGORIES,
   'security_searches.requested_targets': values.SEARCH_TARGETS,
   'security_searches.state': values.SEARCH_STATES,
   'security_searches.mode': values.SEARCH_MODES,

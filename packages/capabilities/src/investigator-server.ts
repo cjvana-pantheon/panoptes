@@ -11,6 +11,7 @@ import {
   type ModelRefusal,
   type ModelRequest,
   type RUN_FAILURES,
+  type RunFailureCategory,
   caseModelMessages,
   parseCaseBrief,
   redactBriefProse,
@@ -51,7 +52,7 @@ export function serverBriefWireSchemaFor(signalCount: number) {
   return z.strictObject({
     summary: z.string().trim().min(1).max(6_000),
     rationale: z.string().trim().min(1).max(8_000),
-    verdict: z.enum(ANALYSIS_VERDICTS),
+    verdict: signalCount === 0 ? z.enum(['needs_more_data']) : z.enum(ANALYSIS_VERDICTS),
     next_step: z.enum(['review_activity', 'ask_owner', 'check_deployment', 'collect_context']),
     evidence,
   });
@@ -101,25 +102,123 @@ export function truncateBriefText(text: string, maxLength: number): string {
   return head + ellipsis;
 }
 
-/**
- * Validates and normalizes an untrusted server wire brief before strict `parseCaseBrief`
- * enforcement. Fails closed on malformed strings, NUL bytes and any out-of-range signal
- * index; deduplicates and caps valid citations to 10; and truncates over-long prose safely.
- */
-export function normalizeServerBrief(raw: unknown, signalCount: number): Brief {
-  if (!Number.isInteger(signalCount) || signalCount < 0 || signalCount > 50) {
-    throw new TypeError('Invalid case brief');
+function hasPemOrControlMarker(text: string): boolean {
+  if (text.includes('-----') || /\p{Cf}/u.test(text)) return true;
+  const upper = text.toUpperCase();
+  let offset = upper.indexOf('BEGIN ');
+  while (offset !== -1) {
+    const keyPos = upper.indexOf('KEY', offset + 6);
+    if (keyPos !== -1 && keyPos - offset <= 64) {
+      const between = upper.slice(offset + 6, keyPos);
+      if (/^[A-Z ]*$/.test(between)) return true;
+    }
+    offset = upper.indexOf('BEGIN ', offset + 6);
   }
+  return false;
+}
+
+/**
+ * Flattens benign model formatting quirks (light markdown emphasis, inline backticks around
+ * action or field names, ATX headings, leading bullet hyphens, space before heading colons, and
+ * citation/parenthetical colons) into plain prose sentences before `redactBriefProse`.
+ *
+ * Never weakens security redaction: PEM blocks and bidi controls are left untouched so
+ * `redactBriefProse` still fails closed, and unwrapping inline backticks exposes any embedded
+ * secret or credential value directly to `redactBriefProse`.
+ */
+export function flattenBenignBriefProse(text: string): string {
+  if (hasPemOrControlMarker(text)) return text;
+
+  const rawLines = text.split(/\r?\n/);
+  const cleanedLines: string[] = [];
+
+  for (const rawLine of rawLines) {
+    let line = rawLine.trim();
+    if (!line) continue;
+
+    // Strip ATX markdown headings and leading list bullets without altering horizontal rules/PEM.
+    line = line.replace(/^#{1,6}[ \t]+/, '');
+    line = line.replace(/^(?:[-*+]|\u2022)[ \t]+/, '');
+    // Unwrap light markdown bold/italic wrappers with bounded lengths to guarantee linear time.
+    line = line.replace(/\*\*([^*\r\n]{1,200})\*\*/g, '$1');
+    line = line.replace(/(^|[\s(])__([^_\r\n]{1,200})__(?=$|[\s.,!?;:)])/g, '$1$2');
+    line = line.replace(/(^|[\s(])\*([^*\r\n]{1,200})\*(?=$|[\s.,!?;:)])/g, '$1$2');
+    // Unwrap single-backtick inline spans (for example `sign_in`, `ask_owner`).
+    line = line.replace(/`([^`\r\n]{1,120})`/g, '$1');
+    // Collapse stray space before a word heading colon ("Summary : ..." -> "Summary: ...").
+    line = line.replace(/\b([A-Za-z]{2,24})[ \t]{1,8}:(?=\s)/g, '$1:');
+    // Replace colons right after signal citations ("[1]: ...") or short plain labels ("(user): ...").
+    line = line.replace(/(\[(?:[1-9]|[1-4]\d|50)\]):(?=\s)/g, '$1 -');
+    line = line.replace(/(\([A-Za-z0-9 ]{1,32}\)):(?=\s)/g, '$1 -');
+    line = line.replace(/[ \t]{2,}/g, ' ').trim();
+    if (line) cleanedLines.push(line);
+  }
+
+  if (cleanedLines.length === 0) return '';
+  if (cleanedLines.length === 1) return cleanedLines[0]!;
+
+  let combined = cleanedLines[0]!;
+  for (let i = 1; i < cleanedLines.length; i += 1) {
+    const next = cleanedLines[i]!;
+    combined += /[.!?;:]$/.test(combined) ? ' ' + next : '. ' + next;
+  }
+  return combined;
+}
+
+export type BriefNormalizationResult =
+  | { readonly ok: true; readonly brief: Brief }
+  | { readonly ok: false; readonly category: RunFailureCategory };
+
+/**
+ * Validates and normalizes an untrusted server wire brief and returns either the validated `Brief`
+ * or a sanitized `RunFailureCategory` (never leaking raw provider text or schema diagnostics).
+ */
+export function normalizeServerBriefDetailed(
+  raw: unknown,
+  signalCount: number
+): BriefNormalizationResult {
+  if (!Number.isInteger(signalCount) || signalCount < 0 || signalCount > 50) {
+    return { ok: false, category: 'schema_invalid' };
+  }
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return { ok: false, category: 'schema_invalid' };
+  }
+  const record = raw as Record<string, unknown>;
+  const rawSummary = record.summary;
+  const rawRationale = record.rationale;
+  if (
+    (typeof rawSummary === 'string' && (!rawSummary.isWellFormed() || rawSummary.includes('\0'))) ||
+    (typeof rawRationale === 'string' &&
+      (!rawRationale.isWellFormed() || rawRationale.includes('\0')))
+  ) {
+    return { ok: false, category: 'prose_format_invalid' };
+  }
+  if (
+    (typeof rawSummary === 'string' && rawSummary.trim().length > 6_000) ||
+    (typeof rawRationale === 'string' && rawRationale.trim().length > 8_000)
+  ) {
+    return { ok: false, category: 'prose_too_long' };
+  }
+  if (
+    Array.isArray(record.evidence) &&
+    record.evidence.some(
+      (index) =>
+        typeof index === 'number' && Number.isInteger(index) && (index < 1 || index > signalCount)
+    )
+  ) {
+    return { ok: false, category: 'citation_out_of_range' };
+  }
+
   const wire = serverBriefWireParseSchema.safeParse(raw);
   if (!wire.success) {
-    throw new TypeError('Invalid case brief');
+    return { ok: false, category: 'schema_invalid' };
   }
   const { summary, rationale, verdict, next_step, evidence } = wire.data;
   if ([summary, rationale].some((text) => !text.isWellFormed() || text.includes('\0'))) {
-    throw new TypeError('Invalid case brief');
+    return { ok: false, category: 'prose_format_invalid' };
   }
   if (evidence.some((index) => index < 1 || index > signalCount)) {
-    throw new TypeError('Invalid case brief');
+    return { ok: false, category: 'citation_out_of_range' };
   }
   const normalizedEvidence: number[] = [];
   const seen = new Set<number>();
@@ -129,21 +228,64 @@ export function normalizeServerBrief(raw: unknown, signalCount: number): Brief {
     normalizedEvidence.push(index);
     if (normalizedEvidence.length >= BRIEF_EVIDENCE_MAX_ITEMS) break;
   }
-  const normalizedSummary = truncateBriefText(redactBriefProse(summary), BRIEF_SUMMARY_MAX_CHARS);
-  const normalizedRationale = truncateBriefText(
-    redactBriefProse(rationale),
-    BRIEF_RATIONALE_MAX_CHARS
-  );
-  return parseCaseBrief(
-    {
-      summary: normalizedSummary,
-      rationale: normalizedRationale,
-      verdict,
-      next_step,
-      evidence: normalizedEvidence,
-    },
-    signalCount
-  );
+  if (normalizedEvidence.length === 0 && verdict !== 'needs_more_data') {
+    return { ok: false, category: 'verdict_unsupported' };
+  }
+  const redactedSummary = redactBriefProse(flattenBenignBriefProse(summary));
+  const redactedRationale = redactBriefProse(flattenBenignBriefProse(rationale));
+  if (
+    [redactedSummary, redactedRationale].some(
+      (text) => !text || !/[a-z]/i.test(text.replaceAll('[redacted]', ''))
+    )
+  ) {
+    return { ok: false, category: 'prose_redacted_empty' };
+  }
+  const normalizedSummary = truncateBriefText(redactedSummary, BRIEF_SUMMARY_MAX_CHARS);
+  const normalizedRationale = truncateBriefText(redactedRationale, BRIEF_RATIONALE_MAX_CHARS);
+  try {
+    const brief = parseCaseBrief(
+      {
+        summary: normalizedSummary,
+        rationale: normalizedRationale,
+        verdict,
+        next_step,
+        evidence: normalizedEvidence,
+      },
+      signalCount
+    );
+    return { ok: true, brief };
+  } catch {
+    const reRedactedSummary = redactBriefProse(normalizedSummary);
+    const reRedactedRationale = redactBriefProse(normalizedRationale);
+    if (
+      [reRedactedSummary, reRedactedRationale].some(
+        (text) => !text || !/[a-z]/i.test(text.replaceAll('[redacted]', ''))
+      )
+    ) {
+      return { ok: false, category: 'prose_redacted_empty' };
+    }
+    if (
+      reRedactedSummary.length > BRIEF_SUMMARY_MAX_CHARS ||
+      reRedactedRationale.length > BRIEF_RATIONALE_MAX_CHARS
+    ) {
+      return { ok: false, category: 'prose_too_long' };
+    }
+    return { ok: false, category: 'schema_invalid' };
+  }
+}
+
+/**
+ * Validates and normalizes an untrusted server wire brief before strict `parseCaseBrief`
+ * enforcement. Fails closed on malformed strings, NUL bytes, unsupported verdicts, redacted-to-empty
+ * prose and any out-of-range signal index; deduplicates and caps valid citations to 10; and
+ * truncates over-long prose safely.
+ */
+export function normalizeServerBrief(raw: unknown, signalCount: number): Brief {
+  const result = normalizeServerBriefDetailed(raw, signalCount);
+  if (!result.ok) {
+    throw new TypeError('Invalid case brief');
+  }
+  return result.brief;
 }
 
 /** Realistic minimum prompt size for a case investigation preflight check. */
@@ -164,6 +306,7 @@ export type ServerInvestigationCycleResult =
       readonly caseId: string;
       readonly outcome: 'draft' | 'failed' | 'stale' | 'expired';
       readonly failure: RunFailure | null;
+      readonly failureCategory: RunFailureCategory | null;
       readonly modelCallId: string | null;
     };
 
@@ -173,31 +316,104 @@ interface ClaimedCase {
   readonly caseId: string;
   readonly evidenceHash: string;
   readonly evidence: CaseEvidence;
+  readonly retryInvalid: boolean;
 }
 
-function failureFromRefusal(
+export function classifyRefusalFailure(
   refusal: ModelRefusal,
   shutdownAborted = false
 ): {
   requeueWithoutPenalty: boolean;
   failure: RunFailure | null;
+  failureCategory: RunFailureCategory | null;
 } {
   switch (refusal.kind) {
     case 'disabled':
     case 'key_missing':
+      return {
+        requeueWithoutPenalty: true,
+        failure: null,
+        failureCategory: 'provider_unavailable',
+      };
     case 'budget_exceeded':
-      return { requeueWithoutPenalty: true, failure: null };
+      return {
+        requeueWithoutPenalty: true,
+        failure: null,
+        failureCategory: 'provider_budget',
+      };
     case 'per_call_cap':
-    case 'invalid_output':
-      return { requeueWithoutPenalty: false, failure: 'invalid' };
+      return {
+        requeueWithoutPenalty: false,
+        failure: 'invalid',
+        failureCategory: 'provider_budget',
+      };
+    case 'invalid_output': {
+      const categoryByReason: Record<typeof refusal.reason, RunFailureCategory> = {
+        not_json: 'wire_not_json',
+        schema: 'wire_schema',
+        empty: 'wire_empty',
+        truncated: 'wire_truncated',
+        filtered: 'wire_filtered',
+      };
+      return {
+        requeueWithoutPenalty: false,
+        failure: 'invalid',
+        failureCategory: categoryByReason[refusal.reason],
+      };
+    }
     case 'provider_error':
-      if (refusal.class === 'timeout') return { requeueWithoutPenalty: false, failure: 'timeout' };
+      if (refusal.class === 'timeout') {
+        return {
+          requeueWithoutPenalty: false,
+          failure: 'timeout',
+          failureCategory: 'provider_timeout',
+        };
+      }
       if (refusal.class === 'aborted') {
         return shutdownAborted
-          ? { requeueWithoutPenalty: true, failure: null }
-          : { requeueWithoutPenalty: false, failure: 'interrupted' };
+          ? { requeueWithoutPenalty: true, failure: null, failureCategory: 'interrupted' }
+          : {
+              requeueWithoutPenalty: false,
+              failure: 'interrupted',
+              failureCategory: 'interrupted',
+            };
       }
-      return { requeueWithoutPenalty: false, failure: 'unavailable' };
+      if (refusal.class === 'rate_limited') {
+        return {
+          requeueWithoutPenalty: false,
+          failure: 'unavailable',
+          failureCategory: 'provider_rate_limited',
+        };
+      }
+      if (
+        refusal.class === 'payment_required' ||
+        refusal.class === 'limit_reached' ||
+        refusal.class === 'in_flight_budget'
+      ) {
+        return {
+          requeueWithoutPenalty: false,
+          failure: 'unavailable',
+          failureCategory: 'provider_budget',
+        };
+      }
+      if (
+        refusal.class === 'unauthorized' ||
+        refusal.class === 'forbidden' ||
+        refusal.class === 'bad_request' ||
+        refusal.class === 'too_large' ||
+        refusal.class === 'invalid_setting'
+      ) {
+        return {
+          requeueWithoutPenalty: false,
+          failure: 'unavailable',
+          failureCategory: 'provider_refused',
+        };
+      }
+      return {
+        requeueWithoutPenalty: false,
+        failure: 'unavailable',
+        failureCategory: 'provider_unavailable',
+      };
   }
 }
 
@@ -210,8 +426,16 @@ async function claimNextCase(db: Sql, now: Date): Promise<ClaimedCase | null> {
     if (!item) return null;
     const snap = await caseSnapshot(tx, item.subject_id);
     if (!snap.open) return null;
-    await tx`update investigator_runs set finished_at=${now},outcome='failed',failure='interrupted'
+    await tx`update investigator_runs
+      set finished_at=${now},outcome='failed',failure='interrupted',failure_category='lease_expired'
       where item_id=${item.id} and outcome='running'`;
+    // Never pass rejected model text back to the provider. Only change guidance
+    // on a scheduled retry of the same request against the same case snapshot.
+    const [previous] = await tx<{ retry: boolean }[]>`
+      select (runner_kind='model_provider' and outcome='failed' and failure='invalid'
+        and evidence_hash=${snap.hash}) as retry
+      from investigator_runs where item_id=${item.id}
+      order by started_at desc,id desc limit 1`;
     const runId = randomUUID();
     await tx`insert into investigator_runs
       (id,item_id,case_id,runner_id,runner_kind,started_at,evidence_hash,outcome)
@@ -228,6 +452,7 @@ async function claimNextCase(db: Sql, now: Date): Promise<ClaimedCase | null> {
       caseId: item.subject_id,
       evidenceHash: snap.hash,
       evidence: snap.evidence,
+      retryInvalid: previous?.retry === true,
     };
   });
 }
@@ -239,12 +464,17 @@ async function finishClaimedCase(
   details: {
     brief: Brief | null;
     failure: RunFailure | null;
+    failureCategory: RunFailureCategory | null;
     requeueWithoutPenalty: boolean;
     inputTokens: number | null;
     outputTokens: number | null;
     modelCallId: string | null;
   }
-): Promise<{ outcome: 'draft' | 'failed' | 'stale' | 'expired'; failure: RunFailure | null }> {
+): Promise<{
+  outcome: 'draft' | 'failed' | 'stale' | 'expired';
+  failure: RunFailure | null;
+  failureCategory: RunFailureCategory | null;
+}> {
   return db.begin('isolation level read committed', async (tx) => {
     // Match investigator.finish and investigator.request lock order: lock the case first,
     // then the analysis item and run, to avoid deadlocks with concurrent case edits.
@@ -252,7 +482,12 @@ async function finishClaimedCase(
       select c.id from cases c join investigator_runs r on r.case_id=c.id
       where r.id=${claim.runId} and r.runner_kind='model_provider' and r.outcome='running'
       for update of c`;
-    if (!subject) return { outcome: 'expired' as const, failure: null };
+    if (!subject)
+      return {
+        outcome: 'expired' as const,
+        failure: null,
+        failureCategory: 'lease_expired' as const,
+      };
     const [run] = await tx<
       { item_id: string; evidence_hash: string; lease_expires_at: Date | null }[]
     >`select r.item_id,r.evidence_hash,i.lease_expires_at
@@ -263,16 +498,29 @@ async function finishClaimedCase(
       for update of i,r`;
     const at = now();
     if (!run?.lease_expires_at || run.lease_expires_at < at)
-      return { outcome: 'expired' as const, failure: null };
+      return {
+        outcome: 'expired' as const,
+        failure: null,
+        failureCategory: 'lease_expired' as const,
+      };
 
     const snap = await caseSnapshot(tx, subject.id);
-    const stale = details.requeueWithoutPenalty || !snap.open || snap.hash !== run.evidence_hash;
+    const evidenceChanged = !snap.open || snap.hash !== run.evidence_hash;
+    const stale = details.requeueWithoutPenalty || evidenceChanged;
     const outcome: 'draft' | 'failed' | 'stale' = stale
       ? 'stale'
       : details.brief
         ? 'draft'
         : 'failed';
     const failure: RunFailure | null = outcome === 'failed' ? (details.failure ?? 'invalid') : null;
+    const failureCategory: RunFailureCategory | null =
+      outcome === 'draft'
+        ? null
+        : outcome === 'stale'
+          ? evidenceChanged && !details.requeueWithoutPenalty
+            ? 'stale_evidence'
+            : details.failureCategory
+          : (details.failureCategory ?? 'schema_invalid');
 
     if (outcome === 'draft' && details.brief) {
       await tx`update analysis_items
@@ -286,11 +534,11 @@ async function finishClaimedCase(
         where id=${run.item_id}`;
     }
     await tx`update investigator_runs
-      set outcome=${outcome},failure=${failure},finished_at=${at},
+      set outcome=${outcome},failure=${failure},failure_category=${failureCategory},finished_at=${at},
         input_tokens=${details.inputTokens},output_tokens=${details.outputTokens},
         model_call_id=${details.modelCallId}
       where id=${claim.runId}`;
-    return { outcome, failure };
+    return { outcome, failure, failureCategory };
   });
 }
 
@@ -324,13 +572,14 @@ export async function runServerInvestigationCycle(
   const request: ModelRequest<ServerBriefWire> = {
     profile: 'investigation',
     purpose: 'case:' + claim.caseId,
-    messages: caseModelMessages(claim.evidence),
+    messages: caseModelMessages(claim.evidence, claim.retryInvalid),
     output: { name: 'case_brief', schema: serverBriefWireSchemaFor(claim.evidence.signals.length) },
     maxOutputTokens: INVESTIGATION_MAX_OUTPUT_TOKENS,
   };
 
   let brief: Brief | null = null;
   let failure: RunFailure | null = null;
+  let failureCategory: RunFailureCategory | null = null;
   let requeueWithoutPenalty = false;
   let inputTokens: number | null = null;
   let outputTokens: number | null = null;
@@ -351,40 +600,47 @@ export async function runServerInvestigationCycle(
       inputTokens = outcome.result.tokensIn;
       outputTokens = outcome.result.tokensOut;
       if (outcome.result.output.kind === 'object') {
-        try {
-          // Explicitly unwrap the untrusted wire object, verify citations/text bounds,
-          // and run strict parseCaseBrief validation and redaction.
-          brief = normalizeServerBrief(
-            outcome.result.output.value.data,
-            claim.evidence.signals.length
-          );
-        } catch {
+        // Explicitly unwrap the untrusted wire object, verify citations/text bounds,
+        // flatten benign markdown formatting, and run strict parseCaseBrief validation.
+        const normalized = normalizeServerBriefDetailed(
+          outcome.result.output.value.data,
+          claim.evidence.signals.length
+        );
+        if (normalized.ok) {
+          brief = normalized.brief;
+        } else {
           failure = 'invalid';
+          failureCategory = normalized.category;
         }
       } else {
         failure = 'invalid';
+        failureCategory = 'wire_schema';
       }
     } else {
       if (outcome.charge.sent && outcome.charge.charge === 'reported') {
         inputTokens = outcome.charge.usage.tokensIn;
         outputTokens = outcome.charge.usage.tokensOut;
       }
-      const mapped = failureFromRefusal(outcome.refusal, signal?.aborted === true);
+      const mapped = classifyRefusalFailure(outcome.refusal, signal?.aborted === true);
       requeueWithoutPenalty = mapped.requeueWithoutPenalty;
       failure = mapped.failure;
+      failureCategory = mapped.failureCategory;
     }
   } catch {
     if (signal?.aborted) {
       requeueWithoutPenalty = true;
       failure = null;
+      failureCategory = 'interrupted';
     } else {
       failure = 'unavailable';
+      failureCategory = 'provider_unavailable';
     }
   }
 
   const finished = await finishClaimedCase(db, claim, now, {
     brief,
     failure,
+    failureCategory,
     requeueWithoutPenalty,
     inputTokens,
     outputTokens,
@@ -397,6 +653,7 @@ export async function runServerInvestigationCycle(
     caseId: claim.caseId,
     outcome: finished.outcome,
     failure: finished.failure,
+    failureCategory: finished.failureCategory,
     modelCallId,
   };
 }

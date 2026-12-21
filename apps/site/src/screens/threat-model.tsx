@@ -1150,6 +1150,8 @@ export function ThreatModelScreen(): ReactNode {
               className={INPUT + ' ph-no-capture font-mono'}
               list="threat-model-scope-suggestions"
               required
+              maxLength={300}
+              pattern="[A-Za-z0-9._:\/@+#~=\-]{1,300}"
               value={scopeKey}
               aria-invalid={scopeError !== ''}
               onChange={(e) => {

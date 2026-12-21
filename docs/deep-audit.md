@@ -4,6 +4,10 @@
 
 The optional deep audit engine runs budgeted, model-assisted code reviews and pull-request diff reviews on watched repositories using a pinned, vendored copy of `cloudflare/security-audit-skill` (MIT). It is **off by default** and makes no model call until both `PANOPTES_SCANNER_DEEP_AUDIT_ENABLED=true` and `model_settings.enabled=true` are switched on.
 
+## Case review boundary
+
+The [recent server attempts](investigations.md#check-server-progress) count case investigations only. They exclude deep audit calls. Use the audit run history for review progress.
+
 ## Vendored method and integrity
 
 Prompts, attack classes, framework defaults and schemas are vendored at commit `ff8913ca900023b4b50b7d0db54fb9c321d7d29f` (`ff8913c`) under `vendor/cloudflare-security-audit-skill/` with its MIT [LICENSE](../vendor/cloudflare-security-audit-skill/LICENSE), [manifest.json](../vendor/cloudflare-security-audit-skill/manifest.json) and attribution in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md). Nothing is fetched from upstream at run time.

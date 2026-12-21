@@ -2,6 +2,10 @@
 
 Use this desk to trace a CI report to a service owner, coordinate an incident and document a release decision. Start with a fictional report in a local installation. Keep work records inside approved systems.
 
+## Review urgent work
+
+For a scheduled or interactive read-only review, follow [Review urgent work](agents.md#review-urgent-work). A model provider is optional. Review the [investigator status](investigations.md#check-server-progress) before requesting another draft.
+
 ## Start here
 
 | You need to                     | Start with                                                                                                                                 | Verify                                                                |

@@ -4,6 +4,10 @@ Panoptes (`github.com/eventools-io/panoptes`) is a standalone, MIT-licensed, sel
 
 Write the product name as **Panoptes** (capital P) in prose, headings, UI copy, and documentation. Use lowercase `panoptes` for CLI commands, package scopes (`@panoptes/*`), container/image names, database roles (`panoptes_app`, `panoptes_worker`, `panoptes_scanner`), rule prefixes (`panoptes:<rule>`), and environment prefixes (`PANOPTES_*`).
 
+## Priority triage
+
+Use the [read-only priority workflow](docs/agents.md#review-urgent-work) for urgent ticket reviews. Check investigator readiness and recent outcomes before recommending a retry. Never infer a case decision from a model response.
+
 ## Mandatory rules for every change
 
 Two non-negotiable gates apply to every pull request and every agent session:

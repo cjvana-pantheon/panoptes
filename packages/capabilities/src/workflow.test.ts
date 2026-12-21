@@ -573,3 +573,79 @@ it('checks preview ownership and timing and respects active owners and the short
       'invalid_input'
     );
   }));
+
+it('unifies critical and overdue work without changing ordinary tickets or their receipt origin', () =>
+  withRuntimeTestDb(async (db) => {
+    const { call, finding } = await fixture(db);
+    const reader = tokenActor(randomUUID(), ['read']);
+    const urgent = { queue: 'all', priority_only: true, prepare_export: true };
+    await expectCode(
+      call('workflow.tickets', urgent, tokenActor(randomUUID(), ['triage'])),
+      'forbidden'
+    );
+    expect(await call('workflow.tickets', urgent, reader, day(30))).toMatchObject({
+      export_size: 0,
+      items: [],
+    });
+    const critical = objectId.parse(
+      await call('findings.file', {
+        ...initial,
+        anchor: 'second',
+        severity: 'critical',
+        location: { path: 'src/example.ts', branch: 'main', commit: 'b'.repeat(40) },
+      })
+    ).id;
+    await db`insert into cases(title,written_by_kind,severity,opened_at) values ('Northwind Ledger','system','critical',${day(30)})`;
+    await db`insert into cases(title,written_by_kind,severity,opened_at) values ('Other','system','medium',${day(30)})`;
+    expect(
+      await call('workflow.tickets', { ...urgent, queue: 'mine' }, reader, day(31))
+    ).toMatchObject({ export_size: 0 });
+    const first = await call('workflow.tickets', { ...urgent, limit: 1 }, reader, day(31));
+    expect(first).toMatchObject({
+      export_size: 3,
+      items: [
+        {
+          id: critical,
+          overdue: true,
+          repository: null,
+          review: {
+            asset_key: { untrusted: true, text: 'repo:sample' },
+            source: { text: 'scanner' },
+            rule_id: { text: initial.rule_id },
+            path: { text: 'src/example.ts' },
+            branch: { text: 'main' },
+            commit: 'b'.repeat(40),
+            observed_at: NOW,
+          },
+        },
+      ],
+    });
+    const cursor = z.object({ next_cursor: z.string() }).parse(first).next_cursor;
+    expect(
+      await call('workflow.tickets', { queue: 'all', priority_only: true, cursor }, reader, day(31))
+    ).toMatchObject({
+      items: [
+        { id: finding, review: { branch: null, commit: null } },
+        { kind: 'case', overdue: false, review: null },
+      ],
+      next_cursor: null,
+    });
+    const ordinary = await call('workflow.tickets', { queue: 'all' }, reader, day(31));
+    expect(JSON.stringify(ordinary)).not.toContain('"review"');
+    await db`update findings set location='{"path":{},"branch":123,"commit":"bogus"}' where id=${critical}`;
+    expect(
+      await call(
+        'workflow.tickets',
+        { ...urgent, kind: 'finding', severity: 'critical' },
+        reader,
+        day(31)
+      )
+    ).toMatchObject({
+      export_size: 1,
+      items: [{ review: { path: null, branch: null, commit: null } }],
+    });
+    await call('findings.triage', { id: critical, status: 'fixed', reason: 'Updated' });
+    expect(
+      await call('workflow.tickets', { ...urgent, due: 'overdue' }, reader, day(31))
+    ).toMatchObject({ export_size: 1, items: [{ id: finding }] });
+  }));

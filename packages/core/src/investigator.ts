@@ -21,6 +21,79 @@ export const RUN_OUTCOMES = [
   'dismissed',
 ] as const;
 export const RUN_FAILURES = ['timeout', 'unavailable', 'invalid', 'interrupted'] as const;
+export const RUN_FAILURE_CATEGORIES = [
+  'wire_not_json',
+  'wire_schema',
+  'wire_empty',
+  'wire_truncated',
+  'wire_filtered',
+  'citation_out_of_range',
+  'verdict_unsupported',
+  'prose_redacted_empty',
+  'prose_format_invalid',
+  'prose_too_long',
+  'schema_invalid',
+  'provider_unavailable',
+  'provider_rate_limited',
+  'provider_budget',
+  'provider_timeout',
+  'provider_refused',
+  'stale_evidence',
+  'lease_expired',
+  'interrupted',
+] as const;
+export type RunFailureCategory = (typeof RUN_FAILURE_CATEGORIES)[number];
+
+export const RUN_FAILURE_STAGES = ['wire', 'local_validation', 'provider', 'lifecycle'] as const;
+export type RunFailureStage = (typeof RUN_FAILURE_STAGES)[number];
+
+export function failureStageForCategory(category: RunFailureCategory): RunFailureStage {
+  switch (category) {
+    case 'wire_not_json':
+    case 'wire_schema':
+    case 'wire_empty':
+    case 'wire_truncated':
+    case 'wire_filtered':
+      return 'wire';
+    case 'citation_out_of_range':
+    case 'verdict_unsupported':
+    case 'prose_redacted_empty':
+    case 'prose_format_invalid':
+    case 'prose_too_long':
+    case 'schema_invalid':
+      return 'local_validation';
+    case 'provider_unavailable':
+    case 'provider_rate_limited':
+    case 'provider_budget':
+    case 'provider_timeout':
+    case 'provider_refused':
+      return 'provider';
+    case 'stale_evidence':
+    case 'lease_expired':
+    case 'interrupted':
+      return 'lifecycle';
+  }
+}
+
+export const MODEL_CALL_OUTCOMES = [
+  'succeeded',
+  'invalid_output',
+  'provider_error',
+  'budget_refused',
+  'anomaly',
+  'in_flight',
+  'released',
+] as const;
+export type ModelCallOutcome = (typeof MODEL_CALL_OUTCOMES)[number];
+
+export const INVESTIGATOR_BLOCKERS = [
+  'switched_off',
+  'key_missing',
+  'profile_held',
+  'budget_exceeded',
+] as const;
+export type InvestigatorBlocker = (typeof INVESTIGATOR_BLOCKERS)[number];
+
 export const RUNNER_KINDS = ['codex', 'model_provider'] as const;
 export type RunnerKind = (typeof RUNNER_KINDS)[number];
 const run = z.object({
@@ -35,6 +108,7 @@ const run = z.object({
   finished_at: z.date().nullable(),
   outcome: z.enum(RUN_OUTCOMES),
   failure: z.enum(RUN_FAILURES).nullable(),
+  failure_category: z.enum(RUN_FAILURE_CATEGORIES).nullable(),
   reviewed_by: z.guid().nullable(),
   reviewed_at: z.date().nullable(),
   input_tokens: z.int().nullable(),

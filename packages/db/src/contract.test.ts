@@ -2118,6 +2118,57 @@ describe('database contract', () => {
       });
     }));
 
+  it('upgrades to 0071_investigation_diagnostics atomically and enforces failure_category allowlist', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        const step = '0071_investigation_diagnostics.sql';
+        for (const name of await readdir(MIGRATIONS_DIR)) {
+          if (name.endsWith('.sql') && name < '0071_')
+            await writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+        }
+        await migrate(owner, dir);
+
+        const [caseRow] = await owner<{ id: string }[]>`
+          insert into cases(title,severity,written_by_kind)
+          values ('Northwind Ledger diagnostics upgrade','high','system') returning id`;
+        const [item] = await owner<{ id: string }[]>`
+          insert into analysis_items(kind,subject_id) values ('case',${caseRow!.id}) returning id`;
+        await owner`insert into investigator_runs
+          (item_id,case_id,runner_id,runner_kind,evidence_hash,started_at,finished_at,outcome,failure)
+          values (${item!.id},${caseRow!.id},null,'model_provider','hash-pre-0071',now(),now(),'failed','invalid')`;
+
+        await writeFile(join(dir, step), await readFile(join(MIGRATIONS_DIR, step)));
+        const bad = join(dir, '0072_rollback_test.sql');
+        await writeFile(bad, 'select 1/0');
+        await expect(migrate(owner, dir)).rejects.toThrow('Failed to apply 0072_rollback_test.sql');
+        expect(
+          await owner`select column_name from information_schema.columns
+            where table_schema='public' and table_name='investigator_runs'
+              and column_name='failure_category'`
+        ).toHaveLength(0);
+        await rm(bad);
+
+        expect(await migrate(owner, dir)).toEqual([step]);
+        expect(await migrate(owner, dir)).toEqual([]);
+
+        // Existing rows preserve null failure_category without altering history.
+        expect(
+          await owner`select failure,failure_category from investigator_runs where evidence_hash='hash-pre-0071'`
+        ).toEqual([{ failure: 'invalid', failure_category: null }]);
+
+        // Valid sanitized categories are accepted; raw text / unknown values fail check constraint.
+        await owner`insert into investigator_runs
+          (item_id,case_id,runner_id,runner_kind,evidence_hash,started_at,finished_at,outcome,failure,failure_category)
+          values (${item!.id},${caseRow!.id},null,'model_provider','hash-post-0071',now(),now(),'failed','invalid','citation_out_of_range')`;
+
+        await expect(
+          owner`insert into investigator_runs
+            (item_id,case_id,runner_id,runner_kind,evidence_hash,started_at,finished_at,outcome,failure,failure_category)
+            values (${item!.id},${caseRow!.id},null,'model_provider','hash-bad',now(),now(),'failed','invalid','raw provider error text')`
+        ).rejects.toMatchObject({ code: '23514' });
+      });
+    }));
+
   it('removes a failed isolated database and preserves the original callback error', async () => {
     let name = '';
     await expect(

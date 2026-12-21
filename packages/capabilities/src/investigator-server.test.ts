@@ -15,7 +15,10 @@ import { scopesForRole } from './accounts.js';
 import { caseContext } from './case-context.js';
 import { invoke } from './index.js';
 import {
+  classifyRefusalFailure,
+  flattenBenignBriefProse,
   normalizeServerBrief,
+  normalizeServerBriefDetailed,
   runServerInvestigationCycle,
   serverBriefWireSchemaFor,
   truncateBriefText,
@@ -134,6 +137,11 @@ describe('server-side case investigator', () => {
       await seedOpenCase(db);
       const { provider, calls } = scriptedProvider({});
 
+      const availability = () => invoke(ctxFor(db, { kind: 'system' }), 'investigator.status', {});
+      expect(await availability()).toMatchObject({
+        unavailable_reason: 'switched_off',
+        recent_server_runs: [],
+      });
       // Default off: zero outbound calls, zero runs, zero model_calls.
       expect(await runServerInvestigationCycle({ db, provider, now: () => NOW })).toEqual({
         ran: false,
@@ -150,6 +158,7 @@ describe('server-side case investigator', () => {
         await runServerInvestigationCycle({ db, provider: missingKey.provider, now: () => NOW })
       ).toEqual({ ran: false, reason: 'key_missing' });
       expect(missingKey.calls).toHaveLength(0);
+      expect(await availability()).toMatchObject({ unavailable_reason: 'key_missing' });
 
       // Daily cap exhausted (0): skips before claiming.
       await db`update model_settings set daily_cap_micros=0,key_present=true`;
@@ -159,6 +168,7 @@ describe('server-side case investigator', () => {
       });
       expect(calls).toHaveLength(0);
 
+      expect(await availability()).toMatchObject({ unavailable_reason: 'budget_exceeded' });
       // Profile held after an anomaly: skips before claiming.
       await db`update model_settings set daily_cap_micros=10000000`;
       await owner`insert into model_calls (profile,purpose,router,requested_models,state,
@@ -169,6 +179,7 @@ describe('server-side case investigator', () => {
         ran: false,
         reason: 'profile_held',
       });
+      expect(await availability()).toMatchObject({ unavailable_reason: 'profile_held' });
       expect(calls).toHaveLength(0);
       expect(await db`select id from investigator_runs`).toHaveLength(0);
     }));
@@ -363,6 +374,15 @@ describe('server-side case investigator', () => {
         { status: 'open', verdict: 'undetermined' },
       ]);
 
+      const status = () =>
+        invoke(ctxFor(db, { kind: 'system' }, later(7 * 60_000)), 'investigator.status', {});
+      expect(await status()).toMatchObject({
+        unavailable_reason: null,
+        recent_server_runs: [{ outcome: 'failed', failure: 'invalid', count: 1 }],
+      });
+      expect(JSON.stringify(badCitation.calls[0]?.request.messages)).not.toContain(
+        'For this retry'
+      );
       // After 5-minute retry delay, provider returns invalid_output (not_json).
       const notJson = scriptedProvider({
         reply: () => ({
@@ -376,12 +396,55 @@ describe('server-side case investigator', () => {
         provider: notJson.provider,
         now: () => later(6 * 60_000),
       });
+      const messages = JSON.stringify(notJson.calls[0]?.request.messages);
+      expect(messages).toContain('For this retry');
+      expect(messages).not.toContain('Invalid citation test');
+      expect(await status()).toMatchObject({
+        recent_server_runs: [{ outcome: 'failed', failure: 'invalid', count: 2 }],
+      });
       expect(second).toMatchObject({
         ran: true,
         caseId,
         outcome: 'failed',
         failure: 'invalid',
       });
+    }));
+
+  it('keeps retry instructions local to the failed snapshot and recovers with fresh evidence', () =>
+    withRuntimeTestDb(async (db) => {
+      const caseId = await seedOpenCase(db);
+      const author = await insertAccount(db, { role: 'member' });
+      await db`update model_settings set enabled=true,key_present=true`;
+      const bad = scriptedProvider({
+        reply: () => ({
+          ok: false,
+          refusal: { kind: 'invalid_output', reason: 'not_json' },
+          charge: { sent: true, charge: 'unknown' },
+        }),
+      });
+      expect(
+        await runServerInvestigationCycle({ db, provider: bad.provider, now: () => NOW })
+      ).toMatchObject({ outcome: 'failed' });
+      const recovery = scriptedProvider({});
+      expect(
+        await runServerInvestigationCycle({
+          db,
+          provider: recovery.provider,
+          now: () => later(1000),
+        })
+      ).toMatchObject({ ran: false, reason: 'idle' });
+      await db`insert into case_notes (case_id,author_kind,author_id,body,created_at)
+          values (${caseId},'account',${author},'Fresh human observation',${later(2000)})`;
+      expect(
+        await runServerInvestigationCycle({
+          db,
+          provider: recovery.provider,
+          now: () => later(360000),
+        })
+      ).toMatchObject({ outcome: 'draft' });
+      expect(recovery.calls).toHaveLength(1);
+      expect(JSON.stringify(recovery.calls[0]?.request.messages)).not.toContain('For this retry');
+      expect(await db`select status from cases where id=${caseId}`).toEqual([{ status: 'open' }]);
     }));
 
   it('marks a run stale without burning retry budget if the case changes mid-flight', () =>
@@ -636,6 +699,8 @@ describe('server-side case investigator', () => {
     });
 
     const schema0 = serverBriefWireSchemaFor(0);
+    expect(schema0.shape.verdict.safeParse('true_positive').success).toBe(false);
+    expect(schema0.shape.verdict.safeParse('benign').success).toBe(false);
     expect(
       schema0.safeParse({
         summary: 'No signals retained.',
@@ -1095,6 +1160,403 @@ describe('server-side case investigator', () => {
         caseId: redactedOnlyCaseId,
         outcome: 'failed',
         failure: 'invalid',
+        failureCategory: 'prose_redacted_empty',
       });
+    }));
+
+  it('strips benign markdown quirks to plain prose while classifying every local and wire failure category', () => {
+    // Plain prose stays byte-for-byte unchanged.
+    const plain = 'Observations: One export event observed. Limits: Window is 30 days.';
+    expect(flattenBenignBriefProse(plain)).toBe(plain);
+
+    // Benign markdown headings, bullets, bold, backticks and citation colons normalize cleanly.
+    const quirky = normalizeServerBriefDetailed(
+      {
+        summary:
+          '### Summary\n- **Observation:** Observed `sign_in` and `export` activity in signal [1]: unusual window.',
+        rationale:
+          '- Signal [1]: `sign_in` succeeded for one user.\n- Signal [2]: `export` ran immediately after (minute 2): confirm intent.\n- **Next step:** Choose `ask_owner` to verify authorization.',
+        verdict: 'needs_more_data',
+        next_step: 'ask_owner',
+        evidence: [1, 2, 1],
+      },
+      2
+    );
+    expect(quirky.ok).toBe(true);
+    if (!quirky.ok) throw new Error('Expected quirky prose to normalize');
+    expect(quirky.brief.summary).toBe(
+      'Summary. Observation: Observed sign_in and export activity in signal [1] - unusual window.'
+    );
+    expect(quirky.brief.rationale).toContain('Signal [1] - sign_in succeeded for one user.');
+    expect(quirky.brief.rationale).toContain(
+      'Next step: Choose ask_owner to verify authorization.'
+    );
+    expect(quirky.brief.summary).not.toContain('[redacted]');
+    expect(quirky.brief.rationale).not.toContain('[redacted]');
+    expect(quirky.brief.evidence).toEqual([1, 2]);
+
+    // Secrets wrapped in backticks or bold still fail closed as prose_redacted_empty.
+    expect(
+      normalizeServerBriefDetailed(
+        {
+          summary: '`sk-or-v1-abc1234567890`',
+          rationale: 'Valid rationale.',
+          verdict: 'needs_more_data',
+          next_step: 'ask_owner',
+          evidence: [1],
+        },
+        1
+      )
+    ).toEqual({ ok: false, category: 'prose_redacted_empty' });
+    expect(
+      normalizeServerBriefDetailed(
+        {
+          summary: '**Password:** `mysecret123`',
+          rationale: 'Valid rationale.',
+          verdict: 'needs_more_data',
+          next_step: 'ask_owner',
+          evidence: [1],
+        },
+        1
+      )
+    ).toEqual({ ok: false, category: 'prose_redacted_empty' });
+    expect(
+      normalizeServerBriefDetailed(
+        {
+          summary: '-----BEGIN PRIVATE KEY-----',
+          rationale: 'Valid rationale.',
+          verdict: 'needs_more_data',
+          next_step: 'ask_owner',
+          evidence: [1],
+        },
+        1
+      )
+    ).toEqual({ ok: false, category: 'prose_redacted_empty' });
+
+    // Local validation failure categories stay exact and sanitized.
+    expect(
+      normalizeServerBriefDetailed(
+        {
+          summary: 'Bad citation.',
+          rationale: 'Out of range.',
+          verdict: 'needs_more_data',
+          next_step: 'ask_owner',
+          evidence: [3],
+        },
+        2
+      )
+    ).toEqual({ ok: false, category: 'citation_out_of_range' });
+    expect(
+      normalizeServerBriefDetailed(
+        {
+          summary: 'Unsupported true positive.',
+          rationale: 'No cited signal.',
+          verdict: 'true_positive',
+          next_step: 'review_activity',
+          evidence: [],
+        },
+        2
+      )
+    ).toEqual({ ok: false, category: 'verdict_unsupported' });
+    expect(
+      normalizeServerBriefDetailed(
+        {
+          summary: 'Unsupported benign verdict.',
+          rationale: 'No cited signal.',
+          verdict: 'benign',
+          next_step: 'check_deployment',
+          evidence: [],
+        },
+        0
+      )
+    ).toEqual({ ok: false, category: 'verdict_unsupported' });
+    expect(
+      normalizeServerBriefDetailed(
+        {
+          summary: 'Null byte\0present.',
+          rationale: 'Valid rationale.',
+          verdict: 'needs_more_data',
+          next_step: 'ask_owner',
+          evidence: [1],
+        },
+        1
+      )
+    ).toEqual({ ok: false, category: 'prose_format_invalid' });
+    expect(
+      normalizeServerBriefDetailed(
+        {
+          summary: 'a'.repeat(6_001),
+          rationale: 'Valid rationale.',
+          verdict: 'needs_more_data',
+          next_step: 'ask_owner',
+          evidence: [1],
+        },
+        1
+      )
+    ).toEqual({ ok: false, category: 'prose_too_long' });
+    expect(
+      normalizeServerBriefDetailed(
+        {
+          summary: 'Extra key.',
+          rationale: 'Strict object.',
+          verdict: 'needs_more_data',
+          next_step: 'ask_owner',
+          evidence: [1],
+          extra: true,
+        },
+        1
+      )
+    ).toEqual({ ok: false, category: 'schema_invalid' });
+
+    // Refusal classification maps wire and provider refusals to exact sanitized categories.
+    expect(classifyRefusalFailure({ kind: 'invalid_output', reason: 'not_json' })).toMatchObject({
+      failure: 'invalid',
+      failureCategory: 'wire_not_json',
+    });
+    expect(classifyRefusalFailure({ kind: 'invalid_output', reason: 'schema' })).toMatchObject({
+      failure: 'invalid',
+      failureCategory: 'wire_schema',
+    });
+    expect(
+      classifyRefusalFailure({
+        kind: 'provider_error',
+        class: 'rate_limited',
+        status: 429,
+        retryAfterMs: 5000,
+      })
+    ).toMatchObject({
+      failure: 'unavailable',
+      failureCategory: 'provider_rate_limited',
+    });
+    expect(
+      classifyRefusalFailure({
+        kind: 'provider_error',
+        class: 'unauthorized',
+        status: 401,
+        retryAfterMs: null,
+      })
+    ).toMatchObject({
+      failure: 'unavailable',
+      failureCategory: 'provider_refused',
+    });
+    expect(
+      classifyRefusalFailure({ kind: 'per_call_cap', boundMicros: 900_000, capMicros: 500_000 })
+    ).toMatchObject({
+      failure: 'invalid',
+      failureCategory: 'provider_budget',
+    });
+  });
+
+  it('correlates investigator_runs with model_calls and separates blocker, ready, delayed, manual retry and failure breakdown', () =>
+    withRuntimeTestDb(async (db) => {
+      const reviewerId = await insertAccount(db, { role: 'member' });
+      const reviewer = {
+        kind: 'account' as const,
+        id: reviewerId,
+        scopes: scopesForRole('member'),
+      };
+      const localFailCase = await seedOpenCase(db, {
+        title: 'Northwind Ledger local validation case',
+        signals: 2,
+      });
+      await db`update model_settings set enabled=true,key_present=true`;
+
+      // 1. Model call succeeds on the wire, but verdict_unsupported fails local validation.
+      const unsupportedVerdict = scriptedProvider({
+        reply: (_req, profile) => ({
+          ok: true,
+          result: {
+            modelUsed: profile.models[0] ?? null,
+            tokensIn: 520,
+            tokensOut: 90,
+            tokensCached: 0,
+            costMicros: 4_100,
+            providerRequestId: 'gen-verdict-unsupported',
+            finishReason: 'stop',
+            output: {
+              kind: 'object',
+              value: untrustedModelObject({
+                summary: 'True positive without evidence.',
+                rationale: 'Missing signal citations.',
+                verdict: 'true_positive',
+                next_step: 'review_activity',
+                evidence: [],
+              }),
+            },
+          },
+        }),
+      });
+      let tick = 0;
+      const advancingClock = () => {
+        tick += 1;
+        return later(tick * 1_250);
+      };
+      const firstRun = await runServerInvestigationCycle({
+        db,
+        provider: unsupportedVerdict.provider,
+        now: advancingClock,
+      });
+      expect(firstRun).toMatchObject({
+        ran: true,
+        caseId: localFailCase,
+        outcome: 'failed',
+        failure: 'invalid',
+        failureCategory: 'verdict_unsupported',
+      });
+
+      // 2. Second case fails on the wire with not_json (delaying it in backoff).
+      const wireFailCase = await seedOpenCase(db, {
+        title: 'Acme Cloud wire refusal case',
+        signals: 1,
+      });
+      const wireNotJson = scriptedProvider({
+        reply: () => ({
+          ok: false,
+          refusal: { kind: 'invalid_output', reason: 'not_json' },
+          charge: { sent: true, charge: 'unknown' },
+        }),
+      });
+      const secondRun = await runServerInvestigationCycle({
+        db,
+        provider: wireNotJson.provider,
+        now: () => later(10_000),
+      });
+      expect(secondRun).toMatchObject({
+        ran: true,
+        caseId: wireFailCase,
+        outcome: 'failed',
+        failure: 'invalid',
+        failureCategory: 'wire_not_json',
+      });
+
+      // 3. Third case remains immediately ready while the two failed cases wait in backoff.
+      const readyCase = await seedOpenCase(db, {
+        title: 'Northwind Ledger waiting case',
+        signals: 1,
+      });
+
+      // Right after those two failures (within 5-min backoff):
+      // - readyCase is ready_queued (1)
+      // - localFailCase and wireFailCase are delayed_retries (2)
+      // - queued = 3 (backward-compatible sum)
+      // - manual_retry_required = 0
+      // - failure_breakdown separates verdict_unsupported (local_validation + call succeeded)
+      //   from wire_not_json (wire + call invalid_output)!
+      const statusNow = z
+        .object({
+          blocker: z.string().nullable(),
+          unavailable_reason: z.string().nullable(),
+          queued: z.int(),
+          ready_queued: z.int(),
+          delayed_retries: z.int(),
+          manual_retry_required: z.int(),
+          active_server_runs: z.int(),
+          running_server_runs: z.int(),
+          drafts_awaiting_review: z.int(),
+          failure_breakdown: z.array(
+            z.object({
+              category: z.string(),
+              stage: z.string(),
+              model_call_outcome: z.string().nullable(),
+              count: z.int(),
+            })
+          ),
+        })
+        .parse(await invoke(ctxFor(db, reviewer, later(20_000)), 'investigator.status', {}));
+
+      expect(statusNow).toMatchObject({
+        blocker: null,
+        unavailable_reason: null,
+        queued: 3,
+        ready_queued: 1,
+        delayed_retries: 2,
+        manual_retry_required: 0,
+        active_server_runs: 0,
+        running_server_runs: 0,
+        drafts_awaiting_review: 0,
+      });
+      expect(statusNow.failure_breakdown).toEqual(
+        expect.arrayContaining([
+          {
+            category: 'verdict_unsupported',
+            stage: 'local_validation',
+            model_call_outcome: 'succeeded',
+            count: 1,
+          },
+          {
+            category: 'wire_not_json',
+            stage: 'wire',
+            model_call_outcome: 'invalid_output',
+            count: 1,
+          },
+        ])
+      );
+
+      // investigator.list returns the same queue breakdown plus per-run correlation fields.
+      const listed = z
+        .object({
+          blocker: z.string().nullable(),
+          queued: z.int(),
+          ready_queued: z.int(),
+          delayed_retries: z.int(),
+          manual_retry_required: z.int(),
+          active_server_runs: z.int(),
+          drafts_awaiting_review: z.int(),
+          failure_breakdown: z.array(
+            z.object({
+              category: z.string(),
+              stage: z.string(),
+              model_call_outcome: z.string().nullable(),
+              count: z.int(),
+            })
+          ),
+          items: z.array(
+            z.object({
+              case_id: z.guid(),
+              failure_category: z.string().nullable(),
+              model_call_id: z.guid().nullable(),
+              model_call_outcome: z.string().nullable(),
+              model_latency_ms: z.int().nullable(),
+              model_cost_micros: z.int().nullable(),
+            })
+          ),
+        })
+        .parse(await invoke(ctxFor(db, reviewer, later(20_000)), 'investigator.list', {}));
+
+      expect(listed).toMatchObject({
+        blocker: null,
+        queued: 3,
+        ready_queued: 1,
+        delayed_retries: 2,
+        manual_retry_required: 0,
+        active_server_runs: 0,
+        drafts_awaiting_review: 0,
+      });
+      const localItem = listed.items.find((entry) => entry.case_id === localFailCase);
+      expect(localItem).toMatchObject({
+        failure_category: 'verdict_unsupported',
+        model_call_outcome: 'succeeded',
+        model_cost_micros: 4_100,
+      });
+      expect(localItem?.model_call_id).toBeTruthy();
+      expect(localItem?.model_latency_ms).toBeTypeOf('number');
+
+      const wireItem = listed.items.find((entry) => entry.case_id === wireFailCase);
+      expect(wireItem).toMatchObject({
+        failure_category: 'wire_not_json',
+        model_call_outcome: 'invalid_output',
+      });
+
+      // Switch off model use and verify blocker surfaces in both investigator.status and investigator.list.
+      await db`update model_settings set enabled=false`;
+      const blockedList = z
+        .object({ blocker: z.string().nullable(), ready_queued: z.int(), delayed_retries: z.int() })
+        .parse(await invoke(ctxFor(db, reviewer, later(20_000)), 'investigator.list', {}));
+      expect(blockedList).toEqual({
+        blocker: 'switched_off',
+        ready_queued: 1,
+        delayed_retries: 2,
+      });
+      expect(readyCase).toBeTruthy();
     }));
 });

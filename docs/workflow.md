@@ -1,5 +1,9 @@
 # Findings and work queues
 
+## Priorities for integrations
+
+A [read-only priority review](agents.md#review-urgent-work) combines critical and overdue work across owners in deadline order. Ticket deadlines use the policy below. A [control scorecard](controls.md) uses separate remediation rules and only counts findings covered by its mappings.
+
 ## Review a report
 
 Check the label beside the list before changing a group. **Findings** reports rows on this page. A group decision can affect matching records on other pages. Open the group, confirm the total and narrow the filters if you want a smaller set.

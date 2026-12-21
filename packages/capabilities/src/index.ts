@@ -85,6 +85,7 @@ export * from './inbox.js';
 export * from './intake.js';
 export * from './investigator.js';
 export * from './investigator-server.js';
+export * from './investigator-eval.js';
 export * from './search.js';
 export * from './timeline.js';
 export * from './services.js';

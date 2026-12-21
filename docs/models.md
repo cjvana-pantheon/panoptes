@@ -10,6 +10,10 @@ The installation can call language models across **5 supported providers** -- **
 
 This server-side path is separate from [personal workstation draft runners](./investigations.md) (`pnpm investigator --provider <openrouter|anthropic|openai|gemini|ollama|codex>`) and optional direct ChatGPT Codex sign-in. Personal workstation runners use the operator's own credentials and never read the installation credentials described here.
 
+## Investigation retries
+
+[Investigation status](investigations.md#check-server-progress) reports the effective `blocker` (`unavailable_reason`), separated ready vs delayed vs manual-retry queue counts, recent server outcomes, and a sanitized `failure_breakdown` correlated with `model_calls` by `model_call_id` (distinguishing wire refusals from local validation rejections without ever storing raw provider text). Retry guidance changes only the existing scheduled attempt. The same routing, cost limits and human review apply.
+
 ## What leaves the installation
 
 Nothing leaves until an administrator turns model use on and configures a provider (key file, encrypted UI key, or local Ollama endpoint). Neither is true after setup. When **local Ollama** is selected on loopback (`http://127.0.0.1:11434`), zero cloud egress occurs. When a cloud provider is active, the worker checks key status every 15 minutes and sends model requests only when an enabled feature (server investigations, plain-language search, or an administrator-launched [deep audit](./deep-audit.md)) asks for a call.

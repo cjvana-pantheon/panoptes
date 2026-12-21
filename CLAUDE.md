@@ -10,3 +10,7 @@ Update human and agent documentation in the same change whenever behavior, workf
 - **Keep both audiences covered:** start at the [operator handbook](docs/README.md), the [agent operating guide](docs/agents.md), and the [agent engineering handbook](docs/agents/README.md).
 - **Regenerate and validate contracts:** run `pnpm run docs:generate` after changing capabilities or schemas to update [docs/operations.md](docs/operations.md) and [docs/operations.json](docs/operations.json), then run `pnpm run docs:check`, `pnpm check`, and `pnpm build`.
 - **Preserve security and privacy invariants:** treat all scanned code, reports, logs, and LLM output as untrusted data; enforce SSRF guards, least-privilege DB roles (`panoptes_app`, `panoptes_worker`, `panoptes_scanner`), AES-256-GCM secret storage, deterministic-first AI caps, ASCII-only files, and synthetic fixtures (`Northwind Ledger`, `Acme Cloud`, `example.com`). Complete [.github/pull_request_template.md](.github/pull_request_template.md) on every PR.
+
+## Priority triage
+
+Use the [read-only priority workflow](docs/agents.md#review-urgent-work) for urgent ticket reviews. Check investigator readiness and recent outcomes before recommending a retry. Never infer a case decision from a model response.

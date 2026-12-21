@@ -37,6 +37,15 @@ import {
 import { useAction } from './workflow-ui.js';
 import { KpiStrip, StatusPill, type Tone, formatCapMicros, formatMicros } from './parity-ui.js';
 import {
+  blockerDisplay,
+  blockerSchema,
+  failureBreakdownItemSchema,
+  failureCategoryLabel,
+  failureStageLabel,
+  failureStageTone,
+  modelCallOutcomeLabel,
+} from './investigation-diagnostics.js';
+import {
   LLM_PROVIDER_META,
   PARITY_V2_CAPABILITIES,
   isCapabilityNotWired,
@@ -186,11 +195,17 @@ const investigatorStatusSchema = z.object({
   profile_held: z.boolean(),
   provider_over_cap: z.boolean(),
   ready: z.boolean(),
+  unavailable_reason: blockerSchema.default(null),
+  blocker: blockerSchema.default(null),
+  failure_breakdown: z.array(failureBreakdownItemSchema).default([]),
   router: z.enum(['auto', 'pinned']),
   models: z.array(z.string()),
   queued: z.int(),
+  ready_queued: z.int().nonnegative().optional(),
+  delayed_retries: z.int().nonnegative().default(0),
   manual_retry_required: z.int(),
   running_server_runs: z.int(),
+  active_server_runs: z.int().nonnegative().optional(),
   drafts_awaiting_review: z.int(),
 });
 
@@ -742,14 +757,12 @@ export function ModelsScreen(): ReactNode {
           },
           {
             term: 'Investigator',
-            value: invStatus?.provider_over_cap
-              ? 'Provider cap'
-              : invStatus?.ready
-                ? 'Ready'
-                : invStatus?.enabled
-                  ? 'Paused'
-                  : 'Off',
-            tone: invStatus?.provider_over_cap ? 'stop' : invStatus?.ready ? 'go' : 'neutral',
+            value: invStatus
+              ? blockerDisplay(invStatus.blocker ?? invStatus.unavailable_reason).shortLabel
+              : 'Off',
+            tone: invStatus
+              ? blockerDisplay(invStatus.blocker ?? invStatus.unavailable_reason).tone
+              : 'neutral',
           },
         ]}
       />
@@ -1110,19 +1123,49 @@ export function ModelsScreen(): ReactNode {
         <section className="parity-panel" aria-label="Server investigator status">
           <div className="parity-panel-head">
             <h2>Server investigator status</h2>
-            <StatusPill tone={invStatus.ready ? 'go' : 'neutral'} dot>
-              {invStatus.ready ? 'Ready' : 'Not dispatching'}
+            <StatusPill
+              tone={blockerDisplay(invStatus.blocker ?? invStatus.unavailable_reason).tone}
+              dot
+            >
+              {blockerDisplay(invStatus.blocker ?? invStatus.unavailable_reason).label}
             </StatusPill>
           </div>
           <div className="flex flex-wrap gap-3 font-mono text-xs text-muted">
             <span>router: {invStatus.router}</span>
-            <span>queued: {invStatus.queued}</span>
-            <span>running: {invStatus.running_server_runs}</span>
+            <span>
+              ready queued:{' '}
+              {invStatus.ready_queued ?? Math.max(0, invStatus.queued - invStatus.delayed_retries)}
+            </span>
+            <span>delayed retries: {invStatus.delayed_retries}</span>
+            <span>
+              active runs: {invStatus.active_server_runs ?? invStatus.running_server_runs}
+            </span>
             <span>drafts awaiting review: {invStatus.drafts_awaiting_review}</span>
             {invStatus.manual_retry_required > 0 ? (
               <span className="text-danger">manual retry: {invStatus.manual_retry_required}</span>
             ) : null}
           </div>
+          {invStatus.failure_breakdown.length > 0 ? (
+            <div className="flex flex-wrap gap-2 pt-2 text-xs">
+              {invStatus.failure_breakdown.map((entry) => (
+                <span
+                  key={`${entry.category}:${entry.model_call_outcome ?? 'none'}`}
+                  className="inline-flex items-center gap-2 rounded-[var(--radius-control)] border border-line bg-surface-sunken px-2.5 py-1"
+                >
+                  <StatusPill tone={failureStageTone(entry.stage)}>
+                    {failureStageLabel(entry.stage)}
+                  </StatusPill>
+                  <span>{failureCategoryLabel(entry.category)}</span>
+                  {entry.model_call_outcome ? (
+                    <span className="font-mono text-muted">
+                      {modelCallOutcomeLabel(entry.model_call_outcome)}
+                    </span>
+                  ) : null}
+                  <strong className="font-mono">{entry.count}</strong>
+                </span>
+              ))}
+            </div>
+          ) : null}
         </section>
       ) : null}
 

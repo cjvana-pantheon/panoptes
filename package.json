@@ -46,6 +46,7 @@
     "docs:check": "tsx scripts/reference.ts --check && vitest run scripts/documentation.test.ts scripts/reference.test.ts",
     "guides:print": "node scripts/print-guides.mjs",
     "investigator": "tsx scripts/investigator.ts",
+    "eval:investigator": "tsx scripts/eval-investigator.ts",
     "backup": "node scripts/backup.mjs",
     "restore": "node scripts/restore.mjs",
     "autoupdate": "node scripts/autoupdate.mjs",
