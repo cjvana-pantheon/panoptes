@@ -29,6 +29,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
+  CODE_SCAN,
   branchSchema,
   fileFinding,
   isWatchableUrl,
@@ -36,17 +37,30 @@ import {
   repositoryAsset,
   setStatus,
 } from '@panoptes/capabilities';
-import { codeAnchor, fingerprint } from '@panoptes/core';
+import {
+  type ScanCoverageStatus,
+  type ScanEngineRunOutcome,
+  type ScannerEngine,
+  codeAnchor,
+  fingerprint,
+} from '@panoptes/core';
 import type { TransactionSql } from '@panoptes/db';
 import { z } from 'zod';
 import { type AgentGuardFinding, scanAgentSupplyChainTree } from '../agent-guard/index.js';
 import { type AuthParityReport, scanAuthParity } from '../auth-parity/scan.js';
 import { closeFinding, cutText } from '../close.js';
+import {
+  type ScanEngineRunRecord,
+  formatEngineReason,
+  recordScanEngineRuns,
+} from '../engine-health.js';
 import { type GraphBuildResult, buildGraph, errorTag } from '../graph/build.js';
 import { hostnamesIn, recordDiscoveredHosts } from '../hosts/discover.js';
 import { fetchBranch } from '../inventory/git.js';
 import type { JobHandler } from '../loop.js';
 import { readPayload } from '../payload.js';
+import { isRfc4122UuidV5Context } from '../pqc/cbom.js';
+import { isStaticAnalysisRuleContent, isStaticAnalysisRulePath } from './classification.js';
 import { type AiInventory, aiStateOf } from './checks/ai.js';
 import {
   CHECKS,
@@ -61,6 +75,7 @@ import {
   type EngineExit,
   type OptionalCodeEngineName,
   type OptionalCodeEnginesConfig,
+  type OptionalEngineRunDetail,
   readReport,
   runEngine,
   runOptionalCodeEngines,
@@ -83,6 +98,12 @@ import {
   opengrepArgs,
   parseOpengrepReport,
 } from './opengrep.js';
+import {
+  type RepoImportIndex,
+  analyzePackageReachability,
+  buildRepoImportIndex,
+  extractScaTargetFromEvidence,
+} from './reachability.js';
 import {
   DEFAULT_PUBLIC_VALUES,
   GENERIC_SECRET_RULES,
@@ -153,19 +174,20 @@ export function fileableOpengrepHits<
   const countOnly = new Map<string, number>();
   let notShipped = 0;
   for (const hit of hits) {
+    if (isStaticAnalysisRulePath(hit.path)) continue;
     if (COUNT_ONLY_RULES.has(hit.rule)) {
       countOnly.set(hit.path, (countOnly.get(hit.path) ?? 0) + 1);
       continue;
     }
     const tier = pathTier(hit.path);
     const shipped = tier === undefined;
-    if (SHIPPED_ONLY_RULES.has(hit.rule) && tier?.tier === 'not_shipped') {
+    const isShippedOnly = SHIPPED_ONLY_RULES.has(hit.rule) || hit.rule.startsWith('panoptes-pqc-');
+    if (isShippedOnly && tier?.tier === 'not_shipped') {
       notShipped += 1;
       notShippedByRule[hit.rule] = (notShippedByRule[hit.rule] ?? 0) + 1;
       continue;
     }
-    const lowered =
-      tier !== undefined && (SHIPPED_ONLY_RULES.has(hit.rule) || PATH_LOWERED_RULES.has(hit.rule));
+    const lowered = tier !== undefined && (isShippedOnly || PATH_LOWERED_RULES.has(hit.rule));
     if (lowered) {
       kept.push({ ...hit, severity: 'low', note: `Severity low: ${tier.reason}.`, shipped });
     } else {
@@ -236,7 +258,7 @@ export interface Report {
   severity: 'critical' | 'high' | 'medium' | 'low' | 'info';
   anchor: string;
   location: Record<string, string | number>;
-  evidence: Record<string, string | number | boolean | null>;
+  evidence: Record<string, unknown>;
   description: string;
   remediation: string;
   /** The file and line a mark in the code is read at. */
@@ -282,11 +304,24 @@ const findingRowSchema = z.object({
   status: z.string(),
   seen_on: z.record(z.string(), z.unknown()),
   location: z.record(z.string(), z.unknown()).nullable(),
+  first_seen_at: z.date(),
+  last_seen_at: z.date(),
+  reopened_at: z.date().nullable(),
 });
 
-const COMMENT_GONE =
-  'Closed as fixed by the scanner: the last complete code scan of every branch it was seen on no ' +
-  'longer reports it.';
+function closureCommentFor(
+  engine: CodeEngineKey,
+  branchesVerified: readonly string[],
+  commits: Readonly<Record<string, string>>
+): string {
+  const verified = branchesVerified
+    .map((branch) => (commits[branch] !== undefined ? `${branch}@${commits[branch]}` : branch))
+    .join(', ');
+  return (
+    `Closed as fixed by the scanner (${engine}): clean full-coverage scans confirmed absence ` +
+    `across all watched branches (${verified}).`
+  );
+}
 const COMMENT_MARK_GONE =
   'Reopened by the scanner: the code review mark was removed or lost its reason.';
 const COMMENT_SUPPRESSION_GONE =
@@ -339,10 +374,16 @@ export function codeScan(config: ScanConfig): JobHandler {
       const scanned = await scanTree(config, { tree, home, out, ignore }, written, known, {
         signal: ctx.signal,
         heartbeat: ctx.heartbeat,
+        now,
       });
       const {
         outcomes,
         optionalOutcomes,
+        optionalDetails,
+        opengrepTiming,
+        opengrepReason,
+        gitleaksTiming,
+        gitleaksReason,
         opengrepHits,
         opengrepErrorPaths,
         secretHits,
@@ -382,17 +423,70 @@ export function codeScan(config: ScanConfig): JobHandler {
         zizmor: wholeTree && optionalOutcomes.zizmor === 'ok',
         actionlint: wholeTree && optionalOutcomes.actionlint === 'ok',
       };
-      const complete = completed.opengrep && completed.gitleaks && completed.panoptes;
+      const opengrepFiledCount = reports.filter((r) => r.namespace === 'opengrep').length;
+      const gitleaksFiledCount = reports.filter((r) => r.namespace === 'gitleaks').length;
+      const engineRuns = buildCodeEngineRunRecords({
+        jobId: job.id,
+        repoId: repo.id,
+        repoName: repo.name,
+        branch,
+        wholeTree,
+        outcomes,
+        opengrepTiming,
+        opengrepReason,
+        opengrepFiledCount,
+        opengrepErrorPathsCount: opengrepErrorPaths.size,
+        gitleaksTiming,
+        gitleaksReason,
+        gitleaksFiledCount,
+        optionalDetails,
+      });
+      const engineOutcomes: Record<string, ScanEngineRunOutcome> = Object.fromEntries(
+        engineRuns.map((entry) => [entry.engine, entry.outcome])
+      );
+      const failedEngines = engineRuns
+        .filter((entry) => entry.outcome === 'failed')
+        .map((entry) => entry.engine);
+      const partialEngines = engineRuns
+        .filter((entry) => entry.outcome === 'partial')
+        .map((entry) => entry.engine);
+      const engineFailureReasons: Record<string, string> = Object.fromEntries(
+        engineRuns
+          .filter(
+            (entry) =>
+              (entry.outcome === 'failed' || entry.outcome === 'partial') &&
+              entry.failureReason !== null
+          )
+          .map((entry) => [entry.engine, entry.failureReason as string])
+      );
+      const partialCoverage =
+        !wholeTree || !panoptesComplete || failedEngines.length > 0 || partialEngines.length > 0;
+      const coreComplete = completed.opengrep && completed.gitleaks && completed.panoptes;
+      const complete = coreComplete && failedEngines.length === 0 && partialEngines.length === 0;
+      const coverageStatus: ScanCoverageStatus =
+        complete && !partialCoverage ? 'complete' : 'degraded';
       const at = now();
       const assetKey = `repo:${repo.name}`;
       const counts = { findings_created: 0, findings_closed: 0, suppressed_by_workspace: 0 };
 
-      const stored = await ctx.db.begin(async (tx) => {
+      const txResult = await ctx.db.begin(async (tx) => {
         await tx`select pg_advisory_xact_lock(hashtextextended(${`panoptes:code.scan:${repo.id}`}::text, 0))`;
-        const live = await tx<{ branches: string[]; scan_state: Record<string, unknown> }[]>`
-          select branches, scan_state from repos where id = ${repo.id} for update`;
+        const live = await tx<
+          {
+            branches: string[];
+            sync_state: Record<string, unknown>;
+            scan_state: Record<string, unknown>;
+          }[]
+        >`
+          select branches, sync_state, scan_state from repos where id = ${repo.id} for update`;
         const current = live[0];
-        if (current === undefined || !current.branches.includes(branch)) return false;
+        if (current === undefined || !current.branches.includes(branch)) {
+          return {
+            stored: false as const,
+            recordedEngineRuns: engineRuns,
+            supersededBySync: false,
+          };
+        }
         await repositoryAsset(tx, repo.name, at);
         const workspaces = await loadRepoWorkspaces(tx, repo.name);
         const activeSuppressions = await loadActiveSuppressions(tx, at);
@@ -526,7 +620,7 @@ export function codeScan(config: ScanConfig): JobHandler {
             priorMarked.size > 0 && [...activeBranches].every((b) => priorMarked.has(b));
 
           // Never overwrite a human's false-positive decision with mark or workspace rule provenance.
-          const evidenceBase: Record<string, string | number | boolean | null> = Object.fromEntries(
+          const evidenceBase: Record<string, unknown> = Object.fromEntries(
             Object.entries(report.evidence).filter(
               ([field]) =>
                 field !== 'suppressed_by' &&
@@ -648,52 +742,107 @@ export function codeScan(config: ScanConfig): JobHandler {
         }
         await recordSuppressionHits(tx, suppressionHits, at);
 
-        // Staging's last code scan: this one when this is staging.
-        const stagingState = z
-          .object({ complete: z.boolean() })
-          .safeParse(branch === 'staging' ? { complete } : current.scan_state.staging);
-        const stagingComplete =
-          current.branches.includes('staging') &&
-          stagingState.success &&
-          stagingState.data.complete;
+        const priorScanEntry = current.scan_state[branch];
+        const priorScannedAt =
+          typeof priorScanEntry === 'object' &&
+          priorScanEntry !== null &&
+          !Array.isArray(priorScanEntry) &&
+          typeof (priorScanEntry as Record<string, unknown>).scanned_at === 'string'
+            ? Date.parse(String((priorScanEntry as Record<string, unknown>).scanned_at))
+            : Number.NaN;
+        const supersededBySync = isCommitSupersededBySync(
+          current.sync_state,
+          branch,
+          fetched.commit,
+          at
+        );
+        const isStaleBranchRun =
+          (Number.isFinite(priorScannedAt) && at.getTime() < priorScannedAt) || supersededBySync;
+        const recordedEngineRuns = supersededBySync
+          ? engineRuns.map((entry) =>
+              entry.outcome === 'ok'
+                ? {
+                    ...entry,
+                    outcome: 'partial' as const,
+                    partialCoverage: true,
+                    failureReason: 'stale_commit',
+                  }
+                : entry
+            )
+          : engineRuns;
+
+        await recordScanEngineRuns(tx, recordedEngineRuns);
 
         await settle(tx, {
+          repoId: repo.id,
+          jobId: job.id,
           assetKey,
           branch,
+          commit: fetched.commit,
           branches: current.branches,
+          syncState: current.sync_state,
+          scanState: current.scan_state,
           reported,
           completed,
           opengrepErrorPaths,
-          stagingComplete,
           at,
           counts,
         });
 
-        const state = {
-          commit: fetched.commit,
-          scanned_at: at.toISOString(),
-          complete,
-          files: written.paths.length,
-          files_skipped: filesSkipped,
-          truncated: written.truncated,
-          findings: reports.length,
-          engines: {
-            ...outcomes,
-            panoptes: wholeTree ? 'ok' : 'partial',
-            ...(config.optionalEngines === undefined ? {} : optionalOutcomes),
-          },
-        };
-        await tx`
-          update repos set scan_state = scan_state || jsonb_build_object(${branch}::text, ${tx.json(state)}::jsonb)
-          where id = ${repo.id}`;
-        // The branch's AI and MCP inventory, its names as outside text, for posture.ai.
-        const aiState = aiStateOf(ai, fetched.commit, at, wholeTree, mcpTools);
-        await tx`
-          update repos set ai_state = ai_state || jsonb_build_object(${branch}::text, ${tx.json(aiState)}::jsonb)
-          where id = ${repo.id}`;
-        return true;
+        if (!isStaleBranchRun) {
+          const state = {
+            commit: fetched.commit,
+            scanned_at: at.toISOString(),
+            complete,
+            coverage_status: coverageStatus,
+            partial_coverage: partialCoverage,
+            failed_engines: failedEngines,
+            partial_engines: partialEngines,
+            engine_outcomes: engineOutcomes,
+            engine_failure_reasons: engineFailureReasons,
+            files: written.paths.length,
+            files_skipped: filesSkipped,
+            truncated: written.truncated,
+            findings: reports.length,
+            engines: {
+              ...outcomes,
+              panoptes: wholeTree ? 'ok' : 'partial',
+              ...(config.optionalEngines === undefined ? {} : optionalOutcomes),
+            },
+          };
+          await tx`
+            update repos set scan_state = scan_state || jsonb_build_object(${branch}::text, ${tx.json(state)}::jsonb)
+            where id = ${repo.id}`;
+          // The branch's AI and MCP inventory, its names as outside text, for posture.ai.
+          const aiState = aiStateOf(ai, fetched.commit, at, wholeTree, mcpTools);
+          await tx`
+            update repos set ai_state = ai_state || jsonb_build_object(${branch}::text, ${tx.json(aiState)}::jsonb)
+            where id = ${repo.id}`;
+        }
+        return { stored: true as const, recordedEngineRuns, supersededBySync };
       });
-      if (!stored) return { skipped: 1 };
+      if (!txResult.stored) return { skipped: 1 };
+      const finalEngineOutcomes: Record<string, ScanEngineRunOutcome> = Object.fromEntries(
+        txResult.recordedEngineRuns.map((entry) => [entry.engine, entry.outcome])
+      );
+      const finalPartialEngines = txResult.recordedEngineRuns
+        .filter((entry) => entry.outcome === 'partial')
+        .map((entry) => entry.engine);
+      const finalEngineFailureReasons: Record<string, string> = Object.fromEntries(
+        txResult.recordedEngineRuns
+          .filter(
+            (entry) =>
+              (entry.outcome === 'failed' || entry.outcome === 'partial') &&
+              entry.failureReason !== null
+          )
+          .map((entry) => [entry.engine, entry.failureReason as string])
+      );
+      const finalPartialCoverage =
+        partialCoverage || txResult.supersededBySync || finalPartialEngines.length > 0;
+      const finalComplete =
+        complete && !txResult.supersededBySync && finalPartialEngines.length === 0;
+      const finalCoverageStatus: ScanCoverageStatus =
+        finalComplete && !finalPartialCoverage ? 'complete' : 'degraded';
 
       // The graph of this branch, from the same tree, and its chains. A build that fails leaves the
       // scan's findings as they were committed and says so in the result.
@@ -757,13 +906,18 @@ export function codeScan(config: ScanConfig): JobHandler {
         const key = `check_${hit.check.replaceAll('-', '_')}`;
         byCheck[key] = (byCheck[key] ?? 0) + 1;
       }
-      const enginesFailed = (['opengrep', 'gitleaks'] as const).filter(
-        (engine) => !['ok', 'partial', 'not_configured'].includes(outcomes[engine])
-      ).length;
+      const enginesFailed = failedEngines.length;
       return {
+        commit: fetched.commit,
         files: written.paths.length,
         files_skipped: filesSkipped,
-        complete: complete ? 1 : 0,
+        complete: finalComplete ? 1 : 0,
+        coverage_status: finalCoverageStatus,
+        partial_coverage: finalPartialCoverage,
+        failed_engines: failedEngines,
+        partial_engines: finalPartialEngines,
+        engine_outcomes: finalEngineOutcomes,
+        engine_failure_reasons: finalEngineFailureReasons,
         opengrep_hits: opengrepHits.length,
         gitleaks_hits: secretHits.length,
         check_hits: checkHits.length,
@@ -776,6 +930,7 @@ export function codeScan(config: ScanConfig): JobHandler {
         opengrep_not_shipped: opengrepNotShipped,
         secrets_public: secretsPublic,
         engines_failed: enginesFailed,
+        engines_partial: finalPartialEngines.length,
         suppressed_by_mark: suppressedByMark,
         marks_without_reason: marksWithoutReason,
         // By rule id; scans.list keeps only the counts above, scans.get keeps these.
@@ -802,6 +957,11 @@ export function codeScan(config: ScanConfig): JobHandler {
 export interface ScannedTree {
   outcomes: Record<'opengrep' | 'gitleaks', EngineOutcome>;
   optionalOutcomes: Record<OptionalCodeEngineName, ThirdPartyOutcome>;
+  optionalDetails: Record<OptionalCodeEngineName, OptionalEngineRunDetail>;
+  opengrepTiming: { startedAt: Date; finishedAt: Date };
+  opengrepReason: string | null;
+  gitleaksTiming: { startedAt: Date; finishedAt: Date };
+  gitleaksReason: string | null;
   opengrepHits: OpengrepHit[];
   opengrepErrorPaths: Set<string>;
   opengrepMs: number;
@@ -829,6 +989,214 @@ export interface ScannedTree {
   marksWithoutReason: number;
 }
 
+const OPTIONAL_CODE_ENGINES: readonly OptionalCodeEngineName[] = [
+  'kingfisher',
+  'trivy',
+  'osv',
+  'zizmor',
+  'actionlint',
+];
+
+function buildCodeEngineRunRecords(input: {
+  jobId: string;
+  repoId: string;
+  repoName: string;
+  branch: string;
+  wholeTree: boolean;
+  outcomes: Record<'opengrep' | 'gitleaks', EngineOutcome>;
+  opengrepTiming: { startedAt: Date; finishedAt: Date };
+  opengrepReason: string | null;
+  opengrepFiledCount: number;
+  opengrepErrorPathsCount: number;
+  gitleaksTiming: { startedAt: Date; finishedAt: Date };
+  gitleaksReason: string | null;
+  gitleaksFiledCount: number;
+  optionalDetails: Record<OptionalCodeEngineName, OptionalEngineRunDetail>;
+}): ScanEngineRunRecord[] {
+  const records: ScanEngineRunRecord[] = [];
+
+  const pushCore = (
+    engine: 'opengrep' | 'gitleaks',
+    rawOutcome: EngineOutcome,
+    timing: { startedAt: Date; finishedAt: Date },
+    rawReason: string | null,
+    findingsCount: number,
+    hasFileErrors: boolean
+  ): void => {
+    if (rawOutcome === 'not_configured') {
+      records.push({
+        jobId: input.jobId,
+        jobKind: CODE_SCAN,
+        repoId: input.repoId,
+        repoName: input.repoName,
+        branch: input.branch,
+        engine,
+        outcome: 'not_run',
+        findingsCount: 0,
+        failureReason: null,
+        partialCoverage: false,
+        startedAt: timing.startedAt,
+        finishedAt: timing.finishedAt,
+      });
+      return;
+    }
+    if (rawOutcome === 'missing' || rawOutcome === 'timed_out' || rawOutcome === 'failed') {
+      records.push({
+        jobId: input.jobId,
+        jobKind: CODE_SCAN,
+        repoId: input.repoId,
+        repoName: input.repoName,
+        branch: input.branch,
+        engine,
+        outcome: 'failed',
+        findingsCount: 0,
+        failureReason: formatEngineReason(
+          engine,
+          rawReason ?? (rawOutcome === 'missing' ? 'binary_missing' : rawOutcome),
+          `${engine}_failed`
+        ),
+        partialCoverage: false,
+        startedAt: timing.startedAt,
+        finishedAt: timing.finishedAt,
+      });
+      return;
+    }
+    const isPartial = rawOutcome === 'partial' || !input.wholeTree || hasFileErrors;
+    records.push({
+      jobId: input.jobId,
+      jobKind: CODE_SCAN,
+      repoId: input.repoId,
+      repoName: input.repoName,
+      branch: input.branch,
+      engine,
+      outcome: isPartial ? 'partial' : 'ok',
+      findingsCount,
+      failureReason: isPartial
+        ? formatEngineReason(
+            engine,
+            rawReason ?? (!input.wholeTree ? 'truncated_tree' : 'partial_coverage'),
+            `${engine}_partial`
+          )
+        : null,
+      partialCoverage: isPartial,
+      startedAt: timing.startedAt,
+      finishedAt: timing.finishedAt,
+    });
+  };
+
+  pushCore(
+    'opengrep',
+    input.outcomes.opengrep,
+    input.opengrepTiming,
+    input.opengrepReason,
+    input.opengrepFiledCount,
+    input.opengrepErrorPathsCount > 0
+  );
+  pushCore(
+    'gitleaks',
+    input.outcomes.gitleaks,
+    input.gitleaksTiming,
+    input.gitleaksReason,
+    input.gitleaksFiledCount,
+    false
+  );
+
+  for (const engine of OPTIONAL_CODE_ENGINES) {
+    const detail = input.optionalDetails[engine];
+    const scannerEngine: ScannerEngine = engine;
+    if (!detail.configured) {
+      records.push({
+        jobId: input.jobId,
+        jobKind: CODE_SCAN,
+        repoId: input.repoId,
+        repoName: input.repoName,
+        branch: input.branch,
+        engine: scannerEngine,
+        outcome: 'not_run',
+        findingsCount: 0,
+        failureReason: null,
+        partialCoverage: false,
+        startedAt: detail.startedAt,
+        finishedAt: detail.finishedAt,
+      });
+      continue;
+    }
+    if (detail.outcome === 'not_run') {
+      const binaryMissing = detail.reason === 'binary_missing';
+      records.push({
+        jobId: input.jobId,
+        jobKind: CODE_SCAN,
+        repoId: input.repoId,
+        repoName: input.repoName,
+        branch: input.branch,
+        engine: scannerEngine,
+        outcome: binaryMissing ? 'failed' : 'not_run',
+        findingsCount: 0,
+        failureReason: binaryMissing
+          ? 'binary_missing'
+          : formatEngineReason(scannerEngine, detail.reason, 'not_run'),
+        partialCoverage: false,
+        startedAt: detail.startedAt,
+        finishedAt: detail.finishedAt,
+      });
+      continue;
+    }
+    if (
+      detail.outcome === 'failed' ||
+      detail.outcome === 'timed_out' ||
+      detail.outcome === 'oversize'
+    ) {
+      records.push({
+        jobId: input.jobId,
+        jobKind: CODE_SCAN,
+        repoId: input.repoId,
+        repoName: input.repoName,
+        branch: input.branch,
+        engine: scannerEngine,
+        outcome: 'failed',
+        findingsCount: 0,
+        failureReason: formatEngineReason(
+          scannerEngine,
+          detail.reason ?? detail.outcome,
+          `${engine}_failed`
+        ),
+        partialCoverage: false,
+        startedAt: detail.startedAt,
+        finishedAt: detail.finishedAt,
+      });
+      continue;
+    }
+    const isPartial = detail.outcome === 'partial' || !input.wholeTree;
+    records.push({
+      jobId: input.jobId,
+      jobKind: CODE_SCAN,
+      repoId: input.repoId,
+      repoName: input.repoName,
+      branch: input.branch,
+      engine: scannerEngine,
+      outcome: isPartial ? 'partial' : 'ok',
+      findingsCount: detail.findingsCount,
+      failureReason: isPartial
+        ? formatEngineReason(
+            scannerEngine,
+            detail.reason ??
+              (!input.wholeTree
+                ? 'truncated_tree'
+                : detail.malformed > 0
+                  ? 'malformed_entries'
+                  : 'partial_coverage'),
+            `${engine}_partial`
+          )
+        : null,
+      partialCoverage: isPartial,
+      startedAt: detail.startedAt,
+      finishedAt: detail.finishedAt,
+    });
+  }
+
+  return records;
+}
+
 /**
  * Runs opengrep and gitleaks over a written tree and the platform's checks over its files (all of
  * them, or those `keepCheck` keeps), and builds the reports a scan files, marks in the code
@@ -839,10 +1207,12 @@ export async function scanTree(
   dirs: { tree: string; home: string; out: string; ignore: string },
   written: { paths: readonly string[] },
   known: ReadonlySet<string>,
-  ctx: { signal: AbortSignal; heartbeat: () => Promise<void> },
+  ctx: { signal: AbortSignal; heartbeat: () => Promise<void>; now?: () => Date },
   keepCheck?: (check: CheckId) => boolean
 ): Promise<ScannedTree> {
   const { tree, home, out, ignore } = dirs;
+  const clock = ctx.now ?? config.now ?? ((): Date => new Date());
+  const baseAt = clock();
   // opengrep.
   const outcomes: Record<'opengrep' | 'gitleaks', EngineOutcome> = {
     opengrep: 'not_configured',
@@ -851,7 +1221,10 @@ export async function scanTree(
   let opengrepHits: OpengrepHit[] = [];
   let opengrepErrorPaths = new Set<string>();
   let opengrepMs = 0;
+  let opengrepTiming = { startedAt: baseAt, finishedAt: baseAt };
+  let opengrepReason: string | null = null;
   if (config.opengrep !== undefined) {
+    const startedAt = clock();
     const at = performance.now();
     const report = path.join(out, 'opengrep.json');
     const exit = await runEngine({
@@ -870,10 +1243,31 @@ export async function scanTree(
         opengrepHits = parsed.hits;
         opengrepErrorPaths = parsed.errorPaths;
         outcomes.opengrep = parsed.malformed > 0 || parsed.unscopedErrors > 0 ? 'partial' : 'ok';
-      } catch {
+        if (outcomes.opengrep === 'partial') {
+          opengrepReason =
+            parsed.unscopedErrors > 0 ? 'opengrep_unscoped_errors' : 'opengrep_malformed_entries';
+        } else if (parsed.errorPaths.size > 0) {
+          opengrepReason = 'opengrep_file_errors';
+        }
+      } catch (error) {
         outcomes.opengrep = 'failed';
+        const msg = error instanceof Error ? error.message : '';
+        opengrepReason = msg.includes('size limit')
+          ? 'opengrep_report_too_large'
+          : 'opengrep_invalid_output';
       }
-    } else outcomes.opengrep = outcome;
+    } else {
+      outcomes.opengrep = outcome;
+      opengrepReason =
+        exit.kind === 'missing'
+          ? 'binary_missing'
+          : exit.kind === 'timed_out'
+            ? 'opengrep_timeout'
+            : exit.kind === 'exited'
+              ? `opengrep_exit_${exit.code}`
+              : `opengrep_${exit.kind}`;
+    }
+    opengrepTiming = { startedAt, finishedAt: clock() };
   }
   await ctx.heartbeat();
 
@@ -881,7 +1275,10 @@ export async function scanTree(
   // the working directory by default; the ignore path names that same empty directory).
   let secretHits: SecretHit[] = [];
   let gitleaksMs = 0;
+  let gitleaksTiming = { startedAt: baseAt, finishedAt: baseAt };
+  let gitleaksReason: string | null = null;
   if (config.gitleaks !== undefined) {
+    const startedAt = clock();
     const at = performance.now();
     const report = path.join(out, 'gitleaks.json');
     try {
@@ -904,14 +1301,30 @@ export async function scanTree(
           );
           secretHits = parsed.hits;
           outcomes.gitleaks = parsed.malformed > 0 ? 'partial' : 'ok';
-        } catch {
+          if (outcomes.gitleaks === 'partial') gitleaksReason = 'gitleaks_malformed_entries';
+        } catch (error) {
           outcomes.gitleaks = 'failed';
+          const msg = error instanceof Error ? error.message : '';
+          gitleaksReason = msg.includes('size limit')
+            ? 'gitleaks_report_too_large'
+            : 'gitleaks_invalid_output';
         }
-      } else outcomes.gitleaks = outcome;
+      } else {
+        outcomes.gitleaks = outcome;
+        gitleaksReason =
+          exit.kind === 'missing'
+            ? 'binary_missing'
+            : exit.kind === 'timed_out'
+              ? 'gitleaks_timeout'
+              : exit.kind === 'exited'
+                ? `gitleaks_exit_${exit.code}`
+                : `gitleaks_${exit.kind}`;
+      }
     } finally {
       // The report holds every secret in full; remove it regardless of exit or read errors.
       await rm(report, { force: true });
     }
+    gitleaksTiming = { startedAt, finishedAt: clock() };
   }
   await ctx.heartbeat();
 
@@ -972,6 +1385,15 @@ export async function scanTree(
   if (ctx.signal.aborted) throw new Error('the scan was stopped');
 
   // Optional third-party code/repo engines (Trivy, Kingfisher, OSV-Scanner, Zizmor, Actionlint).
+  const emptyOptionalDetail = (): OptionalEngineRunDetail => ({
+    configured: false,
+    outcome: 'not_run',
+    reason: 'not_configured',
+    findingsCount: 0,
+    malformed: 0,
+    startedAt: baseAt,
+    finishedAt: baseAt,
+  });
   const optionalResult =
     config.optionalEngines === undefined
       ? {
@@ -982,11 +1404,23 @@ export async function scanTree(
             zizmor: 'not_run' as const,
             actionlint: 'not_run' as const,
           },
+          details: {
+            trivy: emptyOptionalDetail(),
+            kingfisher: emptyOptionalDetail(),
+            osv: emptyOptionalDetail(),
+            zizmor: emptyOptionalDetail(),
+            actionlint: emptyOptionalDetail(),
+          },
           findings: [],
           malformed: 0,
         }
-      : await runOptionalCodeEngines(config.optionalEngines, { tree, home, out }, ctx);
+      : await runOptionalCodeEngines(
+          config.optionalEngines,
+          { tree, home, out },
+          { signal: ctx.signal, heartbeat: ctx.heartbeat, now: clock }
+        );
   const optionalOutcomes = optionalResult.outcomes;
+  const optionalDetails = optionalResult.details;
 
   // The reports to file, each engine capped at ENGINE_FINDINGS_MAX.
   const reports: Report[] = [];
@@ -997,16 +1431,35 @@ export async function scanTree(
     return seen;
   };
   // shippedOpengrep is sorted by path, so a single-file buffer avoids holding every file in RAM.
-  let cachedFile: { path: string; bytes: Buffer | null } | null = null;
-  const matchedText = async (hit: OpengrepHit): Promise<string> => {
-    if (cachedFile?.path !== hit.path) {
-      const bytes = known.has(hit.path)
-        ? await readFile(path.join(tree, hit.path)).catch(() => null)
+  let cachedFile: {
+    path: string;
+    bytes: Buffer | null;
+    text: string | null;
+    lines: string[] | null;
+    isRuleContent: boolean;
+  } | null = null;
+  const loadCachedFile = async (
+    filePath: string
+  ): Promise<{
+    bytes: Buffer | null;
+    text: string | null;
+    lines: string[] | null;
+    isRuleContent: boolean;
+  }> => {
+    if (cachedFile?.path !== filePath) {
+      const bytes = known.has(filePath)
+        ? await readFile(path.join(tree, filePath)).catch(() => null)
         : null;
-      cachedFile = { path: hit.path, bytes };
+      const text = bytes === null ? null : bytes.toString('utf8');
+      const isRuleContent = text !== null && isStaticAnalysisRuleContent(filePath, text);
+      cachedFile = { path: filePath, bytes, text, lines: null, isRuleContent };
     }
-    if (cachedFile.bytes === null) return `${hit.startLine}`;
-    return cachedFile.bytes.subarray(hit.startOffset, hit.endOffset).toString('utf8');
+    return cachedFile;
+  };
+  const matchedText = async (hit: OpengrepHit): Promise<string> => {
+    const file = await loadCachedFile(hit.path);
+    if (file.bytes === null) return `${hit.startLine}`;
+    return file.bytes.subarray(hit.startOffset, hit.endOffset).toString('utf8');
   };
   const sortedOpengrep = [...opengrepHits].sort(
     (a, b) => a.path.localeCompare(b.path) || a.startOffset - b.startOffset
@@ -1016,8 +1469,23 @@ export async function scanTree(
     notShipped: opengrepNotShipped,
     countOnly: unsafeByFile,
   } = fileableOpengrepHits(sortedOpengrep);
+  const WEAK_HASH_OPENGREP_RULES = new Set([
+    'panoptes-go-weak-hash',
+    'panoptes-java-weak-message-digest',
+  ]);
   for (const hit of shippedOpengrep.slice(0, ENGINE_FINDINGS_MAX)) {
+    const loaded = await loadCachedFile(hit.path);
+    if (loaded.isRuleContent) continue;
     const snippet = (await matchedText(hit)).replace(/\s+/g, ' ').trim();
+    if (
+      WEAK_HASH_OPENGREP_RULES.has(hit.rule) &&
+      loaded.text !== null &&
+      /sha[-_]?1/i.test(snippet) &&
+      !/md[245]/i.test(snippet)
+    ) {
+      if (loaded.lines === null) loaded.lines = loaded.text.split('\n');
+      if (isRfc4122UuidV5Context(loaded.lines, hit.startLine - 1, hit.path)) continue;
+    }
     const index = occurrence(
       ['opengrep', hit.rule, hit.path, snippet].join(String.fromCharCode(0))
     );
@@ -1058,6 +1526,7 @@ export async function scanTree(
   }
   if (shippedOpengrep.length > ENGINE_FINDINGS_MAX && outcomes.opengrep === 'ok') {
     outcomes.opengrep = 'partial';
+    opengrepReason ??= 'opengrep_findings_capped';
   }
   const sortedSecrets = [...secretHits].sort(
     (a, b) => a.path.localeCompare(b.path) || a.startLine - b.startLine
@@ -1065,6 +1534,7 @@ export async function scanTree(
   let secretsPublic = 0;
   let secretsFiled = 0;
   for (const hit of sortedSecrets) {
+    if (isStaticAnalysisRulePath(hit.path)) continue;
     const redacted = `${hit.prefix}#${hit.length}`;
     // Counted before a public value is dropped, so a secret beside one keeps its anchor.
     const index = occurrence(
@@ -1119,6 +1589,7 @@ export async function scanTree(
   }
   if (secretHits.length - secretsPublic > ENGINE_FINDINGS_MAX && outcomes.gitleaks === 'ok') {
     outcomes.gitleaks = 'partial';
+    gitleaksReason ??= 'gitleaks_findings_capped';
   }
   for (const hit of checkHits) {
     const check = CHECKS[hit.check];
@@ -1237,8 +1708,36 @@ export async function scanTree(
       });
     }
   }
+  // Build deterministic static package reachability index once per whole-tree branch scan
+  // whenever OSV / Trivy SCA findings are present. Never suppresses, lowers, or drops findings.
+  let reachabilityIndex: RepoImportIndex | null = null;
+  if (keepCheck === undefined) {
+    const hasScaFindings = optionalResult.findings
+      .slice(0, ENGINE_FINDINGS_MAX)
+      .some(
+        (hit) =>
+          hit.namespace !== 'nuclei_passive' &&
+          !isStaticAnalysisRulePath(hit.path) &&
+          extractScaTargetFromEvidence(hit.namespace, hit.evidence, hit.path) !== null
+      );
+    if (hasScaFindings) {
+      reachabilityIndex = await buildRepoImportIndex(tree, { signal: ctx.signal });
+    }
+  }
   for (const hit of optionalResult.findings.slice(0, ENGINE_FINDINGS_MAX)) {
     if (hit.namespace === 'nuclei_passive') continue;
+    if (isStaticAnalysisRulePath(hit.path)) continue;
+    const scaTarget =
+      reachabilityIndex === null
+        ? null
+        : extractScaTargetFromEvidence(hit.namespace, hit.evidence, hit.path);
+    const evidence: Record<string, unknown> =
+      reachabilityIndex !== null && scaTarget !== null
+        ? {
+            ...hit.evidence,
+            reachability: analyzePackageReachability(reachabilityIndex, scaTarget),
+          }
+        : { ...hit.evidence };
     reports.push({
       namespace: hit.namespace,
       rule_id: hit.ruleId,
@@ -1246,7 +1745,7 @@ export async function scanTree(
       severity: hit.severity,
       anchor: cutText(hit.anchor, 2_000),
       location: hit.location,
-      evidence: hit.evidence,
+      evidence,
       description: cutText(hit.description, FIELD_TEXT_MAX),
       remediation: cutText(hit.remediation, FIELD_TEXT_MAX),
       path: hit.path,
@@ -1294,6 +1793,11 @@ export async function scanTree(
   return {
     outcomes,
     optionalOutcomes,
+    optionalDetails,
+    opengrepTiming,
+    opengrepReason,
+    gitleaksTiming,
+    gitleaksReason,
     opengrepHits,
     opengrepErrorPaths,
     opengrepMs,
@@ -1318,14 +1822,18 @@ export async function scanTree(
 }
 
 interface Settle {
+  repoId: string;
+  jobId: string;
   assetKey: string;
   branch: string;
+  commit: string;
   branches: readonly string[];
+  syncState: Record<string, unknown>;
+  scanState: Record<string, unknown>;
   /** The ids of the findings this scan filed. */
   reported: ReadonlySet<string>;
   completed: Readonly<Record<Namespace, boolean>>;
   opengrepErrorPaths: ReadonlySet<string>;
-  stagingComplete: boolean;
   at: Date;
   counts: { findings_closed: number };
 }
@@ -1342,24 +1850,168 @@ const SETTLE_NAMESPACES: ReadonlySet<string> = new Set([
   'actionlint',
 ]);
 
+type CodeEngineKey =
+  'opengrep' | 'gitleaks' | 'panoptes' | 'trivy' | 'kingfisher' | 'osv' | 'zizmor' | 'actionlint';
+
+const ENGINE_BY_NAMESPACE: Readonly<Record<Namespace, CodeEngineKey>> = {
+  opengrep: 'opengrep',
+  gitleaks: 'gitleaks',
+  panoptes: 'panoptes',
+  trivy_config: 'trivy',
+  trivy_vuln: 'trivy',
+  kingfisher: 'kingfisher',
+  osv: 'osv',
+  zizmor: 'zizmor',
+  actionlint: 'actionlint',
+};
+
+const CODE_PRODUCTION_BRANCHES: ReadonlySet<string> = new Set(['main', 'master', 'production']);
+
 function namespaceOf(ruleId: string): Namespace | undefined {
   const prefix = ruleId.slice(0, ruleId.indexOf(':'));
   return SETTLE_NAMESPACES.has(prefix) ? (prefix as Namespace) : undefined;
 }
 
+function readBranchCommit(stateMap: Record<string, unknown>, branch: string): string | null {
+  const raw = stateMap[branch];
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const commit = (raw as Record<string, unknown>).commit;
+  return typeof commit === 'string' && /^[0-9a-f]{7,64}$/i.test(commit)
+    ? commit.toLowerCase()
+    : null;
+}
+
+function readBranchSyncInfo(
+  syncState: Record<string, unknown>,
+  branch: string
+): { commit: string; syncedAt: Date | null } | null {
+  const raw = syncState[branch];
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const commit = readBranchCommit(syncState, branch);
+  if (commit === null) return null;
+  const entry = raw as Record<string, unknown>;
+  const syncedRaw = typeof entry.synced_at === 'string' ? new Date(entry.synced_at) : null;
+  const syncedAt = syncedRaw !== null && !Number.isNaN(syncedRaw.getTime()) ? syncedRaw : null;
+  return { commit, syncedAt };
+}
+
+function isCommitSupersededBySync(
+  syncState: Record<string, unknown>,
+  branch: string,
+  scanCommit: string | null,
+  scanFinishedAt: Date
+): boolean {
+  if (scanCommit === null) return false;
+  const sync = readBranchSyncInfo(syncState, branch);
+  if (sync === null || sync.commit === scanCommit.toLowerCase()) return false;
+  return sync.syncedAt === null || sync.syncedAt.getTime() >= scanFinishedAt.getTime();
+}
+
+function readBranchLegacyEngineClean(
+  scanState: Record<string, unknown>,
+  branch: string,
+  engine: CodeEngineKey
+): { finishedAt: Date; commit: string | null } | null {
+  const raw = scanState[branch];
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const entry = raw as Record<string, unknown>;
+  if (entry.truncated === true) return null;
+  const engines =
+    typeof entry.engines === 'object' && entry.engines !== null && !Array.isArray(entry.engines)
+      ? (entry.engines as Record<string, unknown>)
+      : null;
+  if (engines?.[engine] !== 'ok') return null;
+  const scannedRaw = typeof entry.scanned_at === 'string' ? new Date(entry.scanned_at) : null;
+  if (scannedRaw === null || Number.isNaN(scannedRaw.getTime())) return null;
+  return { finishedAt: scannedRaw, commit: readBranchCommit(scanState, branch) };
+}
+
+function isStaleForBranch(seenOn: Record<string, unknown>, branch: string, at: Date): boolean {
+  const raw = seenOn[branch];
+  if (typeof raw !== 'string') return false;
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) && at.getTime() < parsed;
+}
+
 /**
- * After the filings: drops this branch from the seen_on of every scanner finding of a completed
- * namespace this scan did not report (and any branch no longer watched), closes as fixed what is
- * left seen on no branch, and sets awaiting promotion or open on the rest. Only findings open or
- * awaiting promotion that belong to no CI intake receipt are touched.
+ * After the filings: drops this branch from `seen_on` independently per completed engine (so clean
+ * `osv` resolves its own findings even when `trivy` fails, while `trivy` findings stay untouched),
+ * enforces strict fail-closed multi-branch verification before closing (including `triaged`
+ * findings while preserving owner & triage comments), and moves production findings cleared on
+ * staging to `awaiting_promotion`.
  */
 async function settle(tx: TransactionSql, s: Settle): Promise<void> {
+  // Load latest per-(branch, engine) execution health for this repository from `scan_engine_runs`.
+  const runRows = await tx<
+    {
+      branch: string | null;
+      engine: string;
+      outcome: string;
+      partial_coverage: boolean;
+      finished_at: Date;
+    }[]
+  >`
+    select distinct on (branch, engine) branch, engine, outcome, partial_coverage, finished_at
+    from scan_engine_runs
+    where repo_id = ${s.repoId}
+      and branch = any(${[...s.branches]}::text[])
+      and engine in ('opengrep', 'gitleaks', 'trivy', 'kingfisher', 'osv', 'zizmor', 'actionlint')
+    order by branch, engine, finished_at desc, id desc`;
+
+  const latestRunByKey = new Map<
+    string,
+    { outcome: string; partialCoverage: boolean; finishedAt: Date }
+  >();
+  for (const row of runRows) {
+    if (row.branch === null) continue;
+    latestRunByKey.set(`${row.branch}\0${row.engine}`, {
+      outcome: row.outcome,
+      partialCoverage: row.partial_coverage,
+      finishedAt: row.finished_at,
+    });
+  }
+
+  const currentBranchSuperseded = isCommitSupersededBySync(s.syncState, s.branch, s.commit, s.at);
+
+  const branchCleanRun = (
+    wb: string,
+    namespace: Namespace
+  ): { finishedAt: Date; commit: string | null } | null => {
+    const engine = ENGINE_BY_NAMESPACE[namespace];
+    if (wb === s.branch) {
+      return s.completed[namespace] && !currentBranchSuperseded
+        ? { finishedAt: s.at, commit: s.commit.toLowerCase() }
+        : null;
+    }
+    const scanCommit = readBranchCommit(s.scanState, wb);
+    if (engine === 'panoptes') {
+      const legacy = readBranchLegacyEngineClean(s.scanState, wb, 'panoptes');
+      if (legacy === null) return null;
+      if (isCommitSupersededBySync(s.syncState, wb, legacy.commit, legacy.finishedAt)) {
+        return null;
+      }
+      return legacy;
+    }
+    const recorded = latestRunByKey.get(`${wb}\0${engine}`);
+    if (recorded !== undefined) {
+      if (recorded.outcome !== 'ok' || recorded.partialCoverage) return null;
+      if (isCommitSupersededBySync(s.syncState, wb, scanCommit, recorded.finishedAt)) return null;
+      return { finishedAt: recorded.finishedAt, commit: scanCommit };
+    }
+    const fallback = readBranchLegacyEngineClean(s.scanState, wb, engine);
+    if (fallback === null) return null;
+    if (isCommitSupersededBySync(s.syncState, wb, fallback.commit, fallback.finishedAt)) {
+      return null;
+    }
+    return fallback;
+  };
+
   const rows = (
     await tx`
-      select f.id, f.rule_id, f.status, f.seen_on, f.location
+      select f.id, f.rule_id, f.status, f.seen_on, f.location, f.first_seen_at, f.last_seen_at, f.reopened_at
       from findings f join assets a on a.id = f.asset_id
       where a.key = ${s.assetKey} and f.source = 'scanner'
-        and f.status in ('open', 'awaiting_promotion')
+        and f.status in ('open', 'awaiting_promotion', 'triaged')
         and (
           f.rule_id like 'opengrep:%'
           or f.rule_id like 'gitleaks:%'
@@ -1374,9 +2026,17 @@ async function settle(tx: TransactionSql, s: Settle): Promise<void> {
         and not exists (select 1 from intake_entries e where e.finding_id = f.id)
       for no key update of f`
   ).map((row) => findingRowSchema.parse(row));
+
   for (const row of rows) {
     const namespace = namespaceOf(row.rule_id);
     if (namespace === undefined) continue;
+    const engine = ENGINE_BY_NAMESPACE[namespace];
+    const staleScan =
+      currentBranchSuperseded ||
+      s.at.getTime() < row.last_seen_at.getTime() ||
+      isStaleForBranch(row.seen_on, s.branch, s.at);
+    if (staleScan) continue;
+
     const seen = Object.keys(row.seen_on).filter((key) => s.branches.includes(key));
     let keep = seen;
     if (!s.reported.has(row.id) && s.completed[namespace]) {
@@ -1393,19 +2053,82 @@ async function settle(tx: TransactionSql, s: Settle): Promise<void> {
         where id = ${row.id}`;
     }
     if (keep.length === 0) {
-      // A finding that was seen on no branch to begin with was not filed by a scan; it is left.
+      // A finding that was never filed by a branch scan (empty seen_on and no location.branch) is left alone.
+      const hadBranchProvenance =
+        Object.keys(row.seen_on).length > 0 || typeof row.location?.branch === 'string';
+      if (!hadBranchProvenance || !s.completed[namespace]) continue;
+
+      // Fail closed: require every watched branch to have a clean full-coverage run for THIS engine
+      // at or after the finding's latest observation/reopen before closing as fixed.
+      const verificationAnchor = row.reopened_at ?? row.first_seen_at;
+      const commits: Record<string, string> = {};
+      let allBranchesClean = true;
+      for (const wb of s.branches) {
+        const clean = branchCleanRun(wb, namespace);
+        if (clean === null || clean.finishedAt.getTime() < verificationAnchor.getTime()) {
+          allBranchesClean = false;
+          break;
+        }
+        if (clean.commit !== null) commits[wb] = clean.commit;
+      }
+      const branchesVerified = [...s.branches].sort();
       if (
-        Object.keys(row.seen_on).length > 0 &&
-        (await closeFinding(tx, row.id, s.at, COMMENT_GONE))
+        allBranchesClean &&
+        (await closeFinding(
+          tx,
+          row.id,
+          s.at,
+          closureCommentFor(engine, branchesVerified, commits),
+          {
+            includeTriaged: true,
+            closureEvidence: {
+              engine,
+              branches_verified: branchesVerified,
+              commits,
+              job_id: s.jobId,
+              verified_at: s.at.toISOString(),
+              mode: 'auto_all_watched_branches',
+            },
+          }
+        ))
       ) {
         s.counts.findings_closed += 1;
       }
       continue;
     }
+    if (row.status === 'triaged') {
+      // Preserve human triage acknowledgment while the finding still exists on remaining branches.
+      continue;
+    }
+    const stagingCleanRun = s.branches.includes('staging')
+      ? branchCleanRun('staging', namespace)
+      : null;
+    const stagingWasObserved = Object.prototype.hasOwnProperty.call(row.seen_on, 'staging');
+    const stagingObservedRaw = stagingWasObserved ? row.seen_on.staging : undefined;
+    const stagingObservedAt =
+      typeof stagingObservedRaw === 'string' ? Date.parse(stagingObservedRaw) : Number.NaN;
+    // When a finding has only ever been seen on production (never on staging) and was not
+    // reopened, a clean full-coverage staging run from the same sweep proves staging is already
+    // clean regardless of whether staging or main claimed first. If it was observed on staging
+    // or reopened, require a clean staging run strictly at or after that anchor.
+    const stagingAnchor =
+      row.reopened_at !== null
+        ? row.reopened_at.getTime()
+        : stagingWasObserved
+          ? Math.max(
+              row.first_seen_at.getTime(),
+              Number.isFinite(stagingObservedAt) ? stagingObservedAt : 0
+            )
+          : null;
+    const stagingCleanForEngine =
+      stagingCleanRun !== null &&
+      (stagingAnchor === null || stagingCleanRun.finishedAt.getTime() >= stagingAnchor);
+    const hasProd = keep.some((b) => CODE_PRODUCTION_BRANCHES.has(b));
     const status =
-      keep.includes('main') &&
+      hasProd &&
       !keep.includes('staging') &&
-      (s.stagingComplete || row.status === 'awaiting_promotion')
+      s.branches.includes('staging') &&
+      (stagingCleanForEngine || row.status === 'awaiting_promotion')
         ? 'awaiting_promotion'
         : 'open';
     if (status !== row.status) {

@@ -2053,4 +2053,310 @@ describe('auth-parity route-outlier scanner', () => {
       expect(expressRoutes.find((r) => r.path === '/ci/b')?.caseInsensitiveRouting).toBe(true);
     });
   });
+
+  describe('v2 multi-framework expansion: Django, Go (chi/gin/net/http), Rust (axum/actix-web), and v2 matrix rules', () => {
+    it('extracts Django urls.py + views.py routes with @login_required, @staff_member_required, and detects missing-auth + BOLA + role downgrade', () => {
+      const report = scanAuthParityFiles([
+        {
+          path: 'backend/orders/urls.py',
+          content: [
+            'from django.urls import path',
+            'from . import views',
+            'urlpatterns = [',
+            "    path('api/orders/<int:order_id>/', views.order_detail),",
+            "    path('api/orders/<int:order_id>/cancel/', views.cancel_order),",
+            "    path('api/orders/<int:order_id>/invoice/', views.order_invoice),",
+            "    path('api/orders/create/', views.create_order),",
+            "    path('api/admin/users/', views.admin_users),",
+            "    path('api/admin/roles/', views.admin_roles),",
+            "    path('api/billing/export/', views.billing_export),",
+            ']',
+          ].join('\n'),
+        },
+        {
+          path: 'backend/orders/views.py',
+          content: [
+            'from django.contrib.auth.decorators import login_required',
+            'from django.contrib.admin.views.decorators import staff_member_required',
+            'from django.views.decorators.http import require_POST',
+            '',
+            '@login_required',
+            'def order_detail(request, order_id):',
+            '    return Order.objects.get(id=order_id, user=request.user)',
+            '',
+            '@login_required',
+            '@require_POST',
+            'def cancel_order(request, order_id):',
+            '    order = Order.objects.get(id=order_id, owner=request.user)',
+            '    order.delete()',
+            '',
+            '@login_required',
+            'def order_invoice(request, order_id):',
+            '    # Missing request.user tenant/owner scoping -> BOLA!',
+            '    return Order.objects.get(id=order_id)',
+            '',
+            '@require_POST',
+            'def create_order(request):',
+            '    # Missing @login_required on mutating POST route!',
+            '    return Order.objects.create(total=100)',
+            '',
+            '@staff_member_required',
+            'def admin_users(request):',
+            '    return User.objects.all()',
+            '',
+            '@staff_member_required',
+            'def admin_roles(request):',
+            '    return Role.objects.all()',
+            '',
+            '@login_required',
+            'def billing_export(request):',
+            '    # Privileged billing export with only @login_required in RBAC workspace!',
+            '    return Invoice.objects.all()',
+          ].join('\n'),
+        },
+      ]);
+
+      expect(report.routes.every((r) => r.framework === 'django')).toBe(true);
+      expect(
+        report.findings.some(
+          (f) =>
+            f.ruleId === 'auth-parity-sibling-outlier' &&
+            f.routePath === '/api/orders/create' &&
+            f.method === 'POST' &&
+            f.severity === 'critical'
+        )
+      ).toBe(true);
+      expect(
+        report.findings.some(
+          (f) =>
+            f.ruleId === 'auth-parity-bola-idor-outlier' &&
+            f.routePath === '/api/orders/<int:order_id>/invoice'
+        )
+      ).toBe(true);
+      expect(
+        report.findings.some(
+          (f) =>
+            f.ruleId === 'auth-parity-role-downgrade-outlier' &&
+            f.routePath === '/api/billing/export'
+        )
+      ).toBe(true);
+    });
+
+    it('extracts Go chi, gin, and net/http routes, detects mutating sibling outlier + BOLA, and skips *_test.go', () => {
+      const report = scanAuthParityFiles([
+        {
+          path: 'services/api/chi_routes.go',
+          content: [
+            'package api',
+            'import "github.com/go-chi/chi/v5"',
+            'func SetupChi(r chi.Router) {',
+            '  r.Route("/api/projects", func(r chi.Router) {',
+            '    r.Group(func(r chi.Router) {',
+            '      r.Use(RequireAuth)',
+            '      r.Get("/{id}", getProject)',
+            '      r.Patch("/{id}", updateProject)',
+            '      r.Delete("/{id}", deleteProject)',
+            '    })',
+            '    // Missing RequireAuth on mutating POST route!',
+            '    r.Post("/import", importProject)',
+            '  })',
+            '}',
+            'func getProject(w http.ResponseWriter, r *http.Request) {',
+            '  user := UserFromContext(r.Context())',
+            '  db.QueryRow("SELECT * FROM projects WHERE id = $1 AND org_id = $2", id, user.OrgID)',
+            '}',
+            'func updateProject(w http.ResponseWriter, r *http.Request) {',
+            '  user := UserFromContext(r.Context())',
+            '  db.Exec("UPDATE projects SET name=$1 WHERE id=$2 AND org_id=$3", name, id, user.OrgID)',
+            '}',
+            'func deleteProject(w http.ResponseWriter, r *http.Request) {',
+            '  // Direct DB delete without user.OrgID scoping -> BOLA!',
+            '  db.Exec("DELETE FROM projects WHERE id=$1", id)',
+            '}',
+            'func importProject(w http.ResponseWriter, r *http.Request) {',
+            '  db.Exec("INSERT INTO projects VALUES ($1)", name)',
+            '}',
+          ].join('\n'),
+        },
+        {
+          path: 'services/billing/gin_routes.go',
+          content: [
+            'package billing',
+            'import "github.com/gin-gonic/gin"',
+            'func SetupGin() {',
+            '  r := gin.Default()',
+            '  g := r.Group("/api/invoices", AuthMiddleware())',
+            '  g.GET("/:id", getInvoice)',
+            '  g.POST("/", createInvoice)',
+            '  // Unguarded mutating sibling outside group!',
+            '  r.DELETE("/api/invoices/:id", deleteInvoice)',
+            '}',
+          ].join('\n'),
+        },
+        {
+          path: 'services/net/http_routes.go',
+          content: [
+            'package netapi',
+            'import "net/http"',
+            'func Register(mux *http.ServeMux) {',
+            '  mux.Handle("GET /api/tokens", RequireAuth(listTokens))',
+            '  mux.Handle("POST /api/tokens", RequireAuth(createToken))',
+            '  mux.HandleFunc("DELETE /api/tokens/{id}", deleteToken)',
+            '}',
+          ].join('\n'),
+        },
+        // Go unit test file MUST be ignored by isTestFilePath!
+        {
+          path: 'services/api/chi_routes_test.go',
+          content: [
+            'package api',
+            'import "github.com/go-chi/chi/v5"',
+            'func TestDummy() {',
+            '  r := chi.NewRouter()',
+            '  r.Post("/api/projects/evil-test-fixture", importProject)',
+            '}',
+          ].join('\n'),
+        },
+      ]);
+
+      expect(report.routes.some((r) => r.file.endsWith('_test.go'))).toBe(false);
+      expect(report.routes.some((r) => r.framework === 'go-chi')).toBe(true);
+      expect(report.routes.some((r) => r.framework === 'go-gin')).toBe(true);
+      expect(report.routes.some((r) => r.framework === 'go-nethttp')).toBe(true);
+
+      const siblingPaths = report.findings
+        .filter((f) => f.ruleId === 'auth-parity-sibling-outlier')
+        .map((f) => f.routePath);
+      expect(siblingPaths).toContain('/api/projects/import');
+      expect(siblingPaths).toContain('/api/invoices/:id');
+      expect(siblingPaths).toContain('/api/tokens/{id}');
+
+      expect(
+        report.findings.some(
+          (f) =>
+            f.ruleId === 'auth-parity-bola-idor-outlier' &&
+            f.routePath === '/api/projects/{id}' &&
+            f.method === 'DELETE'
+        )
+      ).toBe(true);
+    });
+
+    it('extracts Rust axum and actix-web routes, catches missing-auth + role downgrade + BOLA, and ignores #[cfg(test)] modules', () => {
+      const report = scanAuthParityFiles([
+        {
+          path: 'services/rust-axum/src/main.rs',
+          content: [
+            'use axum::{Router, routing::{get, post, delete}, middleware};',
+            'async fn get_doc(user: AuthUser) {',
+            '    sqlx::query!("SELECT * FROM docs WHERE id = $1 AND org_id = $2", id, user.org_id).fetch_one(&pool).await;',
+            '}',
+            'async fn update_doc(user: AuthUser) {',
+            '    sqlx::query!("UPDATE docs SET title = $1 WHERE id = $2 AND org_id = $3", t, id, user.org_id).execute(&pool).await;',
+            '}',
+            'async fn delete_doc(user: AuthUser) {',
+            '    // Missing user.org_id scoping -> BOLA!',
+            '    sqlx::query!("DELETE FROM docs WHERE id = $1", id).execute(&pool).await;',
+            '}',
+            'async fn import_docs() {',
+            '    sqlx::query!("INSERT INTO docs VALUES ($1)", x).execute(&pool).await;',
+            '}',
+            'pub fn app() -> Router {',
+            '    let authed = Router::new()',
+            '        .route("/api/docs/:id", get(get_doc).patch(update_doc).delete(delete_doc))',
+            '        .route_layer(middleware::from_fn(require_auth));',
+            '    Router::new()',
+            '        .merge(authed)',
+            '        .route("/api/docs/import", post(import_docs))',
+            '}',
+            '#[cfg(test)]',
+            'mod tests {',
+            '    use axum::{Router, routing::post};',
+            '    fn fake_router() -> Router {',
+            '        Router::new().route("/api/docs/test-only", post(import_docs))',
+            '    }',
+            '}',
+          ].join('\n'),
+        },
+        {
+          path: 'services/rust-actix/src/admin.rs',
+          content: [
+            'use actix_web::{get, post, delete, web};',
+            '#[get("/api/admin/users")]',
+            '#[protect("ADMIN")]',
+            'async fn list_users(user: AuthUser) {}',
+            '#[post("/api/admin/users")]',
+            '#[protect("ADMIN")]',
+            'async fn create_user(user: AuthUser) {}',
+            '#[get("/api/admin/export")]',
+            'async fn export_users(user: AuthUser) {}',
+            '#[delete("/api/admin/tokens/{id}")]',
+            'async fn purge_token() {}',
+          ].join('\n'),
+        },
+      ]);
+
+      expect(report.routes.some((r) => r.path === '/api/docs/test-only')).toBe(false);
+      expect(report.routes.some((r) => r.framework === 'rust-axum')).toBe(true);
+      expect(report.routes.some((r) => r.framework === 'rust-actix')).toBe(true);
+
+      expect(
+        report.findings.some(
+          (f) =>
+            f.ruleId === 'auth-parity-sibling-outlier' &&
+            f.framework === 'rust-axum' &&
+            f.routePath === '/api/docs/import'
+        )
+      ).toBe(true);
+      expect(
+        report.findings.some(
+          (f) =>
+            f.ruleId === 'auth-parity-bola-idor-outlier' &&
+            f.framework === 'rust-axum' &&
+            f.routePath === '/api/docs/:id' &&
+            f.method === 'DELETE'
+        )
+      ).toBe(true);
+      expect(
+        report.findings.some(
+          (f) =>
+            f.ruleId === 'auth-parity-role-downgrade-outlier' &&
+            f.framework === 'rust-actix' &&
+            f.routePath === '/api/admin/export'
+        )
+      ).toBe(true);
+      expect(
+        report.findings.some(
+          (f) =>
+            f.ruleId === 'auth-parity-sibling-outlier' &&
+            f.framework === 'rust-actix' &&
+            f.routePath === '/api/admin/tokens/{id}'
+        )
+      ).toBe(true);
+    });
+
+    it('catches same-file mutating route missing auth even with a single guarded sibling, while keeping safe public/explicit routes silent', () => {
+      const report = scanAuthParityFiles([
+        {
+          path: 'src/routes/orders.ts',
+          content: [
+            "import { Hono } from 'hono';",
+            'const app = new Hono();',
+            "app.get('/api/orders', requireAuth, (c) => c.json([]));",
+            "app.post('/api/orders', (c) => c.json({ ok: true }));",
+            '// panoptes-auth: public',
+            "app.get('/api/orders/status', (c) => c.json({ ok: true }));",
+            'export default app;',
+          ].join('\n'),
+        },
+      ]);
+
+      expect(report.findings).toHaveLength(1);
+      expect(report.findings[0]).toMatchObject({
+        ruleId: 'auth-parity-sibling-outlier',
+        severity: 'critical',
+        method: 'POST',
+        routePath: '/api/orders',
+      });
+    });
+  });
 });

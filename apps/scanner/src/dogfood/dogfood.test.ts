@@ -23,6 +23,9 @@ import {
   DOGFOOD_LOCK_FILE,
   DOGFOOD_STATE_FILE,
   DogfoodValidationError,
+  PROBE_TEMPLATES,
+  PROBE_TEMPLATE_IDS,
+  PROBE_TEMPLATE_LIST,
   SURFACE_KINDS,
   addEvidence,
   addFinding,
@@ -35,7 +38,9 @@ import {
   createEngagement,
   createManualSurface,
   createScopeEntry,
+  deriveProbePlan,
   deriveReviewPlan,
+  deriveSurfaceProbeTemplates,
   detectSecretLeakLabels,
   discoverRepoSurface,
   dogfoodToPtaasPayload,
@@ -56,6 +61,7 @@ import {
   recordBulkChecksJsonl,
   recordCheckOutcome,
   recordScopeRefusal,
+  renderProbePlanMarkdown,
   saveEngagement,
   withEngagementLock,
 } from './index.js';
@@ -1397,5 +1403,169 @@ describe('dogfood security hardening regressions (scope, secrets, ReDoS, locking
     expect(res.surfaces.some((s) => s.kind === 'config-parser' && s.tags.includes('nginx'))).toBe(
       true
     );
+  });
+});
+
+describe('dogfood planner v2: deterministic defensive probe-plan templates (zero live exploitation)', () => {
+  it('generates deterministic, risk-ordered probe plans covering SSRF, OIDC, WebAuthn, JWT, BOLA, and untrusted-data framing', () => {
+    expect(PROBE_TEMPLATE_IDS).toHaveLength(6);
+    expect(PROBE_TEMPLATE_LIST).toHaveLength(6);
+
+    const engagement = createEngagement({
+      name: 'Defensive Probe Plan v2 Verification',
+      mode: 'internal-dogfood',
+      environment: 'staging',
+    });
+
+    const surfaces = [
+      createManualSurface({
+        kind: 'http',
+        identifier: 'POST /api/webhooks/test-delivery',
+        method: 'POST',
+        path: '/api/webhooks/test-delivery',
+        reach: 'internet',
+        authDeclared: true,
+        inputs: [{ name: 'callbackUrl', location: 'body' }],
+        tags: ['webhook', 'egress'],
+        description: 'Outbound webhook URL fetcher',
+      }),
+      createManualSurface({
+        kind: 'http',
+        identifier: 'GET /api/auth/oidc/callback',
+        method: 'GET',
+        path: '/api/auth/oidc/callback',
+        reach: 'internet',
+        authDeclared: false,
+        inputs: [
+          { name: 'code', location: 'query' },
+          { name: 'state', location: 'query' },
+        ],
+        tags: ['oidc', 'oauth2', 'sso'],
+        description: 'OIDC login callback handler',
+      }),
+      createManualSurface({
+        kind: 'http',
+        identifier: 'POST /api/auth/webauthn/verify',
+        method: 'POST',
+        path: '/api/auth/webauthn/verify',
+        reach: 'internet',
+        authDeclared: false,
+        tags: ['webauthn', 'passkey'],
+        description: 'WebAuthn passkey assertion verifier',
+      }),
+      {
+        ...createManualSurface({
+          kind: 'http',
+          identifier: 'POST /functions/v1/billing-sync',
+          method: 'POST',
+          path: '/functions/v1/billing-sync',
+          reach: 'internet',
+          authDeclared: false,
+          tags: ['verify-jwt-false', 'jwt'],
+          description: 'Edge function verifying bearer JWT',
+        }),
+        securitySchemes: ['bearerAuth'],
+      },
+      createManualSurface({
+        kind: 'http',
+        identifier: 'DELETE /api/orgs/:orgId/invoices/:invoiceId',
+        method: 'DELETE',
+        path: '/api/orgs/:orgId/invoices/:invoiceId',
+        reach: 'authenticated',
+        authDeclared: true,
+        hasTenantParams: true,
+        inputs: [
+          { name: 'orgId', location: 'path' },
+          { name: 'invoiceId', location: 'path' },
+        ],
+        description: 'Tenant-scoped invoice deletion endpoint',
+      }),
+      createManualSurface({
+        kind: 'ai-mcp-tool',
+        identifier: 'mcp:investigator/summarize_finding',
+        reach: 'authenticated',
+        authDeclared: true,
+        inputs: [{ name: 'untrustedSnippet', location: 'tool-param' }],
+        tags: ['mcp', 'llm', 'prompt'],
+        description: 'MCP tool framing untrusted repository code for AI summary',
+      }),
+      // Plain static health check should NOT receive specialized auth/SSRF/BOLA/framing probes
+      createManualSurface({
+        kind: 'http',
+        identifier: 'GET /healthz',
+        method: 'GET',
+        path: '/healthz',
+        reach: 'internet',
+        authDeclared: false,
+        description: 'Static liveness probe',
+      }),
+    ];
+
+    mergeSurfaces(engagement, surfaces);
+    deriveReviewPlan(engagement, '2026-12-21T00:00:00.000Z');
+
+    const planA = deriveProbePlan(engagement, '2026-12-21T00:00:00.000Z');
+    const planB = deriveProbePlan(engagement, '2026-12-21T00:00:00.000Z');
+    expect(planA).toEqual(planB);
+    expect(planA.mode).toBe('defensive-plan-only');
+    expect(planA.executesLiveExploits).toBe(false);
+
+    // Every one of the 6 specialized probe template families must be matched
+    for (const tid of PROBE_TEMPLATE_IDS) {
+      expect(planA.byTemplate[tid], `expected template ${tid} to match`).toBeGreaterThanOrEqual(1);
+      expect(PROBE_TEMPLATES[tid].steps.length).toBeGreaterThanOrEqual(4);
+    }
+
+    // Static /healthz surface must match ZERO specialized probe templates
+    const healthSurface = engagement.surfaces.find((s) => s.path === '/healthz');
+    expect(healthSurface).toBeDefined();
+    expect(deriveSurfaceProbeTemplates(healthSurface!)).toEqual([]);
+
+    // Risk-ordered descending
+    for (let i = 1; i < planA.items.length; i += 1) {
+      expect(planA.items[i - 1]!.riskScore).toBeGreaterThanOrEqual(planA.items[i]!.riskScore);
+    }
+
+    // nextCheck() includes recommendedProbeTemplates for the selected top surface
+    const top = nextCheck(engagement);
+    expect(top).not.toBeNull();
+    expect(top?.recommendedProbeTemplates.length).toBeGreaterThanOrEqual(1);
+
+    // Markdown output is strictly pure ASCII and cites every key boundary control
+    const md = renderProbePlanMarkdown(planA);
+    for (let i = 0; i < md.length; i += 1) {
+      expect(md.charCodeAt(i)).toBeLessThanOrEqual(127);
+    }
+    expect(md).toContain('defensive-plan-only');
+    expect(md).toContain('169.254.169.254');
+    expect(md).toContain('email_verified');
+    expect(md).toContain('signCount');
+    expect(md).toContain('alg');
+    expect(md).toContain('bola-cross-tenant-id');
+    expect(md).toContain('</untrusted_data>');
+  });
+
+  it('refuses raw secrets inside surface descriptions when deriving a probe plan', () => {
+    const engagement = createEngagement({
+      name: 'Secret Refusal Probe Plan',
+      mode: 'internal-dogfood',
+      environment: 'local',
+    });
+    const fakeTok = ['ghp', '1234567890abcdefABCDEF1234567890'].join('_');
+    engagement.surfaces.push({
+      id: 'surf_bad_secret',
+      kind: 'http',
+      identifier: 'POST /api/webhook',
+      source: 'manual',
+      reach: 'internet',
+      authDeclared: false,
+      inputs: [],
+      hasTenantParams: false,
+      tags: ['webhook'],
+      description: `Leaked token ${fakeTok}`,
+      discoveredAt: '2026-12-21T00:00:00.000Z',
+    });
+
+    expect(() => deriveProbePlan(engagement)).toThrow(DogfoodValidationError);
   });
 });

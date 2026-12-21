@@ -26,6 +26,7 @@ import { parse as parseToml } from 'smol-toml';
 import { z } from 'zod';
 import { closeFinding, cutText } from '../close.js';
 import { type CatalogView, runDoBlock } from '../code/checks/dynamic.js';
+import { isStaticAnalysisRulePath, isTestOrFixturePath } from '../code/classification.js';
 import { roleList } from '../code/checks/migrations.js';
 import {
   IDENT,
@@ -242,8 +243,13 @@ export function classifyIdentifier(
 function isSqlFile(filePath: string): boolean {
   const lower = filePath.toLowerCase();
   if (!lower.endsWith('.sql')) return false;
-  if (lower.includes('/tests/') || lower.includes('/test/') || lower.includes('fixture'))
+  if (
+    isTestOrFixturePath(filePath) ||
+    isStaticAnalysisRulePath(filePath) ||
+    lower.includes('fixture')
+  ) {
     return false;
+  }
   return (
     lower.includes('migrations/') || lower.startsWith('supabase/') || lower.includes('packages/db/')
   );

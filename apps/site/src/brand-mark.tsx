@@ -1,12 +1,22 @@
-// Panoptes geometric sentinel emblem and configurable instance label helpers.
+// Panoptes geometric sentinel emblem and configurable installation identity helpers.
 // Matches brand/panoptes-mark.svg (64x64 integer grid, chamfered octagon, iris, watchful #ff6b35 pupil)
 // and docs/BRAND_GUIDE.md lockup rules.
 import type { ReactNode } from 'react';
 
 export const DEFAULT_INSTANCE_NAME = 'Panoptes';
 const MAX_INSTANCE_NAME = 48;
+const MAX_HOST_LENGTH = 128;
 
 declare const __PANOPTES_INSTANCE_NAME__: string | undefined;
+
+export interface InstallationIdentityInfo {
+  readonly instanceName: string;
+  readonly customTag: string | null;
+  readonly host: string | null;
+  readonly publicOrigin: string | null;
+  readonly badgeText: string;
+  readonly summary: string;
+}
 
 /** Normalizes a candidate instance label, falling back cleanly to "Panoptes". */
 export function resolveInstanceName(metaContent?: string | null, envName?: string | null): string {
@@ -16,6 +26,36 @@ export function resolveInstanceName(metaContent?: string | null, envName?: strin
     if (cleaned.length > 0) return cleaned.slice(0, MAX_INSTANCE_NAME);
   }
   return DEFAULT_INSTANCE_NAME;
+}
+
+/** Resolves a safe host label from <meta name="panoptes-public-origin"> or window.location.host. */
+export function resolveInstallationHost(
+  metaOrigin?: string | null,
+  locationHost?: string | null
+): { publicOrigin: string | null; host: string | null } {
+  if (typeof metaOrigin === 'string' && metaOrigin.trim() !== '') {
+    const parsed = URL.parse(metaOrigin.trim());
+    if (
+      parsed &&
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      parsed.username === '' &&
+      parsed.password === '' &&
+      parsed.host
+    ) {
+      const host = parsed.host.toLowerCase().slice(0, MAX_HOST_LENGTH);
+      return { publicOrigin: `${parsed.protocol}//${host}`, host };
+    }
+  }
+  if (typeof locationHost === 'string' && locationHost.trim() !== '') {
+    const cleaned = locationHost
+      .replace(/[\r\n\t\s]+/g, '')
+      .toLowerCase()
+      .slice(0, MAX_HOST_LENGTH);
+    if (cleaned && !cleaned.includes('@') && !cleaned.includes('/') && !cleaned.includes('?')) {
+      return { publicOrigin: null, host: cleaned };
+    }
+  }
+  return { publicOrigin: null, host: null };
 }
 
 /** Reads the optional instance label from <meta name="panoptes-instance-name"> or build env. */
@@ -36,6 +76,69 @@ export function customInstanceTag(instanceName: string): string | null {
   const trimmed = instanceName.trim();
   if (!trimmed || trimmed.toLowerCase() === DEFAULT_INSTANCE_NAME.toLowerCase()) return null;
   return trimmed;
+}
+
+/** Builds normalized installation identity from meta tags, build env, and browser location. */
+export function buildInstallationIdentity(options: {
+  metaName?: string | null | undefined;
+  envName?: string | null | undefined;
+  metaOrigin?: string | null | undefined;
+  locationHost?: string | null | undefined;
+}): InstallationIdentityInfo {
+  const instanceName = resolveInstanceName(options.metaName, options.envName);
+  const customTag = customInstanceTag(instanceName);
+  const { publicOrigin, host } = resolveInstallationHost(options.metaOrigin, options.locationHost);
+  const summary = host ? `${instanceName} (${host})` : instanceName;
+  const badgeText =
+    customTag && host ? `${customTag} @ ${host}` : (customTag ?? host ?? instanceName);
+  return {
+    instanceName,
+    customTag,
+    host,
+    publicOrigin,
+    badgeText,
+    summary,
+  };
+}
+
+/** Reads the active installation identity (instance name + host) for shell headers and exports. */
+export function getInstallationIdentity(): InstallationIdentityInfo {
+  const metaName =
+    typeof document !== 'undefined'
+      ? document.head
+          ?.querySelector<HTMLMetaElement>('meta[name="panoptes-instance-name"]')
+          ?.getAttribute('content')
+      : null;
+  const metaOrigin =
+    typeof document !== 'undefined'
+      ? document.head
+          ?.querySelector<HTMLMetaElement>('meta[name="panoptes-public-origin"]')
+          ?.getAttribute('content')
+      : null;
+  const envName =
+    typeof __PANOPTES_INSTANCE_NAME__ === 'string' ? __PANOPTES_INSTANCE_NAME__ : null;
+  const locationHost = typeof window !== 'undefined' ? window.location.host : null;
+  return buildInstallationIdentity({ metaName, envName, metaOrigin, locationHost });
+}
+
+/** Persistent shell badge displaying installation name and host to prevent multi-desk mixups. */
+export function InstallationIdentityBadge({
+  identity,
+}: {
+  identity?: InstallationIdentityInfo;
+}): ReactNode {
+  const info = identity ?? getInstallationIdentity();
+  return (
+    <span
+      className="panoptes-install-badge ph-no-capture"
+      data-installation-identity="true"
+      title={`Signed-in installation: ${info.summary}`}
+      aria-label={`Installation ${info.summary}`}
+    >
+      <span className="panoptes-install-dot" aria-hidden="true" />
+      <span className="panoptes-install-text">{info.badgeText}</span>
+    </span>
+  );
 }
 
 /**

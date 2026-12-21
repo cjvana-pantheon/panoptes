@@ -36,7 +36,16 @@ import { IdentityButton } from '../behaviour.js';
 import { SEVERITIES, label } from '../enums.js';
 import { formatTime, formatWindow, prettyJson, shortId } from '../format.js';
 import { z } from 'zod';
-import { StatusPill } from './parity-ui.js';
+import { StatusPill, formatMicros } from './parity-ui.js';
+import {
+  blockerDisplay,
+  blockerSchema,
+  failureCategoryLabel,
+  failureCategorySchema,
+  formatLatencyMs,
+  modelCallOutcomeLabel,
+  modelCallOutcomeSchema,
+} from './investigation-diagnostics.js';
 import { outside } from './workflow-ui.js';
 import { accountName, ageOf, identitiesOfKeys, identityOfActor } from '../identity.js';
 import {
@@ -533,9 +542,15 @@ const invStatusSchema = z.object({
   profile_held: z.boolean(),
   provider_over_cap: z.boolean(),
   ready: z.boolean(),
+  blocker: blockerSchema.default(null),
+  unavailable_reason: blockerSchema.default(null),
   router: z.enum(['auto', 'pinned']),
   queued: z.int(),
+  ready_queued: z.int().nonnegative().optional(),
+  delayed_retries: z.int().nonnegative().default(0),
+  manual_retry_required: z.int().nonnegative().default(0),
   running_server_runs: z.int(),
+  active_server_runs: z.int().nonnegative().optional(),
   drafts_awaiting_review: z.int(),
 });
 
@@ -546,8 +561,13 @@ const caseDraftListSchema = z.object({
       case_id: z.guid(),
       runner_kind: z.enum(['codex', 'model_provider']).default('codex'),
       model_call_id: z.guid().nullable().default(null),
+      model_call_outcome: modelCallOutcomeSchema.default(null),
+      model_latency_ms: z.int().nonnegative().nullable().default(null),
+      model_cost_micros: z.int().nonnegative().nullable().default(null),
       started_at: z.string(),
       outcome: z.string(),
+      failure_category: failureCategorySchema.default(null),
+      lease_expired: z.boolean().default(false),
       brief: z.object({ summary: outside, verdict: z.string() }).nullable(),
     })
   ),
@@ -580,18 +600,28 @@ function CaseInvestigatorMeta({
 
   if (!state.data || (!state.data.status && state.data.runs.length === 0)) return null;
   const { status, runs } = state.data;
+  const activeBlocker = status ? (status.blocker ?? status.unavailable_reason) : null;
+  const statusDisplay = status ? blockerDisplay(activeBlocker) : null;
+  const readyCount = status
+    ? (status.ready_queued ?? Math.max(0, status.queued - status.delayed_retries))
+    : 0;
+  const activeCount = status ? (status.active_server_runs ?? status.running_server_runs) : 0;
 
   return (
     <div className="flex flex-col gap-2 rounded-[var(--radius-control)] border border-line bg-surface p-3 text-xs">
-      {status ? (
+      {status && statusDisplay ? (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <StatusPill tone={status.ready ? 'go' : 'neutral'} dot>
-              Server investigator: {status.ready ? 'Ready' : status.enabled ? 'Paused' : 'Off'}
+            <StatusPill tone={statusDisplay.tone} dot>
+              Server investigator: {statusDisplay.shortLabel}
             </StatusPill>
             <span className="font-mono text-muted">
-              router {status.router} &middot; {status.queued} queued &middot;{' '}
-              {status.running_server_runs} running
+              router {status.router} &middot; {readyCount} ready
+              {status.delayed_retries > 0 ? <> &middot; {status.delayed_retries} delayed</> : null}
+              {status.manual_retry_required > 0 ? (
+                <> &middot; {status.manual_retry_required} need retry</>
+              ) : null}{' '}
+              &middot; {activeCount} running
             </span>
           </div>
           <Link to="/models" className="text-accent hover:underline">
@@ -601,25 +631,43 @@ function CaseInvestigatorMeta({
       ) : null}
       {runs.length > 0 ? (
         <ul className="ph-no-capture divide-y divide-line">
-          {runs.map((run) => (
-            <li key={run.id} className="flex flex-col gap-1 py-2 first:pt-1 last:pb-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <StatusPill tone={run.runner_kind === 'model_provider' ? 'go' : 'neutral'}>
-                  {run.runner_kind === 'model_provider' ? 'Server AI' : 'Local runner'}
-                </StatusPill>
-                <span className="text-muted">{label(run.outcome)}</span>
-                {run.model_call_id ? (
-                  <span className="font-mono text-muted">call {shortId(run.model_call_id)}</span>
+          {runs.map((run) => {
+            const latency = formatLatencyMs(run.model_latency_ms);
+            const callMeta = [
+              run.model_call_id ? 'call ' + shortId(run.model_call_id) : null,
+              run.model_call_outcome ? modelCallOutcomeLabel(run.model_call_outcome) : null,
+              latency,
+              run.model_cost_micros !== null ? formatMicros(run.model_cost_micros) : null,
+            ].filter(Boolean);
+            const showCategory =
+              run.failure_category !== null &&
+              (run.outcome === 'failed' ||
+                (run.lease_expired && run.failure_category === 'lease_expired'));
+            return (
+              <li key={run.id} className="flex flex-col gap-1 py-2 first:pt-1 last:pb-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <StatusPill tone={run.runner_kind === 'model_provider' ? 'go' : 'neutral'}>
+                    {run.runner_kind === 'model_provider' ? 'Server AI' : 'Local runner'}
+                  </StatusPill>
+                  <span className="text-muted">{label(run.outcome)}</span>
+                  {showCategory && run.failure_category ? (
+                    <StatusPill tone={run.outcome === 'failed' ? 'stop' : 'warn'}>
+                      {failureCategoryLabel(run.failure_category)}
+                    </StatusPill>
+                  ) : null}
+                  {callMeta.length > 0 ? (
+                    <span className="font-mono text-muted">{callMeta.join(' \u00b7 ')}</span>
+                  ) : null}
+                  <span className="text-muted">{formatTime(run.started_at)}</span>
+                </div>
+                {run.brief ? (
+                  <p className="text-ink">
+                    <Text value={run.brief.summary} />
+                  </p>
                 ) : null}
-                <span className="text-muted">{formatTime(run.started_at)}</span>
-              </div>
-              {run.brief ? (
-                <p className="text-ink">
-                  <Text value={run.brief.summary} />
-                </p>
-              ) : null}
-            </li>
-          ))}
+              </li>
+            );
+          })}
         </ul>
       ) : null}
     </div>

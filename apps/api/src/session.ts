@@ -207,7 +207,9 @@ export async function signInWithAccess(
 }
 
 // Upsert or resolve an active Panoptes account from a verified OIDC ID token and issue
-// a standard local session cookie. Suspended accounts are always refused.
+// a standard local session cookie. Suspended accounts are always refused, and when
+// autoProvision is false (existing_accounts trust mode), unknown emails are refused
+// without creating an account.
 export async function signInWithOidc(
   db: Sql,
   now: () => Date,
@@ -286,6 +288,7 @@ export async function signInWithOidc(
         account = profile.parse(existing);
       }
     } else {
+      if (identity.autoProvision === false) return null;
       const initialRole: AccountRole = identity.role ?? 'member';
       const [created] = await tx`insert into accounts(email,display_name,role,created_at)
         values(${identity.email.toLowerCase()},${identity.displayName},${initialRole},${time})

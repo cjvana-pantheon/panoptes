@@ -267,6 +267,8 @@ export function handlersFor(
         checkoutMaxBytes: settings.checkoutMaxBytes,
         queueIntelMatch: settings.engines.intel,
         queueCodeScan: settings.engines.code,
+        queuePqcScan: settings.engines.pqc,
+        queueSbomGenerate: settings.engines.syft,
         queueCiemScan: settings.engines.ciem,
         queueDspmScan: settings.engines.dspm,
       })

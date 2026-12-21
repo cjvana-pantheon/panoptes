@@ -172,6 +172,7 @@ Container components become container image assets. Other components become pack
 - **CSV (`csv`):** Header-row CSV audit exports (`rule`/`title`, `severity`, `path`/`target`, optional `line`/`fingerprint`) with formula-injection neutralization.
 - **Markdown (`markdown`):** Structured Markdown pentest/audit finding tables normalized into issues.
 - **Defensive dogfooding PTaaS bundle (`panoptes-ptaas-dogfood-v1`):** Produced by `panoptes dogfood export --ptaas <file>` (`dogfood-ptaas.json`; see [defensive security dogfooding](security-dogfooding.md)), containing pre-shaped `engagement_create` metadata and a `report_import_template` embedding the redacted SARIF 2.1.0 report for `ptaas.engagement_create` and `ptaas.report_import`.
+- **Inbound OpenVEX v0.2.0 and CycloneDX 1.4-1.6 VEX statements (`vex.import`):** Import vendor exploitability statements directly on **CI reports** (`/intake`) or offline-first via `panoptes vex import <file.json>` ([Operator CLI](cli.md), max 2 MiB and 500 statements, mandatory justification or impact statement for `not_affected`). Imported statements correlate with matching findings via `vex.list` and `vex.for_finding` as advisory provenance only and never auto-close findings; only a signed-in administrator can revoke a statement (`vex.revoke`).
 
 ## Preview in a disposable job
 

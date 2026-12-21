@@ -8,8 +8,13 @@ import {
 import { z } from 'zod';
 import { auditText } from './audit.js';
 import { defineCapability, type HandlerCtx, storedTextSchema } from './define.js';
-import { servicesList, servicesOwners, servicesWorkspaces } from './services-catalog.js';
-export { servicesList, servicesOwners, servicesWorkspaces };
+import {
+  servicesList,
+  servicesMappingPreview,
+  servicesOwners,
+  servicesWorkspaces,
+} from './services-catalog.js';
+export { servicesList, servicesMappingPreview, servicesOwners, servicesWorkspaces };
 
 const manual = { scope: 'admin', accountOnly: true, mcp: false, write: true } as const;
 const scope = reportInput.pick({ repository: true, workspace: true });
@@ -177,6 +182,7 @@ export const servicesMembership = defineCapability({
 export const servicesCapabilities = [
   servicesList,
   servicesWorkspaces,
+  servicesMappingPreview,
   servicesOwners,
   servicesRegister,
   servicesEdit,

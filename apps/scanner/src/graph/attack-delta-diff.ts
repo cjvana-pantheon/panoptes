@@ -11,6 +11,7 @@
  *   8. Application route auth middleware diffs (per-hunk, strengthening-aware)
  */
 
+import { isStaticAnalysisRulePath, isTestOrFixturePath } from '../code/classification.js';
 import type {
   AttackEdgeKind,
   AttackEdgeRemoval,
@@ -1078,6 +1079,69 @@ function extractJsonStatements(
   }));
 }
 
+const TF_HIGH_RISK_PORTS: ReadonlyMap<number, { kind: 'datastore' | 'host'; label: string }> =
+  new Map([
+    [22, { kind: 'host', label: 'SSH (22)' }],
+    [23, { kind: 'host', label: 'Telnet (23)' }],
+    [3389, { kind: 'host', label: 'RDP (3389)' }],
+    [5432, { kind: 'datastore', label: 'PostgreSQL (5432)' }],
+    [3306, { kind: 'datastore', label: 'MySQL (3306)' }],
+    [1433, { kind: 'datastore', label: 'MSSQL (1433)' }],
+    [6379, { kind: 'datastore', label: 'Redis (6379)' }],
+    [27017, { kind: 'datastore', label: 'MongoDB (27017)' }],
+    [9200, { kind: 'datastore', label: 'Elasticsearch (9200)' }],
+    [2379, { kind: 'datastore', label: 'etcd (2379)' }],
+    [6443, { kind: 'host', label: 'Kubernetes API (6443)' }],
+    [5984, { kind: 'datastore', label: 'CouchDB (5984)' }],
+    [11211, { kind: 'datastore', label: 'Memcached (11211)' }],
+  ]);
+
+function extractTerraformIngressPortContext(
+  lines: readonly NumberedLine[],
+  hitLine: number,
+  enclosingRes: TfBlockMeta | undefined
+): { fromPort?: number; toPort?: number; protocol?: string; allPorts: boolean } {
+  // Inspect enclosing ingress block lines around `hitLine` (prefer nearest 25 lines within resource)
+  const sourceLines = enclosingRes
+    ? enclosingRes.lines.filter((l) => Math.abs(l.line - hitLine) <= 20)
+    : lines.filter((l) => Math.abs(l.line - hitLine) <= 15);
+  const text = lineText(sourceLines);
+  const fromMatch = /\bfrom_port\s*=\s*(-?\d+)/i.exec(text);
+  const toMatch = /\bto_port\s*=\s*(-?\d+)/i.exec(text);
+  const gcpPortsMatch = /\bports\s*=\s*\[\s*["'](\d+)(?:-(\d+))?["']/i.exec(text);
+  const azurePortMatch = /\bdestination_port_range\s*=\s*["'](\*|\d+)(?:-(\d+))?["']/i.exec(text);
+  const protoMatch = /\b(?:ip_)?protocol\s*=\s*["']([^"']+)["']/i.exec(text);
+
+  let fromPort: number | undefined;
+  let toPort: number | undefined;
+  if (fromMatch?.[1] !== undefined) fromPort = Number.parseInt(fromMatch[1], 10);
+  if (toMatch?.[1] !== undefined) toPort = Number.parseInt(toMatch[1], 10);
+  if (fromPort === undefined && gcpPortsMatch?.[1] !== undefined) {
+    fromPort = Number.parseInt(gcpPortsMatch[1], 10);
+    toPort = gcpPortsMatch[2] !== undefined ? Number.parseInt(gcpPortsMatch[2], 10) : fromPort;
+  }
+  if (fromPort === undefined && azurePortMatch?.[1] !== undefined) {
+    if (azurePortMatch[1] === '*') {
+      fromPort = 0;
+      toPort = 65535;
+    } else {
+      fromPort = Number.parseInt(azurePortMatch[1], 10);
+      toPort = azurePortMatch[2] !== undefined ? Number.parseInt(azurePortMatch[2], 10) : fromPort;
+    }
+  }
+  const protocol = protoMatch?.[1];
+  const allPorts =
+    protocol === '-1' ||
+    protocol?.toLowerCase() === 'all' ||
+    (fromPort === 0 && (toPort === 0 || toPort === 65535));
+  return {
+    ...(fromPort === undefined ? {} : { fromPort }),
+    ...(toPort === undefined ? {} : { toPort }),
+    ...(protocol === undefined ? {} : { protocol }),
+    allPorts,
+  };
+}
+
 function parseTerraformChange(change: ParsedFileChange, builder: PatchBuilder): void {
   if (change.status === 'deleted') return;
 
@@ -1154,11 +1218,32 @@ function parseTerraformChange(change: ParsedFileChange, builder: PatchBuilder): 
     const src: SourceLocation = { path: change.path, line: publicCidrLine };
     const internetId = builder.ensureInternet(src);
     const svcId = `service:tf:${slug(sgName)}`;
+    const portCtx = extractTerraformIngressPortContext(
+      cleanPost,
+      publicCidrLine,
+      lineResource.get(publicCidrLine)
+    );
+    const primaryPort = portCtx.fromPort;
+    const isNonWebPort =
+      portCtx.allPorts || (primaryPort !== undefined && primaryPort !== 80 && primaryPort !== 443);
+    const highRiskPortInfo =
+      primaryPort !== undefined ? TF_HIGH_RISK_PORTS.get(primaryPort) : undefined;
+    const portLabel = portCtx.allPorts
+      ? 'all ports (protocol=-1 / 0-65535)'
+      : primaryPort !== undefined
+        ? `port ${primaryPort}`
+        : 'unspecified port';
+
     builder.addNode({
       id: svcId,
       kind: 'service',
       label: `Terraform ${sgName}`,
-      attrs: { internetExposed: true, authRequired: false },
+      attrs: {
+        internetExposed: true,
+        authRequired: false,
+        ...(isNonWebPort && primaryPort !== undefined ? { exposedSensitivePort: primaryPort } : {}),
+        ...(portCtx.allPorts ? { exposedSensitivePort: 0 } : {}),
+      },
       source: src,
     });
     builder.addEdge({
@@ -1167,14 +1252,59 @@ function parseTerraformChange(change: ParsedFileChange, builder: PatchBuilder): 
       to: svcId,
       kind: 'network_allows',
       barrier: 'unauthenticated',
-      attrs: { note: 'Public CIDR ingress (0.0.0.0/0 or ::/0)' },
+      attrs: {
+        note: `Public CIDR ingress (0.0.0.0/0 or ::/0) on ${portLabel}`,
+        ...(primaryPort !== undefined ? { port: primaryPort } : {}),
+        ...(portCtx.protocol !== undefined ? { protocol: portCtx.protocol } : {}),
+      },
       source: src,
     });
+
+    // When 0.0.0.0/0 exposes a non-80/443 management, database, or all-ports boundary,
+    // materialize the exposed backend target so pre-merge delta scores the full attack path!
+    if (portCtx.allPorts || highRiskPortInfo !== undefined || isNonWebPort) {
+      const targetKind = highRiskPortInfo?.kind ?? (portCtx.allPorts ? 'host' : 'datastore');
+      const targetPortSlug = portCtx.allPorts ? 'all-ports' : `port-${primaryPort ?? 'custom'}`;
+      const targetId = `${targetKind}:tf:${slug(sgName)}-${targetPortSlug}`;
+      const targetLabel =
+        highRiskPortInfo !== undefined
+          ? `${sgName} ${highRiskPortInfo.label}`
+          : portCtx.allPorts
+            ? `${sgName} All Ports`
+            : `${sgName} Port ${primaryPort}`;
+      builder.addNode({
+        id: targetId,
+        kind: targetKind,
+        label: targetLabel,
+        attrs: {
+          internetExposed: true,
+          publicAccess: true,
+          authRequired: false,
+          sensitivity: highRiskPortInfo !== undefined || portCtx.allPorts ? 'critical' : 'high',
+          ...(primaryPort !== undefined ? { exposedSensitivePort: primaryPort } : {}),
+        },
+        source: src,
+      });
+      builder.addEdge({
+        id: `edge:tf-ingress-target:${slug(sgName)}:${targetPortSlug}`,
+        from: svcId,
+        to: targetId,
+        kind: targetKind === 'host' ? 'can_exec' : 'network_allows',
+        barrier: 'unauthenticated',
+        attrs: {
+          note: `Non-HTTP/HTTPS public ingress on ${portLabel}`,
+          ...(primaryPort !== undefined ? { port: primaryPort } : {}),
+          ...(portCtx.protocol !== undefined ? { protocol: portCtx.protocol } : {}),
+        },
+        source: src,
+      });
+    }
+
     builder.record(
       'terraform',
       change.path,
       publicCidrLine,
-      `Public ingress CIDR added for ${sgName}`
+      `Public ingress CIDR added for ${sgName} (${portLabel})`
     );
   } else {
     const removedCidrLine = findFirstMatchLine(cleanRemoved, /["'](?:0\.0\.0\.0\/0|::\/0)["']/);
@@ -1207,10 +1337,10 @@ function parseTerraformChange(change: ParsedFileChange, builder: PatchBuilder): 
     }
   }
 
-  // (b) Public S3 / GCS storage bucket
+  // (b) Public S3 / GCS / Azure storage bucket
   const publicBucketLine = findFirstMatchLine(
     cleanAdded,
-    /acl\s*=\s*"public-read(?:-write)?"|block_public_acls\s*=\s*false|block_public_policy\s*=\s*false|restrict_public_buckets\s*=\s*false|allUsers|allAuthenticatedUsers/i
+    /acl\s*=\s*"public-read(?:-write)?"|block_public_acls\s*=\s*false|block_public_policy\s*=\s*false|restrict_public_buckets\s*=\s*false|allUsers|allAuthenticatedUsers|allow_nested_items_to_be_public\s*=\s*true|container_access_type\s*=\s*"(?:blob|container)"/i
   );
   if (publicBucketLine !== null) {
     const src: SourceLocation = { path: change.path, line: publicBucketLine };
@@ -1333,6 +1463,7 @@ function parseTerraformChange(change: ParsedFileChange, builder: PatchBuilder): 
   // policies with `identifiers = ["*"]`) never trigger wildcard trust/action FPs.
   let hasWildcardPrincipal = false;
   let hasWildcardAction = false;
+  let hasWildcardResource = false;
   let iamLine: number | null = null;
   let iamRoleRes: string | null = null;
 
@@ -1365,9 +1496,11 @@ function parseTerraformChange(change: ParsedFileChange, builder: PatchBuilder): 
       (/actions\s*=\s*\[\s*"\*"\s*\]/.test(stmtAddedText) ||
         /\bstatement\s*\{/.test(stmtAddedText) ||
         /\beffect\s*=\s*"allow"/i.test(stmtAddedText));
+    const stmtWr = /resources\s*=\s*\[\s*"\*"\s*\]/.test(stmtText);
     if (stmtWp || stmtWa) {
       if (stmtWp) hasWildcardPrincipal = true;
       if (stmtWa) hasWildcardAction = true;
+      if (stmtWr) hasWildcardResource = true;
       const hitLine =
         findFirstMatchLine(
           stmtAdded,
@@ -1399,9 +1532,11 @@ function parseTerraformChange(change: ParsedFileChange, builder: PatchBuilder): 
         stmt.text
       );
     const stmtWa = /(?:"Action"|\bAction)\s*[:=]\s*(?:"\*"|\[\s*"\*")/i.test(stmt.text);
+    const stmtWr = /(?:"Resource"|\bResource)\s*[:=]\s*(?:"\*"|\[\s*"\*")/i.test(stmt.text);
     if (stmtWp || stmtWa) {
       if (stmtWp) hasWildcardPrincipal = true;
       if (stmtWa) hasWildcardAction = true;
+      if (stmtWr) hasWildcardResource = true;
       const hitLine =
         findFirstMatchLine(
           stmtAdded,
@@ -1467,8 +1602,14 @@ function parseTerraformChange(change: ParsedFileChange, builder: PatchBuilder): 
       kind: 'role',
       label: `IAM ${roleRes}`,
       attrs: {
-        privilegeLevel: hasWildcardAction ? 'admin' : 'elevated',
+        privilegeLevel:
+          hasWildcardAction && hasWildcardResource
+            ? 'root'
+            : hasWildcardAction
+              ? 'admin'
+              : 'elevated',
         wildcardActions: hasWildcardAction,
+        wildcardResource: hasWildcardResource,
         wildcardPrincipal: hasWildcardPrincipal,
         mfaRequired: /MultiFactorAuthPresent/i.test(full),
       },
@@ -1560,11 +1701,96 @@ function extractK8sMetadataName(docText: string, fallback: string): string {
 }
 
 function parseKubernetesChange(change: ParsedFileChange, builder: PatchBuilder): void {
-  if (change.status === 'deleted') return;
-
   const cleanPost = stripHashComments(change.postImageLines);
   const cleanAdded = stripHashComments(change.added);
   const cleanRemoved = stripHashComments(change.removed);
+
+  // (0) Removed or weakened Kubernetes NetworkPolicy (removes lateral/ingress network segmentation!)
+  const removedTextAll = lineText(cleanRemoved);
+  const addedTextAll = lineText(cleanAdded);
+  const postTextAll = lineText(cleanPost);
+  const deletedNetworkPolicy =
+    /\bkind:\s*NetworkPolicy\b/.test(removedTextAll) &&
+    !/\bkind:\s*NetworkPolicy\b/.test(postTextAll);
+  const weakenedNetworkPolicy =
+    /\bkind:\s*NetworkPolicy\b/.test(postTextAll) &&
+    (/(?:ingress|egress):\s*\[\s*\{\s*\}\s*\]|^\s*-\s*\{\s*\}\s*$/m.test(addedTextAll) ||
+      /\bcidr:\s*["']?(?:0\.0\.0\.0\/0|::\/0)["']?/.test(addedTextAll));
+
+  if (deletedNetworkPolicy || weakenedNetworkPolicy) {
+    const refLines = deletedNetworkPolicy ? cleanRemoved : cleanAdded;
+    const npLine =
+      findFirstMatchLine(
+        refLines,
+        /\bkind:\s*NetworkPolicy\b|(?:ingress|egress):\s*\[\s*\{\s*\}\s*\]|0\.0\.0\.0\/0|::\/0/
+      ) ??
+      refLines[0]?.line ??
+      1;
+    const refText = deletedNetworkPolicy ? removedTextAll : postTextAll;
+    const npName = extractK8sMetadataName(refText, stemOf(change.path));
+    const npSlug = slug(npName);
+    const appLabelMatch = /\b(?:app|app\.kubernetes\.io\/name):\s*["']?([a-zA-Z0-9._-]+)["']?/.exec(
+      refText
+    );
+    const targetSvcName = appLabelMatch?.[1] ?? npName;
+    const targetSlug = slug(targetSvcName);
+    const src: SourceLocation = { path: change.path, line: npLine };
+    const internetId = builder.ensureInternet(src);
+    const svcId = `service:k8s:${targetSlug}`;
+    const clusterSecretId = `secret:k8s:${targetSlug}-pod-lateral`;
+
+    builder.addNode({
+      id: svcId,
+      kind: 'service',
+      label: `K8s workload ${targetSvcName}`,
+      attrs: {
+        internetExposed: true,
+        authRequired: false,
+        egressRestricted: false,
+        networkPolicyRemoved: true,
+      },
+      source: src,
+    });
+    builder.addNode({
+      id: clusterSecretId,
+      kind: 'secret',
+      label: `Unsegmented pod data (${targetSvcName})`,
+      attrs: { sensitivity: inferSensitivity(targetSvcName, 'high') },
+      source: src,
+    });
+    builder.addEdge({
+      id: `edge:k8s-netpol-removed:${npSlug}`,
+      from: internetId,
+      to: svcId,
+      kind: 'network_allows',
+      barrier: 'unauthenticated',
+      attrs: {
+        note: deletedNetworkPolicy
+          ? `Kubernetes NetworkPolicy '${npName}' deleted`
+          : `Kubernetes NetworkPolicy '${npName}' weakened to allow-all`,
+      },
+      source: src,
+    });
+    builder.addEdge({
+      id: `edge:k8s-netpol-lateral:${npSlug}`,
+      from: svcId,
+      to: clusterSecretId,
+      kind: 'reads_secret',
+      barrier: 'unauthenticated',
+      source: src,
+    });
+    builder.record(
+      'kubernetes',
+      change.path,
+      npLine,
+      deletedNetworkPolicy
+        ? `Kubernetes NetworkPolicy '${npName}' removed for ${targetSvcName}`
+        : `Kubernetes NetworkPolicy '${npName}' weakened to allow-all for ${targetSvcName}`
+    );
+  }
+
+  if (change.status === 'deleted') return;
+
   const docs = splitYamlDocuments(cleanPost.length > 0 ? cleanPost : cleanAdded);
 
   for (const doc of docs) {
@@ -2129,6 +2355,51 @@ function parseGitHubActionsChange(change: ParsedFileChange, builder: PatchBuilde
     cleanAdded,
     /\bid-token:\s*write\b|configure-aws-credentials|google-github-actions\/auth|azure\/login/
   );
+  const postText = lineText(cleanPost);
+  const addedText = lineText(cleanAdded);
+
+  // Detect `pull_request_target` / untrusted trigger + checkout of untrusted PR head ref ("pwn request")
+  const headCheckoutLine =
+    hasUntrustedTrigger &&
+    /actions\/checkout/i.test(postText) &&
+    /ref:\s*["']?\$\{\{\s*github\.(?:event\.pull_request\.head\.(?:sha|ref)|head_ref)\s*\}\}["']?/i.test(
+      postText
+    ) &&
+    (addedTrigger !== null ||
+      /actions\/checkout|github\.(?:event\.pull_request\.head\.(?:sha|ref)|head_ref)/i.test(
+        addedText
+      ))
+      ? (findFirstMatchLine(
+          cleanAdded,
+          /github\.(?:event\.pull_request\.head\.(?:sha|ref)|head_ref)|actions\/checkout/i
+        ) ??
+        addedTrigger?.line ??
+        cleanAdded[0]?.line ??
+        1)
+      : null;
+
+  // Detect newly added unpinned third-party GitHub Actions (`uses: owner/repo@tag` without 40-hex SHA)
+  const unpinnedActions: Array<{ action: string; ref: string; line: number }> = [];
+  const seenUnpinned = new Set<string>();
+  const usesRe =
+    /^\s*(?:-\s+)?uses:\s*["']?([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)?)@([^\s"']+)["']?/;
+  const sha40Re = /^[0-9a-f]{40}$/i;
+  for (const entry of cleanAdded) {
+    const um = usesRe.exec(entry.text);
+    if (!um || !um[1] || !um[2]) continue;
+    const actionName = um[1];
+    const ref = um[2];
+    if (sha40Re.test(ref)) continue;
+    const owner = (actionName.split('/')[0] ?? '').toLowerCase();
+    const isMutableBranch = /^(?:main|master|head|latest|dev|nightly)$/i.test(ref);
+    // Skip official actions/* & github/* on version tags (e.g. actions/checkout@v4) to stay low-noise,
+    // while flagging all unpinned third-party actions AND any floating branch refs.
+    if ((owner === 'actions' || owner === 'github') && !isMutableBranch) continue;
+    const key = `${actionName}@${ref}`;
+    if (seenUnpinned.has(key)) continue;
+    seenUnpinned.add(key);
+    unpinnedActions.push({ action: actionName, ref, line: entry.line });
+  }
 
   // Extract referenced secrets (`secrets.NAME` / `secrets['NAME']`), excluding `GITHUB_TOKEN`
   const secretRefs: Array<{ name: string; line: number }> = [];
@@ -2150,9 +2421,18 @@ function parseGitHubActionsChange(change: ParsedFileChange, builder: PatchBuilde
     addedTrigger !== null ||
     writeAllLine !== null ||
     oidcLine !== null ||
+    headCheckoutLine !== null ||
+    unpinnedActions.length > 0 ||
     secretRefs.length > 0
   ) {
-    const firstLine = addedTrigger?.line ?? writeAllLine ?? oidcLine ?? secretRefs[0]?.line ?? 1;
+    const firstLine =
+      addedTrigger?.line ??
+      headCheckoutLine ??
+      writeAllLine ??
+      oidcLine ??
+      unpinnedActions[0]?.line ??
+      secretRefs[0]?.line ??
+      1;
     const src: SourceLocation = { path: change.path, line: firstLine };
     const triggerName = postTrigger?.trigger;
 
@@ -2161,11 +2441,13 @@ function parseGitHubActionsChange(change: ParsedFileChange, builder: PatchBuilde
       kind: 'service',
       label: `Workflow ${basenameOf(change.path)}`,
       attrs: {
-        internetExposed: hasUntrustedTrigger,
-        authRequired: !hasUntrustedTrigger,
+        internetExposed: hasUntrustedTrigger || unpinnedActions.length > 0,
+        authRequired: !hasUntrustedTrigger && unpinnedActions.length === 0,
         ciUntrustedTrigger: hasUntrustedTrigger,
         ...(triggerName ? { trigger: triggerName } : {}),
-        ...(writeAllLine !== null ? { privilegeLevel: 'admin' } : {}),
+        ...(writeAllLine !== null || headCheckoutLine !== null ? { privilegeLevel: 'admin' } : {}),
+        ...(headCheckoutLine !== null ? { ciHeadCheckout: true } : {}),
+        ...(unpinnedActions.length > 0 ? { unpinnedAction: true } : {}),
       },
       source: src,
     });
@@ -2181,6 +2463,7 @@ function parseGitHubActionsChange(change: ParsedFileChange, builder: PatchBuilde
           authRequired: false,
           ciUntrustedTrigger: true,
           ...(triggerName ? { trigger: triggerName } : {}),
+          ...(headCheckoutLine !== null ? { ciHeadCheckout: true } : {}),
         },
         source: src,
       });
@@ -2188,16 +2471,41 @@ function parseGitHubActionsChange(change: ParsedFileChange, builder: PatchBuilde
         id: `edge:gha-trigger:${wfSlug}`,
         from: prEntryId,
         to: wfId,
-        kind: 'exposes',
+        kind: headCheckoutLine !== null ? 'can_exec' : 'exposes',
         barrier: 'unauthenticated',
+        ...(headCheckoutLine !== null
+          ? { attrs: { note: 'pull_request_target with untrusted PR head checkout (RCE)' } }
+          : {}),
         source: src,
       });
       builder.record(
         'github-actions',
         change.path,
-        addedTrigger?.line ?? firstLine,
-        `Untrusted CI trigger (${triggerName ?? 'pull_request_target'}) on ${basenameOf(change.path)}`
+        headCheckoutLine ?? addedTrigger?.line ?? firstLine,
+        headCheckoutLine !== null
+          ? `Untrusted CI trigger (${triggerName ?? 'pull_request_target'}) with PR head checkout in ${basenameOf(change.path)}`
+          : `Untrusted CI trigger (${triggerName ?? 'pull_request_target'}) on ${basenameOf(change.path)}`
       );
+
+      if (headCheckoutLine !== null) {
+        const repoSecretId = `secret:gha:${wfSlug}-base-repo-token`;
+        const checkoutSrc: SourceLocation = { path: change.path, line: headCheckoutLine };
+        builder.addNode({
+          id: repoSecretId,
+          kind: 'secret',
+          label: `Base-repo secrets & write token (${wfSlug})`,
+          attrs: { sensitivity: 'critical', environment: 'production' },
+          source: checkoutSrc,
+        });
+        builder.addEdge({
+          id: `edge:gha-pwn-secret:${wfSlug}`,
+          from: wfId,
+          to: repoSecretId,
+          kind: 'reads_secret',
+          barrier: 'unauthenticated',
+          source: checkoutSrc,
+        });
+      }
     }
 
     if (writeAllLine !== null || oidcLine !== null) {
@@ -2223,11 +2531,66 @@ function parseGitHubActionsChange(change: ParsedFileChange, builder: PatchBuilde
         barrier: hasUntrustedTrigger ? 'unauthenticated' : 'authenticated',
         source: roleSrc,
       });
+      // Connect OIDC / write-all deploy role directly to a production cloud/repo secret target
+      // so untrusted PR + id-token: write or write-all always materializes a concrete crown-jewel path!
+      if (hasUntrustedTrigger || unpinnedActions.length > 0) {
+        const cloudSecretId = `secret:gha:${wfSlug}-oidc-deploy-creds`;
+        builder.addNode({
+          id: cloudSecretId,
+          kind: 'secret',
+          label:
+            oidcLine !== null
+              ? `Cloud OIDC Credentials (${wfSlug})`
+              : `Repository Write-All Token (${wfSlug})`,
+          attrs: { sensitivity: 'critical', environment: 'production' },
+          source: roleSrc,
+        });
+        builder.addEdge({
+          id: `edge:gha-role-secret:${wfSlug}`,
+          from: roleId,
+          to: cloudSecretId,
+          kind: 'reads_secret',
+          barrier: 'unauthenticated',
+          source: roleSrc,
+        });
+      }
       builder.record(
         'github-actions',
         change.path,
         roleLine,
         `Privileged CI role/permissions (${oidcLine !== null ? 'OIDC cloud role' : 'write-all'}) in ${basenameOf(change.path)}`
+      );
+    }
+
+    for (const unpinned of unpinnedActions) {
+      const actSrc: SourceLocation = { path: change.path, line: unpinned.line };
+      const actSlug = slug(unpinned.action);
+      const pkgId = `package:gha:${actSlug}`;
+      builder.addNode({
+        id: pkgId,
+        kind: 'entrypoint',
+        label: `Unpinned Action ${unpinned.action}@${unpinned.ref}`,
+        attrs: {
+          internetExposed: true,
+          authRequired: false,
+          unpinnedAction: true,
+        },
+        source: actSrc,
+      });
+      builder.addEdge({
+        id: `edge:gha-unpinned-action:${wfSlug}:${actSlug}`,
+        from: pkgId,
+        to: wfId,
+        kind: 'can_exec',
+        barrier: 'unauthenticated',
+        attrs: { note: `Unpinned third-party action ${unpinned.action}@${unpinned.ref}` },
+        source: actSrc,
+      });
+      builder.record(
+        'github-actions',
+        change.path,
+        unpinned.line,
+        `Unpinned third-party GitHub Action ${unpinned.action}@${unpinned.ref} in ${basenameOf(change.path)}`
       );
     }
 
@@ -2777,6 +3140,7 @@ function parseSupabaseChange(change: ParsedFileChange, builder: PatchBuilder): v
         publicAccess: true,
         authRequired: false,
         sensitivity,
+        ...(isWrite ? { permissiveWritePolicy: true } : {}),
       },
       source: src,
     });
@@ -2858,6 +3222,7 @@ function parseSupabaseChange(change: ParsedFileChange, builder: PatchBuilder): v
             publicAccess: false,
             authRequired: true,
             sensitivity,
+            ...(isWrite ? { permissiveWritePolicy: true } : {}),
           },
           source: src,
         });
@@ -2957,6 +3322,109 @@ function parseSupabaseChange(change: ParsedFileChange, builder: PatchBuilder): v
         line
       );
       continue;
+    }
+
+    // 3b. SECURITY DEFINER function missing pinned `SET search_path` (search_path hijack -> privilege escalation!)
+    if (
+      /\b(?:CREATE(?:\s+OR\s+REPLACE)?|ALTER)\s+FUNCTION\b/i.test(stmt.text) &&
+      /\bSECURITY\s+DEFINER\b/i.test(stmt.text)
+    ) {
+      const hasPinnedSearchPath = /\bSET\s+search_path\s*(?:=|TO)\s*/i.test(stmt.text);
+      const fnMatch = /\bFUNCTION\s+(?:(?:"?([a-zA-Z0-9_]+)"?\.)?"?([a-zA-Z0-9_]+)"?)/i.exec(
+        stmt.text
+      );
+      const fnSchema = (fnMatch?.[1] ?? 'public').toLowerCase();
+      const fnName = (fnMatch?.[2] ?? 'security_definer_fn').toLowerCase();
+      const fnKey = fnSchema === 'public' ? fnName : `${fnSchema}.${fnName}`;
+      const fnSlug = slug(fnKey);
+
+      if (
+        !hasPinnedSearchPath &&
+        (/\bSECURITY\s+DEFINER\b|\bFUNCTION\b/i.test(stmtAddedText) ||
+          findFirstMatchLine(cleanRemoved, /\bSET\s+search_path\b/i) !== null)
+      ) {
+        const line =
+          findFirstMatchLine(stmt.addedLines, /\bSECURITY\s+DEFINER\b|\bFUNCTION\b/i) ??
+          stmt.addedLines[0]?.line ??
+          stmt.startLine;
+        const src: SourceLocation = { path: change.path, line };
+        const fullPostText = lineText(cleanPost);
+        const grantedToAnon = new RegExp(
+          `\\bGRANT\\s+EXECUTE\\s+ON\\s+FUNCTION\\s+(?:public\\.)?${fnName}\\b[\\s\\S]{0,120}\\bTO\\s+(?:anon|public)\\b`,
+          'i'
+        ).test(fullPostText);
+        const entryId = grantedToAnon
+          ? builder.ensureInternet(src)
+          : builder.ensureAuthenticatedEntry(src);
+        const roleId = `role:sql-definer:${fnSlug}`;
+        const dbId = `datastore:sql:${fnSlug}-owner-tables`;
+
+        builder.addNode({
+          id: roleId,
+          kind: 'role',
+          label: `SECURITY DEFINER ${fnSchema}.${fnName} (unpinned search_path)`,
+          attrs: {
+            privilegeLevel: 'admin',
+            securityDefinerUnpinnedSearchPath: true,
+          },
+          source: src,
+        });
+        builder.addNode({
+          id: dbId,
+          kind: 'datastore',
+          label: `Owner-privileged schema (${fnSchema})`,
+          attrs: { sensitivity: 'critical' },
+          source: src,
+        });
+        builder.addEdge({
+          id: `edge:sql-definer-exec:${fnSlug}`,
+          from: entryId,
+          to: roleId,
+          kind: 'can_exec',
+          barrier: grantedToAnon ? 'unauthenticated' : 'authenticated',
+          attrs: { note: 'SECURITY DEFINER function missing SET search_path' },
+          source: src,
+        });
+        builder.addEdge({
+          id: `edge:sql-definer-write:${fnSlug}`,
+          from: roleId,
+          to: dbId,
+          kind: 'writes_data',
+          barrier: 'unauthenticated',
+          source: src,
+        });
+        builder.record(
+          'supabase',
+          change.path,
+          line,
+          `SECURITY DEFINER function ${fnSchema}.${fnName} missing SET search_path`
+        );
+        continue;
+      }
+
+      // Hardening: adding `SET search_path` to an existing SECURITY DEFINER function
+      if (hasPinnedSearchPath && /\bSET\s+search_path\s*(?:=|TO)\s*/i.test(stmtAddedText)) {
+        const line =
+          findFirstMatchLine(stmt.addedLines, /\bSET\s+search_path\b/i) ?? stmt.startLine;
+        const roleId = `role:sql-definer:${fnSlug}`;
+        builder.updateNode({
+          id: roleId,
+          attrs: { securityDefinerUnpinnedSearchPath: false, privilegeLevel: 'read' },
+          source: { path: change.path, line },
+        });
+        builder.removeEdge({
+          id: `edge:sql-definer-exec:${fnSlug}`,
+          to: roleId,
+          kind: 'can_exec',
+        });
+        builder.record(
+          'supabase',
+          change.path,
+          line,
+          `Pinned search_path on SECURITY DEFINER function ${fnSchema}.${fnName}`
+        );
+        continue;
+      }
     }
 
     // 4. Hardening: ENABLE ROW LEVEL SECURITY
@@ -3137,6 +3605,18 @@ function parseRouteAuthChange(change: ParsedFileChange, builder: PatchBuilder): 
 function classifyAndParseFile(change: ParsedFileChange, builder: PatchBuilder): void {
   const lower = change.path.toLowerCase();
   const base = basenameOf(lower);
+  const isWorkflowOrMigration =
+    lower.startsWith('.github/workflows/') ||
+    lower.includes('/.github/workflows/') ||
+    lower.startsWith('migrations/') ||
+    lower.includes('/migrations/') ||
+    lower.endsWith('supabase/config.toml');
+  if (
+    !isWorkflowOrMigration &&
+    (isTestOrFixturePath(change.path) || isStaticAnalysisRulePath(change.path))
+  ) {
+    return;
+  }
   const combined = `${change.fullContent ?? ''}\n${lineText(change.added)}\n${lineText(change.removed)}`;
 
   if (lower.endsWith('.tf') || lower.endsWith('.tf.json')) {
@@ -3164,7 +3644,7 @@ function classifyAndParseFile(change: ParsedFileChange, builder: PatchBuilder): 
 
   if (lower.endsWith('.yml') || lower.endsWith('.yaml')) {
     if (
-      /\bapiVersion:\s|\bkind:\s*(?:Ingress|Service|ClusterRoleBinding|RoleBinding|ClusterRole|Role|Deployment|Pod|DaemonSet|StatefulSet|Job|CronJob)\b/.test(
+      /\bapiVersion:\s|\bkind:\s*(?:Ingress|Service|NetworkPolicy|ClusterRoleBinding|RoleBinding|ClusterRole|Role|Deployment|Pod|DaemonSet|StatefulSet|Job|CronJob)\b/.test(
         combined
       )
     ) {

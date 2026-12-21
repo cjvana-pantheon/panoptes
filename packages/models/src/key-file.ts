@@ -21,6 +21,7 @@ export const PROVIDER_KEY_FILE_ENV: Readonly<Record<ModelProviderName, string>> 
   openai: 'PANOPTES_OPENAI_KEY_FILE',
   gemini: 'PANOPTES_GEMINI_KEY_FILE',
   ollama: 'PANOPTES_OLLAMA_KEY_FILE',
+  llamacpp: 'PANOPTES_LLAMACPP_KEY_FILE',
 });
 
 /**

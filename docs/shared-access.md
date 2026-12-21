@@ -143,13 +143,44 @@ An omitted `typ` header is allowed because Cloudflare Access application asserti
 
 ## Connect a computer
 
-Use a separately authorized private connection (`PANOPTES_ACCESS_CLIENT_PORT`, default `58081`) for REST, MCP, OpenTelemetry logs and an optional local AI draft runner (`openrouter`, `anthropic`, `openai`, `gemini`, `ollama`, or `codex`). Normal desk users only need a browser. A trusted operator with SSH forwarding rights can open a dedicated loopback connection. Replace the example alias with a configured, verified host.
+Use a separately authorized private connection (`PANOPTES_ACCESS_CLIENT_PORT`, default `58081`) for REST, Streamable HTTP MCP (`/mcp`), OpenTelemetry logs, and an optional local AI draft runner (`openrouter`, `anthropic`, `openai`, `gemini`, `ollama`, or `codex`). Normal desk users only need a browser. Signed-in administrators can view the exact live `private_client_port`, `panoptes` server identity, `Origin` check rule, and copyable read-only smoke test on **API tokens** (`/tokens`, backed by `GET /api/v1/mcp/onboarding`) instead of assuming port `58081`.
+
+Choose the private connection path that matches your deployment:
+
+- **Local / loopback direct (same host):** Connect directly to `http://127.0.0.1:<port>/mcp` on the host running Panoptes.
+- **Non-SSH private network / Tailscale / VPN:** Route over your private Tailnet or WireGuard/VPN (`http://<tailscale-ip>:<port>/mcp`) without an SSH tunnel. Because separated `clientsOnly` listeners require a loopback `Host` and a loopback or container-local TCP peer, terminate on a host-local or pod-network forwarder rather than exposing the private listener directly to CGNAT (`100.64.0.0/10`) or public peers.
+- **Non-SSH Kubernetes in-cluster Service:** Reach the cluster-internal Service at `http://panoptes-api.<namespace>.svc.cluster.local:<port>/mcp` (or `<fullname>-mcp` when `service.mcp.enabled` and `api.mcpPort.enabled` are enabled in the Helm chart) with no SSH required.
+- **SSH local port-forward (optional fallback):** When direct private network or in-cluster routing is unavailable, a trusted operator with SSH forwarding rights can open a dedicated loopback forward (replace the example alias and port `58081` with your verified host and actual `PANOPTES_ACCESS_CLIENT_PORT`):
 
 ```sh
 ssh -N -o ExitOnForwardFailure=yes -o ForwardAgent=no -L 127.0.0.1:58081:127.0.0.1:58081 desk-host
 ```
 
-Keep the connection open. Use the same port on the workstation, host and client commands. Replace every instance of `58081` when the host uses a custom port. Port 80 is unsupported. If the installation has no private listener, pairing and service connections are unavailable. The private listener accepts only scoped bearer requests for [capabilities and MCP](api.md) or [logs](telemetry.md). No public sign-in, browser cookie or dashboard is available on that port. Use separate, expiring grants for different jobs. Recheck the receiving account after a restore.
+Keep the connection open. Use the same port on the workstation, host and client commands. Replace every instance of `58081` when the host uses a custom port. Port 80 is unsupported. If the installation has no private listener, pairing and service connections are unavailable. The private listener accepts only scoped bearer requests for [capabilities and MCP](api.md) or [logs](telemetry.md). No public sign-in, browser cookie or dashboard is available on that port.
+
+When connecting an MCP client over the private listener:
+
+- **Server identity and `Origin` check:** `initialize` returns `serverInfo.name: "panoptes"` with the live release version. Non-browser CLI and MCP clients should omit the `Origin` header or send `http://127.0.0.1:<port>`; sending the public browser origin (for example `https://desk.example.test`) or any other origin returns `403 Unexpected request origin.`.
+- **Secret store and rotation:** Store bearer tokens in macOS Keychain, Linux `secret-tool`, 1Password CLI (`op`), or a mode-`0600` env file -- never paste plaintext tokens into `.mcp.json` or agent config JSON. Use separate expiring grants (1 to 365 days) for each job; **API tokens** flags tokens expiring within 14 days and expired tokens so you can rotate via your secret store and revoke superseded grants. Recheck the receiving account after a restore.
+- **Read-only MCP verification:** Confirm the private port and token with strictly read-only `initialize` and `tools/list` probes using a `read`-scoped token from `$PANOPTES_MCP_TOKEN`:
+
+```sh
+MCP_URL="http://127.0.0.1:58081/mcp" # Match your actual PANOPTES_ACCESS_CLIENT_PORT
+
+curl -fsS -X POST "$MCP_URL" \
+  -H "Authorization: Bearer $PANOPTES_MCP_TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "MCP-Protocol-Version: 2025-11-25" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"panoptes-smoke","version":"1.0.0"}}}'
+
+curl -fsS -X POST "$MCP_URL" \
+  -H "Authorization: Bearer $PANOPTES_MCP_TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "MCP-Protocol-Version: 2025-11-25" \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
+```
 
 To pair a personal workstation runner, sign in to the shared desk in your default browser. In another terminal in the reviewed checkout, use the matching origin pair and your chosen AI provider (`openrouter`, `anthropic`, `openai`, `gemini`, `ollama`, or `codex`):
 

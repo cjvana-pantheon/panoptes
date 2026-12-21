@@ -36,6 +36,7 @@ import { ReportPicker } from './report-picker.js';
 import './intake.css';
 import { ExampleReports } from './intake-examples.js';
 import { ReceiptDialog, ReportItems, ReportSource, useReportPages } from './intake-receipt.js';
+import { VexPanel } from './vex-panel.js';
 
 const sourceFields = [
   { key: 'repository', label: 'Repository', placeholder: 'demo/shop' },
@@ -366,6 +367,7 @@ export function IntakeScreen() {
 function Reports({ scope }: { scope: Scope }) {
   const { api, analytics } = useApp();
   const resetFocus = useFilterReset();
+  const [activeView, setActiveView] = useState<'reports' | 'vex'>('reports');
   const [draft, setDraft] = useState(noFilter);
   const [filter, setFilter] = useState(noFilter);
   const [selected, setSelected] = useState<string | null>(null);
@@ -402,159 +404,179 @@ function Reports({ scope }: { scope: Scope }) {
           <ExampleReports />
         </ScreenHeader>
         <p>Verify the workspace and commit before saving findings or package inventory.</p>
-      </header>
-      <div className="intake-layout">
-        <ImportForm scope={scope} open={setSelected} refresh={() => search(noFilter)} />
-        <section aria-labelledby="report-history" className="intake-history">
-          <div className="intake-section-title">
-            <h2 id="report-history">
-              <Tray size={20} aria-hidden="true" />
-              Import history
-            </h2>
-            <Button
-              variant="quiet"
-              onClick={() => search(filter)}
-              busy={history.loading}
-              busyLabel="Refreshing..."
-            >
-              <ArrowClockwise size={16} aria-hidden="true" />
-              Refresh
-            </Button>
-          </div>
-          {scope && (
-            <div className="ph-no-capture intake-scope">
-              <p>
-                <Text value={{ untrusted: true, text: scope.repo }} /> /{' '}
-                <Text value={{ untrusted: true, text: scope.workspace }} />
-              </p>
-              <Button onClick={() => navigate('/intake', { state: {} })}>All workspaces</Button>
-            </div>
-          )}
-          <form
-            aria-label="Filter history"
-            className="ph-no-capture intake-filter"
-            onSubmit={(e) => {
-              e.preventDefault();
-              search({ ...draft, query: draft.query.trim() });
-            }}
+        <div className="option-track justify-self-start" role="group" aria-label="Intake view">
+          <button
+            type="button"
+            aria-pressed={activeView === 'reports'}
+            onClick={() => setActiveView('reports')}
           >
-            <Field label="Search reports" htmlFor="report-query">
-              <input
-                className={INPUT}
-                id="report-query"
-                ref={resetFocus.field}
-                placeholder="Repository, path or commit"
-                type="search"
-                maxLength={120}
-                value={draft.query}
-                onChange={(e) => setDraft({ ...draft, query: e.target.value })}
-              />
-            </Field>
-            <Field label="Format" htmlFor="format-filter">
-              <select
-                className={INPUT}
-                id="format-filter"
-                value={draft.format}
-                onChange={(e) => setDraft({ ...draft, format: e.target.value })}
-              >
-                <option value="">All formats</option>
-                {Object.entries(formats).map(([key, name]) => (
-                  <option value={key} key={key}>
-                    {name}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <Button type="submit" busy={history.loading}>
-              Filter history
-            </Button>
-            {(filtered || draft.query || draft.format) && (
+            CI reports
+          </button>
+          <button
+            type="button"
+            aria-pressed={activeView === 'vex'}
+            onClick={() => setActiveView('vex')}
+          >
+            VEX statements
+          </button>
+        </div>
+      </header>
+      {activeView === 'vex' ? (
+        <VexPanel />
+      ) : (
+        <div className="intake-layout">
+          <ImportForm scope={scope} open={setSelected} refresh={() => search(noFilter)} />
+          <section aria-labelledby="report-history" className="intake-history">
+            <div className="intake-section-title">
+              <h2 id="report-history">
+                <Tray size={20} aria-hidden="true" />
+                Import history
+              </h2>
               <Button
                 variant="quiet"
-                className="intake-clear"
-                onClick={resetFocus.clear(() => search(noFilter))}
+                onClick={() => search(filter)}
+                busy={history.loading}
+                busyLabel="Refreshing..."
               >
-                Clear filters
+                <ArrowClockwise size={16} aria-hidden="true" />
+                Refresh
               </Button>
+            </div>
+            {scope && (
+              <div className="ph-no-capture intake-scope">
+                <p>
+                  <Text value={{ untrusted: true, text: scope.repo }} /> /{' '}
+                  <Text value={{ untrusted: true, text: scope.workspace }} />
+                </p>
+                <Button onClick={() => navigate('/intake', { state: {} })}>All workspaces</Button>
+              </div>
             )}
-          </form>
-          {history.error ? (
-            <div className="intake-failure">
-              <ErrorNotice
-                code={history.error}
-                surface="page"
-                capability="intake.history"
-                analytics={analytics}
-              />
-            </div>
-          ) : !receipts || (history.loading && !receipts.items.length) ? (
-            <p role="status" className="intake-hint">
-              Loading reports...
-            </p>
-          ) : receipts.items.length === 0 ? (
-            <div className="intake-empty" role="status">
-              {filtered ? (
-                <MagnifyingGlass size={32} aria-hidden="true" />
-              ) : (
-                <Files size={36} weight="duotone" aria-hidden="true" />
+            <form
+              aria-label="Filter history"
+              className="ph-no-capture intake-filter"
+              onSubmit={(e) => {
+                e.preventDefault();
+                search({ ...draft, query: draft.query.trim() });
+              }}
+            >
+              <Field label="Search reports" htmlFor="report-query">
+                <input
+                  className={INPUT}
+                  id="report-query"
+                  ref={resetFocus.field}
+                  placeholder="Repository, path or commit"
+                  type="search"
+                  maxLength={120}
+                  value={draft.query}
+                  onChange={(e) => setDraft({ ...draft, query: e.target.value })}
+                />
+              </Field>
+              <Field label="Format" htmlFor="format-filter">
+                <select
+                  className={INPUT}
+                  id="format-filter"
+                  value={draft.format}
+                  onChange={(e) => setDraft({ ...draft, format: e.target.value })}
+                >
+                  <option value="">All formats</option>
+                  {Object.entries(formats).map(([key, name]) => (
+                    <option value={key} key={key}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Button type="submit" busy={history.loading}>
+                Filter history
+              </Button>
+              {(filtered || draft.query || draft.format) && (
+                <Button
+                  variant="quiet"
+                  className="intake-clear"
+                  onClick={resetFocus.clear(() => search(noFilter))}
+                >
+                  Clear filters
+                </Button>
               )}
-              <p>{filtered ? 'No reports match these filters.' : 'No receipts yet.'}</p>
-              <span>
-                {filtered
-                  ? 'Try a different search or clear the filters.'
-                  : scope
-                    ? 'Import a report for this workspace or choose All workspaces to see other receipts.'
-                    : 'After you import a file, open its receipt here to review results or compare reports.'}
-              </span>
-            </div>
-          ) : (
-            <ul className="intake-receipts" aria-busy={history.loading}>
-              {receipts.items.map((r) => (
-                <li key={r.id} className="receipt-row ph-no-capture">
-                  <div id={'origin-' + r.id}>
-                    <p className="receipt-title">
-                      <Text value={r.repository} /> / <Text value={r.workspace} />
-                    </p>
-                    <p className="receipt-meta">
-                      <strong>{formats[r.format]}</strong>
-                      {r.channel.text !== formats[r.format] ? (
+            </form>
+            {history.error ? (
+              <div className="intake-failure">
+                <ErrorNotice
+                  code={history.error}
+                  surface="page"
+                  capability="intake.history"
+                  analytics={analytics}
+                />
+              </div>
+            ) : !receipts || (history.loading && !receipts.items.length) ? (
+              <p role="status" className="intake-hint">
+                Loading reports...
+              </p>
+            ) : receipts.items.length === 0 ? (
+              <div className="intake-empty" role="status">
+                {filtered ? (
+                  <MagnifyingGlass size={32} aria-hidden="true" />
+                ) : (
+                  <Files size={36} weight="duotone" aria-hidden="true" />
+                )}
+                <p>{filtered ? 'No reports match these filters.' : 'No receipts yet.'}</p>
+                <span>
+                  {filtered
+                    ? 'Try a different search or clear the filters.'
+                    : scope
+                      ? 'Import a report for this workspace or choose All workspaces to see other receipts.'
+                      : 'After you import a file, open its receipt here to review results or compare reports.'}
+                </span>
+              </div>
+            ) : (
+              <ul className="intake-receipts" aria-busy={history.loading}>
+                {receipts.items.map((r) => (
+                  <li key={r.id} className="receipt-row ph-no-capture">
+                    <div id={'origin-' + r.id}>
+                      <p className="receipt-title">
+                        <Text value={r.repository} /> / <Text value={r.workspace} />
+                      </p>
+                      <p className="receipt-meta">
+                        <strong>{formats[r.format]}</strong>
+                        {r.channel.text !== formats[r.format] ? (
+                          <span>
+                            <Text value={r.channel} />
+                          </span>
+                        ) : null}
+                      </p>
+                      <p>{describe(r)}</p>
+                      <p className="receipt-meta receipt-origin">
                         <span>
-                          <Text value={r.channel} />
+                          <GitBranch size={14} aria-hidden="true" />
+                          <span className="sr-only">Branch </span>
+                          <Text value={r.branch} />
                         </span>
-                      ) : null}
-                    </p>
-                    <p>{describe(r)}</p>
-                    <p className="receipt-meta receipt-origin">
-                      <span>
-                        <GitBranch size={14} aria-hidden="true" />
-                        <span className="sr-only">Branch </span>
-                        <Text value={r.branch} />
-                      </span>
-                      <span>
-                        <GitCommit size={14} aria-hidden="true" />
-                        <span className="sr-only">Commit </span>
-                        <code>{shortCommit(r.commit_sha.text)}</code>
-                      </span>
-                      <time dateTime={r.created_at}>
-                        <span className="sr-only">Imported </span>
-                        {formatTime(r.created_at)}
-                      </time>
-                    </p>
-                  </div>
-                  <Button
-                    variant="quiet"
-                    aria-describedby={'origin-' + r.id}
-                    onClick={() => setSelected(r.id)}
-                  >
-                    View receipt <ArrowRight size={14} aria-hidden="true" />
-                  </Button>
-                </li>
-              ))}
-            </ul>
-          )}
-          {page.controls(receipts?.next_cursor ?? null, history.loading)}
-        </section>
-      </div>
+                        <span>
+                          <GitCommit size={14} aria-hidden="true" />
+                          <span className="sr-only">Commit </span>
+                          <code>{shortCommit(r.commit_sha.text)}</code>
+                        </span>
+                        <time dateTime={r.created_at}>
+                          <span className="sr-only">Imported </span>
+                          {formatTime(r.created_at)}
+                        </time>
+                      </p>
+                    </div>
+                    <Button
+                      variant="quiet"
+                      aria-describedby={'origin-' + r.id}
+                      onClick={() => setSelected(r.id)}
+                    >
+                      View receipt <ArrowRight size={14} aria-hidden="true" />
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {page.controls(receipts?.next_cursor ?? null, history.loading)}
+          </section>
+        </div>
+      )}
       <ReceiptDialog id={selected} onClose={() => setSelected(null)} />
     </div>
   );

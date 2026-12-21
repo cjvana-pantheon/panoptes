@@ -7,6 +7,7 @@
 import path from 'node:path';
 import type { Sql } from '@panoptes/db';
 import { cutText } from '../close.js';
+import { isStaticAnalysisRulePath, isTestOrFixturePath } from '../code/classification.js';
 
 export const HOST_SOURCE_KINDS = ['netlify', 'cors', 'env_example', 'docs'] as const;
 export type HostSourceKind = (typeof HOST_SOURCE_KINDS)[number];
@@ -29,6 +30,7 @@ const READ_MAX = 1024 * 1024;
 
 /** The kind of place `file` is, or undefined when names are not read from it. */
 export function hostSourceKind(file: string): HostSourceKind | undefined {
+  if (isTestOrFixturePath(file) || isStaticAnalysisRulePath(file)) return undefined;
   const parts = file.split('/');
   if (parts.slice(0, -1).some((part) => SKIPPED.has(part))) return undefined;
   const base = path.posix.basename(file);

@@ -32,11 +32,17 @@ function escapeAttr(value: string): string {
     .replaceAll('"', '&quot;');
 }
 
+export interface SiteInstallationMeta {
+  readonly instanceName?: string | undefined;
+  readonly publicOrigin?: string | undefined;
+}
+
 export async function siteResponse(
   directory: string | undefined,
   path: string,
   useAccess: boolean | AccessGatewayMeta = false,
-  clientPort?: number
+  clientPort?: number,
+  installation?: SiteInstallationMeta
 ): Promise<Response> {
   const missing = () => new PanoptesError('not_found', 'Site resource unavailable.');
   if (!directory || /^\/(?:api|auth|mcp|healthz)(?:\/|$)/.test(path)) throw missing();
@@ -59,9 +65,8 @@ export async function siteResponse(
     if (isAbsolute(local) || local === '..' || local.startsWith('..' + sep)) throw missing();
     let content = await readFile(file);
     const hasAccess = Boolean(useAccess);
+    const metaTags: string[] = [];
     if (entry && hasAccess) {
-      const html = content.toString('utf8');
-      if (!html.includes('<head>')) throw missing();
       const listener =
         clientPort !== undefined &&
         Number.isInteger(clientPort) &&
@@ -70,7 +75,6 @@ export async function siteResponse(
         clientPort <= 65535
           ? ' data-client-port="' + clientPort + '"'
           : '';
-      let metaTag: string;
       if (typeof useAccess === 'object' && useAccess.kind !== 'cloudflare') {
         const providerAttr = ' data-provider="' + escapeAttr(useAccess.providerName) + '"';
         const logoutAttr = useAccess.logoutUrl
@@ -79,17 +83,50 @@ export async function siteResponse(
         const noteAttr = useAccess.logoutNote
           ? ' data-logout-note="' + escapeAttr(useAccess.logoutNote) + '"'
           : '';
-        metaTag =
+        metaTags.push(
           '<meta name="panoptes-auth" content="gateway-access"' +
-          providerAttr +
-          logoutAttr +
-          noteAttr +
-          listener +
-          '>';
+            providerAttr +
+            logoutAttr +
+            noteAttr +
+            listener +
+            '>'
+        );
       } else {
-        metaTag = '<meta name="panoptes-auth" content="cloudflare-access"' + listener + '>';
+        metaTags.push('<meta name="panoptes-auth" content="cloudflare-access"' + listener + '>');
       }
-      content = Buffer.from(html.replace('<head>', () => '<head>' + metaTag));
+    }
+    if (entry && installation) {
+      const cleanName = installation.instanceName
+        ?.replace(/[\r\n\t]+/g, ' ')
+        .trim()
+        .slice(0, 48);
+      if (cleanName) {
+        metaTags.push(
+          '<meta name="panoptes-instance-name" content="' + escapeAttr(cleanName) + '">'
+        );
+      }
+      const parsedOrigin = installation.publicOrigin
+        ? URL.parse(installation.publicOrigin.trim())
+        : null;
+      if (
+        parsedOrigin &&
+        (parsedOrigin.protocol === 'http:' || parsedOrigin.protocol === 'https:') &&
+        parsedOrigin.username === '' &&
+        parsedOrigin.password === ''
+      ) {
+        metaTags.push(
+          '<meta name="panoptes-public-origin" content="' + escapeAttr(parsedOrigin.origin) + '">'
+        );
+      }
+    }
+    if (entry && metaTags.length > 0) {
+      const html = content.toString('utf8');
+      if (html.includes('<head>')) {
+        const injected = metaTags.join('');
+        content = Buffer.from(html.replace('<head>', () => '<head>' + injected));
+      } else if (hasAccess) {
+        throw missing();
+      }
     }
     return new Response(content, {
       headers: {

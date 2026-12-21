@@ -15,6 +15,9 @@ import {
   COMPLIANCE_EXPORT_FORMATS,
   COMPLIANCE_EXPORT_FRAMEWORKS,
   COMPLIANCE_FRAMEWORKS,
+  CONTROL_DRILL_KINDS,
+  CONTROL_DRILL_OUTCOMES,
+  CONTROL_EXPIRING_SOON_DAYS,
   FINDING_SOURCES,
   POSTURE_CHECK_ENGINES,
   PanoptesError,
@@ -22,6 +25,8 @@ import {
   type ComplianceExportFormat,
   type ComplianceExportFramework,
   type ComplianceFramework,
+  type ControlDrillKind,
+  type ControlDrillOutcome,
   type FindingSource,
   type PostureCheckEngine,
   type Severity,
@@ -36,6 +41,21 @@ import {
 import type { TransactionSql } from '@panoptes/db';
 import { z } from 'zod';
 import {
+  type ClockPolicy,
+  buildClockReconciliationSummary,
+  clockPolicySchema,
+  loadClockPolicy,
+} from './clock-policy.js';
+import {
+  type ComplianceCoverageScope,
+  type ResolvedServiceScope,
+  buildCoverageScope,
+  complianceCoverageScopeSchema,
+  findingMatchesServiceScopeSql,
+  matchesRulePrefix,
+  resolveServiceScope,
+} from './compliance-scope.js';
+import {
   CURSOR_TIME_FORMAT,
   type HandlerCtx,
   cursorSchema,
@@ -47,9 +67,22 @@ import {
   pageSchema,
 } from './define.js';
 import { ruleDirectory } from './detect/registry.js';
+import {
+  type AccessReviewScopeHealth,
+  evaluateAccessReviewScopeHealth,
+} from './governance-access.js';
+import {
+  type InstallationIdentity,
+  formatInstallationLabel,
+  installationIdentitySchema,
+  resolveInstallationIdentity,
+} from './installation.js';
 
 export const COMPLIANCE_EVIDENCE_NOTE =
   'Automated compliance status summarizes recorded Panoptes findings, posture checks, PQC scans, SBOM snapshots, detection rules, and desk evidence slots. A passing or not_run control is not an external audit attestation.';
+
+export const NOT_AUDIT_ATTESTATION_NOTICE =
+  'Automated check coverage summarizes recorded Panoptes findings, posture checks, PQC scans, SBOM snapshots, detection rules, desk control references, and drill logs within the stated scope only. It is NOT an external audit attestation, SOC 2 report, or compliance certification.';
 
 export const COMPLIANCE_CONTROL_STATUSES = ['pass', 'fail', 'warn', 'not_run'] as const;
 export type ComplianceControlStatus = (typeof COMPLIANCE_CONTROL_STATUSES)[number];
@@ -74,6 +107,15 @@ export const COMPLIANCE_CATALOG_FILES: Readonly<Record<ComplianceFramework, stri
     owasp_llm: 'owasp-llm.json',
     cnsa2_pqc: 'cnsa2-pqc.json',
   });
+
+export const ACCESS_REVIEW_CONTROLS_BY_FRAMEWORK: Readonly<
+  Partial<Record<ComplianceFramework, readonly string[]>>
+> = Object.freeze({
+  soc2: ['CC6.1', 'CC6.2', 'CC6.3'],
+  iso27001: ['A.5.15', 'A.5.18', 'A.8.2'],
+  nist_csf_2: ['PR.AA-01', 'PR.AA-05'],
+  cis: ['CIS-5', 'CIS-6'],
+});
 
 const catalogMilestoneSchema = z.strictObject({
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -272,12 +314,23 @@ export function evaluateFindingSla(
 }
 
 function matchesPrefix(ruleId: string, prefix: string): boolean {
-  const lowerRule = ruleId.toLowerCase();
-  const lowerPrefix = prefix.toLowerCase();
-  if (lowerPrefix.endsWith(':')) return lowerRule.startsWith(lowerPrefix);
-  if (lowerPrefix.endsWith('-')) return lowerRule.startsWith(lowerPrefix);
-  return lowerRule === lowerPrefix || lowerRule.startsWith(`${lowerPrefix}:`);
+  return matchesRulePrefix(ruleId, prefix);
 }
+
+const EXPIRING_SOON_MS = CONTROL_EXPIRING_SOON_DAYS * 86_400_000;
+
+const latestDrillSummarySchema = z.object({
+  id: z.guid(),
+  drill_kind: z.enum(CONTROL_DRILL_KINDS),
+  title: untrustedTextSchema,
+  outcome: z.enum(CONTROL_DRILL_OUTCOMES),
+  owner_name: untrustedTextSchema.nullable(),
+  performed_at: z.date(),
+  reviewed_at: z.date().nullable(),
+  next_due_at: z.date().nullable(),
+  expires_at: z.date().nullable(),
+  expired: z.boolean(),
+});
 
 async function requireActiveAdmin(ctx: HandlerCtx): Promise<string> {
   if (ctx.actor.kind !== 'account' || !ctx.actor.scopes.includes('admin')) {
@@ -299,6 +352,13 @@ const controlScoreSchema = z.object({
   status: z.enum(COMPLIANCE_CONTROL_STATUSES),
   desk_control_id: z.string().nullable(),
   desk_approved_evidence: z.int().min(0),
+  evidence_owner: untrustedTextSchema.nullable(),
+  last_reviewed_at: z.date().nullable(),
+  earliest_expiry_at: z.date().nullable(),
+  expiring_soon_count: z.int().min(0),
+  expired_evidence_count: z.int().min(0),
+  drill_count: z.int().min(0),
+  latest_drill: latestDrillSummarySchema.nullable(),
   evidence_count: z.int().min(0),
   open_findings: z.int().min(0),
   accepted_risk_findings: z.int().min(0),
@@ -307,6 +367,8 @@ const controlScoreSchema = z.object({
   posture_passed: z.int().min(0),
   posture_failed: z.int().min(0),
   posture_warned: z.int().min(0),
+  empty_scope_warning: z.boolean(),
+  scope_warnings: z.array(z.string()),
   rule_prefixes: z.array(z.string()),
   by_severity: z.object({
     critical: z.int().min(0),
@@ -329,9 +391,19 @@ const frameworkScorecardSchema = z.object({
   warn_controls: z.int().min(0),
   not_run_controls: z.int().min(0),
   readiness_pct: z.number().min(0).max(100),
+  automated_coverage_pct: z.number().min(0).max(100),
+  coverage_scope: complianceCoverageScopeSchema,
+  not_audit_attestation_notice: z.string(),
   open_findings: z.int().min(0),
   sla_breaches: z.int().min(0),
   sla_at_risk: z.int().min(0),
+  unique_evidence_count: z.int().min(0),
+  deduped_evidence_count: z.int().min(0),
+  drills_recorded: z.int().min(0),
+  expiring_soon_evidence: z.int().min(0),
+  expired_evidence: z.int().min(0),
+  empty_scope_warning: z.boolean(),
+  scope_warnings: z.array(z.string()),
   milestones: z.array(catalogMilestoneSchema),
   controls: z.array(controlScoreSchema),
 });
@@ -393,79 +465,193 @@ function pqcControlMatchesAsset(controlId: string, primitive: string, assetType:
   }
 }
 
+interface DeskControlMetaRow {
+  control_id: string;
+  approved: number;
+  expiring_soon: number;
+  expired: number;
+  owner_name: string | null;
+  last_reviewed_at: Date | null;
+  earliest_expiry_at: Date | null;
+}
+
+interface ControlDrillSummaryRow {
+  id: string;
+  framework: ComplianceFramework;
+  control_id: string;
+  drill_kind: ControlDrillKind;
+  title: string;
+  outcome: ControlDrillOutcome;
+  owner_name: string | null;
+  performed_at: Date;
+  reviewed_at: Date | null;
+  next_due_at: Date | null;
+  expires_at: Date | null;
+}
+
 async function evaluateScorecards(
   db: TransactionSql,
   asOf: Date,
-  targetFrameworks: readonly ComplianceFramework[]
+  targetFrameworks: readonly ComplianceFramework[],
+  scope: ResolvedServiceScope
 ): Promise<FrameworkScorecard[]> {
+  const isServiceScoped = scope.mode === 'service';
+  const serviceRepos = [...scope.repositories];
+  const expiringCutoff = new Date(asOf.getTime() + EXPIRING_SOON_MS);
+
   const [
     overrideRows,
     nonOpenFindingRows,
     postureRows,
-    deskEvidenceRows,
+    deskMetaRows,
+    drillRows,
     pqcAssetRows,
     pqcTlsRows,
     sbomRows,
     detectionRows,
     slaRuleRows,
+    accessScopeHealth,
   ] = await Promise.all([
     db`
       select * from control_rule_mappings
       where framework = any(${[...targetFrameworks]}::text[])
       order by framework, control_id, rule_prefix`,
     db<FindingStatusAggRow[]>`
-      select source, rule_id, status, count(*)::int as n
-      from findings
-      where status in ('accepted_risk', 'fixed', 'false_positive')
-      group by source, rule_id, status
+      select f.source, f.rule_id, f.status, count(*)::int as n
+      from findings f
+      join assets a on a.id = f.asset_id
+      left join assets parent_a on parent_a.id = a.parent_id and parent_a.kind = 'repo'
+      where f.status in ('accepted_risk', 'fixed', 'false_positive')
+        and ${findingMatchesServiceScopeSql(db, scope)}
+      group by f.source, f.rule_id, f.status
       limit ${SCORECARD_SQL_GROUP_LIMIT}`,
-    db<PostureCheckAggRow[]>`
+    isServiceScoped
+      ? serviceRepos.length === 0
+        ? Promise.resolve<PostureCheckAggRow[]>([])
+        : db<PostureCheckAggRow[]>`
+            with latest as (
+              select distinct on (pc.engine, pc.check_id, coalesce(pc.cloud_resource_id, '00000000-0000-0000-0000-000000000000'::uuid), coalesce(pc.repo_id, '00000000-0000-0000-0000-000000000000'::uuid))
+                     pc.engine, pc.check_id, pc.status
+              from posture_checks pc
+              join repos r on r.id = pc.repo_id
+              where r.name = any(${serviceRepos}::text[])
+              order by pc.engine, pc.check_id, coalesce(pc.cloud_resource_id, '00000000-0000-0000-0000-000000000000'::uuid),
+                       coalesce(pc.repo_id, '00000000-0000-0000-0000-000000000000'::uuid), pc.checked_at desc, pc.id desc
+            )
+            select engine, check_id, status, count(*)::int as n
+            from latest
+            group by engine, check_id, status
+            limit ${SCORECARD_POSTURE_GROUP_LIMIT}`
+      : db<PostureCheckAggRow[]>`
+          with latest as (
+            select distinct on (engine, check_id, coalesce(cloud_resource_id, '00000000-0000-0000-0000-000000000000'::uuid), coalesce(repo_id, '00000000-0000-0000-0000-000000000000'::uuid))
+                   engine, check_id, status
+            from posture_checks
+            order by engine, check_id, coalesce(cloud_resource_id, '00000000-0000-0000-0000-000000000000'::uuid),
+                     coalesce(repo_id, '00000000-0000-0000-0000-000000000000'::uuid), checked_at desc, id desc
+          )
+          select engine, check_id, status, count(*)::int as n
+          from latest
+          group by engine, check_id, status
+          limit ${SCORECARD_POSTURE_GROUP_LIMIT}`,
+    db<DeskControlMetaRow[]>`
       with latest as (
-        select distinct on (engine, check_id, coalesce(cloud_resource_id, '00000000-0000-0000-0000-000000000000'::uuid), coalesce(repo_id, '00000000-0000-0000-0000-000000000000'::uuid))
-               engine, check_id, status
-        from posture_checks
-        order by engine, check_id, coalesce(cloud_resource_id, '00000000-0000-0000-0000-000000000000'::uuid),
-                 coalesce(repo_id, '00000000-0000-0000-0000-000000000000'::uuid), checked_at desc, id desc
-      )
-      select engine, check_id, status, count(*)::int as n
-      from latest
-      group by engine, check_id, status
-      limit ${SCORECARD_POSTURE_GROUP_LIMIT}`,
-    db<{ control_id: string; approved: number }[]>`
-      with latest as (
-        select distinct on (framework, control_id, slot)
-               control_id, action, expires_at
-        from control_changes
-        where slot > 0
-        order by framework, control_id, slot, revision desc
+        select distinct on (c.framework, c.control_id, c.slot)
+               c.control_id, c.slot, c.action, c.expires_at, c.reviewed_at, c.at,
+               left(o.display_name, 120) as slot_owner_name,
+               left(eo.display_name, 120) as evidence_owner_name
+        from control_changes c
+        left join accounts o on o.id = c.owner_account_id and o.disabled_at is null
+        left join accounts eo on eo.id = c.evidence_owner_account_id and eo.disabled_at is null
+        where ${
+          isServiceScoped ? db`c.service_id = ${scope.serviceId}::uuid` : db`c.service_id is null`
+        }
+        order by c.framework, c.control_id, c.slot, c.revision desc
       )
       select control_id,
-             count(*) filter (where action = 'approve' and expires_at > ${asOf})::int as approved
+             count(*) filter (where slot > 0 and action = 'approve' and expires_at > ${asOf})::int as approved,
+             count(*) filter (
+               where slot > 0 and action in ('approve', 'submit', 'correct')
+                 and expires_at > ${asOf} and expires_at <= ${expiringCutoff}
+             )::int as expiring_soon,
+             count(*) filter (
+               where slot > 0 and (action = 'expire' or expires_at <= ${asOf})
+             )::int as expired,
+             coalesce(
+               max(slot_owner_name) filter (where slot = 0),
+               max(evidence_owner_name) filter (where slot > 0)
+             ) as owner_name,
+             max(coalesce(reviewed_at, case when action in ('approve', 'return') then at end)) filter (where slot > 0) as last_reviewed_at,
+             coalesce(
+               min(expires_at) filter (where slot > 0 and action <> 'expire' and expires_at > ${asOf}),
+               max(expires_at) filter (where slot > 0)
+             ) as earliest_expiry_at
       from latest
       group by control_id`,
-    db<{ primitive: string; asset_type: string; pqc_status: string; n: number }[]>`
-      select primitive, asset_type, pqc_status, count(*)::int as n
-      from pqc_crypto_assets
-      group by primitive, asset_type, pqc_status`,
-    db<{ cnsa2_verdict: string; n: number }[]>`
-      with latest as (
-        select distinct on (hostname, port) cnsa2_verdict
-        from pqc_tls_probes
-        order by hostname, port, probed_at desc, id desc
-      )
-      select cnsa2_verdict, count(*)::int as n
-      from latest
-      group by cnsa2_verdict`,
-    db<{ format: string; n: number }[]>`
-      select format, count(*)::int as n
-      from sbom_snapshots
-      group by format`,
-    db<{ key: string; enabled: boolean }[]>`
-      select key, enabled from detections`,
+    db<ControlDrillSummaryRow[]>`
+      select d.id, d.framework, d.control_id, d.drill_kind, d.title, d.outcome,
+             left(o.display_name, 120) as owner_name,
+             d.performed_at, d.reviewed_at, d.next_due_at, d.expires_at
+      from control_drills d
+      left join accounts o on o.id = d.owner_account_id and o.disabled_at is null
+      where d.framework = any(${[...targetFrameworks]}::text[])
+        ${isServiceScoped ? db`and d.service_id = ${scope.serviceId}::uuid` : db``}
+      order by d.performed_at desc, d.id desc`,
+    isServiceScoped
+      ? serviceRepos.length === 0
+        ? Promise.resolve<
+            { primitive: string; asset_type: string; pqc_status: string; n: number }[]
+          >([])
+        : db<{ primitive: string; asset_type: string; pqc_status: string; n: number }[]>`
+            select p.primitive, p.asset_type, p.pqc_status, count(*)::int as n
+            from pqc_crypto_assets p
+            join repos r on r.id = p.repo_id
+            where r.name = any(${serviceRepos}::text[])
+            group by p.primitive, p.asset_type, p.pqc_status`
+      : db<{ primitive: string; asset_type: string; pqc_status: string; n: number }[]>`
+          select primitive, asset_type, pqc_status, count(*)::int as n
+          from pqc_crypto_assets
+          group by primitive, asset_type, pqc_status`,
+    isServiceScoped
+      ? Promise.resolve<{ cnsa2_verdict: string; n: number }[]>([])
+      : db<{ cnsa2_verdict: string; n: number }[]>`
+          with latest as (
+            select distinct on (hostname, port) cnsa2_verdict
+            from pqc_tls_probes
+            order by hostname, port, probed_at desc, id desc
+          )
+          select cnsa2_verdict, count(*)::int as n
+          from latest
+          group by cnsa2_verdict`,
+    isServiceScoped
+      ? serviceRepos.length === 0
+        ? Promise.resolve<{ format: string; n: number }[]>([])
+        : db<{ format: string; n: number }[]>`
+            select s.format, count(*)::int as n
+            from sbom_snapshots s
+            join repos r on r.id = s.repo_id
+            where r.name = any(${serviceRepos}::text[])
+            group by s.format`
+      : db<{ format: string; n: number }[]>`
+          select format, count(*)::int as n
+          from sbom_snapshots
+          group by format`,
+    isServiceScoped
+      ? Promise.resolve<{ key: string; enabled: boolean }[]>([])
+      : db<{ key: string; enabled: boolean }[]>`
+          select key, enabled from detections`,
     db`select * from compliance_sla_rules`,
+    evaluateAccessReviewScopeHealth(db, asOf),
   ]);
 
-  const deskApproved = new Map(deskEvidenceRows.map((row) => [row.control_id, row.approved]));
+  const deskMetaByControl = new Map(deskMetaRows.map((row) => [row.control_id, row]));
+  const drillsByFwControl = new Map<string, ControlDrillSummaryRow[]>();
+  for (const drill of drillRows) {
+    const key = `${drill.framework}\0${drill.control_id}`;
+    const list = drillsByFwControl.get(key) ?? [];
+    list.push(drill);
+    drillsByFwControl.set(key, list);
+  }
   const enabledDetections = new Set(
     detectionRows.filter((row) => row.enabled).map((row) => row.key)
   );
@@ -578,8 +764,11 @@ async function evaluateScorecards(
                    and f.first_seen_at <= c.at_risk_at_or_before
                )::int as at_risk_count
         from findings f
+        join assets a on a.id = f.asset_id
+        left join assets parent_a on parent_a.id = a.parent_id and parent_a.kind = 'repo'
         join cutoffs c on c.severity = f.severity
-        where f.status not in ('fixed', 'false_positive', 'accepted_risk')
+        where f.status not in ('fixed', 'false_positive', 'accepted_risk', 'retired')
+          and ${findingMatchesServiceScopeSql(db, scope)}
         group by f.source, f.rule_id, f.severity
         limit ${SCORECARD_SQL_GROUP_LIMIT}`;
       openFindingAggByProfile.set(profileKey, rows);
@@ -638,9 +827,23 @@ async function evaluateScorecards(
       ...[...customControls.keys()].sort(),
     ];
 
-    // Track distinct matched open-finding (source, rule_id, severity) buckets across controls so
-    // framework-level totals count each matching finding exactly once.
+    // Track distinct matched evidence across controls so framework-level totals count each
+    // finding, posture check, PQC asset, TLS probe, SBOM, detection, desk slot, and drill once.
     const fwMatchedOpenBuckets = new Map<string, OpenFindingSlaAggRow>();
+    const fwMatchedNonOpenBuckets = new Map<string, FindingStatusAggRow>();
+    const fwMatchedPostureBuckets = new Map<string, PostureCheckAggRow>();
+    const fwMatchedPqcAssetBuckets = new Map<
+      string,
+      { primitive: string; asset_type: string; pqc_status: string; n: number }
+    >();
+    const fwMatchedDetectionKeys = new Set<string>();
+    const fwMatchedDeskControls = new Set<string>();
+    const fwMatchedDrills = new Map<string, ControlDrillSummaryRow>();
+    let fwCountedTls = false;
+    let fwCountedSbomAll = false;
+    let fwCountedCbomOnly = false;
+    const accessReviewControlIds = new Set(ACCESS_REVIEW_CONTROLS_BY_FRAMEWORK[framework] ?? []);
+    const accessHealth: AccessReviewScopeHealth = accessScopeHealth;
 
     const controls = allControlIds.map((controlId) => {
       const spec = controlSpecs.get(controlId);
@@ -670,6 +873,10 @@ async function evaluateScorecards(
           acceptedRiskFindings += agg.n;
         } else {
           resolvedFindings += agg.n;
+        }
+        const bucketKey = `${agg.source}\0${agg.rule_id}\0${agg.status}`;
+        if (!fwMatchedNonOpenBuckets.has(bucketKey)) {
+          fwMatchedNonOpenBuckets.set(bucketKey, agg);
         }
       }
 
@@ -710,6 +917,11 @@ async function evaluateScorecards(
           if (check.status === 'pass') posturePassed += check.n;
           else if (check.status === 'fail') postureFailed += check.n;
           else if (check.status === 'warn' || check.status === 'error') postureWarned += check.n;
+          else continue;
+          const checkKey = `${check.engine}\0${check.check_id}\0${check.status}`;
+          if (!fwMatchedPostureBuckets.has(checkKey)) {
+            fwMatchedPostureBuckets.set(checkKey, check);
+          }
         }
       }
 
@@ -728,12 +940,19 @@ async function evaluateScorecards(
           if (row.pqc_status === 'deprecated_now') pqcDeprecated += row.n;
           else if (row.pqc_status === 'vulnerable_2030') pqcVulnerable2030 += row.n;
           else pqcSafeOrHybrid += row.n;
+          const assetKey = `${row.primitive}\0${row.asset_type}\0${row.pqc_status}`;
+          if (!fwMatchedPqcAssetBuckets.has(assetKey)) {
+            fwMatchedPqcAssetBuckets.set(assetKey, row);
+          }
         }
       }
       const tlsEvidence = evidenceTypes.has('pqc_tls') ? pqcTlsTotal : 0;
       const tlsFail = evidenceTypes.has('pqc_tls') ? pqcTlsLegacy : 0;
       const tlsWarn = evidenceTypes.has('pqc_tls') ? pqcTlsClassical : 0;
       const tlsPass = evidenceTypes.has('pqc_tls') ? pqcTlsReady : 0;
+      if (tlsEvidence > 0) {
+        fwCountedTls = true;
+      }
 
       // Evaluate SBOM / CBOM evidence.
       const sbomEvidence = evidenceTypes.has('sbom')
@@ -741,15 +960,107 @@ async function evaluateScorecards(
           ? cbomTotal
           : sbomTotal
         : 0;
+      if (sbomEvidence > 0) {
+        if (controlId === 'CNSA-CBOM') fwCountedCbomOnly = true;
+        else fwCountedSbomAll = true;
+      }
 
-      // Evaluate enabled behavioral detection rules.
-      const mappedDetections = spec?.detection_keys ?? [];
-      const enabledMappedDetections = evidenceTypes.has('detections')
-        ? mappedDetections.filter((k) => enabledDetections.has(k)).length
-        : 0;
+      // Evaluate enabled behavioral detection rules (deduplicated per control & framework).
+      const mappedDetections = [...new Set(spec?.detection_keys ?? [])];
+      let enabledMappedDetections = 0;
+      if (evidenceTypes.has('detections')) {
+        for (const key of mappedDetections) {
+          if (enabledDetections.has(key)) {
+            enabledMappedDetections += 1;
+            fwMatchedDetectionKeys.add(key);
+          }
+        }
+      }
 
-      // Approved, non-expired desk control evidence slots.
-      const approvedDesk = deskControlId === null ? 0 : (deskApproved.get(deskControlId) ?? 0);
+      // Approved, non-expired desk control evidence slots + owner/review/expiry metadata.
+      const deskMeta = deskControlId === null ? undefined : deskMetaByControl.get(deskControlId);
+      const approvedDesk = deskMeta?.approved ?? 0;
+      const expiredDesk = deskMeta?.expired ?? 0;
+      if (deskControlId !== null && deskMeta !== undefined) {
+        fwMatchedDeskControls.add(deskControlId);
+      }
+
+      // Control drill records for (framework, controlId).
+      const controlDrills = drillsByFwControl.get(`${framework}\0${controlId}`) ?? [];
+      let passedValidDrills = 0;
+      let drillIssues = 0;
+      let drillExpired = 0;
+      let drillExpiringSoon = 0;
+      let evaluatedDrills = 0;
+      let latestDrillReviewedAt: Date | null = null;
+      let earliestDrillExpiry: Date | null = null;
+      for (const drill of controlDrills) {
+        fwMatchedDrills.set(drill.id, drill);
+        const isExpired = drill.expires_at !== null && drill.expires_at.getTime() <= asOf.getTime();
+        const isExpiringSoon =
+          !isExpired &&
+          drill.expires_at !== null &&
+          drill.expires_at.getTime() <= expiringCutoff.getTime();
+        if (isExpired) drillExpired += 1;
+        if (isExpiringSoon) drillExpiringSoon += 1;
+        if (drill.outcome === 'issues_found') {
+          drillIssues += 1;
+        } else if (drill.outcome === 'passed' && !isExpired) {
+          passedValidDrills += 1;
+        }
+        if (drill.outcome === 'passed' || drill.outcome === 'issues_found' || isExpired) {
+          evaluatedDrills += 1;
+        }
+        if (
+          drill.reviewed_at &&
+          (latestDrillReviewedAt === null ||
+            drill.reviewed_at.getTime() > latestDrillReviewedAt.getTime())
+        ) {
+          latestDrillReviewedAt = drill.reviewed_at;
+        }
+        if (
+          drill.expires_at &&
+          (earliestDrillExpiry === null ||
+            drill.expires_at.getTime() < earliestDrillExpiry.getTime())
+        ) {
+          earliestDrillExpiry = drill.expires_at;
+        }
+      }
+      const newestDrill = controlDrills[0] ?? null;
+      const latestDrill =
+        newestDrill === null
+          ? null
+          : latestDrillSummarySchema.parse({
+              id: newestDrill.id,
+              drill_kind: newestDrill.drill_kind,
+              title: untrusted(newestDrill.title),
+              outcome: newestDrill.outcome,
+              owner_name:
+                newestDrill.owner_name === null ? null : untrusted(newestDrill.owner_name),
+              performed_at: newestDrill.performed_at,
+              reviewed_at: newestDrill.reviewed_at,
+              next_due_at: newestDrill.next_due_at,
+              expires_at: newestDrill.expires_at,
+              expired:
+                newestDrill.expires_at !== null &&
+                newestDrill.expires_at.getTime() <= asOf.getTime(),
+            });
+
+      const ownerName = deskMeta?.owner_name ?? newestDrill?.owner_name ?? null;
+      const lastReviewedAt =
+        deskMeta?.last_reviewed_at && latestDrillReviewedAt
+          ? deskMeta.last_reviewed_at.getTime() >= latestDrillReviewedAt.getTime()
+            ? deskMeta.last_reviewed_at
+            : latestDrillReviewedAt
+          : (deskMeta?.last_reviewed_at ?? latestDrillReviewedAt ?? null);
+      const earliestExpiryAt =
+        deskMeta?.earliest_expiry_at && earliestDrillExpiry
+          ? deskMeta.earliest_expiry_at.getTime() <= earliestDrillExpiry.getTime()
+            ? deskMeta.earliest_expiry_at
+            : earliestDrillExpiry
+          : (deskMeta?.earliest_expiry_at ?? earliestDrillExpiry ?? null);
+      const expiringSoonCount = (deskMeta?.expiring_soon ?? 0) + drillExpiringSoon;
+      const expiredEvidenceCount = expiredDesk + drillExpired;
 
       const positiveEvidence =
         resolvedFindings +
@@ -758,17 +1069,30 @@ async function evaluateScorecards(
         tlsPass +
         sbomEvidence +
         enabledMappedDetections +
-        approvedDesk;
+        approvedDesk +
+        passedValidDrills;
 
+      // Count each distinct evidence item once per control (no TLS pass or expired-drill double-count).
       const totalEvidence =
-        positiveEvidence +
+        resolvedFindings +
         openFindings +
         acceptedRiskFindings +
+        posturePassed +
         postureFailed +
         postureWarned +
+        pqcSafeOrHybrid +
         pqcDeprecated +
         pqcVulnerable2030 +
-        tlsEvidence;
+        tlsEvidence +
+        sbomEvidence +
+        enabledMappedDetections +
+        approvedDesk +
+        expiredDesk +
+        evaluatedDrills;
+
+      const isAccessReviewControl = accessReviewControlIds.has(controlId);
+      const controlEmptyScopeWarning = isAccessReviewControl && accessHealth.empty_scope_warning;
+      const controlScopeWarnings = controlEmptyScopeWarning ? [...accessHealth.scope_warnings] : [];
 
       let status: ComplianceControlStatus;
       if (openFindings > 0 || postureFailed > 0 || pqcDeprecated > 0 || tlsFail > 0) {
@@ -778,11 +1102,13 @@ async function evaluateScorecards(
         postureWarned > 0 ||
         pqcVulnerable2030 > 0 ||
         tlsWarn > 0 ||
-        slaAtRisk > 0
+        slaAtRisk > 0 ||
+        drillIssues > 0 ||
+        expiredEvidenceCount > 0
       ) {
         status = 'warn';
       } else if (positiveEvidence > 0) {
-        status = 'pass';
+        status = controlEmptyScopeWarning ? 'warn' : 'pass';
       } else {
         status = 'not_run';
       }
@@ -795,6 +1121,13 @@ async function evaluateScorecards(
         status,
         desk_control_id: deskControlId,
         desk_approved_evidence: approvedDesk,
+        evidence_owner: ownerName === null ? null : untrusted(ownerName),
+        last_reviewed_at: lastReviewedAt,
+        earliest_expiry_at: earliestExpiryAt,
+        expiring_soon_count: expiringSoonCount,
+        expired_evidence_count: expiredEvidenceCount,
+        drill_count: controlDrills.length,
+        latest_drill: latestDrill,
         evidence_count: totalEvidence,
         open_findings: openFindings,
         accepted_risk_findings: acceptedRiskFindings,
@@ -803,6 +1136,8 @@ async function evaluateScorecards(
         posture_passed: posturePassed,
         posture_failed: postureFailed,
         posture_warned: postureWarned,
+        empty_scope_warning: controlEmptyScopeWarning,
+        scope_warnings: controlScopeWarnings,
         rule_prefixes: [...new Set(rules.map((r) => r.rule_prefix))].sort(),
         by_severity: bySeverity,
       });
@@ -824,6 +1159,62 @@ async function evaluateScorecards(
       fwAtRiskCount += bucket.at_risk_count;
     }
 
+    let fwUniqueEvidence = fwOpenCount;
+    for (const bucket of fwMatchedNonOpenBuckets.values()) {
+      fwUniqueEvidence += bucket.n;
+    }
+    for (const check of fwMatchedPostureBuckets.values()) {
+      fwUniqueEvidence += check.n;
+    }
+    for (const asset of fwMatchedPqcAssetBuckets.values()) {
+      fwUniqueEvidence += asset.n;
+    }
+    if (fwCountedTls) {
+      fwUniqueEvidence += pqcTlsTotal;
+    }
+    if (fwCountedSbomAll) {
+      fwUniqueEvidence += sbomTotal;
+    } else if (fwCountedCbomOnly) {
+      fwUniqueEvidence += cbomTotal;
+    }
+    fwUniqueEvidence += fwMatchedDetectionKeys.size;
+
+    let fwExpiringSoon = 0;
+    let fwExpired = 0;
+    for (const deskId of fwMatchedDeskControls) {
+      const meta = deskMetaByControl.get(deskId);
+      if (!meta) continue;
+      fwUniqueEvidence += meta.approved + meta.expired;
+      fwExpiringSoon += meta.expiring_soon;
+      fwExpired += meta.expired;
+    }
+    for (const drill of fwMatchedDrills.values()) {
+      const isExpired = drill.expires_at !== null && drill.expires_at.getTime() <= asOf.getTime();
+      const isExpiringSoon =
+        !isExpired &&
+        drill.expires_at !== null &&
+        drill.expires_at.getTime() <= expiringCutoff.getTime();
+      if (isExpired) fwExpired += 1;
+      if (isExpiringSoon) fwExpiringSoon += 1;
+      if (drill.outcome === 'passed' || drill.outcome === 'issues_found' || isExpired) {
+        fwUniqueEvidence += 1;
+      }
+    }
+
+    const fwHasAccessReviewControls = controls.some((c) =>
+      accessReviewControlIds.has(c.control_id)
+    );
+    const fwScopeWarnings: string[] = [];
+    if (fwHasAccessReviewControls && accessHealth.empty_scope_warning) {
+      fwScopeWarnings.push(...accessHealth.scope_warnings);
+    }
+    if (isServiceScoped && scope.workspaces.length === 0) {
+      fwScopeWarnings.push(
+        `Service "${scope.serviceName ?? 'Unknown'}" has 0 attached workspaces. Attach at least one repository workspace before relying on service-scoped automated check coverage.`
+      );
+    }
+    const fwEmptyScopeWarning = fwScopeWarnings.length > 0;
+
     return frameworkScorecardSchema.parse({
       framework,
       name: catalog.name,
@@ -836,9 +1227,19 @@ async function evaluateScorecards(
       warn_controls: warnCount,
       not_run_controls: notRunCount,
       readiness_pct: readinessPct,
+      automated_coverage_pct: readinessPct,
+      coverage_scope: buildCoverageScope(scope, controls.length, notRunCount),
+      not_audit_attestation_notice: NOT_AUDIT_ATTESTATION_NOTICE,
       open_findings: fwOpenCount,
       sla_breaches: fwBreachedCount,
       sla_at_risk: fwAtRiskCount,
+      unique_evidence_count: fwUniqueEvidence,
+      deduped_evidence_count: fwUniqueEvidence,
+      drills_recorded: fwMatchedDrills.size,
+      expiring_soon_evidence: fwExpiringSoon,
+      expired_evidence: fwExpired,
+      empty_scope_warning: fwEmptyScopeWarning,
+      scope_warnings: fwScopeWarnings,
       milestones: catalog.milestones ?? [],
       controls,
     });
@@ -856,9 +1257,20 @@ function renderEvidenceBundle(
   framework: ComplianceExportFramework,
   asOf: Date,
   scorecards: readonly FrameworkScorecard[],
-  slaRules: readonly EffectiveSlaRule[]
+  slaRules: readonly EffectiveSlaRule[],
+  coverageScope: ComplianceCoverageScope,
+  clockPolicy: ClockPolicy,
+  installation: InstallationIdentity
 ): { content: string; filename: string } {
   const day = asOf.toISOString().slice(0, 10);
+  const scopeSlug =
+    coverageScope.mode === 'service' && coverageScope.service_name
+      ? `-${coverageScope.service_name.text
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 40)}`
+      : '';
   const totals = {
     frameworks: scorecards.length,
     total_controls: scorecards.reduce((n, f) => n + f.total_controls, 0),
@@ -868,14 +1280,29 @@ function renderEvidenceBundle(
     not_run_controls: scorecards.reduce((n, f) => n + f.not_run_controls, 0),
     open_findings: scorecards.reduce((n, f) => n + f.open_findings, 0),
     sla_breaches: scorecards.reduce((n, f) => n + f.sla_breaches, 0),
+    sla_at_risk: scorecards.reduce((n, f) => n + f.sla_at_risk, 0),
+    drills_recorded: scorecards.reduce((n, f) => n + f.drills_recorded, 0),
+    expiring_soon_evidence: scorecards.reduce((n, f) => n + f.expiring_soon_evidence, 0),
+    expired_evidence: scorecards.reduce((n, f) => n + f.expired_evidence, 0),
   };
+
+  const clockReconciliation = buildClockReconciliationSummary(clockPolicy, slaRules);
 
   if (format === 'json') {
     const payload = {
       format: 'panoptes-compliance-evidence-v2',
+      installation,
       framework,
       as_of: asOf.toISOString(),
       note: COMPLIANCE_EVIDENCE_NOTE,
+      not_audit_attestation_notice: NOT_AUDIT_ATTESTATION_NOTICE,
+      coverage_scope: {
+        ...coverageScope,
+        service_name: coverageScope.service_name?.text ?? null,
+        repositories: coverageScope.repositories.map((r) => r.text),
+      },
+      clock_policy: clockPolicy,
+      clock_reconciliation: clockReconciliation,
       totals,
       sla_rules: slaRules,
       frameworks: scorecards.map((fw) => ({
@@ -889,19 +1316,35 @@ function renderEvidenceBundle(
         warn_controls: fw.warn_controls,
         not_run_controls: fw.not_run_controls,
         readiness_pct: fw.readiness_pct,
+        automated_coverage_pct: fw.automated_coverage_pct,
         open_findings: fw.open_findings,
         sla_breaches: fw.sla_breaches,
         sla_at_risk: fw.sla_at_risk,
+        unique_evidence_count: fw.unique_evidence_count,
+        deduped_evidence_count: fw.deduped_evidence_count,
+        drills_recorded: fw.drills_recorded,
+        expiring_soon_evidence: fw.expiring_soon_evidence,
+        expired_evidence: fw.expired_evidence,
+        empty_scope_warning: fw.empty_scope_warning,
+        scope_warnings: fw.scope_warnings,
         milestones: fw.milestones,
         controls: fw.controls.map((c) => ({
           ...c,
           control_title: c.control_title.text,
+          evidence_owner: c.evidence_owner?.text ?? null,
+          latest_drill: c.latest_drill
+            ? {
+                ...c.latest_drill,
+                title: c.latest_drill.title.text,
+                owner_name: c.latest_drill.owner_name?.text ?? null,
+              }
+            : null,
         })),
       })),
     };
     return {
       content: `${JSON.stringify(payload, null, 2)}\n`,
-      filename: `panoptes-compliance-${framework}-${day}.json`,
+      filename: `panoptes-compliance-${framework}${scopeSlug}-${day}.json`,
     };
   }
 
@@ -917,6 +1360,11 @@ function renderEvidenceBundle(
       'sla_breaches',
       'sla_at_risk',
       'evidence_count',
+      'evidence_owner',
+      'last_reviewed_at',
+      'earliest_expiry_at',
+      'drill_count',
+      'latest_drill_outcome',
       'posture_passed',
       'posture_failed',
       'posture_warned',
@@ -936,6 +1384,11 @@ function renderEvidenceBundle(
           c.sla_breaches,
           c.sla_at_risk,
           c.evidence_count,
+          c.evidence_owner?.text ?? null,
+          c.last_reviewed_at?.toISOString() ?? null,
+          c.earliest_expiry_at?.toISOString() ?? null,
+          c.drill_count,
+          c.latest_drill?.outcome ?? null,
           c.posture_passed,
           c.posture_failed,
           c.posture_warned,
@@ -947,8 +1400,18 @@ function renderEvidenceBundle(
       )
     );
     return {
-      content: `# ${COMPLIANCE_EVIDENCE_NOTE}\n${header}\n${rows.join('\n')}\n`,
-      filename: `panoptes-compliance-${framework}-${day}.csv`,
+      content:
+        `# ${COMPLIANCE_EVIDENCE_NOTE}\n` +
+        `# ${NOT_AUDIT_ATTESTATION_NOTICE}\n` +
+        `# Installation: ${formatInstallationLabel(installation)}\n` +
+        `# Scope: ${coverageScope.summary}\n` +
+        `# Clock policy: ${clockPolicy.explanation}\n` +
+        `# Clock starts: work_queue=${clockReconciliation.work_queue_clock_start}, framework_sla=${clockReconciliation.framework_sla_clock_start}\n` +
+        `# Critical windows: workflow=${clockPolicy.work_queue_deadline.critical_hours}h (${clockPolicy.work_queue_deadline.critical_days}d), framework_sla=${clockPolicy.framework_remediation_sla.critical_hours}h, retest=${clockReconciliation.critical_retest_hours}h, escalate_at=${clockReconciliation.escalate_at_pct}% (${clockReconciliation.critical_at_risk_after_hours}h), due_week=${clockReconciliation.work_queue_week_window_days}d\n` +
+        `# Policy divergence warning: ${clockReconciliation.policy_divergence_warning ? (clockReconciliation.policy_divergence_summary ?? 'yes') : 'none'}\n` +
+        `# Lifecycle rules: open/triaged active; awaiting_promotion tracks ${clockReconciliation.critical_retest_hours}h critical retest; dismissed (false_positive/accepted_risk/retired) excluded from breaches; reopened keeps first_seen_at; PR-only (pull:<repo>#<n>) included while active.\n` +
+        `${header}\n${rows.join('\n')}\n`,
+      filename: `panoptes-compliance-${framework}${scopeSlug}-${day}.csv`,
     };
   }
 
@@ -957,27 +1420,113 @@ function renderEvidenceBundle(
       'assessment-results': {
         'oscal-version': '1.1.2',
         metadata: {
-          title: `Panoptes Automated Compliance Assessment Summary (${framework})`,
+          title: `Panoptes Automated Check Coverage Summary (${framework}) -- Not an Audit Attestation`,
           'last-modified': asOf.toISOString(),
           version: '2.0.0',
-          remarks: COMPLIANCE_EVIDENCE_NOTE,
+          remarks: `${COMPLIANCE_EVIDENCE_NOTE} ${NOT_AUDIT_ATTESTATION_NOTICE}`,
+          props: [
+            { name: 'instance_name', value: installation.instance_name },
+            ...(installation.host ? [{ name: 'host', value: installation.host }] : []),
+            ...(installation.public_origin
+              ? [{ name: 'public_origin', value: installation.public_origin }]
+              : []),
+            { name: 'work_queue_clock_start', value: clockReconciliation.work_queue_clock_start },
+            {
+              name: 'framework_sla_clock_start',
+              value: clockReconciliation.framework_sla_clock_start,
+            },
+            {
+              name: 'critical_workflow_hours',
+              value: String(clockPolicy.work_queue_deadline.critical_hours),
+            },
+            {
+              name: 'critical_framework_sla_hours',
+              value: String(clockPolicy.framework_remediation_sla.critical_hours),
+            },
+            {
+              name: 'critical_retest_hours',
+              value: String(clockReconciliation.critical_retest_hours),
+            },
+            { name: 'escalate_at_pct', value: String(clockReconciliation.escalate_at_pct) },
+            {
+              name: 'critical_at_risk_after_hours',
+              value: String(clockReconciliation.critical_at_risk_after_hours),
+            },
+            {
+              name: 'policy_divergence_warning',
+              value: String(clockReconciliation.policy_divergence_warning),
+            },
+            ...(clockReconciliation.policy_divergence_summary
+              ? [
+                  {
+                    name: 'policy_divergence_summary',
+                    value: clockReconciliation.policy_divergence_summary,
+                  },
+                ]
+              : []),
+            {
+              name: 'lifecycle_inclusion_rules',
+              value: Object.entries(clockReconciliation.lifecycle_inclusion_rules)
+                .map(([k, v]) => `${k}: ${v}`)
+                .join(' | '),
+            },
+          ],
         },
         results: scorecards.map((fw) => ({
           title: `${fw.name} (${fw.version})`,
           start: asOf.toISOString(),
           props: [
             { name: 'framework_id', value: fw.framework },
+            { name: 'scope_mode', value: coverageScope.mode },
+            ...(coverageScope.service_id === null
+              ? []
+              : [{ name: 'service_id', value: coverageScope.service_id }]),
+            ...(coverageScope.service_name === null
+              ? []
+              : [{ name: 'service_name', value: coverageScope.service_name.text }]),
+            ...(coverageScope.repositories.length === 0
+              ? []
+              : [
+                  {
+                    name: 'repositories',
+                    value: coverageScope.repositories.map((r) => r.text).join(','),
+                  },
+                ]),
+            { name: 'automated_coverage_pct', value: String(fw.automated_coverage_pct) },
             { name: 'readiness_pct', value: String(fw.readiness_pct) },
             { name: 'open_findings', value: String(fw.open_findings) },
             { name: 'sla_breaches', value: String(fw.sla_breaches) },
+            { name: 'sla_at_risk', value: String(fw.sla_at_risk) },
+            { name: 'unique_evidence_count', value: String(fw.unique_evidence_count) },
+            { name: 'drills_recorded', value: String(fw.drills_recorded) },
+            { name: 'expiring_soon_evidence', value: String(fw.expiring_soon_evidence) },
+            { name: 'expired_evidence', value: String(fw.expired_evidence) },
+            { name: 'empty_scope_warning', value: String(fw.empty_scope_warning) },
+            {
+              name: 'work_queue_critical_hours',
+              value: String(clockPolicy.work_queue_deadline.critical_hours),
+            },
+            {
+              name: 'framework_sla_critical_hours',
+              value: String(clockPolicy.framework_remediation_sla.critical_hours),
+            },
           ],
           observations: fw.controls.map((c) => ({
             'control-id': c.control_id,
             title: c.control_title.text,
             status: c.status,
             'evidence-count': c.evidence_count,
+            'evidence-owner': c.evidence_owner?.text ?? null,
+            'last-reviewed-at': c.last_reviewed_at?.toISOString() ?? null,
+            'earliest-expiry-at': c.earliest_expiry_at?.toISOString() ?? null,
+            'expiring-soon-count': c.expiring_soon_count,
+            'expired-evidence-count': c.expired_evidence_count,
+            'drill-count': c.drill_count,
+            'latest-drill-outcome': c.latest_drill?.outcome ?? null,
             'open-findings': c.open_findings,
+            'accepted-risk-findings': c.accepted_risk_findings,
             'sla-breaches': c.sla_breaches,
+            'sla-at-risk': c.sla_at_risk,
             'desk-approved-evidence': c.desk_approved_evidence,
           })),
         })),
@@ -985,31 +1534,62 @@ function renderEvidenceBundle(
     };
     return {
       content: `${JSON.stringify(oscal, null, 2)}\n`,
-      filename: `panoptes-oscal-${framework}-${day}.json`,
+      filename: `panoptes-oscal-${framework}${scopeSlug}-${day}.json`,
     };
   }
 
-  // Markdown audit evidence bundle.
+  // Markdown evidence summary (explicitly non-audit-attestation).
   const lines: string[] = [
-    `# Panoptes Compliance Evidence Bundle (${framework})`,
+    `# Panoptes Compliance Evidence Bundle (${framework}) -- Automated Check Coverage (Not an Audit Attestation)`,
     '',
+    `- Installation: ${formatInstallationLabel(installation)}`,
     `- Generated at: ${asOf.toISOString()}`,
-    `- Scope: ${framework}`,
+    `- Framework filter: ${framework}`,
+    `- Evaluation scope: ${coverageScope.summary}`,
     `- Notice: ${COMPLIANCE_EVIDENCE_NOTE}`,
+    `- Non-attestation boundary: ${NOT_AUDIT_ATTESTATION_NOTICE}`,
+    `- Clock policy: ${clockPolicy.explanation}`,
+    `- At-risk vs due-soon windows: ${clockPolicy.at_risk_vs_due_soon_note}`,
     '',
-    '## Executive Summary',
+    '## Automated Check Coverage Summary (Not an Audit Attestation)',
     '',
-    '| Framework | Version | Pass | Warn | Fail | Not Run | Readiness | Open Findings | SLA Breaches |',
-    '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
+    '| Framework | Version | Pass | Warn | Fail | Not Run | Automated Check Coverage | Open Findings | SLA Breaches | SLA At Risk | Unique Evidence |',
+    '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
   ];
   for (const fw of scorecards) {
     lines.push(
-      `| ${fw.name} | ${fw.version} | ${fw.pass_controls} | ${fw.warn_controls} | ${fw.fail_controls} | ${fw.not_run_controls} | ${fw.readiness_pct}% | ${fw.open_findings} | ${fw.sla_breaches} |`
+      `| ${fw.name} | ${fw.version} | ${fw.pass_controls} | ${fw.warn_controls} | ${fw.fail_controls} | ${fw.not_run_controls} | ${fw.automated_coverage_pct}% | ${fw.open_findings} | ${fw.sla_breaches} | ${fw.sla_at_risk} | ${fw.unique_evidence_count} |`
     );
+  }
+  const allScopeWarnings = [...new Set(scorecards.flatMap((fw) => fw.scope_warnings))];
+  if (allScopeWarnings.length > 0) {
+    lines.push('', '## Scope Warnings', '');
+    for (const warning of allScopeWarnings) {
+      lines.push(`- ${warning}`);
+    }
   }
   lines.push(
     '',
-    '## Remediation SLA Policy',
+    '## Remediation SLA Policy vs Work Queue Deadlines (Dual-Clock Reconciliation)',
+    '',
+    `- Work queue critical deadline (workflow_policy, clock start \`${clockReconciliation.work_queue_clock_start}\`): ${clockPolicy.work_queue_deadline.critical_days} days (${clockPolicy.work_queue_deadline.critical_hours} hours); due=week window: next ${clockPolicy.work_queue_week_window_days} days`,
+    `- Framework remediation critical SLA (compliance_sla_rules, clock start \`${clockReconciliation.framework_sla_clock_start}\`): ${clockPolicy.framework_remediation_sla.critical_hours} hours (retest ${clockReconciliation.critical_retest_hours} hours; at risk after ${clockPolicy.escalate_at_pct}% / ${clockPolicy.critical_at_risk_after_hours} hours)`,
+    `- Policy divergence warning: ${clockReconciliation.policy_divergence_warning ? (clockReconciliation.policy_divergence_summary ?? 'Yes') : 'None (work queue and compliance SLA windows match)'}`,
+    '',
+    '### Earliest Applicable Deadline by Severity',
+    '',
+    '| Severity | Workflow Deadline (h) | Framework SLA (h) | Retest (h) | Escalate At (%) | At Risk After (h) | Governing Clock | Divergence |',
+    '| --- | ---: | ---: | ---: | ---: | ---: | --- | --- |',
+    ...clockReconciliation.by_severity.map(
+      (row) =>
+        `| ${row.severity} | ${row.workflow_hours ?? 'None'} | ${row.framework_sla_hours} | ${row.retest_within_hours} | ${row.escalate_at_pct}% | ${row.at_risk_after_hours} | ${row.governing_clock} | ${row.policy_divergence_warning ? 'Yes' : 'No'} |`
+    ),
+    '',
+    '### Lifecycle Inclusion and Exclusion Rules',
+    '',
+    ...Object.entries(clockReconciliation.lifecycle_inclusion_rules).map(
+      ([stateKey, ruleText]) => `- **${stateKey}:** ${ruleText}`
+    ),
     '',
     '| Severity | Scope | Remediate Within (Hours) | Retest Within (Hours) | Escalate At (%) |',
     '| --- | --- | ---: | ---: | ---: |'
@@ -1030,20 +1610,25 @@ function renderEvidenceBundle(
       lines.push('');
     }
     lines.push(
-      '| Control | Category | Title | Status | Open | Accepted | SLA Breaches | Evidence |',
-      '| --- | --- | --- | --- | ---: | ---: | ---: | ---: |'
+      '| Control | Category | Title | Status | Owner | Last Reviewed | Expiry | Drills | Open | Accepted | SLA Breaches | Evidence |',
+      '| --- | --- | --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |'
     );
     for (const c of fw.controls) {
       const safeTitle = c.control_title.text.replaceAll('|', '\\|');
+      const safeOwner = (c.evidence_owner?.text ?? 'Unassigned').replaceAll('|', '\\|');
+      const reviewed = c.last_reviewed_at ? c.last_reviewed_at.toISOString().slice(0, 10) : 'None';
+      const expiry = c.earliest_expiry_at
+        ? c.earliest_expiry_at.toISOString().slice(0, 10)
+        : 'None';
       lines.push(
-        `| ${c.control_id} | ${c.category} | ${safeTitle} | ${c.status} | ${c.open_findings} | ${c.accepted_risk_findings} | ${c.sla_breaches} | ${c.evidence_count} |`
+        `| ${c.control_id} | ${c.category} | ${safeTitle} | ${c.status} | ${safeOwner} | ${reviewed} | ${expiry} | ${c.drill_count} | ${c.open_findings} | ${c.accepted_risk_findings} | ${c.sla_breaches} | ${c.evidence_count} |`
       );
     }
   }
   lines.push('');
   return {
     content: lines.join('\n'),
-    filename: `panoptes-compliance-${framework}-${day}.md`,
+    filename: `panoptes-compliance-${framework}${scopeSlug}-${day}.md`,
   };
 }
 
@@ -1051,7 +1636,7 @@ export const complianceFrameworksList = defineCapability({
   name: 'compliance.frameworks_list',
   title: 'List compliance framework catalogs',
   description:
-    'Returns metadata for all 7 declarative Panoptes compliance framework catalogs (SOC 2, ISO/IEC 27001:2022, NIST CSF 2.0, CIS v8.1, OWASP ASVS, OWASP LLM/MCP, and NSA CNSA 2.0 PQC).',
+    'Returns metadata for all 7 declarative Panoptes compliance framework catalogs (SOC 2, ISO/IEC 27001:2022, NIST CSF 2.0, CIS v8.1, OWASP ASVS, OWASP LLM/MCP, and NSA CNSA 2.0 PQC) along with clock_policy contrasting work queue deadlines with framework remediation SLAs and an explicit non-attestation notice.',
   scope: 'read',
   write: false,
   input: z.strictObject({}),
@@ -1068,8 +1653,10 @@ export const complianceFrameworksList = defineCapability({
         milestones: z.array(catalogMilestoneSchema),
       })
     ),
+    clock_policy: clockPolicySchema,
+    not_audit_attestation_notice: z.string(),
   }),
-  handler() {
+  async handler(ctx) {
     const items = loadAllComplianceCatalogs().map((catalog) => ({
       framework: catalog.id,
       name: catalog.name,
@@ -1080,7 +1667,12 @@ export const complianceFrameworksList = defineCapability({
       categories: [...new Set(catalog.controls.map((c) => c.category))],
       milestones: catalog.milestones ?? [],
     }));
-    return Promise.resolve({ items });
+    const clock_policy = await loadClockPolicy(ctx.db, null);
+    return {
+      items,
+      clock_policy,
+      not_audit_attestation_notice: NOT_AUDIT_ATTESTATION_NOTICE,
+    };
   },
 });
 
@@ -1088,26 +1680,44 @@ export const complianceScorecardGet = defineCapability({
   name: 'compliance.scorecard_get',
   title: 'Evaluate compliance framework scorecard',
   description:
-    'Evaluates live Panoptes findings, posture checks, PQC assets, TLS 1.3 probes, SBOM snapshots, detection rules, approved desk control evidence, and severity SLAs against one or all 7 compliance frameworks.',
+    'Evaluates live Panoptes findings (excluding retired findings), posture checks, PQC assets, TLS 1.3 probes, SBOM snapshots, detection rules, approved desk control evidence, operational drills, and severity SLAs against one or all 7 compliance frameworks, either installation-wide or scoped to a single service_id. Includes explicit clock_policy, coverage_scope, and non-audit-attestation notice.',
   scope: 'read',
   write: false,
   repeatableRead: true,
   input: z.strictObject({
     framework: z.enum(COMPLIANCE_FRAMEWORKS).optional(),
+    service_id: z.guid().toLowerCase().nullable().optional(),
   }),
   output: z.object({
     as_of: z.date(),
     note: z.string(),
+    not_audit_attestation_notice: z.string(),
+    coverage_scope: complianceCoverageScopeSchema,
+    clock_policy: clockPolicySchema,
+    empty_scope_warning: z.boolean(),
+    scope_warnings: z.array(z.string()),
     frameworks: z.array(frameworkScorecardSchema),
   }),
   async handler(ctx, input) {
     const asOf = ctx.now();
+    const scope = await resolveServiceScope(ctx.db, input.service_id ?? null);
     const targetFrameworks: readonly ComplianceFramework[] =
       input.framework === undefined ? COMPLIANCE_FRAMEWORKS : [input.framework];
-    const frameworks = await evaluateScorecards(ctx.db, asOf, targetFrameworks);
+    const [frameworks, clock_policy] = await Promise.all([
+      evaluateScorecards(ctx.db, asOf, targetFrameworks, scope),
+      loadClockPolicy(ctx.db, input.framework ?? null),
+    ]);
+    const totalControls = frameworks.reduce((n, f) => n + f.total_controls, 0);
+    const notRunControls = frameworks.reduce((n, f) => n + f.not_run_controls, 0);
+    const scopeWarnings = [...new Set(frameworks.flatMap((f) => f.scope_warnings))];
     return {
       as_of: asOf,
       note: COMPLIANCE_EVIDENCE_NOTE,
+      not_audit_attestation_notice: NOT_AUDIT_ATTESTATION_NOTICE,
+      coverage_scope: buildCoverageScope(scope, totalControls, notRunControls),
+      clock_policy,
+      empty_scope_warning: scopeWarnings.length > 0,
+      scope_warnings: scopeWarnings,
       frameworks,
     };
   },
@@ -1186,54 +1796,71 @@ export const complianceSlaSet = defineCapability({
 
 export const complianceEvidenceExport = defineCapability({
   name: 'compliance.evidence_export',
-  title: 'Export SHA-256 compliance audit evidence bundle',
+  title: 'Export SHA-256 compliance evidence summary',
   description:
-    'Generates a deterministic compliance evidence bundle in JSON, CSV, Markdown, or OSCAL summary format for one or all 7 frameworks, stores its SHA-256 content digest in compliance_evidence_exports, and returns the bundle with an explicit non-attestation disclaimer.',
+    'Generates a deterministic automated check coverage summary bundle in JSON, CSV, Markdown, or OSCAL summary format for one or all 7 frameworks (installation-wide or scoped to a single service_id), stores its SHA-256 content digest in compliance_evidence_exports, and returns the bundle with an explicit non-audit-attestation notice.',
   scope: 'run',
   write: true,
   input: z.strictObject({
     framework: z.enum(COMPLIANCE_EXPORT_FRAMEWORKS).default('all'),
     format: z.enum(COMPLIANCE_EXPORT_FORMATS).default('markdown'),
+    service_id: z.guid().toLowerCase().nullable().optional(),
   }),
   output: z.object({
     export: complianceEvidenceExportSchema,
+    installation: installationIdentitySchema,
     filename: z.string(),
     digest_sha256: z.string().regex(/^[0-9a-f]{64}$/),
     note: z.string(),
+    not_audit_attestation_notice: z.string(),
+    coverage_scope: complianceCoverageScopeSchema,
     content: untrustedTextSchema,
   }),
   async handler(ctx, input) {
     const asOf = ctx.now();
+    const installation = resolveInstallationIdentity(ctx.env);
+    const scope = await resolveServiceScope(ctx.db, input.service_id ?? null);
     const targetFrameworks: readonly ComplianceFramework[] =
       input.framework === 'all' ? COMPLIANCE_FRAMEWORKS : [input.framework];
-    const scorecards = await evaluateScorecards(ctx.db, asOf, targetFrameworks);
-    const slaMap = await loadEffectiveSlaMap(
-      ctx.db,
-      input.framework === 'all' ? null : input.framework
-    );
+    const [scorecards, slaMap, clockPolicy] = await Promise.all([
+      evaluateScorecards(ctx.db, asOf, targetFrameworks, scope),
+      loadEffectiveSlaMap(ctx.db, input.framework === 'all' ? null : input.framework),
+      loadClockPolicy(ctx.db, input.framework === 'all' ? null : input.framework),
+    ]);
     const slaRules = [...SEVERITIES]
       .reverse()
       .map((sev) => slaMap.get(sev))
       .filter((r): r is EffectiveSlaRule => r !== undefined);
+
+    const totalControls = scorecards.reduce((n, f) => n + f.total_controls, 0);
+    const notRunControls = scorecards.reduce((n, f) => n + f.not_run_controls, 0);
+    const coverageScope = buildCoverageScope(scope, totalControls, notRunControls);
 
     const { content, filename } = renderEvidenceBundle(
       input.format,
       input.framework,
       asOf,
       scorecards,
-      slaRules
+      slaRules,
+      coverageScope,
+      clockPolicy,
+      installation
     );
     const digest = createHash('sha256').update(content, 'utf8').digest('hex');
 
     const summary = {
+      installation,
       framework: input.framework,
       format: input.format,
+      scope_mode: coverageScope.mode,
+      service_id: coverageScope.service_id,
+      service_name: coverageScope.service_name?.text ?? null,
       frameworks_evaluated: scorecards.length,
-      total_controls: scorecards.reduce((n, f) => n + f.total_controls, 0),
+      total_controls: totalControls,
       pass_controls: scorecards.reduce((n, f) => n + f.pass_controls, 0),
       warn_controls: scorecards.reduce((n, f) => n + f.warn_controls, 0),
       fail_controls: scorecards.reduce((n, f) => n + f.fail_controls, 0),
-      not_run_controls: scorecards.reduce((n, f) => n + f.not_run_controls, 0),
+      not_run_controls: notRunControls,
       open_findings: scorecards.reduce((n, f) => n + f.open_findings, 0),
       sla_breaches: scorecards.reduce((n, f) => n + f.sla_breaches, 0),
       as_of: asOf.toISOString(),
@@ -1250,9 +1877,12 @@ export const complianceEvidenceExport = defineCapability({
     }
     return {
       export: complianceEvidenceExportFromRow(saved),
+      installation,
       filename,
       digest_sha256: digest,
       note: COMPLIANCE_EVIDENCE_NOTE,
+      not_audit_attestation_notice: NOT_AUDIT_ATTESTATION_NOTICE,
+      coverage_scope: coverageScope,
       content: untrusted(content),
     };
   },

@@ -98,6 +98,14 @@ spec:
             - name: PANOPTES_OLLAMA_KEY_FILE
               value: /run/secrets/model-provider-ollama/{{ .Values.secrets.modelProviders.ollama.key }}
             {{- end }}
+            {{- if .Values.secrets.modelProviders.llamacpp.baseUrl }}
+            - name: PANOPTES_LLAMACPP_BASE_URL
+              value: {{ .Values.secrets.modelProviders.llamacpp.baseUrl | quote }}
+            {{- end }}
+            {{- if .Values.secrets.modelProviders.llamacpp.existingSecret }}
+            - name: PANOPTES_LLAMACPP_KEY_FILE
+              value: /run/secrets/model-provider-llamacpp/{{ .Values.secrets.modelProviders.llamacpp.key }}
+            {{- end }}
             {{- with .Values.worker.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -160,6 +168,11 @@ spec:
               mountPath: /run/secrets/model-provider-ollama
               readOnly: true
             {{- end }}
+            {{- if .Values.secrets.modelProviders.llamacpp.existingSecret }}
+            - name: model-provider-llamacpp
+              mountPath: /run/secrets/model-provider-llamacpp
+              readOnly: true
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir:
@@ -199,6 +212,12 @@ spec:
         - name: model-provider-ollama
           secret:
             secretName: {{ .Values.secrets.modelProviders.ollama.existingSecret }}
+            defaultMode: 288
+        {{- end }}
+        {{- if .Values.secrets.modelProviders.llamacpp.existingSecret }}
+        - name: model-provider-llamacpp
+          secret:
+            secretName: {{ .Values.secrets.modelProviders.llamacpp.existingSecret }}
             defaultMode: 288
         {{- end }}
       {{- with .Values.worker.nodeSelector }}

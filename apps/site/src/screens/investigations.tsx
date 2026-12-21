@@ -7,6 +7,7 @@ import {
   RUN_OUTCOMES,
   briefSchema,
   evidenceSchema,
+  failureStageForCategory,
 } from '@panoptes/core/investigator';
 import { Button, Text, Link, ErrorNotice, ScreenHeader, Mark, useApp } from '../ui.js';
 import { useLoad } from '../load.js';
@@ -15,8 +16,21 @@ import { SEVERITIES, label } from '../enums.js';
 import { navigate } from '../navigation.js';
 import { InvestigationEvidence, RunTime, count } from './investigation-evidence.js';
 import { PersonalUsage } from './personal-usage.js';
-import { StatusPill } from './parity-ui.js';
+import { KpiStrip, StatusPill, formatMicros } from './parity-ui.js';
 import { shortId } from '../format.js';
+import {
+  blockerDisplay,
+  blockerSchema,
+  failureBreakdownItemSchema,
+  failureCategoryLabel,
+  failureCategorySchema,
+  failureStageLabel,
+  failureStageTone,
+  formatLatencyMs,
+  modelCallOutcomeLabel,
+  modelCallOutcomeSchema,
+  type FailureBreakdownItem,
+} from './investigation-diagnostics.js';
 
 const text = z.object({ untrusted: z.literal(true), text: z.string() });
 const runSchema = z.object({
@@ -24,20 +38,30 @@ const runSchema = z.object({
   case_id: z.guid(),
   runner_kind: z.enum(['codex', 'model_provider']).default('codex'),
   model_call_id: z.guid().nullable().default(null),
+  model_call_outcome: modelCallOutcomeSchema.default(null),
+  model_latency_ms: z.int().nonnegative().nullable().default(null),
+  model_cost_micros: z.int().nonnegative().nullable().default(null),
   severity: z.enum(SEVERITIES),
   title: text,
   started_at: z.iso.datetime(),
   outcome: z.enum(RUN_OUTCOMES),
   failure: z.enum(RUN_FAILURES).nullable(),
+  failure_category: failureCategorySchema.default(null),
   lease_expired: z.boolean(),
   manual_retry_required: z.boolean(),
   brief: briefSchema.extend({ summary: text, rationale: text }).nullable(),
   evidence: evidenceSchema.nullable(),
 });
 const list = z.object({
+  blocker: blockerSchema.default(null),
   more: z.boolean(),
   queued: z.int(),
+  ready_queued: z.int().nonnegative().optional(),
+  delayed_retries: z.int().nonnegative().default(0),
   manual_retry_required: z.int(),
+  active_server_runs: z.int().nonnegative().default(0),
+  drafts_awaiting_review: z.int().nonnegative().default(0),
+  failure_breakdown: z.array(failureBreakdownItemSchema).default([]),
   items: z.array(runSchema),
 });
 const result = z.object({ outcome: z.enum(['stale', 'accepted', 'dismissed']) });
@@ -82,6 +106,16 @@ function savedView(account: string): View {
 }
 
 function RunHeader({ run: r }: { run: Run }) {
+  const latency = formatLatencyMs(r.model_latency_ms);
+  const callParts = [
+    r.model_call_id ? 'call ' + shortId(r.model_call_id) : null,
+    r.model_call_outcome ? modelCallOutcomeLabel(r.model_call_outcome) : null,
+    latency,
+    r.model_cost_micros !== null ? formatMicros(r.model_cost_micros) : null,
+  ].filter(Boolean);
+  const showCategoryPill =
+    r.failure_category !== null &&
+    (r.outcome === 'failed' || (r.lease_expired && r.failure_category === 'lease_expired'));
   return (
     <header className="investigation-heading">
       <h3 id={'investigation-' + r.id}>
@@ -94,8 +128,13 @@ function RunHeader({ run: r }: { run: Run }) {
         <StatusPill tone={r.runner_kind === 'model_provider' ? 'go' : 'neutral'}>
           {r.runner_kind === 'model_provider' ? 'Server AI' : 'Local runner'}
         </StatusPill>
-        {r.model_call_id ? (
-          <span className="font-mono text-xs text-muted">call {shortId(r.model_call_id)}</span>
+        {showCategoryPill && r.failure_category ? (
+          <StatusPill tone={r.outcome === 'failed' ? 'stop' : 'warn'}>
+            {failureCategoryLabel(r.failure_category)}
+          </StatusPill>
+        ) : null}
+        {callParts.length > 0 ? (
+          <span className="investigation-call-meta">{callParts.join(' \u00b7 ')}</span>
         ) : null}
         <span>
           {r.evidence && r.evidence.severity !== r.severity ? 'Now ' : null}
@@ -114,6 +153,11 @@ function RunHeader({ run: r }: { run: Run }) {
 function RunSummary({ run: r }: { run: Run }) {
   const { brief, evidence } = r;
   if (!brief || !evidence) {
+    const localValidationMismatch =
+      r.outcome === 'failed' &&
+      r.failure_category !== null &&
+      failureStageForCategory(r.failure_category) === 'local_validation' &&
+      r.model_call_outcome === 'succeeded';
     return (
       <p className="investigation-description">
         {r.lease_expired
@@ -125,6 +169,9 @@ function RunSummary({ run: r }: { run: Run }) {
               : r.outcome === 'failed'
                 ? (r.failure ? label(r.failure) + '. ' : '') + 'No draft was saved.'
                 : 'The draft or its evidence is unavailable. Open the case to review it.'}
+        {localValidationMismatch ? (
+          <> Model call succeeded on the wire; output failed local validation.</>
+        ) : null}
         {r.manual_retry_required ? (
           <>
             {' '}
@@ -167,6 +214,100 @@ function RunSummary({ run: r }: { run: Run }) {
       </div>
       <InvestigationEvidence evidence={evidence} citations={brief.evidence} />
     </>
+  );
+}
+
+function DiagnosticsPanel({
+  blocker,
+  readyQueued,
+  delayedRetries,
+  manualRetryRequired,
+  activeServerRuns,
+  draftsAwaitingReview,
+  failureBreakdown,
+}: {
+  blocker: z.infer<typeof blockerSchema>;
+  readyQueued: number;
+  delayedRetries: number;
+  manualRetryRequired: number;
+  activeServerRuns: number;
+  draftsAwaitingReview: number;
+  failureBreakdown: readonly FailureBreakdownItem[];
+}) {
+  const state = blockerDisplay(blocker);
+  return (
+    <section
+      className="investigation-diagnostics"
+      aria-label="Server investigator queue and failure diagnostics"
+    >
+      <div className="investigation-diagnostics-head">
+        <div className="investigation-diagnostics-status">
+          <StatusPill tone={state.tone} dot>
+            {state.label}
+          </StatusPill>
+          <span className="investigation-description">{state.detail}</span>
+        </div>
+        <Link to="/models">
+          Models &amp; budget <ArrowRight size={16} aria-hidden="true" />
+        </Link>
+      </div>
+      <KpiStrip
+        label="Investigation queue breakdown"
+        items={[
+          {
+            term: 'Ready queued',
+            value: readyQueued,
+            tone: readyQueued > 0 && blocker !== null ? 'warn' : 'neutral',
+          },
+          {
+            term: 'Delayed retries',
+            value: delayedRetries,
+            tone: delayedRetries > 0 ? 'warn' : 'neutral',
+          },
+          {
+            term: 'Manual retry',
+            value: manualRetryRequired,
+            tone: manualRetryRequired > 0 ? 'stop' : 'neutral',
+          },
+          {
+            term: 'Active server runs',
+            value: activeServerRuns,
+            tone: activeServerRuns > 0 ? 'go' : 'neutral',
+          },
+          {
+            term: 'Drafts awaiting review',
+            value: draftsAwaitingReview,
+            tone: draftsAwaitingReview > 0 ? 'signal' : 'neutral',
+          },
+        ]}
+      />
+      {failureBreakdown.length > 0 ? (
+        <div className="investigation-breakdown">
+          <h3>Recent failure breakdown</h3>
+          <ul className="investigation-breakdown-list">
+            {failureBreakdown.map((item) => (
+              <li
+                key={`${item.category}:${item.model_call_outcome ?? 'none'}`}
+                className="investigation-breakdown-item"
+              >
+                <StatusPill tone={failureStageTone(item.stage)}>
+                  {failureStageLabel(item.stage)}
+                </StatusPill>
+                <span className="investigation-breakdown-label">
+                  {failureCategoryLabel(item.category)}
+                </span>
+                {item.model_call_outcome ? (
+                  <span className="investigation-call-meta">
+                    {modelCallOutcomeLabel(item.model_call_outcome)}
+                  </span>
+                ) : null}
+                <span className="investigation-breakdown-count">{item.count}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </section>
   );
 }
 
@@ -241,6 +382,17 @@ export function InvestigationsScreen(): ReactNode {
         apply fixes.
       </p>
       <PersonalUsage />
+      {data && !runs.error ? (
+        <DiagnosticsPanel
+          blocker={data.blocker}
+          readyQueued={data.ready_queued ?? Math.max(0, data.queued - data.delayed_retries)}
+          delayedRetries={data.delayed_retries}
+          manualRetryRequired={data.manual_retry_required}
+          activeServerRuns={data.active_server_runs}
+          draftsAwaitingReview={data.drafts_awaiting_review}
+          failureBreakdown={data.failure_breakdown}
+        />
+      ) : null}
       <section className="investigation-queue" aria-labelledby="investigation-list">
         <div className="investigation-toolbar">
           <div>
@@ -250,6 +402,14 @@ export function InvestigationsScreen(): ReactNode {
             {data ? (
               <p>
                 {count(data.queued, 'queued case')}
+                {data.delayed_retries > 0 ? (
+                  <>
+                    {' '}
+                    ({data.ready_queued ??
+                      Math.max(0, data.queued - data.delayed_retries)} ready, {data.delayed_retries}{' '}
+                    delayed)
+                  </>
+                ) : null}
                 {data.manual_retry_required > 0 ? (
                   <>
                     {' '}

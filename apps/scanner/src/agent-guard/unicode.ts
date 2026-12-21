@@ -29,10 +29,17 @@ const BIDI_MARK_NAMES: ReadonlyMap<number, string> = new Map([
 ]);
 
 const ZERO_WIDTH_NAMES: ReadonlyMap<number, string> = new Map([
+  [0x00ad, 'SHY'],
+  [0x034f, 'CGJ'],
+  [0x180e, 'MVS'],
   [0x200b, 'ZWSP'],
   [0x200c, 'ZWNJ'],
   [0x200d, 'ZWJ'],
   [0x2060, 'WJ'],
+  [0x2061, 'INVISIBLE_FA'],
+  [0x2062, 'INVISIBLE_TIMES'],
+  [0x2063, 'INVISIBLE_SEP'],
+  [0x2064, 'INVISIBLE_PLUS'],
   [0xfeff, 'BOM'],
 ]);
 
@@ -243,6 +250,120 @@ export interface UnicodeAnalysisOptions {
   baseLine?: number;
   /** Context label for severity and anchor scoping (e.g. `'mcp-tool'`). */
   contextLabel?: string;
+  /** When true, also decode ASCII `\uXXXX` / UTF-16 surrogate escapes (e.g. inside MCP JSON configs). */
+  scanEscapedUnicode?: boolean;
+}
+
+/**
+ * Maps Cyrillic/Greek lookalike confusables in `input` to their ASCII Latin skeleton
+ * for deterministic homoglyph collision detection (e.g. cross-server MCP tool shadowing).
+ */
+export function toConfusableSkeleton(input: string): string {
+  const out: string[] = [];
+  for (const ch of input) {
+    const cp = ch.codePointAt(0) ?? 0;
+    const conf = CONFUSABLE_TO_LATIN.get(cp);
+    if (conf !== undefined) {
+      out.push(conf.latin);
+    } else if (!ZERO_WIDTH_NAMES.has(cp) && !isUnicodeTag(cp) && !isVariationSelector(cp)) {
+      out.push(ch);
+    }
+  }
+  return out.join('');
+}
+
+function isHexDigit(code: number): boolean {
+  return (
+    (code >= 0x30 && code <= 0x39) ||
+    (code >= 0x41 && code <= 0x46) ||
+    (code >= 0x61 && code <= 0x66)
+  );
+}
+
+/**
+ * Decodes ASCII `\uXXXX` (including UTF-16 surrogate pairs like `\udb40\udc69` -> U+E0069)
+ * and `\u{XXXXX}` escapes in a single line into actual Unicode characters so escaped hidden
+ * prompt injections inside JSON/TOML configs are inspected with the exact same rules.
+ */
+function decodeUnicodeEscapesOnLine(line: string): string | null {
+  if (!line.includes('\\u') && !line.includes('\\U')) return null;
+  let decoded = '';
+  let foundInvisibleOrNonAscii = false;
+  let i = 0;
+  const n = line.length;
+  while (i < n) {
+    const ch = line[i]!;
+    if (ch === '\\' && i + 1 < n) {
+      const next = line[i + 1]!;
+      if (next === 'u' && i + 5 < n && line[i + 2] !== '{') {
+        const hex = line.slice(i + 2, i + 6);
+        let ok = true;
+        for (let k = 0; k < 4; k += 1) {
+          if (!isHexDigit(hex.charCodeAt(k))) {
+            ok = false;
+            break;
+          }
+        }
+        if (ok) {
+          const unit = Number.parseInt(hex, 16);
+          // Check for UTF-16 high + low surrogate pair (e.g. \udb40\udc69 -> U+E0069).
+          if (
+            unit >= 0xd800 &&
+            unit <= 0xdbff &&
+            i + 11 < n &&
+            line[i + 6] === '\\' &&
+            line[i + 7] === 'u'
+          ) {
+            const lowHex = line.slice(i + 8, i + 12);
+            let lowOk = true;
+            for (let k = 0; k < 4; k += 1) {
+              if (!isHexDigit(lowHex.charCodeAt(k))) {
+                lowOk = false;
+                break;
+              }
+            }
+            if (lowOk) {
+              const low = Number.parseInt(lowHex, 16);
+              if (low >= 0xdc00 && low <= 0xdfff) {
+                const cp = 0x10000 + ((unit - 0xd800) << 10) + (low - 0xdc00);
+                decoded += String.fromCodePoint(cp);
+                if (cp > 0x7f) foundInvisibleOrNonAscii = true;
+                i += 12;
+                continue;
+              }
+            }
+          }
+          if (unit < 0xd800 || unit > 0xdfff) {
+            decoded += String.fromCharCode(unit);
+            if (unit > 0x7f) foundInvisibleOrNonAscii = true;
+            i += 6;
+            continue;
+          }
+        }
+      } else if (next === 'U' && i + 9 < n) {
+        const hex = line.slice(i + 2, i + 10);
+        let ok = true;
+        for (let k = 0; k < 8; k += 1) {
+          if (!isHexDigit(hex.charCodeAt(k))) {
+            ok = false;
+            break;
+          }
+        }
+        if (ok) {
+          const cp = Number.parseInt(hex, 16);
+          if (cp >= 0 && cp <= 0x10ffff && (cp < 0xd800 || cp > 0xdfff)) {
+            decoded += String.fromCodePoint(cp);
+            if (cp > 0x7f) foundInvisibleOrNonAscii = true;
+            i += 10;
+            continue;
+          }
+        }
+      }
+    }
+    decoded += ch;
+    i += 1;
+  }
+  return foundInvisibleOrNonAscii ? decoded : null;
 }
 
 interface IndexedCp {
@@ -329,7 +450,23 @@ export function analyzeUnicodeText(
         break;
       }
     }
-    if (!hasNonAscii) continue;
+    if (!hasNonAscii) {
+      if (options.scanEscapedUnicode === true) {
+        const decodedLine = decodeUnicodeEscapesOnLine(rawLine);
+        if (decodedLine !== null) {
+          const escapedHits = analyzeUnicodeText(decodedLine, relPath, {
+            baseLine: lineNum,
+            contextLabel:
+              contextLabel === undefined ? 'escaped-unicode' : `${contextLabel}:escaped-unicode`,
+            scanEscapedUnicode: false,
+          });
+          for (const hit of escapedHits) {
+            pushBounded(hit);
+          }
+        }
+      }
+      continue;
+    }
 
     let hasRtlOnLine = false;
     let hasComplexJoinerScript = false;
@@ -456,6 +593,7 @@ export function analyzeUnicodeText(
       consecutiveZwRun += 1;
       if (consecutiveZwRun > maxConsecutiveZwRun) maxConsecutiveZwRun = consecutiveZwRun;
 
+      // Single soft hyphen (`U+00AD`) outside an ASCII word or not in a run is benign typography.
       const prevCp = i > 0 ? cps[i - 1]?.cp : undefined;
       const nextCp = i + 1 < cps.length ? cps[i + 1]?.cp : undefined;
       const insideAsciiWord =
@@ -471,25 +609,36 @@ export function analyzeUnicodeText(
       const reason =
         item.cp === 0xfeff
           ? 'mid_file_bom'
-          : insideAsciiWord
-            ? 'embedded_in_latin_word'
-            : 'zero_width_cluster';
+          : item.cp === 0x00ad && insideAsciiWord
+            ? 'soft_hyphen_keyword_split'
+            : insideAsciiWord
+              ? 'embedded_in_latin_word'
+              : 'zero_width_cluster';
       suspiciousZw.push({ cp: item.cp, name: zwName, col: item.column, reason });
     }
 
-    const hasEmbedded = suspiciousZw.some((z) => z.reason === 'embedded_in_latin_word');
+    const hasEmbedded = suspiciousZw.some(
+      (z) => z.reason === 'embedded_in_latin_word' || z.reason === 'soft_hyphen_keyword_split'
+    );
     const hasMidBom = suspiciousZw.some((z) => z.reason === 'mid_file_bom');
+    const hasMcpInvisibleZw =
+      contextLabel !== undefined &&
+      contextLabel.startsWith('mcp-tool') &&
+      suspiciousZw.some((z) => z.cp === 0x200b || z.cp === 0x2060 || z.cp === 0x034f);
     const hasCluster =
       suspiciousZw.length >= 3 && !(hasComplexJoinerScript && allIsolatedComplexZwnj);
     const hasConsecutiveRun = maxConsecutiveZwRun >= 3;
 
-    if (hasEmbedded || hasMidBom || hasCluster || hasConsecutiveRun) {
+    if (hasEmbedded || hasMidBom || hasMcpInvisibleZw || hasCluster || hasConsecutiveRun) {
       const first = suspiciousZw[0]!;
       const primaryReason = hasEmbedded
-        ? 'embedded_in_latin_word'
+        ? (suspiciousZw.find((z) => z.reason === 'soft_hyphen_keyword_split')?.reason ??
+          'embedded_in_latin_word')
         : hasMidBom
           ? 'mid_file_bom'
-          : 'zero_width_cluster';
+          : hasMcpInvisibleZw
+            ? 'mcp_tool_invisible_zw'
+            : 'zero_width_cluster';
       const uniqueZw = [...new Set(suspiciousZw.map((z) => formatCodePoint(z.cp, z.name)))].slice(
         0,
         6

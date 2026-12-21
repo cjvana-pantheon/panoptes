@@ -362,7 +362,11 @@ export function scoreAttackPath(
       (node.attrs.privilegeLevel && HIGH_PRIVILEGE_LEVELS.has(node.attrs.privilegeLevel)) ||
       node.attrs.clusterAdmin === true ||
       node.attrs.privileged === true ||
-      node.attrs.wildcardActions === true
+      node.attrs.wildcardActions === true ||
+      node.attrs.wildcardResource === true ||
+      node.attrs.ciHeadCheckout === true ||
+      node.attrs.securityDefinerUnpinnedSearchPath === true ||
+      node.attrs.permissiveWritePolicy === true
     ) {
       escalationFactors += 1;
     }
@@ -391,9 +395,25 @@ export function scoreAttackPath(
     score += 2;
   }
 
-  // 7. Egress & PQC posture modifiers (0..4)
+  // 7. Egress, network-policy, sensitive-port & PQC posture modifiers (0..8)
   if (pathNodes.some((n) => n.attrs.egressRestricted === false)) {
     score += 2;
+  }
+  if (pathNodes.some((n) => n.attrs.networkPolicyRemoved === true)) {
+    score += 4;
+  }
+  if (pathNodes.some((n) => n.attrs.unpinnedAction === true)) {
+    score += 3;
+  }
+  if (
+    pathNodes.some(
+      (n) =>
+        typeof n.attrs.exposedSensitivePort === 'number' &&
+        n.attrs.exposedSensitivePort !== 80 &&
+        n.attrs.exposedSensitivePort !== 443
+    )
+  ) {
+    score += 4;
   }
   if (
     (target.attrs.sensitivity === 'critical' || target.attrs.sensitivity === 'high') &&

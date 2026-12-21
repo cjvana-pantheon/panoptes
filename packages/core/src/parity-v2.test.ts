@@ -58,7 +58,14 @@ describe('Wave 2 enterprise parity contracts', () => {
     for (const table of Object.keys(parityV2Records)) {
       expect(TABLE_RECORDS).toHaveProperty(table);
     }
-    expect(MODEL_PROVIDERS).toEqual(['openrouter', 'anthropic', 'openai', 'gemini', 'ollama']);
+    expect(MODEL_PROVIDERS).toEqual([
+      'openrouter',
+      'anthropic',
+      'openai',
+      'gemini',
+      'ollama',
+      'llamacpp',
+    ]);
     expect(COMPLIANCE_FRAMEWORKS).toEqual([
       'soc2',
       'iso27001',

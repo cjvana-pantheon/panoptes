@@ -3,6 +3,7 @@ import { providerSignals, recordedSignals, detectionSource } from '@panoptes/cap
 import { PROVIDER_NAMES, PROVIDER_SOURCE_PATTERN } from '@panoptes/core';
 import { withRuntimeTestDb } from '@panoptes/db';
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { collectProviders } from './providers.js';
 import { activity } from './providers/activity.js';
 import { reader } from './providers/read.js';
@@ -834,4 +835,22 @@ describe('managed activity imports using local responses', () => {
         deployed_at: offset(20),
       });
     }));
+
+  it('sends panoptes/1 User-Agent header on remote provider reads', async () => {
+    let seenUserAgent: string | null = null;
+    const stub: typeof fetch = (_input, init) => {
+      const headers = new Headers(init?.headers);
+      seenUserAgent = headers.get('user-agent');
+      return Promise.resolve(Response.json({ ok: true }));
+    };
+    const feed = configuredFeeds(github).find((item) => item.configured && 'credential' in item);
+    if (!feed) throw new Error('Expected remote github feed fixture');
+    const read = reader(feed, base, stub);
+    await read(
+      '/repos/sample/web/deployments',
+      new URLSearchParams(),
+      z.object({ ok: z.boolean() })
+    );
+    expect(seenUserAgent).toBe('panoptes/1');
+  });
 });

@@ -31,8 +31,7 @@ export const periods = [
   ['132480', 'Last 92 days'],
 ] as const;
 
-export type DraftResult =
-  { ok: true; definition: SavedDefinition } | { ok: false; message: string };
+export type DraftResult = { ok: true; definition: Search | Hunt } | { ok: false; message: string };
 export function describeDraft(selection: ViewDraft, period: string): DraftResult {
   const draft = selection.draft;
   let range: SavedWindow;
@@ -80,8 +79,10 @@ export function describeDraft(selection: ViewDraft, period: string): DraftResult
           limit: Number(selection.draft.limit),
         };
   const parsed = savedDefinitionSchema.safeParse(candidate);
-  if (parsed.success) return { ok: true, definition: parsed.data };
-  const field = parsed.error.issues[0]?.path[0];
+  if (parsed.success && parsed.data.kind !== 'findings') {
+    return { ok: true, definition: parsed.data };
+  }
+  const field = parsed.success ? undefined : parsed.error.issues[0]?.path[0];
   const message =
     field === 'address'
       ? 'Enter a valid address or block on the search form.'
@@ -104,6 +105,7 @@ export function windowInstants(range: SavedWindow, now: Date): Dates {
 }
 
 export function editableView(definition: SavedDefinition, now: Date): ViewDraft | null {
+  if (definition.kind === 'findings') return null;
   const times = windowInstants(definition.window, now);
   const since = localInputValue(new Date(times.since)),
     until = localInputValue(new Date(times.until));

@@ -228,8 +228,8 @@ describe('queueDueScans', () => {
         })
       ).toEqual({
         ...ZERO,
-        sbom: 2,
-        pqc: 2,
+        sbom: 3,
+        pqc: 3,
         pqc_tls: 1,
         cloud_posture: 1,
         k8s_posture: 3,

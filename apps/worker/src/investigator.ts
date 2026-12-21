@@ -1,5 +1,5 @@
 // Server-side case investigator cycle. Runs at most one eligible queued open case per tick
-// through the active configured LLM provider (OpenRouter, Anthropic, OpenAI, Gemini, or Ollama)
+// through the active configured LLM provider (OpenRouter, Anthropic, OpenAI, Gemini, Ollama, or llama.cpp)
 // when model use is on, credentials are present, the investigation profile is not held, ZDR
 // policy is satisfied, and budget permits. Silent when disabled or unconfigured.
 import {

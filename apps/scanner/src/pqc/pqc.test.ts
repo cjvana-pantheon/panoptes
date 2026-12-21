@@ -485,7 +485,8 @@ describe('native PQC CBOM scanner (cbom.ts)', () => {
         expect(openOnMain[0]?.evidence.hndl_data_classification).toBe('auth_secrets_and_backups');
         expect(Object.keys(openOnMain[0]?.seen_on ?? {})).toEqual(['main']);
 
-        // 2. Scan `staging` where RSA-OAEP is absent: must NOT close `main`'s open finding!
+        // 2. Scan `staging` where RSA-OAEP is absent: must NOT close `main`'s open finding;
+        //    instead it moves cleanly to `awaiting_promotion` while `main` still observes it!
         const stagingRes = (await handler(
           makeFakeJob('00000000-0000-0000-0000-000000000011', PQC_SCAN, {
             repo: 'acme/pqc-branches',
@@ -497,10 +498,10 @@ describe('native PQC CBOM scanner (cbom.ts)', () => {
 
         const afterStaging = await scanner<{ status: string; seen_on: Record<string, unknown> }[]>`
           select status, seen_on from findings where source = 'pqc'`;
-        expect(afterStaging[0]?.status).toBe('open');
+        expect(afterStaging[0]?.status).toBe('awaiting_promotion');
         expect(Object.keys(afterStaging[0]?.seen_on ?? {})).toEqual(['main']);
 
-        // 3. Truncated scan on `main` (maxAssets: 1): must NOT close open findings even if omitted!
+        // 3. Truncated scan on `main` (maxAssets: 1): must NOT close open/awaiting findings even if omitted!
         const truncatedHandler = pqcScan({
           scratchDir: scratch,
           maxAssets: 1,
@@ -519,7 +520,7 @@ describe('native PQC CBOM scanner (cbom.ts)', () => {
 
         const afterTrunc = await scanner<{ status: string }[]>`
           select status from findings where source = 'pqc'`;
-        expect(afterTrunc[0]?.status).toBe('open');
+        expect(afterTrunc[0]?.status).toBe('awaiting_promotion');
 
         // 4. Fix RSA-OAEP on `main` and re-scan `main`: now the finding closes cleanly!
         await execFileAsync('git', ['-C', repoDir, 'checkout', 'main'], { env: gitEnv });
@@ -856,6 +857,9 @@ describe('live PQC TLS 1.3 probe (tls-probe.ts)', () => {
         hybrid_negotiated: 0,
         findings_created: 1,
         findings_closed: 0,
+        partial_coverage: false,
+        failed_engines: [],
+        engine_outcomes: { pqc: 'ok' },
       });
 
       // Second probe after enabling X25519MLKEM768 closes the classical_only finding automatically.
@@ -866,6 +870,9 @@ describe('live PQC TLS 1.3 probe (tls-probe.ts)', () => {
         hybrid_negotiated: 1,
         findings_created: 0,
         findings_closed: 1,
+        partial_coverage: false,
+        failed_engines: [],
+        engine_outcomes: { pqc: 'ok' },
       });
 
       const probes = await scanner<{ cnsa2_verdict: string; pqc_hybrid_negotiated: boolean }[]>`
@@ -899,6 +906,9 @@ describe('live PQC TLS 1.3 probe (tls-probe.ts)', () => {
           error: null,
         });
 
+      // Unverified hostname (`billing.example.com`) without declared policy or verified schema
+      // evidence defaults conservatively to customer_application_traffic (unverified_default),
+      // never fabricating regulated_health_finance_pii from the subdomain alone.
       const billingHandler = pqcTlsProbe({
         enabled: true,
         allowlist: ['billing.example.com'],
@@ -922,7 +932,8 @@ describe('live PQC TLS 1.3 probe (tls-probe.ts)', () => {
           overrides: [
             {
               hostPattern: 'app.example.com',
-              shelfLifeYears: 6,
+              dataClassification: 'regulated_health_finance_pii',
+              shelfLifeYears: 10,
               reason: 'CNSA 2.0 strict edge policy',
             },
           ],
@@ -955,6 +966,9 @@ describe('live PQC TLS 1.3 probe (tls-probe.ts)', () => {
         hybrid_negotiated: 0,
         findings_created: 0,
         findings_closed: 0,
+        partial_coverage: false,
+        failed_engines: [],
+        engine_outcomes: { pqc: 'ok' },
       });
 
       const findings = await scanner<
@@ -968,13 +982,17 @@ describe('live PQC TLS 1.3 probe (tls-probe.ts)', () => {
       expect(findings[0]?.asset_key).toBe('domain:app.example.com');
       expect(findings[0]?.severity).toBe('critical');
       expect(findings[0]?.evidence.hndl_tier).toBe('immediate_hndl');
+      expect(findings[0]?.evidence.hndl_classification).toBe('regulated_health_finance_pii');
+      expect(findings[0]?.evidence.hndl_evidence_basis).toBe('declared_policy');
+      expect(findings[0]?.evidence.hndl_shelf_life_years).toBe(10);
       expect(findings[0]?.evidence.hndl_policy_override).toBe('CNSA 2.0 strict edge policy');
 
       expect(findings[1]?.asset_key).toBe('domain:billing.example.com');
-      expect(findings[1]?.severity).toBe('critical');
-      expect(findings[1]?.evidence.hndl_tier).toBe('immediate_hndl');
-      expect(findings[1]?.evidence.hndl_classification).toBe('regulated_health_finance_pii');
-      expect(findings[1]?.evidence.hndl_shelf_life_years).toBe(10);
+      expect(findings[1]?.severity).toBe('high');
+      expect(findings[1]?.evidence.hndl_tier).toBe('urgent_migration');
+      expect(findings[1]?.evidence.hndl_classification).toBe('customer_application_traffic');
+      expect(findings[1]?.evidence.hndl_evidence_basis).toBe('unverified_default');
+      expect(findings[1]?.evidence.hndl_shelf_life_years).toBe(5);
     });
   });
 });

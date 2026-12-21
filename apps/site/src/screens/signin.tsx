@@ -27,7 +27,16 @@ import {
   type AuthMethods,
 } from '../auth-api.js';
 import { gatewayMetaInfo, signOutOfAccess, type AccessProblem } from '../access.js';
-import { SIGNIN_FAILED_SENTENCE, errorSentence } from '../errors.js';
+import {
+  HTTP_COOKIE_BLOCKED_SENTENCE,
+  PROXY_COOKIE_BLOCKED_SENTENCE,
+  REMOTE_HTTP_WARNING_SENTENCE,
+  SIGNIN_FAILED_SENTENCE,
+  SessionCookieBlockedError,
+  errorSentence,
+  isRemotePlainHttp,
+  type SessionCookieBlockedReason,
+} from '../errors.js';
 import { Button, Field, INPUT } from '../ui.js';
 import { customInstanceTag, getInstanceName } from '../brand-mark.js';
 import { classifyWebAuthnError, invokePasskeyLogin, isWebAuthnSupported } from '../webauthn.js';
@@ -37,7 +46,15 @@ import './welcome.css';
 
 export { authMethodsSchema, fetchAuthMethods, type AuthMethods } from '../auth-api.js';
 
-export type SignedOutReason = 'failed' | 'expired' | null;
+export type SignedOutReason =
+  'failed' | 'expired' | 'http_cookie_blocked' | 'proxy_cookie_blocked' | null;
+
+function signedOutMessage(reason: Exclude<SignedOutReason, null>): string {
+  if (reason === 'failed') return SIGNIN_FAILED_SENTENCE;
+  if (reason === 'http_cookie_blocked') return HTTP_COOKIE_BLOCKED_SENTENCE;
+  if (reason === 'proxy_cookie_blocked') return PROXY_COOKIE_BLOCKED_SENTENCE;
+  return errorSentence('unauthenticated');
+}
 
 export const oidcStatusSchema = z.object({
   enabled: z.boolean(),
@@ -76,20 +93,20 @@ const SETUP_COMMANDS: Record<
   local: {
     label: 'Local checkout',
     intro:
-      'On the host, open the project folder. Replace the email and name in this command with your own.',
+      'For host checkouts using compose.db-loopback.yaml (or bare-metal PostgreSQL). For standard Docker Compose without a host database port, switch to the Docker Compose tab.',
     command:
       'pnpm admin:create --email you@example.com --name "Your name" --out "$HOME/first.signin"',
     outro:
-      'Open the link in the private file, then delete the file. Use a new filename to request another link.',
+      'Open the link in the private file within 15 minutes, then delete the file. Use a new filename to request another link.',
   },
   compose: {
     label: 'Docker Compose',
     intro:
-      'In the deployment folder, create an administrator with a local password read from standard input.',
+      'Recommended for Docker Compose: runs inside the API container over internal db:5432 with no host database port or host Node/pnpm required.',
     command:
       'docker compose exec -T api node /opt/desk/api/bin/admin-create.js --email you@example.com --name "Your name" --password-stdin',
     outro:
-      'Pipe a 12+ character password into standard input (never pass passwords as command-line arguments), then sign in above.',
+      'Pipe a 12+ character password into standard input (never pass passwords as command-line arguments), then sign in above. Pass --out /tmp/first-<timestamp>.signin instead to issue a 15-minute one-time link inside container /tmp, then delete it after use.',
   },
   k8s: {
     label: 'Kubernetes',
@@ -373,12 +390,16 @@ export function SigninScreen({
   analytics,
   oidcStatus,
   authMethods,
+  verifySession,
+  onSessionBlocked,
   onSignedIn,
 }: {
   reason: SignedOutReason;
   analytics: SiteAnalytics;
   oidcStatus?: OidcStatus;
   authMethods?: AuthMethods;
+  verifySession?: () => Promise<Account>;
+  onSessionBlocked?: (reason: SessionCookieBlockedReason) => void;
   onSignedIn?: (account: Account) => void;
 }): ReactNode {
   const main = useRef<HTMLElement>(null);
@@ -407,6 +428,7 @@ export function SigninScreen({
 
   const webAuthnSupported = isWebAuthnSupported();
   const hasDirectSignIn = methods.password || methods.passkey || methods.oidc.enabled;
+  const remotePlainHttp = isRemotePlainHttp();
 
   useLayoutEffect(() => {
     window.scrollTo(0, 0);
@@ -452,8 +474,17 @@ export function SigninScreen({
     try {
       const account = await signInWithPassword(trimmedEmail, password);
       setPassword('');
-      onSignedIn?.(account);
+      const verified = verifySession ? await verifySession() : account;
+      onSignedIn?.(verified);
     } catch (error) {
+      if (error instanceof SessionCookieBlockedError) {
+        if (onSessionBlocked) {
+          onSessionBlocked(error.reason);
+        } else {
+          setAuthError(signedOutMessage(error.reason));
+        }
+        return;
+      }
       const code = errorCodeOf(error);
       if (code === 'unauthenticated') {
         setAuthError('Invalid email or password.');
@@ -490,8 +521,17 @@ export function SigninScreen({
         return;
       }
       const account = await verifyPasskeyLogin(assertion);
-      onSignedIn?.(account);
+      const verified = verifySession ? await verifySession() : account;
+      onSignedIn?.(verified);
     } catch (error) {
+      if (error instanceof SessionCookieBlockedError) {
+        if (onSessionBlocked) {
+          onSessionBlocked(error.reason);
+        } else {
+          setAuthError(signedOutMessage(error.reason));
+        }
+        return;
+      }
       const code = errorCodeOf(error);
       if (code === 'unauthenticated') {
         setAuthError(
@@ -534,14 +574,16 @@ export function SigninScreen({
               <h1 id="signin-title" className="display-type">
                 Sign in
               </h1>
+              {remotePlainHttp && reason !== 'http_cookie_blocked' ? (
+                <div role="note" className="signin-warning">
+                  <WarningCircle size={19} aria-hidden="true" />
+                  <p>{REMOTE_HTTP_WARNING_SENTENCE}</p>
+                </div>
+              ) : null}
               {reason ? (
                 <div role="alert" className="signin-error">
                   <WarningCircle size={19} aria-hidden="true" />
-                  <p>
-                    {reason === 'failed'
-                      ? SIGNIN_FAILED_SENTENCE
-                      : errorSentence('unauthenticated')}
-                  </p>
+                  <p>{signedOutMessage(reason)}</p>
                 </div>
               ) : null}
               {methods.password ? (
@@ -676,8 +718,8 @@ export function SigninScreen({
               <div className="signin-plan">
                 <h2>AI case drafting</h2>
                 <p>
-                  Configure OpenRouter, Anthropic, OpenAI, Google Gemini, or local Ollama in{' '}
-                  <strong>Models &amp; budget</strong>, or pair a workstation runner in{' '}
+                  Configure OpenRouter, Anthropic, OpenAI, Google Gemini, local Ollama, or local
+                  llama.cpp in <strong>Models &amp; budget</strong>, or pair a workstation runner in{' '}
                   <strong>Investigations</strong>. You can review cases without connecting an AI
                   provider.
                 </p>

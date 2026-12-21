@@ -7,10 +7,11 @@
 import { X509Certificate } from 'node:crypto';
 import type { LookupAddress } from 'node:dns';
 import tls from 'node:tls';
-import { domainNameSchema, fileFinding } from '@panoptes/capabilities';
+import { PQC_TLS_PROBE, domainNameSchema, fileFinding } from '@panoptes/capabilities';
 import type { PqcTlsVerdict, Severity } from '@panoptes/core';
 import { z } from 'zod';
 import { closeFinding, cutText } from '../close.js';
+import { recordScanEngineRun, safeEngineErrorReason } from '../engine-health.js';
 import type { JobHandler } from '../loop.js';
 import {
   type ResolveHost,
@@ -644,7 +645,22 @@ export interface PqcTlsProbeConfig {
 export function pqcTlsProbe(config: PqcTlsProbeConfig): JobHandler {
   const now = config.now ?? ((): Date => new Date());
   return async (job, ctx) => {
+    const startedAt = now();
     if (!config.enabled) {
+      await recordScanEngineRun(ctx.db, {
+        jobId: job.id,
+        jobKind: PQC_TLS_PROBE,
+        repoId: null,
+        repoName: null,
+        branch: null,
+        engine: 'pqc',
+        outcome: 'not_run',
+        findingsCount: 0,
+        failureReason: 'disabled',
+        partialCoverage: false,
+        startedAt,
+        finishedAt: now(),
+      });
       return { not_run: 1, findings_created: 0, findings_closed: 0 };
     }
     const { domain: hostname, port } = readPayload(job.payload.text, payloadSchema);
@@ -671,8 +687,36 @@ export function pqcTlsProbe(config: PqcTlsProbeConfig): JobHandler {
       }
     } catch (error) {
       if (error instanceof SsrfRefusedError) {
+        await recordScanEngineRun(ctx.db, {
+          jobId: job.id,
+          jobKind: PQC_TLS_PROBE,
+          repoId: null,
+          repoName: hostname,
+          branch: null,
+          engine: 'pqc',
+          outcome: 'not_run',
+          findingsCount: 0,
+          failureReason: error.code,
+          partialCoverage: false,
+          startedAt,
+          finishedAt: now(),
+        });
         return { not_run: 1, findings_created: 0, findings_closed: 0 };
       }
+      await recordScanEngineRun(ctx.db, {
+        jobId: job.id,
+        jobKind: PQC_TLS_PROBE,
+        repoId: null,
+        repoName: hostname,
+        branch: null,
+        engine: 'pqc',
+        outcome: 'failed',
+        findingsCount: 0,
+        failureReason: safeEngineErrorReason(error, 'pqc_tls_probe_failed'),
+        partialCoverage: false,
+        startedAt,
+        finishedAt: now(),
+      }).catch(() => undefined);
       throw error;
     }
 
@@ -758,6 +802,7 @@ export function pqcTlsProbe(config: PqcTlsProbeConfig): JobHandler {
                       hndl_mosca_margin_years: hndlAssessment.mosca.moscaMarginYears,
                       hndl_classification: hndlAssessment.dataClassification,
                       hndl_data_classification: hndlAssessment.dataClassification,
+                      hndl_evidence_basis: hndlAssessment.evidenceBasis,
                       hndl_shelf_life_years: hndlAssessment.mosca.shelfLifeYears,
                       ...(hndlAssessment.policyOverrideApplied === null
                         ? {}
@@ -782,7 +827,7 @@ export function pqcTlsProbe(config: PqcTlsProbeConfig): JobHandler {
           select f.id from findings f join assets a on a.id = f.asset_id
           where a.key = ${assetKey} and f.source = 'pqc'
             and f.rule_id like 'pqc_tls:%'
-            and f.status in ('open', 'awaiting_promotion')`;
+            and f.status in ('open', 'awaiting_promotion', 'triaged')`;
         for (const row of open) {
           if (reported.has(row.id)) continue;
           if (
@@ -790,20 +835,53 @@ export function pqcTlsProbe(config: PqcTlsProbeConfig): JobHandler {
               tx,
               row.id,
               at,
-              'Closed as fixed by the scanner: the live PQC TLS probe passed this check.'
+              'Closed as fixed by the scanner: the live PQC TLS probe passed this check.',
+              {
+                includeTriaged: true,
+                closureEvidence: {
+                  engine: 'pqc',
+                  branches_verified: [],
+                  commits: {},
+                  job_id: job.id,
+                  verified_at: at.toISOString(),
+                  mode: 'auto_all_watched_branches',
+                },
+              }
             )
           ) {
             findingsClosed += 1;
           }
         }
       }
+
+      const probeFailed = evaluation.cnsa2Verdict === 'error';
+      await recordScanEngineRun(tx, {
+        jobId: job.id,
+        jobKind: PQC_TLS_PROBE,
+        repoId: null,
+        repoName: hostname,
+        branch: null,
+        engine: 'pqc',
+        outcome: probeFailed ? 'failed' : 'ok',
+        findingsCount: probeFailed ? 0 : evaluation.issues.length,
+        failureReason: probeFailed
+          ? safeEngineErrorReason(reading.error, 'pqc_tls_probe_failed')
+          : null,
+        partialCoverage: false,
+        startedAt,
+        finishedAt: now(),
+      });
     });
 
+    const probeFailed = evaluation.cnsa2Verdict === 'error';
     return {
       probed: 1,
       hybrid_negotiated: evaluation.pqcHybridNegotiated ? 1 : 0,
       findings_created: findingsCreated,
       findings_closed: findingsClosed,
+      partial_coverage: probeFailed,
+      failed_engines: probeFailed ? ['pqc'] : [],
+      engine_outcomes: { pqc: probeFailed ? 'failed' : 'ok' },
     };
   };
 }

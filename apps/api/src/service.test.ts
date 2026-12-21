@@ -10,6 +10,7 @@ import { expect, it } from 'vitest';
 import { z } from 'zod';
 import { type RequestLogLine } from './app.js';
 import { readConfig, startServer } from './server.js';
+import { PANOPTES_SERVER_NAME, PANOPTES_VERSION } from './version.js';
 
 const json = { 'content-type': 'application/json' };
 const api = '/api/v1/';
@@ -90,10 +91,10 @@ async function user(desk: Desk, role: 'admin' | 'member' = 'admin') {
   return { id, browser: { cookie: pair, origin: desk.origin } };
 }
 
-async function serviceIdentity(desk: Desk, owner: string) {
+async function serviceIdentity(desk: Desk, owner: string, scope: 'admin' | 'read' = 'admin') {
   const fixture = mintToken();
   await desk.db`insert into api_tokens(owner_account_id,name,token_hash,prefix,scopes,expires_at) values
-    (${owner},'Local service',${fixture.hash},${fixture.prefix},array['admin'],${new Date(desk.clock.now.getTime() + 60_000)})`;
+    (${owner},'Local service',${fixture.hash},${fixture.prefix},array[${scope}]::text[],${new Date(desk.clock.now.getTime() + 60_000)})`;
   return { authorization: 'Bearer ' + fixture.token };
 }
 
@@ -314,7 +315,7 @@ it('uses the current account and filters to prepare ticket exports over HTTP', (
 it('offers scoped read tools and framed results through the stateless MCP transport', () =>
   serve(async (desk) => {
     const account = await user(desk);
-    const headers = await serviceIdentity(desk, account.id);
+    const headers = await serviceIdentity(desk, account.id, 'read');
     expect((await desk.request('/mcp', account.browser, {})).status).toBe(401);
     expect((await desk.request('/mcp', headers)).status).toBe(405);
     expect((await desk.request('/mcp', headers, [{}, {}])).status).toBe(400);
@@ -327,6 +328,10 @@ it('offers scoped read tools and framed results through the stateless MCP transp
     });
     try {
       await client.connect(transport);
+      expect(client.getServerVersion()).toEqual({
+        name: PANOPTES_SERVER_NAME,
+        version: PANOPTES_VERSION,
+      });
       const inventory = await client.listTools();
       expect(
         inventory.tools
@@ -346,6 +351,20 @@ it('offers scoped read tools and framed results through the stateless MCP transp
         .tuple([z.object({ type: z.literal('text'), text: z.string() })])
         .parse(tickets.content);
       expect(block.text).toMatch(/<untrusted-data-.*"export_size":0/);
+      await desk.db`insert into cases(title, severity, written_by_kind) values ('Northwind Ledger','critical','system')`;
+      const urgent = await client.callTool({
+        name: 'workflow_tickets',
+        arguments: { queue: 'all', priority_only: true, prepare_export: true },
+      });
+      expect(urgent.isError).not.toBe(true);
+      expect(z.object({ text: z.string() }).parse(urgent.content[0]).text).toMatch(
+        /<untrusted-data-.*"review":null.*"export_size":1/
+      );
+      const status = await client.callTool({ name: 'investigator_status', arguments: {} });
+      expect(status.isError).not.toBe(true);
+      expect(z.object({ text: z.string() }).parse(status.content[0]).text).toContain(
+        '"unavailable_reason":"switched_off"'
+      );
     } finally {
       await client.close();
     }
@@ -355,6 +374,7 @@ it('keeps configuration limited to local service requirements and rejects invali
   const env = { PANOPTES_APP_DATABASE_URL: 'local-fixture' };
   const defaults = readConfig(env);
   expect(defaults.hostname).toBe('127.0.0.1');
+  expect(defaults.publicMcpEnabled).toBe(false);
   expect(Object.keys(defaults).sort()).toEqual([
     'allowedOrigins',
     'clientAddressHeader',
@@ -363,6 +383,7 @@ it('keeps configuration limited to local service requirements and rejects invali
     'localAuthEnabled',
     'planDirectory',
     'port',
+    'publicMcpEnabled',
     'publicUrl',
     'siteDir',
   ]);

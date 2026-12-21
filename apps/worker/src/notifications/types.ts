@@ -29,9 +29,11 @@ export interface SinkMessage {
   readonly action?: 'trigger' | 'resolve';
 }
 
+export type ExtendedAlertSinkKind = AlertSinkKind | 'teams' | 'opsgenie' | 'siem';
+
 export interface SinkDeliveryRecord {
   readonly id: string;
-  readonly kind: AlertSinkKind;
+  readonly kind: ExtendedAlertSinkKind;
   readonly name: string;
   readonly enabled: boolean;
   readonly minSeverity: Severity;
@@ -40,7 +42,7 @@ export interface SinkDeliveryRecord {
 }
 
 export interface SinkSendResult {
-  readonly status: 'sent' | 'failed' | 'rate_limited';
+  readonly status: 'sent' | 'failed' | 'rate_limited' | 'skipped';
   readonly httpStatus: number | null;
   readonly externalRef: string | null;
   readonly retryAfterMs: number | null;
@@ -96,6 +98,20 @@ export function escapeSlackMrkdwn(input: string, maxLength = 400): string {
 export function sanitizePlainText(input: string, maxLength = 500): string {
   const cleaned = input.replace(/\p{Cc}/gu, (ch) => (ch === '\n' || ch === '\t' ? ch : ' ')).trim();
   return cleaned.length > maxLength ? cleaned.slice(0, maxLength - 3) + '...' : cleaned;
+}
+
+/** Validates an external deep link is strictly HTTPS with no embedded credentials or control chars. */
+export function sanitizeSafeHttpsLink(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (trimmed === '' || trimmed.length > 2048 || /[\p{Cc}\p{Cf}]/u.test(trimmed)) return null;
+  try {
+    const url = new URL(trimmed);
+    if (url.protocol !== 'https:' || url.username !== '' || url.password !== '') return null;
+    return url.toString();
+  } catch {
+    return null;
+  }
 }
 
 export function severityLabel(severity: Severity): string {

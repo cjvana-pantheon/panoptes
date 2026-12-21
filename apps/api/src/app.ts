@@ -44,7 +44,8 @@ import {
   isIpInCidrAllowlist,
   parseCidrAllowlist,
 } from './trusted-proxy.js';
-import { serveMcp, type McpSettings } from './mcp.js';
+import { buildMcpOnboarding, serveMcp, type McpSettings } from './mcp.js';
+import { PANOPTES_VERSION } from './version.js';
 import { boundedBody, publicError, inputJsonSchema, jsonObject } from './request.js';
 import {
   cookieName,
@@ -85,6 +86,7 @@ export interface AppDeps {
   gateway?: AccessGateway | undefined;
   allowedHosts?: readonly string[] | undefined;
   localAuthEnabled?: boolean | undefined;
+  publicMcpEnabled?: boolean | undefined;
   clientsOnly?:
     { browserOrigin: string; blockedHeaders?: readonly string[] | undefined } | undefined;
   clientPort?: number | undefined;
@@ -181,6 +183,7 @@ export function createApp(deps: AppDeps) {
   const gateway = deps.gateway ?? deps.trustedProxy ?? deps.gatewayJwt;
   const hasGateway = Boolean(deps.cloudflare || gateway);
   const localAuthEnabled = !hasGateway && (deps.localAuthEnabled ?? true);
+  const publicMcpEnabled = Boolean(deps.publicMcpEnabled);
   const gatewayMeta: AccessGatewayMeta | undefined = deps.cloudflare
     ? CLOUDFLARE_GATEWAY_META
     : gateway?.meta;
@@ -317,6 +320,17 @@ export function createApp(deps: AppDeps) {
     }
   });
 
+  // Opt-in carve-out for proxied POST /mcp on the public listener when PANOPTES_PUBLIC_MCP_ENABLED=true.
+  // Fails closed on wrong Host, any browser Cookie header, or missing/non-Bearer Authorization.
+  // Never trusts gateway identity headers; serveMcp still enforces Origin checks and Bearer token auth.
+  function isPublicMcpRequest(c: Context, host: string): boolean {
+    if (!publicMcpEnabled || c.req.method !== 'POST' || c.req.path !== '/mcp') return false;
+    if (!allowedHosts.has(host)) return false;
+    if (c.req.header('cookie') !== undefined) return false;
+    const auth = c.req.header('authorization');
+    return auth !== undefined && /^Bearer +[^\s]+$/i.test(auth);
+  }
+
   // The browser listener never accepts service grants when separated. The optional private
   // listener is a separate socket and serves no site, links or session routes.
   if (hasGateway || deps.clientsOnly || (deps.oidc && deps.clientPort))
@@ -346,6 +360,7 @@ export function createApp(deps: AppDeps) {
         )
           throw new PanoptesError('forbidden', 'A private service grant is required.');
       } else if (hasGateway) {
+        if (isPublicMcpRequest(c, host)) return next();
         if (
           !allowedHosts.has(host) ||
           path === '/healthz' ||
@@ -356,6 +371,7 @@ export function createApp(deps: AppDeps) {
           throw new PanoptesError('forbidden', 'Use the browser origin.');
         await access.checkAssertion(c);
       } else if (deps.oidc && deps.clientPort) {
+        if (isPublicMcpRequest(c, host)) return next();
         if (c.req.header('authorization') !== undefined || path === '/mcp' || path === '/v1/logs')
           throw new PanoptesError(
             'forbidden',
@@ -416,8 +432,10 @@ export function createApp(deps: AppDeps) {
           ...(settings.clientSecret !== undefined ? { clientSecret: settings.clientSecret } : {}),
           stateCookieKey: settings.stateCookieKey,
           label: settings.label,
+          trustMode: settings.trustMode,
           allowedDomains: settings.allowedDomains,
           allowedEmails: settings.allowedEmails,
+          allowedGroups: settings.allowedGroups,
           adminGroups: settings.adminGroups,
           scopes: settings.scopes,
           publicUrl: mcp.publicUrl.origin,
@@ -452,8 +470,10 @@ export function createApp(deps: AppDeps) {
       overrides.PANOPTES_OIDC_LABEL = deps.oidc.label;
       if (deps.oidc.summary) {
         overrides.PANOPTES_OIDC_CLIENT_ID = deps.oidc.summary.clientId;
+        overrides.PANOPTES_OIDC_TRUST_MODE = deps.oidc.summary.trustMode;
         overrides.PANOPTES_OIDC_ALLOWED_DOMAINS = deps.oidc.summary.allowedDomains.join(',');
         overrides.PANOPTES_OIDC_ALLOWED_EMAILS = deps.oidc.summary.allowedEmails.join(',');
+        overrides.PANOPTES_OIDC_ALLOWED_GROUPS = deps.oidc.summary.allowedGroups.join(',');
         overrides.PANOPTES_OIDC_ADMIN_GROUPS = deps.oidc.summary.adminGroups.join(',');
         overrides.PANOPTES_OIDC_SCOPES = deps.oidc.summary.scopes;
         if (deps.oidc.summary.hasClientSecret) {
@@ -523,7 +543,12 @@ export function createApp(deps: AppDeps) {
     );
     if (!current) {
       deleteCookie(c, cookieName, access.cookieOptions(c));
-      return access.denied(c, 'session', 'forbidden', 'account_disabled');
+      return access.denied(
+        c,
+        'session',
+        'forbidden',
+        decision.identity.autoProvision === false ? 'not_allowed' : 'account_disabled'
+      );
     }
     setCookie(c, cookieName, current.value, {
       ...access.cookieOptions(c),
@@ -625,6 +650,20 @@ export function createApp(deps: AppDeps) {
   }
 
   app.get(prefix + '/site-config', (c) => c.json({ analytics: null }));
+  app.get(prefix + '/mcp/onboarding', async (c) => {
+    if (deps.clientsOnly) {
+      throw new PanoptesError('forbidden', 'A private service grant is required.');
+    }
+    await access.session(c);
+    return c.json(
+      buildMcpOnboarding({
+        settings: mcp,
+        clientPort: deps.clientPort,
+        hasGateway,
+        publicMcpEnabled,
+      })
+    );
+  });
   app.get(prefix + '/auth/methods', async (c) => {
     const activeOidc = await resolveOidcForStatus();
     return c.json({
@@ -724,7 +763,7 @@ export function createApp(deps: AppDeps) {
         ...access.cookieOptions(c),
         maxAge: current.maxAge,
       });
-      return c.json({ account: current.account, app_version: '1.0.0' });
+      return c.json({ account: current.account, app_version: PANOPTES_VERSION });
     });
 
   app.post(prefix + '/session', async (c) => {
@@ -753,7 +792,7 @@ export function createApp(deps: AppDeps) {
   });
   app.get(prefix + '/session', async (c) => {
     const session = await access.session(c);
-    return c.json({ account: session.account, app_version: '1.0.0' });
+    return c.json({ account: session.account, app_version: PANOPTES_VERSION });
   });
   app.delete(prefix + '/session', async (c) => {
     await signOut(db, await access.session(c), access.peer(c));
@@ -1212,8 +1251,9 @@ export function createApp(deps: AppDeps) {
     return c.json({ capabilities });
   });
   app.post('/api/v1/capabilities/:name', async (c) => {
+    const capabilityName = c.req.param('name');
     const actor = await access.actor(c);
-    if (hasGateway && c.req.param('name') === 'accounts.create_signin_link') {
+    if (hasGateway && capabilityName === 'accounts.create_signin_link') {
       await writeAudit(db, {
         actor,
         capability: 'accounts.create_signin_link',
@@ -1223,8 +1263,8 @@ export function createApp(deps: AppDeps) {
       });
       throw new PanoptesError('forbidden', 'Sign-in links are disabled.');
     }
-    const args = await jsonObject(c);
-    if (c.req.param('name') === 'findings.remediation_brief') {
+    const args = await jsonObject(c, capabilityName === 'vex.import' ? 3 * 1024 * 1024 : undefined);
+    if (capabilityName === 'findings.remediation_brief') {
       const result = await invokeRemediationBrief(
         {
           db,
@@ -1238,19 +1278,23 @@ export function createApp(deps: AppDeps) {
       );
       return c.json({ result });
     }
-    const capabilityName = c.req.param('name');
     const isOidcConfigCap =
       capabilityName === 'oidc.config_get' ||
       capabilityName === 'oidc.config_save' ||
       capabilityName === 'oidc.config_clear';
-    const invokeEnv = isOidcConfigCap ? oidcCapabilityEnv() : deps.env;
+    const baseEnv = deps.env ?? process.env;
+    const defaultCapabilityEnv: Readonly<Record<string, string | undefined>> =
+      baseEnv.PANOPTES_PUBLIC_URL?.trim()
+        ? baseEnv
+        : { ...baseEnv, PANOPTES_PUBLIC_URL: mcp.publicUrl.origin };
+    const invokeEnv = isOidcConfigCap ? oidcCapabilityEnv() : defaultCapabilityEnv;
     const result = await invoke(
       {
         db,
         actor,
         now,
         signal: c.req.raw.signal,
-        ...(invokeEnv !== undefined && { env: invokeEnv }),
+        env: invokeEnv,
       },
       capabilityName,
       args
@@ -1258,8 +1302,12 @@ export function createApp(deps: AppDeps) {
     return c.json({ result });
   });
   app.all('/mcp', (c) => serveMcp(c, access, mcp));
-  app.get('*', (c) =>
-    siteResponse(deps.siteDir, c.req.path, gatewayMeta ?? false, deps.clientPort)
-  );
+  app.get('*', (c) => {
+    const effectiveEnv = deps.env ?? process.env;
+    return siteResponse(deps.siteDir, c.req.path, gatewayMeta ?? false, deps.clientPort, {
+      instanceName: effectiveEnv.PANOPTES_INSTANCE_NAME,
+      publicOrigin: effectiveEnv.PANOPTES_PUBLIC_URL?.trim() || mcp.publicUrl.origin,
+    });
+  });
   return app;
 }

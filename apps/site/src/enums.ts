@@ -1,4 +1,11 @@
 export * from '@panoptes/core/enums';
+export {
+  CRITICAL_EXCEPTION_MAX_DAYS,
+  EXCEPTION_EXPIRING_SOON_DAYS,
+  EXCEPTION_MAX_DAYS,
+  EXCEPTION_SEVERITIES,
+  EXCEPTION_STATES,
+} from '@panoptes/core/workflow';
 export const HUNT_GROUPS = [
   'action',
   'actor_kind',

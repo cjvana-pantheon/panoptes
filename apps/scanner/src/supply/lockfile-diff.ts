@@ -36,6 +36,9 @@ export type SemverJumpKind =
 
 export type ActionRefKind = 'sha' | 'floating_tag' | 'branch_or_mutable' | 'semver_tag';
 
+/** Precision of a trailing GitHub Actions version comment (`# v7` vs `# v7.2.1`). */
+export type ActionVersionCommentKind = 'exact_semver' | 'moving_major_minor' | 'none';
+
 export interface ActionPinInfo {
   owner: string;
   repo: string;
@@ -44,6 +47,7 @@ export interface ActionPinInfo {
   pinnedBySha: boolean;
   refKind: ActionRefKind;
   versionComment: string | null;
+  versionCommentKind?: ActionVersionCommentKind;
   line: number;
 }
 
@@ -89,6 +93,8 @@ export interface DependencyDelta {
   peerOrTransitiveChanged: boolean;
   actionOwnerChanged?: boolean;
   actionPreviousOwner?: string;
+  /** Precision of the GitHub Actions version comment tag when a SHA pin changes. */
+  actionTagPrecision?: ActionVersionCommentKind;
 }
 
 export const MAX_LOCKFILE_BYTES = 16 * 1024 * 1024;
@@ -109,6 +115,22 @@ const FULL_SHA_RE = /^[0-9a-fA-F]{40}$/;
 const FLOATING_MAJOR_OR_MINOR_RE = /^v?[0-9]+(?:\.[0-9]+)?$/;
 const SEMVER_TAG_RE = /^v?[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]{1,64})?$/;
 const SAFE_GIT_REF_RE = /^[A-Za-z0-9._/@^~-]{1,200}$/;
+
+/**
+ * Classifies a trailing GitHub Actions version comment tag (`# v7`, `# v7.2`, `# v7.2.1`).
+ * Exact semver tags (`# v7.2.1`) are treated as immutable release pins; coarse major/minor
+ * tags (`# v7`, `# v8`, `# v7.2`) are moving tags that routinely receive patch-pin SHA updates.
+ */
+export function classifyActionVersionComment(
+  comment: string | null | undefined
+): ActionVersionCommentKind {
+  if (comment === null || comment === undefined) return 'none';
+  const trimmed = comment.trim();
+  if (trimmed === '') return 'none';
+  if (SEMVER_TAG_RE.test(trimmed)) return 'exact_semver';
+  if (FLOATING_MAJOR_OR_MINOR_RE.test(trimmed)) return 'moving_major_minor';
+  return 'none';
+}
 
 function clampText(value: string, max = MAX_FIELD_LENGTH): string {
   const cleaned = value.includes('\0') ? value.replaceAll('\0', '') : value;
@@ -270,7 +292,7 @@ export function ecosystemForLockfileKind(kind: LockfileKind): LockfileEcosystem 
   }
 }
 
-interface ParsedSemver {
+export interface ParsedSemver {
   major: number;
   minor: number;
   patch: number;
@@ -281,7 +303,7 @@ interface ParsedSemver {
   raw: string;
 }
 
-function parseSemver(version: string): ParsedSemver | null {
+export function parseSemver(version: string): ParsedSemver | null {
   let text = version.trim();
   if (text === '') return null;
   if (text.startsWith('v') || text.startsWith('V')) text = text.slice(1);
@@ -1493,11 +1515,9 @@ export function parseWorkflowActions(
     const subpath = parts.length > 2 ? clampText(parts.slice(2).join('/')) : null;
     const refKind = classifyActionRef(ref);
     const pinnedBySha = refKind === 'sha';
+    const versionCommentKind = classifyActionVersionComment(rawComment);
     const versionComment =
-      rawComment !== undefined &&
-      (SEMVER_TAG_RE.test(rawComment) || FLOATING_MAJOR_OR_MINOR_RE.test(rawComment))
-        ? clampText(rawComment)
-        : null;
+      rawComment !== undefined && versionCommentKind !== 'none' ? clampText(rawComment) : null;
 
     const fullName = subpath === null ? `${owner}/${repo}` : `${owner}/${repo}/${subpath}`;
     const resolvedUrl = `https://github.com/${owner}/${repo}`;
@@ -1524,6 +1544,7 @@ export function parseWorkflowActions(
         pinnedBySha,
         refKind,
         versionComment,
+        versionCommentKind,
         line: lineNo,
       },
       file,
@@ -1726,6 +1747,10 @@ function diffWorkflowPackages(
         );
       }
 
+      const actionTagPrecision = classifyActionVersionComment(
+        aAct?.versionComment ?? bAct?.versionComment
+      );
+
       deltas.push({
         ecosystem: 'github-actions',
         lockfileKind: 'github-workflow',
@@ -1739,6 +1764,7 @@ function diffWorkflowPackages(
         sourceChanged: bAct?.ref !== aAct?.ref,
         installScriptAddedInLockfile: false,
         peerOrTransitiveChanged: false,
+        actionTagPrecision,
       });
       break;
     }

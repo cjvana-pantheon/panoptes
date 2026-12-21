@@ -297,6 +297,17 @@ export interface TrivyRunOptions {
   signal: AbortSignal;
 }
 
+const TRIVY_DB_UNAVAILABLE_RE =
+  /cannot be specified on the first run|failed to download vulnerability db|failed to initialize db|db error|vulnerability db|metadata\.json.*no such file|trivy\.db.*no such file|offline.*db/i;
+const TRIVY_CACHE_UNWRITABLE_RE =
+  /(?:read-only file system|permission denied).*(?:trivy|cache|db)|(?:trivy|cache|db).*(?:read-only file system|permission denied)/i;
+
+function classifyTrivyStderr(text: string): string | undefined {
+  if (TRIVY_DB_UNAVAILABLE_RE.test(text)) return 'trivy_db_unavailable';
+  if (TRIVY_CACHE_UNWRITABLE_RE.test(text)) return 'trivy_cache_unwritable';
+  return undefined;
+}
+
 export async function runTrivy(options: TrivyRunOptions): Promise<ThirdPartyRunResult> {
   if (options.command === undefined) {
     return {
@@ -332,6 +343,7 @@ export async function runTrivy(options: TrivyRunOptions): Promise<ThirdPartyRunR
       home: options.home,
       timeoutMs: options.timeoutMs ?? TRIVY_TIMEOUT_MS,
       signal: options.signal,
+      classifyStderr: classifyTrivyStderr,
     });
     const durationMs = Math.round(performance.now() - start);
     if (exit.kind === 'missing') {
@@ -344,12 +356,21 @@ export async function runTrivy(options: TrivyRunOptions): Promise<ThirdPartyRunR
       };
     }
     if (exit.kind === 'timed_out') {
-      return { outcome: 'timed_out', reason: 'timeout', findings: [], malformed: 0, durationMs };
+      return {
+        outcome: 'timed_out',
+        reason: 'trivy_timeout',
+        findings: [],
+        malformed: 0,
+        durationMs,
+      };
     }
     if (exit.kind !== 'exited' || (exit.code !== 0 && exit.code !== 1)) {
       return {
         outcome: 'failed',
-        reason: exit.kind === 'exited' ? `exit_${exit.code}` : exit.kind,
+        reason:
+          exit.kind === 'exited'
+            ? (exit.stderrTag ?? `trivy_exit_${exit.code}`)
+            : `trivy_${exit.kind}`,
         findings: [],
         malformed: 0,
         durationMs,
@@ -361,8 +382,15 @@ export async function runTrivy(options: TrivyRunOptions): Promise<ThirdPartyRunR
         mode: options.mode,
         ...(options.mode === 'fs' ? { rootDir: options.target } : {}),
       });
+      const partialReason =
+        parsed.malformed > 0
+          ? 'trivy_malformed_entries'
+          : parsed.truncated
+            ? 'trivy_findings_capped'
+            : undefined;
       return {
         outcome: parsed.malformed > 0 || parsed.truncated ? 'partial' : 'ok',
+        ...(partialReason === undefined ? {} : { reason: partialReason }),
         findings: parsed.findings,
         malformed: parsed.malformed,
         durationMs,
@@ -370,9 +398,22 @@ export async function runTrivy(options: TrivyRunOptions): Promise<ThirdPartyRunR
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'unreadable report';
       const oversize = msg.includes('size limit');
+      if (oversize) {
+        return {
+          outcome: 'oversize',
+          reason: 'trivy_report_too_large',
+          findings: [],
+          malformed: 0,
+          durationMs,
+        };
+      }
+      const noReport = msg.includes('wrote no report');
+      const reason =
+        exit.stderrTag ??
+        (noReport && exit.code !== 0 ? `trivy_exit_${exit.code}` : 'trivy_invalid_output');
       return {
-        outcome: oversize ? 'oversize' : 'failed',
-        reason: oversize ? 'report_too_large' : 'unreadable_report',
+        outcome: 'failed',
+        reason,
         findings: [],
         malformed: 0,
         durationMs,

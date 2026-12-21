@@ -1,0 +1,14 @@
+# Optional. Use together with compose.yaml or docker-compose.yml to publish PostgreSQL on host
+# loopback (127.0.0.1:${PANOPTES_DB_PORT:-55432}) for host-side development, Vitest/Playwright
+# database tests, psql, or host-run CLIs (pnpm admin:create, pnpm demo).
+#
+# Standard Docker Compose deployments do not need a host PostgreSQL port: api, worker, migrate,
+# and scanner connect internally over db:5432, bundled admin-create runs inside api via
+# docker compose exec, and backup/restore use the container Unix socket via docker compose exec db.
+#
+# Example:
+#   COMPOSE_FILE=compose.yaml:compose.db-loopback.yaml docker compose up -d --wait db
+services:
+  db:
+    ports:
+      - '127.0.0.1:${PANOPTES_DB_PORT:-55432}:5432'

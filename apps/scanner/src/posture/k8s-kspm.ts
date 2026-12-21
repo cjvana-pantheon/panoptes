@@ -9,6 +9,7 @@
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import {
+  K8S_POSTURE_SCAN,
   branchSchema,
   fileFinding,
   isWatchableUrl,
@@ -19,7 +20,13 @@ import type { PostureCheckStatus, Severity } from '@panoptes/core';
 import { parseAllDocuments } from 'yaml';
 import { z } from 'zod';
 import { closeFinding, cutText } from '../close.js';
+import {
+  isStaticAnalysisRuleContent,
+  isStaticAnalysisRulePath,
+  isTestOrFixturePath,
+} from '../code/classification.js';
 import { writeTree } from '../code/tree.js';
+import { recordScanEngineRun, safeEngineErrorReason } from '../engine-health.js';
 import { fetchBranch } from '../inventory/git.js';
 import type { JobHandler } from '../loop.js';
 import { readPayload } from '../payload.js';
@@ -589,6 +596,13 @@ export function evaluateK8sManifests(
   const objects: { doc: Record<string, unknown>; sourcePath: string | null }[] = [];
   for (const file of files) {
     if (!/\.ya?ml$/i.test(file.path)) continue;
+    if (
+      isTestOrFixturePath(file.path) ||
+      isStaticAnalysisRulePath(file.path) ||
+      isStaticAnalysisRuleContent(file.path, file.content)
+    ) {
+      continue;
+    }
     try {
       const docs = parseAllDocuments(file.content);
       for (const parsed of docs) {
@@ -628,7 +642,22 @@ export interface K8sKspmConfig {
 export function k8sKspmScan(config: K8sKspmConfig): JobHandler {
   const now = config.now ?? ((): Date => new Date());
   return async (job, ctx) => {
+    const startedAt = now();
     if (!config.enabled) {
+      await recordScanEngineRun(ctx.db, {
+        jobId: job.id,
+        jobKind: K8S_POSTURE_SCAN,
+        repoId: null,
+        repoName: null,
+        branch: null,
+        engine: 'k8s_posture',
+        outcome: 'not_run',
+        findingsCount: 0,
+        failureReason: 'disabled',
+        partialCoverage: false,
+        startedAt,
+        finishedAt: now(),
+      });
       return { not_run: 1, checks_passed: 0, checks_failed: 0, findings_created: 0 };
     }
     const payload = readPayload(job.payload.text, payloadSchema);
@@ -672,8 +701,10 @@ export function k8sKspmScan(config: K8sKspmConfig): JobHandler {
         const yamlFiles: { path: string; content: string }[] = [];
         for (const rel of written.paths) {
           if (!/\.ya?ml$/i.test(rel)) continue;
+          if (isTestOrFixturePath(rel) || isStaticAnalysisRulePath(rel)) continue;
           try {
             const content = await readFile(path.join(tree, rel), 'utf8');
+            if (isStaticAnalysisRuleContent(rel, content)) continue;
             if (content.includes('apiVersion:') && content.includes('kind:')) {
               yamlFiles.push({ path: rel, content });
             }
@@ -773,16 +804,50 @@ export function k8sKspmScan(config: K8sKspmConfig): JobHandler {
               }
             }
           }
+
+          await recordScanEngineRun(tx, {
+            jobId: job.id,
+            jobKind: K8S_POSTURE_SCAN,
+            repoId: repo.id,
+            repoName: repo.name,
+            branch,
+            engine: 'k8s_posture',
+            outcome: written.truncated ? 'partial' : 'ok',
+            findingsCount: checksFailed,
+            failureReason: written.truncated ? 'k8s_posture_truncated_tree' : null,
+            partialCoverage: written.truncated,
+            startedAt,
+            finishedAt: now(),
+          });
         });
+        return {
+          checks_passed: checksPassed,
+          checks_failed: checksFailed,
+          findings_created: findingsCreated,
+          findings_closed: findingsClosed,
+          partial_coverage: written.truncated,
+          failed_engines: [],
+          engine_outcomes: { k8s_posture: written.truncated ? 'partial' : 'ok' },
+        };
+      } catch (error) {
+        await recordScanEngineRun(ctx.db, {
+          jobId: job.id,
+          jobKind: K8S_POSTURE_SCAN,
+          repoId: repo.id,
+          repoName: repo.name,
+          branch,
+          engine: 'k8s_posture',
+          outcome: 'failed',
+          findingsCount: 0,
+          failureReason: safeEngineErrorReason(error, 'k8s_posture_failed'),
+          partialCoverage: false,
+          startedAt,
+          finishedAt: now(),
+        }).catch(() => undefined);
+        throw error;
       } finally {
         await rm(work, { recursive: true, force: true });
       }
-      return {
-        checks_passed: checksPassed,
-        checks_failed: checksFailed,
-        findings_created: findingsCreated,
-        findings_closed: findingsClosed,
-      };
     }
 
     // Mode 2: Kubernetes cluster snapshot evaluation (`cloud_accounts` with provider = 'kubernetes').
@@ -800,38 +865,64 @@ export function k8sKspmScan(config: K8sKspmConfig): JobHandler {
         ${payload.cloud_account_id === undefined ? ctx.db`` : ctx.db`and id = ${payload.cloud_account_id}`}
       order by account_key`;
 
-    for (const account of accounts) {
-      const rawObjects: Record<string, unknown>[] =
-        config.collectClusterObjects !== undefined
-          ? await config.collectClusterObjects(
-              {
-                id: account.id,
-                accountKey: account.account_key,
-                scopeConfig: account.scope_config,
-              },
-              ctx.signal
-            )
-          : asArray(account.scope_config.objects).filter(isRecord);
+    const targetLabel = accounts.length === 1 ? (accounts[0]?.account_key ?? null) : null;
+    if (accounts.length === 0) {
+      await recordScanEngineRun(ctx.db, {
+        jobId: job.id,
+        jobKind: K8S_POSTURE_SCAN,
+        repoId: null,
+        repoName: null,
+        branch: null,
+        engine: 'k8s_posture',
+        outcome: 'not_run',
+        findingsCount: 0,
+        failureReason: 'no_targets',
+        partialCoverage: false,
+        startedAt,
+        finishedAt: now(),
+      });
+      return {
+        accounts: 0,
+        checks_passed: 0,
+        checks_failed: 0,
+        findings_created: 0,
+        findings_closed: 0,
+      };
+    }
 
-      const results = evaluateK8sObjects(rawObjects.map((doc) => ({ doc, sourcePath: null })));
-      const assetKey = `k8s_cluster:${account.account_key}`;
+    try {
+      for (const account of accounts) {
+        const rawObjects: Record<string, unknown>[] =
+          config.collectClusterObjects !== undefined
+            ? await config.collectClusterObjects(
+                {
+                  id: account.id,
+                  accountKey: account.account_key,
+                  scopeConfig: account.scope_config,
+                },
+                ctx.signal
+              )
+            : asArray(account.scope_config.objects).filter(isRecord);
 
-      await ctx.db.begin(async (tx) => {
-        await tx`select pg_advisory_xact_lock(hashtextextended(${`panoptes:posture.k8s:cluster:${account.id}`}::text, 0))`;
-        const [clusterAsset] = await tx<{ id: string }[]>`
+        const results = evaluateK8sObjects(rawObjects.map((doc) => ({ doc, sourcePath: null })));
+        const assetKey = `k8s_cluster:${account.account_key}`;
+
+        await ctx.db.begin(async (tx) => {
+          await tx`select pg_advisory_xact_lock(hashtextextended(${`panoptes:posture.k8s:cluster:${account.id}`}::text, 0))`;
+          const [clusterAsset] = await tx<{ id: string }[]>`
           insert into assets as a (kind, key, name, first_seen_at, last_seen_at)
           values ('k8s_cluster', ${assetKey}, ${cutText(account.display_name, 200)}, ${at}, ${at})
           on conflict (key) do update set last_seen_at = excluded.last_seen_at, retired_at = null
           returning id`;
 
-        const resourceIds = new Map<string, string>();
-        const reported = new Set<string>();
+          const resourceIds = new Map<string, string>();
+          const reported = new Set<string>();
 
-        for (const check of results) {
-          const resKey = `${check.resourceKind}:${check.resourceName}`;
-          let resourceId = resourceIds.get(resKey);
-          if (resourceId === undefined) {
-            const [resRow] = await tx<{ id: string }[]>`
+          for (const check of results) {
+            const resKey = `${check.resourceKind}:${check.resourceName}`;
+            let resourceId = resourceIds.get(resKey);
+            if (resourceId === undefined) {
+              const [resRow] = await tx<{ id: string }[]>`
               insert into cloud_resources
                 (cloud_account_id, asset_id, provider, resource_kind, resource_uid, name,
                  exposure, posture_attrs, first_seen_at, last_seen_at)
@@ -842,45 +933,45 @@ export function k8sKspmScan(config: K8sKspmConfig): JobHandler {
               on conflict (cloud_account_id, resource_kind, resource_uid) do update set
                 last_seen_at = excluded.last_seen_at
               returning id`;
-            resourceId = resRow?.id;
-            if (resourceId !== undefined) resourceIds.set(resKey, resourceId);
-          }
+              resourceId = resRow?.id;
+              if (resourceId !== undefined) resourceIds.set(resKey, resourceId);
+            }
 
-          let findingId: string | null = null;
-          if (check.status === 'fail') {
-            checksFailed += 1;
-            const filed = await fileFinding(
-              tx,
-              at,
-              {
-                source: 'cloud_posture',
-                rule_id: check.ruleId,
-                asset_key: assetKey,
-                title: cutText(check.title, 500),
-                severity: check.severity,
-                anchor: cutText(
-                  `${account.account_key}#${check.resourceName}#${check.checkId}`,
-                  2_000
-                ),
-                location: {
-                  cluster: account.account_key,
-                  namespace: check.namespace,
-                  resource: check.resourceName,
+            let findingId: string | null = null;
+            if (check.status === 'fail') {
+              checksFailed += 1;
+              const filed = await fileFinding(
+                tx,
+                at,
+                {
+                  source: 'cloud_posture',
+                  rule_id: check.ruleId,
+                  asset_key: assetKey,
+                  title: cutText(check.title, 500),
+                  severity: check.severity,
+                  anchor: cutText(
+                    `${account.account_key}#${check.resourceName}#${check.checkId}`,
+                    2_000
+                  ),
+                  location: {
+                    cluster: account.account_key,
+                    namespace: check.namespace,
+                    resource: check.resourceName,
+                  },
+                  evidence: check.evidence,
+                  description: cutText(check.description, 10_000),
+                  remediation: cutText(check.remediation, 10_000),
                 },
-                evidence: check.evidence,
-                description: cutText(check.description, 10_000),
-                remediation: cutText(check.remediation, 10_000),
-              },
-              true
-            );
-            findingId = filed.filed.id;
-            reported.add(findingId);
-            if (filed.filed.created) findingsCreated += 1;
-          } else if (check.status === 'pass') {
-            checksPassed += 1;
-          }
+                true
+              );
+              findingId = filed.filed.id;
+              reported.add(findingId);
+              if (filed.filed.created) findingsCreated += 1;
+            } else if (check.status === 'pass') {
+              checksPassed += 1;
+            }
 
-          await tx`
+            await tx`
             insert into posture_checks
               (cloud_account_id, cloud_resource_id, engine, check_id, title, severity, status,
                finding_id, evidence, checked_at)
@@ -888,41 +979,76 @@ export function k8sKspmScan(config: K8sKspmConfig): JobHandler {
               (${account.id}, ${resourceId ?? null}, 'kspm', ${check.checkId},
                ${cutText(check.title, 300)}, ${check.severity}, ${check.status},
                ${findingId}, ${tx.json(check.evidence)}, ${at})`;
-        }
+          }
 
-        const open = await tx<{ id: string }[]>`
+          const open = await tx<{ id: string }[]>`
           select f.id from findings f join assets a on a.id = f.asset_id
           where a.key = ${assetKey} and f.source = 'cloud_posture'
             and f.rule_id like 'kspm:%'
             and f.status in ('open', 'awaiting_promotion')`;
-        for (const row of open) {
-          if (reported.has(row.id)) continue;
-          if (
-            await closeFinding(
-              tx,
-              row.id,
-              at,
-              'Closed as fixed by the scanner: Kubernetes cluster KSPM check now passes.'
-            )
-          ) {
-            findingsClosed += 1;
+          for (const row of open) {
+            if (reported.has(row.id)) continue;
+            if (
+              await closeFinding(
+                tx,
+                row.id,
+                at,
+                'Closed as fixed by the scanner: Kubernetes cluster KSPM check now passes.'
+              )
+            ) {
+              findingsClosed += 1;
+            }
           }
-        }
 
-        await tx`
+          await tx`
           update cloud_accounts
           set last_scanned_at = ${at}, last_status = 'ok', updated_at = ${at}
           where id = ${account.id}`;
-      });
-      await ctx.heartbeat();
-    }
+        });
+        await ctx.heartbeat();
+      }
 
-    return {
-      accounts: accounts.length,
-      checks_passed: checksPassed,
-      checks_failed: checksFailed,
-      findings_created: findingsCreated,
-      findings_closed: findingsClosed,
-    };
+      await recordScanEngineRun(ctx.db, {
+        jobId: job.id,
+        jobKind: K8S_POSTURE_SCAN,
+        repoId: null,
+        repoName: targetLabel,
+        branch: null,
+        engine: 'k8s_posture',
+        outcome: 'ok',
+        findingsCount: checksFailed,
+        failureReason: null,
+        partialCoverage: false,
+        startedAt,
+        finishedAt: now(),
+      });
+
+      return {
+        accounts: accounts.length,
+        checks_passed: checksPassed,
+        checks_failed: checksFailed,
+        findings_created: findingsCreated,
+        findings_closed: findingsClosed,
+        partial_coverage: false,
+        failed_engines: [],
+        engine_outcomes: { k8s_posture: 'ok' },
+      };
+    } catch (error) {
+      await recordScanEngineRun(ctx.db, {
+        jobId: job.id,
+        jobKind: K8S_POSTURE_SCAN,
+        repoId: null,
+        repoName: targetLabel,
+        branch: null,
+        engine: 'k8s_posture',
+        outcome: 'failed',
+        findingsCount: 0,
+        failureReason: safeEngineErrorReason(error, 'k8s_posture_failed'),
+        partialCoverage: false,
+        startedAt,
+        finishedAt: now(),
+      }).catch(() => undefined);
+      throw error;
+    }
   };
 }

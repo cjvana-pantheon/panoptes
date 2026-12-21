@@ -16,9 +16,11 @@ import {
   type CtemRiskScore,
   type FindingSource,
   type FindingStatus,
+  type ReachabilityStatus,
   type Severity,
   ctemRiskScoreFromRow,
   ctemRiskScoreSchema,
+  extractFindingReachability,
   untrusted,
   untrustedTextSchema,
 } from '@panoptes/core';
@@ -41,6 +43,7 @@ import {
   type TargetValue,
 } from './graph/model.js';
 import { computeBlastRadius, type FindingBlastRadius } from './graph/paths.js';
+import { reachabilityRiskAdjustment } from './risk-score.js';
 
 const BASE_SEVERITY_SCORE: Readonly<Record<Severity, number>> = Object.freeze({
   critical: 45,
@@ -77,6 +80,7 @@ export interface CtemScoreInputs {
   readonly sla_at_risk: boolean;
   readonly pqc_deprecated: boolean;
   readonly pqc_vulnerable_2030: boolean;
+  readonly reachability?: ReachabilityStatus | null;
 }
 
 export interface ComputedCtemScore {
@@ -132,6 +136,11 @@ export function computeCtemScore(input: CtemScoreInputs): ComputedCtemScore {
       : 0;
 
   const slaBreachBonus = input.sla_breached ? 10 : input.sla_at_risk ? 4 : 0;
+  const reachabilityAdj = reachabilityRiskAdjustment(input.reachability, {
+    inKev: input.kev,
+    maliciousPackage: input.malicious_package,
+  });
+  const reachabilityDelta = reachabilityAdj?.delta ?? 0;
 
   const rawScore =
     base * crownJewelWeight * exposureMultiplier +
@@ -140,7 +149,8 @@ export function computeCtemScore(input: CtemScoreInputs): ComputedCtemScore {
     blastRadiusBonus +
     secretBonus +
     pqcHarvestBonus +
-    slaBreachBonus;
+    slaBreachBonus +
+    reachabilityDelta;
   const compositeScore = round2(Math.min(100, Math.max(0, rawScore)));
 
   return {
@@ -159,6 +169,9 @@ export function computeCtemScore(input: CtemScoreInputs): ComputedCtemScore {
       secret_bonus: secretBonus,
       pqc_harvest_bonus: pqcHarvestBonus,
       sla_breach_bonus: slaBreachBonus,
+      reachability_status: reachabilityAdj?.status ?? null,
+      reachability_delta: reachabilityDelta,
+      reachability_reason: reachabilityAdj?.reason ?? null,
       internet_exposed: input.internet_exposed,
       live_in_prod: input.live_in_prod,
       direct_crown_jewel: input.direct_crown_jewel,
@@ -545,12 +558,16 @@ export const ctemRecompute = defineCapability({
         !internetExposed &&
         (authCloudAssetIds.has(finding.asset_id) || evidence.exposure === 'authenticated');
 
-      const isResolved = finding.status === 'fixed' || finding.status === 'false_positive';
+      const isResolved =
+        finding.status === 'fixed' ||
+        finding.status === 'false_positive' ||
+        finding.status === 'retired';
       const sla = evaluateFindingSla(finding.first_seen_at, finding.severity, now, slaMap);
       const slaBreached = !isResolved && sla.breached;
       const slaAtRisk = !isResolved && sla.atRisk;
 
       const pqcStatus = pqcStatusByFinding.get(finding.id);
+      const findingReachability = extractFindingReachability(finding.evidence);
       const scored = computeCtemScore({
         severity: finding.severity,
         source: finding.source,
@@ -569,6 +586,7 @@ export const ctemRecompute = defineCapability({
         sla_at_risk: slaAtRisk,
         pqc_deprecated: pqcStatus === 'deprecated_now',
         pqc_vulnerable_2030: pqcStatus === 'vulnerable_2030',
+        reachability: findingReachability?.status ?? null,
       });
 
       const finalScore = isResolved ? 0 : scored.composite_score;
@@ -662,7 +680,7 @@ export const ctemPrioritiesList = defineCapability({
       join findings f on f.id = c.finding_id
       join assets a on a.id = f.asset_id
       where true
-        ${input.include_resolved ? ctx.db`` : ctx.db`and f.status not in ('fixed', 'false_positive')`}
+        ${input.include_resolved ? ctx.db`` : ctx.db`and f.status not in ('fixed', 'false_positive', 'retired')`}
         ${input.min_score === undefined ? ctx.db`` : ctx.db`and c.composite_score >= ${input.min_score}`}
         ${input.sla_breached === undefined ? ctx.db`` : ctx.db`and c.sla_breached = ${input.sla_breached}`}
         ${input.crown_jewels_only === true ? ctx.db`and c.reachable_crown_jewels > 0` : ctx.db``}
@@ -786,13 +804,13 @@ export const ctemCrownJewelsSummary = defineCapability({
           round(avg(c.composite_score), 2)::text as avg_score
         from ctem_risk_scores c
         join findings f on f.id = c.finding_id
-        where f.status not in ('fixed', 'false_positive')`,
+        where f.status not in ('fixed', 'false_positive', 'retired')`,
       db`
         select c.*, f.title, f.severity, f.status, f.source, f.rule_id, a.key as asset_key
         from ctem_risk_scores c
         join findings f on f.id = c.finding_id
         join assets a on a.id = f.asset_id
-        where f.status not in ('fixed', 'false_positive')
+        where f.status not in ('fixed', 'false_positive', 'retired')
         order by c.composite_score desc, c.finding_id asc
         limit ${input.top_findings_limit}`,
     ]);

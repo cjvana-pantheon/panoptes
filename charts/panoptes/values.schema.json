@@ -1,0 +1,860 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Panoptes Helm Chart Values",
+  "description": "Strict JSON Schema (draft-07) validating values.yaml for the hardened Panoptes Kubernetes Helm chart.",
+  "type": "object",
+  "additionalProperties": false,
+  "definitions": {
+    "port": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535
+    },
+    "nonNegativeInt": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "positiveInt": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "stringMap": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "dnsLabelOrEmpty": {
+      "type": "string",
+      "pattern": "^(|[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)$"
+    },
+    "pgIdentifier": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,62}$"
+    },
+    "imagePullPolicy": {
+      "type": "string",
+      "enum": ["Always", "IfNotPresent", "Never"]
+    },
+    "imageDigest": {
+      "type": "string",
+      "pattern": "^(|sha256:[0-9a-f]{64})$"
+    },
+    "quantity": {
+      "type": ["string", "number"]
+    },
+    "resourceSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "requests": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/quantity"
+          }
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/quantity"
+          }
+        }
+      }
+    },
+    "probeTimings": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "initialDelaySeconds": { "$ref": "#/definitions/nonNegativeInt" },
+        "periodSeconds": { "$ref": "#/definitions/positiveInt" },
+        "timeoutSeconds": { "$ref": "#/definitions/positiveInt" },
+        "failureThreshold": { "$ref": "#/definitions/positiveInt" }
+      }
+    },
+    "httpProbe": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^/"
+        },
+        "initialDelaySeconds": { "$ref": "#/definitions/nonNegativeInt" },
+        "periodSeconds": { "$ref": "#/definitions/positiveInt" },
+        "timeoutSeconds": { "$ref": "#/definitions/positiveInt" },
+        "failureThreshold": { "$ref": "#/definitions/positiveInt" }
+      }
+    },
+    "modelProviderSecret": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "existingSecret": { "type": "string" },
+        "key": { "type": "string", "minLength": 1 }
+      }
+    },
+    "pdbBudgetValue": {
+      "oneOf": [
+        { "type": "integer", "minimum": 0 },
+        { "type": "string", "pattern": "^(100|[1-9]?[0-9])%$" }
+      ]
+    },
+    "pdbConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "minAvailable": { "$ref": "#/definitions/pdbBudgetValue" },
+        "maxUnavailable": {
+          "oneOf": [{ "type": "null" }, { "$ref": "#/definitions/pdbBudgetValue" }]
+        }
+      }
+    },
+    "cidr": {
+      "type": "string",
+      "description": "Valid IPv4 or IPv6 CIDR block; explicitly rejects IPv4-mapped IPv6 ::ffff:0:0/96 to avoid Go net.ParseCIDR failures in CNIs.",
+      "oneOf": [
+        {
+          "pattern": "^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])/([0-9]|[12][0-9]|3[0-2])$"
+        },
+        {
+          "pattern": "^([0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}/([0-9]|[1-9][0-9]|1[01][0-9]|12[0-8])$"
+        }
+      ],
+      "not": {
+        "anyOf": [
+          { "const": "::ffff:0:0/96" },
+          { "pattern": "^(::[fF]{4}:|0*:0*:0*:0*:0*:[fF]{4}:)" },
+          { "pattern": ":::" }
+        ]
+      }
+    }
+  },
+  "properties": {
+    "global": {
+      "type": "object"
+    },
+    "nameOverride": {
+      "$ref": "#/definitions/dnsLabelOrEmpty"
+    },
+    "fullnameOverride": {
+      "$ref": "#/definitions/dnsLabelOrEmpty"
+    },
+    "imagePullSecrets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "commonLabels": {
+      "$ref": "#/definitions/stringMap"
+    },
+    "commonAnnotations": {
+      "$ref": "#/definitions/stringMap"
+    },
+    "serviceAccount": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "create": { "type": "boolean" },
+        "name": { "$ref": "#/definitions/dnsLabelOrEmpty" },
+        "automountServiceAccountToken": { "type": "boolean" },
+        "annotations": { "$ref": "#/definitions/stringMap" }
+      }
+    },
+    "podSecurityContext": {
+      "type": "object"
+    },
+    "securityContext": {
+      "type": "object"
+    },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "repository": { "type": "string", "minLength": 1 },
+        "tag": { "type": "string" },
+        "digest": { "$ref": "#/definitions/imageDigest" },
+        "pullPolicy": { "$ref": "#/definitions/imagePullPolicy" }
+      }
+    },
+    "postgresql": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "image": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "repository": { "type": "string", "minLength": 1 },
+            "tag": { "type": "string" },
+            "digest": { "$ref": "#/definitions/imageDigest" },
+            "pullPolicy": { "$ref": "#/definitions/imagePullPolicy" }
+          }
+        },
+        "database": { "$ref": "#/definitions/pgIdentifier" },
+        "username": { "$ref": "#/definitions/pgIdentifier" },
+        "existingSecret": { "type": "string" },
+        "postgresPasswordKey": { "type": "string", "minLength": 1 },
+        "appDbPasswordKey": { "type": "string", "minLength": 1 },
+        "scannerDbPasswordKey": { "type": "string", "minLength": 1 },
+        "migrateWaitSeconds": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 300
+        },
+        "persistence": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "size": { "type": "string", "minLength": 1 },
+            "storageClassName": { "type": "string" },
+            "accessModes": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "enum": ["ReadWriteOnce", "ReadOnlyMany", "ReadWriteMany", "ReadWriteOncePod"]
+              }
+            }
+          }
+        },
+        "resources": { "$ref": "#/definitions/resourceSpec" },
+        "podAnnotations": { "$ref": "#/definitions/stringMap" },
+        "nodeSelector": { "$ref": "#/definitions/stringMap" },
+        "tolerations": { "type": "array", "items": { "type": "object" } },
+        "affinity": { "type": "object" }
+      }
+    },
+    "database": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "existingSecret": { "type": "string" },
+        "appDatabaseUrlKey": { "type": "string", "minLength": 1 },
+        "ownerDatabaseUrlKey": { "type": "string", "minLength": 1 },
+        "appDbPasswordKey": { "type": "string", "minLength": 1 },
+        "scannerDbPasswordKey": { "type": "string", "minLength": 1 },
+        "scannerDatabaseUrlKey": { "type": "string", "minLength": 1 },
+        "includeScannerCredentials": { "type": "boolean" },
+        "port": { "$ref": "#/definitions/port" },
+        "cnpg": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "existingClusterName": { "$ref": "#/definitions/dnsLabelOrEmpty" },
+            "namespace": { "$ref": "#/definitions/dnsLabelOrEmpty" },
+            "create": { "type": "boolean" },
+            "name": { "$ref": "#/definitions/dnsLabelOrEmpty" },
+            "instances": { "$ref": "#/definitions/positiveInt" },
+            "imageName": { "type": "string", "minLength": 1 },
+            "database": { "$ref": "#/definitions/pgIdentifier" },
+            "owner": { "$ref": "#/definitions/pgIdentifier" },
+            "enableSuperuserAccess": { "type": "boolean" },
+            "storage": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "size": { "type": "string", "minLength": 1 },
+                "storageClass": { "type": "string" }
+              }
+            },
+            "resources": { "$ref": "#/definitions/resourceSpec" },
+            "monitoring": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enablePodMonitor": { "type": "boolean" }
+              }
+            },
+            "backup": { "type": "object" },
+            "extraSpec": { "type": "object" }
+          }
+        }
+      }
+    },
+    "secrets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "modelKeyEncryptionExistingSecret": { "type": "string" },
+        "modelKeyEncryptionKey": { "type": "string", "minLength": 1 },
+        "scannerGithubTokenExistingSecret": { "type": "string" },
+        "scannerGithubTokenKey": { "type": "string", "minLength": 1 },
+        "workerProvidersExistingSecret": { "type": "string" },
+        "modelProviders": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "openrouter": { "$ref": "#/definitions/modelProviderSecret" },
+            "anthropic": { "$ref": "#/definitions/modelProviderSecret" },
+            "openai": { "$ref": "#/definitions/modelProviderSecret" },
+            "gemini": { "$ref": "#/definitions/modelProviderSecret" },
+            "ollama": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "baseUrl": { "type": "string" },
+                "existingSecret": { "type": "string" },
+                "key": { "type": "string", "minLength": 1 }
+              }
+            },
+            "llamacpp": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "baseUrl": { "type": "string" },
+                "existingSecret": { "type": "string" },
+                "key": { "type": "string", "minLength": 1 }
+              }
+            }
+          }
+        },
+        "scannerAwsCredsExistingSecret": { "type": "string" },
+        "scannerAwsCredsKey": { "type": "string", "minLength": 1 },
+        "scannerGcpSaExistingSecret": { "type": "string" },
+        "scannerGcpSaKey": { "type": "string", "minLength": 1 },
+        "scannerAzureCredsExistingSecret": { "type": "string" },
+        "scannerAzureCredsKey": { "type": "string", "minLength": 1 },
+        "scannerK8sKubeconfigExistingSecret": { "type": "string" },
+        "scannerK8sKubeconfigKey": { "type": "string", "minLength": 1 },
+        "scannerHostCisSshKeyExistingSecret": { "type": "string" },
+        "scannerHostCisSshKeyKey": { "type": "string", "minLength": 1 }
+      }
+    },
+    "config": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "publicUrl": {
+          "type": "string",
+          "pattern": "^https?://[^\\s/]+(/.*)?$"
+        },
+        "allowedHosts": { "type": "string" },
+        "allowedOrigins": { "type": "string" },
+        "clientAddressHeader": { "type": "string" },
+        "usageEnabled": { "type": "boolean" },
+        "localAuthEnabled": { "type": "boolean" },
+        "publicMcp": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" }
+          }
+        },
+        "access": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "issuer": { "type": "string" },
+            "audience": { "type": "string" },
+            "emails": { "type": "string" }
+          }
+        },
+        "oidc": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "issuer": { "type": "string" },
+            "clientId": { "type": "string" },
+            "label": { "type": "string" },
+            "trustMode": {
+              "type": "string",
+              "description": "OIDC authorization and provisioning policy.",
+              "enum": ["allowlist", "existing_accounts", "idp_groups", "issuer"]
+            },
+            "allowedDomains": { "type": "string" },
+            "allowedEmails": { "type": "string" },
+            "allowedGroups": { "type": "string" },
+            "adminGroups": { "type": "string" },
+            "scopes": { "type": "string" },
+            "clientSecretExistingSecret": { "type": "string" },
+            "clientSecretKey": { "type": "string", "minLength": 1 }
+          }
+        },
+        "trustedProxy": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "preset": {
+              "type": "string",
+              "description": "Trusted forward-auth / identity-header proxy preset.",
+              "enum": [
+                "",
+                "pangolin",
+                "cloudflare",
+                "authelia",
+                "authentik",
+                "oauth2-proxy",
+                "tailscale",
+                "custom",
+                "generic",
+                "none"
+              ]
+            },
+            "ips": { "type": "string" },
+            "emails": { "type": "string" },
+            "domains": { "type": "string" },
+            "requiredGroup": { "type": "string" },
+            "emailHeader": { "type": "string" },
+            "nameHeader": { "type": "string" },
+            "userHeader": { "type": "string" },
+            "groupsHeader": { "type": "string" },
+            "secretHeader": { "type": "string" },
+            "label": { "type": "string" },
+            "logoutUrl": { "type": "string" },
+            "secretExistingSecret": { "type": "string" },
+            "secretKey": { "type": "string", "minLength": 1 }
+          }
+        },
+        "gatewayJwt": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "provider": {
+              "type": "string",
+              "enum": ["", "pomerium", "google-iap", "aws-alb", "custom-jwt"]
+            },
+            "header": { "type": "string" },
+            "jwksUrl": { "type": "string" },
+            "issuer": { "type": "string" },
+            "audience": { "type": "string" },
+            "awsRegion": { "type": "string" },
+            "awsSigner": { "type": "string" },
+            "emails": { "type": "string" },
+            "domains": { "type": "string" },
+            "trustedIps": { "type": "string" },
+            "label": { "type": "string" },
+            "logoutUrl": { "type": "string" }
+          }
+        }
+      }
+    },
+    "api": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "replicaCount": { "$ref": "#/definitions/positiveInt" },
+        "autoscaling": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "minReplicas": { "$ref": "#/definitions/positiveInt" },
+            "maxReplicas": { "$ref": "#/definitions/positiveInt" },
+            "targetCPUUtilizationPercentage": {
+              "type": ["integer", "null"],
+              "minimum": 1,
+              "maximum": 100
+            },
+            "targetMemoryUtilizationPercentage": {
+              "type": ["integer", "null"],
+              "minimum": 1,
+              "maximum": 100
+            },
+            "behavior": { "type": "object" }
+          }
+        },
+        "port": { "$ref": "#/definitions/port" },
+        "mcpPort": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "port": { "$ref": "#/definitions/port" }
+          }
+        },
+        "terminationGracePeriodSeconds": {
+          "$ref": "#/definitions/nonNegativeInt"
+        },
+        "tmpSizeLimit": { "type": "string", "minLength": 1 },
+        "planSizeLimit": { "type": "string", "minLength": 1 },
+        "resources": { "$ref": "#/definitions/resourceSpec" },
+        "livenessProbe": { "$ref": "#/definitions/httpProbe" },
+        "readinessProbe": { "$ref": "#/definitions/httpProbe" },
+        "startupProbe": { "$ref": "#/definitions/httpProbe" },
+        "extraEnv": { "type": "array", "items": { "type": "object" } },
+        "podAnnotations": { "$ref": "#/definitions/stringMap" },
+        "nodeSelector": { "$ref": "#/definitions/stringMap" },
+        "tolerations": { "type": "array", "items": { "type": "object" } },
+        "affinity": { "type": "object" }
+      }
+    },
+    "worker": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "replicaCount": { "$ref": "#/definitions/nonNegativeInt" },
+        "terminationGracePeriodSeconds": {
+          "$ref": "#/definitions/nonNegativeInt"
+        },
+        "tmpSizeLimit": { "type": "string", "minLength": 1 },
+        "resources": { "$ref": "#/definitions/resourceSpec" },
+        "livenessProbe": { "$ref": "#/definitions/probeTimings" },
+        "readinessProbe": { "$ref": "#/definitions/probeTimings" },
+        "extraEnv": { "type": "array", "items": { "type": "object" } },
+        "podAnnotations": { "$ref": "#/definitions/stringMap" },
+        "nodeSelector": { "$ref": "#/definitions/stringMap" },
+        "tolerations": { "type": "array", "items": { "type": "object" } },
+        "affinity": { "type": "object" }
+      }
+    },
+    "scanner": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "replicaCount": { "$ref": "#/definitions/nonNegativeInt" },
+        "terminationGracePeriodSeconds": {
+          "$ref": "#/definitions/nonNegativeInt"
+        },
+        "image": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "repository": { "type": "string", "minLength": 1 },
+            "tag": { "type": "string" },
+            "digest": { "$ref": "#/definitions/imageDigest" },
+            "pullPolicy": { "$ref": "#/definitions/imagePullPolicy" }
+          }
+        },
+        "tmpSizeLimit": { "type": "string", "minLength": 1 },
+        "scratchSizeLimit": { "type": "string", "minLength": 1 },
+        "resources": { "$ref": "#/definitions/resourceSpec" },
+        "livenessProbe": { "$ref": "#/definitions/probeTimings" },
+        "readinessProbe": { "$ref": "#/definitions/probeTimings" },
+        "engines": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "inventory": { "type": "boolean" },
+            "posture": { "type": "boolean" },
+            "intel": { "type": "boolean" },
+            "supply": { "type": "boolean" },
+            "images": { "type": "boolean" },
+            "addresses": { "type": "boolean" },
+            "code": { "type": "boolean" },
+            "pulls": { "type": "boolean" },
+            "surface": { "type": "boolean" },
+            "hosts": { "type": "boolean" },
+            "discovery": { "type": "boolean" },
+            "monitor": { "type": "boolean" },
+            "deepAudit": { "type": "boolean" },
+            "ciem": { "type": "boolean" },
+            "dspm": { "type": "boolean" },
+            "probe": { "type": "boolean" },
+            "hostedDrift": { "type": "boolean" },
+            "crawl": { "type": "boolean" },
+            "liveness": { "type": "boolean" },
+            "desktopIntegrity": { "type": "boolean" },
+            "trivy": { "type": "boolean" },
+            "trivyDbUpdate": { "type": "boolean" },
+            "kingfisher": { "type": "boolean" },
+            "syft": { "type": "boolean" },
+            "osv": { "type": "boolean" },
+            "zizmor": { "type": "boolean" },
+            "actionlint": { "type": "boolean" },
+            "nucleiPassive": { "type": "boolean" },
+            "pqc": { "type": "boolean" },
+            "cloudPosture": { "type": "boolean" },
+            "k8sPosture": { "type": "boolean" },
+            "hostCis": { "type": "boolean" }
+          }
+        },
+        "allowlists": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "probeHosts": { "type": "string" },
+            "hostedDriftHosts": { "type": "string" },
+            "crawlHosts": { "type": "string" },
+            "livenessHosts": { "type": "string" },
+            "nucleiHosts": { "type": "string" },
+            "pqcTlsHosts": { "type": "string" },
+            "hostCisHosts": { "type": "string" }
+          }
+        },
+        "extraEnv": { "type": "array", "items": { "type": "object" } },
+        "podAnnotations": { "$ref": "#/definitions/stringMap" },
+        "nodeSelector": { "$ref": "#/definitions/stringMap" },
+        "tolerations": { "type": "array", "items": { "type": "object" } },
+        "affinity": { "type": "object" }
+      }
+    },
+    "migrate": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "backoffLimit": { "$ref": "#/definitions/nonNegativeInt" },
+        "activeDeadlineSeconds": { "$ref": "#/definitions/positiveInt" },
+        "ttlSecondsAfterFinished": { "$ref": "#/definitions/nonNegativeInt" },
+        "hookWeight": { "type": ["string", "integer"] },
+        "hookDeletePolicy": { "type": "string", "minLength": 1 },
+        "annotations": { "$ref": "#/definitions/stringMap" },
+        "waitSeconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 300
+        },
+        "tmpSizeLimit": { "type": "string", "minLength": 1 },
+        "resources": { "$ref": "#/definitions/resourceSpec" },
+        "podAnnotations": { "$ref": "#/definitions/stringMap" },
+        "nodeSelector": { "$ref": "#/definitions/stringMap" },
+        "tolerations": { "type": "array", "items": { "type": "object" } },
+        "affinity": { "type": "object" }
+      }
+    },
+    "service": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["ClusterIP", "NodePort", "LoadBalancer"]
+        },
+        "port": { "$ref": "#/definitions/port" },
+        "annotations": { "$ref": "#/definitions/stringMap" },
+        "mcp": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "port": { "$ref": "#/definitions/port" },
+            "annotations": { "$ref": "#/definitions/stringMap" }
+          }
+        }
+      }
+    },
+    "ingress": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "className": { "type": "string" },
+        "annotations": { "$ref": "#/definitions/stringMap" },
+        "hosts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["host", "paths"],
+            "properties": {
+              "host": { "type": "string", "minLength": 1 },
+              "paths": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["path", "pathType"],
+                  "properties": {
+                    "path": { "type": "string", "minLength": 1 },
+                    "pathType": {
+                      "type": "string",
+                      "enum": ["Prefix", "Exact", "ImplementationSpecific"]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tls": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["secretName"],
+            "properties": {
+              "secretName": { "type": "string", "minLength": 1 },
+              "hosts": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+              }
+            }
+          }
+        },
+        "mcp": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "className": { "type": "string" },
+            "annotations": { "$ref": "#/definitions/stringMap" },
+            "hosts": {
+              "type": "array",
+              "items": {
+                "oneOf": [
+                  { "type": "string", "minLength": 1 },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["host"],
+                    "properties": {
+                      "host": { "type": "string", "minLength": 1 }
+                    }
+                  }
+                ]
+              }
+            },
+            "tls": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["secretName"],
+                "properties": {
+                  "secretName": { "type": "string", "minLength": 1 },
+                  "hosts": {
+                    "type": "array",
+                    "items": { "type": "string", "minLength": 1 }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "httpRoute": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "annotations": { "$ref": "#/definitions/stringMap" },
+        "parentRefs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name"],
+            "properties": {
+              "group": { "type": "string" },
+              "kind": { "type": "string" },
+              "name": { "type": "string", "minLength": 1 },
+              "namespace": { "$ref": "#/definitions/dnsLabelOrEmpty" },
+              "sectionName": { "type": "string" },
+              "port": { "$ref": "#/definitions/port" }
+            }
+          }
+        },
+        "hostnames": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "rules": {
+          "type": "array",
+          "items": { "type": "object" }
+        }
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "serviceMonitor": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "namespace": { "$ref": "#/definitions/dnsLabelOrEmpty" },
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^/"
+            },
+            "port": { "type": "string", "minLength": 1 },
+            "scheme": {
+              "type": "string",
+              "enum": ["http", "https"]
+            },
+            "interval": {
+              "type": "string",
+              "pattern": "^[0-9]+(ms|s|m|h)$"
+            },
+            "scrapeTimeout": {
+              "type": "string",
+              "pattern": "^[0-9]+(ms|s|m|h)$"
+            },
+            "honorLabels": { "type": "boolean" },
+            "additionalLabels": { "$ref": "#/definitions/stringMap" },
+            "annotations": { "$ref": "#/definitions/stringMap" },
+            "prometheusNamespaceSelector": { "$ref": "#/definitions/stringMap" },
+            "relabelings": { "type": "array", "items": { "type": "object" } },
+            "metricRelabelings": {
+              "type": "array",
+              "items": { "type": "object" }
+            },
+            "tlsConfig": { "type": "object" }
+          }
+        }
+      }
+    },
+    "networkPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "ingressControllerNamespaceSelector": {
+          "$ref": "#/definitions/stringMap"
+        },
+        "ingressFrom": { "type": "array", "items": { "type": "object" } },
+        "allowExternalIngress": { "type": "boolean" },
+        "mcpClientNamespaceSelector": { "$ref": "#/definitions/stringMap" },
+        "databasePodSelector": { "$ref": "#/definitions/stringMap" },
+        "databaseNamespaceSelector": { "$ref": "#/definitions/stringMap" },
+        "databaseCidrs": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/cidr" }
+        },
+        "allowExternalHttpsEgress": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "api": { "type": "boolean" },
+            "worker": { "type": "boolean" },
+            "scanner": { "type": "boolean" }
+          }
+        },
+        "enableIpv6Egress": { "type": "boolean" },
+        "externalHttpsEgressCidrs": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/cidr" }
+        },
+        "extraEgress": { "type": "array", "items": { "type": "object" } }
+      }
+    },
+    "podDisruptionBudget": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "api": { "$ref": "#/definitions/pdbConfig" },
+        "worker": { "$ref": "#/definitions/pdbConfig" },
+        "scanner": { "$ref": "#/definitions/pdbConfig" }
+      }
+    },
+    "test": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "hookDeletePolicy": { "type": "string", "minLength": 1 },
+        "activeDeadlineSeconds": { "$ref": "#/definitions/positiveInt" },
+        "annotations": { "$ref": "#/definitions/stringMap" },
+        "tmpSizeLimit": { "type": "string", "minLength": 1 },
+        "resources": { "$ref": "#/definitions/resourceSpec" }
+      }
+    }
+  }
+}

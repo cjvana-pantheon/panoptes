@@ -13,6 +13,11 @@ import {
 import { z } from 'zod';
 import { type HandlerCtx, defineCapability } from './define.js';
 import {
+  type InstallationIdentity,
+  installationIdentitySchema,
+  resolveInstallationIdentity,
+} from './installation.js';
+import {
   type ExecutiveDigestSections,
   attackPathsSummary,
   ciemDspmSummary,
@@ -34,11 +39,14 @@ export { executiveDigestSectionsSchema, retentionGet };
 export function executivePostureSchema<T>(time: z.ZodType<T>) {
   return postureSchema(time)
     .extend(executiveDigestSectionsSchema(time).shape)
-    .extend({ markdown: untrustedTextSchema });
+    .extend({ installation: installationIdentitySchema.optional(), markdown: untrustedTextSchema });
 }
 
-export const executivePostureOutput = postureOutput.extend(executiveDigestSections.shape);
-export type ExecutivePostureRecord = PostureRecord & ExecutiveDigestSections;
+export const executivePostureOutput = postureOutput
+  .extend(executiveDigestSections.shape)
+  .extend({ installation: installationIdentitySchema });
+export type ExecutivePostureRecord = PostureRecord &
+  ExecutiveDigestSections & { installation: InstallationIdentity };
 
 const DAY = 86_400_000;
 const SAMPLE = 8;
@@ -48,7 +56,7 @@ type Entry = PostureRecord['weekly'][number];
 type Risk = Omit<PostureRecord['risks'][number], 'title'> & { title: string };
 
 function empty(): Totals {
-  return { opened: 0, reopened: 0, fixed: 0, accepted_risk: 0, false_positive: 0 };
+  return { opened: 0, reopened: 0, fixed: 0, accepted_risk: 0, false_positive: 0, retired: 0 };
 }
 
 async function changes(ctx: HandlerCtx, previousSince: Date, since: Date, until: Date) {
@@ -59,7 +67,8 @@ async function changes(ctx: HandlerCtx, previousSince: Date, since: Date, until:
       count(*) filter (where transition = 'reopened')::int as reopened,
       count(*) filter (where transition = 'fixed')::int as fixed,
       count(*) filter (where transition = 'accepted_risk')::int as accepted_risk,
-      count(*) filter (where transition = 'false_positive')::int as false_positive
+      count(*) filter (where transition = 'false_positive')::int as false_positive,
+      count(*) filter (where transition = 'retired')::int as retired
     from report_finding_history where at >= ${previousSince} and at <= ${until}
     group by 1, 2, 3, 4 order by 1 desc, 2, 3`;
   const total = empty();
@@ -182,7 +191,9 @@ export const reportsPosture = defineCapability({
     const hosted_and_desktop_drift = await hostedAndDesktopDriftSummary(fixedClock);
     const framework_readiness = await frameworkReadinessSummary(fixedClock);
     const live_telemetry_health = await liveTelemetryHealthSummary(fixedClock, until);
+    const installation = resolveInstallationIdentity(ctx.env);
     const body: ExecutivePostureRecord = {
+      installation,
       days,
       since,
       until,

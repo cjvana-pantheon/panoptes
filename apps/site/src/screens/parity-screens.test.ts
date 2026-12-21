@@ -459,6 +459,7 @@ describe('AssetsScreen parent selector helpers', () => {
       exchange: vi.fn(() => neverPromise()),
       signOut: vi.fn(() => Promise.resolve()),
       capabilityNames: vi.fn(() => Promise.resolve([])),
+      mcpOnboarding: vi.fn(() => neverPromise()),
     };
     const analytics = { track: vi.fn(), flush: vi.fn() } as unknown as SiteAnalytics;
     const account: Account = {

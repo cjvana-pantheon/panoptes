@@ -212,6 +212,48 @@ main:focus-visible {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.panoptes-install-badge {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 1 auto;
+  gap: 6px;
+  min-width: 0;
+  max-width: 18rem;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--ink-4);
+  border-radius: var(--mark-radius);
+  background: var(--ink-2);
+  color: var(--ink-fg-2);
+  font: 500 11px/1 var(--face-data);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.panoptes-install-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--signal);
+}
+.panoptes-install-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (max-width: 639.98px) {
+  .panoptes-install-badge {
+    flex: 0 1 9rem;
+    max-width: 9rem;
+    padding: 0 6px;
+    font-size: 10px;
+  }
+}
+@media (max-width: 359.98px) {
+  .panoptes-install-badge {
+    display: none;
+  }
+}
 .desk-finder {
   display: inline-flex;
   align-items: center;

@@ -6,10 +6,14 @@ import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   CLI_VERSION,
+  DEFAULT_MCP_PORT,
   FORBIDDEN_ENV_SECRET_KEYS,
+  MCP_PROTOCOL_VERSION,
   MCP_TOKEN_PLACEHOLDER,
   SUBCOMMAND_SCRIPTS,
+  SUPPORTED_FIX_PREVIEW_FORMATS,
   SUPPORTED_MCP_FORMATS,
+  SUPPORTED_MCP_TOPOLOGIES,
   checkNodeRuntime,
   detectContainerRuntime,
   dispatchSubcommand,
@@ -17,14 +21,20 @@ import {
   extractSafeBindHostFromEnv,
   extractSafePortFromEnv,
   formatDoctorReport,
+  formatFixPreviewReport,
+  formatMcpTestReport,
   formatStatusReport,
   renderMcpConfig,
   runCli,
   runDoctor,
+  runFixPreview,
+  runMcpTest,
   runStatus,
   type DoctorReport,
   type ExecFn,
   type ExecResult,
+  type FixPreviewReport,
+  type McpTestReport,
   type StatusReport,
 } from './panoptes-cli.mjs';
 
@@ -231,6 +241,7 @@ describe('panoptes CLI help, version, and entrypoint safety', () => {
         'doctor',
         'status',
         'mcp-config',
+        'fix-preview',
         'install',
         'autoupdate',
         'backup',
@@ -596,6 +607,7 @@ describe('panoptes doctor diagnostics', () => {
       'PANOPTES_TRUSTED_PROXY_SECRET',
       'PANOPTES_SCANNER_GITHUB_TOKEN',
       'PANOPTES_OLLAMA_KEY',
+      'PANOPTES_LLAMACPP_KEY',
       'PANOPTES_PROXY_SECRET',
     ]) {
       expect(FORBIDDEN_ENV_SECRET_KEYS).toContain(key);
@@ -957,5 +969,903 @@ describe('subcommand dispatch argv safety and env key parsing', () => {
     ]);
     expect(JSON.stringify(keys)).not.toContain('never_return_this_value');
     expect(extractSafePortFromEnv(sample)).toBe(58080);
+  });
+});
+
+interface MockMcpRequestRecord {
+  method: string;
+  url: string;
+  headers: Record<string, string | string[] | undefined>;
+  body: Record<string, unknown>;
+}
+
+function startMockMcpServer(
+  handler: (req: MockMcpRequestRecord) => {
+    status: number;
+    contentType?: string;
+    headers?: Record<string, string>;
+    body: unknown;
+  }
+): Promise<{
+  baseUrl: string;
+  mcpUrl: string;
+  port: number;
+  requests: MockMcpRequestRecord[];
+  close: () => Promise<void>;
+}> {
+  return new Promise((resolveServer, rejectServer) => {
+    const requests: MockMcpRequestRecord[] = [];
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
+      req.on('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        let body: Record<string, unknown>;
+        try {
+          body = JSON.parse(raw) as Record<string, unknown>;
+        } catch {
+          body = {};
+        }
+        const record: MockMcpRequestRecord = {
+          method: req.method ?? 'GET',
+          url: req.url ?? '/',
+          headers: req.headers,
+          body,
+        };
+        requests.push(record);
+        const outcome = handler(record);
+        res.statusCode = outcome.status;
+        res.setHeader('Content-Type', outcome.contentType ?? 'application/json');
+        if (outcome.headers) {
+          for (const [k, v] of Object.entries(outcome.headers)) {
+            res.setHeader(k, v);
+          }
+        }
+        res.end(typeof outcome.body === 'string' ? outcome.body : JSON.stringify(outcome.body));
+      });
+    });
+    server.on('error', rejectServer);
+    server.listen(0, '127.0.0.1', () => {
+      openServers.push(server);
+      const addr = server.address();
+      if (!addr || typeof addr === 'string') {
+        rejectServer(new Error('Failed to bind ephemeral mock MCP server port.'));
+        return;
+      }
+      resolveServer({
+        baseUrl: `http://127.0.0.1:${addr.port}`,
+        mcpUrl: `http://127.0.0.1:${addr.port}/mcp`,
+        port: addr.port,
+        requests,
+        close: () =>
+          new Promise<void>((resClose) => {
+            server.close(() => resClose());
+          }),
+      });
+    });
+  });
+}
+
+describe('panoptes mcp test (read-only live MCP probe)', () => {
+  it('succeeds against an ephemeral local MCP server over JSON and SSE, reports tool breakdown, and never prints tokens', async () => {
+    const secretToken = 'synthetic_mcp_bearer_token_do_not_print_987654321';
+    const expectedOrigin = 'http://127.0.0.1:8090';
+    let sseMode = false;
+
+    const server = await startMockMcpServer((req) => {
+      if (req.url !== '/mcp' || req.method !== 'POST') {
+        return { status: 404, body: { error: 'Not found' } };
+      }
+      if (req.headers.authorization !== `Bearer ${secretToken}`) {
+        return { status: 401, body: { error: 'Unauthorized' } };
+      }
+      const rpcMethod = typeof req.body.method === 'string' ? req.body.method : '';
+      if (rpcMethod === 'initialize') {
+        const payload = {
+          jsonrpc: '2.0',
+          id: 1,
+          result: {
+            protocolVersion: MCP_PROTOCOL_VERSION,
+            capabilities: { tools: {} },
+            serverInfo: { name: 'panoptes', version: '2.4.0' },
+          },
+        };
+        if (sseMode) {
+          return {
+            status: 200,
+            contentType: 'text/event-stream',
+            headers: { 'Mcp-Session-Id': 'sess-northwind-1' },
+            body: `event: message\ndata: ${JSON.stringify(payload)}\n\n`,
+          };
+        }
+        return { status: 200, body: payload };
+      }
+      if (rpcMethod === 'tools/list') {
+        const payload = {
+          jsonrpc: '2.0',
+          id: 2,
+          result: {
+            tools: [
+              { name: 'findings_list', annotations: { readOnlyHint: true } },
+              { name: 'cases_list', annotations: { readOnlyHint: true } },
+              { name: 'assets_summary', annotations: { readOnlyHint: true } },
+              { name: 'cases_triage_update', annotations: { readOnlyHint: false } },
+            ],
+          },
+        };
+        if (sseMode) {
+          return {
+            status: 200,
+            contentType: 'text/event-stream',
+            body: `data: ${JSON.stringify(payload)}\n\n`,
+          };
+        }
+        return { status: 200, body: payload };
+      }
+      return { status: 400, body: { error: `Unexpected method ${rpcMethod}` } };
+    });
+
+    // 1. JSON transport via PANOPTES_MCP_TOKEN and --origin + --json
+    const stdout = captureStream();
+    const stderr = captureStream();
+    const exitCode = await runCli(
+      ['mcp', 'test', '--url', server.baseUrl, '--origin', expectedOrigin, '--json'],
+      {
+        env: { PANOPTES_MCP_TOKEN: secretToken },
+        stdout,
+        stderr,
+      }
+    );
+
+    expect(exitCode).toBe(0);
+    expect(stderr.text()).toBe('');
+    expect(stdout.text()).not.toContain(secretToken);
+
+    const report = JSON.parse(stdout.text()) as McpTestReport;
+    expect(report.command).toBe('mcp test');
+    expect(report.ok).toBe(true);
+    expect(report.status).toBe('pass');
+    expect(report.endpoint).toBe(server.mcpUrl);
+    expect(report.tokenSource).toBe('PANOPTES_MCP_TOKEN');
+    expect(report.originSent).toBe(expectedOrigin);
+    expect(report.server).toEqual({ name: 'panoptes', version: '2.4.0' });
+    expect(report.protocolVersion).toBe(MCP_PROTOCOL_VERSION);
+    expect(report.tools).toEqual({
+      total: 4,
+      readOnly: 3,
+      write: 1,
+      unspecified: 0,
+      readOnlyNames: ['assets_summary', 'cases_list', 'findings_list'],
+      writeNames: ['cases_triage_update'],
+      unspecifiedNames: [],
+    });
+    expect(report.latencyMs).toBeGreaterThanOrEqual(0);
+    expect(report.steps.initialize.ok).toBe(true);
+    expect(report.steps.toolsList.ok).toBe(true);
+
+    // Strictly read-only: only initialize and tools/list were invoked (never tools/call).
+    expect(server.requests.map((r) => r.body.method)).toEqual(['initialize', 'tools/list']);
+    expect(server.requests[0]?.headers['mcp-protocol-version']).toBe(MCP_PROTOCOL_VERSION);
+    expect(server.requests[0]?.headers.accept).toBe('application/json, text/event-stream');
+    expect(server.requests[0]?.headers.origin).toBe(expectedOrigin);
+
+    const formatted = formatMcpTestReport(report);
+    expect(formatted).toContain('[PASS]');
+    expect(formatted).toContain('panoptes 2.4.0');
+    expect(formatted).toContain('4 total (3 read-only, 1 write)');
+    expect(formatted).not.toContain(secretToken);
+
+    // 2. SSE transport + --token-file (with trailing newline)
+    sseMode = true;
+    const tokenDir = makeTempDir('panoptes-mcp-token-');
+    const tokenFile = join(tokenDir, 'mcp.token');
+    writeFileSync(tokenFile, `${secretToken}\n`, { mode: 0o600 });
+    const sseOut = captureStream();
+    const sseErr = captureStream();
+    const sseCode = await runCli(
+      ['mcp', 'test', '--url', server.mcpUrl, '--token-file', tokenFile],
+      { env: {}, stdout: sseOut, stderr: sseErr }
+    );
+    expect(sseCode).toBe(0);
+    expect(sseErr.text()).toBe('');
+    expect(sseOut.text()).toContain('Token source: token-file');
+    expect(sseOut.text()).toContain('4 total (3 read-only, 1 write)');
+    expect(sseOut.text()).not.toContain(secretToken);
+    expect(server.requests[3]?.headers['mcp-session-id']).toBe('sess-northwind-1');
+  });
+
+  it('reports actionable 403 origin mismatch troubleshooting and never prints the secret token', async () => {
+    const secretToken = 'synthetic_origin_fail_token_99887766';
+    const server = await startMockMcpServer((req) => {
+      if (req.headers.origin && req.headers.origin !== `http://127.0.0.1:${server.port}`) {
+        return {
+          status: 403,
+          body: {
+            error: 'forbidden',
+            message: `Unexpected request origin. Echoed header Bearer ${secretToken}`,
+          },
+        };
+      }
+      return { status: 200, body: { jsonrpc: '2.0', id: 1, result: {} } };
+    });
+
+    const stdout = captureStream();
+    const stderr = captureStream();
+    const code = await runCli(
+      [
+        'mcp',
+        'test',
+        '--url',
+        server.baseUrl,
+        '--origin',
+        'https://panoptes.example.com',
+        '--json',
+      ],
+      { env: { PANOPTES_TOKEN: secretToken }, stdout, stderr }
+    );
+
+    expect(code).toBe(1);
+    expect(stderr.text()).toBe('');
+    expect(stdout.text()).not.toContain(secretToken);
+
+    const report = JSON.parse(stdout.text()) as McpTestReport;
+    expect(report.ok).toBe(false);
+    expect(report.httpStatus).toBe(403);
+    expect(report.errorKind).toBe('origin_rejected');
+    expect(report.tokenSource).toBe('PANOPTES_TOKEN');
+    expect(report.summary).toContain('Unexpected request origin');
+    expect(report.summary).not.toContain(secretToken);
+    expect(report.troubleshooting.join(' ')).toContain('PANOPTES_ACCESS_CLIENT_PORT');
+    expect(report.troubleshooting.join(' ')).toContain(String(DEFAULT_MCP_PORT));
+  });
+
+  it('reports actionable 401 unauthorized troubleshooting and rejects raw --token CLI arguments', async () => {
+    const secretToken = 'synthetic_unauthorized_token_55443322';
+    const server = await startMockMcpServer(() => ({
+      status: 401,
+      body: { error: 'unauthorized', message: 'Invalid or expired bearer token.' },
+    }));
+
+    const report = await runMcpTest(
+      { url: server.baseUrl },
+      { env: { PANOPTES_MCP_TOKEN: secretToken } }
+    );
+    expect(report.ok).toBe(false);
+    expect(report.exitCode).toBe(1);
+    expect(report.httpStatus).toBe(401);
+    expect(report.errorKind).toBe('unauthorized');
+    expect(JSON.stringify(report)).not.toContain(secretToken);
+    expect(report.troubleshooting.join(' ')).toContain('/tokens');
+    expect(report.troubleshooting.join(' ')).toContain(String(DEFAULT_MCP_PORT));
+
+    const human = formatMcpTestReport(report);
+    expect(human).toContain('[FAIL] HTTP 401');
+    expect(human).toContain('Troubleshooting:');
+    expect(human).not.toContain(secretToken);
+
+    // Explicitly reject raw --token on argv (exit 2)
+    for (const badArgv of [
+      ['mcp', 'test', '--url', server.baseUrl, '--token', secretToken],
+      ['mcp', 'test', '--url', server.baseUrl, `--token=${secretToken}`],
+      ['mcp', 'config', '--token', secretToken],
+    ]) {
+      const out = captureStream();
+      const err = captureStream();
+      const rc = await runCli(badArgv, { stdout: out, stderr: err });
+      expect(rc, badArgv.join(' ')).toBe(2);
+      expect(out.text()).toBe('');
+      expect(err.text()).toContain('not accepted on --token');
+      expect(err.text()).not.toContain(secretToken);
+    }
+
+    // Missing token fails cleanly with exit 2 and actionable recovery guidance
+    const noTokErr = captureStream();
+    const noTokCode = await runCli(['mcp', 'test', '--url', server.baseUrl], {
+      env: {},
+      stdout: captureStream(),
+      stderr: noTokErr,
+    });
+    expect(noTokCode).toBe(2);
+    expect(noTokErr.text()).toContain('No bearer token supplied');
+    expect(noTokErr.text()).toContain('/tokens');
+
+    // Positional URL argument works identically to --url and rejects duplicate URL inputs
+    const posOut = captureStream();
+    const posErr = captureStream();
+    const posCode = await runCli(['mcp', 'test', server.mcpUrl, '--json'], {
+      env: { PANOPTES_MCP_TOKEN: secretToken },
+      stdout: posOut,
+      stderr: posErr,
+    });
+    expect(posCode).toBe(1);
+    expect(posErr.text()).toBe('');
+    expect(posOut.text()).not.toContain(secretToken);
+    const posReport = JSON.parse(posOut.text()) as McpTestReport;
+    expect(posReport.endpoint).toBe(server.mcpUrl);
+    expect(posReport.httpStatus).toBe(401);
+    expect(posReport.troubleshooting.join(' ')).toContain('replacement');
+
+    const dupUrlErr = captureStream();
+    const dupUrlCode = await runCli(
+      ['mcp', 'test', server.mcpUrl, '--url', server.baseUrl, '--json'],
+      { env: { PANOPTES_MCP_TOKEN: secretToken }, stdout: captureStream(), stderr: dupUrlErr }
+    );
+    expect(dupUrlCode).toBe(2);
+    expect(dupUrlErr.text()).toContain('at most one MCP URL');
+  });
+});
+
+describe('panoptes mcp config topologies and secret-store guidance', () => {
+  it('supports local, tailscale, kubernetes, and ssh topologies with default dual-listener port 8090 and OS secret-store recipes', async () => {
+    expect(DEFAULT_MCP_PORT).toBe(8090);
+    expect(SUPPORTED_MCP_TOPOLOGIES).toEqual(['local', 'tailscale', 'kubernetes', 'ssh']);
+
+    const expectedEndpoints: Record<string, string> = {
+      local: 'http://127.0.0.1:8090/mcp',
+      tailscale: 'http://<tailscale-ip>:8090/mcp',
+      kubernetes: 'http://panoptes-api.<namespace>.svc.cluster.local:8090/mcp',
+      ssh: 'http://127.0.0.1:8090/mcp',
+    };
+
+    for (const topology of SUPPORTED_MCP_TOPOLOGIES) {
+      const stdout = captureStream();
+      const stderr = captureStream();
+      const code = await runCli(
+        [
+          'mcp',
+          'config',
+          '--topology',
+          topology,
+          '--public-url',
+          'https://desk.northwind.example',
+          '--format',
+          'json',
+        ],
+        { env: {}, stdout, stderr }
+      );
+      expect(code, topology).toBe(0);
+      expect(stderr.text(), topology).toBe('');
+      const parsed = JSON.parse(stdout.text()) as {
+        topology: string;
+        publicUrl: string;
+        privateClientPort: number;
+        endpoint: string;
+        tunnelCommand: string | null;
+        placeholder: string;
+        secretStores: Array<{ id: string; label: string; commands: string[] }>;
+      };
+      expect(parsed.topology).toBe(topology);
+      expect(parsed.publicUrl).toBe('https://desk.northwind.example');
+      expect(parsed.privateClientPort).toBe(8090);
+      expect(parsed.endpoint).toBe(expectedEndpoints[topology]);
+      expect(parsed.placeholder).toBe(MCP_TOKEN_PLACEHOLDER);
+      expect(parsed.secretStores.map((s) => s.id)).toEqual([
+        'keychain',
+        'secret-tool',
+        'onepassword',
+        'env-file',
+      ]);
+      if (topology === 'ssh') {
+        expect(parsed.tunnelCommand).toContain('127.0.0.1:8090:127.0.0.1:8090');
+      } else {
+        expect(parsed.tunnelCommand).toBeNull();
+      }
+    }
+
+    // Claude and Codex text formats include public-vs-private port distinction and OS secret-store commands
+    const claudeSsh = renderMcpConfig({
+      topology: 'ssh',
+      port: 8090,
+      format: 'claude',
+      publicUrl: 'https://desk.northwind.example',
+    });
+    expect(claudeSsh).toContain('Public browser URL:  https://desk.northwind.example');
+    expect(claudeSsh).toContain('Private client port: 8090');
+    expect(claudeSsh).toContain('ssh -N -o ExitOnForwardFailure=yes -o ForwardAgent=no');
+    expect(claudeSsh).toContain('security find-generic-password');
+    expect(claudeSsh).toContain('secret-tool lookup');
+    expect(claudeSsh).toContain("op read 'op://Security/Panoptes MCP/token'");
+    expect(claudeSsh).toContain('chmod 600 ~/.config/panoptes/mcp.env');
+    expect(claudeSsh).toContain(MCP_TOKEN_PLACEHOLDER);
+
+    const codexK8s = renderMcpConfig({
+      topology: 'kubernetes',
+      port: 58081,
+      format: 'codex',
+    });
+    expect(codexK8s).toContain('http://panoptes-api.<namespace>.svc.cluster.local:58081/mcp');
+    expect(codexK8s).toContain('bearer_token_env_var = "PANOPTES_MCP_TOKEN"');
+    expect(codexK8s).toContain('secret-tool lookup');
+
+    // Invalid topology exits 2
+    const badTopoErr = captureStream();
+    expect(
+      await runCli(['mcp', 'config', '--topology', 'ftp'], {
+        stdout: captureStream(),
+        stderr: badTopoErr,
+      })
+    ).toBe(2);
+    expect(badTopoErr.text()).toContain('Unsupported --topology');
+  });
+});
+
+describe('panoptes fix-preview (offline deterministic remediation playbook)', () => {
+  it('renders grouped Markdown and JSON remediation playbooks from SARIF 2.1.0 preserving all affected paths', async () => {
+    expect(SUPPORTED_FIX_PREVIEW_FORMATS).toEqual(['markdown', 'json']);
+
+    const dir = makeTempDir('panoptes-fix-preview-');
+    const sarifPath = join(dir, 'northwind-scan.sarif');
+    const sarifDoc = {
+      $schema: 'https://json.schemastore.org/sarif-2.1.0.json',
+      version: '2.1.0',
+      runs: [
+        {
+          tool: {
+            driver: {
+              name: 'Panoptes',
+              version: '1.0.0',
+              rules: [
+                {
+                  id: 'osv:GHSA-35jh-r3h4-6jhm',
+                  shortDescription: { text: 'GHSA-35jh-r3h4-6jhm in lodash@4.17.20' },
+                },
+                {
+                  id: 'pqc:tls_1_2_classical',
+                  shortDescription: { text: 'TLS 1.2 classical-only listener' },
+                },
+                {
+                  id: 'gitleaks:github-pat',
+                  shortDescription: { text: 'Exposed GitHub personal access token' },
+                },
+              ],
+            },
+          },
+          results: [
+            {
+              ruleId: 'osv:GHSA-35jh-r3h4-6jhm',
+              level: 'error',
+              message: { text: 'Command injection in npm lodash@4.17.20' },
+              locations: [
+                {
+                  physicalLocation: {
+                    artifactLocation: { uri: 'apps/api/pnpm-lock.yaml' },
+                    region: { startLine: 1 },
+                  },
+                },
+              ],
+              properties: {
+                severity: 'high',
+                package: 'lodash',
+                package_version: '4.17.20',
+                fixed_version: '4.17.21',
+                ecosystem: 'npm',
+              },
+            },
+            {
+              ruleId: 'osv:GHSA-35jh-r3h4-6jhm',
+              level: 'error',
+              message: { text: 'Command injection in npm lodash@4.17.20' },
+              locations: [
+                {
+                  physicalLocation: {
+                    artifactLocation: { uri: 'services/ledger/package-lock.json' },
+                    region: { startLine: 1 },
+                  },
+                },
+              ],
+              properties: {
+                severity: 'high',
+                package: 'lodash',
+                package_version: '4.17.20',
+                fixed_version: '4.17.21',
+                ecosystem: 'npm',
+              },
+            },
+            {
+              ruleId: 'pqc:tls_1_2_classical',
+              level: 'warning',
+              message: { text: 'Classical TLS 1.2 configured without hybrid PQC KEX' },
+              locations: [
+                {
+                  physicalLocation: {
+                    artifactLocation: { uri: 'deploy/nginx.conf' },
+                    region: { startLine: 27 },
+                  },
+                },
+              ],
+              properties: { severity: 'medium' },
+            },
+            {
+              ruleId: 'gitleaks:github-pat',
+              level: 'error',
+              message: { text: 'Secret detected in deploy script' },
+              locations: [
+                {
+                  physicalLocation: {
+                    artifactLocation: { uri: 'scripts/deploy.env' },
+                    region: { startLine: 4 },
+                  },
+                },
+              ],
+              properties: { severity: 'critical' },
+            },
+          ],
+        },
+      ],
+    };
+    writeFileSync(sarifPath, JSON.stringify(sarifDoc, null, 2), 'utf8');
+
+    // 1. Default Markdown mode
+    const mdOut = captureStream();
+    const mdErr = captureStream();
+    const mdCode = await runCli(['fix-preview', '--sarif', sarifPath], {
+      stdout: mdOut,
+      stderr: mdErr,
+    });
+    expect(mdCode).toBe(0);
+    expect(mdErr.text()).toBe('');
+    const markdown = mdOut.text();
+    expect(markdown).toContain('# Panoptes Deterministic Remediation Playbook');
+    expect(markdown).toContain('Read-only advisory:');
+    expect(markdown).toContain('apps/api/pnpm-lock.yaml');
+    expect(markdown).toContain('services/ledger/package-lock.json');
+    expect(markdown).toContain('pnpm up lodash@4.17.21');
+    expect(markdown).toContain('npm install lodash@4.17.21');
+    expect(markdown).toContain('X25519MLKEM768');
+    expect(markdown).toContain('[SAFE DROP-IN]');
+    expect(markdown).toContain('[REQUIRES MIGRATION TESTING]');
+    expect(markdown).toContain('Manual verification required');
+    for (let i = 0; i < markdown.length; i += 1) {
+      expect(markdown.charCodeAt(i)).toBeLessThanOrEqual(127);
+    }
+
+    // 2. JSON mode via --format json
+    const jsonOut = captureStream();
+    const jsonErr = captureStream();
+    const jsonCode = await runCli(['fix-preview', '--sarif', sarifPath, '--format', 'json'], {
+      stdout: jsonOut,
+      stderr: jsonErr,
+    });
+    expect(jsonCode).toBe(0);
+    expect(jsonErr.text()).toBe('');
+    const report = JSON.parse(jsonOut.text()) as FixPreviewReport;
+    expect(report.command).toBe('fix-preview');
+    expect(report.advisoryOnly).toBe(true);
+    expect(report.inputFormat).toBe('sarif');
+    expect(report.plan.total_findings).toBe(4);
+    expect(report.plan.group_count).toBe(3);
+    expect(report.plan.shared_fix_group_count).toBe(1);
+    expect(report.plan.affected_path_count).toBe(4);
+
+    const depGroup = report.plan.groups.find((g) => g.recipe.category === 'dependency');
+    expect(depGroup?.finding_count).toBe(2);
+    expect(depGroup?.affected_paths).toEqual([
+      'apps/api/pnpm-lock.yaml',
+      'services/ledger/package-lock.json',
+    ]);
+    const secretGroup = report.plan.groups.find((g) => g.recipe.category === 'secrets');
+    expect(secretGroup?.recipe.auto_closable_after_fix).toBe(false);
+
+    // 3. Direct standalone Node.js execution (zero tsx required)
+    const directRes = spawnSync(
+      process.execPath,
+      [CLI_PATH, 'fix-preview', '--sarif', sarifPath, '--format', 'json'],
+      { cwd: REPO_ROOT, encoding: 'utf8', timeout: 20_000 }
+    );
+    expect(directRes.status).toBe(0);
+    expect(directRes.stderr).toBe('');
+    const directParsed = JSON.parse(directRes.stdout) as FixPreviewReport;
+    expect(directParsed.plan.total_findings).toBe(4);
+  });
+
+  it('supports --json <findings.json> input in Markdown and JSON modes and rejects invalid usage with exit 2', async () => {
+    const dir = makeTempDir('panoptes-fix-preview-json-');
+    const jsonPath = join(dir, 'findings.json');
+    writeFileSync(
+      jsonPath,
+      JSON.stringify({
+        findings: [
+          {
+            rule_id: 'attack-delta:pg-rls-disabled',
+            severity: 'high',
+            path: 'db/migrations/0004_ledger.sql',
+            start_line: 12,
+          },
+          {
+            rule_id: 'mcp-launcher-unpinned-package',
+            severity: 'high',
+            path: '.mcp.json',
+            start_line: 6,
+          },
+        ],
+      }),
+      'utf8'
+    );
+
+    const report = await runFixPreview({ jsonInput: jsonPath });
+    expect(report.inputFormat).toBe('json');
+    expect(report.plan.total_findings).toBe(2);
+    expect(report.plan.group_count).toBe(2);
+
+    const formatted = await formatFixPreviewReport(report);
+    expect(formatted).toContain('ENABLE ROW LEVEL SECURITY');
+    expect(formatted).toContain('@example/mcp-docs@1.4.2');
+
+    const cliOut = captureStream();
+    const cliErr = captureStream();
+    const code = await runCli(['fix-preview', '--json', jsonPath, '--format', 'json'], {
+      stdout: cliOut,
+      stderr: cliErr,
+    });
+    expect(code).toBe(0);
+    expect(cliErr.text()).toBe('');
+    const parsed = JSON.parse(cliOut.text()) as FixPreviewReport;
+    expect(parsed.inputFormat).toBe('json');
+    expect(parsed.plan.group_count).toBe(2);
+
+    // Usage errors return exit 2 cleanly without stack traces.
+    const missingErr = captureStream();
+    expect(await runCli(['fix-preview'], { stdout: captureStream(), stderr: missingErr })).toBe(2);
+    expect(missingErr.text()).toContain('--sarif <file> or --json <findings.json>');
+
+    const bothErr = captureStream();
+    expect(
+      await runCli(['fix-preview', '--sarif', jsonPath, '--json', jsonPath], {
+        stdout: captureStream(),
+        stderr: bothErr,
+      })
+    ).toBe(2);
+    expect(bothErr.text()).toContain('not both');
+
+    const badFmtErr = captureStream();
+    expect(
+      await runCli(['fix-preview', '--json', jsonPath, '--format', 'xml'], {
+        stdout: captureStream(),
+        stderr: badFmtErr,
+      })
+    ).toBe(2);
+    expect(badFmtErr.text()).toContain('Unsupported --format');
+
+    const invalidSarifErr = captureStream();
+    expect(
+      await runCli(['fix-preview', '--sarif', jsonPath], {
+        stdout: captureStream(),
+        stderr: invalidSarifErr,
+      })
+    ).toBe(2);
+    expect(invalidSarifErr.text()).toContain('Invalid SARIF input');
+  });
+});
+
+describe('panoptes vex import and vex list', () => {
+  it('validates OpenVEX and CycloneDX VEX files offline (--dry-run and standalone Node.js) with zero network calls', async () => {
+    const dir = makeTempDir('panoptes-vex-cli-');
+    const vexPath = join(dir, 'advisory.openvex.json');
+    const openVexDoc = {
+      '@context': 'https://openvex.dev/ns/v0.2.0',
+      '@id': 'https://northwind.example/vex/cli-1',
+      author: 'Northwind Security',
+      timestamp: '2026-12-20T10:00:00Z',
+      statements: [
+        {
+          vulnerability: { name: 'CVE-2026-1001' },
+          products: ['pkg:npm/acme-xml@2.1.0'],
+          status: 'not_affected',
+          justification: 'vulnerable_code_not_in_execute_path',
+        },
+      ],
+    };
+    writeFileSync(vexPath, JSON.stringify(openVexDoc, null, 2), 'utf8');
+
+    const neverFetch: typeof fetch = () => {
+      throw new Error('Network should not be called during --dry-run');
+    };
+
+    const out = captureStream();
+    const err = captureStream();
+    const code = await runCli(['vex', 'import', vexPath, '--dry-run', '--json'], {
+      stdout: out,
+      stderr: err,
+      fetch: neverFetch,
+      env: {
+        PANOPTES_URL: 'http://127.0.0.1:58080',
+        PANOPTES_TOKEN: 'panoptes_test_secret_123456',
+      },
+    });
+    expect(code).toBe(0);
+    expect(err.text()).toBe('');
+    const parsed = JSON.parse(out.text()) as {
+      mode: string;
+      format: string;
+      statement_count: number;
+      advisory_note: string;
+    };
+    expect(parsed.mode).toBe('dry-run');
+    expect(parsed.format).toBe('openvex');
+    expect(parsed.statement_count).toBe(1);
+    expect(parsed.advisory_note).toContain('never auto-close findings');
+
+    // Direct standalone Node.js invocation without tsx
+    const directRes = spawnSync(
+      process.execPath,
+      [CLI_PATH, 'vex', 'import', vexPath, '--dry-run'],
+      { cwd: REPO_ROOT, encoding: 'utf8', timeout: 20_000 }
+    );
+    expect(directRes.status).toBe(0);
+    expect(directRes.stderr).toBe('');
+    expect(directRes.stdout).toContain('offline validation (dry-run)');
+    expect(directRes.stdout).toContain('never auto-close findings');
+
+    // Invalid VEX fails locally with exit 2 and never calls fetch
+    const badPath = join(dir, 'invalid.vex.json');
+    writeFileSync(
+      badPath,
+      JSON.stringify({
+        '@context': 'https://openvex.dev/ns/v0.2.0',
+        '@id': 'https://northwind.example/vex/bad',
+        author: 'Northwind Security',
+        timestamp: '2026-12-20T10:00:00Z',
+        statements: [
+          {
+            vulnerability: 'CVE-2026-1001',
+            products: ['pkg:npm/acme@1.0.0'],
+            status: 'not_affected',
+          },
+        ],
+      }),
+      'utf8'
+    );
+    const badErr = captureStream();
+    expect(
+      await runCli(['vex', 'import', badPath, '--url', 'http://127.0.0.1:58080'], {
+        stdout: captureStream(),
+        stderr: badErr,
+        fetch: neverFetch,
+        env: { PANOPTES_TOKEN: 'panoptes_test_secret_123456' },
+      })
+    ).toBe(2);
+    expect(badErr.text()).toContain('requires either justification or impact_statement');
+  });
+
+  it('uploads validated VEX to vex.import and queries vex.list with scrubbed secrets and rejects --token', async () => {
+    const dir = makeTempDir('panoptes-vex-remote-');
+    const vexPath = join(dir, 'cdx.vex.json');
+    writeFileSync(
+      vexPath,
+      JSON.stringify({
+        bomFormat: 'CycloneDX',
+        specVersion: '1.6',
+        serialNumber: 'urn:uuid:11111111-2222-4333-8444-555555555555',
+        metadata: {
+          timestamp: '2026-12-20T12:00:00Z',
+          authors: [{ name: 'Acme Security' }],
+        },
+        vulnerabilities: [
+          {
+            id: 'CVE-2026-2002',
+            analysis: { state: 'exploitable' },
+            affects: [{ ref: 'pkg:npm/acme@1.0.0' }],
+          },
+        ],
+      }),
+      'utf8'
+    );
+
+    const secretToken = 'panoptes_12345678_abcdefghijklmnopqrstuvwxyz123456';
+    const requests: Array<{ url: string; body: string; auth: string | null }> = [];
+    const mockFetch: typeof fetch = (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const headers = new Headers(init?.headers);
+      requests.push({
+        url,
+        body: typeof init?.body === 'string' ? init.body : '',
+        auth: headers.get('authorization'),
+      });
+      if (url.endsWith('/api/v1/capabilities/vex.import')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              result: {
+                format: 'cyclonedx',
+                document_id: {
+                  untrusted: true,
+                  text: 'urn:uuid:11111111-2222-4333-8444-555555555555',
+                },
+                imported: 1,
+                skipped_duplicates: 0,
+                matched_findings_count: 2,
+                matched_finding_ids: [
+                  '11111111-1111-4111-8111-111111111111',
+                  '22222222-2222-4222-8222-222222222222',
+                ],
+                advisory_note:
+                  'Vendor VEX statements are advisory provenance and never auto-close findings; verify locally before triaging.',
+                statements: [],
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          )
+        );
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            result: {
+              items: [
+                {
+                  id: '33333333-3333-4333-8333-333333333333',
+                  format: 'cyclonedx',
+                  vuln_id: 'CVE-2026-2002',
+                  status: 'affected',
+                  author: { untrusted: true, text: 'Acme Security' },
+                  product_id: { untrusted: true, text: 'pkg:npm/acme@1.0.0' },
+                  matched_findings_count: 2,
+                  revoked_at: null,
+                },
+              ],
+              next_cursor: null,
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      );
+    };
+
+    const impOut = captureStream();
+    const impErr = captureStream();
+    expect(
+      await runCli(['vex', 'import', vexPath, '--url', 'http://127.0.0.1:58080'], {
+        stdout: impOut,
+        stderr: impErr,
+        fetch: mockFetch,
+        env: { PANOPTES_TOKEN: secretToken },
+      })
+    ).toBe(0);
+    expect(impErr.text()).toBe('');
+    expect(impOut.text()).toContain('Imported:    1 new, 0 duplicate(s) skipped');
+    expect(impOut.text()).toContain('Correlated:  2 active finding(s)');
+    expect(impOut.text()).not.toContain(secretToken);
+
+    const listOut = captureStream();
+    const listErr = captureStream();
+    expect(
+      await runCli(
+        [
+          'vex',
+          'list',
+          '--url',
+          'http://127.0.0.1:58080',
+          '--vuln-id',
+          'CVE-2026-2002',
+          '--limit',
+          '10',
+        ],
+        {
+          stdout: listOut,
+          stderr: listErr,
+          fetch: mockFetch,
+          env: { PANOPTES_TOKEN: secretToken },
+        }
+      )
+    ).toBe(0);
+    expect(listErr.text()).toBe('');
+    expect(listOut.text()).toContain('CVE-2026-2002 | affected | cyclonedx | active findings: 2');
+    expect(listOut.text()).not.toContain(secretToken);
+
+    expect(requests).toHaveLength(2);
+    expect(requests[0]?.url).toBe('http://127.0.0.1:58080/api/v1/capabilities/vex.import');
+    expect(requests[0]?.auth).toBe(`Bearer ${secretToken}`);
+    expect(requests[1]?.url).toBe('http://127.0.0.1:58080/api/v1/capabilities/vex.list');
+    expect(JSON.parse(requests[1]!.body)).toEqual({ vuln_id: 'CVE-2026-2002', limit: 10 });
+
+    // Refuses raw --token on argv
+    const tokenErr = captureStream();
+    expect(
+      await runCli(['vex', 'list', '--url', 'http://127.0.0.1:58080', '--token', 'raw'], {
+        stdout: captureStream(),
+        stderr: tokenErr,
+      })
+    ).toBe(2);
+    expect(tokenErr.text()).toContain('not accepted on --token');
   });
 });

@@ -33,6 +33,7 @@ import { suppressionRecords } from './suppressions.js';
 import { deploymentRecords } from './deployments.js';
 import { desktopFeedRecords } from './desktop-feeds.js';
 import { remediationBriefRecords } from './remediation-brief.js';
+import { vexRecords } from './vex-import.js';
 
 export { IDENTIFIER_PATTERN } from './enums.js';
 export const COUNTRY_CODE_PATTERN = /^[A-Z]{2}$/;
@@ -166,8 +167,10 @@ const oidcSettingsRecord = direct(
     issuer: text,
     client_id: text,
     label: text,
+    trust_mode: z.enum(values.OIDC_TRUST_MODES),
     allowed_domains: z.array(text),
     allowed_emails: z.array(text),
+    allowed_groups: z.array(text),
     admin_groups: z.array(text),
     scopes: text,
     state_cookie_key: text,
@@ -283,6 +286,11 @@ const findingRecord = projected(
     first_seen_at: time,
     last_seen_at: time,
     resolved_at: time.nullable(),
+    reopened_at: time.nullable(),
+    fresh_review_required: flag,
+    fresh_review_reason: text.nullable(),
+    verified_absent_at: time.nullable(),
+    closure_evidence: object.nullable(),
   },
   {
     title: outside,
@@ -802,6 +810,7 @@ export const TABLE_RECORDS = {
   ...deploymentRecords,
   ...desktopFeedRecords,
   ...remediationBriefRecords,
+  ...vexRecords,
 } as const;
 
 export type TableName = keyof typeof TABLE_RECORDS;

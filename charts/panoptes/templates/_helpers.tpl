@@ -154,6 +154,28 @@ Built-in PostgreSQL container image reference (pinned to multi-arch digest by de
 {{- end }}
 
 {{/*
+Effective CloudNativePG (CNPG) cluster name when database.cnpg.create or database.cnpg.existingClusterName is set.
+*/}}
+{{- define "panoptes.cnpgClusterName" -}}
+{{- if .Values.database.cnpg.create -}}
+{{- default (printf "%s-pg" (include "panoptes.fullname" .)) .Values.database.cnpg.name -}}
+{{- else if .Values.database.cnpg.existingClusterName -}}
+{{- .Values.database.cnpg.existingClusterName -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+Effective CloudNativePG (CNPG) namespace (defaults to the release namespace).
+*/}}
+{{- define "panoptes.cnpgNamespace" -}}
+{{- if .Values.database.cnpg.create -}}
+{{- .Release.Namespace -}}
+{{- else if .Values.database.cnpg.existingClusterName -}}
+{{- default .Release.Namespace .Values.database.cnpg.namespace -}}
+{{- end -}}
+{{- end }}
+
+{{/*
 Fail-fast values validation run during helm lint, template, install, and upgrade.
 */}}
 {{- define "panoptes.validateValues" -}}
@@ -165,11 +187,30 @@ Fail-fast values validation run during helm lint, template, install, and upgrade
 {{- if gt (len $modes) 1 -}}
 {{- fail (printf "Enable at most one access mode in values.yaml (found %s). Choose only one of config.access, config.oidc, config.trustedProxy, or config.gatewayJwt." (join ", " $modes)) -}}
 {{- end -}}
+{{- if .Values.config.oidc.enabled -}}
+{{- $trustMode := default "allowlist" .Values.config.oidc.trustMode -}}
+{{- $oidcDomains := trim (default "" .Values.config.oidc.allowedDomains) -}}
+{{- $oidcEmails := trim (default "" .Values.config.oidc.allowedEmails) -}}
+{{- $oidcAllowedGroups := trim (default "" .Values.config.oidc.allowedGroups) -}}
+{{- $oidcAdminGroups := trim (default "" .Values.config.oidc.adminGroups) -}}
+{{- if and (eq $trustMode "allowlist") (not $oidcDomains) (not $oidcEmails) -}}
+{{- fail "config.oidc.enabled=true with trustMode=allowlist requires config.oidc.allowedDomains or config.oidc.allowedEmails (or set config.oidc.trustMode to existing_accounts, idp_groups, or issuer)." -}}
+{{- end -}}
+{{- if and (eq $trustMode "idp_groups") (not $oidcAllowedGroups) (not $oidcAdminGroups) -}}
+{{- fail "config.oidc.enabled=true with trustMode=idp_groups requires config.oidc.allowedGroups or config.oidc.adminGroups." -}}
+{{- end -}}
+{{- end -}}
 {{- if and .Values.api.mcpPort.enabled (eq (len $modes) 0) -}}
 {{- fail "api.mcpPort.enabled requires an active access mode (config.access, config.oidc, config.trustedProxy, or config.gatewayJwt). Without an access mode, REST/MCP clients already use the main API listener and the API refuses to start with PANOPTES_ACCESS_CLIENT_PORT set." -}}
 {{- end -}}
 {{- if and .Values.api.mcpPort.enabled (eq (int .Values.api.mcpPort.port) (int .Values.api.port)) -}}
 {{- fail "api.mcpPort.port must differ from api.port." -}}
+{{- end -}}
+{{- if and .Values.postgresql.enabled (or .Values.database.cnpg.create .Values.database.cnpg.existingClusterName) -}}
+{{- fail "Cannot combine built-in postgresql.enabled=true with database.cnpg.create or database.cnpg.existingClusterName. Choose one PostgreSQL deployment mode." -}}
+{{- end -}}
+{{- if and .Values.database.cnpg.create .Values.database.cnpg.existingClusterName -}}
+{{- fail "Set either database.cnpg.create=true (chart-managed CNPG Cluster) or database.cnpg.existingClusterName (existing CNPG Cluster), not both." -}}
 {{- end -}}
 {{- if .Values.postgresql.enabled -}}
 {{- if not (regexMatch "^[a-z][a-z0-9_]{0,62}$" .Values.postgresql.database) -}}
@@ -177,6 +218,35 @@ Fail-fast values validation run during helm lint, template, install, and upgrade
 {{- end -}}
 {{- if not (regexMatch "^[a-z][a-z0-9_]{0,62}$" .Values.postgresql.username) -}}
 {{- fail "postgresql.username must be 1 to 63 lowercase letters, digits, or underscores starting with a letter." -}}
+{{- end -}}
+{{- end -}}
+{{- if .Values.database.cnpg.create -}}
+{{- if not (regexMatch "^[a-z][a-z0-9_]{0,62}$" .Values.database.cnpg.database) -}}
+{{- fail "database.cnpg.database must be 1 to 63 lowercase letters, digits, or underscores starting with a letter." -}}
+{{- end -}}
+{{- if not (regexMatch "^[a-z][a-z0-9_]{0,62}$" .Values.database.cnpg.owner) -}}
+{{- fail "database.cnpg.owner must be 1 to 63 lowercase letters, digits, or underscores starting with a letter." -}}
+{{- end -}}
+{{- end -}}
+{{- if .Values.api.autoscaling.enabled -}}
+{{- if lt (int .Values.api.autoscaling.maxReplicas) (int .Values.api.autoscaling.minReplicas) -}}
+{{- fail "api.autoscaling.maxReplicas must be greater than or equal to api.autoscaling.minReplicas." -}}
+{{- end -}}
+{{- if and (not .Values.api.autoscaling.targetCPUUtilizationPercentage) (not .Values.api.autoscaling.targetMemoryUtilizationPercentage) -}}
+{{- fail "api.autoscaling.enabled requires at least one of targetCPUUtilizationPercentage or targetMemoryUtilizationPercentage." -}}
+{{- end -}}
+{{- end -}}
+{{- if and .Values.httpRoute.enabled (eq (len .Values.httpRoute.parentRefs) 0) -}}
+{{- fail "httpRoute.enabled requires at least one Gateway reference in httpRoute.parentRefs." -}}
+{{- end -}}
+{{- if .Values.ingress.mcp.enabled -}}
+{{- $mcpHosts := .Values.ingress.mcp.hosts | default .Values.ingress.hosts -}}
+{{- if eq (len $mcpHosts) 0 -}}
+{{- fail "ingress.mcp.enabled requires at least one host in ingress.mcp.hosts or ingress.hosts." -}}
+{{- end -}}
+{{- $requiresPublicMcpOptIn := or .Values.config.access.enabled .Values.config.trustedProxy.enabled .Values.config.gatewayJwt.enabled (and .Values.config.oidc.enabled .Values.api.mcpPort.enabled) -}}
+{{- if and $requiresPublicMcpOptIn (not .Values.config.publicMcp.enabled) -}}
+{{- fail "ingress.mcp.enabled with an active access gateway or separated OIDC client port requires config.publicMcp.enabled=true (otherwise the API rejects /mcp on the public listener with 403)." -}}
 {{- end -}}
 {{- end -}}
 {{- end }}

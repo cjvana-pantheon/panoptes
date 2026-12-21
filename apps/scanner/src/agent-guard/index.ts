@@ -33,11 +33,16 @@ export {
   type McpToolAnnotations,
   type McpToolFingerprint,
 } from './types.js';
-export { analyzeUnicodeText, type UnicodeAnalysisOptions } from './unicode.js';
+export {
+  analyzeUnicodeText,
+  toConfusableSkeleton,
+  type UnicodeAnalysisOptions,
+} from './unicode.js';
 export { analyzePromptSmuggling, isProhibitiveOrDescriptiveContext } from './prompt-smuggling.js';
 export {
   auditMcpFile,
   canonicalJson,
+  detectCrossServerToolShadowing,
   diffMcpSnapshots,
   findTextLine,
   fingerprintMcpTools,

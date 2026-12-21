@@ -43,7 +43,7 @@ async function seedSyntheticData(owner: Sql, accountId: string) {
 
   await owner`
     insert into domains (name, added_by_kind, added_by_id)
-    values ('api.acme.example', 'account', ${accountId})`;
+    values ('api.acme.example.com', 'account', ${accountId})`;
 
   const [cloudAcct] = await owner<{ id: string }[]>`
     insert into cloud_accounts (provider, account_key, display_name, environment, enabled, last_status, last_scanned_at)
@@ -83,7 +83,7 @@ async function seedSyntheticData(owner: Sql, accountId: string) {
       (hostname, port, tls_version, cipher_suite, key_exchange_group, key_exchange_code,
        pqc_hybrid_negotiated, cert_key_alg, cert_key_bits, cert_sig_alg, cnsa2_verdict, probed_at)
     values
-      ('api.acme.example', 443, 'TLSv1.3', 'TLS_AES_256_GCM_SHA384', 'X25519MLKEM768', 4588,
+      ('api.acme.example.com', 443, 'TLSv1.3', 'TLS_AES_256_GCM_SHA384', 'X25519MLKEM768', 4588,
        true, 'ECDSA', 384, 'ecdsa-with-SHA384', 'hybrid_ready', now())`;
 
   await owner`

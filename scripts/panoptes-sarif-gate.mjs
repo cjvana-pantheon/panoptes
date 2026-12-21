@@ -14,6 +14,13 @@ import {
 } from 'node:fs';
 import { dirname, posix, resolve } from 'node:path';
 import { isCommand } from './entrypoint.mjs';
+import {
+  filterFindingsByChangedFiles,
+  formatPrMarkdownReport,
+  resolveDeterministicFixHint,
+  resolveGitChangedFiles,
+  validateGitDiffRef,
+} from './panoptes-pr-gate.mjs';
 
 export const SARIF_SCHEMA_URI = 'https://json.schemastore.org/sarif-2.1.0.json';
 export const SARIF_VERSION = '2.1.0';
@@ -145,6 +152,73 @@ export function redactSecretsInText(value) {
   text = text.replace(SECRET_TEXT_PATTERNS[10], '$1[REDACTED]$3');
   text = text.replace(SECRET_TEXT_PATTERNS[11], '$1[REDACTED]$3');
   return text.trim();
+}
+
+/**
+ * Sanitize untrusted freeform text for safe inclusion inside Markdown prose and table cells.
+ * Redacts credentials, collapses line breaks/control chars, escapes HTML tags, and escapes
+ * Markdown syntax (links, images, tables, emphasis, and code spans).
+ */
+export function sanitizeMarkdownText(value, maxLen = 200) {
+  const redacted = redactSecretsInText(String(value ?? ''));
+  if (!redacted) return '';
+  const singleLine = redacted
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const bounded =
+    singleLine.length > maxLen ? `${singleLine.slice(0, Math.max(1, maxLen - 3))}...` : singleLine;
+  return bounded
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('\\', '\\\\')
+    .replaceAll('`', '\\`')
+    .replaceAll('|', '\\|')
+    .replaceAll('[', '\\[')
+    .replaceAll(']', '\\]')
+    .replaceAll('(', '\\(')
+    .replaceAll(')', '\\)')
+    .replaceAll('*', '\\*')
+    .replaceAll('_', '\\_')
+    .replaceAll('~', '\\~')
+    .replaceAll('!', '\\!');
+}
+
+/**
+ * Sanitize an untrusted identifier or path for safe inclusion inside an inline Markdown code span.
+ * Removes line breaks and backticks so the code span cannot be broken out of, escapes pipes for
+ * GFM tables, and neutralizes HTML angle brackets.
+ */
+export function sanitizeMarkdownCodeSpan(value, maxLen = 160) {
+  const redacted = redactSecretsInText(String(value ?? ''));
+  if (!redacted) return '';
+  const singleLine = redacted
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const bounded =
+    singleLine.length > maxLen ? `${singleLine.slice(0, Math.max(1, maxLen - 3))}...` : singleLine;
+  return bounded
+    .replaceAll('`', "'")
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('|', '\\|');
+}
+
+/**
+ * Sanitize a single-line plain ASCII summary fragment (for terminal tables and diagnostics).
+ */
+function sanitizePlainInline(value, maxLen = 160) {
+  const redacted = redactSecretsInText(String(value ?? ''));
+  if (!redacted) return '';
+  const singleLine = redacted
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return singleLine.length > maxLen
+    ? `${singleLine.slice(0, Math.max(1, maxLen - 3))}...`
+    : singleLine;
 }
 
 /**
@@ -1021,6 +1095,7 @@ export function buildSarifDocument(findings, metadata = {}) {
     };
   });
 
+  const enginesFailed = metadata.enginesFailed ?? [];
   return {
     $schema: SARIF_SCHEMA_URI,
     version: SARIF_VERSION,
@@ -1036,10 +1111,11 @@ export function buildSarifDocument(findings, metadata = {}) {
         },
         invocations: [
           {
-            executionSuccessful: true,
+            executionSuccessful: enginesFailed.length === 0,
             properties: {
               enginesRequested: metadata.enginesRequested ?? [],
               enginesExecuted: metadata.enginesExecuted ?? [],
+              enginesFailed,
               enginesNotRun: metadata.enginesNotRun ?? [],
             },
           },
@@ -1080,12 +1156,29 @@ export function evaluateGate(findings, failOn = 'high') {
   };
 }
 
-export function formatSummaryTable(gate, engineStatuses = [], attackDelta = null) {
+export function formatSummaryTable(gate, engineStatuses = [], attackDelta = null, findings = []) {
+  const failedRows = engineStatuses.filter((row) => row.status === 'failed');
+  const notRunRows = engineStatuses.filter((row) => row.status === 'not_run');
+  const partialCount = failedRows.length + notRunRows.length;
   const lines = [
     'Panoptes Security Gate Summary',
     '------------------------------',
-    `Result     : ${gate.passed ? 'PASS' : 'FAIL'} (fail-on: ${gate.failOn})`,
+    `Result     : ${gate.passed ? 'PASS' : 'FAIL'} (fail-on: ${gate.failOn}${gate.failOnPartialEngine ? ', fail-on-partial-engine: on' : ''})`,
     `Findings   : ${gate.totalCount} total, ${gate.blockingCount} blocking`,
+  ];
+  if (partialCount > 0) {
+    const parts = [];
+    if (failedRows.length > 0) {
+      parts.push(`failed: ${failedRows.map((row) => row.engine).join(', ')}`);
+    }
+    if (notRunRows.length > 0) {
+      parts.push(`not_run: ${notRunRows.map((row) => row.engine).join(', ')}`);
+    }
+    lines.push(
+      `Coverage   : ${gate.partialEngineBlocked ? 'BLOCKED' : 'WARNING'} partial engine coverage (${parts.join('; ')})`
+    );
+  }
+  lines.push(
     '',
     'Severity | Count',
     '---------+------',
@@ -1093,12 +1186,36 @@ export function formatSummaryTable(gate, engineStatuses = [], attackDelta = null
     `high     | ${gate.counts.high}`,
     `medium   | ${gate.counts.medium}`,
     `low      | ${gate.counts.low}`,
-    `info     | ${gate.counts.info}`,
-  ];
+    `info     | ${gate.counts.info}`
+  );
   if (engineStatuses.length > 0) {
     lines.push('', 'Engine       | Status   | Findings', '-------------+----------+---------');
     for (const row of engineStatuses) {
-      lines.push(`${row.engine.padEnd(12)} | ${row.status.padEnd(8)} | ${row.findings}`);
+      const detailParts = [];
+      if (typeof row.exitCode === 'number') detailParts.push(`exit=${row.exitCode}`);
+      if (row.error) detailParts.push(sanitizePlainInline(row.error, 120));
+      const suffix = detailParts.length > 0 ? ` (${detailParts.join('; ')})` : '';
+      lines.push(`${row.engine.padEnd(12)} | ${row.status.padEnd(8)} | ${row.findings}${suffix}`);
+    }
+  }
+  const displayFindings =
+    Array.isArray(findings) && findings.length > 0
+      ? findings
+      : Array.isArray(gate.blockingFindings)
+        ? gate.blockingFindings
+        : [];
+  if (displayFindings.length > 0) {
+    const shown = displayFindings.slice(0, 10);
+    lines.push('', 'Top Findings', '------------');
+    for (const item of shown) {
+      const loc = `${sanitizePlainInline(item.path, 100)}:${positiveLine(item.startLine)}`;
+      const msg = sanitizePlainInline(item.message || item.title || item.ruleId, 110);
+      lines.push(
+        `[${String(item.severity).toUpperCase().padEnd(8)}] ${sanitizePlainInline(item.engine, 16)} ${sanitizePlainInline(item.ruleId, 48)} ${loc} -- ${msg}`
+      );
+    }
+    if (displayFindings.length > shown.length) {
+      lines.push(`... and ${displayFindings.length - shown.length} more finding(s)`);
     }
   }
   if (attackDelta && attackDelta.status === 'executed') {
@@ -1118,7 +1235,9 @@ export function formatSummaryTable(gate, engineStatuses = [], attackDelta = null
       `Net Risk Delta      : ${signedRisk}`
     );
     if (Array.isArray(attackDelta.blockingReasons) && attackDelta.blockingReasons.length > 0) {
-      lines.push(`Gate Blockers       : ${attackDelta.blockingReasons.join('; ')}`);
+      lines.push(
+        `Gate Blockers       : ${attackDelta.blockingReasons.map((r) => sanitizePlainInline(r, 160)).join('; ')}`
+      );
     }
   }
   return lines.join('\n');
@@ -1131,7 +1250,7 @@ export function formatAttackDeltaMarkdownSection(attackDelta) {
     '',
     '### Pre-Merge Attack-Path Delta',
     '',
-    `- **Delta verdict:** \`${String(attackDelta.verdict).toUpperCase()}\``,
+    `- **Delta verdict:** \`${sanitizeMarkdownCodeSpan(String(attackDelta.verdict).toUpperCase(), 32)}\``,
     `- **Attack-delta gate:** ${attackDelta.passed ? 'Pass' : 'Fail'}`,
     '',
     '| Blast-Radius Metric | Count / Delta |',
@@ -1148,15 +1267,16 @@ export function formatAttackDeltaMarkdownSection(attackDelta) {
   if (Array.isArray(attackDelta.blockingReasons) && attackDelta.blockingReasons.length > 0) {
     lines.push('', '**Blocking reasons:**');
     for (const reason of attackDelta.blockingReasons) {
-      lines.push(`- ${redactSecretsInText(String(reason))}`);
+      lines.push(`- ${sanitizeMarkdownText(String(reason), 240)}`);
     }
   }
 
   if (Array.isArray(attackDelta.newChains) && attackDelta.newChains.length > 0) {
     lines.push('', '#### Newly Introduced Attack Paths', '');
     for (const chain of attackDelta.newChains.slice(0, 10)) {
+      const safeSev = sanitizeMarkdownCodeSpan(String(chain.severity).toUpperCase(), 16);
       lines.push(
-        `- **[${String(chain.severity).toUpperCase()} | risk ${chain.riskScore}/100]** \`${redactSecretsInText(chain.asciiChain)}\``
+        `- **[${safeSev} | risk ${chain.riskScore}/100]** \`${sanitizeMarkdownCodeSpan(chain.asciiChain, 240)}\``
       );
     }
   }
@@ -1170,10 +1290,10 @@ export function formatAttackDeltaMarkdownSection(attackDelta) {
       '| ---- | -------- | ------------ |'
     );
     for (const tc of attackDelta.toxicCombinations.slice(0, 10)) {
-      const safeChain = redactSecretsInText(tc.asciiChain).replaceAll('|', '\\|');
-      lines.push(
-        `| \`${redactSecretsInText(tc.ruleId)}\` | **${String(tc.severity).toUpperCase()}** | \`${safeChain}\` |`
-      );
+      const safeRule = sanitizeMarkdownCodeSpan(tc.ruleId, 120);
+      const safeSev = sanitizeMarkdownCodeSpan(String(tc.severity).toUpperCase(), 16);
+      const safeChain = sanitizeMarkdownCodeSpan(tc.asciiChain, 240);
+      lines.push(`| \`${safeRule}\` | **${safeSev}** | \`${safeChain}\` |`);
     }
   }
 
@@ -1184,14 +1304,63 @@ export function formatMarkdownSummary(
   gate,
   engineStatuses = [],
   sarifPath = 'panoptes-results.sarif',
-  attackDelta = null
+  attackDelta = null,
+  findings = [],
+  options = {}
 ) {
+  const safeSarifPath = sanitizeMarkdownCodeSpan(sarifPath || 'panoptes-results.sarif', 200);
+  const safeFailOn = sanitizeMarkdownCodeSpan(gate.failOn, 32);
+  const includeFixHints = Boolean(options?.includeFixHints);
+  const diffScope = options?.diffScope ?? null;
+  const failedRows = engineStatuses.filter((row) => row.status === 'failed');
+  const notRunRows = engineStatuses.filter((row) => row.status === 'not_run');
+  const partialCount = failedRows.length + notRunRows.length;
+
   const lines = [
     '## Panoptes Security Gate',
     '',
-    `- **Outcome:** ${gate.passed ? 'Pass' : 'Fail'} (\`fail-on: ${gate.failOn}\`)`,
+    `- **Outcome:** ${gate.passed ? 'Pass' : 'Fail'} (\`fail-on: ${safeFailOn}\`${gate.failOnPartialEngine ? ', `fail-on-partial-engine: true`' : ''})`,
     `- **Findings:** ${gate.totalCount} total (${gate.blockingCount} blocking)`,
-    `- **SARIF 2.1.0 report:** \`${sarifPath}\``,
+    `- **SARIF 2.1.0 report:** \`${safeSarifPath}\``,
+  ];
+
+  if (diffScope && typeof diffScope === 'object') {
+    const refPart = diffScope.ref
+      ? ` against \`${sanitizeMarkdownCodeSpan(diffScope.ref, 120)}\``
+      : '';
+    const filteredPart =
+      typeof diffScope.filteredOutFindings === 'number' && diffScope.filteredOutFindings > 0
+        ? `, ${diffScope.filteredOutFindings} outside diff excluded`
+        : '';
+    const lockfilePart = diffScope.hasLockfileChange ? ', lockfile/manifest findings included' : '';
+    lines.push(
+      `- **Diff scope:** \`${sanitizeMarkdownCodeSpan(diffScope.mode || 'diff', 16)}\`${refPart} (${diffScope.changedFilesScanned ?? 0} changed file(s) scanned${filteredPart}${lockfilePart})`
+    );
+  }
+
+  if (partialCount > 0) {
+    const details = [];
+    if (failedRows.length > 0) {
+      details.push(
+        `failed: ${failedRows.map((row) => `\`${sanitizeMarkdownCodeSpan(row.engine, 40)}\``).join(', ')}`
+      );
+    }
+    if (notRunRows.length > 0) {
+      details.push(
+        `not_run: ${notRunRows.map((row) => `\`${sanitizeMarkdownCodeSpan(row.engine, 40)}\``).join(', ')}`
+      );
+    }
+    const enforcementNote = gate.partialEngineBlocked
+      ? 'Gate blocked because `fail-on-partial-engine` is enabled.'
+      : 'Warning only (enable `--fail-on-partial-engine` / `fail-on-partial-engine: true` to block merges on incomplete engine runs).';
+    lines.push(
+      '',
+      '> [!WARNING]',
+      `> **Partial engine coverage:** ${partialCount} requested engine(s) did not complete cleanly (${details.join('; ')}). ${enforcementNote}`
+    );
+  }
+
+  lines.push(
     '',
     '| Severity | Count |',
     '| -------- | ----- |',
@@ -1199,19 +1368,129 @@ export function formatMarkdownSummary(
     `| high | ${gate.counts.high} |`,
     `| medium | ${gate.counts.medium} |`,
     `| low | ${gate.counts.low} |`,
-    `| info | ${gate.counts.info} |`,
-  ];
+    `| info | ${gate.counts.info} |`
+  );
+
   if (engineStatuses.length > 0) {
-    lines.push('', '| Engine | Status | Findings |', '| ------ | ------ | -------- |');
+    lines.push(
+      '',
+      '### Engine Coverage',
+      '',
+      '| Engine | Status | Findings | Detail |',
+      '| ------ | ------ | -------- | ------ |'
+    );
     for (const row of engineStatuses) {
-      lines.push(`| ${row.engine} | ${row.status} | ${row.findings} |`);
+      const detailParts = [];
+      if (typeof row.exitCode === 'number') detailParts.push(`exit ${row.exitCode}`);
+      if (row.error) detailParts.push(row.error);
+      const safeDetail =
+        detailParts.length > 0 ? sanitizeMarkdownText(detailParts.join(': '), 160) : '-';
+      lines.push(
+        `| \`${sanitizeMarkdownCodeSpan(row.engine, 48)}\` | \`${sanitizeMarkdownCodeSpan(row.status, 24)}\` | ${row.findings} | ${safeDetail} |`
+      );
     }
   }
+
+  const displayFindings =
+    Array.isArray(findings) && findings.length > 0
+      ? findings
+      : Array.isArray(gate.blockingFindings)
+        ? gate.blockingFindings
+        : [];
+  if (displayFindings.length > 0) {
+    const maxShown = 15;
+    const shown = displayFindings.slice(0, maxShown);
+    const renderRow = (item) => {
+      const safeSev = sanitizeMarkdownCodeSpan(String(item.severity).toUpperCase(), 16);
+      const safeEngine = sanitizeMarkdownCodeSpan(item.engine, 40);
+      const safeRule = sanitizeMarkdownCodeSpan(item.ruleId, 96);
+      const safeLocation = sanitizeMarkdownCodeSpan(
+        `${item.path}:${positiveLine(item.startLine)}`,
+        120
+      );
+      const safeMessage = sanitizeMarkdownText(item.message || item.title || item.ruleId, 140);
+      if (includeFixHints) {
+        const safeFix = sanitizeMarkdownText(resolveDeterministicFixHint(item), 160);
+        return `| **${safeSev}** | \`${safeEngine}\` | \`${safeRule}\` | \`${safeLocation}\` | ${safeMessage} | ${safeFix || '-'} |`;
+      }
+      return `| **${safeSev}** | \`${safeEngine}\` | \`${safeRule}\` | \`${safeLocation}\` | ${safeMessage} |`;
+    };
+    const headerRow = includeFixHints
+      ? '| Severity | Engine | Rule | Location | Message | Suggested Fix |'
+      : '| Severity | Engine | Rule | Location | Message |';
+    const delimRow = includeFixHints
+      ? '| -------- | ------ | ---- | -------- | ------- | ------------- |'
+      : '| -------- | ------ | ---- | -------- | ------- |';
+    lines.push('', '### Top Findings', '', headerRow, delimRow);
+    for (const item of shown) {
+      lines.push(renderRow(item));
+    }
+    if (displayFindings.length > shown.length) {
+      const remaining = displayFindings.slice(maxShown, maxShown + 200);
+      lines.push(
+        '',
+        '<details>',
+        `<summary>Show remaining ${displayFindings.length - shown.length} finding(s)</summary>`,
+        '',
+        headerRow,
+        delimRow
+      );
+      for (const item of remaining) {
+        lines.push(renderRow(item));
+      }
+      if (displayFindings.length > maxShown + remaining.length) {
+        lines.push(
+          '',
+          `_Showing top ${maxShown + remaining.length} of ${displayFindings.length} finding(s). Inspect the SARIF 2.1.0 report for the complete list._`
+        );
+      }
+      lines.push('', '</details>');
+    }
+  }
+
   const deltaSection = formatAttackDeltaMarkdownSection(attackDelta);
   if (deltaSection) {
     lines.push(deltaSection);
   }
   return `${lines.join('\n')}\n`;
+}
+
+export function formatPrCommentMarkdown(
+  gate,
+  engineStatuses = [],
+  sarifPath = 'panoptes-results.sarif',
+  attackDelta = null,
+  findings = [],
+  options = {}
+) {
+  const displayFindings =
+    Array.isArray(findings) && findings.length > 0
+      ? findings
+      : Array.isArray(gate.blockingFindings)
+        ? gate.blockingFindings
+        : [];
+  const deltaSection = formatAttackDeltaMarkdownSection(attackDelta);
+  return formatPrMarkdownReport(
+    {
+      passed: Boolean(gate.passed),
+      failOn: gate.failOn,
+      failOnPartialEngine: Boolean(gate.failOnPartialEngine),
+      partialEngine: Boolean(gate.partialEngine),
+      partialEngineCount: gate.partialEngineCount,
+      partialEngineBlocked: Boolean(gate.partialEngineBlocked),
+      totalFindings: gate.totalCount,
+      blockingFindings: gate.blockingCount,
+      counts: gate.counts,
+      engineStatuses,
+      findings: displayFindings,
+      sarifOutput: sarifPath,
+      diffScope: options?.diffScope ?? null,
+    },
+    {
+      includeFixHints: options?.includeFixHints !== false,
+      ...(deltaSection ? { attackDeltaMarkdown: deltaSection } : {}),
+    }
+  );
 }
 
 /**
@@ -1591,6 +1870,72 @@ async function uploadReceiptToPanoptes({
   return safeId;
 }
 
+export function parseEngineStatusRecords(rawText) {
+  const text = String(rawText ?? '').trim();
+  if (!text) return [];
+  const entries = [];
+  const pushItem = (item) => {
+    if (!isObject(item) || typeof item.engine !== 'string') return;
+    const engine = normalizeEngineName(item.engine);
+    if (!engine) return;
+    const rawStatus = typeof item.status === 'string' ? item.status.trim().toLowerCase() : 'failed';
+    const status =
+      rawStatus === 'executed' || rawStatus === 'failed' || rawStatus === 'not_run'
+        ? rawStatus
+        : 'failed';
+    const exitCode =
+      typeof item.exitCode === 'number' && Number.isInteger(item.exitCode)
+        ? item.exitCode
+        : typeof item.exit_code === 'number' && Number.isInteger(item.exit_code)
+          ? item.exit_code
+          : undefined;
+    const rawErr =
+      typeof item.error === 'string'
+        ? item.error
+        : typeof item.message === 'string'
+          ? item.message
+          : typeof item.reason === 'string'
+            ? item.reason
+            : '';
+    const error = rawErr.trim() ? sanitizePlainInline(rawErr, 200) : undefined;
+    entries.push({
+      engine,
+      status,
+      ...(exitCode !== undefined ? { exitCode } : {}),
+      ...(error ? { error } : {}),
+    });
+  };
+
+  try {
+    const parsed = JSON.parse(text);
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) pushItem(item);
+      return entries;
+    }
+    if (isObject(parsed) && Array.isArray(parsed.engines)) {
+      for (const item of parsed.engines) pushItem(item);
+      return entries;
+    }
+    if (isObject(parsed)) {
+      pushItem(parsed);
+      return entries;
+    }
+  } catch {
+    // Fall through to JSONL parsing.
+  }
+
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    try {
+      pushItem(JSON.parse(line));
+    } catch {
+      // Ignore malformed lines in JSONL status stream.
+    }
+  }
+  return entries;
+}
+
 export function usageText() {
   return [
     'Panoptes unified SARIF 2.1.0 normalizer and PR gate',
@@ -1599,26 +1944,35 @@ export function usageText() {
     '  node scripts/panoptes-sarif-gate.mjs [options]',
     '',
     'Options:',
-    '  --input <engine=file>    Add an engine JSON report (repeatable)',
-    '  --input-dir <dir>        Auto-discover <engine>.json files in directory',
-    '  --engines <csv>          Requested engine list for executed/not_run accounting',
-    '  --root <dir>             Workspace root used to relativize paths',
-    '  --fail-on <level>        critical | high | medium | low | none (default: high)',
-    '  --attack-delta <file>    Optional Pre-Merge Attack-Path Delta JSON report',
-    '  --fail-on-new-attack-paths  Fail when the attack-delta report adds new attack paths',
+    '  --input <engine=file>        Add an engine JSON report (repeatable)',
+    '  --input-dir <dir>            Auto-discover <engine>.json files in directory',
+    '  --engines <csv>              Requested engine list for executed/failed/not_run accounting',
+    '  --engine-status-file <file>  Optional JSON/JSONL file listing per-engine failures or exit codes',
+    '  --failed-engine <eng[=msg]>  Record a scanner engine failure explicitly (repeatable)',
+    '  --root <dir>                 Workspace root used to relativize paths',
+    '  --git-root <dir>             Host git directory for --diff-base (defaults to --root)',
+    '  --diff-base <git-ref>        Filter findings to files changed since <git-ref> (plus lockfiles/manifests when a lockfile changes)',
+    '  --fail-on <level>            critical | high | medium | low | none (default: high)',
+    '  --fail-on-partial-engine     Fail the gate (exit 1) when any requested engine failed or did not run',
+    '  --attack-delta <file>        Optional Pre-Merge Attack-Path Delta JSON report',
+    '  --fail-on-new-attack-paths   Fail when the attack-delta report adds new attack paths',
     '  --fail-on-toxic-combinations Fail when the attack-delta report adds new toxic combinations',
-    '  --pr-comment-out <file>  Optional path to write Markdown PR comment summary',
-    '  --output <file>          Output SARIF 2.1.0 path (default: panoptes-results.sarif)',
-    '  --summary-json <file>    Optional JSON gate summary output path',
-    '  --github-step-summary    Append Markdown summary to $GITHUB_STEP_SUMMARY when set',
-    '  --panoptes-url <origin>  Optional Panoptes desk origin for receipt upload (reads PANOPTES_TOKEN)',
-    '  --repo <owner/repo>      Repository slug for receipt upload',
-    '  --branch <name>          Git branch for receipt upload',
-    '  --commit <sha>           Full 40-char commit SHA for receipt upload',
-    '  --workspace <path>       Workspace path for receipt upload (default: .)',
-    '  --channel <label>        Intake channel label (default: Panoptes Action)',
-    '  --no-exit-on-fail        Write SARIF and exit 0 while recording gate failure in summary JSON',
-    '  --help, -h               Show this message',
+    '  --include-fix-hints          Include deterministic zero-LLM suggested fix hints in Markdown summaries and PR comments (default: on)',
+    '  --no-include-fix-hints       Omit suggested fix hints in Markdown summaries and PR comments',
+    '  --format <fmt>               Stdout format: table | pr-markdown (default: table)',
+    '  --summary-markdown <file>    Optional path to write strictly sanitized Markdown summary table',
+    '  --pr-comment-out <file>      Optional path to write sticky PR comment Markdown report',
+    '  --output <file>              Output SARIF 2.1.0 path (default: panoptes-results.sarif)',
+    '  --summary-json <file>        Optional JSON gate summary output path',
+    '  --github-step-summary        Append Markdown summary to $GITHUB_STEP_SUMMARY when set',
+    '  --panoptes-url <origin>      Optional Panoptes desk origin for receipt upload (reads PANOPTES_TOKEN)',
+    '  --repo <owner/repo>          Repository slug for receipt upload',
+    '  --branch <name>              Git branch for receipt upload',
+    '  --commit <sha>               Full 40-char commit SHA for receipt upload',
+    '  --workspace <path>           Workspace path for receipt upload (default: .)',
+    '  --channel <label>            Intake channel label (default: Panoptes Action)',
+    '  --no-exit-on-fail            Write SARIF and exit 0 while recording gate failure in summary JSON',
+    '  --help, -h                   Show this message',
   ].join('\n');
 }
 
@@ -1628,11 +1982,19 @@ export function parseCliArgs(argv) {
     inputs: [],
     inputDir: '',
     engines: [],
+    engineStatusFile: '',
+    failedEngines: [],
     rootDir: process.cwd(),
+    gitRoot: '',
+    diffBase: '',
     failOn: 'high',
+    failOnPartialEngine: false,
     attackDelta: '',
     failOnNewAttackPaths: false,
     failOnToxicCombinations: false,
+    includeFixHints: true,
+    format: 'table',
+    summaryMarkdown: '',
     prCommentOut: '',
     output: 'panoptes-results.sarif',
     summaryJson: '',
@@ -1676,11 +2038,52 @@ export function parseCliArgs(argv) {
           .map((s) => s.trim())
           .filter(Boolean);
         break;
+      case '--engine-status-file':
+        options.engineStatusFile = next();
+        break;
+      case '--failed-engine': {
+        const spec = next();
+        const eq = spec.indexOf('=');
+        const rawEngine = eq >= 0 ? spec.slice(0, eq) : spec;
+        const reason = eq >= 0 ? spec.slice(eq + 1).trim() : '';
+        const engine = normalizeEngineName(rawEngine);
+        if (!engine) {
+          throw new Error(`Unsupported engine in --failed-engine: ${rawEngine}`);
+        }
+        options.failedEngines.push({
+          engine,
+          ...(reason ? { error: sanitizePlainInline(reason, 200) } : {}),
+        });
+        break;
+      }
       case '--root':
         options.rootDir = next();
         break;
+      case '--git-root':
+        options.gitRoot = next();
+        break;
+      case '--diff-base':
+        options.diffBase = validateGitDiffRef(next(), '--diff-base');
+        break;
+      case '--include-fix-hints':
+        options.includeFixHints = true;
+        break;
+      case '--no-include-fix-hints':
+        options.includeFixHints = false;
+        break;
+      case '--format': {
+        const rawFmt = next().trim().toLowerCase();
+        if (rawFmt !== 'table' && rawFmt !== 'pr-markdown') {
+          throw new Error(`Unsupported --format "${rawFmt}". Expected table or pr-markdown.`);
+        }
+        options.format = rawFmt;
+        break;
+      }
       case '--fail-on':
         options.failOn = next();
+        break;
+      case '--fail-on-partial-engine':
+        options.failOnPartialEngine = true;
         break;
       case '--attack-delta':
         options.attackDelta = next();
@@ -1690,6 +2093,9 @@ export function parseCliArgs(argv) {
         break;
       case '--fail-on-toxic-combinations':
         options.failOnToxicCombinations = true;
+        break;
+      case '--summary-markdown':
+        options.summaryMarkdown = next();
         break;
       case '--pr-comment-out':
         options.prCommentOut = next();
@@ -1767,20 +2173,75 @@ export async function runSarifGate(options, env = process.env) {
       : [...new Set(inputSpecs.map((spec) => normalizeEngineName(spec.engine)).filter(Boolean))];
 
   const executedSet = new Set();
+  const failedEnginesMap = new Map();
   const perEngineCounts = new Map();
   const rawFindings = [];
+
+  const statusFileCandidates = [];
+  if (options.engineStatusFile) {
+    if (!existsSync(options.engineStatusFile)) {
+      throw new Error(`Engine status file not found: ${options.engineStatusFile}`);
+    }
+    statusFileCandidates.push(options.engineStatusFile);
+  } else if (options.inputDir && existsSync(options.inputDir)) {
+    for (const defaultName of ['engine-status.jsonl', 'engine-status.json']) {
+      const candidate = resolve(options.inputDir, defaultName);
+      if (existsSync(candidate)) statusFileCandidates.push(candidate);
+    }
+  }
+
+  for (const statusFile of statusFileCandidates) {
+    const records = parseEngineStatusRecords(readFileSync(statusFile, 'utf8'));
+    for (const rec of records) {
+      if (rec.status === 'failed') {
+        failedEnginesMap.set(rec.engine, {
+          ...(rec.exitCode !== undefined ? { exitCode: rec.exitCode } : {}),
+          error: rec.error || 'Scanner engine exited with a non-zero status.',
+        });
+      }
+    }
+  }
+
+  if (Array.isArray(options.failedEngines)) {
+    for (const item of options.failedEngines) {
+      const engine = normalizeEngineName(typeof item === 'string' ? item : item?.engine);
+      if (!engine) continue;
+      const errMsg =
+        typeof item === 'object' && item && typeof item.error === 'string' && item.error.trim()
+          ? sanitizePlainInline(item.error, 200)
+          : 'Scanner engine failed during execution.';
+      const exitCode =
+        typeof item === 'object' && item && typeof item.exitCode === 'number'
+          ? item.exitCode
+          : undefined;
+      failedEnginesMap.set(engine, {
+        ...(exitCode !== undefined ? { exitCode } : {}),
+        error: errMsg,
+      });
+    }
+  }
 
   for (const spec of inputSpecs) {
     const engine = normalizeEngineName(spec.engine);
     if (!engine) throw new Error(`Unsupported scanner engine: ${spec.engine}`);
     if (!existsSync(spec.file)) continue;
+    if (failedEnginesMap.has(engine)) continue;
     const text = readFileSync(spec.file, 'utf8').trim();
-    executedSet.add(engine);
     if (!text || text === 'null') {
+      executedSet.add(engine);
       perEngineCounts.set(engine, perEngineCounts.get(engine) ?? 0);
       continue;
     }
-    const parsed = JSON.parse(text);
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      failedEnginesMap.set(engine, {
+        error: `Malformed JSON report from ${engine}.`,
+      });
+      continue;
+    }
+    executedSet.add(engine);
     const normalized = normalizeEngineFindings(engine, parsed, { rootDir: options.rootDir });
     rawFindings.push(...normalized);
     perEngineCounts.set(engine, (perEngineCounts.get(engine) ?? 0) + normalized.length);
@@ -1834,52 +2295,131 @@ export async function runSarifGate(options, env = process.env) {
         toxicCombinations: [],
       };
 
-  const allTrackedEngines = [...new Set([...requested, ...executedSet])].filter(
-    (engine) => !(attackDeltaSummary && engine === 'attack-delta')
+  let diffScope = null;
+  let effectiveRawFindings = rawFindings;
+  let effectiveAttackDeltaFindings = attackDeltaFindings;
+  const effectivePerEngineCounts = new Map(perEngineCounts);
+
+  if (options.diffBase) {
+    const gitTargetDir = options.gitRoot || options.rootDir || process.cwd();
+    const gitDiff = resolveGitChangedFiles(gitTargetDir, {
+      mode: 'diff',
+      ref: options.diffBase,
+      flagLabel: '--diff-base',
+    });
+    const rawFiltered = filterFindingsByChangedFiles(rawFindings, gitDiff.changedFiles, {
+      hasLockfileChange: gitDiff.hasLockfileChange,
+    });
+    const deltaFiltered = filterFindingsByChangedFiles(attackDeltaFindings, gitDiff.changedFiles, {
+      hasLockfileChange: gitDiff.hasLockfileChange,
+    });
+    effectiveRawFindings = rawFiltered.findings;
+    effectiveAttackDeltaFindings = deltaFiltered.findings;
+    effectivePerEngineCounts.clear();
+    for (const item of effectiveRawFindings) {
+      effectivePerEngineCounts.set(
+        item.engine,
+        (effectivePerEngineCounts.get(item.engine) ?? 0) + 1
+      );
+    }
+    diffScope = {
+      mode: 'diff',
+      ref: gitDiff.ref,
+      baseCommit: gitDiff.baseCommit,
+      changedFiles: gitDiff.changedFiles,
+      changedFilesScanned: gitDiff.changedFilesScanned,
+      hasLockfileChange: gitDiff.hasLockfileChange,
+      totalUnfilteredFindings: rawFiltered.totalBeforeFilter + deltaFiltered.totalBeforeFilter,
+      filteredOutFindings: rawFiltered.filteredOutCount + deltaFiltered.filteredOutCount,
+      fastPathEmptyDiff: gitDiff.changedFilesScanned === 0,
+    };
+  }
+
+  const allTrackedEngines = [
+    ...new Set([...requested, ...executedSet, ...failedEnginesMap.keys()]),
+  ].filter((engine) => !(attackDeltaSummary && engine === 'attack-delta'));
+  const enginesFailed = allTrackedEngines.filter((engine) => failedEnginesMap.has(engine));
+  const enginesExecuted = allTrackedEngines.filter(
+    (engine) => executedSet.has(engine) && !failedEnginesMap.has(engine)
   );
-  const enginesExecuted = allTrackedEngines.filter((engine) => executedSet.has(engine));
-  const enginesNotRun = allTrackedEngines.filter((engine) => !executedSet.has(engine));
-  const engineStatuses = allTrackedEngines.map((engine) => ({
-    engine,
-    status: executedSet.has(engine) ? 'executed' : 'not_run',
-    findings: perEngineCounts.get(engine) ?? 0,
-  }));
+  const enginesNotRun = allTrackedEngines.filter(
+    (engine) => !executedSet.has(engine) && !failedEnginesMap.has(engine)
+  );
+  const engineStatuses = allTrackedEngines.map((engine) => {
+    const failedInfo = failedEnginesMap.get(engine);
+    if (failedInfo) {
+      return {
+        engine,
+        status: 'failed',
+        findings: 0,
+        ...(failedInfo.exitCode !== undefined ? { exitCode: failedInfo.exitCode } : {}),
+        ...(failedInfo.error ? { error: failedInfo.error } : {}),
+      };
+    }
+    return {
+      engine,
+      status: executedSet.has(engine) ? 'executed' : 'not_run',
+      findings: effectivePerEngineCounts.get(engine) ?? 0,
+    };
+  });
   if (attackDeltaSummary) {
     engineStatuses.push({
       engine: 'attack-delta',
       status: 'executed',
-      findings: attackDeltaFindings.length,
+      findings: effectiveAttackDeltaFindings.length,
     });
   }
 
+  const partialEngineReasons = [];
+  for (const row of engineStatuses) {
+    if (row.status === 'failed') {
+      const codeSuffix = typeof row.exitCode === 'number' ? ` (exit ${row.exitCode})` : '';
+      const errSuffix = row.error ? `: ${row.error}` : '';
+      partialEngineReasons.push(`Engine ${row.engine} failed${codeSuffix}${errSuffix}`);
+    } else if (row.status === 'not_run') {
+      partialEngineReasons.push(`Engine ${row.engine} did not run (missing report)`);
+    }
+  }
+  const partialEngineCount = enginesFailed.length + enginesNotRun.length;
+  const partialEngine = partialEngineCount > 0;
+  const failOnPartialEngine = Boolean(options.failOnPartialEngine);
+  const partialEngineBlocked = failOnPartialEngine && partialEngine;
+
   const { findings: dedupedStatic, duplicatesRemoved: staticDupes } =
-    deduplicateFindings(rawFindings);
+    deduplicateFindings(effectiveRawFindings);
   const { findings: deduped, duplicatesRemoved } = deduplicateFindings([
-    ...rawFindings,
-    ...attackDeltaFindings,
+    ...effectiveRawFindings,
+    ...effectiveAttackDeltaFindings,
   ]);
   const sarif = buildSarifDocument(deduped, {
     enginesRequested: attackDeltaSummary ? [...new Set([...requested, 'attack-delta'])] : requested,
     enginesExecuted: attackDeltaSummary
       ? [...new Set([...enginesExecuted, 'attack-delta'])]
       : enginesExecuted,
+    enginesFailed,
     enginesNotRun,
   });
   const staticGate = evaluateGate(dedupedStatic, options.failOn);
   const severityGate = evaluateGate(deduped, options.failOn);
-  const attackDeltaSeverityGate = evaluateGate(attackDeltaFindings, options.failOn);
+  const attackDeltaSeverityGate = evaluateGate(effectiveAttackDeltaFindings, options.failOn);
   const allCounts = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
   for (const item of deduped) {
     allCounts[item.severity] = (allCounts[item.severity] ?? 0) + 1;
   }
-  const combinedPassed = severityGate.passed && attackDeltaGate.passed;
+  const combinedPassed = severityGate.passed && attackDeltaGate.passed && !partialEngineBlocked;
   const combinedBlockingCount =
     staticGate.blockingCount +
-    Math.max(attackDeltaSeverityGate.blockingCount, attackDeltaGate.blockingCount);
+    Math.max(attackDeltaSeverityGate.blockingCount, attackDeltaGate.blockingCount) +
+    (partialEngineBlocked ? partialEngineCount : 0);
   const gate = {
     passed: combinedPassed,
     exitCode: combinedPassed ? 0 : 1,
     failOn: severityGate.failOn,
+    failOnPartialEngine,
+    partialEngine,
+    partialEngineCount,
+    partialEngineBlocked,
+    partialEngineReasons,
     totalCount: deduped.length,
     blockingCount: combinedBlockingCount,
     counts: allCounts,
@@ -1925,11 +2465,31 @@ export async function runSarifGate(options, env = process.env) {
     gateResult: gate.passed ? 'pass' : 'fail',
     exitCode: gate.exitCode,
     failOn: gate.failOn,
+    failOnPartialEngine,
+    partialEngine,
+    partialEngineCount,
+    partialEngineBlocked,
+    partialEngineReasons,
+    failedEngines: enginesFailed,
+    notRunEngines: enginesNotRun,
     totalCount: gate.totalCount,
     blockingCount: gate.blockingCount,
     duplicatesRemoved,
     counts: gate.counts,
     sarifOutput: options.output,
+    summaryMarkdownOutput: options.summaryMarkdown || null,
+    ...(diffScope
+      ? {
+          diffBase: diffScope.ref,
+          changedFilesScanned: diffScope.changedFilesScanned,
+          changed_files_scanned: diffScope.changedFilesScanned,
+          totalUnfilteredFindings: diffScope.totalUnfilteredFindings,
+          filteredOutFindings: diffScope.filteredOutFindings,
+        }
+      : {
+          changedFilesScanned: 0,
+          changed_files_scanned: 0,
+        }),
     engineStatuses,
     attackDelta: {
       status: attackDeltaState.status,
@@ -1957,11 +2517,28 @@ export async function runSarifGate(options, env = process.env) {
       gateResult: summary.gateResult,
       exitCode: summary.exitCode,
       failOn: summary.failOn,
+      failOnPartialEngine: summary.failOnPartialEngine,
+      partialEngine: summary.partialEngine,
+      partialEngineCount: summary.partialEngineCount,
+      partialEngineBlocked: summary.partialEngineBlocked,
+      partialEngineReasons: summary.partialEngineReasons,
+      failedEngines: summary.failedEngines,
+      notRunEngines: summary.notRunEngines,
       totalCount: summary.totalCount,
       blockingCount: summary.blockingCount,
       duplicatesRemoved: summary.duplicatesRemoved,
       counts: summary.counts,
       sarifOutput: summary.sarifOutput,
+      summaryMarkdownOutput: summary.summaryMarkdownOutput,
+      changedFilesScanned: summary.changedFilesScanned,
+      changed_files_scanned: summary.changed_files_scanned,
+      ...(diffScope
+        ? {
+            diffBase: diffScope.ref,
+            totalUnfilteredFindings: diffScope.totalUnfilteredFindings,
+            filteredOutFindings: diffScope.filteredOutFindings,
+          }
+        : {}),
       engineStatuses: summary.engineStatuses,
       attackDelta: summary.attackDelta,
       receiptUploaded: receiptId !== null,
@@ -1969,16 +2546,32 @@ export async function runSarifGate(options, env = process.env) {
     writeFileSync(options.summaryJson, `${JSON.stringify(diskSummary, null, 2)}\n`, 'utf8');
   }
 
+  const includeFixHints = options.includeFixHints !== false;
   const markdownSummary = formatMarkdownSummary(
     gate,
     engineStatuses,
     options.output,
-    attackDeltaSummary ? attackDeltaState : null
+    attackDeltaSummary ? attackDeltaState : null,
+    deduped,
+    { includeFixHints, diffScope }
   );
+  const prCommentMarkdown = formatPrCommentMarkdown(
+    gate,
+    engineStatuses,
+    options.output,
+    attackDeltaSummary ? attackDeltaState : null,
+    deduped,
+    { includeFixHints, diffScope }
+  );
+
+  if (options.summaryMarkdown) {
+    mkdirSync(dirname(resolve(options.summaryMarkdown)), { recursive: true });
+    writeFileSync(options.summaryMarkdown, markdownSummary, 'utf8');
+  }
 
   if (options.prCommentOut) {
     mkdirSync(dirname(resolve(options.prCommentOut)), { recursive: true });
-    writeFileSync(options.prCommentOut, markdownSummary, 'utf8');
+    writeFileSync(options.prCommentOut, prCommentMarkdown, 'utf8');
   }
 
   if (options.githubStepSummary && env.GITHUB_STEP_SUMMARY) {
@@ -1990,7 +2583,13 @@ export async function runSarifGate(options, env = process.env) {
     gate,
     summary,
     markdownSummary,
-    table: formatSummaryTable(gate, engineStatuses, attackDeltaSummary ? attackDeltaState : null),
+    prCommentMarkdown,
+    table: formatSummaryTable(
+      gate,
+      engineStatuses,
+      attackDeltaSummary ? attackDeltaState : null,
+      deduped
+    ),
   };
 }
 
@@ -2002,9 +2601,13 @@ if (isCommand(import.meta)) {
       process.exitCode = 0;
     } else {
       const result = await runSarifGate(options, process.env);
-      console.log(result.table);
-      if (result.summary.receiptId) {
-        console.log(`Panoptes receipt: ${result.summary.receiptId}`);
+      if (options.format === 'pr-markdown') {
+        process.stdout.write(result.prCommentMarkdown);
+      } else {
+        console.log(result.table);
+        if (result.summary.receiptId) {
+          console.log(`Panoptes receipt: ${result.summary.receiptId}`);
+        }
       }
       if (!options.noExitOnFail) {
         process.exitCode = result.gate.exitCode;

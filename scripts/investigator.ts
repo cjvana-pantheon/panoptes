@@ -1,6 +1,6 @@
 // Run from a trusted checkout on the operator's workstation. Only this process holds the
 // service credential. Supports OpenRouter, Anthropic, OpenAI, Google Gemini, local Ollama,
-// and optional ChatGPT Codex CLI. Codex uses its own sign-in and an empty working directory;
+// local llama.cpp (llama-server), and optional ChatGPT Codex CLI. Codex uses its own sign-in and an empty working directory;
 // API and local model providers run through @panoptes/models with the same redacted evidence
 // snapshot, bounded schema validation, zero tool execution, and 24-hour draft limits.
 import { canStart, launchPairedCodex, localQuota } from './codex-client.js';
@@ -38,6 +38,7 @@ import {
   createModelProvider,
   isValidProviderKey,
   readProviderKeyFile,
+  validateLlamaCppEndpointUrl,
   validateOllamaEndpointUrl,
 } from '@panoptes/models';
 import { z } from 'zod';
@@ -54,6 +55,7 @@ export interface InvestigatorConfig {
   readonly provider: InvestigatorProvider;
   readonly model?: string;
   readonly ollamaUrl?: string;
+  readonly llamacppUrl?: string;
 }
 
 export class CliArgumentError extends Error {}
@@ -64,6 +66,7 @@ const LOCAL_API_KEY_ENV: Readonly<Record<ModelProviderName, string>> = Object.fr
   openai: 'OPENAI_API_KEY',
   gemini: 'GEMINI_API_KEY',
   ollama: 'OLLAMA_API_KEY',
+  llamacpp: 'LLAMACPP_API_KEY',
 });
 
 const PROVIDER_MODEL_PREFIXES: Readonly<Record<ModelProviderName, readonly string[]>> =
@@ -73,6 +76,7 @@ const PROVIDER_MODEL_PREFIXES: Readonly<Record<ModelProviderName, readonly strin
     openai: ['openai'],
     gemini: ['google', 'gemini'],
     ollama: ['ollama'],
+    llamacpp: ['llamacpp'],
   });
 
 const PROVIDER_CANONICAL_PREFIX: Readonly<Record<ModelProviderName, string>> = Object.freeze({
@@ -81,6 +85,7 @@ const PROVIDER_CANONICAL_PREFIX: Readonly<Record<ModelProviderName, string>> = O
   openai: 'openai',
   gemini: 'google',
   ollama: 'ollama',
+  llamacpp: 'llamacpp',
 });
 
 const sample: CaseEvidence = {
@@ -131,6 +136,7 @@ export function parseInvestigatorArgs(
   let providerFlag: string | undefined;
   let modelFlag: string | undefined;
   let ollamaUrlFlag: string | undefined;
+  let llamacppUrlFlag: string | undefined;
 
   const takeValue = (flag: string, index: number, inline: string | undefined): [string, number] => {
     if (inline !== undefined) {
@@ -172,14 +178,20 @@ export function parseInvestigatorArgs(
       [ollamaUrlFlag, i] = takeValue(flag, i, inline);
       continue;
     }
+    if (flag === '--llamacpp-url') {
+      if (llamacppUrlFlag !== undefined)
+        throw new CliArgumentError('Duplicate --llamacpp-url flag.');
+      [llamacppUrlFlag, i] = takeValue(flag, i, inline);
+      continue;
+    }
     throw new CliArgumentError(
-      'Choose --connect, --check, --smoke (synthetic), --once, or --watch (optional: --provider, --model, --ollama-url).'
+      'Choose --connect, --check, --smoke (synthetic), --once, or --watch (optional: --provider, --model, --ollama-url, --llamacpp-url).'
     );
   }
 
   if (mode === undefined) {
     throw new CliArgumentError(
-      'Choose --connect, --check, --smoke (synthetic), --once, or --watch (optional: --provider, --model, --ollama-url).'
+      'Choose --connect, --check, --smoke (synthetic), --once, or --watch (optional: --provider, --model, --ollama-url, --llamacpp-url).'
     );
   }
 
@@ -192,13 +204,16 @@ export function parseInvestigatorArgs(
   const normalizedProvider = rawProvider.trim().toLowerCase();
   if (!(INVESTIGATOR_PROVIDERS as readonly string[]).includes(normalizedProvider)) {
     throw new CliArgumentError(
-      'Unsupported provider. Choose openrouter, anthropic, openai, gemini, ollama, or codex.'
+      'Unsupported provider. Choose openrouter, anthropic, openai, gemini, ollama, llamacpp, or codex.'
     );
   }
   const provider = normalizedProvider as InvestigatorProvider;
 
   if (ollamaUrlFlag !== undefined && provider !== 'ollama') {
     throw new CliArgumentError('--ollama-url is only supported with --provider ollama.');
+  }
+  if (llamacppUrlFlag !== undefined && provider !== 'llamacpp') {
+    throw new CliArgumentError('--llamacpp-url is only supported with --provider llamacpp.');
   }
   if (modelFlag !== undefined && provider === 'codex') {
     throw new CliArgumentError('--model is not supported with --provider codex.');
@@ -236,11 +251,35 @@ export function parseInvestigatorArgs(
     }
   }
 
+  let llamacppUrl: string | undefined;
+  if (provider === 'llamacpp') {
+    const rawUrl =
+      llamacppUrlFlag ??
+      (env.PANOPTES_LLAMACPP_BASE_URL !== undefined && env.PANOPTES_LLAMACPP_BASE_URL.trim() !== ''
+        ? env.PANOPTES_LLAMACPP_BASE_URL
+        : undefined);
+    if (rawUrl !== undefined) {
+      const validated = validateLlamaCppEndpointUrl(rawUrl, {
+        allowPrivateHost:
+          env.PANOPTES_LLAMACPP_ALLOW_PRIVATE_NETWORK === 'true' ||
+          env.PANOPTES_LLAMACPP_ALLOW_LAN === 'true',
+        allowRemoteHttps: env.PANOPTES_LLAMACPP_ALLOW_REMOTE_HTTPS === 'true',
+      });
+      if (validated === null) {
+        throw new CliArgumentError(
+          'Invalid llama.cpp endpoint URL. Use loopback http://127.0.0.1:8080 or an explicitly allowlisted llama-server endpoint.'
+        );
+      }
+      llamacppUrl = validated;
+    }
+  }
+
   return {
     mode,
     provider,
     ...(model !== undefined ? { model } : {}),
     ...(ollamaUrl !== undefined ? { ollamaUrl } : {}),
+    ...(llamacppUrl !== undefined ? { llamacppUrl } : {}),
   };
 }
 
@@ -248,7 +287,7 @@ export function parseInvestigatorArgs(
  * Resolves a provider credential for the local workstation runner without persisting or logging it.
  * Mounted/configured `PANOPTES_*_KEY_FILE` paths always take precedence; when unset, falls back
  * to standard local workstation environment variables (`OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`,
- * `OPENAI_API_KEY`, `GEMINI_API_KEY`, or optional `OLLAMA_API_KEY`).
+ * `OPENAI_API_KEY`, `GEMINI_API_KEY`, optional `OLLAMA_API_KEY`, or optional `LLAMACPP_API_KEY`).
  */
 export async function resolveLocalProviderKey(
   provider: ModelProviderName,
@@ -259,7 +298,9 @@ export async function resolveLocalProviderKey(
   if (filePath !== undefined && filePath.trim() !== '') {
     return readProviderKeyFile(provider, env);
   }
-  const raw = env[LOCAL_API_KEY_ENV[provider]]?.trim();
+  const raw =
+    env[LOCAL_API_KEY_ENV[provider]]?.trim() ??
+    (provider === 'llamacpp' ? env.PANOPTES_LLAMACPP_API_KEY?.trim() : undefined);
   if (!raw) return null;
   return isValidProviderKey(provider, raw) ? raw : null;
 }
@@ -325,7 +366,7 @@ function briefOutputSchemaFor(signalCount: number) {
 function buildLocalModelAdapter(
   provider: ModelProviderName,
   model: string,
-  ollamaUrl: string | undefined,
+  endpointUrl: string | undefined,
   env: Readonly<NodeJS.ProcessEnv>,
   fetcher?: typeof fetch
 ) {
@@ -334,7 +375,9 @@ function buildLocalModelAdapter(
     ...(fetcher ? { fetch: fetcher } : {}),
     resolveKey: () => resolveLocalProviderKey(provider, env),
     defaultModel: model,
-    ...(provider === 'ollama' && ollamaUrl !== undefined ? { endpointUrl: ollamaUrl } : {}),
+    ...((provider === 'ollama' || provider === 'llamacpp') && endpointUrl !== undefined
+      ? { endpointUrl }
+      : {}),
   });
 }
 
@@ -584,13 +627,14 @@ async function one(
   target?: PairingOrigins
 ) {
   const { mode, provider } = config;
+  const endpointUrl = provider === 'llamacpp' ? config.llamacppUrl : config.ollamaUrl;
   const model = isModelProvider(provider)
     ? resolveInvestigatorModel(provider, config.model)
     : undefined;
 
   if (mode === '--check' || mode === '--smoke') {
     if (isModelProvider(provider) && model !== undefined) {
-      await ensureModelProviderReady(provider, model, config.ollamaUrl, signal);
+      await ensureModelProviderReady(provider, model, endpointUrl, signal);
       if (mode === '--check') {
         console.log(`Provider ${provider} verified (${model}). No draft requested.`);
         return;
@@ -598,7 +642,7 @@ async function one(
       const r = await generateWithModelProvider(
         provider,
         model,
-        config.ollamaUrl,
+        endpointUrl,
         sample,
         'smoke:local',
         signal,
@@ -655,7 +699,7 @@ async function one(
   }
   try {
     if (isModelProvider(provider) && model !== undefined) {
-      await ensureModelProviderReady(provider, model, config.ollamaUrl, signal);
+      await ensureModelProviderReady(provider, model, endpointUrl, signal);
     } else {
       await checkAuth(dir, signal);
     }
@@ -708,7 +752,7 @@ async function one(
         ? await generateWithModelProvider(
             provider,
             model,
-            config.ollamaUrl,
+            endpointUrl,
             assignment.evidence,
             'case:' + assignment.id,
             signal,
@@ -778,7 +822,8 @@ async function main() {
       }
       if (isModelProvider(provider)) {
         const model = resolveInvestigatorModel(provider, config.model);
-        await ensureModelProviderReady(provider, model, config.ollamaUrl, stop.signal);
+        const endpointUrl = provider === 'llamacpp' ? config.llamacppUrl : config.ollamaUrl;
+        await ensureModelProviderReady(provider, model, endpointUrl, stop.signal);
         console.log(
           `Provider ${provider} (${model}) connected. Leave this terminal open to process drafts. Use Ctrl+C to stop.`
         );

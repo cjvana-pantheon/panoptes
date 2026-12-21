@@ -1,6 +1,6 @@
 # Operation reference
 
-Find the scope and tool name for each of the 258 operations in this checkout. Check `GET /api/v1/capabilities` or MCP `tools/list` to see which ones your account or token can discover.
+Find the scope and tool name for each of the 272 operations in this checkout. Check `GET /api/v1/capabilities` or MCP `tools/list` to see which ones your account or token can discover.
 
 See [API access and permissions](api.md) for authentication and requests, [the agent guide](agents.md) for tool use and [the JSON reference](operations.json) for descriptions and schemas.
 
@@ -32,7 +32,7 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 
 ## Browse by area
 
-[Accounts](#accounts) | [Alerts](#alerts) | [Assets](#assets) | [Audit](#audit) | [Cases](#cases) | [Chains](#chains) | [Ciem](#ciem) | [Cloudposture](#cloudposture) | [Compliance](#compliance) | [Controls](#controls) | [Ctem](#ctem) | [Deep audit](#deep-audit) | [Dependabot](#dependabot) | [Desktop feeds](#desktop-feeds) | [Detections](#detections) | [Domains](#domains) | [Dspm](#dspm) | [Events](#events) | [Findings](#findings) | [Governance](#governance) | [Graph](#graph) | [Guardrails](#guardrails) | [Health](#health) | [Hosted](#hosted) | [Hosts](#hosts) | [Hunts](#hunts) | [Identities](#identities) | [Images](#images) | [Intake](#intake) | [Intel](#intel) | [Inventory](#inventory) | [Investigator](#investigator) | [Jobs](#jobs) | [Lists](#lists) | [Mitre](#mitre) | [Models](#models) | [Notifications](#notifications) | [Oidc](#oidc) | [Overview](#overview) | [People](#people) | [Playbooks](#playbooks) | [Posture](#posture) | [Pqc](#pqc) | [Providers](#providers) | [Ptaas](#ptaas) | [Pulls](#pulls) | [Releases](#releases) | [Reports](#reports) | [Repos](#repos) | [Response](#response) | [Retention](#retention) | [Rundown](#rundown) | [Sbom](#sbom) | [Scans](#scans) | [Search](#search) | [Services](#services) | [Sharing](#sharing) | [Sinks](#sinks) | [Sources](#sources) | [Supply](#supply) | [Suppressions](#suppressions) | [Threatmodel](#threatmodel) | [Timeline](#timeline) | [Tokens](#tokens) | [Views](#views) | [Workflow](#workflow) | [Workspaces](#workspaces)
+[Accounts](#accounts) | [Alerts](#alerts) | [Assets](#assets) | [Audit](#audit) | [Cases](#cases) | [Chains](#chains) | [Ciem](#ciem) | [Cloudposture](#cloudposture) | [Compliance](#compliance) | [Controls](#controls) | [Ctem](#ctem) | [Deep audit](#deep-audit) | [Dependabot](#dependabot) | [Desktop feeds](#desktop-feeds) | [Detections](#detections) | [Domains](#domains) | [Dspm](#dspm) | [Events](#events) | [Findings](#findings) | [Governance](#governance) | [Graph](#graph) | [Guardrails](#guardrails) | [Health](#health) | [Hosted](#hosted) | [Hosts](#hosts) | [Hunts](#hunts) | [Identities](#identities) | [Images](#images) | [Intake](#intake) | [Intel](#intel) | [Inventory](#inventory) | [Investigator](#investigator) | [Jobs](#jobs) | [Lists](#lists) | [Mitre](#mitre) | [Models](#models) | [Notifications](#notifications) | [Oidc](#oidc) | [Overview](#overview) | [People](#people) | [Playbooks](#playbooks) | [Posture](#posture) | [Pqc](#pqc) | [Providers](#providers) | [Ptaas](#ptaas) | [Pulls](#pulls) | [Releases](#releases) | [Reports](#reports) | [Repos](#repos) | [Response](#response) | [Retention](#retention) | [Rundown](#rundown) | [Sbom](#sbom) | [Scans](#scans) | [Search](#search) | [Services](#services) | [Sharing](#sharing) | [Sinks](#sinks) | [Sources](#sources) | [Supply](#supply) | [Suppressions](#suppressions) | [Threatmodel](#threatmodel) | [Timeline](#timeline) | [Tokens](#tokens) | [Vex](#vex) | [Views](#views) | [Workflow](#workflow) | [Workspaces](#workspaces)
 
 ## Accounts
 
@@ -98,19 +98,21 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 
 ## Compliance
 
-| Operation                    | Purpose                                         | Scope   | Writes | Account only | MCP tool                     |
-| ---------------------------- | ----------------------------------------------- | ------- | ------ | ------------ | ---------------------------- |
-| `compliance.evidence_export` | Export SHA-256 compliance audit evidence bundle | `run`   | Yes    | No           | `compliance_evidence_export` |
-| `compliance.evidence_list`   | List compliance evidence export receipts        | `read`  | No     | No           | `compliance_evidence_list`   |
-| `compliance.frameworks_list` | List compliance framework catalogs              | `read`  | No     | No           | `compliance_frameworks_list` |
-| `compliance.scorecard_get`   | Evaluate compliance framework scorecard         | `read`  | No     | No           | `compliance_scorecard_get`   |
-| `compliance.sla_list`        | List compliance remediation SLA rules           | `read`  | No     | No           | `compliance_sla_list`        |
-| `compliance.sla_set`         | Set compliance remediation SLA rule             | `admin` | Yes    | Yes          | None                         |
+| Operation                    | Purpose                                    | Scope   | Writes | Account only | MCP tool                     |
+| ---------------------------- | ------------------------------------------ | ------- | ------ | ------------ | ---------------------------- |
+| `compliance.evidence_export` | Export SHA-256 compliance evidence summary | `run`   | Yes    | No           | `compliance_evidence_export` |
+| `compliance.evidence_list`   | List compliance evidence export receipts   | `read`  | No     | No           | `compliance_evidence_list`   |
+| `compliance.frameworks_list` | List compliance framework catalogs         | `read`  | No     | No           | `compliance_frameworks_list` |
+| `compliance.scorecard_get`   | Evaluate compliance framework scorecard    | `read`  | No     | No           | `compliance_scorecard_get`   |
+| `compliance.sla_list`        | List compliance remediation SLA rules      | `read`  | No     | No           | `compliance_sla_list`        |
+| `compliance.sla_set`         | Set compliance remediation SLA rule        | `admin` | Yes    | Yes          | None                         |
 
 ## Controls
 
 | Operation                     | Purpose                                 | Scope   | Writes | Account only | MCP tool                      |
 | ----------------------------- | --------------------------------------- | ------- | ------ | ------------ | ----------------------------- |
+| `controls.drills_list`        | List compliance drill records           | `read`  | No     | No           | `controls_drills_list`        |
+| `controls.drills_record`      | Record an operational control drill     | `admin` | Yes    | Yes          | None                          |
 | `controls.framework_coverage` | Summarize compliance framework coverage | `read`  | No     | No           | `controls_framework_coverage` |
 | `controls.history`            | Read control history                    | `read`  | No     | Yes          | None                          |
 | `controls.mapping_set`        | Set a compliance rule mapping           | `admin` | Yes    | Yes          | None                          |
@@ -189,18 +191,20 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 
 ## Findings
 
-| Operation                        | Purpose                                | Scope    | Writes | Account only | MCP tool                         |
-| -------------------------------- | -------------------------------------- | -------- | ------ | ------------ | -------------------------------- |
-| `findings.assign`                | Set finding owner                      | `triage` | Yes    | No           | `findings_assign`                |
-| `findings.comment`               | Add a finding comment                  | `triage` | Yes    | No           | `findings_comment`               |
-| `findings.file`                  | Record a report item                   | `run`    | Yes    | No           | `findings_file`                  |
-| `findings.get`                   | Read one finding                       | `read`   | No     | No           | `findings_get`                   |
-| `findings.group_action`          | Change one filtered group              | `triage` | Yes    | No           | `findings_group_action`          |
-| `findings.groups`                | Group active report items              | `read`   | No     | No           | `findings_groups`                |
-| `findings.remediation_brief`     | Draft or read cached remediation brief | `run`    | Yes    | No           | None                             |
-| `findings.remediation_brief_get` | Read cached remediation brief          | `read`   | No     | No           | `findings_remediation_brief_get` |
-| `findings.search`                | List reported findings                 | `read`   | No     | No           | `findings_search`                |
-| `findings.triage`                | Set finding status                     | `triage` | Yes    | No           | `findings_triage`                |
+| Operation                        | Purpose                                      | Scope    | Writes | Account only | MCP tool                         |
+| -------------------------------- | -------------------------------------------- | -------- | ------ | ------------ | -------------------------------- |
+| `findings.assign`                | Set finding owner                            | `triage` | Yes    | No           | `findings_assign`                |
+| `findings.bulk_triage`           | Bulk triage findings with per-record reasons | `triage` | Yes    | Yes          | None                             |
+| `findings.comment`               | Add a finding comment                        | `triage` | Yes    | No           | `findings_comment`               |
+| `findings.file`                  | Record a report item                         | `run`    | Yes    | No           | `findings_file`                  |
+| `findings.get`                   | Read one finding                             | `read`   | No     | No           | `findings_get`                   |
+| `findings.group_action`          | Change one filtered group                    | `triage` | Yes    | No           | `findings_group_action`          |
+| `findings.groups`                | Group active report items                    | `read`   | No     | No           | `findings_groups`                |
+| `findings.recheck`               | Recheck one finding                          | `admin`  | Yes    | Yes          | None                             |
+| `findings.remediation_brief`     | Draft or read cached remediation brief       | `run`    | Yes    | No           | None                             |
+| `findings.remediation_brief_get` | Read cached remediation brief                | `read`   | No     | No           | `findings_remediation_brief_get` |
+| `findings.search`                | List reported findings                       | `read`   | No     | No           | `findings_search`                |
+| `findings.triage`                | Set finding status                           | `triage` | Yes    | No           | `findings_triage`                |
 
 ## Governance
 
@@ -454,14 +458,16 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 
 ## Repos
 
-| Operation          | Purpose                              | Scope   | Writes | Account only | MCP tool           |
-| ------------------ | ------------------------------------ | ------- | ------ | ------------ | ------------------ |
-| `repos.add`        | Watch a repository                   | `admin` | Yes    | Yes          | None               |
-| `repos.discovered` | List the repositories the token sees | `read`  | No     | No           | `repos_discovered` |
-| `repos.list`       | List watched repositories            | `read`  | No     | No           | `repos_list`       |
-| `repos.pause`      | Pause or resume a repository         | `admin` | Yes    | Yes          | None               |
-| `repos.remove`     | Stop watching a repository           | `admin` | Yes    | Yes          | None               |
-| `repos.status`     | Read repository scan status          | `read`  | No     | No           | `repos_status`     |
+| Operation                  | Purpose                               | Scope   | Writes | Account only | MCP tool                   |
+| -------------------------- | ------------------------------------- | ------- | ------ | ------------ | -------------------------- |
+| `repos.add`                | Watch a repository                    | `admin` | Yes    | Yes          | None                       |
+| `repos.discovered`         | List the repositories the token sees  | `read`  | No     | No           | `repos_discovered`         |
+| `repos.list`               | List watched repositories             | `read`  | No     | No           | `repos_list`               |
+| `repos.pause`              | Pause or resume a repository          | `admin` | Yes    | Yes          | None                       |
+| `repos.remove`             | Stop watching a repository            | `admin` | Yes    | Yes          | None                       |
+| `repos.retire_findings`    | Retire repository findings            | `admin` | Yes    | Yes          | None                       |
+| `repos.retirement_preview` | Preview repository finding retirement | `read`  | No     | No           | `repos_retirement_preview` |
+| `repos.status`             | Read repository scan status           | `read`  | No     | No           | `repos_status`             |
 
 ## Response
 
@@ -514,16 +520,17 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 
 ## Services
 
-| Operation             | Purpose                     | Scope   | Writes | Account only | MCP tool              |
-| --------------------- | --------------------------- | ------- | ------ | ------------ | --------------------- |
-| `services.archive`    | Archive a service           | `admin` | Yes    | Yes          | None                  |
-| `services.edit`       | Update service ownership    | `admin` | Yes    | Yes          | None                  |
-| `services.list`       | Browse services             | `read`  | No     | No           | `services_list`       |
-| `services.membership` | Change workspace ownership  | `admin` | Yes    | Yes          | None                  |
-| `services.owners`     | Select a service owner      | `admin` | No     | Yes          | None                  |
-| `services.register`   | Register a service          | `admin` | Yes    | Yes          | None                  |
-| `services.restore`    | Restore an archived service | `admin` | Yes    | Yes          | None                  |
-| `services.workspaces` | Review service workspaces   | `read`  | No     | No           | `services_workspaces` |
+| Operation                  | Purpose                               | Scope   | Writes | Account only | MCP tool                   |
+| -------------------------- | ------------------------------------- | ------- | ------ | ------------ | -------------------------- |
+| `services.archive`         | Archive a service                     | `admin` | Yes    | Yes          | None                       |
+| `services.edit`            | Update service ownership              | `admin` | Yes    | Yes          | None                       |
+| `services.list`            | Browse services                       | `read`  | No     | No           | `services_list`            |
+| `services.mapping_preview` | Preview unmapped reporting workspaces | `read`  | No     | No           | `services_mapping_preview` |
+| `services.membership`      | Change workspace ownership            | `admin` | Yes    | Yes          | None                       |
+| `services.owners`          | Select a service owner                | `admin` | No     | Yes          | None                       |
+| `services.register`        | Register a service                    | `admin` | Yes    | Yes          | None                       |
+| `services.restore`         | Restore an archived service           | `admin` | Yes    | Yes          | None                       |
+| `services.workspaces`      | Review service workspaces             | `read`  | No     | No           | `services_workspaces`      |
 
 ## Sharing
 
@@ -591,6 +598,15 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 | `tokens.list`   | List API tokens     | `admin` | No     | Yes          | None     |
 | `tokens.revoke` | Revoke an API token | `admin` | Yes    | Yes          | None     |
 
+## Vex
+
+| Operation         | Purpose                        | Scope    | Writes | Account only | MCP tool          |
+| ----------------- | ------------------------------ | -------- | ------ | ------------ | ----------------- |
+| `vex.for_finding` | Get VEX provenance for finding | `read`   | No     | No           | `vex_for_finding` |
+| `vex.import`      | Import VEX document            | `triage` | Yes    | No           | `vex_import`      |
+| `vex.list`        | List VEX statements            | `read`   | No     | No           | `vex_list`        |
+| `vex.revoke`      | Revoke VEX statement           | `admin`  | Yes    | Yes          | None              |
+
 ## Views
 
 | Operation      | Purpose                | Scope    | Writes | Account only | MCP tool |
@@ -599,25 +615,28 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 | `views.get`    | Preview event view     | `read`   | No     | Yes          | None     |
 | `views.list`   | List saved event views | `read`   | No     | Yes          | None     |
 | `views.rename` | Rename event view      | `triage` | Yes    | Yes          | None     |
-| `views.save`   | Save event view        | `triage` | Yes    | Yes          | None     |
+| `views.save`   | Save view              | `triage` | Yes    | Yes          | None     |
 | `views.share`  | Change team visibility | `triage` | Yes    | Yes          | None     |
 
 ## Workflow
 
-| Operation                     | Purpose                    | Scope    | Writes | Account only | MCP tool                      |
-| ----------------------------- | -------------------------- | -------- | ------ | ------------ | ----------------------------- |
-| `workflow.applications`       | Read rule history          | `admin`  | No     | No           | `workflow_applications`       |
-| `workflow.claim`              | Claim an available ticket  | `triage` | Yes    | No           | `workflow_claim`              |
-| `workflow.due_get`            | Read deadlines             | `read`   | No     | No           | `workflow_due_get`            |
-| `workflow.due_set`            | Update the deadline policy | `admin`  | Yes    | No           | `workflow_due_set`            |
-| `workflow.exceptions_decide`  | Decide a timed request     | `admin`  | Yes    | Yes          | None                          |
-| `workflow.exceptions_list`    | Review exception history   | `read`   | No     | No           | `workflow_exceptions_list`    |
-| `workflow.exceptions_request` | Request a timed exception  | `triage` | Yes    | No           | `workflow_exceptions_request` |
-| `workflow.rules_list`         | List routing rules         | `admin`  | No     | No           | `workflow_rules_list`         |
-| `workflow.rules_preview`      | Preview routing            | `admin`  | No     | No           | `workflow_rules_preview`      |
-| `workflow.rules_remove`       | Retire a routing rule      | `admin`  | Yes    | No           | `workflow_rules_remove`       |
-| `workflow.rules_save`         | Activate a previewed rule  | `admin`  | Yes    | No           | `workflow_rules_save`         |
-| `workflow.tickets`            | List active tickets        | `read`   | No     | No           | `workflow_tickets`            |
+| Operation                     | Purpose                             | Scope    | Writes | Account only | MCP tool                      |
+| ----------------------------- | ----------------------------------- | -------- | ------ | ------------ | ----------------------------- |
+| `workflow.applications`       | Read rule history                   | `admin`  | No     | No           | `workflow_applications`       |
+| `workflow.claim`              | Claim an available ticket           | `triage` | Yes    | No           | `workflow_claim`              |
+| `workflow.due_get`            | Read deadlines                      | `read`   | No     | No           | `workflow_due_get`            |
+| `workflow.due_set`            | Update the deadline policy          | `admin`  | Yes    | No           | `workflow_due_set`            |
+| `workflow.exceptions_accept`  | Accept risk with a formal exception | `admin`  | Yes    | Yes          | None                          |
+| `workflow.exceptions_decide`  | Decide a timed request              | `admin`  | Yes    | Yes          | None                          |
+| `workflow.exceptions_list`    | Review risk exception register      | `read`   | No     | No           | `workflow_exceptions_list`    |
+| `workflow.exceptions_renew`   | Renew a risk exception              | `triage` | Yes    | No           | `workflow_exceptions_renew`   |
+| `workflow.exceptions_request` | Request a timed risk exception      | `triage` | Yes    | No           | `workflow_exceptions_request` |
+| `workflow.exceptions_revoke`  | Revoke an active risk exception     | `admin`  | Yes    | Yes          | None                          |
+| `workflow.rules_list`         | List routing rules                  | `admin`  | No     | No           | `workflow_rules_list`         |
+| `workflow.rules_preview`      | Preview routing                     | `admin`  | No     | No           | `workflow_rules_preview`      |
+| `workflow.rules_remove`       | Retire a routing rule               | `admin`  | Yes    | No           | `workflow_rules_remove`       |
+| `workflow.rules_save`         | Activate a previewed rule           | `admin`  | Yes    | No           | `workflow_rules_save`         |
+| `workflow.tickets`            | List active tickets                 | `read`   | No     | No           | `workflow_tickets`            |
 
 ## Workspaces
 

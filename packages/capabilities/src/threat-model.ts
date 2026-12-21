@@ -487,12 +487,14 @@ export async function evaluateLlmMcpGuardrails(
     if (repoHasAi) reposWithAiSurface += 1;
   }
 
-  const cloudProviders = providerRows.filter((p) => p.provider !== 'ollama');
+  const cloudProviders = providerRows.filter(
+    (p) => p.provider !== 'ollama' && p.provider !== 'llamacpp'
+  );
   const zdrEnforcedCount = providerRows.filter((p) => p.zdr_enforced).length;
   const cloudWithoutZdr = cloudProviders.filter((p) => !p.zdr_enforced);
-  const nonLoopbackOllama = providerRows.filter(
+  const nonLoopbackLocal = providerRows.filter(
     (p) =>
-      p.provider === 'ollama' &&
+      (p.provider === 'ollama' || p.provider === 'llamacpp') &&
       p.endpoint_url !== null &&
       !/^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(p.endpoint_url) &&
       !p.endpoint_url.startsWith('https://')
@@ -556,7 +558,7 @@ export async function evaluateLlmMcpGuardrails(
             ? `All ${providerRows.length} configured model provider secret(s) enforce ZDR.`
             : 'No vault-stored model provider secrets configured.',
       recommendation:
-        'Keep zdr_enforced = true on all cloud LLM providers or route sensitive workloads to local Ollama.',
+        'Keep zdr_enforced = true on all cloud LLM providers or route sensitive workloads to local Ollama or llama.cpp.',
     },
     {
       check_id: 'owasp_llm:llm05_output_validation',
@@ -674,13 +676,13 @@ export async function evaluateLlmMcpGuardrails(
       control_id: 'MCP04',
       title: 'MCP transport origin binding and local provider SSRF boundary',
       severity: 'high',
-      status: nonLoopbackOllama.length > 0 ? 'fail' : 'pass',
+      status: nonLoopbackLocal.length > 0 ? 'fail' : 'pass',
       detail:
-        nonLoopbackOllama.length > 0
-          ? `${nonLoopbackOllama.length} Ollama endpoint(s) use non-HTTPS non-loopback URLs.`
+        nonLoopbackLocal.length > 0
+          ? `${nonLoopbackLocal.length} local model endpoint(s) use non-HTTPS non-loopback URLs.`
           : 'Local model endpoints and MCP HTTP transport adhere to loopback/HTTPS and origin boundaries.',
       recommendation:
-        'Bind local Ollama endpoints to loopback or require HTTPS with explicit host allowlisting.',
+        'Bind local Ollama and llama.cpp endpoints to loopback or require HTTPS with explicit host allowlisting.',
     },
     {
       check_id: 'mcp_guard:mcp05_secret_redaction',

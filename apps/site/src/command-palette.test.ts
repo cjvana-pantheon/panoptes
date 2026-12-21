@@ -16,9 +16,21 @@ import {
   isCommandPaletteShortcut,
   isEditableTarget,
   isShortcutsHelpShortcut,
+  platformPrintShortcutLabel,
   platformShortcutLabel,
 } from './command-palette.js';
 import { areas, items, resolveRoute } from './routes.js';
+import { extractStepNodeIds, parseChainSteps } from './screens/attack-paths.js';
+import {
+  AttackPathsVisualGraph,
+  buildAttackGraphExportJson,
+  buildChainVisualGraph,
+  buildNeighborhoodVisualGraph,
+  buildSanitizedAttackGraphSvg,
+  escapeXml,
+  filterAttackGraph,
+  layoutAttackGraph,
+} from './screens/attack-paths-graph.js';
 import { buildCloudPostureSummaryMarkdown } from './screens/cloud-posture.js';
 import { copyTextSafely } from './screens/parity-ui.js';
 import { buildPqcSummaryMarkdown } from './screens/pqc.js';
@@ -29,6 +41,8 @@ describe('Command palette keyboard shortcuts and editable-target guard', () => {
     expect(platformShortcutLabel('MacARM64')).toBe('Cmd K');
     expect(platformShortcutLabel('Linux x86_64')).toBe('Ctrl K');
     expect(platformShortcutLabel('Win32')).toBe('Ctrl K');
+    expect(platformPrintShortcutLabel('MacIntel')).toBe('Cmd P');
+    expect(platformPrintShortcutLabel('Linux x86_64')).toBe('Ctrl P');
   });
 
   it('recognizes Cmd+K and Ctrl+K while rejecting conflicting modifiers', () => {
@@ -59,6 +73,11 @@ describe('Command palette keyboard shortcuts and editable-target guard', () => {
       isContentEditable: false,
       getAttribute: (name: string) => (name === 'contenteditable' ? 'true' : null),
     };
+    const nestedInEditable = {
+      tagName: 'SPAN',
+      isContentEditable: false,
+      closest: (sel: string) => (sel.includes('contenteditable') ? ({} as Element) : null),
+    };
     const button = { tagName: 'BUTTON', isContentEditable: false };
 
     expect(isEditableTarget(input as unknown as EventTarget)).toBe(true);
@@ -66,6 +85,7 @@ describe('Command palette keyboard shortcuts and editable-target guard', () => {
     expect(isEditableTarget(select as unknown as EventTarget)).toBe(true);
     expect(isEditableTarget(editableDiv as unknown as EventTarget)).toBe(true);
     expect(isEditableTarget(editableAttr as unknown as EventTarget)).toBe(true);
+    expect(isEditableTarget(nestedInEditable as unknown as EventTarget)).toBe(true);
     expect(isEditableTarget(button as unknown as EventTarget)).toBe(false);
     expect(isEditableTarget(null)).toBe(false);
 
@@ -126,6 +146,8 @@ describe('Command palette fuzzy and substring route filtering', () => {
       'openai',
       'gemini',
       'ollama',
+      'llamacpp',
+      'llama-server',
       'drafts',
       'provider',
     ]) {
@@ -149,6 +171,10 @@ describe('Command palette fuzzy and substring route filtering', () => {
     expect(slugs('assets')).toContain('assets');
     expect(slugs('tokens', true)).toContain('tokens');
     expect(slugs('tokens', false)).not.toContain('tokens');
+    expect(slugs('mcp', true)).toContain('tokens');
+    expect(slugs('mcp', false)).not.toContain('tokens');
+    expect(slugs('deep audit')).toContain('deep-audit');
+    expect(slugs('choke point')).toContain('attack-paths');
     expect(slugs('workspaces')).toContain('workspaces');
 
     // Novel scanners, HNDL-PQC, dogfood PTaaS, and SSO/gateway aliases
@@ -184,12 +210,20 @@ describe('Command palette fuzzy and substring route filtering', () => {
     expect(slugs('there is no such screen')).toEqual([]);
   });
 
-  it('filters quick actions accurately for refresh, appearance, and keyboard shortcuts', () => {
+  it('filters quick actions accurately for refresh, appearance, system theme, print, and shortcuts', () => {
     const darkActions = buildQuickActions('dark');
-    expect(darkActions.map((a) => a.id)).toEqual(['refresh', 'appearance', 'shortcuts']);
-    expect(filterQuickActions(darkActions, '').length).toBe(3);
+    expect(darkActions.map((a) => a.id)).toEqual([
+      'refresh',
+      'appearance',
+      'theme-system',
+      'print',
+      'shortcuts',
+    ]);
+    expect(filterQuickActions(darkActions, '').length).toBe(5);
     expect(filterQuickActions(darkActions, 'refresh').map((a) => a.id)).toEqual(['refresh']);
     expect(filterQuickActions(darkActions, 'light dark').map((a) => a.id)).toEqual(['appearance']);
+    expect(filterQuickActions(darkActions, 'system').map((a) => a.id)).toEqual(['theme-system']);
+    expect(filterQuickActions(darkActions, 'print briefing').map((a) => a.id)).toEqual(['print']);
     expect(filterQuickActions(darkActions, 'shortcuts').map((a) => a.id)).toEqual(['shortcuts']);
     expect(filterQuickActions(darkActions, 'ChatGPT')).toEqual([]);
     expect(filterQuickActions(darkActions, 'there is no such screen')).toEqual([]);
@@ -231,6 +265,8 @@ describe('Command palette ARIA markup and KeyboardShortcutsDialog', () => {
     expect(paletteHtml).toContain('role="option"');
     expect(paletteHtml).toContain('Refresh current view');
     expect(paletteHtml).toContain('Toggle light / dark appearance');
+    expect(paletteHtml).toContain('Match system appearance (session)');
+    expect(paletteHtml).toContain('Print current briefing');
     expect(paletteHtml).toContain('Open keyboard shortcuts help');
     expect(paletteHtml).toContain('PQC readiness');
     expect(paletteHtml).toContain('Cloud &amp; K8s posture');
@@ -239,10 +275,237 @@ describe('Command palette ARIA markup and KeyboardShortcutsDialog', () => {
     const shortcutsHtml = renderToStaticMarkup(
       createElement(KeyboardShortcutsDialog, { open: true, onClose: () => {} })
     );
+    expect(shortcutsHtml).toContain('role="dialog"');
+    expect(shortcutsHtml).toContain('aria-modal="true"');
     expect(shortcutsHtml).toContain('Keyboard shortcuts');
+    expect(shortcutsHtml).toContain('Attack graph &amp; tables');
     for (const item of CONSOLE_SHORTCUTS) {
       expect(shortcutsHtml).toContain(item.action);
     }
+  });
+});
+
+describe('Interactive Attack Path visual graph helpers and sanitized exports', () => {
+  const entryId = '11111111-1111-4111-8111-111111111111';
+  const hopId = '22222222-2222-4222-8222-222222222222';
+  const targetId = '33333333-3333-4333-8333-333333333333';
+  const highEntryId = '44444444-4444-4444-8444-444444444444';
+  const findingId = '55555555-5555-4555-8555-555555555555';
+
+  const criticalChain = {
+    id: 'aaaa1111-1111-4111-8111-111111111111',
+    kind: 'combination',
+    rule: 'jwt-off-service-role-target',
+    title: { untrusted: true as const, text: 'Anonymous caller writes billing_accounts' },
+    severity: 'critical',
+    score: 9.2,
+    status: 'open',
+    repo: 'northwind/ledger-api',
+    branch: 'main',
+    entry: { id: entryId, label: { untrusted: true as const, text: 'Anonymous HTTPS caller' } },
+    target: { id: targetId, label: { untrusted: true as const, text: 'public.billing_accounts' } },
+    live_state: 'confirmed',
+  };
+
+  const highChain = {
+    id: 'bbbb2222-2222-4222-8222-222222222222',
+    kind: 'path',
+    rule: 'partner-webhook-write',
+    title: { untrusted: true as const, text: 'Partner webhook writes billing_accounts' },
+    severity: 'high',
+    score: 7.4,
+    status: 'open',
+    repo: 'northwind/ledger-api',
+    branch: 'main',
+    entry: { id: highEntryId, label: { untrusted: true as const, text: 'Partner webhook <test>' } },
+    target: { id: targetId, label: { untrusted: true as const, text: 'public.billing_accounts' } },
+    live_state: 'not_checked',
+  };
+
+  const stepsText = JSON.stringify([
+    {
+      kind: 'may_call',
+      from: 'entry:anonymous',
+      to: 'edge_function:verify-share',
+      from_id: entryId,
+      to_id: hopId,
+      text: 'Calls verify-share without JWT.',
+    },
+    {
+      kind: 'may_write',
+      from: 'edge_function:verify-share',
+      to: 'table:public.billing_accounts',
+      from_id: hopId,
+      to_id: targetId,
+      text: 'Writes public.billing_accounts.',
+    },
+    { kind: 'target', from: null, to: 'table:public.billing_accounts' },
+  ]);
+
+  const activeDetail = {
+    ...criticalChain,
+    steps: { untrusted: true as const, text: stepsText },
+    findings: [
+      {
+        id: findingId,
+        rule_id: 'panoptes:supabase-verify-jwt-off',
+        title: { untrusted: true as const, text: 'verify-share skips JWT verification' },
+        severity: 'high',
+        status: 'open',
+      },
+    ],
+  };
+
+  it('builds a deduplicated multi-chain graph with choke-point detection, filtering, and layout', () => {
+    const steps = parseChainSteps({
+      kind: 'combination',
+      entry: criticalChain.entry,
+      target: criticalChain.target,
+      steps: activeDetail.steps,
+    });
+    const stepNodeIds = extractStepNodeIds(stepsText);
+    expect(stepNodeIds.get('edge_function:verify-share')).toBe(hopId);
+
+    const graph = buildChainVisualGraph(
+      [criticalChain, highChain],
+      activeDetail,
+      steps,
+      stepNodeIds
+    );
+    expect(graph.nodes).toHaveLength(4);
+    expect(graph.edges).toHaveLength(3);
+
+    const hop = graph.nodes.find((n) => n.label === 'verify-share');
+    expect(hop).toMatchObject({
+      graphNodeId: hopId,
+      inDegree: 1,
+      outDegree: 1,
+      isChokePoint: true,
+    });
+    expect(hop?.linkedFindings).toHaveLength(1);
+    expect(hop?.linkedControls).toContain('Auth & JWT verification');
+
+    const target = graph.nodes.find((n) => n.id === targetId);
+    expect(target).toMatchObject({
+      inDegree: 2,
+      outDegree: 0,
+      chainCount: 2,
+      isChokePoint: true,
+      severity: 'critical',
+    });
+
+    // Filter pills isolate critical, high, and choke-point nodes cleanly without dangling edges.
+    const onlyCritical = filterAttackGraph(graph, 'critical');
+    expect(onlyCritical.nodes.map((n) => n.id)).not.toContain(highEntryId);
+    expect(onlyCritical.edges).toHaveLength(2);
+
+    const onlyHigh = filterAttackGraph(graph, 'high');
+    expect(onlyHigh.nodes.map((n) => n.id)).toEqual([highEntryId]);
+    expect(onlyHigh.edges).toHaveLength(0);
+
+    const onlyChokes = filterAttackGraph(graph, 'choke_points');
+    expect(onlyChokes.nodes.every((n) => n.isChokePoint)).toBe(true);
+    expect(onlyChokes.nodes).toHaveLength(2);
+    expect(onlyChokes.edges).toHaveLength(1);
+
+    const layout = layoutAttackGraph(graph);
+    expect(layout.nodes).toHaveLength(4);
+    expect(layout.edges).toHaveLength(3);
+    expect(layout.width).toBeGreaterThanOrEqual(760);
+    expect(layout.edges[0]?.path).toMatch(/^M \d+ \d+ C /);
+
+    // Ego-graph builder works cleanly for Graph Explorer neighborhoods.
+    const ego = buildNeighborhoodVisualGraph({
+      node: {
+        id: hopId,
+        kind: 'edge_function',
+        natural_key: { text: 'northwind/ledger-api|edge_function:verify-share' },
+        label: { text: 'verify-share' },
+        repo: 'northwind/ledger-api',
+        branch: 'main',
+        target: null,
+        edges_in: 1,
+        edges_out: 1,
+      },
+      edges: [
+        {
+          id: 'e-in',
+          kind: 'may_call',
+          direction: 'in',
+          node: { id: entryId, kind: 'entry', label: { text: 'Anonymous HTTPS caller' } },
+        },
+        {
+          id: 'e-out',
+          kind: 'may_write',
+          direction: 'out',
+          node: { id: targetId, kind: 'table', label: { text: 'public.billing_accounts' } },
+        },
+      ],
+      chains: [criticalChain],
+    });
+    expect(ego.nodes).toHaveLength(3);
+    expect(ego.edges).toHaveLength(2);
+  });
+
+  it('produces strictly sanitized SVG and JSON exports and renders accessible graph controls', () => {
+    expect(escapeXml('<script>alert("x") & \'y\'</script>\u0007')).toBe(
+      '&lt;script&gt;alert(&quot;x&quot;) &amp; &#39;y&#39;&lt;/script&gt;'
+    );
+
+    const adversarialEntry = {
+      id: highEntryId,
+      label: { untrusted: true as const, text: '<script>onload=1</script> & api' },
+    };
+    const adversarialGraph = buildChainVisualGraph(
+      [
+        {
+          ...highChain,
+          entry: adversarialEntry,
+        },
+      ],
+      null,
+      []
+    );
+    const svg = buildSanitizedAttackGraphSvg(adversarialGraph, {
+      title: 'Panoptes Attack Graph <Audit>',
+      filter: 'all',
+      generatedAt: '2026-12-21T00:00:00Z',
+    });
+    expect(svg).toContain('xmlns="http://www.w3.org/2000/svg"');
+    expect(svg).toContain('&lt;script&gt;');
+    expect(svg).not.toContain('<script');
+    expect(svg).not.toMatch(/javascript:/i);
+    expect(svg).not.toMatch(/\son[a-z]+\s*=/i);
+
+    const json = JSON.parse(
+      buildAttackGraphExportJson(adversarialGraph, {
+        filter: 'all',
+        mode: 'chains',
+        generatedAt: '2026-12-21T00:00:00Z',
+      })
+    ) as {
+      schema: string;
+      summary: { nodes: number; edges: number };
+      nodes: unknown[];
+      edges: unknown[];
+    };
+    expect(json.schema).toBe('panoptes-attack-graph-v1');
+    expect(json.summary).toMatchObject({ nodes: 2, edges: 1 });
+    expect(json.nodes).toHaveLength(2);
+    expect(json.edges).toHaveLength(1);
+
+    const graphHtml = renderToStaticMarkup(
+      createElement(AttackPathsVisualGraph, { graph: adversarialGraph, mode: 'chains' })
+    );
+    expect(graphHtml).toContain('aria-label="Filter attack graph"');
+    expect(graphHtml).toContain('Choke points');
+    expect(graphHtml).toContain('aria-label="Zoom in"');
+    expect(graphHtml).toContain('aria-label="Zoom out"');
+    expect(graphHtml).toContain('Reset zoom');
+    expect(graphHtml).toContain('Export SVG');
+    expect(graphHtml).toContain('Export JSON');
+    expect(graphHtml).toContain('role="button"');
+    expect(graphHtml).toContain('tabindex="0"');
   });
 });
 
@@ -410,7 +673,14 @@ describe('Brand Guide compliance: pure ASCII, zero raw hex, zero forbidden leak 
     const files = [
       'command-palette.tsx',
       'command-palette.css',
+      'parts.css',
+      'table-layout.css',
+      'ui.tsx',
       'theme.css',
+      'screens/attack-paths.tsx',
+      'screens/attack-paths-graph.tsx',
+      'screens/rundown.tsx',
+      'screens/overview.tsx',
       'screens/parity-v2.css',
       'screens/reports.css',
       'screens/welcome.css',

@@ -4,6 +4,7 @@ import { RUN_FAILURES } from '@panoptes/core/investigator';
 import { collectorName } from '@panoptes/core/providers';
 import { ciAccess } from '@panoptes/core/intake';
 import { planResult, type PlanAction } from '@panoptes/core/chatgpt';
+import { SessionCookieBlockedError, sessionCookieBlockedReason } from './errors.js';
 import {
   ACCOUNT_ROLES,
   ACTOR_KINDS,
@@ -51,6 +52,25 @@ export class ApiError extends Error {
 /** The error code of anything a call threw. */
 export function errorCodeOf(error: unknown): string {
   return error instanceof ApiError ? error.code : 'internal';
+}
+
+/**
+ * Verifies that a newly issued browser session cookie persisted across requests by immediately
+ * probing GET /api/v1/session. Throws SessionCookieBlockedError if the probe returns 401.
+ */
+export async function confirmSessionCookiePersisted(
+  probeSession: () => Promise<{ account: Account }>,
+  loc?: Pick<Location, 'protocol' | 'hostname'> | null
+): Promise<Account> {
+  try {
+    const verified = await probeSession();
+    return verified.account;
+  } catch (error) {
+    if (errorCodeOf(error) === 'unauthenticated') {
+      throw new SessionCookieBlockedError(sessionCookieBlockedReason(loc));
+    }
+    throw error;
+  }
 }
 
 /** The issue messages of an invalid_input refusal, or none. */
@@ -481,6 +501,21 @@ export const identityDetailSchema = z.object({
 });
 export type IdentityDetail = z.infer<typeof identityDetailSchema>;
 
+export const mcpOnboardingSchema = z.object({
+  server_name: z.string(),
+  server_version: z.string(),
+  mcp_path: z.string(),
+  protocol_version: z.string(),
+  public_url: z.string(),
+  private_client_port: z.number().int().positive().nullable(),
+  separate_client_listener: z.boolean(),
+  public_mcp_enabled: z.boolean(),
+  mcp_available: z.boolean(),
+  origin_check_required: z.string(),
+  has_allowed_origins: z.boolean(),
+});
+export type McpOnboardingInfo = z.infer<typeof mcpOnboardingSchema>;
+
 const sessionSchema = z.object({ account: accountSchema, app_version: z.string() });
 export type SessionInfo = z.infer<typeof sessionSchema>;
 
@@ -513,6 +548,8 @@ export interface ApiClient {
   signOut(): Promise<void>;
   /** The names of the capabilities the signed-in account may use. */
   capabilityNames(): Promise<string[]>;
+  /** Safe, non-secret MCP connection metadata for the running installation. */
+  mcpOnboarding(signal?: AbortSignal): Promise<McpOnboardingInfo>;
 }
 
 export interface ApiOptions {
@@ -660,6 +697,12 @@ export function createApi(options: ApiOptions): ApiClient {
         z.object({ capabilities: z.array(z.object({ name: z.string() })) })
       );
       return list.capabilities.map((capability) => capability.name);
+    },
+    async mcpOnboarding(signal) {
+      return shaped(
+        await request('GET', '/api/v1/mcp/onboarding', undefined, true, signal),
+        mcpOnboardingSchema
+      );
     },
   };
 }

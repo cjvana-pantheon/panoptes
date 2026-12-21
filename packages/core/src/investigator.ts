@@ -21,6 +21,79 @@ export const RUN_OUTCOMES = [
   'dismissed',
 ] as const;
 export const RUN_FAILURES = ['timeout', 'unavailable', 'invalid', 'interrupted'] as const;
+export const RUN_FAILURE_CATEGORIES = [
+  'wire_not_json',
+  'wire_schema',
+  'wire_empty',
+  'wire_truncated',
+  'wire_filtered',
+  'citation_out_of_range',
+  'verdict_unsupported',
+  'prose_redacted_empty',
+  'prose_format_invalid',
+  'prose_too_long',
+  'schema_invalid',
+  'provider_unavailable',
+  'provider_rate_limited',
+  'provider_budget',
+  'provider_timeout',
+  'provider_refused',
+  'stale_evidence',
+  'lease_expired',
+  'interrupted',
+] as const;
+export type RunFailureCategory = (typeof RUN_FAILURE_CATEGORIES)[number];
+
+export const RUN_FAILURE_STAGES = ['wire', 'local_validation', 'provider', 'lifecycle'] as const;
+export type RunFailureStage = (typeof RUN_FAILURE_STAGES)[number];
+
+export function failureStageForCategory(category: RunFailureCategory): RunFailureStage {
+  switch (category) {
+    case 'wire_not_json':
+    case 'wire_schema':
+    case 'wire_empty':
+    case 'wire_truncated':
+    case 'wire_filtered':
+      return 'wire';
+    case 'citation_out_of_range':
+    case 'verdict_unsupported':
+    case 'prose_redacted_empty':
+    case 'prose_format_invalid':
+    case 'prose_too_long':
+    case 'schema_invalid':
+      return 'local_validation';
+    case 'provider_unavailable':
+    case 'provider_rate_limited':
+    case 'provider_budget':
+    case 'provider_timeout':
+    case 'provider_refused':
+      return 'provider';
+    case 'stale_evidence':
+    case 'lease_expired':
+    case 'interrupted':
+      return 'lifecycle';
+  }
+}
+
+export const MODEL_CALL_OUTCOMES = [
+  'succeeded',
+  'invalid_output',
+  'provider_error',
+  'budget_refused',
+  'anomaly',
+  'in_flight',
+  'released',
+] as const;
+export type ModelCallOutcome = (typeof MODEL_CALL_OUTCOMES)[number];
+
+export const INVESTIGATOR_BLOCKERS = [
+  'switched_off',
+  'key_missing',
+  'profile_held',
+  'budget_exceeded',
+] as const;
+export type InvestigatorBlocker = (typeof INVESTIGATOR_BLOCKERS)[number];
+
 export const RUNNER_KINDS = ['codex', 'model_provider'] as const;
 export type RunnerKind = (typeof RUNNER_KINDS)[number];
 const run = z.object({
@@ -35,6 +108,7 @@ const run = z.object({
   finished_at: z.date().nullable(),
   outcome: z.enum(RUN_OUTCOMES),
   failure: z.enum(RUN_FAILURES).nullable(),
+  failure_category: z.enum(RUN_FAILURE_CATEGORIES).nullable(),
   reviewed_by: z.guid().nullable(),
   reviewed_at: z.date().nullable(),
   input_tokens: z.int().nullable(),
@@ -125,6 +199,7 @@ export const CASE_TARGET_KINDS = [
 const hidden = '[redacted]';
 const secretClause =
   /(?:password|passwd|passphrase|secret|token|credential|authorization|cookie|bearer|webhook|signature|private[_.-]?key|api[_.-]?key|access[_.-]?key|connection[_.-]?string|client[_.-]?key|session[_.-]?(?:id|key)|signing[_.-]?key|recovery[_.-]?code|pairing[_.-]?code|database[_.-]?url|(?:^|[\W_])(?:basic|pwd|auth|jwt|otp|pin|dsn|key|code|mnemonic|passcode|passkey|seed|totp|sid)(?:\b|_)|[=:{}<>])/i;
+const jwtPrefix = /(?:^|[^A-Za-z0-9])eyJ[A-Za-z0-9_-]{6,}/;
 const opaque =
   /[a-z0-9]{16,}|[a-z0-9_-]{25,}|\d{5,}|(?:panoptes|pansl|sk|pk|rk|whsec|gh[pousr]|github_pat|xox[baprs]|sbp|eyj|akia|asia)[_-][a-z0-9]|[a-z]\d[a-z0-9]|\d[a-z]+\d|(?:\d+\.){2}|[^\w.,!?()' -]/i;
 const mixedCase = /[a-z][A-Z][a-zA-Z0-9]+[A-Z]|[A-Z]{10,}/;
@@ -152,7 +227,7 @@ export function redactCaseText(text: string): string {
     // A credential value can contain spaces or line breaks. Never keep a
     // suffix after a credential label, key-value pair or structured fragment.
     const stop = secretClause.test(word);
-    if (stop || opaque.test(word) || mixedCase.test(word)) {
+    if (stop || jwtPrefix.test(word) || opaque.test(word) || mixedCase.test(word)) {
       if (words.at(-1) !== hidden) words.push(hidden);
       if (stop) break;
     } else words.push(word);
@@ -175,7 +250,7 @@ const proseUrl = /^[a-z][a-z0-9+.-]*:\/\//i;
 const proseIpv6 = /^(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}$/i;
 const proseKeyPrefix =
   /(?:^|[^a-z0-9])(?:(?:panoptes|pansl|sk|pk|rk|whsec|gh[pousr]|github_pat|xox[baprs]|sbp|akia|asia|glpat|pypi|npm|sq0(?:atp|csp))[_-][a-z0-9]|sb_secret_[a-z0-9]|aiza[a-z0-9_-]{10,}|age-secret-key-1[a-z0-9]{10,}|sg\.[a-z0-9_-]{8,}\.[a-z0-9_-]{8,})/i;
-const proseJwtPrefix = /(?:^|[^A-Za-z0-9])eyJ[A-Za-z0-9_-]{6,}/;
+const proseJwtPrefix = jwtPrefix;
 const proseAwsKey = /(?:^|[^A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?:$|[^A-Za-z0-9])/;
 const proseOpaque =
   /[a-z0-9]{16,}|[a-z0-9_-]{25,}|\d{5,}|[a-z]\d[a-z0-9]|\d[a-z]+\d|(?:\d+\.){2}|[^\w.,!?()' -]/i;

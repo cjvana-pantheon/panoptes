@@ -25,7 +25,7 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
-      - name: Lint workflows and shell scripts
+      - name: Lint workflows, Helm chart and shell scripts
         run: |
           set -euo pipefail
           tmp="$(mktemp -d)"
@@ -38,6 +38,17 @@ jobs:
             "$archive" | sha256sum -c -
           tar -xzf "$archive" -C "$tmp" actionlint
           "$tmp/actionlint"
+          for wf in .github/workflows/*.yml .github/workflows/*.yaml; do
+            [ -e "$wf" ] || continue
+            grep -Eq '^permissions:[[:space:]]*\{\}[[:space:]]*$' "$wf"
+            while IFS= read -r ref; do
+              if [[ ! "$ref" =~ @[0-9a-f]{40}$ ]]; then
+                echo "Unpinned action in $wf: $ref" >&2
+                exit 1
+              fi
+            done < <(awk '/^[[:space:]]*(-[[:space:]]*)?uses:[[:space:]]+/ { for (i = 1; i <= NF; i++) if ($i == "uses:") { print $(i + 1); break } }' "$wf")
+          done
+          helm lint charts/panoptes
           shellcheck infra/actions/*.sh
           shellcheck -s sh -S style install.sh
           sh -n install.sh

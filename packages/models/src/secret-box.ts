@@ -23,6 +23,8 @@ export const OPENAI_KEY_SHAPE = /^sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,240}$/;
 export const GEMINI_KEY_SHAPE = /^AIza[0-9A-Za-z_-]{30,60}$/;
 export const OLLAMA_NO_AUTH_SENTINEL = 'local-no-auth' as const;
 export const OLLAMA_KEY_SHAPE = /^(?:local-no-auth|[!-~]{8,256})$/;
+export const LLAMACPP_NO_AUTH_SENTINEL = 'local-no-auth' as const;
+export const LLAMACPP_KEY_SHAPE = /^(?:local-no-auth|[!-~]{8,256})$/;
 
 export const PROVIDER_KEY_SHAPES: Readonly<Record<ModelProviderName, RegExp>> = Object.freeze({
   openrouter: OPENROUTER_KEY_SHAPE,
@@ -30,6 +32,7 @@ export const PROVIDER_KEY_SHAPES: Readonly<Record<ModelProviderName, RegExp>> = 
   openai: OPENAI_KEY_SHAPE,
   gemini: GEMINI_KEY_SHAPE,
   ollama: OLLAMA_KEY_SHAPE,
+  llamacpp: LLAMACPP_KEY_SHAPE,
 });
 
 const HEX_KEY = /^[0-9a-fA-F]{64}$/;
@@ -100,6 +103,10 @@ export function maskProviderKey(provider: ModelProviderName, apiKey: string): st
       return `AIza...${apiKey.slice(-4)}`;
     case 'ollama':
       return apiKey === OLLAMA_NO_AUTH_SENTINEL ? 'local-no-auth' : `ollama-...${apiKey.slice(-4)}`;
+    case 'llamacpp':
+      return apiKey === LLAMACPP_NO_AUTH_SENTINEL
+        ? 'local-no-auth'
+        : `llamacpp-...${apiKey.slice(-4)}`;
   }
 }
 

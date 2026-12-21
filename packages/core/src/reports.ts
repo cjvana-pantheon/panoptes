@@ -10,6 +10,7 @@ export const REPORT_TRANSITIONS = [
   'fixed',
   'accepted_risk',
   'false_positive',
+  'retired',
 ] as const;
 
 const history = z.object({
@@ -63,6 +64,7 @@ const totals = z.object({
   fixed: count,
   accepted_risk: count,
   false_positive: count,
+  retired: count,
 });
 
 export function retentionSchema<T>(time: z.ZodType<T>) {
@@ -172,7 +174,7 @@ export const REPORT_DISCLAIMER =
 export const REPORT_HISTORY_NOTE =
   'Older findings use first-seen dates and dated resolutions. Earlier reopenings and unknown deadlines are excluded.';
 export const REPORT_CLOSURE_NOTE =
-  'Fix time runs from first sight to each recorded fix. Accepted risks and false positives are tracked separately. The on-time rate excludes fixes without targets.';
+  'Fix time runs from first sight to each recorded fix. Accepted risks, false positives and retired repository findings are tracked separately. The on-time rate excludes fixes without targets.';
 
 export function reportCases({ opened, closed }: PostureRecord['cases']): string {
   return `${opened} case${opened === 1 ? '' : 's'} opened during this period. ${closed} recorded case closure${closed === 1 ? '' : 's'}.`;

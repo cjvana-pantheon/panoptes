@@ -26,6 +26,7 @@ import {
   INPUT,
   Link,
   Mark,
+  PrintBriefingHeader,
   ScreenHeader,
   TD,
   TH,
@@ -458,6 +459,10 @@ export function CloudPostureScreen(): ReactNode {
 
   return (
     <div className="parity-page">
+      <PrintBriefingHeader
+        title="Cloud & Kubernetes posture"
+        subtitle={`Read-only CSPM / CWPP / KSPM / Host CIS readiness: ${overallReadiness}`}
+      />
       <ScreenHeader
         title="Cloud & K8s posture"
         chips={
@@ -572,7 +577,7 @@ export function CloudPostureScreen(): ReactNode {
                   {item.failed} fail / {item.warned} warn
                 </p>
                 <p className="v2-card-body">{meta.scope}</p>
-                <p className="font-mono text-xs text-muted">
+                <p className="font-mono text-xs text-muted [overflow-wrap:anywhere]">
                   {item.lastScannedAt
                     ? `Scanned ${formatTime(item.lastScannedAt)}`
                     : meta.credsHint}
@@ -728,10 +733,12 @@ export function CloudPostureScreen(): ReactNode {
                     onKeyDown={(e) => onSelectableRowKeyDown(e, () => setSelectedCheckId(check.id))}
                   >
                     <DataCell label="Check" className={TD}>
-                      <div className="font-medium text-ink">
+                      <div className="font-medium text-ink [overflow-wrap:anywhere]">
                         <Text value={check.title} />
                       </div>
-                      <div className="font-mono text-xs text-muted">{check.check_id}</div>
+                      <div className="font-mono text-xs text-muted [overflow-wrap:anywhere]">
+                        {check.check_id}
+                      </div>
                     </DataCell>
                     <DataCell label="Engine" className={TD + ' font-mono text-xs'}>
                       {check.engine}
@@ -930,7 +937,7 @@ export function CloudPostureScreen(): ReactNode {
                     }
                   >
                     <DataCell label="Resource" className={TD}>
-                      <div className="font-mono text-xs font-medium text-ink">
+                      <div className="font-mono text-xs font-medium text-ink [overflow-wrap:anywhere]">
                         <Text value={res.name} />
                       </div>
                       <div className="text-xs text-muted">{label(res.resource_kind)}</div>

@@ -1,0 +1,94 @@
+# Production Helm values for k3s + CloudNativePG + Authentik OIDC + Traefik
+# behind an external TLS-terminating reverse proxy or tunnel.
+#
+# All values below are redacted placeholders. Create the referenced Kubernetes
+# Secrets (or sync them with External Secrets Operator) before installing:
+#   - panoptes-db:         DATABASE_URL (<cluster>-superuser), PANOPTES_APP_DB_PASSWORD, PANOPTES_APP_DATABASE_URL
+#   - panoptes-oidc:       oidc-client-secret (Authentik OAuth2/OIDC client secret)
+#   - panoptes-vault-key:  encryption.key (32-byte random host key: openssl rand -hex 32)
+#
+# Always point DATABASE_URL and PANOPTES_APP_DATABASE_URL at the internal CNPG
+# read-write Service DNS:
+#   panoptes-pg-rw.database.svc.cluster.local:5432
+
+database:
+  existingSecret: panoptes-db
+  port: 5432
+  # Reference the existing CloudNativePG cluster by name + namespace so the chart
+  # automatically adds a NetworkPolicy podSelector (cnpg.io/cluster: panoptes-pg)
+  # and namespaceSelector (kubernetes.io/metadata.name: database) for TCP 5432.
+  # No volatile pod CIDRs are ever hardcoded.
+  cnpg:
+    existingClusterName: panoptes-pg
+    namespace: database
+
+secrets:
+  modelKeyEncryptionExistingSecret: panoptes-vault-key
+  modelKeyEncryptionKey: encryption.key
+
+config:
+  publicUrl: 'https://panoptes.example.com'
+  # Disable local password/passkey sign-in once Authentik OIDC admin access is verified.
+  localAuthEnabled: false
+  oidc:
+    enabled: true
+    issuer: 'https://auth.example.com/application/o/panoptes/'
+    clientId: 'REPLACE_WITH_AUTHENTIK_CLIENT_ID'
+    label: 'Authentik SSO'
+    allowedDomains: 'example.com'
+    adminGroups: 'panoptes-admins'
+    scopes: 'openid email profile groups'
+    clientSecretExistingSecret: panoptes-oidc
+    clientSecretKey: oidc-client-secret
+
+api:
+  replicaCount: 2
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 75
+    targetMemoryUtilizationPercentage: 80
+  # Keep REST/MCP bearer traffic strictly off the public browser Ingress.
+  mcpPort:
+    enabled: true
+    port: 58081
+
+service:
+  type: ClusterIP
+  port: 80
+  mcp:
+    enabled: true
+    port: 58081
+
+ingress:
+  enabled: true
+  className: traefik
+  hosts:
+    - host: panoptes.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  # TLS is terminated by an upstream reverse proxy or tunnel in front of k3s Traefik;
+  # leave ingress.tls empty while keeping config.publicUrl on https://.
+  tls: []
+
+networkPolicy:
+  enabled: true
+  # Default namespace where k3s deploys Traefik (adjust to "traefik" if installed separately).
+  ingressControllerNamespaceSelector:
+    kubernetes.io/metadata.name: kube-system
+  allowExternalHttpsEgress:
+    api: true
+    worker: false
+    scanner: false
+  # Set false on IPv4-only k3s clusters; set true on dual-stack CNIs.
+  enableIpv6Egress: false
+  # Pin outbound TCP 443 strictly to your Authentik IdP IP (RFC 5737 documentation IP below).
+  externalHttpsEgressCidrs:
+    - 203.0.113.20/32
+
+podDisruptionBudget:
+  api:
+    enabled: true
+    minAvailable: 1

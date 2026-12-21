@@ -101,6 +101,33 @@ export const PQC_STATUSES = [
 ] as const;
 export type PqcStatus = (typeof PQC_STATUSES)[number];
 
+/** Scoring bucket separating active traffic encryption, TLS compatibility floors, and non-traffic primitives. */
+export const PQC_SCORING_CATEGORIES = [
+  'traffic_encryption',
+  'tls_compatibility_floor',
+  'non_traffic_primitives',
+] as const;
+export type PqcScoringCategory = (typeof PQC_SCORING_CATEGORIES)[number];
+
+/**
+ * Classifies a PQC cryptographic asset into its transparent CNSA 2.0 scoring category so
+ * compatibility floor configs (`pqc:tls_1_2_min_floor`) and non-traffic primitives (hashes,
+ * signatures, symmetric ciphers) are reported distinctly from active traffic encryption.
+ */
+export function classifyPqcScoringCategory(input: {
+  ruleId?: string | null;
+  primitive?: string | null;
+  assetType?: string | null;
+}): PqcScoringCategory {
+  if (input.ruleId === 'pqc:tls_1_2_min_floor') {
+    return 'tls_compatibility_floor';
+  }
+  if (input.primitive === 'tls' || input.primitive === 'kem' || input.assetType === 'protocol') {
+    return 'traffic_encryption';
+  }
+  return 'non_traffic_primitives';
+}
+
 export const PQC_TLS_VERDICTS = [
   'compliant',
   'hybrid_ready',

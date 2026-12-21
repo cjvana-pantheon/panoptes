@@ -11,6 +11,8 @@ export {
   type ExtractRoutesOptions,
 } from './extract-routes.js';
 
+export { extractPolyglotRoutes } from './extract-polyglot.js';
+
 export {
   extractProxyRules,
   isProxyConfigPath,

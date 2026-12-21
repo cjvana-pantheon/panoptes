@@ -24,7 +24,7 @@ export const OPENGREP_TIMEOUT_MS = 15 * 60_000;
 /** Exit codes after which the report is read. */
 export const OPENGREP_OK_CODES: ReadonlySet<number> = new Set([0, 1, 3]);
 
-/** What the platform's ignore file lists: built output and dependencies, as opengrep's default. */
+/** What the platform's ignore file lists: built output, dependencies, tests, and rulepacks. */
 export const OPENGREP_IGNORE_LINES = [
   'node_modules/',
   'vendor/',
@@ -32,6 +32,12 @@ export const OPENGREP_IGNORE_LINES = [
   'build/',
   'test/',
   'tests/',
+  'rules/opengrep/',
+  'rules/semgrep/',
+  'opengrep-rules/',
+  'semgrep-rules/',
+  'scripts/opengrep/rules/',
+  '**/rule-cases/',
   '*.min.js',
 ];
 

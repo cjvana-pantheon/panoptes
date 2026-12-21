@@ -21,6 +21,7 @@
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
 import {
+  HISTORY_SCAN,
   fileFinding,
   isWatchableBranch,
   isWatchableUrl,
@@ -31,6 +32,7 @@ import {
 import { fingerprint } from '@panoptes/core';
 import { z } from 'zod';
 import { cutText } from '../close.js';
+import { recordScanEngineRun, safeEngineErrorReason } from '../engine-health.js';
 import { fetchHistory } from '../inventory/git.js';
 import type { JobHandler } from '../loop.js';
 import { readPayload } from '../payload.js';
@@ -214,6 +216,7 @@ export function historyScan(config: HistoryConfig): JobHandler {
     if (!isWatchableUrl(repo.url)) {
       throw new Error('the repository location is not one the scanner fetches');
     }
+    const startedAt = now();
     const token = await config.token?.();
     const branches = repo.branches.filter(isWatchableBranch);
     const work = await mkdtemp(path.join(config.scratchDir, 'history-scan-'));
@@ -566,7 +569,48 @@ export function historyScan(config: HistoryConfig): JobHandler {
       } finally {
         await fetched.cleanup();
       }
-      return { ...counts, duration_ms: Math.round(performance.now() - started) };
+      const isPartial = counts.complete === 0 || counts.malformed > 0;
+      await recordScanEngineRun(ctx.db, {
+        jobId: job.id,
+        jobKind: HISTORY_SCAN,
+        repoId: repo.id,
+        repoName: repo.name,
+        branch: branches.length === 1 ? (branches[0] ?? null) : null,
+        engine: 'gitleaks',
+        outcome: isPartial ? 'partial' : 'ok',
+        findingsCount: counts.findings_created,
+        failureReason: isPartial
+          ? counts.complete === 0
+            ? 'gitleaks_history_partial'
+            : 'gitleaks_malformed_entries'
+          : null,
+        partialCoverage: isPartial,
+        startedAt,
+        finishedAt: now(),
+      });
+      return {
+        ...counts,
+        partial_coverage: isPartial,
+        failed_engines: [],
+        engine_outcomes: { gitleaks: isPartial ? 'partial' : 'ok' },
+        duration_ms: Math.round(performance.now() - started),
+      };
+    } catch (error) {
+      await recordScanEngineRun(ctx.db, {
+        jobId: job.id,
+        jobKind: HISTORY_SCAN,
+        repoId: repo.id,
+        repoName: repo.name,
+        branch: branches.length === 1 ? (branches[0] ?? null) : null,
+        engine: 'gitleaks',
+        outcome: 'failed',
+        findingsCount: 0,
+        failureReason: safeEngineErrorReason(error, 'gitleaks_history_failed'),
+        partialCoverage: false,
+        startedAt,
+        finishedAt: now(),
+      }).catch(() => undefined);
+      throw error;
     } finally {
       await rm(work, { recursive: true, force: true });
     }

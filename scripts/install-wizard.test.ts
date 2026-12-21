@@ -23,21 +23,28 @@ import { readConfig as readApiConfig } from '../apps/api/src/server.js';
 import { configuredFeeds } from '../apps/worker/src/providers/settings.js';
 import {
   bareMetalInstallHints,
+  bootstrapLocalAdmin,
   createPrompter,
   detectRuntime,
   parseWizardArgs,
   proxyConfigFilename,
+  renderAdminBootstrapCommand,
   renderBareMetalServiceTemplates,
+  renderKubernetesSecretsScript,
+  renderKubernetesValuesYaml,
   renderLinuxAutoupdateUnits,
   renderLinuxBackupUnits,
   renderMacLaunchAgentAutoupdate,
   renderMacLaunchAgentBackup,
   renderMcpQuickstartConfig,
+  renderOidcPresetTemplate,
   renderReverseProxySnippet,
   renderTailscaleServeScript,
   runDailyBackup,
   runWizard,
+  SUPPORTED_OIDC_PRESETS,
   validateAllowedHosts,
+  validateEgressCidrs,
   validateHttpsOriginOrPath,
   validateNucleiHosts,
   validateProviderKey,
@@ -50,6 +57,7 @@ const REPO_ROOT = resolve(import.meta.dirname, '..');
 const POSIX = process.platform !== 'win32';
 const HAS_DOCKER = spawnSync('docker', ['compose', 'version'], { encoding: 'utf8' }).status === 0;
 const HAS_SHELLCHECK = spawnSync('shellcheck', ['--version'], { encoding: 'utf8' }).status === 0;
+const HAS_HELM = spawnSync('helm', ['version', '--short'], { encoding: 'utf8' }).status === 0;
 
 const tempDirs: string[] = [];
 
@@ -1715,6 +1723,87 @@ describe('interactive TTY flows: masked secrets, AI providers, and Cloud/SCM/Net
       );
     }
   });
+
+  it('configures local llama.cpp (llama-server) keyless and with optional --ai-key-file without leaking secrets', async () => {
+    expect(validateProviderKey('llamacpp', 'local-no-auth')).toBe(true);
+    expect(validateProviderKey('llamacpp', 'llama-server-token-12345')).toBe(true);
+    expect(validateProviderKey('llamacpp', 'short')).toBe(false);
+
+    // 1. Keyless local llama.cpp in Docker mode.
+    const keylessDir = makeTempDir('panoptes-llamacpp-keyless-');
+    stageComposeFiles(keylessDir);
+    const keylessOut = captureOutput();
+    const keylessRes = await runWizard(
+      parseWizardArgs([
+        '--non-interactive',
+        '--yes',
+        '--dry-run',
+        '--dir',
+        keylessDir,
+        '--mode',
+        'docker',
+        '--ai-provider',
+        'llamacpp',
+        '--llamacpp-url',
+        'http://127.0.0.1:8080',
+      ]),
+      {
+        output: keylessOut.stream,
+        env: { NO_COLOR: '1' },
+        platform: 'linux',
+        exec: dockerComposeConfigExec(keylessDir),
+      }
+    );
+    expect(keylessRes.exitCode).toBe(0);
+    expect(keylessRes.aiProvider).toBe('llamacpp');
+    expect(keylessRes.doctor?.composeConfig).toBe('pass');
+    const keylessOverlay = readFileSync(join(keylessDir, 'compose.local.yaml'), 'utf8');
+    expect(keylessOverlay).toContain('PANOPTES_LLAMACPP_BASE_URL: "http://127.0.0.1:8080"');
+    expect(keylessOverlay).not.toContain('PANOPTES_LLAMACPP_KEY_FILE');
+    expect(existsSync(join(keylessDir, 'secrets', 'llamacpp.key'))).toBe(false);
+
+    // 2. Optional llama-server --api-key token file in bare-metal mode.
+    const keyedDir = makeTempDir('panoptes-llamacpp-keyed-');
+    const srcKeyDir = makeTempDir('panoptes-llamacpp-src-');
+    const syntheticLlamaKey = 'llama-server-synthetic-secret-987654321';
+    const srcKeyPath = join(srcKeyDir, 'llamacpp.key');
+    writeFileSync(srcKeyPath, syntheticLlamaKey + '\n', { mode: 0o600 });
+
+    const keyedOut = captureOutput();
+    const keyedRes = await runWizard(
+      parseWizardArgs([
+        '--non-interactive',
+        '--yes',
+        '--dry-run',
+        '--dir',
+        keyedDir,
+        '--mode',
+        'bare-metal',
+        '--ai-provider',
+        'llamacpp',
+        '--llamacpp-url',
+        'http://127.0.0.1:8090',
+        '--ai-key-file',
+        srcKeyPath,
+      ]),
+      {
+        output: keyedOut.stream,
+        env: { NO_COLOR: '1' },
+        platform: 'linux',
+      }
+    );
+    expect(keyedRes.exitCode).toBe(0);
+    expect(keyedRes.aiProvider).toBe('llamacpp');
+    const bmEnvText = readFileSync(join(keyedDir, '.env'), 'utf8');
+    expect(bmEnvText).not.toContain(syntheticLlamaKey);
+    expect(keyedOut.text()).not.toContain(syntheticLlamaKey);
+    const bmEnv = parseEnv(bmEnvText);
+    expect(bmEnv.PANOPTES_LLAMACPP_BASE_URL).toBe('http://127.0.0.1:8090');
+    expect(bmEnv.PANOPTES_LLAMACPP_KEY_FILE).toBe(join(keyedDir, 'secrets', 'llamacpp.key'));
+    const savedKey = readFileWithMode(join(keyedDir, 'secrets', 'llamacpp.key'));
+    expect(savedKey.content.trim()).toBe(syntheticLlamaKey);
+    if (POSIX) expect(savedKey.mode).toBe(0o400);
+  });
 });
 
 describe('auto-update, daily backup units (Linux systemd + macOS launchd), and retention pruning', () => {
@@ -1933,6 +2022,7 @@ describe('install.sh syntax, shellcheck, end-to-end dry-run, and hygiene', () =>
     expect(result.status, result.stderr).toBe(0);
     expect(existsSync(join(dir, 'docker-compose.yml'))).toBe(true);
     expect(existsSync(join(dir, 'scripts', 'install-wizard.mjs'))).toBe(true);
+    expect(existsSync(join(dir, 'scripts', 'doctor.mjs'))).toBe(true);
     expect(existsSync(join(dir, 'scripts', 'autoupdate.mjs'))).toBe(true);
     expect(existsSync(join(dir, 'scripts', 'backup.mjs'))).toBe(true);
     expect(existsSync(join(dir, 'scripts', 'restore.mjs'))).toBe(true);
@@ -2035,6 +2125,57 @@ describe('install.sh syntax, shellcheck, end-to-end dry-run, and hygiene', () =>
     }
   );
 
+  it('invokes scripts/doctor.mjs via install.sh --doctor and generates Helm values via install.sh --mode kubernetes', () => {
+    const dir = makeTempDir('panoptes-sh-doctor-');
+    const doc = spawnSync(
+      'sh',
+      [join(REPO_ROOT, 'install.sh'), '--doctor', '--dir', dir, '--no-health', '--json'],
+      {
+        cwd: REPO_ROOT,
+        env: { ...process.env, NO_COLOR: '1' },
+        encoding: 'utf8',
+        timeout: 20_000,
+      }
+    );
+    expect(doc.status).toBe(1); // Missing .env -> fail
+    const parsedDoc = JSON.parse(doc.stdout) as { ok: boolean; checks: Array<{ id: string }> };
+    expect(parsedDoc.ok).toBe(false);
+    expect(parsedDoc.checks.some((c) => c.id === 'runtime')).toBe(true);
+    expect(parsedDoc.checks.some((c) => c.id === 'env.permissions')).toBe(true);
+
+    const k8sDir = makeTempDir('panoptes-sh-k8s-');
+    const k8s = spawnSync(
+      'sh',
+      [
+        join(REPO_ROOT, 'install.sh'),
+        '--non-interactive',
+        '--yes',
+        '--mode',
+        'kubernetes',
+        '--dir',
+        k8sDir,
+        '--k8s-db-mode',
+        'cnpg',
+        '--k8s-cnpg-cluster',
+        'panoptes-pg',
+        '--k8s-external-tls',
+        '--k8s-egress-cidrs',
+        '203.0.113.20/32',
+        '--public-url',
+        'https://panoptes.northwind.example',
+      ],
+      {
+        cwd: REPO_ROOT,
+        env: { ...process.env, NO_COLOR: '1' },
+        encoding: 'utf8',
+        timeout: 20_000,
+      }
+    );
+    expect(k8s.status, k8s.stderr).toBe(0);
+    expect(existsSync(join(k8sDir, 'panoptes-values.yaml'))).toBe(true);
+    expect(existsSync(join(k8sDir, 'k8s-create-secrets.sh'))).toBe(true);
+  });
+
   it('keeps install.sh and wizard files strictly ASCII-only with zero forbidden leak tokens', () => {
     const forbidden = ['eventools' + '.io', 'ev' + 'sec', 'cj-' + 'vps'];
     for (const rel of [
@@ -2049,5 +2190,395 @@ describe('install.sh syntax, shellcheck, end-to-end dry-run, and hygiene', () =>
         expect(content.toLowerCase().includes(token), `${rel} contains ${token}`).toBe(false);
       }
     }
+  });
+});
+
+describe('OIDC provider presets, safe --password-stdin admin bootstrap, and --mode kubernetes Helm generator', () => {
+  it('generates exact PANOPTES_OIDC_* templates and callback URLs for all 7 presets with Authentik email_verified note', () => {
+    expect(SUPPORTED_OIDC_PRESETS).toEqual([
+      'authentik',
+      'authelia',
+      'keycloak',
+      'okta',
+      'google',
+      'entra',
+      'generic',
+    ]);
+
+    for (const preset of SUPPORTED_OIDC_PRESETS) {
+      const tpl = renderOidcPresetTemplate({
+        preset,
+        publicUrl: 'https://desk.northwind.example',
+        clientId: 'panoptes-client',
+        allowedDomains: 'northwind.example',
+      });
+      expect(tpl.callbackUrl).toBe('https://desk.northwind.example/auth/oidc/callback');
+      expect(tpl.envTemplate).toContain('PANOPTES_OIDC_ISSUER=');
+      expect(tpl.envTemplate).toContain('PANOPTES_OIDC_CLIENT_ID=panoptes-client');
+      expect(tpl.envTemplate).toContain('PANOPTES_OIDC_ALLOWED_DOMAINS=northwind.example');
+      expect(tpl.envTemplate).not.toContain('PANOPTES_OIDC_CLIENT_SECRET=');
+      if (preset === 'authentik') {
+        expect(tpl.requiresEmailVerifiedHint).toBe(true);
+        expect(tpl.notes.join(' ')).toContain('email_verified');
+        expect(tpl.notes.join(' ')).toContain('Scope Mapping');
+        expect(tpl.envTemplate).toContain('email_verified');
+      }
+    }
+  });
+
+  it('supports interactive Authentik OIDC preset without echoing secret and prints email_verified reminder', async () => {
+    const dir = makeTempDir('panoptes-oidc-authentik-');
+    stageComposeFiles(dir);
+    const syntheticSecret = 'authentik-synthetic-client-secret-777';
+    const answers = [
+      // Step 1: prod, docker, dir, ports
+      '1',
+      '1',
+      dir,
+      '8080',
+      '8081',
+      '55432',
+      // Step 2: standard scanner, access=5 (OIDC)
+      '1',
+      '5',
+      'https://desk.northwind.example',
+      '1', // Authentik preset
+      'https://auth.northwind.example/application/o/panoptes/',
+      'panoptes-web',
+      syntheticSecret,
+      'northwind.example',
+      '', // allowed emails
+      'secops-admins', // admin groups
+      '', // default label (Authentik)
+      '', // allowed hosts
+      // Step 3-5
+      '1',
+      '0',
+      '4',
+      'n',
+      'n',
+    ];
+    const out = captureOutput();
+    const res = await runWizard(parseWizardArgs(['--dry-run', '--dir', dir]), {
+      input: scriptedInput(answers),
+      output: out.stream,
+      env: { NO_COLOR: '1' },
+      platform: 'linux',
+      homeDir: makeTempDir('panoptes-home-'),
+      exec: dockerComposeConfigExec(dir),
+    });
+    expect(res.exitCode).toBe(0);
+    expect(res.oidcPreset).toBe('authentik');
+    expect(res.oidcCallbackUrl).toBe('https://desk.northwind.example/auth/oidc/callback');
+    expect(out.text()).toContain('https://desk.northwind.example/auth/oidc/callback');
+    expect(out.text()).toContain('email_verified');
+    expect(out.text()).toContain('Scope Mapping');
+    expect(out.text()).not.toContain(syntheticSecret);
+
+    const envMap = parseEnv(readFileSync(join(dir, '.env'), 'utf8'));
+    expect(envMap.PANOPTES_OIDC_LABEL).toBe('Authentik');
+    expect(envMap.PANOPTES_OIDC_ADMIN_GROUPS).toBe('secops-admins');
+    expect(readFileSync(join(dir, '.env'), 'utf8')).not.toContain(syntheticSecret);
+  });
+
+  it('refuses raw passwords on argv and pipes local admin bootstrap password strictly via --password-stdin', async () => {
+    expect(() => parseWizardArgs(['--admin-password', 'plaintext-on-argv-123'])).toThrow(
+      /refused for security/
+    );
+
+    const captured: Array<{ file: string; args: string[]; input: string | undefined }> = [];
+    const mockExec: ExecSyncFn = (file, args, options) => {
+      captured.push({ file, args, input: options?.input });
+      return okExec('Admin created\n');
+    };
+    const syntheticPassword = 'Correct-Horse-Battery-Staple-99!';
+    const boot = bootstrapLocalAdmin(
+      {
+        mode: 'docker',
+        runtime: {
+          mode: 'docker',
+          binary: 'docker',
+          composeBinary: 'docker',
+          composeArgs: ['compose'],
+          rootless: false,
+          version: '27',
+          composeVersion: '2.30',
+          diagnostics: [],
+        },
+        installDir: '/tmp/panoptes',
+        email: 'owner@northwind.example',
+        name: 'Desk Owner',
+        password: syntheticPassword,
+      },
+      { exec: mockExec }
+    );
+    expect(boot.ok).toBe(true);
+    expect(captured).toHaveLength(1);
+    expect(captured[0]?.args).toContain('--password-stdin');
+    expect(captured[0]?.args.join(' ')).not.toContain(syntheticPassword);
+    expect(captured[0]?.input).toBe(`${syntheticPassword}\n`);
+
+    // End-to-end non-interactive runWizard with --bootstrap-admin --admin-password-file
+    const dir = makeTempDir('panoptes-boot-admin-');
+    stageComposeFiles(dir);
+    const pwFile = join(makeTempDir('panoptes-pw-'), 'admin.pw');
+    writeFileSync(pwFile, `${syntheticPassword}\n`, { mode: 0o600 });
+    const execCalls: Array<{ args: string[]; input: string | undefined }> = [];
+    const out = captureOutput();
+
+    const liveRes = await runWizard(
+      parseWizardArgs([
+        '--non-interactive',
+        '--yes',
+        '--dir',
+        dir,
+        '--mode',
+        'docker',
+        '--bootstrap-admin',
+        '--admin-email',
+        'owner@northwind.example',
+        '--admin-name',
+        'Desk Owner',
+        '--admin-password-file',
+        pwFile,
+      ]),
+      {
+        output: out.stream,
+        env: { NO_COLOR: '1' },
+        platform: 'linux',
+        homeDir: makeTempDir('panoptes-home-'),
+        exec: (file, args, options) => {
+          execCalls.push({ args, input: options?.input });
+          if (file === 'docker' && args[0] === '--version') return okExec('Docker 27.0');
+          if (file === 'docker' && args[0] === 'compose' && args[1] === 'version')
+            return okExec('v2.30');
+          if (file === 'docker' && args[0] === 'info') return okExec('27.0');
+          return okExec('ok');
+        },
+        fetch: () =>
+          Promise.resolve(
+            new Response(JSON.stringify({ ok: true, migrations: ['0001_access.sql'] }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            })
+          ),
+      }
+    );
+    expect(liveRes.exitCode).toBe(0);
+    expect(liveRes.adminBootstrap?.ok).toBe(true);
+    const adminCall = execCalls.find((c) => c.args.includes('--password-stdin'));
+    expect(adminCall).toBeTruthy();
+    expect(adminCall?.args.join(' ')).not.toContain(syntheticPassword);
+    expect(adminCall?.input).toBe(`${syntheticPassword}\n`);
+    expect(out.text()).not.toContain(syntheticPassword);
+
+    expect(
+      renderAdminBootstrapCommand({
+        mode: 'kubernetes',
+        namespace: 'secops',
+        releaseName: 'panoptes',
+      })
+    ).toContain(
+      'kubectl -n secops exec -i deploy/panoptes-api -- node /opt/desk/api/bin/admin-create.js'
+    );
+    expect(renderAdminBootstrapCommand({ mode: 'bare-metal' })).toContain(
+      'pnpm admin:create --email owner@example.com --name "Desk owner" --password-stdin'
+    );
+  });
+
+  it('generates hardened --mode kubernetes Helm values (bundled + CNPG + external TLS + egress CIDRs + Authentik OIDC) that pass real helm template', async () => {
+    expect(() => validateEgressCidrs('0.0.0.0/0')).toThrow(/wildcard/);
+    expect(() => validateEgressCidrs('::/0')).toThrow(/wildcard/);
+    expect(validateEgressCidrs('203.0.113.20, 198.51.100.0/24')).toEqual([
+      '203.0.113.20/32',
+      '198.51.100.0/24',
+    ]);
+
+    // Case 1: Bundled PostgreSQL 17
+    const bundledDir = makeTempDir('panoptes-k8s-bundled-');
+    const bundledOut = captureOutput();
+    const bundledRes = await runWizard(
+      parseWizardArgs([
+        '--non-interactive',
+        '--yes',
+        '--mode',
+        'kubernetes',
+        '--dir',
+        bundledDir,
+        '--k8s-namespace',
+        'panoptes',
+        '--k8s-release',
+        'panoptes',
+        '--k8s-db-mode',
+        'bundled',
+        '--k8s-storage-size',
+        '30Gi',
+        '--public-url',
+        'https://panoptes.northwind.example',
+        '--k8s-ingress-class',
+        'nginx',
+        '--k8s-ingress-ns',
+        'ingress-nginx',
+      ]),
+      { output: bundledOut.stream, env: { NO_COLOR: '1' } }
+    );
+    expect(bundledRes.exitCode).toBe(0);
+    const bundledYaml = readFileSync(bundledRes.kubernetesValuesPath ?? '', 'utf8');
+    const bundledSecrets = readFileSync(bundledRes.kubernetesSecretsScriptPath ?? '', 'utf8');
+    expect(bundledYaml).toContain('serviceAccount:\n  create: true');
+    expect(bundledYaml).toContain('postgresql:\n  enabled: true');
+    expect(bundledYaml).toContain('size: "30Gi"');
+    expect(bundledSecrets).toContain('openssl rand -hex 24');
+    expect(bundledSecrets).not.toContain('openssl rand -base64');
+    expect(spawnSync('sh', ['-n', bundledRes.kubernetesSecretsScriptPath ?? '']).status).toBe(0);
+
+    // Case 2: External CloudNativePG internal DNS + external reverse-proxy TLS (ingress.tls: []) + Authentik OIDC + pinned egress CIDRs
+    const cnpgDir = makeTempDir('panoptes-k8s-cnpg-');
+    const cnpgOut = captureOutput();
+    const cnpgRes = await runWizard(
+      parseWizardArgs([
+        '--non-interactive',
+        '--yes',
+        '--mode',
+        'kubernetes',
+        '--dir',
+        cnpgDir,
+        '--k8s-namespace',
+        'secops',
+        '--k8s-release',
+        'panoptes',
+        '--k8s-db-mode',
+        'cnpg',
+        '--k8s-cnpg-cluster',
+        'panoptes-pg',
+        '--k8s-cnpg-namespace',
+        'cnpg-system',
+        '--public-url',
+        'https://desk.northwind.example',
+        '--k8s-ingress-class',
+        'traefik',
+        '--k8s-ingress-ns',
+        'kube-system',
+        '--k8s-external-tls',
+        '--k8s-egress-cidrs',
+        '203.0.113.20/32',
+        '--no-k8s-ipv6-egress',
+        '--access-mode',
+        'oidc',
+        '--oidc-preset',
+        'authentik',
+        '--oidc-issuer',
+        'https://auth.northwind.example/application/o/panoptes/',
+        '--oidc-client-id',
+        'panoptes-k8s',
+        '--oidc-allowed-domains',
+        'northwind.example',
+      ]),
+      { output: cnpgOut.stream, env: { NO_COLOR: '1' } }
+    );
+    expect(cnpgRes.exitCode).toBe(0);
+    const cnpgYaml = readFileSync(cnpgRes.kubernetesValuesPath ?? '', 'utf8');
+    const cnpgSecrets = readFileSync(cnpgRes.kubernetesSecretsScriptPath ?? '', 'utf8');
+    expect(cnpgYaml).toContain('serviceAccount:\n  create: true');
+    expect(cnpgYaml).toContain('postgresql:\n  enabled: false');
+    expect(cnpgYaml).toContain('cnpg.io/cluster: "panoptes-pg"');
+    expect(cnpgYaml).toContain('kubernetes.io/metadata.name: "cnpg-system"');
+    expect(cnpgYaml).toContain('tls: []');
+    expect(cnpgYaml).toContain('externalHttpsEgressCidrs:\n    - "203.0.113.20/32"');
+    expect(cnpgYaml).toContain('enableIpv6Egress: false');
+    expect(cnpgYaml).toContain('email_verified');
+    expect(cnpgSecrets).toContain('panoptes-pg-rw.cnpg-system.svc.cluster.local:5432');
+    expect(cnpgSecrets).toContain('panoptes-pg-superuser');
+    expect(cnpgSecrets).toContain('--password-stdin');
+    expect(spawnSync('sh', ['-n', cnpgRes.kubernetesSecretsScriptPath ?? '']).status).toBe(0);
+
+    // Prove both generated panoptes-values.yaml files render cleanly through the REAL Helm chart!
+    if (HAS_HELM) {
+      const helmCases: Array<[string, string]> = [
+        ['bundled', bundledRes.kubernetesValuesPath ?? ''],
+        ['cnpg', cnpgRes.kubernetesValuesPath ?? ''],
+      ];
+      for (const [label, valuesPath] of helmCases) {
+        const rendered = spawnSync(
+          'helm',
+          ['template', 'panoptes', join(REPO_ROOT, 'charts', 'panoptes'), '--values', valuesPath],
+          { encoding: 'utf8', timeout: 20_000 }
+        );
+        expect(rendered.status, `${label} helm template failed: ${rendered.stderr}`).toBe(0);
+        if (label === 'cnpg') {
+          expect(rendered.stdout).toContain('203.0.113.20/32');
+          expect(rendered.stdout).toContain('kind: ServiceAccount');
+        }
+      }
+    }
+
+    // Verify direct exported render helpers
+    const directYaml = renderKubernetesValuesYaml({
+      dbName: 'panoptes',
+      publicUrl: 'https://desk.northwind.example',
+      scanner: { enabled: false },
+      access: { mode: 'localhost' },
+      kubernetes: {
+        namespace: 'panoptes',
+        releaseName: 'panoptes',
+        dbMode: 'bundled',
+        externalTls: true,
+        egressCidrs: ['198.51.100.10/32'],
+        ipv6Egress: true,
+        storageSize: '20Gi',
+      },
+    });
+    expect(directYaml).toContain('tls: []');
+    expect(directYaml).toContain('198.51.100.10/32');
+    const directSecrets = renderKubernetesSecretsScript({
+      dbName: 'panoptes',
+      access: { mode: 'localhost' },
+      kubernetes: {
+        namespace: 'panoptes',
+        releaseName: 'panoptes',
+        dbMode: 'cnpg',
+        cnpgCluster: 'pg-main',
+        cnpgNamespace: 'panoptes',
+      },
+    });
+    expect(directSecrets).toContain('pg-main-rw.panoptes.svc.cluster.local:5432');
+  });
+
+  it('supports interactive --mode kubernetes walkthrough generating CNPG values and secrets script', async () => {
+    const dir = makeTempDir('panoptes-k8s-interactive-');
+    const answers = [
+      // Step 1: profile=1, mode=5 (kubernetes), dir
+      '1',
+      '5',
+      dir,
+      'secops', // namespace
+      'panoptes', // release
+      '2', // CNPG
+      'panoptes-pg', // CNPG cluster
+      'secops', // CNPG namespace
+      'https://desk.northwind.example', // public URL
+      'traefik', // ingress class
+      'kube-system', // ingress controller ns
+      'y', // external reverse proxy terminates TLS (ingress.tls: [])
+      '203.0.113.20/32', // egress CIDRs
+      'n', // disable IPv6 egress
+      // Step 2: scanner=1 (standard), access=1 (localhost / local auth)
+      '1',
+      '1',
+    ];
+    const out = captureOutput();
+    const res = await runWizard(parseWizardArgs(['--dir', dir]), {
+      input: scriptedInput(answers),
+      output: out.stream,
+      env: { NO_COLOR: '1' },
+      exec: dockerComposeConfigExec(dir),
+    });
+    expect(res.exitCode).toBe(0);
+    expect(res.mode).toBe('kubernetes');
+    expect(res.kubernetes?.dbMode).toBe('cnpg');
+    expect(res.kubernetes?.externalTls).toBe(true);
+    expect(res.kubernetes?.egressCidrs).toEqual(['203.0.113.20/32']);
+    expect(out.text()).toContain('helm upgrade --install');
+    expect(out.text()).toContain('--password-stdin');
   });
 });

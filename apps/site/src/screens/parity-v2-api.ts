@@ -30,6 +30,8 @@ import {
 } from '@panoptes/core/parity-v2';
 import {
   COMPLIANCE_FRAMEWORKS,
+  CONTROL_DRILL_KINDS,
+  CONTROL_DRILL_OUTCOMES,
   MODEL_KEY_SOURCES,
   MODEL_PROVIDERS,
   SEVERITIES,
@@ -53,6 +55,8 @@ export {
   COMPLIANCE_EXPORT_FORMATS,
   COMPLIANCE_EXPORT_FRAMEWORKS,
   COMPLIANCE_FRAMEWORKS,
+  CONTROL_DRILL_KINDS,
+  CONTROL_DRILL_OUTCOMES,
   INTAKE_FORMATS,
   MODEL_KEY_SOURCES,
   MODEL_PROVIDERS,
@@ -117,6 +121,8 @@ export const PARITY_V2_CAPABILITIES = {
   complianceSlaSet: 'compliance.sla_set',
   complianceEvidenceExport: 'compliance.evidence_export',
   complianceEvidenceList: 'compliance.evidence_list',
+  controlsDrillsList: 'controls.drills_list',
+  controlsDrillsRecord: 'controls.drills_record',
 
   // CTEM, MITRE ATT&CK, STRIDE & LLM/MCP guardrails (Worker 2C)
   ctemPrioritiesList: 'ctem.priorities_list',
@@ -231,6 +237,23 @@ export const launchedScanJobsSchema = z.object({
 // ---------------------------------------------------------------------------
 // 2. Scanner Engines & SBOM / CBOM Schemas
 // ---------------------------------------------------------------------------
+export const scannerEngineRecentFailureSchema = z.object({
+  repo_name: z.string().nullable().optional().default(null),
+  branch: z.string().nullable().optional().default(null),
+  finished_at: z.string(),
+  reason: z.string(),
+});
+export type ScannerEngineRecentFailure = z.output<typeof scannerEngineRecentFailureSchema>;
+
+export const scannerEngineLastGoodRunSchema = z.object({
+  finished_at: z.string(),
+  job_id: z.string().nullable().optional().default(null),
+  commit: z.string().nullable().optional().default(null),
+  repo_name: z.string().nullable().optional().default(null),
+  branch: z.string().nullable().optional().default(null),
+});
+export type ScannerEngineLastGoodRun = z.output<typeof scannerEngineLastGoodRunSchema>;
+
 export const scannerEngineStatusItemSchema = z
   .object({
     engine: z.string(),
@@ -239,18 +262,41 @@ export const scannerEngineStatusItemSchema = z
     pinned_version: z.string().nullable().optional(),
     license: z.string().nullable().optional().default(null),
     enabled: z.boolean().optional(),
-    status: z.enum(['pass', 'warn', 'fail', 'not_run', 'ok', 'failing']).default('not_run'),
+    status: z
+      .enum(['ok', 'partial', 'failing', 'not_run', 'pass', 'warn', 'fail'])
+      .default('not_run'),
+    coverage_status: z.enum(['complete', 'degraded', 'failed', 'not_run']).optional(),
     last_run_at: z.string().nullable().optional().default(null),
     last_success_at: z.string().nullable().optional().default(null),
+    last_good_run: scannerEngineLastGoodRunSchema.nullable().optional().default(null),
+    last_failure_at: z.string().nullable().optional().default(null),
+    last_failure_reason: z.string().nullable().optional().default(null),
+    partial_coverage: z.boolean().optional().default(false),
     last_job_state: z.string().nullable().optional().default(null),
+    recent_failures: z.array(scannerEngineRecentFailureSchema).optional().default([]),
     job_kind: z.string().optional(),
     env_flag: z.string().optional(),
     note: z.string().nullable().optional().default(null),
   })
   .transform((raw) => {
-    const normalizedStatus: 'pass' | 'warn' | 'fail' | 'not_run' =
-      raw.status === 'ok' ? 'pass' : raw.status === 'failing' ? 'fail' : raw.status;
-    const enabled = raw.enabled ?? (normalizedStatus !== 'not_run' || raw.last_run_at !== null);
+    const normalizedStatus: 'ok' | 'partial' | 'failing' | 'not_run' =
+      raw.status === 'pass'
+        ? 'ok'
+        : raw.status === 'warn'
+          ? 'partial'
+          : raw.status === 'fail'
+            ? 'failing'
+            : raw.status;
+    const enabled = raw.enabled ?? normalizedStatus !== 'not_run';
+    const coverageStatus: 'complete' | 'degraded' | 'failed' | 'not_run' =
+      raw.coverage_status ??
+      (normalizedStatus === 'ok'
+        ? 'complete'
+        : normalizedStatus === 'not_run'
+          ? 'not_run'
+          : normalizedStatus === 'failing'
+            ? 'failed'
+            : 'degraded');
     return {
       engine: raw.engine,
       ...(raw.label !== undefined ? { label: raw.label } : {}),
@@ -258,7 +304,16 @@ export const scannerEngineStatusItemSchema = z
       license: raw.license ?? null,
       enabled,
       status: normalizedStatus,
+      coverage_status: coverageStatus,
       last_run_at: raw.last_run_at ?? null,
+      last_success_at: raw.last_success_at ?? raw.last_good_run?.finished_at ?? null,
+      last_good_run: raw.last_good_run ?? null,
+      last_failure_at: raw.last_failure_at ?? null,
+      last_failure_reason: raw.last_failure_reason ?? null,
+      partial_coverage:
+        raw.partial_coverage || normalizedStatus === 'partial' || normalizedStatus === 'failing',
+      last_job_state: raw.last_job_state ?? null,
+      recent_failures: raw.recent_failures,
       ...(raw.env_flag !== undefined ? { env_flag: raw.env_flag } : {}),
       note: raw.note ?? null,
     };
@@ -389,15 +444,126 @@ export const complianceSlaListSchema = z.object({
   items: z.array(complianceSlaRuleItemSchema),
 });
 
+export const complianceClockPolicySchema = z.object({
+  work_queue_deadline: z.object({
+    source: z.literal('workflow_policy'),
+    clock_start: z.string(),
+    governs: z.string(),
+    critical_days: z.int(),
+    critical_hours: z.int(),
+    high_days: z.int(),
+    medium_days: z.int(),
+    low_days: z.int(),
+    week_window_days: z.int().optional().default(7),
+  }),
+  framework_remediation_sla: z.object({
+    source: z.literal('compliance_sla_rules'),
+    clock_start: z.string(),
+    scope: z.string(),
+    governs: z.string(),
+    critical_hours: z.int(),
+    high_hours: z.int(),
+    medium_hours: z.int(),
+    low_hours: z.int(),
+    info_hours: z.int(),
+    critical_retest_hours: z.int().optional().default(24),
+    high_retest_hours: z.int().optional(),
+    medium_retest_hours: z.int().optional(),
+    low_retest_hours: z.int().optional(),
+    info_retest_hours: z.int().optional(),
+    escalate_at_pct: z.int().optional().default(80),
+    critical_at_risk_after_hours: z.number().optional().default(57.6),
+    high_at_risk_after_hours: z.number().optional(),
+    medium_at_risk_after_hours: z.number().optional(),
+    low_at_risk_after_hours: z.number().optional(),
+    info_at_risk_after_hours: z.number().optional(),
+  }),
+  critical_at_risk_after_hours: z.number().optional().default(57.6),
+  escalate_at_pct: z.int().optional().default(80),
+  work_queue_week_window_days: z.int().optional().default(7),
+  policy_divergence_warning: z.boolean().optional().default(false),
+  policy_divergence_summary: z.string().nullable().optional().default(null),
+  at_risk_vs_due_soon_note: z.string().optional().default(''),
+  explanation: z.string(),
+});
+export type ComplianceClockPolicy = z.output<typeof complianceClockPolicySchema>;
+
+export const complianceCoverageScopeSchema = z.object({
+  mode: z.enum(['installation', 'service']),
+  service_id: z.string().nullable(),
+  service_name: safeOutsideNullable,
+  workspace_count: z.int().optional().default(0),
+  repositories: z.array(safeOutside).optional().default([]),
+  evaluated_controls: z.int().optional().default(0),
+  not_run_controls: z.int().optional().default(0),
+  total_controls: z.int().optional().default(0),
+  summary: z.string(),
+});
+export type ComplianceCoverageScope = z.output<typeof complianceCoverageScopeSchema>;
+
+export const complianceLatestDrillSchema = z.object({
+  id: z.string(),
+  drill_kind: z.enum(CONTROL_DRILL_KINDS),
+  title: safeOutside,
+  outcome: z.enum(CONTROL_DRILL_OUTCOMES),
+  owner_name: safeOutsideNullable.optional().default(null),
+  performed_at: z.string(),
+  reviewed_at: z.string().nullable().optional().default(null),
+  next_due_at: z.string().nullable().optional().default(null),
+  expires_at: z.string().nullable().optional().default(null),
+  expired: z.boolean().optional().default(false),
+});
+export type ComplianceLatestDrill = z.output<typeof complianceLatestDrillSchema>;
+
+export const controlDrillItemSchema = z.object({
+  id: z.string(),
+  framework: z.enum(COMPLIANCE_FRAMEWORKS),
+  control_id: z.string(),
+  service_id: z.string().nullable().optional().default(null),
+  service_name: safeOutsideNullable.optional().default(null),
+  drill_kind: z.enum(CONTROL_DRILL_KINDS),
+  title: safeOutside,
+  owner_name: safeOutsideNullable.optional().default(null),
+  owner_active: z.boolean().optional().default(false),
+  outcome: z.enum(CONTROL_DRILL_OUTCOMES),
+  performed_at: z.string(),
+  reviewed_at: z.string().nullable().optional().default(null),
+  next_due_at: z.string().nullable().optional().default(null),
+  expires_at: z.string().nullable().optional().default(null),
+  expired: z.boolean().optional().default(false),
+  expiring_soon: z.boolean().optional().default(false),
+  evidence_ref: safeOutsideNullable.optional().default(null),
+  notes: safeOutsideNullable.optional().default(null),
+  recorded_by_name: safeOutside,
+  created_at: z.string(),
+});
+export type ControlDrillItem = z.output<typeof controlDrillItemSchema>;
+
+export const controlDrillsListSchema = z.object({
+  items: z.array(controlDrillItemSchema),
+  next_cursor: z.string().nullable().optional().default(null),
+});
+
 export const complianceScorecardControlSchema = z.object({
   control_id: z.string(),
   control_title: safeOutside,
   desk_control_id: z.string().nullable().optional().default(null),
   desk_approved_evidence: z.int().optional().default(0),
+  evidence_owner: safeOutsideNullable.optional().default(null),
+  last_reviewed_at: z.string().nullable().optional().default(null),
+  earliest_expiry_at: z.string().nullable().optional().default(null),
+  expiring_soon_count: z.int().optional().default(0),
+  expired_evidence_count: z.int().optional().default(0),
+  drill_count: z.int().optional().default(0),
+  latest_drill: complianceLatestDrillSchema.nullable().optional().default(null),
+  evidence_count: z.int().optional().default(0),
   rule_prefixes: z.array(z.string()).optional().default([]),
   open_findings: z.int().optional().default(0),
   accepted_risk_findings: z.int().optional().default(0),
   sla_breaches: z.int().optional().default(0),
+  sla_at_risk: z.int().optional().default(0),
+  empty_scope_warning: z.boolean().optional().default(false),
+  scope_warnings: z.array(z.string()).optional().default([]),
   status: z.enum(['passing', 'failing', 'unverified', 'pass', 'fail', 'warn', 'not_run']),
 });
 
@@ -414,7 +580,16 @@ export const complianceScorecardFrameworkSchema = z
     not_run_controls: z.int().optional(),
     open_findings: z.int(),
     sla_breaches: z.int().optional().default(0),
+    sla_at_risk: z.int().optional().default(0),
+    unique_evidence_count: z.int().optional().default(0),
+    deduped_evidence_count: z.int().optional(),
     readiness_pct: z.number().nullable().optional().default(null),
+    automated_coverage_pct: z.number().nullable().optional(),
+    drills_recorded: z.int().optional().default(0),
+    expiring_soon_evidence: z.int().optional().default(0),
+    expired_evidence: z.int().optional().default(0),
+    empty_scope_warning: z.boolean().optional().default(false),
+    scope_warnings: z.array(z.string()).optional().default([]),
     controls: z.array(complianceScorecardControlSchema),
   })
   .transform((raw) => {
@@ -423,6 +598,8 @@ export const complianceScorecardFrameworkSchema = z
     const warned = raw.warn_controls ?? 0;
     const unverified = raw.unverified_controls ?? raw.not_run_controls ?? 0;
     const evaluated = passing + failing + warned;
+    const coveragePct = evaluated === 0 ? null : (raw.automated_coverage_pct ?? raw.readiness_pct);
+    const uniqueEvidence = raw.unique_evidence_count ?? raw.deduped_evidence_count ?? 0;
     return {
       framework: raw.framework,
       total_controls: raw.total_controls,
@@ -432,7 +609,16 @@ export const complianceScorecardFrameworkSchema = z
       unverified_controls: unverified,
       open_findings: raw.open_findings,
       sla_breaches: raw.sla_breaches,
-      readiness_pct: evaluated === 0 ? null : raw.readiness_pct,
+      sla_at_risk: raw.sla_at_risk,
+      unique_evidence_count: uniqueEvidence,
+      deduped_evidence_count: raw.deduped_evidence_count ?? uniqueEvidence,
+      readiness_pct: coveragePct,
+      automated_coverage_pct: coveragePct,
+      drills_recorded: raw.drills_recorded,
+      expiring_soon_evidence: raw.expiring_soon_evidence,
+      expired_evidence: raw.expired_evidence,
+      empty_scope_warning: raw.empty_scope_warning,
+      scope_warnings: raw.scope_warnings,
       controls: raw.controls,
     };
   });
@@ -441,6 +627,11 @@ export type ComplianceScorecardFramework = z.output<typeof complianceScorecardFr
 export const complianceScorecardSchema = z.object({
   as_of: z.string(),
   note: z.string().optional().default(''),
+  not_audit_attestation_notice: z.string().optional().default(''),
+  coverage_scope: complianceCoverageScopeSchema.optional(),
+  clock_policy: complianceClockPolicySchema.optional(),
+  empty_scope_warning: z.boolean().optional().default(false),
+  scope_warnings: z.array(z.string()).optional().default([]),
   frameworks: z.array(complianceScorecardFrameworkSchema),
 });
 
@@ -451,6 +642,8 @@ export const complianceEvidenceExportResultSchema = z
     format: z.enum(COMPLIANCE_EXPORT_FORMATS).optional(),
     filename: z.string().optional(),
     note: z.string().optional(),
+    not_audit_attestation_notice: z.string().optional(),
+    coverage_scope: complianceCoverageScopeSchema.optional(),
     export: z
       .object({
         id: z.string(),
@@ -469,6 +662,8 @@ export const complianceEvidenceExportResultSchema = z
     format: raw.format ?? raw.export?.format ?? ('markdown' as const),
     filename: raw.filename,
     note: raw.note,
+    not_audit_attestation_notice: raw.not_audit_attestation_notice,
+    coverage_scope: raw.coverage_scope,
     digest_sha256: raw.digest_sha256,
     content: raw.content,
     created_at: raw.created_at ?? raw.export?.created_at,
@@ -936,6 +1131,9 @@ export interface LlmProviderMeta {
   envFile: string;
   requiresKey: boolean;
   supportsCustomEndpoint: boolean;
+  defaultEndpoint?: string;
+  endpointLabel?: string;
+  endpointHint?: string;
 }
 
 export const LLM_PROVIDER_META: Record<ModelProviderName, LlmProviderMeta> = {
@@ -999,15 +1197,38 @@ export const LLM_PROVIDER_META: Record<ModelProviderName, LlmProviderMeta> = {
     envFile: 'PANOPTES_OLLAMA_BASE_URL',
     requiresKey: false,
     supportsCustomEndpoint: true,
+    defaultEndpoint: 'http://127.0.0.1:11434',
+    endpointLabel: 'Ollama endpoint URL',
+    endpointHint:
+      'Default http://127.0.0.1:11434 (loopback or private LAN only; HTTPS required elsewhere).',
+  },
+  llamacpp: {
+    id: 'llamacpp',
+    name: 'llama.cpp (local)',
+    keyLabel: 'llama.cpp API key (optional)',
+    keyPlaceholder: 'Optional llama-server --api-key token',
+    keyPattern: /^[!-~]{8,256}$/,
+    keyHint:
+      'Optional bearer token for llama-server --api-key (8 to 256 printable ASCII characters, no spaces).',
+    zdrNote:
+      'Runs locally via llama-server with json_schema structured output, $0.00 spend, and zero cloud egress.',
+    envFile: 'PANOPTES_LLAMACPP_BASE_URL',
+    requiresKey: false,
+    supportsCustomEndpoint: true,
+    defaultEndpoint: 'http://127.0.0.1:8080',
+    endpointLabel: 'llama.cpp endpoint URL',
+    endpointHint:
+      'Default http://127.0.0.1:8080 (loopback or private LAN only; HTTPS required elsewhere).',
   },
 };
 
-/** Validates a custom Ollama endpoint URL before submitting to the server. */
-export function validateOllamaEndpoint(
-  raw: string
+function validateLocalModelEndpoint(
+  raw: string,
+  defaultUrl: string,
+  providerLabel: string
 ): { ok: true; url: string } | { ok: false; error: string } {
   const trimmed = raw.trim();
-  if (!trimmed) return { ok: true, url: 'http://127.0.0.1:11434' };
+  if (!trimmed) return { ok: true, url: defaultUrl };
   if (trimmed.length > 500 || trimmed.includes('\0') || trimmed.includes('#')) {
     return {
       ok: false,
@@ -1018,7 +1239,7 @@ export function validateOllamaEndpoint(
   try {
     parsed = new URL(trimmed);
   } catch {
-    return { ok: false, error: 'Enter a valid URL such as http://127.0.0.1:11434.' };
+    return { ok: false, error: `Enter a valid URL such as ${defaultUrl}.` };
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     return { ok: false, error: 'Use http:// for local loopback or https:// for remote endpoints.' };
@@ -1029,13 +1250,13 @@ export function validateOllamaEndpoint(
   if (parsed.search !== '' || parsed.hash !== '') {
     return {
       ok: false,
-      error: 'Do not include query strings or fragments in the Ollama endpoint.',
+      error: `Do not include query strings or fragments in the ${providerLabel} endpoint.`,
     };
   }
   if (!['/', '/v1', '/v1/'].includes(parsed.pathname)) {
     return {
       ok: false,
-      error: 'Use the Ollama root URL or /v1 path only (for example http://127.0.0.1:11434).',
+      error: `Use the ${providerLabel} root URL or /v1 path only (for example ${defaultUrl}).`,
     };
   }
   const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
@@ -1044,6 +1265,7 @@ export function validateOllamaEndpoint(
     /^0\./.test(host) ||
     /^169\.254\./.test(host) ||
     /^fe80:/i.test(host) ||
+    /^fd00:ec2:/i.test(host) ||
     /^::ffff:169\.254\./i.test(host)
   ) {
     return {
@@ -1064,6 +1286,20 @@ export function validateOllamaEndpoint(
     };
   }
   return { ok: true, url: parsed.origin };
+}
+
+/** Validates a custom Ollama endpoint URL before submitting to the server. */
+export function validateOllamaEndpoint(
+  raw: string
+): { ok: true; url: string } | { ok: false; error: string } {
+  return validateLocalModelEndpoint(raw, 'http://127.0.0.1:11434', 'Ollama');
+}
+
+/** Validates a custom llama.cpp (`llama-server`) endpoint URL before submitting to the server. */
+export function validateLlamaCppEndpoint(
+  raw: string
+): { ok: true; url: string } | { ok: false; error: string } {
+  return validateLocalModelEndpoint(raw, 'http://127.0.0.1:8080', 'llama.cpp');
 }
 
 /** Computes a lowercase hex SHA-256 digest via SubtleCrypto (with safe deterministic fallback). */

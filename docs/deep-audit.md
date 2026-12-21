@@ -4,6 +4,10 @@
 
 The optional deep audit engine runs budgeted, model-assisted code reviews and pull-request diff reviews on watched repositories using a pinned, vendored copy of `cloudflare/security-audit-skill` (MIT). It is **off by default** and makes no model call until both `PANOPTES_SCANNER_DEEP_AUDIT_ENABLED=true` and `model_settings.enabled=true` are switched on.
 
+## Case review boundary
+
+The [recent server attempts](investigations.md#check-server-progress) count case investigations only. They exclude deep audit calls. Use the audit run history for review progress.
+
 ## Vendored method and integrity
 
 Prompts, attack classes, framework defaults and schemas are vendored at commit `ff8913ca900023b4b50b7d0db54fb9c321d7d29f` (`ff8913c`) under `vendor/cloudflare-security-audit-skill/` with its MIT [LICENSE](../vendor/cloudflare-security-audit-skill/LICENSE), [manifest.json](../vendor/cloudflare-security-audit-skill/manifest.json) and attribution in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md). Nothing is fetched from upstream at run time.
@@ -35,8 +39,8 @@ A full unbudgeted review of a large repository can span more than a thousand uni
 
 ## Privacy, redaction and prompt-injection safety
 
-- **Source-aware redaction**: All repository code and diffs sent to the active server model provider (OpenRouter, Anthropic, OpenAI, Google Gemini, or local Ollama) pass through `redactSourceForAudit` via `untrustedSource(...)` inside `@panoptes/models`. Unlike case redaction (which withholds code-like text above 20,000 characters), source-aware redaction preserves code structure and line numbers while deterministically scrubbing private key blocks, JWTs, API keys, hardcoded passwords/secrets, database URL credentials, webhook URLs and secret query parameters.
-- **Model routing and retention**: Every call routes through `@panoptes/capabilities`'s spend ledger (`model_calls`) using the active server provider and the `audit_review` profile, enforcing Zero Data Retention (`zdr_enforced`) on remote providers. When using OpenRouter, `audit_review` is pinned by default (`anthropic/claude-opus-5.5` with `openai/gpt-6.1-sol` fallback) so source code does not pass through OpenRouter's Auto decision model, and every request sends `provider.data_collection: "deny"`, `provider.zdr: true`, `provider.require_parameters: true` and `provider.max_price`; an administrator can override the profile via `models.settings_set`. Local loopback Ollama runs with zero cloud egress.
+- **Source-aware redaction**: All repository code and diffs sent to the active server model provider (OpenRouter, Anthropic, OpenAI, Google Gemini, local Ollama, or local llama.cpp) pass through `redactSourceForAudit` via `untrustedSource(...)` inside `@panoptes/models`. Unlike case redaction (which withholds code-like text above 20,000 characters), source-aware redaction preserves code structure and line numbers while deterministically scrubbing private key blocks, JWTs, API keys, hardcoded passwords/secrets, database URL credentials, webhook URLs and secret query parameters.
+- **Model routing and retention**: Every call routes through `@panoptes/capabilities`'s spend ledger (`model_calls`) using the active server provider and the `audit_review` profile, enforcing Zero Data Retention (`zdr_enforced`) on remote providers. When using OpenRouter, `audit_review` is pinned by default (`anthropic/claude-opus-5.5` with `openai/gpt-6.1-sol` fallback) so source code does not pass through OpenRouter's Auto decision model, and every request sends `provider.data_collection: "deny"`, `provider.zdr: true`, `provider.require_parameters: true` and `provider.max_price`; an administrator can override the profile via `models.settings_set`. Local loopback Ollama and llama.cpp run with zero cloud egress.
 - **Prompt-injection and schema enforcement**: Packets carry Cloudflare's `DATA_RULE` and `SECRET_RULE` with explicit data framing markers (`=== REVIEW DATA ===`, `=== CHANGE DATA ===`, `=== CHECK DATA ===`). Responses are treated as `UntrustedText` and parsed strictly with Zod against Cloudflare's `FINDING`, `review-schema.json` and `verify` contracts. Malformed JSON, prose, unknown fields or out-of-unit paths fail the unit cleanly (`status: failed`) and are never reported as "no findings".
 
 ## Second-pass verification and provenance
@@ -68,7 +72,7 @@ See the [operation index](./operations.md) for full request and response schemas
 
 ## Enabling deep audit
 
-1. Configure and turn on the active [model provider](./models.md) (OpenRouter, Anthropic, OpenAI, Google Gemini, or local Ollama) with an approved monthly cap (at most 100 dollars) and mount either the matching `0400` provider key file (`PANOPTES_*_KEY_FILE`) or `PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE` (for UI-managed keys) read-only into the scanner process.
+1. Configure and turn on the active [model provider](./models.md) (OpenRouter, Anthropic, OpenAI, Google Gemini, local Ollama, or local llama.cpp) with an approved monthly cap (at most 100 dollars) and mount either the matching `0400` provider key file (`PANOPTES_*_KEY_FILE`) or `PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE` (for UI-managed keys) read-only into the scanner process.
 2. Set `PANOPTES_SCANNER_DEEP_AUDIT_ENABLED=true` in `.env` and recreate the scanner service.
 3. Run `deep_audit.plan` first to preview unit ranking and estimated spend (zero model calls).
 4. As a signed-in administrator, launch a bounded run with `deep_audit.launch` and an explicit `budget_micros`.

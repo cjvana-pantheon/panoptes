@@ -226,6 +226,22 @@
   color: var(--status-stop);
   margin-top: 2px;
 }
+.signin-warning {
+  display: flex;
+  gap: 12px;
+  align-items: start;
+  padding: 14px 16px;
+  background: color-mix(in srgb, var(--status-warn) 10%, var(--ink-1));
+  border: 1px solid color-mix(in srgb, var(--status-warn) 36%, var(--ink-3));
+  border-radius: var(--control-radius);
+  color: var(--ink-fg);
+  font-size: 14px;
+}
+.signin-warning svg {
+  flex: none;
+  color: var(--status-warn);
+  margin-top: 2px;
+}
 .setup-steps {
   border-block: 1px solid var(--ink-3);
   font-size: 14px;
@@ -449,7 +465,8 @@
     font-size: 38px;
   }
   .entry-action > p,
-  .signin-error {
+  .signin-error,
+  .signin-warning {
     font-size: 14px;
   }
   .link-request {

@@ -7,6 +7,7 @@ import {
   CheckCircle,
   FileArrowUp,
   type Icon,
+  Printer,
   ShieldCheck,
   Timer,
   Tray,
@@ -19,7 +20,16 @@ import { errorSentence } from '../errors.js';
 import { formatTime } from '../format.js';
 import { useLoad } from '../load.js';
 import { navigate, useHistoryState } from '../navigation.js';
-import { Button, Link, Mark, ScreenHeader, Text, useApp } from '../ui.js';
+import {
+  Button,
+  Link,
+  Mark,
+  PrintBriefingHeader,
+  ScreenHeader,
+  Text,
+  printCurrentBriefing,
+  useApp,
+} from '../ui.js';
 
 const word = untrustedTextSchema;
 const day = z.object({ day: z.string(), opened: z.int(), closed: z.int() });
@@ -409,11 +419,23 @@ export function OverviewScreen() {
   );
   return (
     <div className="overview-flow">
+      <PrintBriefingHeader
+        title="Security trends & overview"
+        subtitle={`Workspace posture and activity trends (last ${range} days)`}
+        generatedAt={data?.at ?? null}
+      />
       <ScreenHeader title="Trends">
         {data ? <span className="last-refresh">Updated {formatTime(data.at)}</span> : null}
         <Button busy={loading} busyLabel="Refreshing..." onClick={reload}>
-          <ArrowClockwise size={16} />
+          <ArrowClockwise size={16} aria-hidden="true" />
           <span className="max-sm:sr-only">Refresh</span>
+        </Button>
+        <Button
+          onClick={() => printCurrentBriefing()}
+          title="Print or save executive briefing as PDF"
+        >
+          <Printer size={16} aria-hidden="true" />
+          <span className="max-sm:sr-only">Print briefing</span>
         </Button>
         {data?.metrics.reports ? (
           <Link to="/intake" className="primary-action">

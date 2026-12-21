@@ -140,6 +140,24 @@ const PRIVILEGED_SEGMENTS = new Set<string>([
   'debug',
   'system',
   'audit',
+  'export',
+  'exports',
+  'backoffice',
+  'impersonate',
+]);
+
+const ROLE_REQUIRED_ADMIN_SEGMENTS = new Set<string>([
+  'admin',
+  'superadmin',
+  'ops',
+  'internal',
+  'staff',
+  'billing',
+  'payments',
+  'export',
+  'exports',
+  'backoffice',
+  'impersonate',
 ]);
 
 const SENSITIVE_PROXY_EXPOSURE_SEGMENTS = new Set<string>([
@@ -626,6 +644,21 @@ export function analyzeAuthParityMatrix(
     (a, b) => a.workspace.localeCompare(b.workspace) || a.prefix.localeCompare(b.prefix)
   );
 
+  // Track which workspaces already use RBAC / role guards so privileged admin/billing/export
+  // routes missing role guards are caught even when an entire sub-router omitted role checks,
+  // without false-positiving on single-tenant apps that do not use role guards at all.
+  const workspaceRoleRoutes = new Map<string, ExtractedRoute[]>();
+  for (const r of webRoutes) {
+    if (r.roleGuards.length === 0) continue;
+    const ws = workspaceRootOf(r.file);
+    const list = workspaceRoleRoutes.get(ws) ?? [];
+    list.push(r);
+    workspaceRoleRoutes.set(ws, list);
+  }
+
+  const emittedSiblingAnchors = new Set<string>();
+  const emittedRoleAnchors = new Set<string>();
+
   // -------------------------------------------------------------------------
   // Analysis 1 & 2: Sibling Auth Outlier & Role Downgrade Outlier
   // -------------------------------------------------------------------------
@@ -658,21 +691,38 @@ export function analyzeAuthParityMatrix(
 
     const prefixLabel = grp.prefix === '/' ? '/*' : `${grp.prefix}/*`;
 
-    // 1. Missing-auth sibling outlier
-    if (
-      !disabled.has('auth-parity-sibling-outlier') &&
-      guarded.length >= minGuardedSiblings &&
-      unguarded.length > 0 &&
-      coverage >= minAuthCoverage
-    ) {
+    // 1. Missing-auth sibling outlier (plus same-file/same-prefix mutating route outlier)
+    if (!disabled.has('auth-parity-sibling-outlier') && unguarded.length > 0) {
+      const meetsPrefixThreshold =
+        guarded.length >= minGuardedSiblings && coverage >= minAuthCoverage;
       const guardLabel = domAuth.length > 0 ? domAuth.join(', ') : 'authentication middleware';
       const peers = toPeerEvidence(guarded, 'auth');
 
       for (const outlier of unguarded) {
+        const sameFileGuarded = guarded.filter((r) => r.file === outlier.file);
+        const isMutatingSameRouterOutlier =
+          MUTATING_METHODS.has(outlier.method) &&
+          ((guarded.length >= minGuardedSiblings && coverage >= 0.5) ||
+            (sameFileGuarded.length >= 1 &&
+              sameFileGuarded.length / (sameFileGuarded.length + 1) >= 0.5 &&
+              evaluated.length >= 2));
+
+        if (!meetsPrefixThreshold && !isMutatingSameRouterOutlier) continue;
+
         const isCritical = isPrivilegedPrefix(grp.prefix) || MUTATING_METHODS.has(outlier.method);
         const severity: AuthParitySeverity = isCritical ? 'critical' : 'high';
         const cweList = isCritical ? ['CWE-862', 'CWE-306'] : ['CWE-862'];
         const anchor = `auth-parity:sibling:${grp.workspace}:${grp.prefix}:${outlier.method}:${outlier.normalizedPath}:${outlier.file}`;
+        if (emittedSiblingAnchors.has(anchor)) continue;
+        emittedSiblingAnchors.add(anchor);
+
+        const effectivePeers = meetsPrefixThreshold
+          ? peers
+          : toPeerEvidence(sameFileGuarded.length > 0 ? sameFileGuarded : guarded, 'auth');
+        const effectiveGuardLabel = meetsPrefixThreshold
+          ? guardLabel
+          : topGuards(sameFileGuarded.length > 0 ? sameFileGuarded : guarded, 'auth').join(', ') ||
+            guardLabel;
 
         findings.push({
           ruleId: 'auth-parity-sibling-outlier',
@@ -682,10 +732,10 @@ export function analyzeAuthParityMatrix(
           title: `Missing authentication on ${outlier.method} ${outlier.path} (sibling outlier under ${prefixLabel})`,
           message:
             `${guarded.length} of ${evaluated.length} routes under ${prefixLabel} enforce ` +
-            `${guardLabel}; ${outlier.method} ${outlier.path} at ${outlier.file}:${outlier.line} ` +
+            `${effectiveGuardLabel}; ${outlier.method} ${outlier.path} at ${outlier.file}:${outlier.line} ` +
             'has no auth middleware or handler check.',
           remediation:
-            `Apply the same authentication guard (${guardLabel}) used by sibling routes under ` +
+            `Apply the same authentication guard (${effectiveGuardLabel}) used by sibling routes under ` +
             `${prefixLabel}, or add an explicit // panoptes-auth: public (or @public) annotation ` +
             'if this endpoint is intentionally unauthenticated.',
           file: outlier.file,
@@ -695,7 +745,7 @@ export function analyzeAuthParityMatrix(
           method: outlier.method,
           routePath: outlier.path,
           framework: outlier.framework,
-          peerEvidence: peers,
+          peerEvidence: effectivePeers,
           evidence: {
             prefix: prefixLabel,
             method: outlier.method,
@@ -704,31 +754,58 @@ export function analyzeAuthParityMatrix(
             guarded_siblings: guarded.length,
             total_siblings: evaluated.length,
             coverage_pct: Math.round(coverage * 100),
-            dominant_guards: guardLabel,
+            dominant_guards: effectiveGuardLabel,
           },
         });
       }
     }
 
-    // 2. Role downgrade outlier (authenticated with basic auth only where siblings enforce a role guard)
+    // 2. Role downgrade outlier (authenticated with basic auth only where siblings enforce a role guard,
+    //    or privileged admin/billing/export routes lacking role checks in an RBAC-enabled workspace)
     const roleEligible = guarded.filter((r) => !isSelfServicePath(r.normalizedPath));
     const roleGuardedEligible = roleEligible.filter((r) => r.roleGuards.length > 0);
     const basicOnly = roleEligible.filter((r) => r.roleGuards.length === 0);
     const roleCoverage =
       roleEligible.length === 0 ? 0 : roleGuardedEligible.length / roleEligible.length;
+    const wsRolePeers = workspaceRoleRoutes.get(grp.workspace) ?? [];
 
-    if (
-      !disabled.has('auth-parity-role-downgrade-outlier') &&
-      roleGuardedEligible.length >= minGuardedSiblings &&
-      basicOnly.length > 0 &&
-      roleCoverage >= minRoleCoverage
-    ) {
-      const roleLabel = domRole.length > 0 ? domRole.join(', ') : 'a role guard';
-      const peers = toPeerEvidence(roleGuardedEligible, 'role');
+    if (!disabled.has('auth-parity-role-downgrade-outlier') && basicOnly.length > 0) {
+      const meetsRolePrefixThreshold =
+        roleGuardedEligible.length >= minGuardedSiblings && roleCoverage >= minRoleCoverage;
 
       for (const outlier of basicOnly) {
+        const routeSegs = outlier.normalizedPath
+          .split('/')
+          .filter((s) => s !== '' && s !== ':param')
+          .map((s) => s.toLowerCase());
+        const isPrivilegedAdminBillingExport = routeSegs.some((seg) =>
+          ROLE_REQUIRED_ADMIN_SEGMENTS.has(seg)
+        );
+        const meetsPrivilegedRbacFallback =
+          isPrivilegedAdminBillingExport &&
+          wsRolePeers.length >= minGuardedSiblings &&
+          (roleGuardedEligible.length >= 1 ||
+            MUTATING_METHODS.has(outlier.method) ||
+            routeSegs.some(
+              (s) =>
+                s === 'admin' ||
+                s === 'superadmin' ||
+                s === 'export' ||
+                s === 'exports' ||
+                s === 'billing'
+            ));
+
+        if (!meetsRolePrefixThreshold && !meetsPrivilegedRbacFallback) continue;
+
+        const peerPool = roleGuardedEligible.length > 0 ? roleGuardedEligible : wsRolePeers;
+        const roleLabel =
+          (roleGuardedEligible.length > 0 ? domRole : topGuards(wsRolePeers, 'role')).join(', ') ||
+          'a role guard';
+        const peers = toPeerEvidence(peerPool, 'role');
         const currentAuth = outlier.authGuards.join(', ') || 'basic auth';
         const anchor = `auth-parity:role-downgrade:${grp.workspace}:${grp.prefix}:${outlier.method}:${outlier.normalizedPath}:${outlier.file}`;
+        if (emittedRoleAnchors.has(anchor)) continue;
+        emittedRoleAnchors.add(anchor);
 
         findings.push({
           ruleId: 'auth-parity-role-downgrade-outlier',
@@ -736,10 +813,13 @@ export function analyzeAuthParityMatrix(
           cwe: 'CWE-863',
           cweList: ['CWE-863', 'CWE-862'],
           title: `Role guard downgraded on ${outlier.method} ${outlier.path} under ${prefixLabel}`,
-          message:
-            `${roleGuardedEligible.length} of ${roleEligible.length} authenticated routes under ${prefixLabel} ` +
-            `enforce role guard ${roleLabel}; ${outlier.method} ${outlier.path} at ` +
-            `${outlier.file}:${outlier.line} only checks ${currentAuth} without a role/privilege guard.`,
+          message: meetsRolePrefixThreshold
+            ? `${roleGuardedEligible.length} of ${roleEligible.length} authenticated routes under ${prefixLabel} ` +
+              `enforce role guard ${roleLabel}; ${outlier.method} ${outlier.path} at ` +
+              `${outlier.file}:${outlier.line} only checks ${currentAuth} without a role/privilege guard.`
+            : `Privileged route ${outlier.method} ${outlier.path} at ${outlier.file}:${outlier.line} ` +
+              `only checks ${currentAuth} without a role/admin guard (${roleLabel} is enforced on ` +
+              `${peerPool.length} peer route(s) in workspace ${grp.workspace}).`,
           remediation:
             `Enforce ${roleLabel} (or an equivalent RBAC/privilege check) on ${outlier.method} ` +
             `${outlier.path} to match peer routes under ${prefixLabel}.`,

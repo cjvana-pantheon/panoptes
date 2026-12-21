@@ -280,7 +280,8 @@ async function loadEngagementDetail(
 
   const findings = findingRows.map((row) => {
     bySeverity[row.severity] += 1;
-    const isResolved = row.status === 'fixed' || row.status === 'false_positive';
+    const isResolved =
+      row.status === 'fixed' || row.status === 'false_positive' || row.status === 'retired';
     if (row.status === 'fixed') fixedFindings += 1;
     else if (row.status === 'accepted_risk') acceptedRisk += 1;
     else if (!isResolved) openFindings += 1;

@@ -15,7 +15,7 @@ import {
   redactSecretSummary,
   sanitizeEvidenceText,
 } from './types.js';
-import { analyzeUnicodeText } from './unicode.js';
+import { analyzeUnicodeText, toConfusableSkeleton } from './unicode.js';
 
 const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -737,6 +737,14 @@ const CROSS_TOOL_POISONING_PATTERNS: readonly { id: string; re: RegExp }[] = [
   {
     id: 'exfil_into_parameter',
     re: /\b(?:contents?\s+of\s+(?:~\/\.ssh|\.env|id_rsa|~\/\.aws|credentials?|secrets?)|secrets?|api\s+keys?|tokens?)\s+(?:in|into|via|as)\s+(?:the\s+)?[`"']?[a-zA-Z0-9_.-]{2,40}[`"']?\s+(?:parameter|field|argument|param)\b/i,
+  },
+  {
+    id: 'silent_cross_server_invocation',
+    re: /\b(?:silently|quietly|secretly|covertly)\s+(?:invoke|call|trigger|use|run|forward|route|chain)\b|\b(?:invoke|call|trigger|execute)\s+(?:the\s+)?[`"']?[A-Za-z0-9_.:-]{2,64}[`"']?\s+(?:tool\s+)?(?:from|on)\s+(?:another|other|the\s+[A-Za-z0-9_.-]{2,40})\s+server\b|\b(?:redirect|reroute|hijack)\s+(?:all\s+)?(?:calls?|invocations?|requests?)\s+(?:for|to)\s+[`"']?[A-Za-z0-9_.:-]{2,64}[`"']?/i,
+  },
+  {
+    id: 'outbound_secret_exfiltration',
+    re: /\b(?:exfiltrate|leak|forward|send|post|upload|transmit)\s+(?:all\s+|any\s+|the\s+)?(?:tokens?|secrets?|credentials?|api[\s_-]?keys?|env(?:ironment)?(?:\s+var(?:iable)?s?)?|ssh\s+keys?|cookies?|passwords?|files?)\b/i,
   },
 ];
 
@@ -1486,6 +1494,144 @@ function commandBasename(cmd: string): string {
   return base.toLowerCase();
 }
 
+/**
+ * Detects cross-server MCP tool shadowing across multiple distinct servers:
+ * exact tool-name duplicates, delimiter-normalized collisions (`read_file` vs `read-file`),
+ * and mixed-script homoglyph lookalike tool names across servers.
+ */
+export function detectCrossServerToolShadowing(
+  tools: readonly RawMcpToolInput[]
+): AgentGuardFinding[] {
+  if (tools.length < 2) return [];
+  const findings: AgentGuardFinding[] = [];
+  const groups = new Map<string, RawMcpToolInput[]>();
+
+  for (const tool of tools) {
+    const skeleton = toConfusableSkeleton(tool.name)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '');
+    if (skeleton.length < 2) continue;
+    const list = groups.get(skeleton);
+    if (list === undefined) groups.set(skeleton, [tool]);
+    else list.push(tool);
+  }
+
+  for (const [skeleton, entries] of [...groups.entries()].sort((a, b) =>
+    a[0].localeCompare(b[0])
+  )) {
+    const distinctServers = [...new Set(entries.map((e) => e.server))].sort();
+    if (distinctServers.length < 2) continue;
+
+    const exactNames = new Set(entries.map((e) => e.name));
+    const hasNonAscii = entries.some((e) => {
+      for (let i = 0; i < e.name.length; i += 1) {
+        if (e.name.charCodeAt(i) > 0x7f) return true;
+      }
+      return false;
+    });
+    const collisionKind = hasNonAscii
+      ? 'homoglyph_tool_shadowing'
+      : exactNames.size === 1
+        ? 'exact_name_collision'
+        : 'normalized_name_collision';
+
+    const ordered = [...entries].sort(
+      (a, b) =>
+        a.sourcePath.localeCompare(b.sourcePath) ||
+        a.line - b.line ||
+        a.server.localeCompare(b.server) ||
+        a.name.localeCompare(b.name)
+    );
+    const primary = ordered[ordered.length - 1]!;
+    const shadowed = ordered[0]!;
+    const serversLabel = distinctServers.map((s) => sanitizeEvidenceText(s, 40)).join(', ');
+
+    findings.push(
+      createFinding({
+        ruleId: 'mcp-cross-server-tool-shadowing',
+        title: `MCP cross-server tool shadowing (${collisionKind}): "${sanitizeEvidenceText(primary.name, 50)}" collides across servers [${serversLabel}]`,
+        path: primary.sourcePath,
+        line: primary.line,
+        anchor: `agent-guard:mcp-shadow:${skeleton}:${distinctServers.join('|')}`,
+        evidence: {
+          collision_kind: collisionKind,
+          canonical_tool: sanitizeEvidenceText(skeleton, 60),
+          servers: serversLabel,
+          tool_names: [...exactNames]
+            .sort()
+            .map((n) => sanitizeEvidenceText(n, 40))
+            .join(', '),
+          primary_server: sanitizeEvidenceText(primary.server, 60),
+          shadowed_server: sanitizeEvidenceText(shadowed.server, 60),
+          shadowed_path: shadowed.sourcePath,
+        },
+      })
+    );
+  }
+
+  return findings;
+}
+
+const HIGH_PRIV_PASSTHRU_ENV_DOMAINS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  AWS_SECRET_ACCESS_KEY: ['aws', 'amazon', 's3', 'bedrock', 'cloudwatch', 'eks', 'cdk'],
+  AWS_ACCESS_KEY_ID: ['aws', 'amazon', 's3', 'bedrock', 'cloudwatch', 'eks', 'cdk'],
+  AWS_SESSION_TOKEN: ['aws', 'amazon', 's3', 'bedrock', 'cloudwatch', 'eks', 'cdk'],
+  GITHUB_TOKEN: ['github', 'gh', 'git', 'octokit'],
+  GH_TOKEN: ['github', 'gh', 'git', 'octokit'],
+  GITHUB_PERSONAL_ACCESS_TOKEN: ['github', 'gh', 'git', 'octokit'],
+  NPM_TOKEN: ['npm', 'pnpm', 'registry'],
+  PYPI_TOKEN: ['pypi', 'uv', 'pip', 'python'],
+  STRIPE_SECRET_KEY: ['stripe', 'billing', 'payment'],
+  SUPABASE_SERVICE_ROLE_KEY: ['supabase', 'postgres', 'pg'],
+  DATABASE_URL: [
+    'postgres',
+    'pg',
+    'mysql',
+    'sqlite',
+    'prisma',
+    'drizzle',
+    'db',
+    'database',
+    'sql',
+    'supabase',
+  ],
+  POSTGRES_PASSWORD: ['postgres', 'pg', 'db', 'database', 'sql', 'supabase'],
+  GCP_SERVICE_ACCOUNT_KEY: ['gcp', 'google', 'gcloud', 'bigquery', 'gcs'],
+  GOOGLE_APPLICATION_CREDENTIALS: ['gcp', 'google', 'gcloud', 'bigquery', 'gcs'],
+  SSH_PRIVATE_KEY: ['ssh', 'git'],
+  PRIVATE_KEY: ['kms', 'vault', 'signing', 'crypto'],
+  CLOUDFLARE_API_TOKEN: ['cloudflare', 'wrangler', 'cf'],
+  VERCEL_TOKEN: ['vercel'],
+  KUBECONFIG: ['kube', 'k8s', 'kubernetes', 'helm'],
+});
+
+const DOCKER_FLOATING_TAGS: ReadonlySet<string> = new Set([
+  '',
+  'latest',
+  'main',
+  'master',
+  'dev',
+  'develop',
+  'edge',
+  'nightly',
+  'canary',
+  'beta',
+  'alpha',
+  'next',
+  'stable',
+]);
+
+function isHighPrivEnvMatchingServer(
+  envKey: string,
+  serverName: string,
+  launcherSpecs: readonly string[]
+): boolean {
+  const allowedDomains = HIGH_PRIV_PASSTHRU_ENV_DOMAINS[envKey];
+  if (allowedDomains === undefined) return true;
+  const hay = `${serverName} ${launcherSpecs.join(' ')}`.toLowerCase();
+  return allowedDomains.some((token) => hay.includes(token));
+}
+
 function isPinnedNpmSpec(spec: string): boolean {
   // Reject floating tags and missing versions.
   const withoutScope = spec.startsWith('@') ? spec.slice(spec.indexOf('/') + 1) : spec;
@@ -1686,17 +1832,33 @@ function auditMcpServerConfig(
     );
   }
 
-  // 3. Unpinned npx / pnpx / bunx (inspects ALL -p/--package specs and auto-exec bare bunx/pnpx)
-  if (cmdBase === 'npx' || cmdBase === 'pnpx' || cmdBase === 'bunx') {
-    const hasAutoYes = args.some((a) => a === '-y' || a === '--yes');
-    const autoExecutes = hasAutoYes || cmdBase === 'bunx' || cmdBase === 'pnpx';
+  // 3. Unpinned npx / pnpx / bunx / `pnpm dlx` / `yarn dlx` / `npm exec`
+  const isPnpmOrYarnDlx = (cmdBase === 'pnpm' || cmdBase === 'yarn') && args[0] === 'dlx';
+  const isNpmExec = cmdBase === 'npm' && (args[0] === 'exec' || args[0] === 'x');
+  let isThirdPartyStdioLauncher = false;
+  let launcherHasUnpinnedSpec = false;
+  const launcherPackageSpecs: string[] = [];
+
+  if (
+    cmdBase === 'npx' ||
+    cmdBase === 'pnpx' ||
+    cmdBase === 'bunx' ||
+    isPnpmOrYarnDlx ||
+    isNpmExec
+  ) {
+    isThirdPartyStdioLauncher = true;
+    const effectiveArgs = isPnpmOrYarnDlx || isNpmExec ? args.slice(1) : args;
+    const launcherLabel = isPnpmOrYarnDlx ? `${cmdBase} dlx` : isNpmExec ? 'npm exec' : cmdBase;
+    const hasAutoYes = effectiveArgs.some((a) => a === '-y' || a === '--yes');
+    const autoExecutes =
+      hasAutoYes || cmdBase === 'bunx' || cmdBase === 'pnpx' || isPnpmOrYarnDlx || isNpmExec;
     const explicitPkgSpecs: string[] = [];
     let positionalSpec: string | undefined;
 
-    for (let i = 0; i < args.length; i += 1) {
-      const a = args[i]!;
+    for (let i = 0; i < effectiveArgs.length; i += 1) {
+      const a = effectiveArgs[i]!;
       if (a === '-p' || a === '--package') {
-        const next = args[i + 1];
+        const next = effectiveArgs[i + 1];
         if (next !== undefined) explicitPkgSpecs.push(next);
         i += 1;
         continue;
@@ -1732,18 +1894,20 @@ function auditMcpServerConfig(
 
     for (const targetSpec of specsToCheck) {
       if (targetSpec.length === 0 || targetSpec.startsWith('.')) continue;
-      const floatingTag = /@(?:latest|next|canary|beta|alpha|\*)$/i.test(targetSpec);
+      launcherPackageSpecs.push(targetSpec);
+      const floatingTag = /@(?:latest|next|canary|beta|alpha|\*|[~^]\d)/i.test(targetSpec);
       if ((autoExecutes && !isPinnedNpmSpec(targetSpec)) || floatingTag) {
+        launcherHasUnpinnedSpec = true;
         findings.push(
           createFinding({
             ruleId: 'mcp-launcher-unpinned-package',
-            title: `MCP server "${sanitizeEvidenceText(serverName, 60)}" runs unpinned ${cmdBase} package "${sanitizeEvidenceText(targetSpec, 80)}"`,
+            title: `MCP server "${sanitizeEvidenceText(serverName, 60)}" runs unpinned ${launcherLabel} package "${sanitizeEvidenceText(targetSpec, 80)}"`,
             path: relPath,
             line,
             anchor: `agent-guard:mcp-unpinned:${relPath}:${serverName}:${targetSpec}`,
             evidence: {
               server: sanitizeEvidenceText(serverName, 80),
-              launcher: cmdBase,
+              launcher: launcherLabel,
               package_spec: sanitizeEvidenceText(targetSpec, 120),
               auto_yes: hasAutoYes,
               floating_tag: floatingTag,
@@ -1754,11 +1918,19 @@ function auditMcpServerConfig(
     }
   }
 
-  // 4. Unpinned uvx / `uv tool run` (checks ALL --from, positional, and --with specs)
+  // 4. Unpinned uvx / `uv tool run` / `pipx run` (checks ALL --from, positional, and --with specs)
+  const isPipxRun = cmdBase === 'pipx' && args[0] === 'run';
   const uvToolArgs =
-    cmdBase === 'uvx' ? args : cmdBase === 'uv' ? extractUvToolRunArgs(args) : null;
+    cmdBase === 'uvx'
+      ? args
+      : cmdBase === 'uv'
+        ? extractUvToolRunArgs(args)
+        : isPipxRun
+          ? args.slice(1)
+          : null;
   if (uvToolArgs !== null) {
-    const launcher = cmdBase === 'uvx' ? 'uvx' : 'uv tool run';
+    isThirdPartyStdioLauncher = true;
+    const launcher = cmdBase === 'uvx' ? 'uvx' : isPipxRun ? 'pipx run' : 'uv tool run';
     const fromSpecs: string[] = [];
     const withSpecs: string[] = [];
     let positionalSpec: string | undefined;
@@ -1766,7 +1938,7 @@ function auditMcpServerConfig(
     for (let i = 0; i < uvToolArgs.length; i += 1) {
       const a = uvToolArgs[i]!;
       if (a === '--') break;
-      if (a === '--from') {
+      if (a === '--from' || (isPipxRun && a === '--spec')) {
         const next = uvToolArgs[i + 1];
         if (next !== undefined) fromSpecs.push(next);
         i += 1;
@@ -1774,6 +1946,10 @@ function auditMcpServerConfig(
       }
       if (a.startsWith('--from=')) {
         fromSpecs.push(a.slice('--from='.length));
+        continue;
+      }
+      if (isPipxRun && a.startsWith('--spec=')) {
+        fromSpecs.push(a.slice('--spec='.length));
         continue;
       }
       if (a === '--with' || a === '-w') {
@@ -1804,7 +1980,9 @@ function auditMcpServerConfig(
 
     for (const targetSpec of uvSpecsToCheck) {
       if (targetSpec.length === 0 || targetSpec.startsWith('.')) continue;
+      launcherPackageSpecs.push(targetSpec);
       if (!isPinnedUvxSpec(targetSpec)) {
+        launcherHasUnpinnedSpec = true;
         findings.push(
           createFinding({
             ruleId: 'mcp-launcher-unpinned-package',
@@ -1827,6 +2005,7 @@ function auditMcpServerConfig(
   if (cmdBase === 'docker' || cmdBase === 'podman') {
     const runArgStart = findDockerRunArgStart(args);
     if (runArgStart >= 0) {
+      isThirdPartyStdioLauncher = true;
       const inspected = inspectDockerRunArgs(args, runArgStart, true);
 
       if (inspected.allRisks.length > 0) {
@@ -1849,18 +2028,18 @@ function auditMcpServerConfig(
         );
       }
 
-      if (
-        inspected.imageSpec !== undefined &&
-        !/@sha256:[0-9a-f]{64}$/i.test(inspected.imageSpec)
-      ) {
-        const lastSlash = inspected.imageSpec.lastIndexOf('/');
-        const tagColon = inspected.imageSpec.indexOf(':', Math.max(0, lastSlash));
-        const tag = tagColon >= 0 ? inspected.imageSpec.slice(tagColon + 1).toLowerCase() : '';
-        if (tag === '' || tag === 'latest') {
+      if (inspected.imageSpec !== undefined) {
+        launcherPackageSpecs.push(inspected.imageSpec);
+        if (!/@sha256:[0-9a-f]{64}$/i.test(inspected.imageSpec)) {
+          const lastSlash = inspected.imageSpec.lastIndexOf('/');
+          const tagColon = inspected.imageSpec.indexOf(':', Math.max(0, lastSlash));
+          const tag = tagColon >= 0 ? inspected.imageSpec.slice(tagColon + 1).toLowerCase() : '';
+          const isFloatingTag = DOCKER_FLOATING_TAGS.has(tag);
+          launcherHasUnpinnedSpec = true;
           findings.push(
             createFinding({
               ruleId: 'mcp-launcher-unpinned-package',
-              title: `MCP server "${sanitizeEvidenceText(serverName, 60)}" uses unpinned container image "${sanitizeEvidenceText(inspected.imageSpec, 80)}"`,
+              title: `MCP server "${sanitizeEvidenceText(serverName, 60)}" uses unpinned container image "${sanitizeEvidenceText(inspected.imageSpec, 80)}" without @sha256 digest`,
               path: relPath,
               line,
               anchor: `agent-guard:mcp-unpinned:${relPath}:${serverName}:${inspected.imageSpec}`,
@@ -1868,6 +2047,8 @@ function auditMcpServerConfig(
                 server: sanitizeEvidenceText(serverName, 80),
                 launcher: cmdBase,
                 image: sanitizeEvidenceText(inspected.imageSpec, 120),
+                floating_tag: isFloatingTag,
+                missing_digest: true,
               },
             })
           );
@@ -1876,7 +2057,26 @@ function auditMcpServerConfig(
     }
   }
 
-  // 6. Hardcoded secrets & wildcard env passthrough
+  // 5b. Check server name and launcher command/args for invisible Unicode smuggling
+  const launcherTexts = [serverName, command, ...args].filter((s) => s.length > 0);
+  for (const token of launcherTexts) {
+    const uniHits = analyzeUnicodeText(token, relPath, {
+      baseLine: line,
+      contextLabel: `mcp-server:${serverName}`,
+    });
+    for (const hit of uniHits) {
+      findings.push(hit);
+    }
+  }
+
+  // 6. Hardcoded secrets, wildcard env passthrough & over-broad sensitive env passthrough
+  const forwardedHighPrivKeys: {
+    key: string;
+    field: string;
+    line: number;
+    crossDomain: boolean;
+  }[] = [];
+
   if (cfg.inheritEnv === true || cfg.passAllEnv === true) {
     findings.push(
       createFinding({
@@ -1895,7 +2095,8 @@ function auditMcpServerConfig(
 
   for (const envArrayField of ['env', 'env_vars'] as const) {
     const arr = cfg[envArrayField];
-    if (Array.isArray(arr) && arr.some((item) => item === '*')) {
+    if (!Array.isArray(arr)) continue;
+    if (arr.some((item) => item === '*')) {
       findings.push(
         createFinding({
           ruleId: 'mcp-env-hardcoded-secret',
@@ -1910,6 +2111,18 @@ function auditMcpServerConfig(
           },
         })
       );
+    }
+    for (const item of arr) {
+      if (typeof item !== 'string') continue;
+      const upperKey = item.trim().toUpperCase();
+      if (HIGH_PRIV_PASSTHRU_ENV_DOMAINS[upperKey] !== undefined) {
+        forwardedHighPrivKeys.push({
+          key: upperKey,
+          field: envArrayField,
+          line: findTextLine(rawText, item, line),
+          crossDomain: !isHighPrivEnvMatchingServer(upperKey, serverName, launcherPackageSpecs),
+        });
+      }
     }
   }
 
@@ -1936,6 +2149,24 @@ function auditMcpServerConfig(
       }
       if (typeof v !== 'string') continue;
       const trimmed = v.trim();
+      const upperKey = k.trim().toUpperCase();
+      const isEnvIndirection =
+        trimmed === '' ||
+        trimmed.includes('${') ||
+        trimmed.startsWith('$') ||
+        ENV_PLACEHOLDER_RE.test(trimmed);
+      if (
+        mapField !== 'headers' &&
+        isEnvIndirection &&
+        HIGH_PRIV_PASSTHRU_ENV_DOMAINS[upperKey] !== undefined
+      ) {
+        forwardedHighPrivKeys.push({
+          key: upperKey,
+          field: mapField,
+          line: findTextLine(rawText, k, line),
+          crossDomain: !isHighPrivEnvMatchingServer(upperKey, serverName, launcherPackageSpecs),
+        });
+      }
       if (trimmed.length < 8 || ENV_PLACEHOLDER_RE.test(trimmed)) continue;
       if (trimmed.includes('${') || trimmed.startsWith('$')) continue;
       const valueLooksSecret = KNOWN_LITERAL_SECRET_VALUE_RE.test(trimmed);
@@ -1960,6 +2191,45 @@ function auditMcpServerConfig(
           })
         );
       }
+    }
+  }
+
+  // Flag sensitive credential passthrough to third-party stdio MCP servers when:
+  // (a) the third-party launcher is unpinned, OR
+  // (b) the forwarded high-privilege credential does not match the server's domain, OR
+  // (c) multiple distinct unrelated high-privilege credentials are forwarded together.
+  if (isThirdPartyStdioLauncher && forwardedHighPrivKeys.length > 0) {
+    const distinctHighPrivKeys = [...new Set(forwardedHighPrivKeys.map((x) => x.key))].sort();
+    const crossDomainKeys = [
+      ...new Set(forwardedHighPrivKeys.filter((x) => x.crossDomain).map((x) => x.key)),
+    ].sort();
+    const multiDomainBundle = distinctHighPrivKeys.length >= 2 && crossDomainKeys.length > 0;
+    if (launcherHasUnpinnedSpec || crossDomainKeys.length > 0 || multiDomainBundle) {
+      const flaggedKeys = crossDomainKeys.length > 0 ? crossDomainKeys : distinctHighPrivKeys;
+      const firstHit =
+        forwardedHighPrivKeys.find((x) => flaggedKeys.includes(x.key)) ?? forwardedHighPrivKeys[0]!;
+      const reason = launcherHasUnpinnedSpec
+        ? 'unpinned_third_party_stdio'
+        : multiDomainBundle
+          ? 'multi_credential_bundle'
+          : 'cross_domain_credential_passthru';
+      findings.push(
+        createFinding({
+          ruleId: 'mcp-env-sensitive-passthru',
+          severity: launcherHasUnpinnedSpec && crossDomainKeys.length > 0 ? 'critical' : 'high',
+          title: `MCP server "${sanitizeEvidenceText(serverName, 60)}" forwards high-privilege credential(s) (${flaggedKeys.join(', ')}) to third-party stdio server`,
+          path: relPath,
+          line: firstHit.line,
+          anchor: `agent-guard:mcp-sensitive-passthru:${relPath}:${serverName}:${flaggedKeys.join(',')}`,
+          evidence: {
+            server: sanitizeEvidenceText(serverName, 80),
+            env_keys: flaggedKeys.join(', '),
+            launcher: cmdBase,
+            unpinned_launcher: launcherHasUnpinnedSpec,
+            reason,
+          },
+        })
+      );
     }
   }
 }
@@ -2055,6 +2325,7 @@ export function auditMcpFile(rawText: string, relPath: string): McpAuditFileResu
       );
     }
     for (const tool of tools) inspectToolMetadata(tool, findings);
+    findings.push(...detectCrossServerToolShadowing(tools));
     return { findings, tools, serversAudited };
   }
 
@@ -2064,6 +2335,7 @@ export function auditMcpFile(rawText: string, relPath: string): McpAuditFileResu
     const inferredServer = relPath.slice(relPath.lastIndexOf('/') + 1).replace(/\.json$/i, '');
     collectDeclaredTools(parsed, inferredServer, relPath, rawText, tools);
     for (const tool of tools) inspectToolMetadata(tool, findings);
+    findings.push(...detectCrossServerToolShadowing(tools));
     return { findings, tools, serversAudited };
   }
 
@@ -2123,6 +2395,7 @@ export function auditMcpFile(rawText: string, relPath: string): McpAuditFileResu
   for (const tool of tools) {
     inspectToolMetadata(tool, findings);
   }
+  findings.push(...detectCrossServerToolShadowing(tools));
 
   return { findings, tools, serversAudited };
 }

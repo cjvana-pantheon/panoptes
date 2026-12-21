@@ -31,6 +31,7 @@ All gateway integrations (`apps/api/src/trusted-proxy.ts`, `apps/api/src/cloudfl
 7. **Session binding and generalized recovery:** Gateway browser sessions exchange at `POST /api/v1/session/access`, bind the `panoptes_session` cookie to the verified `email` + `subject` digest + `expiresAt`, disable `POST /api/v1/session` and `accounts.create_signin_link`, and render a CSP-locked HTML recovery page tailored to the active gateway provider without leaking claim values or refusal details.
 8. **Generalized private loopback listener (`PANOPTES_ACCESS_CLIENT_PORT`):** Separates bearer-authenticated REST, Streamable HTTP MCP (`/mcp`), and OTLP (`/v1/logs`) traffic onto a dedicated loopback port for **any** gateway mode (`cloudflare`, `trustedProxy`, `gatewayJwt`, or `oidc`). Gateway assertion headers, browser cookies, and proxy-forwarded headers (`X-Forwarded-For`, `Forwarded`, `CF-Connecting-IP`, `X-Real-IP`, `True-Client-IP`, `X-Forwarded-Host`, `Cf-Access-Jwt-Assertion`) are strictly blocked on local `/healthz` probes and the private client listener. On bare metal, the private listener binds strictly to loopback (`127.0.0.1`, `::1`, or `localhost`); inside detected Docker/Kubernetes containers with a wildcard `PANOPTES_BIND` (`0.0.0.0` or `::`), it inherits the wildcard bind (unless overridden by `PANOPTES_ACCESS_CLIENT_BIND`) and accepts private container-bridge/pod peers while excluding public IPs and Tailscale CGNAT (`100.64.0.0/10`).
 9. **Multi-host allowlist (`PANOPTES_ALLOWED_HOSTS`):** Optional comma-separated list of additional allowed `Host` headers (`hostname` or `hostname:port`, e.g., `panoptes.tail1234.ts.net,desk.northwind.example`) validated strictly at startup without wildcards, allowing safe dual-hostname access while preserving Host-header and CSRF `Origin` checks.
+10. **Strictly opt-in public proxied MCP (`PANOPTES_PUBLIC_MCP_ENABLED`):** Off (`false`) by default. When explicitly set to `true` on a gateway or dual-listener OIDC deployment, carves out ONLY `POST /mcp` on the public listener when `Host` matches `PANOPTES_PUBLIC_URL` (or `PANOPTES_ALLOWED_HOSTS`), `Cookie` is absent (`403` if any browser cookie is attached), `Authorization: Bearer <token>` is present, and `Origin` (if supplied) passes `serveMcp`'s strict check. Gateway identity headers are never trusted on `/mcp`, and every other route (`/`, `/api/v1/*`, `/signin`, `/v1/logs`, `/healthz`) retains 100% of its gateway or OIDC enforcement. This eliminates any need to deploy an unguarded secondary API container or pod just to expose `https://<host>/mcp`.
 
 ## Mode 1: Localhost only (`--access-mode localhost`)
 
@@ -122,6 +123,8 @@ config:
     secretExistingSecret: 'panoptes-trusted-proxy'
 ```
 
+To expose `https://desk.northwind.example/mcp` directly on the same `panoptes-api` pods behind Pangolin (instead of running a separate unguarded API pod), set `config.publicMcp.enabled: true` (`PANOPTES_PUBLIC_MCP_ENABLED=true`) and optionally enable `ingress.mcp.enabled: true` with a higher Traefik `router.priority`, then configure an exact-path Pangolin bypass rule for `/mcp` while keeping Pangolin browser authentication enforced on `/*`. See [Kubernetes deployment](./kubernetes.md#opt-in-public-proxied-mcp-route-configpublicmcpenabled-and-ingressmcp) for the complete Helm example.
+
 ## Mode 5: Standard OIDC SSO (`--access-mode oidc`)
 
 Works behind any TLS reverse proxy or Kubernetes Ingress with Okta, Microsoft Entra ID, Auth0, Keycloak, Authentik OIDC, Google Workspace, or GitHub-compatible OIDC brokers. See [OIDC single sign-on](./oidc-sso.md) for full details.
@@ -172,7 +175,7 @@ node scripts/install-wizard.mjs --non-interactive --yes --dry-run \
 
 Security requirements for `vpn-lan`:
 
-- Keep PostgreSQL (`PANOPTES_DB_PORT`, default `55432`) bound strictly to `127.0.0.1`.
+- Keep PostgreSQL internal to Compose by default (no host port published); if host tools need direct access, layer [compose.db-loopback.yaml](../compose.db-loopback.yaml) so `PANOPTES_DB_PORT` (default `55432`) stays bound strictly to `127.0.0.1`.
 - Restrict the bound API port with host firewall rules so only your WireGuard/VPN or trusted management subnet can connect.
 - Terminate TLS (using the optional Caddy `tls internal` or Nginx internal CA template) before issuing browser sessions across shared LANs.
 

@@ -4,11 +4,12 @@ Panoptes (`https://github.com/eventools-io/panoptes`) is a strictly defensive, a
 
 ## Supported versions
 
-| Version / branch | Security updates | Notes                                                             |
-| ---------------- | ---------------- | ----------------------------------------------------------------- |
-| `1.x` (`latest`) | Supported        | Current MIT release line published to GHCR with SLSA provenance.  |
-| `main`           | Supported        | Active development branch; security fixes land before tagging.    |
-| `< 1.0`          | Not supported    | Upgrade to the current `1.x` release using verified GHCR digests. |
+| Version / branch    | Security updates | Notes                                                                              |
+| ------------------- | ---------------- | ---------------------------------------------------------------------------------- |
+| `v1.2.x` (`latest`) | Supported        | Current MIT release line published to GHCR with SLSA provenance and SBOM bundles.  |
+| `main`              | Supported        | Release branch; reviewed security fixes and nightly promotions land here first.    |
+| `nightly`           | Supported        | Pre-release qualification branch; validated daily before promotion to `main`.      |
+| `< 1.2`             | Not supported    | Upgrade to the current `v1.2.x` release using verified GHCR digests or Helm chart. |
 
 ## Report a vulnerability privately
 
@@ -53,8 +54,34 @@ The public repository enforces automated security controls on every change:
 
 - **CodeQL** (`.github/workflows/codeql.yml` with `.github/codeql/codeql-config.yml`) scanning JavaScript/TypeScript and GitHub Actions with `security-extended` queries (excluding immutable SHA-256-pinned `vendor/**` bundles).
 - **Dependency Review** (`.github/workflows/dependency-review.yml`) blocking PRs with high/critical vulnerabilities or copyleft/AGPL/GPL license regressions.
-- **OpenSSF Scorecard** (`.github/workflows/scorecard.yml`) auditing pinned 40-character Action SHAs, SHA-256-pinned standalone `pnpm` downloads, `fast-check` property-based security fuzz suites, minimal token permissions, Repository Rulesets, and immutable releases.
-- **Dependabot** ([.github/dependabot.yml](.github/dependabot.yml)) proposing weekly grouped updates for npm/pnpm workspaces, GitHub Actions, Docker, and Compose alongside immediate security alerts.
-- **Signed immutable releases** with multi-arch GHCR images (`linux/amd64`, `linux/arm64`), CycloneDX SBOMs, and SLSA Build Provenance attestations for both OCI images and release assets (including attached `panoptes-release.sigstore.json` bundles verifiable via `gh attestation verify`).
+- **Workflow & Helm Lint Gate** (`.github/workflows/verify.yml`) verifying SHA-256-pinned `actionlint`, 40-character Action SHA pinning, top-level `permissions: {}`, `helm lint charts/panoptes`, and POSIX shell scripts on every pull request.
+- **OpenSSF Scorecard** (`.github/workflows/scorecard.yml`) auditing pinned 40-character Action SHAs, SHA-256-pinned standalone `pnpm` downloads, deterministic + `fast-check` property-based security fuzz suites (`.github/workflows/fuzz.yml`, `packages/core/src/fuzz.test.ts`, `apps/api/src/webauthn-fuzz.test.ts`, `packages/capabilities/src/fuzz.test.ts`, `apps/scanner/src/parity/fuzz.test.ts`), minimal token permissions, Repository Rulesets, and immutable releases.
+- **Dependabot** ([.github/dependabot.yml](.github/dependabot.yml)) proposing weekly grouped updates with supply-chain version cooldowns for npm/pnpm workspaces and GitHub Actions (alongside Docker and Compose tracking and immediate un-delayed security alerts).
+- **Signed immutable releases** (`.github/workflows/release-ghcr.yml`) with multi-arch GHCR images (`linux/amd64`, `linux/arm64`), CycloneDX SBOMs attested via `actions/attest`, SLSA Build Provenance attested via `actions/attest-build-provenance`, signed Helm OCI charts, and attached `panoptes-release.sigstore.json` Sigstore bundles for release assets.
+
+### Verify SLSA provenance and Sigstore bundles
+
+Before deploying a release image or verifying downloaded release assets, check cryptographic provenance and SBOM attestations with the GitHub CLI (`gh attestation verify`):
+
+```sh
+# 1. Verify SLSA Build Provenance on published multi-arch GHCR images (pin by @sha256 digest):
+gh attestation verify oci://ghcr.io/eventools-io/panoptes/desk@sha256:<digest> \
+  --owner eventools-io
+
+gh attestation verify oci://ghcr.io/eventools-io/panoptes/scanner@sha256:<digest> \
+  --owner eventools-io
+
+# 2. Verify attached CycloneDX SBOM attestations on GHCR images:
+gh attestation verify oci://ghcr.io/eventools-io/panoptes/desk@sha256:<digest> \
+  --owner eventools-io \
+  --predicate-type https://cyclonedx.org/bom
+
+# 3. Verify GitHub Release checksums using the attached offline Sigstore bundle:
+gh attestation verify SHA256SUMS.txt \
+  --owner eventools-io \
+  --bundle panoptes-release.sigstore.json
+
+sha256sum -c SHA256SUMS.txt
+```
 
 For unattended upgrades with verified pre-update backups and automatic rollback, see [automatic GHCR updates](docs/auto-updates.md). Review changes and run [the build and recovery checks](CONTRIBUTING.md) before upgrading production installations. A passing automated check does not establish that an installation is secure.

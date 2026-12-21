@@ -5,6 +5,9 @@ export const IDENTIFIER_PATTERN = /^[A-Za-z0-9._:/@+#~=-]{1,300}$/;
 export const ACCOUNT_ROLES = ['admin', 'member'] as const;
 export type AccountRole = (typeof ACCOUNT_ROLES)[number];
 
+export const OIDC_TRUST_MODES = ['allowlist', 'existing_accounts', 'idp_groups', 'issuer'] as const;
+export type OidcTrustMode = (typeof OIDC_TRUST_MODES)[number];
+
 export const SCOPES = ['read', 'triage', 'run', 'respond', 'investigate', 'admin'] as const;
 export type Scope = (typeof SCOPES)[number];
 
@@ -24,6 +27,7 @@ export const FINDING_STATUSES = [
   'false_positive',
   'awaiting_promotion',
   'fixed',
+  'retired',
 ] as const;
 export type FindingStatus = (typeof FINDING_STATUSES)[number];
 

@@ -1,0 +1,78 @@
+name: Security Parser Fuzzing
+
+on:
+  schedule:
+    - cron: '11 3 * * *'
+  pull_request:
+    branches: [main, nightly]
+    paths:
+      - 'packages/core/src/**'
+      - 'packages/capabilities/src/**'
+      - 'apps/api/src/webauthn*.ts'
+      - 'apps/scanner/src/parity/**'
+      - '.github/workflows/fuzz.yml'
+  workflow_dispatch:
+    inputs:
+      iterations:
+        description: 'Fuzz iterations per target (100-25000)'
+        type: string
+        default: '5000'
+      seed:
+        description: 'Optional deterministic 32-bit integer PRNG seed'
+        type: string
+        default: ''
+
+permissions: {}
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  fuzz:
+    name: Extended property-based security fuzzing
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run extended security parser fuzz suites
+        env:
+          INPUT_ITERATIONS: ${{ inputs.iterations }}
+          INPUT_SEED: ${{ inputs.seed }}
+        run: |
+          set -euo pipefail
+          iterations="${INPUT_ITERATIONS:-5000}"
+          if ! [[ "$iterations" =~ ^[0-9]+$ ]] || [ "$iterations" -lt 100 ] || [ "$iterations" -gt 25000 ]; then
+            echo "Invalid fuzz iteration count: $iterations" >&2
+            exit 1
+          fi
+          export PANOPTES_FUZZ_ITERATIONS="$iterations"
+          if [ -n "${INPUT_SEED:-}" ]; then
+            if ! [[ "$INPUT_SEED" =~ ^[0-9]{1,10}$ ]]; then
+              echo "Invalid fuzz seed: $INPUT_SEED" >&2
+              exit 1
+            fi
+            export PANOPTES_FUZZ_SEED="$INPUT_SEED"
+          fi
+          pnpm --filter @panoptes/core exec vitest run src/fuzz.test.ts
+          pnpm --filter @panoptes/api exec vitest run src/webauthn-fuzz.test.ts
+          pnpm --filter @panoptes/capabilities exec vitest run src/fuzz.test.ts
+          pnpm --filter @panoptes/scanner exec vitest run src/parity/fuzz.test.ts

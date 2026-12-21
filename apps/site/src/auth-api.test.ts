@@ -135,10 +135,106 @@ describe('Local password and OIDC config client validators', () => {
         issuer: 'https://auth.example.com/application/o/panoptes/',
         client_id: 'panoptes-web',
         label: 'Authentik',
+        trust_mode: 'allowlist',
         allowed_domains: ['example.com', 'northwind.example'],
         allowed_emails: ['admin@example.com'],
+        allowed_groups: [],
         admin_groups: ['security-admins'],
         scopes: 'openid email profile groups',
+      },
+    });
+
+    // existing_accounts allows empty allowlists and groups.
+    const validExisting = validateOidcConfigDraft({
+      enabled: true,
+      issuer: 'https://auth.example.com/application/o/panoptes/',
+      clientId: 'panoptes-web',
+      clientSecret: '',
+      clearClientSecret: false,
+      vaultConfigured: false,
+      label: 'Authentik',
+      trustMode: 'existing_accounts',
+      allowedDomainsText: '',
+      allowedEmailsText: '',
+      allowedGroupsText: '',
+      adminGroupsText: '',
+      scopes: 'openid email profile',
+    });
+    expect(validExisting).toMatchObject({
+      ok: true,
+      payload: {
+        trust_mode: 'existing_accounts',
+        allowed_domains: [],
+        allowed_emails: [],
+        allowed_groups: [],
+      },
+    });
+
+    // idp_groups requires allowed_groups or admin_groups when enabled.
+    const missingIdpGroups = validateOidcConfigDraft({
+      enabled: true,
+      issuer: 'https://auth.example.com/application/o/panoptes/',
+      clientId: 'panoptes-web',
+      clientSecret: '',
+      clearClientSecret: false,
+      vaultConfigured: false,
+      label: 'Authentik',
+      trustMode: 'idp_groups',
+      allowedDomainsText: '',
+      allowedEmailsText: '',
+      allowedGroupsText: '',
+      adminGroupsText: '',
+      scopes: 'openid email profile groups',
+    });
+    expect(missingIdpGroups.ok).toBe(false);
+
+    const validIdpGroups = validateOidcConfigDraft({
+      enabled: true,
+      issuer: 'https://auth.example.com/application/o/panoptes/',
+      clientId: 'panoptes-web',
+      clientSecret: '',
+      clearClientSecret: false,
+      vaultConfigured: false,
+      label: 'Authentik',
+      trustMode: 'idp_groups',
+      allowedDomainsText: '',
+      allowedEmailsText: '',
+      allowedGroupsText: 'panoptes-users, panoptes-users',
+      adminGroupsText: 'panoptes-admins',
+      scopes: 'openid email profile groups',
+    });
+    expect(validIdpGroups).toMatchObject({
+      ok: true,
+      payload: {
+        trust_mode: 'idp_groups',
+        allowed_groups: ['panoptes-users'],
+        admin_groups: ['panoptes-admins'],
+      },
+    });
+
+    // issuer allows empty allowlists and groups.
+    const validIssuer = validateOidcConfigDraft({
+      enabled: true,
+      issuer: 'https://auth.example.com/application/o/panoptes/',
+      clientId: 'panoptes-web',
+      clientSecret: '',
+      clearClientSecret: false,
+      vaultConfigured: false,
+      label: 'Authentik',
+      trustMode: 'issuer',
+      allowedDomainsText: '',
+      allowedEmailsText: '',
+      allowedGroupsText: '',
+      adminGroupsText: '',
+      scopes: 'openid email profile',
+    });
+    expect(validIssuer).toMatchObject({
+      ok: true,
+      payload: {
+        trust_mode: 'issuer',
+        allowed_domains: [],
+        allowed_emails: [],
+        allowed_groups: [],
       },
     });
   });

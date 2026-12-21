@@ -1,6 +1,6 @@
 // Resolves the active configured LLM provider for worker cycles (models health check
-// and server-side case investigations) across all 5 providers:
-// OpenRouter, Anthropic, OpenAI, Google Gemini, and local/self-hosted Ollama.
+// and server-side case investigations) across all 6 providers:
+// OpenRouter, Anthropic, OpenAI, Google Gemini, local/self-hosted Ollama, and local/self-hosted llama.cpp.
 import {
   type ModelProvider,
   type ModelProviderName,
@@ -12,6 +12,7 @@ import {
   type CreateModelProviderOptions,
   type Environment,
   createModelProvider,
+  isValidProviderKey,
   openModelProviderSecret,
   readModelKeyEncryptionKey,
   readProviderKeyFile,
@@ -35,38 +36,51 @@ export async function resolveWorkerProviderSecret(
   if (fromFile !== null) return fromFile;
 
   const masterKey = await readModelKeyEncryptionKey(env);
-  if (masterKey === null) return null;
-  try {
-    const [row] = await db`
-      select provider, key_version, iv, ciphertext, auth_tag, key_masked, key_fingerprint,
-             updated_at, updated_by, endpoint_url, zdr_enforced, default_model, metadata
-      from model_provider_secrets
-      where provider = ${provider}`;
-    if (!row) return null;
-    const parsed = modelProviderSecretFromRow(row);
+  if (masterKey !== null) {
     try {
-      return openModelProviderSecret(
-        provider,
-        {
-          keyVersion: parsed.key_version,
-          iv: Buffer.from(parsed.iv),
-          ciphertext: Buffer.from(parsed.ciphertext),
-          authTag: Buffer.from(parsed.auth_tag),
-        },
-        masterKey
-      );
-    } catch {
-      return null;
+      const [row] = await db`
+        select provider, key_version, iv, ciphertext, auth_tag, key_masked, key_fingerprint,
+               updated_at, updated_by, endpoint_url, zdr_enforced, default_model, metadata
+        from model_provider_secrets
+        where provider = ${provider}`;
+      if (row) {
+        const parsed = modelProviderSecretFromRow(row);
+        try {
+          return openModelProviderSecret(
+            provider,
+            {
+              keyVersion: parsed.key_version,
+              iv: Buffer.from(parsed.iv),
+              ciphertext: Buffer.from(parsed.ciphertext),
+              authTag: Buffer.from(parsed.auth_tag),
+            },
+            masterKey
+          );
+        } catch {
+          return null;
+        }
+      }
+    } finally {
+      masterKey.fill(0);
     }
-  } finally {
-    masterKey.fill(0);
   }
+  if (
+    provider === 'llamacpp' &&
+    (env.PANOPTES_LLAMACPP_KEY_FILE === undefined || env.PANOPTES_LLAMACPP_KEY_FILE.trim() === '')
+  ) {
+    const rawEnvKey = env.PANOPTES_LLAMACPP_API_KEY?.trim();
+    if (rawEnvKey && isValidProviderKey('llamacpp', rawEnvKey)) return rawEnvKey;
+  }
+  return null;
 }
 
 export async function resolveActiveWorkerProvider(
   db: Sql,
   env: Environment,
-  options: Pick<CreateModelProviderOptions, 'fetch' | 'ollamaPolicy' | 'resolveHost'> = {}
+  options: Pick<
+    CreateModelProviderOptions,
+    'fetch' | 'ollamaPolicy' | 'llamaCppPolicy' | 'resolveHost'
+  > = {}
 ): Promise<ActiveWorkerProvider> {
   const [settingsRaw] = await db`select * from model_settings`;
   const settings = modelSettingsFromRow(settingsRaw);
@@ -88,6 +102,7 @@ export async function resolveActiveWorkerProvider(
     env,
     ...(options.fetch ? { fetch: options.fetch } : {}),
     ...(options.ollamaPolicy ? { ollamaPolicy: options.ollamaPolicy } : {}),
+    ...(options.llamaCppPolicy ? { llamaCppPolicy: options.llamaCppPolicy } : {}),
     ...(options.resolveHost ? { resolveHost: options.resolveHost } : {}),
     ...(endpointUrl !== null ? { endpointUrl } : {}),
     ...(defaultModel !== null ? { defaultModel } : {}),

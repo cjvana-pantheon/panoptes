@@ -8,7 +8,7 @@
 // active upstream access gateway mutually excludes DB-backed OIDC.
 import { createHash, hkdfSync, randomBytes } from 'node:crypto';
 import { isIP } from 'node:net';
-import { PanoptesError } from '@panoptes/core';
+import { OIDC_TRUST_MODES, type OidcTrustMode, PanoptesError } from '@panoptes/core';
 import type { Sql, TransactionSql } from '@panoptes/db';
 import {
   type Environment,
@@ -26,6 +26,7 @@ export const OIDC_CLIENT_SECRET_AAD = 'panoptes:oidc_client_secret:v1';
 
 const DEFAULT_LABEL = 'SSO';
 const DEFAULT_SCOPES = 'openid email profile';
+const DEFAULT_TRUST_MODE: OidcTrustMode = 'allowlist';
 const DOMAIN_PATTERN =
   /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 const SCOPE_TOKEN_PATTERN = /^[A-Za-z0-9._:/-]+$/;
@@ -54,6 +55,14 @@ function parseCommaList(raw: string | undefined): string[] {
     .split(',')
     .map((entry) => entry.trim())
     .filter((entry) => entry.length > 0);
+}
+
+function parseEnvTrustMode(raw: string | undefined): OidcTrustMode {
+  const trimmed = raw?.trim().toLowerCase();
+  if (trimmed && (OIDC_TRUST_MODES as readonly string[]).includes(trimmed)) {
+    return trimmed as OidcTrustMode;
+  }
+  return DEFAULT_TRUST_MODE;
 }
 
 function buildCallbackUrl(env: Environment): string {
@@ -175,13 +184,13 @@ function validateAllowedEmails(raw: readonly string[] | undefined): string[] {
   return result;
 }
 
-function validateAdminGroups(raw: readonly string[] | undefined): string[] {
+function validateGroupList(raw: readonly string[] | undefined, fieldName: string): string[] {
   const seen = new Set<string>();
   const result: string[] = [];
   for (const item of raw ?? []) {
     const group = item.trim();
     if (group.length < 1 || group.length > 128 || /[\r\n\0]/.test(group)) {
-      throw new PanoptesError('invalid_input', 'admin_groups contains an invalid group name.');
+      throw new PanoptesError('invalid_input', `${fieldName} contains an invalid group name.`);
     }
     if (!seen.has(group)) {
       seen.add(group);
@@ -189,9 +198,17 @@ function validateAdminGroups(raw: readonly string[] | undefined): string[] {
     }
   }
   if (result.length > 100) {
-    throw new PanoptesError('invalid_input', 'admin_groups exceeds the maximum of 100 entries.');
+    throw new PanoptesError('invalid_input', `${fieldName} exceeds the maximum of 100 entries.`);
   }
   return result;
+}
+
+function validateAllowedGroups(raw: readonly string[] | undefined): string[] {
+  return validateGroupList(raw, 'allowed_groups');
+}
+
+function validateAdminGroups(raw: readonly string[] | undefined): string[] {
+  return validateGroupList(raw, 'admin_groups');
 }
 
 function validateScopes(raw: string | undefined): string {
@@ -272,8 +289,10 @@ const oidcConfigOutputSchema = z.object({
   issuer: z.string(),
   client_id: z.string(),
   label: z.string(),
+  trust_mode: z.enum(OIDC_TRUST_MODES),
   allowed_domains: z.array(z.string()),
   allowed_emails: z.array(z.string()),
+  allowed_groups: z.array(z.string()),
   admin_groups: z.array(z.string()),
   scopes: z.string(),
   has_client_secret: z.boolean(),
@@ -289,8 +308,10 @@ interface StoredOidcConfigRow {
   issuer: string;
   client_id: string;
   label: string;
+  trust_mode: OidcTrustMode;
   allowed_domains: string[];
   allowed_emails: string[];
+  allowed_groups: string[];
   admin_groups: string[];
   scopes: string;
   updated_at: Date;
@@ -317,10 +338,12 @@ async function readOidcConfigSummary(db: Db, env: Environment): Promise<OidcConf
       issuer: env.PANOPTES_OIDC_ISSUER!.trim(),
       client_id: env.PANOPTES_OIDC_CLIENT_ID?.trim() ?? '',
       label: env.PANOPTES_OIDC_LABEL?.trim() || DEFAULT_LABEL,
+      trust_mode: parseEnvTrustMode(env.PANOPTES_OIDC_TRUST_MODE),
       allowed_domains: parseCommaList(env.PANOPTES_OIDC_ALLOWED_DOMAINS).map((d) =>
         d.toLowerCase()
       ),
       allowed_emails: parseCommaList(env.PANOPTES_OIDC_ALLOWED_EMAILS).map((e) => e.toLowerCase()),
+      allowed_groups: parseCommaList(env.PANOPTES_OIDC_ALLOWED_GROUPS),
       admin_groups: parseCommaList(env.PANOPTES_OIDC_ADMIN_GROUPS),
       scopes,
       has_client_secret: Boolean(env.PANOPTES_OIDC_CLIENT_SECRET_FILE?.trim()),
@@ -336,8 +359,10 @@ async function readOidcConfigSummary(db: Db, env: Environment): Promise<OidcConf
       s.issuer,
       s.client_id,
       s.label,
+      s.trust_mode,
       s.allowed_domains,
       s.allowed_emails,
+      s.allowed_groups,
       s.admin_groups,
       s.scopes,
       s.updated_at,
@@ -356,8 +381,10 @@ async function readOidcConfigSummary(db: Db, env: Environment): Promise<OidcConf
       issuer: '',
       client_id: '',
       label: DEFAULT_LABEL,
+      trust_mode: DEFAULT_TRUST_MODE,
       allowed_domains: [],
       allowed_emails: [],
+      allowed_groups: [],
       admin_groups: [],
       scopes: DEFAULT_SCOPES,
       has_client_secret: false,
@@ -376,8 +403,10 @@ async function readOidcConfigSummary(db: Db, env: Environment): Promise<OidcConf
     issuer: row.issuer,
     client_id: row.client_id,
     label: row.label,
+    trust_mode: row.trust_mode,
     allowed_domains: [...row.allowed_domains],
     allowed_emails: [...row.allowed_emails],
+    allowed_groups: [...row.allowed_groups],
     admin_groups: [...row.admin_groups],
     scopes: row.scopes,
     has_client_secret: row.secret_masked !== null,
@@ -396,8 +425,10 @@ export interface RuntimeOidcSettings {
   readonly hasClientSecret: boolean;
   readonly secretDecryptionFailed: boolean;
   readonly label: string;
+  readonly trustMode: OidcTrustMode;
   readonly allowedDomains: readonly string[];
   readonly allowedEmails: readonly string[];
+  readonly allowedGroups: readonly string[];
   readonly adminGroups: readonly string[];
   readonly scopes: string;
   readonly stateCookieKey: Buffer;
@@ -408,8 +439,10 @@ interface RuntimeOidcRow {
   issuer: string;
   client_id: string;
   label: string;
+  trust_mode: OidcTrustMode;
   allowed_domains: string[];
   allowed_emails: string[];
+  allowed_groups: string[];
   admin_groups: string[];
   scopes: string;
   state_cookie_key: string;
@@ -435,8 +468,10 @@ export async function loadRuntimeOidcSettings(
       s.issuer,
       s.client_id,
       s.label,
+      s.trust_mode,
       s.allowed_domains,
       s.allowed_emails,
+      s.allowed_groups,
       s.admin_groups,
       s.scopes,
       s.state_cookie_key,
@@ -467,8 +502,10 @@ export async function loadRuntimeOidcSettings(
         hasClientSecret,
         secretDecryptionFailed: true,
         label: row.label,
+        trustMode: row.trust_mode,
         allowedDomains: [...row.allowed_domains],
         allowedEmails: [...row.allowed_emails],
+        allowedGroups: [...row.allowed_groups],
         adminGroups: [...row.admin_groups],
         scopes: row.scopes,
         stateCookieKey,
@@ -514,8 +551,10 @@ export async function loadRuntimeOidcSettings(
         issuer: row.issuer,
         client_id: row.client_id,
         label: row.label,
+        trust_mode: row.trust_mode,
         allowed_domains: row.allowed_domains,
         allowed_emails: row.allowed_emails,
+        allowed_groups: row.allowed_groups,
         admin_groups: row.admin_groups,
         scopes: row.scopes,
         state_cookie_key: row.state_cookie_key,
@@ -535,8 +574,10 @@ export async function loadRuntimeOidcSettings(
     hasClientSecret,
     secretDecryptionFailed,
     label: row.label,
+    trustMode: row.trust_mode,
     allowedDomains: [...row.allowed_domains],
     allowedEmails: [...row.allowed_emails],
+    allowedGroups: [...row.allowed_groups],
     adminGroups: [...row.admin_groups],
     scopes: row.scopes,
     stateCookieKey,
@@ -547,10 +588,11 @@ export const oidcConfigGet = defineCapability({
   name: 'oidc.config_get',
   title: 'Get OIDC SSO configuration',
   description:
-    'Returns effective OpenID Connect SSO configuration, environment-lock status, upstream ' +
-    'gateway status, host secret-vault readiness, masked client secret preview, and callback URL. ' +
-    'Signed-in administrators only; never exposes plaintext secrets or state cookie keys and is ' +
-    'never exposed over MCP.',
+    'Returns effective OpenID Connect SSO configuration including trust mode, allowlists, ' +
+    'allowed/admin group mappings, environment-lock status, upstream gateway status, host ' +
+    'secret-vault readiness, masked client secret preview, and callback URL. Signed-in ' +
+    'administrators only; never exposes plaintext secrets or state cookie keys and is never ' +
+    'exposed over MCP.',
   scope: 'admin',
   write: false,
   repeatableRead: true,
@@ -568,9 +610,10 @@ export const oidcConfigSave = defineCapability({
   name: 'oidc.config_save',
   title: 'Save OIDC SSO configuration',
   description:
-    'Validates and saves live database-backed OpenID Connect SSO settings with optional ' +
-    'AES-256-GCM encrypted client secret storage under the host vault key file. Refuses when ' +
-    'OIDC is managed by environment variables or when an upstream access gateway is active. ' +
+    'Validates and saves live database-backed OpenID Connect SSO settings including trust mode ' +
+    '(allowlist, existing_accounts, idp_groups, or issuer), optional allowed/admin groups, and ' +
+    'optional AES-256-GCM encrypted client secret storage under the host vault key file. Refuses ' +
+    'when OIDC is managed by environment variables or when an upstream access gateway is active. ' +
     'Signed-in administrators only; never exposed over MCP.',
   scope: 'admin',
   write: true,
@@ -583,8 +626,10 @@ export const oidcConfigSave = defineCapability({
     client_secret: storedTextSchema(1, 2048).optional(),
     clear_client_secret: z.boolean().optional(),
     label: storedTextSchema(1, 48).optional(),
+    trust_mode: z.enum(OIDC_TRUST_MODES).optional(),
     allowed_domains: z.array(storedTextSchema(1, 253)).max(200).optional(),
     allowed_emails: z.array(storedTextSchema(3, 254)).max(500).optional(),
+    allowed_groups: z.array(storedTextSchema(1, 128)).max(100).optional(),
     admin_groups: z.array(storedTextSchema(1, 128)).max(100).optional(),
     scopes: storedTextSchema(1, 512).optional(),
   }),
@@ -612,15 +657,33 @@ export const oidcConfigSave = defineCapability({
     const issuer = validateOidcIssuerUrl(input.issuer);
     const clientId = validateClientId(input.client_id);
     const label = validateLabel(input.label);
+    const trustMode: OidcTrustMode = input.trust_mode ?? DEFAULT_TRUST_MODE;
     const allowedDomains = validateAllowedDomains(input.allowed_domains);
     const allowedEmails = validateAllowedEmails(input.allowed_emails);
+    const allowedGroups = validateAllowedGroups(input.allowed_groups);
     const adminGroups = validateAdminGroups(input.admin_groups);
     const scopes = validateScopes(input.scopes);
 
-    if (input.enabled && allowedDomains.length === 0 && allowedEmails.length === 0) {
+    if (
+      input.enabled &&
+      trustMode === 'allowlist' &&
+      allowedDomains.length === 0 &&
+      allowedEmails.length === 0
+    ) {
       throw new PanoptesError(
         'invalid_input',
-        'Configure at least one allowed domain or allowed email before enabling OIDC.'
+        'Configure at least one allowed domain or allowed email before enabling OIDC in allowlist mode.'
+      );
+    }
+    if (
+      input.enabled &&
+      trustMode === 'idp_groups' &&
+      allowedGroups.length === 0 &&
+      adminGroups.length === 0
+    ) {
+      throw new PanoptesError(
+        'invalid_input',
+        'Configure at least one allowed group or admin group before enabling OIDC in idp_groups mode.'
       );
     }
 
@@ -655,13 +718,13 @@ export const oidcConfigSave = defineCapability({
 
     await ctx.db`
       insert into oidc_settings (
-        singleton, enabled, issuer, client_id, label,
-        allowed_domains, allowed_emails, admin_groups, scopes,
+        singleton, enabled, issuer, client_id, label, trust_mode,
+        allowed_domains, allowed_emails, allowed_groups, admin_groups, scopes,
         state_cookie_key, updated_by_account_id, updated_at
       )
       values (
-        true, ${input.enabled}, ${issuer}, ${clientId}, ${label},
-        ${allowedDomains}, ${allowedEmails}, ${adminGroups}, ${scopes},
+        true, ${input.enabled}, ${issuer}, ${clientId}, ${label}, ${trustMode},
+        ${allowedDomains}, ${allowedEmails}, ${allowedGroups}, ${adminGroups}, ${scopes},
         ${stateCookieKey}, ${actorId}, ${now}
       )
       on conflict (singleton) do update set
@@ -669,8 +732,10 @@ export const oidcConfigSave = defineCapability({
         issuer = excluded.issuer,
         client_id = excluded.client_id,
         label = excluded.label,
+        trust_mode = excluded.trust_mode,
         allowed_domains = excluded.allowed_domains,
         allowed_emails = excluded.allowed_emails,
+        allowed_groups = excluded.allowed_groups,
         admin_groups = excluded.admin_groups,
         scopes = excluded.scopes,
         state_cookie_key = excluded.state_cookie_key,

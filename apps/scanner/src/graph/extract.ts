@@ -64,6 +64,7 @@ import {
   rowCommands,
 } from '../code/checks/migrations.js';
 import { judgeMark, markFor } from '../code/marks.js';
+import { isStaticAnalysisRulePath, isTestOrFixturePath } from '../code/classification.js';
 
 /** One inventory row, as the graph reads it. */
 export interface InventoryRow {
@@ -1179,8 +1180,7 @@ async function appHandles(
   let read = 0;
   for (const file of input.paths) {
     if (!file.startsWith(prefix) || !SOURCE.test(file) || file.includes('/node_modules/')) continue;
-    if (/(^|\/)(test|tests|__tests__|e2e|fixtures)\//.test(file) || /\.test\.|\.spec\./.test(file))
-      continue;
+    if (isTestOrFixturePath(file) || isStaticAnalysisRulePath(file)) continue;
     if (read >= APP_FILES_MAX || found.size === APP_HANDLES.length) break;
     read += 1;
     let cached = fileCache.get(file);

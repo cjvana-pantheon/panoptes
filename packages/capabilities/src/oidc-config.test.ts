@@ -131,8 +131,10 @@ describe('oidc-config RBAC, encryption at rest, validation, and precedence', () 
         issuer: '',
         client_id: '',
         label: 'SSO',
+        trust_mode: 'allowlist',
         allowed_domains: [],
         allowed_emails: [],
+        allowed_groups: [],
         admin_groups: [],
         scopes: 'openid email profile',
         has_client_secret: false,
@@ -203,8 +205,10 @@ describe('oidc-config RBAC, encryption at rest, validation, and precedence', () 
         issuer: 'https://id.northwind.example',
         client_id: 'panoptes-pkce',
         label: 'Northwind PKCE',
+        trust_mode: 'allowlist',
         allowed_domains: ['northwind.example'],
         allowed_emails: ['auditor@partner.example'],
+        allowed_groups: [],
         admin_groups: ['secops-admins'],
         scopes: 'openid email profile groups',
         has_client_secret: false,
@@ -436,8 +440,10 @@ describe('oidc-config RBAC, encryption at rest, validation, and precedence', () 
         issuer: 'https://env-idp.northwind.example',
         client_id: 'env-client',
         label: 'Env SSO',
+        trust_mode: 'allowlist',
         allowed_domains: ['northwind.example', 'acme.example'],
         allowed_emails: ['guest@partner.example'],
+        allowed_groups: [],
         admin_groups: ['platform-admins'],
         scopes: 'openid email profile groups',
         has_client_secret: true,
@@ -502,5 +508,145 @@ describe('oidc-config RBAC, encryption at rest, validation, and precedence', () 
           'conflict'
         );
       }
+    }));
+
+  it('supports all four trust_mode policies, allowed_groups validation, cache invalidation, and env exposure', () =>
+    withRuntimeTestDb(async (db) => {
+      const adminId = await insertAccount(db, { role: 'admin' });
+      const admin: Actor = { kind: 'account', id: adminId, scopes: ['admin', 'read'] };
+      const env = {
+        PANOPTES_PUBLIC_URL: 'https://desk.northwind.example',
+        [MODEL_KEY_ENCRYPTION_KEY_ENV]: masterKeyFile,
+      };
+
+      // 1. existing_accounts succeeds with empty allowlists and groups.
+      const existingSaved = (await invokeWith(
+        oidcConfigCapabilities,
+        { ...ctxFor(db, admin), env },
+        'oidc.config_save',
+        {
+          enabled: true,
+          issuer: 'https://id.northwind.example',
+          client_id: 'panoptes-web',
+          trust_mode: 'existing_accounts',
+          allowed_domains: [],
+          allowed_emails: [],
+        }
+      )) as OidcConfigSummary;
+      expect(existingSaved.trust_mode).toBe('existing_accounts');
+      expect(existingSaved.allowed_domains).toEqual([]);
+      expect(existingSaved.allowed_groups).toEqual([]);
+      const rtExisting = await loadRuntimeOidcSettings(db, env);
+      expect(rtExisting?.trustMode).toBe('existing_accounts');
+      expect(rtExisting?.allowedGroups).toEqual([]);
+
+      // 2. idp_groups rejects empty allowed_groups and admin_groups when enabled.
+      await expectCode(
+        invokeWith(oidcConfigCapabilities, { ...ctxFor(db, admin), env }, 'oidc.config_save', {
+          enabled: true,
+          issuer: 'https://id.northwind.example',
+          client_id: 'panoptes-web',
+          trust_mode: 'idp_groups',
+          allowed_groups: [],
+          admin_groups: [],
+        }),
+        'invalid_input'
+      );
+
+      // Invalid group name in allowed_groups is rejected.
+      await expectCode(
+        invokeWith(oidcConfigCapabilities, { ...ctxFor(db, admin), env }, 'oidc.config_save', {
+          enabled: true,
+          issuer: 'https://id.northwind.example',
+          client_id: 'panoptes-web',
+          trust_mode: 'idp_groups',
+          allowed_groups: ['bad\ngroup'],
+        }),
+        'invalid_input'
+      );
+
+      // idp_groups succeeds with allowed_groups (deduplicated) and updates runtime cacheKey.
+      const groupsSaved = (await invokeWith(
+        oidcConfigCapabilities,
+        { ...ctxFor(db, admin), env },
+        'oidc.config_save',
+        {
+          enabled: true,
+          issuer: 'https://id.northwind.example',
+          client_id: 'panoptes-web',
+          trust_mode: 'idp_groups',
+          allowed_groups: ['panoptes-users', 'panoptes-users', 'secops-analysts'],
+          admin_groups: ['panoptes-admins'],
+          scopes: 'openid email profile groups',
+        }
+      )) as OidcConfigSummary;
+      expect(groupsSaved.trust_mode).toBe('idp_groups');
+      expect(groupsSaved.allowed_groups).toEqual(['panoptes-users', 'secops-analysts']);
+      expect(groupsSaved.admin_groups).toEqual(['panoptes-admins']);
+      const rtGroups = await loadRuntimeOidcSettings(db, env);
+      expect(rtGroups?.trustMode).toBe('idp_groups');
+      expect(rtGroups?.allowedGroups).toEqual(['panoptes-users', 'secops-analysts']);
+      expect(rtGroups?.cacheKey).not.toBe(rtExisting?.cacheKey);
+
+      // idp_groups also accepts admin_groups alone (empty allowed_groups).
+      const adminOnlyGroups = (await invokeWith(
+        oidcConfigCapabilities,
+        { ...ctxFor(db, admin), env },
+        'oidc.config_save',
+        {
+          enabled: true,
+          issuer: 'https://id.northwind.example',
+          client_id: 'panoptes-web',
+          trust_mode: 'idp_groups',
+          allowed_groups: [],
+          admin_groups: ['panoptes-admins'],
+        }
+      )) as OidcConfigSummary;
+      expect(adminOnlyGroups.trust_mode).toBe('idp_groups');
+      expect(adminOnlyGroups.allowed_groups).toEqual([]);
+      expect(adminOnlyGroups.admin_groups).toEqual(['panoptes-admins']);
+
+      // 3. issuer succeeds with empty allowlists and empty groups.
+      const issuerSaved = (await invokeWith(
+        oidcConfigCapabilities,
+        { ...ctxFor(db, admin), env },
+        'oidc.config_save',
+        {
+          enabled: true,
+          issuer: 'https://id.northwind.example',
+          client_id: 'panoptes-web',
+          trust_mode: 'issuer',
+        }
+      )) as OidcConfigSummary;
+      expect(issuerSaved.trust_mode).toBe('issuer');
+      expect(issuerSaved.allowed_domains).toEqual([]);
+      expect(issuerSaved.allowed_groups).toEqual([]);
+      const rtIssuer = await loadRuntimeOidcSettings(db, env);
+      expect(rtIssuer?.trustMode).toBe('issuer');
+      expect(rtIssuer?.cacheKey).not.toBe(rtGroups?.cacheKey);
+
+      // 4. Env-managed config surfaces PANOPTES_OIDC_TRUST_MODE and PANOPTES_OIDC_ALLOWED_GROUPS.
+      const envGroupsConfig = (await invokeWith(
+        oidcConfigCapabilities,
+        {
+          ...ctxFor(db, admin),
+          env: {
+            PANOPTES_PUBLIC_URL: 'https://desk.northwind.example',
+            PANOPTES_OIDC_ISSUER: 'https://env-idp.northwind.example',
+            PANOPTES_OIDC_CLIENT_ID: 'env-client',
+            PANOPTES_OIDC_CLIENT_SECRET_FILE: '/run/secrets/oidc-client-secret',
+            PANOPTES_OIDC_TRUST_MODE: 'idp_groups',
+            PANOPTES_OIDC_ALLOWED_GROUPS: 'panoptes-users, auditors',
+            PANOPTES_OIDC_ADMIN_GROUPS: 'panoptes-admins',
+            PANOPTES_OIDC_SCOPES: 'openid email profile groups',
+          },
+        },
+        'oidc.config_get',
+        {}
+      )) as OidcConfigSummary;
+      expect(envGroupsConfig.source).toBe('env');
+      expect(envGroupsConfig.trust_mode).toBe('idp_groups');
+      expect(envGroupsConfig.allowed_groups).toEqual(['panoptes-users', 'auditors']);
+      expect(envGroupsConfig.admin_groups).toEqual(['panoptes-admins']);
     }));
 });

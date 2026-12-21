@@ -60,19 +60,27 @@ test('create two independent job grants, recover from failure and revoke a crede
   await expect(dialog.getByRole('alert')).toBeVisible();
   await submit.click();
   await expect(button('Copy token')).toBeVisible();
+  await expect(page.getByTestId('token-value')).toHaveText('panoptes_...****');
+  await expect(page.getByTestId('token-value')).toHaveAttribute('aria-live', 'off');
+  await expect(button('Show token')).toHaveAttribute('aria-pressed', 'false');
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: desk.origin });
   await button('Copy token').click();
-  await expect(page.getByText('Copied to the clipboard.')).toBeVisible();
+  await expect(page.getByText('Token copied to clipboard')).toBeVisible();
+  await button('Show token').click();
+  await expect(button('Hide token')).toHaveAttribute('aria-pressed', 'true');
   expect(
     await page.evaluate(async () => {
       const stored = await navigator.clipboard.readText();
       await navigator.clipboard.writeText('');
       return (
         stored.length > 0 &&
+        stored !== 'panoptes_...****' &&
         stored === document.querySelector('[data-testid="token-value"]')?.textContent
       );
     })
   ).toBe(true);
+  await button('Hide token').click();
+  await expect(page.getByTestId('token-value')).toHaveText('panoptes_...****');
   await button('Done').click();
   await expect(page.getByTestId('token-value')).toHaveCount(0);
   await expect(page.getByRole('cell', { name: /Import reports/ })).toContainText(
@@ -215,7 +223,7 @@ test('connect application logs to one service, review the stream and revoke the 
   await submit.click();
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: desk.origin });
   await button('Copy token').click();
-  await expect(page.getByText('Copied to the clipboard.')).toBeVisible();
+  await expect(page.getByText('Token copied to clipboard')).toBeVisible();
   const secret = await page.evaluate(async () => {
     const copied = await navigator.clipboard.readText();
     await navigator.clipboard.writeText('');

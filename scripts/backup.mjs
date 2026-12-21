@@ -92,9 +92,12 @@ export const tables = [
   'sharing_events',
   'saved_event_views',
   'control_changes',
+  'control_drills',
   'repos',
   'inventory_items',
   'scan_jobs',
+  'scan_engine_runs',
+  'repo_retirement_runs',
   'intel_items',
   'intel_signals',
   'eol_cycles',
@@ -145,6 +148,7 @@ export const tables = [
   'mitre_coverage_snapshots',
   'alert_sinks',
   'alert_sink_deliveries',
+  'vex_statements',
 ];
 export const sequences = [
   'audit_log',

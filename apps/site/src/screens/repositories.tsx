@@ -2,6 +2,7 @@
 // Manage watched git repositories, inspect per-branch sync coverage, review discovered GitHub
 // repositories, and launch or inspect scanner jobs.
 import {
+  Archive,
   ArrowClockwise,
   DownloadSimple,
   Eye,
@@ -48,6 +49,7 @@ import {
 import {
   PARITY_V2_CAPABILITIES,
   type SbomSnapshotSummary,
+  type ScannerEngineRecentFailure,
   type ScannerEngineStatusItem,
   isCapabilityNotWired,
   launchedScanJobsSchema,
@@ -55,6 +57,7 @@ import {
   sbomSnapshotsListSchema,
   scannerEnginesStatusSchema,
 } from './parity-v2-api.js';
+import { RepoRetirementDialog, buildRetireAnnouncement } from './repositories-retirement.js';
 import './parity.css';
 import './parity-v2.css';
 
@@ -221,19 +224,46 @@ export const SCANNER_ENGINE_CATALOG: readonly ScannerEngineCatalogEntry[] = [
 /** Backward-compatible alias for the expanded 14-engine scanner catalog (9 external binaries + 5 native analyzers). */
 export const TEN_SCANNER_ENGINES: readonly ScannerEngineCatalogEntry[] = SCANNER_ENGINE_CATALOG;
 
-/** Merges server-reported scanner statuses with the canonical 14-engine catalog, never showing disabled engines as pass. */
-export function mergeScannerEngines(
-  reported: readonly ScannerEngineStatusItem[] | null | undefined
-): (ScannerEngineCatalogEntry & {
+export type EngineHealthStatus = 'ok' | 'partial' | 'failing' | 'not_run';
+
+export type MergedScannerEngine = ScannerEngineCatalogEntry & {
   enabled: boolean;
-  status: 'pass' | 'warn' | 'fail' | 'not_run';
+  status: EngineHealthStatus;
   lastRunAt: string | null;
-})[] {
+  lastSuccessAt: string | null;
+  lastFailureAt: string | null;
+  lastFailureReason: string | null;
+  partialCoverage: boolean;
+  lastJobState: string | null;
+  recentFailures: readonly ScannerEngineRecentFailure[];
+};
+
+type EngineStatusInput = Pick<ScannerEngineStatusItem, 'engine' | 'enabled' | 'last_run_at'> &
+  Partial<
+    Omit<ScannerEngineStatusItem, 'engine' | 'enabled' | 'last_run_at' | 'status'> & {
+      status: EngineHealthStatus | 'pass' | 'warn' | 'fail';
+    }
+  >;
+
+function normalizeEngineStatus(
+  raw: EngineHealthStatus | 'pass' | 'warn' | 'fail' | undefined
+): EngineHealthStatus {
+  if (raw === 'ok' || raw === 'pass') return 'ok';
+  if (raw === 'partial' || raw === 'warn') return 'partial';
+  if (raw === 'failing' || raw === 'fail') return 'failing';
+  return 'not_run';
+}
+
+/** Merges server-reported scanner statuses with the canonical 14-engine catalog, never showing disabled or degraded engines as ok. */
+export function mergeScannerEngines(
+  reported: readonly EngineStatusInput[] | null | undefined
+): MergedScannerEngine[] {
   const byKey = new Map((reported ?? []).map((item) => [item.engine, item]));
   return SCANNER_ENGINE_CATALOG.map((spec) => {
     const live = byKey.get(spec.engine);
     const enabled = live?.enabled ?? false;
-    const status = !enabled ? 'not_run' : (live?.status ?? 'not_run');
+    const rawStatus = normalizeEngineStatus(live?.status);
+    const status: EngineHealthStatus = !enabled ? 'not_run' : rawStatus;
     return {
       ...spec,
       version: live?.version ?? spec.version,
@@ -241,15 +271,122 @@ export function mergeScannerEngines(
       enabled,
       status,
       lastRunAt: live?.last_run_at ?? null,
+      lastSuccessAt: live?.last_success_at ?? null,
+      lastFailureAt: live?.last_failure_at ?? null,
+      lastFailureReason: live?.last_failure_reason ?? null,
+      partialCoverage:
+        status === 'partial' || status === 'failing' || Boolean(live?.partial_coverage && enabled),
+      lastJobState: live?.last_job_state ?? null,
+      recentFailures: live?.recent_failures ?? [],
     };
   });
 }
 
-function engineTone(status: 'pass' | 'warn' | 'fail' | 'not_run'): Tone {
-  if (status === 'pass') return 'go';
-  if (status === 'warn') return 'warn';
-  if (status === 'fail') return 'stop';
+export function engineTone(status: EngineHealthStatus): Tone {
+  if (status === 'ok') return 'go';
+  if (status === 'partial') return 'warn';
+  if (status === 'failing') return 'stop';
   return 'neutral';
+}
+
+export function engineStatusLabel(status: EngineHealthStatus): string {
+  if (status === 'ok') return 'OK';
+  if (status === 'partial') return 'Partial';
+  if (status === 'failing') return 'Failing';
+  return 'Not run';
+}
+
+function engineStateBadge(eng: MergedScannerEngine): { tone: Tone; text: string } {
+  if (eng.status === 'failing') return { tone: 'stop', text: 'Degraded' };
+  if (eng.status === 'partial') return { tone: 'warn', text: 'Partial coverage' };
+  if (eng.status === 'ok') return { tone: 'go', text: 'Active' };
+  return { tone: 'neutral', text: eng.enabled ? 'Enabled' : 'Disabled' };
+}
+
+function formatFailureTarget(failure: ScannerEngineRecentFailure): string {
+  if (failure.repo_name && failure.branch) return `${failure.repo_name}@${failure.branch}`;
+  if (failure.repo_name) return failure.repo_name;
+  if (failure.branch) return failure.branch;
+  return 'scan target';
+}
+
+export function ScannerEngineCard({ eng }: { eng: MergedScannerEngine }): ReactNode {
+  const stateBadge = engineStateBadge(eng);
+  const showFailureContext =
+    (eng.status === 'failing' || eng.status === 'partial') &&
+    (eng.lastFailureReason !== null || eng.recentFailures.length > 0);
+  return (
+    <article className="v2-card">
+      <div className="v2-card-head">
+        <h3 className="v2-card-title">
+          {eng.label}{' '}
+          <span className="font-mono text-xs font-normal text-muted">v{eng.version}</span>
+        </h3>
+        <StatusPill tone={engineTone(eng.status)} dot>
+          {engineStatusLabel(eng.status)}
+        </StatusPill>
+      </div>
+      <p className="v2-card-body">{eng.role}</p>
+      <div className="flex flex-wrap items-center gap-2">
+        <StatusPill tone={eng.category === 'native_analyzer' ? 'signal' : 'neutral'}>
+          {eng.category === 'native_analyzer' ? 'Native analyzer' : 'External binary'}
+        </StatusPill>
+        <StatusPill tone={stateBadge.tone}>{stateBadge.text}</StatusPill>
+        <StatusPill>{eng.license}</StatusPill>
+      </div>
+      {showFailureContext ? (
+        <div
+          className="v2-callout ph-no-capture"
+          data-tone={eng.status === 'failing' ? 'stop' : 'warn'}
+          role="status"
+        >
+          <div className="flex flex-col gap-1 min-w-0">
+            {eng.lastFailureReason ? (
+              <div className="font-mono text-xs text-ink [overflow-wrap:anywhere]">
+                {eng.status === 'failing' ? 'Failure reason: ' : 'Coverage notice: '}
+                {eng.lastFailureReason}
+              </div>
+            ) : null}
+            {eng.recentFailures.slice(0, 3).map((failure, idx) => (
+              <div
+                key={`${failure.repo_name ?? 'target'}:${failure.branch ?? ''}:${failure.finished_at}:${idx}`}
+                className="font-mono text-xs text-muted [overflow-wrap:anywhere]"
+              >
+                {formatFailureTarget(failure)} &middot; {failure.reason} (
+                {formatTime(failure.finished_at)})
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
+      <p className="font-mono text-xs text-muted">{eng.cliFlag ?? eng.envFlag}</p>
+      {eng.optInNote ? <p className="text-xs text-muted">{eng.optInNote}</p> : null}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-col gap-0.5">
+          <p className="font-mono text-xs text-muted">
+            {eng.lastRunAt ? `Last run ${formatTime(eng.lastRunAt)}` : 'No completed run yet'}
+          </p>
+          {eng.lastSuccessAt && eng.status !== 'ok' ? (
+            <p className="font-mono text-xs text-muted">
+              Last good run {formatTime(eng.lastSuccessAt)}
+            </p>
+          ) : eng.status === 'failing' || eng.status === 'partial' ? (
+            <p className="font-mono text-xs text-muted">Last good run: none recorded</p>
+          ) : null}
+          {eng.lastFailureAt && eng.status === 'failing' ? (
+            <p className="font-mono text-xs text-muted">
+              Last failure {formatTime(eng.lastFailureAt)}
+            </p>
+          ) : null}
+        </div>
+        {eng.screenHref && eng.screenLabel ? (
+          <Link to={eng.screenHref} className="text-xs font-medium text-accent">
+            {eng.screenLabel}
+          </Link>
+        ) : null}
+      </div>
+    </article>
+  );
 }
 
 function sbomFormatLabel(format: SbomSnapshotSummary['format']): string {
@@ -334,6 +471,29 @@ function isValidRepoUrl(raw: string): boolean {
   }
 }
 
+export const lastGoodEngineRunSchema = z.object({
+  finished_at: z.string(),
+  job_id: z.string().nullable().optional().default(null),
+  commit: z.string().nullable().optional().default(null),
+});
+export type LastGoodEngineRunView = z.output<typeof lastGoodEngineRunSchema>;
+
+export const branchEngineHealthSchema = z.object({
+  last_scan_at: z.string().nullable(),
+  coverage_status: z.enum(['complete', 'degraded', 'failed', 'not_run']).optional(),
+  partial_coverage: z.boolean(),
+  failed_engines: z.array(z.string()),
+  partial_engines: z.array(z.string()),
+  engine_failure_reasons: z.record(z.string(), z.string()).optional().default({}),
+  last_good_engine_runs: z.record(z.string(), lastGoodEngineRunSchema).optional().default({}),
+});
+export type BranchEngineHealthView = z.output<typeof branchEngineHealthSchema>;
+
+export const repoBranchCoverageSchema = branchEngineHealthSchema.extend({
+  branch: z.string(),
+});
+export type RepoBranchCoverageView = z.output<typeof repoBranchCoverageSchema>;
+
 export const repoSchema = z.object({
   id: z.guid(),
   name: z.string(),
@@ -342,6 +502,7 @@ export const repoSchema = z.object({
   enabled: z.boolean(),
   sync_state: outside,
   scan_state: outside,
+  branch_coverage: z.array(repoBranchCoverageSchema).optional(),
   created_at: z.string(),
   updated_at: z.string(),
 });
@@ -354,8 +515,11 @@ const repoStatusSchema = z.object({
       branches: z.array(
         z.object({
           branch: z.string(),
+          coverage_status: z.enum(['complete', 'degraded', 'failed', 'not_run']).optional(),
+          last_good_engine_runs: z.record(z.string(), lastGoodEngineRunSchema).optional(),
           sync: z.record(z.string(), z.unknown()).nullable().optional(),
           coverage: z.record(z.string(), z.unknown()).nullable().optional(),
+          engine_health: branchEngineHealthSchema.optional(),
         })
       ),
     })
@@ -390,10 +554,21 @@ const discoveredSchema = z.object({
   ),
 });
 
-const scanJobSchema = z.object({
+const scanEngineRunSchema = z.object({
+  engine: z.string(),
+  outcome: z.enum(['ok', 'partial', 'failed', 'not_run']),
+  findings_count: z.int().min(0),
+  partial_coverage: z.boolean(),
+  failure_reason: z.string().nullable(),
+  started_at: z.string(),
+  finished_at: z.string(),
+});
+
+export const scanJobSchema = z.object({
   id: z.guid(),
   kind: z.string(),
   state: z.string(),
+  coverage_status: z.enum(['complete', 'degraded', 'failed', 'not_run']).optional(),
   repo: z.string().nullable(),
   branch: z.string().nullable(),
   domain: z.string().nullable(),
@@ -402,11 +577,84 @@ const scanJobSchema = z.object({
   started_at: z.string().nullable(),
   finished_at: z.string().nullable(),
   counts: z.record(z.string(), z.unknown()),
+  partial_coverage: z.boolean().optional().default(false),
+  failed_engines: z.array(z.string()).optional().default([]),
+  engine_failure_reasons: z.record(z.string(), z.string()).optional().default({}),
+  last_good_engine_runs: z.record(z.string(), lastGoodEngineRunSchema).optional().default({}),
   error: outside.nullable(),
 });
+export type ScanJobView = z.output<typeof scanJobSchema>;
+
+export function isScanJobDegraded(
+  job: Pick<ScanJobView, 'state' | 'coverage_status' | 'partial_coverage' | 'failed_engines'>
+): boolean {
+  if (job.coverage_status === 'degraded') return true;
+  return job.state === 'done' && (job.partial_coverage || job.failed_engines.length > 0);
+}
+
+export function ScanJobStatusBadge({
+  job,
+}: {
+  job: Pick<ScanJobView, 'state' | 'coverage_status' | 'partial_coverage' | 'failed_engines'>;
+}): ReactNode {
+  if (isScanJobDegraded(job)) {
+    return (
+      <StatusPill tone={job.failed_engines.length > 0 ? 'stop' : 'warn'} dot>
+        Degraded coverage
+      </StatusPill>
+    );
+  }
+  if (job.state === 'done' && job.coverage_status === 'not_run') {
+    return (
+      <StatusPill tone="neutral" dot>
+        Not run
+      </StatusPill>
+    );
+  }
+  return <Mark value={job.state} />;
+}
+
+export function formatLastGoodEngineRun(run: LastGoodEngineRunView | undefined): string {
+  if (!run) return 'Last good run: none';
+  const sha = run.commit ? ` (${run.commit.slice(0, 7)})` : '';
+  return `Last good run ${formatTime(run.finished_at)}${sha}`;
+}
+
+export function ScanDegradedEngineList({
+  failedEngines,
+  partialEngines = [],
+  failureReasons,
+  lastGoodEngineRuns,
+  prefix,
+}: {
+  failedEngines: readonly string[];
+  partialEngines?: readonly string[];
+  failureReasons: Readonly<Record<string, string>>;
+  lastGoodEngineRuns: Readonly<Record<string, LastGoodEngineRunView>>;
+  prefix?: string;
+}): ReactNode {
+  const affected = [...new Set([...failedEngines, ...partialEngines])].sort();
+  if (affected.length === 0) return null;
+  return (
+    <div className="flex flex-col gap-0.5 font-mono text-xs text-muted [overflow-wrap:anywhere]">
+      {affected.map((engine) => {
+        const reason = failureReasons[engine];
+        const lastGood = lastGoodEngineRuns[engine];
+        return (
+          <span key={engine}>
+            {prefix ? `${prefix}: ` : ''}
+            {engine}
+            {reason ? ` (${reason})` : ''} &middot; {formatLastGoodEngineRun(lastGood)}
+          </span>
+        );
+      })}
+    </div>
+  );
+}
 
 const scanDetailSchema = scanJobSchema.extend({
   result: outside.nullable(),
+  engine_runs: z.array(scanEngineRunSchema).optional().default([]),
 });
 
 const launchResultSchema = z.object({
@@ -432,6 +680,10 @@ export function RepositoriesScreen(): ReactNode {
   const [repoUrl, setRepoUrl] = useState('');
   const [repoBranches, setRepoBranches] = useState('main');
   const [removeTarget, setRemoveTarget] = useState<string | null>(null);
+  const [retireDialog, setRetireDialog] = useState<{ open: boolean; repo: string }>({
+    open: false,
+    repo: '',
+  });
 
   // Launch scan form state
   const [launchRepo, setLaunchRepo] = useState('');
@@ -517,6 +769,17 @@ export function RepositoriesScreen(): ReactNode {
 
   const mergedEngines = mergeScannerEngines(enginesLoad.data?.engines);
   const enabledEnginesCount = mergedEngines.filter((e) => e.enabled).length;
+  const failingEnginesCount = mergedEngines.filter((e) => e.status === 'failing').length;
+  const partialEnginesCount = mergedEngines.filter((e) => e.status === 'partial').length;
+  const healthyEnginesCount = mergedEngines.filter((e) => e.status === 'ok').length;
+  const enginesHeadlineTone: Tone =
+    failingEnginesCount > 0
+      ? 'stop'
+      : partialEnginesCount > 0
+        ? 'warn'
+        : healthyEnginesCount > 0
+          ? 'go'
+          : 'neutral';
   const sboms = sbomsLoad.data?.items ?? [];
   const sbomsNotWired = isCapabilityNotWired(sbomsLoad.error);
   const enginesNotWired = isCapabilityNotWired(enginesLoad.error);
@@ -668,7 +931,7 @@ export function RepositoriesScreen(): ReactNode {
             value: enginesNotWired
               ? `0 / ${TEN_SCANNER_ENGINES.length}`
               : `${enabledEnginesCount} / ${TEN_SCANNER_ENGINES.length}`,
-            tone: enabledEnginesCount > 0 ? 'go' : 'neutral',
+            tone: enginesNotWired ? 'neutral' : enginesHeadlineTone,
           },
           { term: 'Discovered', value: discovered.data?.items.length ?? '-' },
         ]}
@@ -704,6 +967,22 @@ export function RepositoriesScreen(): ReactNode {
 
       {view === 'repos' ? (
         <section className="parity-panel" aria-label="Watched repositories">
+          {isAdmin ? (
+            <div className="parity-panel-head">
+              <div>
+                <h2>Watched repositories</h2>
+                <p className="text-xs text-muted">
+                  Removing a watch stops scanning and clears cached inventory only. Retiring
+                  findings is a separate two-step action that also works for already-unwatched
+                  repositories.
+                </p>
+              </div>
+              <Button onClick={() => setRetireDialog({ open: true, repo: '' })}>
+                <Archive size={15} aria-hidden="true" />
+                Retire unwatched repository
+              </Button>
+            </div>
+          ) : null}
           <TableFrame label="Watched repositories">
             <thead>
               <tr>
@@ -761,9 +1040,73 @@ export function RepositoriesScreen(): ReactNode {
                       ) : null}
                     </DataCell>
                     <DataCell label="State" className={TD}>
-                      <StatusPill tone={repo.enabled ? 'go' : 'neutral'} dot>
-                        {repo.enabled ? 'Active' : 'Paused'}
-                      </StatusPill>
+                      {(() => {
+                        const branchSummaries: RepoBranchCoverageView[] =
+                          st && st.branches.length > 0
+                            ? st.branches.map((b) => ({
+                                branch: b.branch,
+                                last_scan_at: b.engine_health?.last_scan_at ?? null,
+                                coverage_status:
+                                  b.coverage_status ??
+                                  b.engine_health?.coverage_status ??
+                                  (b.engine_health?.partial_coverage ||
+                                  (b.engine_health?.failed_engines.length ?? 0) > 0
+                                    ? 'degraded'
+                                    : b.engine_health?.last_scan_at
+                                      ? 'complete'
+                                      : 'not_run'),
+                                partial_coverage: b.engine_health?.partial_coverage ?? false,
+                                failed_engines: b.engine_health?.failed_engines ?? [],
+                                partial_engines: b.engine_health?.partial_engines ?? [],
+                                engine_failure_reasons:
+                                  b.engine_health?.engine_failure_reasons ?? {},
+                                last_good_engine_runs:
+                                  b.last_good_engine_runs ??
+                                  b.engine_health?.last_good_engine_runs ??
+                                  {},
+                              }))
+                            : (repo.branch_coverage ?? []);
+                        const degradedBranches = branchSummaries.filter(
+                          (b) =>
+                            b.coverage_status === 'degraded' ||
+                            b.partial_coverage ||
+                            b.failed_engines.length > 0 ||
+                            b.partial_engines.length > 0
+                        );
+                        const hasFailed = degradedBranches.some((b) => b.failed_engines.length > 0);
+                        const allComplete =
+                          branchSummaries.length > 0 &&
+                          degradedBranches.length === 0 &&
+                          branchSummaries.every((b) => b.coverage_status === 'complete');
+                        return (
+                          <div className="flex flex-col items-start gap-1">
+                            <StatusPill tone={repo.enabled ? 'go' : 'neutral'} dot>
+                              {repo.enabled ? 'Active' : 'Paused'}
+                            </StatusPill>
+                            {degradedBranches.length > 0 ? (
+                              <>
+                                <StatusPill tone={hasFailed ? 'stop' : 'warn'} dot>
+                                  Degraded coverage
+                                </StatusPill>
+                                {degradedBranches.map((b) => (
+                                  <ScanDegradedEngineList
+                                    key={b.branch}
+                                    prefix={b.branch}
+                                    failedEngines={b.failed_engines}
+                                    partialEngines={b.partial_engines}
+                                    failureReasons={b.engine_failure_reasons}
+                                    lastGoodEngineRuns={b.last_good_engine_runs}
+                                  />
+                                ))}
+                              </>
+                            ) : allComplete ? (
+                              <StatusPill tone="go" dot>
+                                Complete coverage
+                              </StatusPill>
+                            ) : null}
+                          </div>
+                        );
+                      })()}
                     </DataCell>
                     <DataCell label="Updated" className={TD + ' whitespace-nowrap text-xs'}>
                       {formatTime(repo.updated_at)}
@@ -786,6 +1129,13 @@ export function RepositoriesScreen(): ReactNode {
                                 Resume
                               </>
                             )}
+                          </Button>
+                          <Button
+                            onClick={() => setRetireDialog({ open: true, repo: repo.name })}
+                            aria-label={'Retire findings for ' + repo.name}
+                          >
+                            <Archive size={14} aria-hidden="true" />
+                            Retire findings
                           </Button>
                           <Button
                             variant="danger"
@@ -945,7 +1295,19 @@ export function RepositoriesScreen(): ReactNode {
                         {job.branch ? '@' + job.branch : ''}
                       </DataCell>
                       <DataCell label="State" className={TD}>
-                        <Mark value={job.state} />
+                        {isScanJobDegraded(job) ? (
+                          <div className="flex flex-col items-start gap-1">
+                            <ScanJobStatusBadge job={job} />
+                            <ScanDegradedEngineList
+                              failedEngines={job.failed_engines}
+                              partialEngines={Object.keys(job.engine_failure_reasons)}
+                              failureReasons={job.engine_failure_reasons}
+                              lastGoodEngineRuns={job.last_good_engine_runs}
+                            />
+                          </div>
+                        ) : (
+                          <ScanJobStatusBadge job={job} />
+                        )}
                       </DataCell>
                       <DataCell label="Created" className={TD + ' whitespace-nowrap text-xs'}>
                         {formatTime(job.created_at)}
@@ -987,13 +1349,72 @@ export function RepositoriesScreen(): ReactNode {
                 <div className="flex flex-col gap-3 text-sm ph-no-capture">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-mono text-xs">{scanDetail.data.kind}</span>
-                    <Mark value={scanDetail.data.state} />
+                    <ScanJobStatusBadge job={scanDetail.data} />
                     {scanDetail.data.started_at && scanDetail.data.finished_at ? (
                       <span className="font-mono text-xs text-muted">
                         {duration(scanDetail.data.started_at, scanDetail.data.finished_at)}
                       </span>
                     ) : null}
                   </div>
+                  {isScanJobDegraded(scanDetail.data) ? (
+                    <div
+                      className="v2-callout"
+                      data-tone={scanDetail.data.failed_engines.length > 0 ? 'stop' : 'warn'}
+                      role="status"
+                    >
+                      <div className="flex flex-col gap-1 min-w-0">
+                        <span>
+                          Degraded coverage
+                          {scanDetail.data.failed_engines.length > 0
+                            ? `: failed engines: ${scanDetail.data.failed_engines.join(', ')}`
+                            : ': one or more engines completed with partial coverage.'}
+                        </span>
+                        <ScanDegradedEngineList
+                          failedEngines={scanDetail.data.failed_engines}
+                          partialEngines={Object.keys(scanDetail.data.engine_failure_reasons)}
+                          failureReasons={scanDetail.data.engine_failure_reasons}
+                          lastGoodEngineRuns={scanDetail.data.last_good_engine_runs}
+                        />
+                      </div>
+                    </div>
+                  ) : null}
+                  {scanDetail.data.engine_runs.length > 0 ? (
+                    <div className="flex flex-col gap-1.5">
+                      <p className="tag-type text-muted">Engine outcomes</p>
+                      <div className="flex flex-col gap-1">
+                        {scanDetail.data.engine_runs.map((run) => {
+                          const mappedStatus: EngineHealthStatus =
+                            run.outcome === 'failed' ? 'failing' : run.outcome;
+                          const lastGood = scanDetail.data?.last_good_engine_runs[run.engine];
+                          return (
+                            <div
+                              key={`${run.engine}:${run.finished_at}`}
+                              className="flex flex-wrap items-center justify-between gap-2 text-xs"
+                            >
+                              <div className="flex items-center gap-2">
+                                <span className="font-mono text-ink">{run.engine}</span>
+                                <StatusPill tone={engineTone(mappedStatus)} dot>
+                                  {engineStatusLabel(mappedStatus)}
+                                </StatusPill>
+                              </div>
+                              <div className="flex flex-col items-end font-mono text-muted [overflow-wrap:anywhere]">
+                                <span>
+                                  {run.failure_reason
+                                    ? run.failure_reason
+                                    : run.outcome === 'not_run'
+                                      ? 'disabled'
+                                      : `${run.findings_count} ${run.findings_count === 1 ? 'finding' : 'findings'}`}
+                                </span>
+                                {run.outcome === 'failed' || run.outcome === 'partial' ? (
+                                  <span>{formatLastGoodEngineRun(lastGood)}</span>
+                                ) : null}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : null}
                   <div className="flex flex-wrap gap-2">
                     {countsShown(
                       Object.fromEntries(
@@ -1039,10 +1460,40 @@ export function RepositoriesScreen(): ReactNode {
                 . Unexecuted engines always display Not run.
               </p>
             </div>
-            <StatusPill tone={enabledEnginesCount > 0 ? 'go' : 'neutral'} dot>
-              {enabledEnginesCount} of {SCANNER_ENGINE_CATALOG.length} enabled
-            </StatusPill>
+            <div className="flex flex-wrap items-center gap-2">
+              {failingEnginesCount > 0 ? (
+                <StatusPill tone="stop" dot>
+                  {failingEnginesCount} failing
+                </StatusPill>
+              ) : null}
+              {partialEnginesCount > 0 ? (
+                <StatusPill tone="warn" dot>
+                  {partialEnginesCount} partial
+                </StatusPill>
+              ) : null}
+              <StatusPill tone={enginesNotWired ? 'neutral' : enginesHeadlineTone} dot>
+                {enabledEnginesCount} of {SCANNER_ENGINE_CATALOG.length} enabled
+              </StatusPill>
+            </div>
           </div>
+          {failingEnginesCount > 0 || partialEnginesCount > 0 ? (
+            <div
+              className="v2-callout"
+              data-tone={failingEnginesCount > 0 ? 'stop' : 'warn'}
+              role="status"
+            >
+              <span>
+                {failingEnginesCount > 0
+                  ? `${failingEnginesCount} scanner ${failingEnginesCount === 1 ? 'engine is' : 'engines are'} failing`
+                  : `${partialEnginesCount} scanner ${partialEnginesCount === 1 ? 'engine reported' : 'engines reported'} partial coverage`}
+                {failingEnginesCount > 0 && partialEnginesCount > 0
+                  ? ` and ${partialEnginesCount} reported partial coverage`
+                  : ''}
+                . Completed scan jobs with failed engines are marked Degraded coverage until every
+                enabled engine succeeds cleanly.
+              </span>
+            </div>
+          ) : null}
           {enginesNotWired ? (
             <div className="v2-callout" data-tone="warn" role="status">
               <span>
@@ -1054,41 +1505,7 @@ export function RepositoriesScreen(): ReactNode {
           ) : null}
           <div className="v2-card-grid">
             {mergedEngines.map((eng) => (
-              <article key={eng.engine} className="v2-card">
-                <div className="v2-card-head">
-                  <h3 className="v2-card-title">
-                    {eng.label}{' '}
-                    <span className="font-mono text-xs font-normal text-muted">v{eng.version}</span>
-                  </h3>
-                  <StatusPill tone={engineTone(eng.status)} dot>
-                    {eng.status === 'not_run' ? 'Not run' : label(eng.status)}
-                  </StatusPill>
-                </div>
-                <p className="v2-card-body">{eng.role}</p>
-                <div className="flex flex-wrap items-center gap-2">
-                  <StatusPill tone={eng.category === 'native_analyzer' ? 'signal' : 'neutral'}>
-                    {eng.category === 'native_analyzer' ? 'Native analyzer' : 'External binary'}
-                  </StatusPill>
-                  <StatusPill tone={eng.enabled ? 'go' : 'neutral'}>
-                    {eng.enabled ? 'Enabled' : 'Disabled'}
-                  </StatusPill>
-                  <StatusPill>{eng.license}</StatusPill>
-                </div>
-                <p className="font-mono text-xs text-muted">{eng.cliFlag ?? eng.envFlag}</p>
-                {eng.optInNote ? <p className="text-xs text-muted">{eng.optInNote}</p> : null}
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="font-mono text-xs text-muted">
-                    {eng.lastRunAt
-                      ? `Last run ${formatTime(eng.lastRunAt)}`
-                      : 'No completed run yet'}
-                  </p>
-                  {eng.screenHref && eng.screenLabel ? (
-                    <Link to={eng.screenHref} className="text-xs font-medium text-accent">
-                      {eng.screenLabel}
-                    </Link>
-                  ) : null}
-                </div>
-              </article>
+              <ScannerEngineCard key={eng.engine} eng={eng} />
             ))}
           </div>
         </section>
@@ -1461,8 +1878,9 @@ export function RepositoriesScreen(): ReactNode {
         onClose={closeRemoveDialog}
       >
         <p className="text-sm text-muted">
-          Stop watching <code className="ph-no-capture text-ink">{removeTarget}</code>? Its cached
-          inventory rows will be removed while existing findings stay on record.
+          Stop watching <code className="ph-no-capture text-ink">{removeTarget}</code>? Removing the
+          watch deletes cached inventory only while existing findings remain open on record. Use{' '}
+          <strong>Retire findings</strong> separately if this repository is decommissioned.
         </p>
         {removeAction.feedback}
         <div className="flex justify-end gap-2">
@@ -1481,6 +1899,17 @@ export function RepositoriesScreen(): ReactNode {
           </Button>
         </div>
       </Dialog>
+
+      <RepoRetirementDialog
+        open={retireDialog.open}
+        initialRepo={retireDialog.repo}
+        onClose={() => setRetireDialog({ open: false, repo: '' })}
+        onRetired={(result) => {
+          setRetireDialog({ open: false, repo: '' });
+          repos.reload();
+          action.announce(buildRetireAnnouncement(result));
+        }}
+      />
     </div>
   );
 }

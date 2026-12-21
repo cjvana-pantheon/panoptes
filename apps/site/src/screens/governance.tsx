@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { getInstallationIdentity } from '../brand-mark.js';
 import { formatTime, shortId } from '../format.js';
 import { useLoad } from '../load.js';
 import {
@@ -7,12 +8,14 @@ import {
   ErrorNotice,
   Field,
   INPUT,
+  Link,
   Pager,
   ScreenHeader,
   Text,
   useApp,
 } from '../ui.js';
 import {
+  buildGovernanceSetupChecklist,
   caption,
   quantity,
   classes,
@@ -27,6 +30,7 @@ import {
   type View,
 } from './governance-model.js';
 import { DecisionEditor, ScopeEditor } from './governance-review.js';
+import { copyTextSafely, StatusPill } from './parity-ui.js';
 
 const defaults: Filters = { kind: '', status: '', query: '' };
 const names = { grants: 'Access reviews', data: 'Data classes' };
@@ -76,6 +80,10 @@ function Download({
       if (id === request.current) setCount(null);
     }
   }
+  const exportEnabled = page.export_enabled && page.matching > 0;
+  const disabledReason = !exportEnabled
+    ? (page.export_disabled_reason ?? 'Export is disabled because no records match.')
+    : null;
   return (
     <div className="flex flex-wrap items-center gap-2">
       {state === 'error' ? (
@@ -89,13 +97,19 @@ function Download({
         </p>
       ) : null}
       <Button
-        disabled={!page.matching}
+        disabled={!exportEnabled}
         busy={count !== null}
         busyLabel={'Exporting ' + String(count) + ' / ' + String(page.matching)}
+        title={disabledReason ?? undefined}
         onClick={() => void download()}
       >
         Export JSON
       </Button>
+      {disabledReason ? (
+        <span className="max-w-xs text-xs text-muted" role="note">
+          {disabledReason}
+        </span>
+      ) : null}
       {count !== null ? (
         <Button
           onClick={() => {
@@ -119,9 +133,12 @@ function Summary({ page }: { page: Page }): ReactNode {
             <strong className="text-accent">{page.due} due</strong> /{' '}
             {quantity(page.removals, 'removal request')} / {quantity(page.total, 'active record')}
           </p>
-          <p className="text-muted">
-            {page.policy.selected} selected / Every {quantity(page.policy.review_days, 'day')}
-          </p>
+          <div className="flex flex-wrap items-center gap-2 text-muted">
+            {!page.configured ? <StatusPill tone="warn">Unconfigured</StatusPill> : null}
+            <span>
+              {page.policy.selected} selected / Every {quantity(page.policy.review_days, 'day')}
+            </span>
+          </div>
           {page.excluded > 0 ? (
             <p className="text-muted">
               {quantity(page.excluded, 'inactive or missing record')} omitted.
@@ -348,6 +365,133 @@ function Entry({ item, open }: { item: Item; open: () => void }): ReactNode {
   );
 }
 
+function UnconfiguredAccessCallout({
+  policy,
+  reason,
+  admin,
+  onConfigure,
+}: {
+  policy: Scope;
+  reason: string;
+  admin: boolean;
+  onConfigure: () => void;
+}): ReactNode {
+  const [copyStatus, setCopyStatus] = useState('');
+  const installation = getInstallationIdentity();
+  const checklist = buildGovernanceSetupChecklist(policy.review_days, installation.summary);
+
+  async function copyChecklist() {
+    const outcome = await copyTextSafely(checklist);
+    setCopyStatus(
+      outcome === 'unavailable'
+        ? 'Clipboard unavailable. Select and copy the setup checklist below.'
+        : 'Copied setup checklist to clipboard.'
+    );
+  }
+
+  return (
+    <section
+      role="status"
+      aria-label="Unconfigured access review state"
+      className="flex flex-col gap-3 rounded-[var(--radius-control)] border border-line border-l-[3px] border-l-[var(--status-warn)] bg-surface p-4 text-sm"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <StatusPill tone="warn">Unconfigured access review</StatusPill>
+          <span className="font-mono text-xs text-muted">
+            {policy.selected} selected / Every {quantity(policy.review_days, 'day')} / Export
+            disabled
+          </span>
+        </div>
+        {admin ? (
+          <Button variant="primary" onClick={onConfigure}>
+            Configure review scope &amp; export
+          </Button>
+        ) : (
+          <Button variant="secondary" onClick={() => void copyChecklist()}>
+            Copy setup checklist
+          </Button>
+        )}
+      </div>
+      <p className="text-sm text-ink">{reason}</p>
+      {admin ? (
+        <p className="text-xs text-muted">
+          Select internal user and API key records in scope to activate periodic attestations and
+          enable JSON export.
+        </p>
+      ) : (
+        <div className="flex flex-col gap-2">
+          <p className="text-xs text-muted">
+            Read-only accounts cannot modify review scope. Ask a Panoptes administrator to configure
+            the selected identities using this checklist:
+          </p>
+          {copyStatus ? (
+            <p role="status" className="text-xs text-success">
+              {copyStatus}
+            </p>
+          ) : null}
+          <pre className="ph-no-capture overflow-x-auto whitespace-pre-wrap rounded-[var(--radius-control)] border border-line bg-sunken p-3 font-mono text-xs text-ink">
+            {checklist}
+          </pre>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function GovernanceExplainer(): ReactNode {
+  return (
+    <section
+      aria-label="How governance reviews, framework scores, and exports relate"
+      className="flex flex-col gap-3 rounded-[var(--radius-control)] border border-line bg-surface p-4 text-sm"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-sm font-semibold text-ink">
+          How governance reviews, framework scores, and exports relate
+        </h2>
+        <Link
+          to="/controls"
+          className="text-xs font-medium text-accent underline-offset-2 hover:underline"
+        >
+          Open framework controls
+        </Link>
+      </div>
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+        <div className="rounded-[var(--radius-control)] border border-line bg-sunken p-3">
+          <h3 className="text-xs font-semibold uppercase tracking-wide text-ink">
+            1. Periodic control &amp; access reviews
+          </h3>
+          <p className="mt-1.5 text-xs text-muted">
+            Human periodic attestations on selected internal user and API key records (every N days)
+            plus manual data-class reviews here in <code>/governance</code>. Starts unconfigured at
+            0 selected until an administrator sets review scope.
+          </p>
+        </div>
+        <div className="rounded-[var(--radius-control)] border border-line bg-sunken p-3">
+          <h3 className="text-xs font-semibold uppercase tracking-wide text-ink">
+            2. Automated framework coverage scores
+          </h3>
+          <p className="mt-1.5 text-xs text-muted">
+            Continuous technical posture calculated on <code>/controls</code> from active findings,
+            policy checks, PQC/SBOM evidence, and recovery drills. These automated scores are
+            operational indicators and do not replace human access-review attestations.
+          </p>
+        </div>
+        <div className="rounded-[var(--radius-control)] border border-line bg-sunken p-3">
+          <h3 className="text-xs font-semibold uppercase tracking-wide text-ink">
+            3. Export scope (included vs excluded)
+          </h3>
+          <p className="mt-1.5 text-xs text-muted">
+            Governance JSON exports include only currently active, matching records within the
+            configured scope and snapshot hash. Unselected identities, inactive or revoked accounts,
+            and table row values are excluded, and export stays disabled when 0 records match.
+          </p>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 function Ledger({ view }: { view: View }): ReactNode {
   const { api, account, analytics } = useApp();
   const [filters, setFilters] = useState(defaults);
@@ -404,10 +548,47 @@ function Ledger({ view }: { view: View }): ReactNode {
           {page ? <Download view={view} filters={filters} page={page} /> : null}
         </div>
       </div>
+      {page && 'policy' in page && page.empty_scope_warning ? (
+        <aside
+          role="status"
+          aria-label="Empty access-review scope warning"
+          className="flex flex-wrap items-start justify-between gap-3 rounded-[var(--radius-control)] border border-line bg-surface px-4 py-3 text-sm"
+        >
+          <div className="min-w-0 flex-1 space-y-1">
+            <p className="font-semibold text-accent">
+              Access-review scope warning: 0 active in-scope subjects
+            </p>
+            {(page.scope_warnings.length > 0
+              ? page.scope_warnings
+              : [
+                  'Access-review scope currently matches 0 active identities. SOC 2 access-review controls (CC6.1, CC6.2, CC6.3) cannot be treated as passing until active subjects are configured.',
+                ]
+            ).map((warning) => (
+              <p key={warning} className="text-xs leading-5 text-muted">
+                {warning}
+              </p>
+            ))}
+          </div>
+          {account.role === 'admin' ? (
+            <Button onClick={() => setEditor(page.policy)}>Edit scope</Button>
+          ) : null}
+        </aside>
+      ) : null}
       {notice ? (
         <p role="status" className="text-sm font-medium text-success">
           {notice}
         </p>
+      ) : null}
+      {access && page && 'policy' in page && !page.configured ? (
+        <UnconfiguredAccessCallout
+          policy={page.policy}
+          reason={
+            page.unconfigured_reason ??
+            'No user or API key identities are selected for periodic access review.'
+          }
+          admin={account.role === 'admin'}
+          onConfigure={() => setEditor(page.policy)}
+        />
       ) : null}
       <Search
         view={view}
@@ -496,6 +677,7 @@ export function GovernanceScreen(): ReactNode {
         ))}
       </ScreenHeader>
       <Ledger view={view} key={view} />
+      <GovernanceExplainer />
     </div>
   );
 }

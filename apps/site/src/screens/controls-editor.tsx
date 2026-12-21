@@ -1,5 +1,9 @@
 import {
+  CONTROL_DRILL_OUTCOMES,
+  CONTROL_EVIDENCE_KINDS,
   REFERENCE_PATTERN,
+  type ControlDrillOutcome,
+  type ControlEvidenceKind,
   controlChange,
   controlOwners,
   controlRegister,
@@ -35,25 +39,47 @@ export const actions = {
   expire: 'Expired evidence',
 } as const;
 
+export const evidenceKindLabels: Record<ControlEvidenceKind, string> = {
+  document: 'Document',
+  check: 'Automated check',
+  drill: 'Operational drill',
+  policy: 'Policy',
+  ticket: 'Ticket',
+};
+
+export const drillOutcomeLabels: Record<ControlDrillOutcome, string> = {
+  passed: 'Passed',
+  issues_found: 'Issues found',
+  scheduled: 'Scheduled',
+};
+
 function History({
   framework,
+  serviceId,
   row,
   close,
 }: {
   framework: string;
+  serviceId: string | null;
   row: Control;
   close: () => void;
 }) {
   const { api, analytics } = useApp();
   const [trail, setTrail] = useState<string[]>([]);
   const cursor = trail.at(-1);
-  const key = cursor ?? '';
+  const key = `${cursor ?? ''}|${serviceId ?? ''}`;
   const read = useLoad(
     async () => ({
       key,
       page: await api.call(
         'controls.history',
-        { framework, control_id: row.id, cursor, limit: 5 },
+        {
+          framework,
+          control_id: row.id,
+          ...(serviceId ? { service_id: serviceId } : {}),
+          cursor,
+          limit: 5,
+        },
         history
       ),
     }),
@@ -126,7 +152,13 @@ function History({
                       </bdi>
                     </p>
                   ) : null}
-                  <p className="text-xs text-muted">Expiry {formatTime(r.expires_at)}</p>
+                  <p className="text-xs text-muted">
+                    {r.evidence_kind ? `${evidenceKindLabels[r.evidence_kind]} | ` : ''}
+                    {r.drill_outcome ? `Outcome: ${drillOutcomeLabels[r.drill_outcome]} | ` : ''}
+                    Expiry {formatTime(r.expires_at)}
+                    {r.reviewed_at ? ` | Reviewed ${formatTime(r.reviewed_at)}` : ''}
+                    {r.next_due_at ? ` | Next due ${formatTime(r.next_due_at)}` : ''}
+                  </p>
                 </>
               )}
             </li>
@@ -242,12 +274,14 @@ function Owner({
 function Editor({
   action,
   framework,
+  serviceId,
   now,
   close,
   complete,
 }: {
   action: Action;
   framework: string;
+  serviceId: string | null;
   now: string;
   close: () => void;
   complete: (message: string) => void;
@@ -261,6 +295,13 @@ function Editor({
   const [until, setUntil] = useState(
     item && item.status !== 'expired' ? date(item.expires_at, -1) : date(now, 89)
   );
+  const [evidenceKind, setEvidenceKind] = useState<ControlEvidenceKind>(
+    item?.evidence_kind ?? 'document'
+  );
+  const [drillOutcome, setDrillOutcome] = useState<ControlDrillOutcome>(
+    item?.drill_outcome ?? 'passed'
+  );
+  const [nextDue, setNextDue] = useState(item?.next_due_at ? date(item.next_due_at, -1) : '');
   const [decision, setDecision] = useState(item?.status === 'approved' ? 'return' : 'approve');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -277,7 +318,10 @@ function Editor({
     kind === 'correct' &&
     item?.reference.text === reference.trim() &&
     item.summary.text === note.trim() &&
-    until === date(item.expires_at, -1);
+    until === date(item.expires_at, -1) &&
+    evidenceKind === item.evidence_kind &&
+    (evidenceKind !== 'drill' || drillOutcome === item.drill_outcome) &&
+    nextDue === (item.next_due_at ? date(item.next_due_at, -1) : '');
   const disabled =
     kind === 'assign'
       ? !owner
@@ -293,7 +337,14 @@ function Editor({
       kind === 'assign'
         ? { owner_account_id: owner === 'none' ? null : owner }
         : adding
-          ? { reference: reference.trim(), summary: note.trim(), valid_through: until }
+          ? {
+              reference: reference.trim(),
+              summary: note.trim(),
+              valid_through: until,
+              evidence_kind: evidenceKind,
+              ...(evidenceKind === 'drill' ? { drill_outcome: drillOutcome } : {}),
+              ...(nextDue ? { next_due_date: nextDue } : {}),
+            }
           : { review_note: note.trim() };
     try {
       await api.call(
@@ -301,6 +352,7 @@ function Editor({
         {
           framework,
           control_id: row.id,
+          ...(serviceId ? { service_id: serviceId } : {}),
           revision: row.revision,
           action: operation,
           ...(item ? { slot: item.slot } : {}),
@@ -406,6 +458,65 @@ function Editor({
                     onChange={(e) => setUntil(e.target.value)}
                   />
                 </Field>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <Field label="Evidence kind" htmlFor="control-kind">
+                    <select
+                      id="control-kind"
+                      className={INPUT}
+                      value={evidenceKind}
+                      disabled={busy}
+                      onChange={(e) => setEvidenceKind(e.target.value as ControlEvidenceKind)}
+                    >
+                      {CONTROL_EVIDENCE_KINDS.map((k) => (
+                        <option key={k} value={k}>
+                          {evidenceKindLabels[k]}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                  {evidenceKind === 'drill' ? (
+                    <Field label="Drill outcome" htmlFor="control-drill-outcome">
+                      <select
+                        id="control-drill-outcome"
+                        className={INPUT}
+                        value={drillOutcome}
+                        disabled={busy}
+                        onChange={(e) => setDrillOutcome(e.target.value as ControlDrillOutcome)}
+                      >
+                        {CONTROL_DRILL_OUTCOMES.map((o) => (
+                          <option key={o} value={o}>
+                            {drillOutcomeLabels[o]}
+                          </option>
+                        ))}
+                      </select>
+                    </Field>
+                  ) : (
+                    <Field label="Next review due (UTC, optional)" htmlFor="control-next-due">
+                      <input
+                        type="date"
+                        id="control-next-due"
+                        className={INPUT}
+                        min={date(now)}
+                        value={nextDue}
+                        disabled={busy}
+                        onChange={(e) => setNextDue(e.target.value)}
+                      />
+                    </Field>
+                  )}
+                </div>
+                {evidenceKind === 'drill' ? (
+                  <Field label="Next drill due (UTC, optional)" htmlFor="control-next-due">
+                    <input
+                      type="date"
+                      id="control-next-due"
+                      className={INPUT}
+                      min={date(now)}
+                      value={nextDue}
+                      disabled={busy}
+                      onChange={(e) => setNextDue(e.target.value)}
+                    />
+                  </Field>
+                ) : null}
               </>
             ) : item ? (
               <div className="space-y-1 rounded-lg bg-sunken p-3 text-sm [overflow-wrap:anywhere]">
@@ -506,16 +617,18 @@ export function ControlDialog({
   close: () => void;
   complete: (message: string) => void;
 }) {
+  const serviceId = data.service_scope.service_id;
   if (action.kind === 'history')
     return (
       <Dialog open title="Control history" onClose={close}>
-        <History framework={data.framework} row={action.row} close={close} />
+        <History framework={data.framework} serviceId={serviceId} row={action.row} close={close} />
       </Dialog>
     );
   return (
     <Editor
       action={action}
       framework={data.framework}
+      serviceId={serviceId}
       now={data.as_of}
       close={close}
       complete={complete}

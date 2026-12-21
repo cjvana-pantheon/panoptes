@@ -2,6 +2,8 @@ import { ACCOUNT_ROLES, PanoptesError, untrusted } from '@panoptes/core';
 import {
   SERVICE_FILTERS,
   serviceEntry,
+  serviceMappingPreview,
+  serviceMappingPreviewItem,
   serviceOwnerPage,
   servicePage,
   serviceWorkspace,
@@ -234,5 +236,260 @@ export const servicesOwners = defineCapability({
       (v) => ({ ...v, name: untrusted(v.name) }),
       (v) => [v.id]
     );
+  },
+});
+
+/** Derives a clean, audit-safe human service name suggestion from repository and workspace path. */
+export function suggestServiceName(repository: string, workspace: string): string {
+  const repoSegment = repository.split('/').filter(Boolean).at(-1) ?? repository;
+  const cleanWorkspace = workspace.trim().replace(/^\/+|\/+$/g, '');
+  const wsSegments =
+    cleanWorkspace === '' || cleanWorkspace === '.'
+      ? []
+      : cleanWorkspace
+          .split('/')
+          .filter(
+            (part) =>
+              part !== '' &&
+              part !== '.' &&
+              !['apps', 'packages', 'services'].includes(part.toLowerCase())
+          );
+  const rawParts = wsSegments.length > 0 ? [repoSegment, wsSegments.at(-1)!] : [repoSegment];
+  const formatted = rawParts
+    .map((part) =>
+      part
+        .replace(/[^A-Za-z0-9._-]+/g, ' ')
+        .split(/[-_.\s]+/)
+        .filter(Boolean)
+        .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+        .join(' ')
+    )
+    .filter(Boolean)
+    .join(' - ');
+  const cleaned = formatted.replace(/\s+/g, ' ').trim();
+  return (cleaned || 'Service').slice(0, 80);
+}
+
+const previewIntakeRow = z.object({
+  repository: text,
+  workspace: text,
+  report_id: z.guid(),
+  reported_at: z.date(),
+  branch: text,
+  commit_sha: text,
+  format: serviceWorkspace.shape.format,
+  evidence: serviceWorkspace.shape.evidence,
+  issues_at: z.date().nullable(),
+  active: z.int().nonnegative(),
+  urgent: z.int().nonnegative(),
+  overdue: z.int().nonnegative(),
+  unassigned: z.int().nonnegative(),
+});
+
+const previewAssetRow = z.object({
+  repository: text,
+  workspace: text,
+  branch: text.nullable(),
+  reported_at: z.date().nullable(),
+  active: z.int().nonnegative(),
+  urgent: z.int().nonnegative(),
+  overdue: z.int().nonnegative(),
+  unassigned: z.int().nonnegative(),
+});
+
+export const servicesMappingPreview = defineCapability({
+  name: 'services.mapping_preview',
+  title: 'Preview unmapped reporting workspaces',
+  description:
+    'Read-only guided mapping preview listing discovered unmapped repositories and workspace prefixes that report CI receipts or active findings, together with active finding counts and suggested service names. Exposes no write actions, account identifiers, or credentials.',
+  scope: 'read',
+  write: false,
+  repeatableRead: true,
+  input: z.strictObject({
+    limit: pageLimitSchema,
+  }),
+  output: serviceMappingPreview,
+  async handler({ db, now }, { limit }) {
+    const at = now();
+    const [registeredRow, intakeRows, assetRows, unmappedActiveRow] = await Promise.all([
+      db<{ n: number }[]>`select count(*)::int as n from services where archived_at is null`,
+      db`with ${inventory(db, at)},
+        unmapped as (
+          select * from inventory where service_id is null
+        ),
+        counts as (
+          select repository, workspace,
+            count(distinct finding_id)::int as active,
+            count(distinct finding_id) filter (where urgent)::int as urgent,
+            count(distinct finding_id) filter (where overdue)::int as overdue,
+            count(distinct finding_id) filter (where unassigned)::int as unassigned
+          from unmapped join tickets using(repository, workspace)
+          group by repository, workspace
+        )
+        select u.repository, u.workspace, u.report_id, u.reported_at, u.branch, u.commit_sha,
+          u.format, u.evidence, u.issues_at,
+          coalesce(c.active, 0) as active,
+          coalesce(c.urgent, 0) as urgent,
+          coalesce(c.overdue, 0) as overdue,
+          coalesce(c.unassigned, 0) as unassigned
+        from unmapped u
+        left join counts c using(repository, workspace)
+        order by coalesce(c.urgent, 0) desc, coalesce(c.active, 0) desc, u.repository, u.workspace`,
+      db`with mapped_pairs as (
+          select repository, workspace from service_workspaces where removed_at is null
+        ),
+        intake_pairs as (
+          select distinct repository, workspace from intake_reports
+        ),
+        asset_findings as (
+          select
+            f.id as finding_id,
+            case
+              when coalesce(parent.key, a.key) like 'repo:%' then substr(coalesce(parent.key, a.key), 6)
+              when a.key ~ '^pull:[^#]+#[0-9]+$' then regexp_replace(a.key, '^pull:([^#]+)#[0-9]+$', '\\1')
+            end as repository,
+            coalesce(
+              case
+                when jsonb_typeof(f.location -> 'workspace') = 'string'
+                  and length(btrim(f.location ->> 'workspace')) between 1 and 300
+                  then btrim(f.location ->> 'workspace')
+              end,
+              '.'
+            ) as workspace,
+            case
+              when jsonb_typeof(f.location -> 'branch') = 'string'
+                and length(btrim(f.location ->> 'branch')) between 1 and 256
+                then btrim(f.location ->> 'branch')
+            end as branch,
+            f.last_seen_at,
+            t.severity in ('critical', 'high') as urgent,
+            coalesce(t.due_at < ${at}, false) as overdue,
+            holder.id is null as unassigned
+          from findings f
+          join workflow_tickets t on t.kind = 'finding' and t.id = f.id and t.active
+          join assets a on a.id = f.asset_id
+          left join assets parent on parent.id = a.parent_id and parent.kind = 'repo'
+          left join accounts holder on holder.id = t.owner_account_id and holder.disabled_at is null
+          where not exists (select 1 from intake_entries ie where ie.finding_id = f.id)
+        )
+        select
+          af.repository,
+          af.workspace,
+          max(af.branch) as branch,
+          max(af.last_seen_at) as reported_at,
+          count(distinct af.finding_id)::int as active,
+          count(distinct af.finding_id) filter (where af.urgent)::int as urgent,
+          count(distinct af.finding_id) filter (where af.overdue)::int as overdue,
+          count(distinct af.finding_id) filter (where af.unassigned)::int as unassigned
+        from asset_findings af
+        where af.repository is not null
+          and not exists (
+            select 1 from mapped_pairs mp
+            where mp.repository = af.repository and mp.workspace = af.workspace
+          )
+          and not exists (
+            select 1 from intake_pairs ip
+            where ip.repository = af.repository and ip.workspace = af.workspace
+          )
+        group by af.repository, af.workspace
+        order by count(distinct af.finding_id) filter (where af.urgent) desc,
+          count(distinct af.finding_id) desc, af.repository, af.workspace`,
+      db<{ n: number }[]>`
+        with mapped_pairs as (
+          select repository, workspace from service_workspaces where removed_at is null
+        ),
+        mapped_findings as (
+          select distinct e.finding_id
+          from intake_reports r
+          join intake_entries e on e.report_id = r.id
+          join mapped_pairs mp on mp.repository = r.repository and mp.workspace = r.workspace
+          where e.finding_id is not null
+        ),
+        intake_unmapped as (
+          select distinct e.finding_id
+          from intake_reports r
+          join intake_entries e on e.report_id = r.id
+          join workflow_tickets t on t.kind = 'finding' and t.id = e.finding_id and t.active
+          left join mapped_pairs mp on mp.repository = r.repository and mp.workspace = r.workspace
+          where e.finding_id is not null and mp.repository is null
+        ),
+        asset_unmapped as (
+          select distinct f.id as finding_id
+          from findings f
+          join workflow_tickets t on t.kind = 'finding' and t.id = f.id and t.active
+          join assets a on a.id = f.asset_id
+          left join assets parent on parent.id = a.parent_id and parent.kind = 'repo'
+          where (
+            coalesce(parent.key, a.key) like 'repo:%'
+            or a.key ~ '^pull:[^#]+#[0-9]+$'
+          )
+            and not exists (select 1 from mapped_findings mf where mf.finding_id = f.id)
+            and not exists (select 1 from intake_entries ie where ie.finding_id = f.id)
+        )
+        select count(distinct finding_id)::int as n from (
+          select finding_id from intake_unmapped
+          union
+          select finding_id from asset_unmapped
+        ) combined`,
+    ]);
+
+    const parsedIntake = intakeRows.map((raw) => {
+      const r = previewIntakeRow.parse(raw);
+      return serviceMappingPreviewItem.parse({
+        repository: untrusted(r.repository),
+        workspace: untrusted(r.workspace),
+        suggested_service_name: untrusted(suggestServiceName(r.repository, r.workspace)),
+        source: 'intake_report',
+        can_register_with_workspace: true,
+        active: r.active,
+        urgent: r.urgent,
+        overdue: r.overdue,
+        unassigned: r.unassigned,
+        latest_report_id: r.report_id,
+        branch: untrusted(r.branch),
+        commit_sha: untrusted(r.commit_sha),
+        format: r.format,
+        evidence: r.evidence,
+        issues_at: r.issues_at?.toISOString() ?? null,
+        reported_at: r.reported_at.toISOString(),
+      });
+    });
+
+    const parsedAssets = assetRows.map((raw) => {
+      const r = previewAssetRow.parse(raw);
+      return serviceMappingPreviewItem.parse({
+        repository: untrusted(r.repository),
+        workspace: untrusted(r.workspace),
+        suggested_service_name: untrusted(suggestServiceName(r.repository, r.workspace)),
+        source: 'findings_asset',
+        can_register_with_workspace: false,
+        active: r.active,
+        urgent: r.urgent,
+        overdue: r.overdue,
+        unassigned: r.unassigned,
+        latest_report_id: null,
+        branch: r.branch === null ? null : untrusted(r.branch),
+        commit_sha: null,
+        format: null,
+        evidence: null,
+        issues_at: null,
+        reported_at: r.reported_at?.toISOString() ?? null,
+      });
+    });
+
+    const combined = [...parsedIntake, ...parsedAssets].sort(
+      (a, b) =>
+        b.urgent - a.urgent ||
+        b.active - a.active ||
+        a.repository.text.localeCompare(b.repository.text) ||
+        a.workspace.text.localeCompare(b.workspace.text)
+    );
+
+    return serviceMappingPreview.parse({
+      registered_services: registeredRow[0]?.n ?? 0,
+      unmapped_workspaces: combined.length,
+      unmapped_active_findings: unmappedActiveRow[0]?.n ?? 0,
+      items: combined.slice(0, limit),
+    });
   },
 });

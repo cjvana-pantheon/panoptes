@@ -187,13 +187,14 @@ it('accepts only an explicit local CLI pairing and clears it on cancellation or 
   }
 });
 
-it('builds provider-agnostic local investigator commands across all 6 providers and rejects unsafe model characters', () => {
+it('builds provider-agnostic local investigator commands across all 7 providers and rejects unsafe model characters', () => {
   expect(PERSONAL_DRAFT_PROVIDERS.map((p) => p.id)).toEqual([
     'openrouter',
     'anthropic',
     'openai',
     'gemini',
     'ollama',
+    'llamacpp',
     'codex',
   ]);
   const env = 'PANOPTES_INVESTIGATOR_ORIGIN=http://127.0.0.1:58080';
@@ -207,6 +208,9 @@ it('builds provider-agnostic local investigator commands across all 6 providers 
   );
   expect(buildInvestigatorCommand(env, '--watch', 'ollama', 'llama3.2')).toBe(
     env + ' pnpm investigator --watch --provider ollama --model llama3.2'
+  );
+  expect(buildInvestigatorCommand(env, '--connect', 'llamacpp', 'llamacpp/default')).toBe(
+    env + ' pnpm investigator --connect --provider llamacpp --model llamacpp/default'
   );
   expect(buildInvestigatorCommand(env, '--connect', 'codex', 'ignored-model')).toBe(
     env + ' pnpm investigator --connect --provider codex'

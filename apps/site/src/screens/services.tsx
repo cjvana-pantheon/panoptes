@@ -15,17 +15,22 @@ import {
 import './services.css';
 import { useEffect, useRef, useState } from 'react';
 import {
+  serviceMappingPreview,
   servicePage,
   serviceWorkspace,
   type ServiceEntry,
+  type ServiceMappingPreview,
+  type ServiceMappingPreviewItem,
   type ServiceWorkspace,
 } from '@panoptes/core/services';
+import { getInstallationIdentity } from '../brand-mark.js';
 import { shortCommit } from '../format.js';
 import { useLoad } from '../load.js';
 import { navigate } from '../navigation.js';
 import { Button, Field, INPUT, Link, Pager, ScreenHeader, useApp } from '../ui.js';
 import { formats } from './intake-model.js';
 import { ReceiptDialog } from './intake-receipt.js';
+import { copyTextSafely, StatusPill } from './parity-ui.js';
 import { capital, ServiceEditor, type ServiceSaved, type ServiceTask } from './services-editor.js';
 import { actionLink, column, ErrorLine, hint, useRows } from './workflow-ui.js';
 
@@ -365,6 +370,199 @@ function ServiceRow({
     </li>
   );
 }
+export function previewToServiceWorkspace(
+  item: ServiceMappingPreviewItem
+): ServiceWorkspace | null {
+  if (
+    !item.can_register_with_workspace ||
+    !item.latest_report_id ||
+    !item.reported_at ||
+    !item.branch ||
+    !item.commit_sha ||
+    !item.format ||
+    !item.evidence
+  ) {
+    return null;
+  }
+  return {
+    repository: item.repository,
+    workspace: item.workspace,
+    active: item.active,
+    urgent: item.urgent,
+    overdue: item.overdue,
+    unassigned: item.unassigned,
+    report_id: item.latest_report_id,
+    reported_at: item.reported_at,
+    branch: item.branch,
+    commit_sha: item.commit_sha,
+    format: item.format,
+    evidence: item.evidence,
+    issues_at: item.issues_at,
+  };
+}
+
+export function buildViewerMappingRequestText(
+  items: readonly ServiceMappingPreviewItem[],
+  installationLabel?: string
+): string {
+  const lines: string[] = [
+    'Service mapping request (Panoptes /services)',
+    ...(installationLabel ? ['Installation: ' + installationLabel] : []),
+    '',
+    'Discovered unmapped repositories / workspaces reporting active security data:',
+  ];
+  for (const item of items) {
+    const wsLabel = item.workspace.text === '.' ? 'Repository root (.)' : item.workspace.text;
+    const sourceNote =
+      item.source === 'intake_report'
+        ? 'CI intake receipt'
+        : 'Active findings (import CI receipt to attach)';
+    lines.push(
+      '- ' +
+        item.repository.text +
+        ' / ' +
+        wsLabel +
+        ' -> suggested service "' +
+        item.suggested_service_name.text +
+        '" (' +
+        String(item.active) +
+        ' active, ' +
+        String(item.urgent) +
+        ' high/critical, ' +
+        String(item.overdue) +
+        ' overdue; ' +
+        sourceNote +
+        ')'
+    );
+  }
+  lines.push(
+    '',
+    'Administrator steps:',
+    '1. Open /services in this Panoptes installation.',
+    '2. For each workspace above, choose "Create service & map workspace" (or Register service -> select an active owner -> attach the repository/workspace).',
+    '3. For findings-only repositories without a CI receipt yet, import a CI report in /intake so the workspace can be linked.'
+  );
+  return lines.join('\n');
+}
+
+function GuidedMappingPreview({
+  preview,
+  admin,
+  onCreate,
+}: {
+  preview: ServiceMappingPreview;
+  admin: boolean;
+  onCreate: (item: ServiceMappingPreviewItem) => void;
+}) {
+  const [copyStatus, setCopyStatus] = useState('');
+  const installation = getInstallationIdentity();
+  const requestText = buildViewerMappingRequestText(preview.items, installation.summary);
+
+  async function copyRequest() {
+    const outcome = await copyTextSafely(requestText);
+    setCopyStatus(
+      outcome === 'unavailable'
+        ? 'Clipboard unavailable. Select and copy the request text below.'
+        : 'Copied mapping request to clipboard.'
+    );
+  }
+
+  return (
+    <section className="catalog-preview" aria-label="Guided service mapping preview">
+      <div className="catalog-preview-head">
+        <div className="flex flex-col gap-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2>Guided service mapping preview</h2>
+            <StatusPill tone="warn">
+              {preview.unmapped_workspaces.toLocaleString()} unmapped{' '}
+              {preview.unmapped_workspaces === 1 ? 'workspace' : 'workspaces'}
+            </StatusPill>
+            <StatusPill tone="neutral">
+              {preview.unmapped_active_findings.toLocaleString()} active{' '}
+              {preview.unmapped_active_findings === 1 ? 'finding' : 'findings'}
+            </StatusPill>
+          </div>
+          <p className="text-sm text-muted">
+            No services are registered yet, but these repositories and workspaces are already
+            reporting findings or CI intake receipts.
+          </p>
+        </div>
+      </div>
+      <ul
+        className="catalog-preview-list ph-no-capture"
+        aria-label="Discovered unmapped workspaces"
+      >
+        {preview.items.map((item) => {
+          const wsText = item.workspace.text === '.' ? 'Repository root (.)' : item.workspace.text;
+          const key = item.repository.text + '::' + item.workspace.text;
+          return (
+            <li key={key} className="catalog-preview-row">
+              <div className="min-w-0">
+                <p className="catalog-preview-name">
+                  <bdi>{item.suggested_service_name.text}</bdi>
+                </p>
+                <p className="catalog-path">
+                  <bdi>{item.repository.text}</bdi> / <bdi>{wsText}</bdi>
+                </p>
+                <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted">
+                  <StatusPill tone={item.source === 'intake_report' ? 'signal' : 'neutral'}>
+                    {item.source === 'intake_report' ? 'CI intake receipt' : 'Findings asset'}
+                  </StatusPill>
+                  <span>
+                    <strong>{item.active.toLocaleString()}</strong> active
+                  </span>
+                  {item.urgent > 0 ? (
+                    <span>
+                      <strong>{item.urgent.toLocaleString()}</strong> high/critical
+                    </span>
+                  ) : null}
+                  {item.overdue > 0 ? (
+                    <span className="text-danger">
+                      <strong>{item.overdue.toLocaleString()}</strong> overdue
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+              {admin ? (
+                <div className="catalog-preview-actions">
+                  <Button variant="primary" onClick={() => onCreate(item)}>
+                    <Plus aria-hidden size={16} />
+                    {item.can_register_with_workspace
+                      ? 'Create service & map workspace'
+                      : 'Register service'}
+                  </Button>
+                </div>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+      {!admin ? (
+        <div className="catalog-viewer-request" aria-label="Viewer service mapping request">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-ink">Request service mapping</h3>
+              <p className="text-xs text-muted">
+                Read-only accounts cannot create services or attach workspaces. Share this
+                structured mapping request with an administrator.
+              </p>
+            </div>
+            <Button variant="secondary" onClick={() => void copyRequest()}>
+              Copy mapping request
+            </Button>
+          </div>
+          {copyStatus ? (
+            <p role="status" className="text-xs text-success">
+              {copyStatus}
+            </p>
+          ) : null}
+          <pre className="catalog-request-pre ph-no-capture">{requestText}</pre>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
 export function ServicesScreen() {
   const { account, api } = useApp();
   const admin = account.role === 'admin';
@@ -389,7 +587,12 @@ export function ServicesScreen() {
     }),
     key
   );
+  const mappingPreview = useLoad(
+    () => api.call('services.mapping_preview', { limit: 25 }, serviceMappingPreview),
+    'services-mapping-preview-' + String(round)
+  );
   const data = list.data?.key === key && !(message && list.loading) ? list.data.values : null;
+  const preview = mappingPreview.data ?? null;
   const next = data?.next_cursor;
   const busy = list.loading || (!list.error && !data);
   const controls = {
@@ -411,6 +614,7 @@ export function ServicesScreen() {
   function refresh() {
     reset();
     list.reload();
+    mappingPreview.reload();
     setRound((n) => n + 1);
   }
   function cancel() {
@@ -569,25 +773,38 @@ export function ServicesScreen() {
                 ))}
               </ul>
             ) : data ? (
-              <div className="catalog-empty" role="status">
-                {filtered || pages.length ? (
+              filtered || pages.length ? (
+                <div className="catalog-empty" role="status">
                   <p>No services match these filters.</p>
-                ) : (
-                  <>
-                    <h2>No services yet</h2>
-                    <p>
-                      {admin
-                        ? data.available
-                          ? 'Choose Unassigned workspaces to connect a reported folder to a new service.'
-                          : 'Register a service and choose its owner. Import a report to assign its workspace.'
-                        : 'An administrator can register services and assign their workspaces.'}
-                    </p>
-                    <Link className={actionLink} to="/intake">
-                      Import a CI report
-                    </Link>
-                  </>
-                )}
-              </div>
+                </div>
+              ) : preview && preview.items.length > 0 ? (
+                <GuidedMappingPreview
+                  preview={preview}
+                  admin={admin}
+                  onCreate={(item) => {
+                    const ws = previewToServiceWorkspace(item);
+                    controls.edit({
+                      kind: 'register',
+                      suggestedName: item.suggested_service_name.text,
+                      ...(ws ? { workspace: ws } : {}),
+                    });
+                  }}
+                />
+              ) : (
+                <div className="catalog-empty" role="status">
+                  <h2>No services yet</h2>
+                  <p>
+                    {admin
+                      ? data.available
+                        ? 'Choose Unassigned workspaces to connect a reported folder to a new service.'
+                        : 'Register a service and choose its owner. Import a report to assign its workspace.'
+                      : 'An administrator can register services and assign their workspaces.'}
+                  </p>
+                  <Link className={actionLink} to="/intake">
+                    Import a CI report
+                  </Link>
+                </div>
+              )
             ) : busy ? (
               <div className="catalog-placeholder" aria-hidden />
             ) : null}
@@ -613,7 +830,11 @@ export function ServicesScreen() {
       </div>
       {dialog && admin ? (
         <ServiceEditor
-          key={dialog.kind}
+          key={
+            dialog.kind +
+            ('suggestedName' in dialog && dialog.suggestedName ? ':' + dialog.suggestedName : '') +
+            ('workspace' in dialog && dialog.workspace ? ':' + dialog.workspace.report_id : '')
+          }
           task={dialog}
           cancel={cancel}
           saved={saved}

@@ -1,21 +1,27 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parse, parseAllDocuments } from 'yaml';
+import { parse, parseAllDocuments, stringify } from 'yaml';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const chartDir = join(root, 'charts/panoptes');
+const examplesK8sDir = join(root, 'examples/kubernetes');
 const readChart = (rel: string) => readFileSync(join(chartDir, rel), 'utf8');
+const readRepo = (rel: string) => readFileSync(join(root, rel), 'utf8');
 
 const EXPECTED_TEMPLATES = [
   'NOTES.txt',
   '_helpers.tpl',
+  'cnpg-cluster.yaml',
   'deployment-api.yaml',
   'deployment-scanner.yaml',
   'deployment-worker.yaml',
+  'hpa.yaml',
+  'httproute.yaml',
   'ingress.yaml',
   'job-migrate.yaml',
   'networkpolicy.yaml',
@@ -23,6 +29,16 @@ const EXPECTED_TEMPLATES = [
   'postgresql.yaml',
   'service.yaml',
   'serviceaccount.yaml',
+  'servicemonitor.yaml',
+  'tests',
+];
+
+const EXPECTED_TEST_TEMPLATES = ['test-connection.yaml'];
+
+const EXPECTED_K8S_EXAMPLES = [
+  'argocd-application.yaml',
+  'cnpg-authentik-traefik-values.yaml',
+  'flux-helmrelease.yaml',
 ];
 
 const WORKLOAD_TEMPLATES = [
@@ -87,7 +103,65 @@ describe('Panoptes Kubernetes Helm chart', () => {
     const parsed = chartSchema.parse(parse(readChart('Chart.yaml')));
     expect(parsed.name).toBe('panoptes');
     expect(existsSync(join(chartDir, '.helmignore'))).toBe(true);
+    expect(existsSync(join(chartDir, 'values.schema.json'))).toBe(true);
     expect(readdirSync(join(chartDir, 'templates')).sort()).toEqual(EXPECTED_TEMPLATES);
+    expect(readdirSync(join(chartDir, 'templates/tests')).sort()).toEqual(EXPECTED_TEST_TEMPLATES);
+    expect(readdirSync(examplesK8sDir).sort()).toEqual(EXPECTED_K8S_EXAMPLES);
+  });
+
+  it('ships a valid JSON Schema draft-07 values.schema.json enforcing ports, presets, and ::ffff:0:0/96 rejection', () => {
+    const schema = z
+      .object({
+        $schema: z.literal('http://json-schema.org/draft-07/schema#'),
+        type: z.literal('object'),
+        definitions: z.object({
+          port: z.object({
+            type: z.literal('integer'),
+            minimum: z.literal(1),
+            maximum: z.literal(65535),
+          }),
+          cidr: z.object({
+            type: z.literal('string'),
+            not: z.object({
+              anyOf: z.array(z.record(z.string(), z.unknown())).min(1),
+            }),
+          }),
+        }),
+        properties: z.object({
+          config: z.object({
+            properties: z.object({
+              trustedProxy: z.object({
+                properties: z.object({
+                  preset: z.object({
+                    enum: z.array(z.string()),
+                  }),
+                }),
+              }),
+            }),
+          }),
+        }),
+      })
+      .parse(JSON.parse(readChart('values.schema.json')));
+
+    expect(schema.definitions.cidr.not.anyOf).toEqual(
+      expect.arrayContaining([{ const: '::ffff:0:0/96' }])
+    );
+    for (const preset of [
+      '',
+      'pangolin',
+      'cloudflare',
+      'authelia',
+      'authentik',
+      'oauth2-proxy',
+      'tailscale',
+      'custom',
+      'generic',
+      'none',
+    ]) {
+      expect(schema.properties.config.properties.trustedProxy.properties.preset.enum).toContain(
+        preset
+      );
+    }
   });
 
   it('enforces hardened non-root, readOnlyRootFilesystem, drop-ALL, and ExternalSecrets defaults in values.yaml', () => {
@@ -141,9 +215,21 @@ describe('Panoptes Kubernetes Helm chart', () => {
         ownerDatabaseUrlKey: z.literal('DATABASE_URL'),
         appDbPasswordKey: z.literal('PANOPTES_APP_DB_PASSWORD'),
         port: z.number().int().positive(),
+        cnpg: z.object({
+          existingClusterName: z.literal(''),
+          namespace: z.literal(''),
+          create: z.literal(false),
+          instances: z.number().int().min(1),
+          enableSuperuserAccess: z.literal(true),
+        }),
       }),
       api: z.object({
         replicaCount: z.number().int().min(1),
+        autoscaling: z.object({
+          enabled: z.literal(false),
+          minReplicas: z.number().int().min(1),
+          maxReplicas: z.number().int().min(1),
+        }),
         port: z.literal(58080),
         livenessProbe: z.object({ path: z.literal('/healthz') }),
         readinessProbe: z.object({ path: z.literal('/healthz') }),
@@ -204,10 +290,25 @@ describe('Panoptes Kubernetes Helm chart', () => {
         publicUrl: z.string().min(1),
         allowedHosts: z.literal(''),
         localAuthEnabled: z.literal(true),
+        publicMcp: z.object({ enabled: z.literal(false) }),
         access: z.object({ enabled: z.literal(false) }),
-        oidc: z.object({ enabled: z.literal(false) }),
+        oidc: z.object({
+          enabled: z.literal(false),
+          trustMode: z.literal('allowlist'),
+          allowedGroups: z.literal(''),
+        }),
         trustedProxy: z.object({ enabled: z.literal(false) }),
         gatewayJwt: z.object({ enabled: z.literal(false) }),
+      }),
+      ingress: z.object({
+        enabled: z.literal(false),
+        mcp: z.object({
+          enabled: z.literal(false),
+          className: z.literal(''),
+          annotations: z.record(z.string(), z.string()),
+          hosts: z.array(z.unknown()).max(0),
+          tls: z.array(z.unknown()).max(0),
+        }),
       }),
       secrets: z.object({
         modelProviders: z.object({
@@ -220,10 +321,27 @@ describe('Panoptes Kubernetes Helm chart', () => {
             existingSecret: z.literal(''),
             key: z.string().min(1),
           }),
+          llamacpp: z.object({
+            baseUrl: z.literal(''),
+            existingSecret: z.literal(''),
+            key: z.string().min(1),
+          }),
+        }),
+      }),
+      httpRoute: z.object({
+        enabled: z.literal(false),
+        parentRefs: z.array(z.unknown()).max(0),
+      }),
+      metrics: z.object({
+        serviceMonitor: z.object({
+          enabled: z.literal(false),
         }),
       }),
       podDisruptionBudget: z.object({
         api: z.object({ enabled: z.literal(true), minAvailable: z.number().int().min(1) }),
+      }),
+      test: z.object({
+        enabled: z.literal(true),
       }),
     });
 
@@ -264,7 +382,10 @@ describe('Panoptes Kubernetes Helm chart', () => {
     expect(api).toContain('defaultMode: 288');
     expect(api).toContain('PANOPTES_ALLOWED_HOSTS');
     expect(api).toContain('PANOPTES_LOCAL_AUTH_ENABLED');
+    expect(api).toContain('PANOPTES_PUBLIC_MCP_ENABLED');
     expect(api).toContain('PANOPTES_OIDC_ISSUER');
+    expect(api).toContain('PANOPTES_OIDC_TRUST_MODE');
+    expect(api).toContain('PANOPTES_OIDC_ALLOWED_GROUPS');
     expect(api).toContain('PANOPTES_TRUSTED_PROXY_PRESET');
     expect(api).toContain('PANOPTES_GATEWAY_JWT_PROVIDER');
     expect(api).toContain('include "panoptes.hasAccessMode"');
@@ -278,6 +399,8 @@ describe('Panoptes Kubernetes Helm chart', () => {
       'PANOPTES_GEMINI_KEY_FILE',
       'PANOPTES_OLLAMA_BASE_URL',
       'PANOPTES_OLLAMA_KEY_FILE',
+      'PANOPTES_LLAMACPP_BASE_URL',
+      'PANOPTES_LLAMACPP_KEY_FILE',
     ]) {
       expect(worker, envName).toContain(envName);
     }
@@ -348,10 +471,21 @@ describe('Panoptes Kubernetes Helm chart', () => {
     expect(notes).toContain('/opt/desk/api/bin/admin-create.js');
     expect(notes).toContain('--password-stdin');
     expect(notes).toContain('networkPolicy.allowExternalHttpsEgress');
+    expect(notes).toContain('helm test');
+    expect(notes).toContain('-rw.');
+
+    const testConn = readChart('templates/tests/test-connection.yaml');
+    expect(testConn).toContain('"helm.sh/hook" "test"');
+    expect(testConn).toContain('hostNetwork: false');
+    expect(testConn).toContain('hostPID: false');
+    expect(testConn).toContain('hostIPC: false');
+    expect(testConn).toContain('toYaml .Values.podSecurityContext');
+    expect(testConn).toContain('toYaml .Values.securityContext');
+    expect(testConn).toContain('/healthz');
   });
 
-  it('contains pure ASCII, zero plaintext secrets, and zero forbidden leak tokens', () => {
-    const forbiddenSubstrings = ['eventools' + '.io', 'cj-vps'];
+  it('contains pure ASCII, zero plaintext secrets, and zero forbidden leak tokens across chart and Kubernetes examples', () => {
+    const forbiddenSubstrings = ['eventools' + '.io', 'cj' + '-vps', 'cj' + '-vana'];
     const forbiddenPatterns = [
       /\bevsec\b/i,
       /ghp_[A-Za-z0-9]{20,}/,
@@ -359,21 +493,30 @@ describe('Panoptes Kubernetes Helm chart', () => {
       /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
       /^\s*password:\s*["']?[^"'\s{}]+/im,
     ];
-    for (const rel of collectChartFiles(chartDir)) {
-      const content = readChart(rel);
+    const filesToAudit = [
+      ...collectChartFiles(chartDir).map((rel) => ({
+        label: `charts/panoptes/${rel}`,
+        content: readChart(rel),
+      })),
+      ...collectChartFiles(examplesK8sDir).map((rel) => ({
+        label: `examples/kubernetes/${rel}`,
+        content: readRepo(`examples/kubernetes/${rel}`),
+      })),
+    ];
+    for (const { label, content } of filesToAudit) {
       const lower = content.toLowerCase();
       // Pure ASCII check (all code points <= 0x7f).
       for (let i = 0; i < content.length; i += 1) {
         expect(
           content.charCodeAt(i),
-          `${rel} contains non-ASCII character at offset ${i}`
+          `${label} contains non-ASCII character at offset ${i}`
         ).toBeLessThanOrEqual(0x7f);
       }
       for (const token of forbiddenSubstrings) {
-        expect(lower, `${rel} matched forbidden token ${token}`).not.toContain(token);
+        expect(lower, `${label} matched forbidden token ${token}`).not.toContain(token);
       }
       for (const pattern of forbiddenPatterns) {
-        expect(content, `${rel} matched forbidden pattern ${pattern}`).not.toMatch(pattern);
+        expect(content, `${label} matched forbidden pattern ${pattern}`).not.toMatch(pattern);
       }
     }
   });
@@ -612,6 +755,16 @@ describe('Panoptes Kubernetes Helm chart', () => {
     expect(apiContainer.env.find((e) => e.name === 'PANOPTES_LOCAL_AUTH_ENABLED')?.value).toBe(
       'true'
     );
+    expect(apiContainer.env.find((e) => e.name === 'PANOPTES_PUBLIC_MCP_ENABLED')).toBeUndefined();
+    expect(
+      docs.find(
+        (d) =>
+          d.kind === 'Ingress' && String((d.metadata as { name?: string })?.name).endsWith('-mcp')
+      )
+    ).toBeUndefined();
+    expect(apiContainer.env.find((e) => e.name === 'PANOPTES_OIDC_TRUST_MODE')?.value).toBe(
+      'allowlist'
+    );
     expect(apiContainer.env.find((e) => e.name === 'PANOPTES_OIDC_CLIENT_SECRET_FILE')?.value).toBe(
       '/run/secrets/oidc/oidc-client-secret'
     );
@@ -824,5 +977,776 @@ describe('Panoptes Kubernetes Helm chart', () => {
     );
     expect(mcpNoAccess.status).not.toBe(0);
     expect(mcpNoAccess.stderr).toContain('api.mcpPort.enabled requires an active access mode');
+
+    // 6. values.schema.json rejects ::ffff:0:0/96, invalid CIDRs, bad ports, bad replicas, and bad presets.
+    const schemaInvalidCases: Array<{ label: string; args: string[] }> = [
+      {
+        label: 'externalHttpsEgressCidrs ::ffff:0:0/96',
+        args: ['--set', 'networkPolicy.externalHttpsEgressCidrs={::ffff:0:0/96}'],
+      },
+      {
+        label: 'databaseCidrs ::ffff:0:0/96',
+        args: ['--set', 'networkPolicy.databaseCidrs={::ffff:0:0/96}'],
+      },
+      {
+        label: 'databaseCidrs uppercase ::FFFF:0:0/96',
+        args: ['--set', 'networkPolicy.databaseCidrs={::FFFF:0:0/96}'],
+      },
+      {
+        label: 'malformed externalHttpsEgressCidrs',
+        args: ['--set', 'networkPolicy.externalHttpsEgressCidrs={203.0.113.20/33}'],
+      },
+      {
+        label: 'non-CIDR databaseCidrs',
+        args: ['--set', 'networkPolicy.databaseCidrs={not-a-cidr}'],
+      },
+      { label: 'api.port > 65535', args: ['--set', 'api.port=70000'] },
+      { label: 'api.port = 0', args: ['--set', 'api.port=0'] },
+      { label: 'database.port > 65535', args: ['--set', 'database.port=65536'] },
+      { label: 'service.port = 0', args: ['--set', 'service.port=0'] },
+      { label: 'api.replicaCount = 0', args: ['--set', 'api.replicaCount=0'] },
+      { label: 'worker.replicaCount < 0', args: ['--set', 'worker.replicaCount=-1'] },
+      {
+        label: 'invalid trustedProxy preset',
+        args: ['--set', 'config.trustedProxy.preset=unknown-proxy'],
+      },
+      {
+        label: 'invalid oidc trustMode',
+        args: ['--set', 'config.oidc.trustMode=wildcard'],
+      },
+    ];
+    for (const tc of schemaInvalidCases) {
+      const res = spawnSync('helm', ['template', 'panoptes', chartDir, ...tc.args], {
+        encoding: 'utf8',
+        timeout: 20_000,
+      });
+      expect(res.status, tc.label).not.toBe(0);
+    }
+
+    // Fail-fast Helm OIDC trustMode validation and rendering across all 4 trust modes.
+    const oidcAllowlistMissing = spawnSync(
+      'helm',
+      [
+        'template',
+        'panoptes',
+        chartDir,
+        '--set',
+        'config.oidc.enabled=true',
+        '--set',
+        'config.oidc.issuer=https://id.example.com/realms/secops',
+        '--set',
+        'config.oidc.clientId=panoptes-web',
+      ],
+      { encoding: 'utf8', timeout: 20_000 }
+    );
+    expect(oidcAllowlistMissing.status).not.toBe(0);
+    expect(oidcAllowlistMissing.stderr).toContain('trustMode=allowlist requires');
+
+    const oidcIdpGroupsMissing = spawnSync(
+      'helm',
+      [
+        'template',
+        'panoptes',
+        chartDir,
+        '--set',
+        'config.oidc.enabled=true',
+        '--set',
+        'config.oidc.issuer=https://id.example.com/realms/secops',
+        '--set',
+        'config.oidc.clientId=panoptes-web',
+        '--set',
+        'config.oidc.trustMode=idp_groups',
+      ],
+      { encoding: 'utf8', timeout: 20_000 }
+    );
+    expect(oidcIdpGroupsMissing.status).not.toBe(0);
+    expect(oidcIdpGroupsMissing.stderr).toContain('trustMode=idp_groups requires');
+
+    const findApiEnv = (rendered: Array<Record<string, unknown>>) => {
+      const dep = rendered.find(
+        (doc) =>
+          doc.kind === 'Deployment' &&
+          String((doc.metadata as { name?: string })?.name).endsWith('-api')
+      ) as {
+        spec: {
+          template: {
+            spec: { containers: Array<{ env: Array<{ name: string; value?: string }> }> };
+          };
+        };
+      };
+      return dep.spec.template.spec.containers[0]!.env;
+    };
+
+    const existingAccountsEnv = findApiEnv(
+      renderHelm([
+        '--set',
+        'config.oidc.enabled=true',
+        '--set',
+        'config.oidc.issuer=https://id.example.com/realms/secops',
+        '--set',
+        'config.oidc.clientId=panoptes-web',
+        '--set',
+        'config.oidc.trustMode=existing_accounts',
+      ])
+    );
+    expect(existingAccountsEnv.find((e) => e.name === 'PANOPTES_OIDC_TRUST_MODE')?.value).toBe(
+      'existing_accounts'
+    );
+    expect(
+      existingAccountsEnv.find((e) => e.name === 'PANOPTES_OIDC_ALLOWED_DOMAINS')
+    ).toBeUndefined();
+
+    const idpGroupsEnv = findApiEnv(
+      renderHelm([
+        '--set',
+        'config.oidc.enabled=true',
+        '--set',
+        'config.oidc.issuer=https://id.example.com/realms/secops',
+        '--set',
+        'config.oidc.clientId=panoptes-web',
+        '--set',
+        'config.oidc.trustMode=idp_groups',
+        '--set',
+        'config.oidc.allowedGroups=panoptes-users',
+        '--set',
+        'config.oidc.adminGroups=panoptes-admins',
+      ])
+    );
+    expect(idpGroupsEnv.find((e) => e.name === 'PANOPTES_OIDC_TRUST_MODE')?.value).toBe(
+      'idp_groups'
+    );
+    expect(idpGroupsEnv.find((e) => e.name === 'PANOPTES_OIDC_ALLOWED_GROUPS')?.value).toBe(
+      'panoptes-users'
+    );
+    expect(idpGroupsEnv.find((e) => e.name === 'PANOPTES_OIDC_ADMIN_GROUPS')?.value).toBe(
+      'panoptes-admins'
+    );
+
+    const issuerEnv = findApiEnv(
+      renderHelm([
+        '--set',
+        'config.oidc.enabled=true',
+        '--set',
+        'config.oidc.issuer=https://id.example.com/realms/secops',
+        '--set',
+        'config.oidc.clientId=panoptes-web',
+        '--set',
+        'config.oidc.trustMode=issuer',
+      ])
+    );
+    expect(issuerEnv.find((e) => e.name === 'PANOPTES_OIDC_TRUST_MODE')?.value).toBe('issuer');
+    expect(issuerEnv.find((e) => e.name === 'PANOPTES_OIDC_ALLOWED_DOMAINS')).toBeUndefined();
+
+    // Valid IPv4 + IPv6 CIDRs and every documented trustedProxy preset pass values.schema.json cleanly.
+    const validDualStackDocs = renderHelm([
+      '--set',
+      'networkPolicy.allowExternalHttpsEgress.api=true',
+      '--set',
+      'networkPolicy.externalHttpsEgressCidrs={203.0.113.20/32,2001:db8::/32}',
+      '--set',
+      'networkPolicy.databaseCidrs={198.51.100.10/32,2001:db8:1::/48}',
+    ]);
+    expect(validDualStackDocs.length).toBeGreaterThan(0);
+
+    for (const preset of [
+      'pangolin',
+      'cloudflare',
+      'authelia',
+      'authentik',
+      'oauth2-proxy',
+      'tailscale',
+      'custom',
+      'generic',
+      'none',
+    ]) {
+      const presetDocs = renderHelm([
+        '--set',
+        'config.trustedProxy.enabled=true',
+        '--set',
+        `config.trustedProxy.preset=${preset}`,
+      ]);
+      expect(presetDocs.length, `preset=${preset}`).toBeGreaterThan(0);
+    }
+
+    // 7. Opt-in autoscaling/v2 HPA omits spec.replicas on Deployment and enforces min <= max.
+    expect(docs.find((d) => d.kind === 'HorizontalPodAutoscaler')).toBeUndefined();
+    const hpaDocs = renderHelm([
+      '--set',
+      'api.autoscaling.enabled=true',
+      '--set',
+      'api.autoscaling.minReplicas=2',
+      '--set',
+      'api.autoscaling.maxReplicas=8',
+      '--set',
+      'api.autoscaling.targetCPUUtilizationPercentage=70',
+      '--set',
+      'api.autoscaling.targetMemoryUtilizationPercentage=85',
+    ]);
+    const hpa = hpaDocs.find((d) => d.kind === 'HorizontalPodAutoscaler') as {
+      apiVersion: string;
+      metadata: { name: string };
+      spec: {
+        scaleTargetRef: { apiVersion: string; kind: string; name: string };
+        minReplicas: number;
+        maxReplicas: number;
+        metrics: Array<{ resource: { name: string; target: { averageUtilization: number } } }>;
+      };
+    };
+    expect(hpa).toBeDefined();
+    expect(hpa.apiVersion).toBe('autoscaling/v2');
+    expect(hpa.metadata.name).toBe('panoptes-api');
+    expect(hpa.spec.scaleTargetRef).toEqual({
+      apiVersion: 'apps/v1',
+      kind: 'Deployment',
+      name: 'panoptes-api',
+    });
+    expect(hpa.spec.minReplicas).toBe(2);
+    expect(hpa.spec.maxReplicas).toBe(8);
+    expect(hpa.spec.metrics).toHaveLength(2);
+    const hpaApiDeploy = hpaDocs.find(
+      (d) =>
+        d.kind === 'Deployment' && String((d.metadata as { name?: string })?.name).endsWith('-api')
+    ) as { spec: { replicas?: number } };
+    expect(hpaApiDeploy.spec.replicas).toBeUndefined();
+
+    const invalidHpa = spawnSync(
+      'helm',
+      [
+        'template',
+        'panoptes',
+        chartDir,
+        '--set',
+        'api.autoscaling.enabled=true',
+        '--set',
+        'api.autoscaling.minReplicas=5',
+        '--set',
+        'api.autoscaling.maxReplicas=2',
+      ],
+      { encoding: 'utf8', timeout: 20_000 }
+    );
+    expect(invalidHpa.status).not.toBe(0);
+    expect(invalidHpa.stderr).toContain('maxReplicas must be greater than or equal');
+
+    // 8. Opt-in Prometheus Operator ServiceMonitor + Prometheus namespace ingress selector.
+    expect(docs.find((d) => d.kind === 'ServiceMonitor')).toBeUndefined();
+    const smDocs = renderHelm([
+      '--namespace',
+      'secops',
+      '--set',
+      'metrics.serviceMonitor.enabled=true',
+      '--set',
+      'metrics.serviceMonitor.additionalLabels.release=kube-prometheus-stack',
+      '--set',
+      'metrics.serviceMonitor.prometheusNamespaceSelector.kubernetes\\.io/metadata\\.name=monitoring',
+    ]);
+    const sm = smDocs.find((d) => d.kind === 'ServiceMonitor') as {
+      apiVersion: string;
+      metadata: { name: string; labels: Record<string, string> };
+      spec: {
+        namespaceSelector: { matchNames: string[] };
+        endpoints: Array<{ port: string; path: string; interval: string }>;
+      };
+    };
+    expect(sm).toBeDefined();
+    expect(sm.apiVersion).toBe('monitoring.coreos.com/v1');
+    expect(sm.metadata.labels.release).toBe('kube-prometheus-stack');
+    expect(sm.spec.namespaceSelector.matchNames).toEqual(['secops']);
+    expect(sm.spec.endpoints[0]).toMatchObject({
+      port: 'http',
+      path: '/metrics',
+      interval: '30s',
+    });
+    const smApiIngress = smDocs.find(
+      (d) =>
+        d.kind === 'NetworkPolicy' &&
+        String((d.metadata as { name?: string })?.name).endsWith('-api-ingress')
+    ) as { spec: { ingress: Array<{ from?: Array<Record<string, unknown>> }> } };
+    expect(smApiIngress.spec.ingress[0]?.from).toEqual(
+      expect.arrayContaining([
+        { namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'monitoring' } } },
+      ])
+    );
+
+    // 9. Opt-in Gateway API HTTPRoute (default rule, custom rules, and missing parentRefs guard).
+    expect(docs.find((d) => d.kind === 'HTTPRoute')).toBeUndefined();
+    const invalidRoute = spawnSync(
+      'helm',
+      ['template', 'panoptes', chartDir, '--set', 'httpRoute.enabled=true'],
+      { encoding: 'utf8', timeout: 20_000 }
+    );
+    expect(invalidRoute.status).not.toBe(0);
+    expect(invalidRoute.stderr).toContain('httpRoute.parentRefs');
+
+    const routeDocs = renderHelm([
+      '--set',
+      'httpRoute.enabled=true',
+      '--set',
+      'httpRoute.parentRefs[0].name=eg-gateway',
+      '--set',
+      'httpRoute.parentRefs[0].namespace=envoy-gateway-system',
+      '--set',
+      'httpRoute.parentRefs[0].sectionName=https',
+      '--set',
+      'httpRoute.hostnames={panoptes.example.com}',
+    ]);
+    const httpRoute = routeDocs.find((d) => d.kind === 'HTTPRoute') as {
+      apiVersion: string;
+      spec: {
+        parentRefs: Array<{ name: string; namespace?: string; sectionName?: string }>;
+        hostnames: string[];
+        rules: Array<{
+          matches: Array<{ path: { type: string; value: string } }>;
+          backendRefs: Array<{ name: string; port: number }>;
+        }>;
+      };
+    };
+    expect(httpRoute).toBeDefined();
+    expect(httpRoute.apiVersion).toBe('gateway.networking.k8s.io/v1');
+    expect(httpRoute.spec.parentRefs).toEqual([
+      { name: 'eg-gateway', namespace: 'envoy-gateway-system', sectionName: 'https' },
+    ]);
+    expect(httpRoute.spec.hostnames).toEqual(['panoptes.example.com']);
+    expect(httpRoute.spec.rules[0]?.backendRefs).toEqual([{ name: 'panoptes', port: 80 }]);
+
+    // 10. CloudNativePG (CNPG): existing cluster NetworkPolicy selector + managed Cluster manifest.
+    const existingCnpgDocs = renderHelm([
+      '--namespace',
+      'panoptes',
+      '--set',
+      'database.cnpg.existingClusterName=panoptes-pg',
+      '--set',
+      'database.cnpg.namespace=database',
+    ]);
+    expect(existingCnpgDocs.find((d) => d.kind === 'Cluster')).toBeUndefined();
+    const existingCnpgNetpol = existingCnpgDocs.find(
+      (d) =>
+        d.kind === 'NetworkPolicy' &&
+        String((d.metadata as { name?: string })?.name).endsWith('-dns-and-db')
+    ) as {
+      spec: {
+        egress: Array<{
+          ports: Array<{ protocol: string; port: number }>;
+          to?: Array<{
+            podSelector?: { matchLabels: Record<string, string> };
+            namespaceSelector?: { matchLabels: Record<string, string> };
+          }>;
+        }>;
+      };
+    };
+    const dbEgressRule = existingCnpgNetpol.spec.egress.find((e) =>
+      e.ports.some((p) => p.port === 5432)
+    );
+    expect(dbEgressRule?.to).toEqual([
+      {
+        podSelector: { matchLabels: { 'cnpg.io/cluster': 'panoptes-pg' } },
+        namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'database' } },
+      },
+    ]);
+
+    const managedCnpgDocs = renderHelm([
+      '--namespace',
+      'secops',
+      '--set',
+      'database.cnpg.create=true',
+      '--set',
+      'database.cnpg.instances=3',
+      '--set',
+      'database.cnpg.storage.storageClass=fast-ssd',
+    ]);
+    const cnpgCluster = managedCnpgDocs.find((d) => d.kind === 'Cluster') as {
+      apiVersion: string;
+      metadata: { name: string };
+      spec: {
+        instances: number;
+        enableSuperuserAccess: boolean;
+        bootstrap: { initdb: { database: string; owner: string } };
+        storage: { size: string; storageClass?: string };
+      };
+    };
+    expect(cnpgCluster).toBeDefined();
+    expect(cnpgCluster.apiVersion).toBe('postgresql.cnpg.io/v1');
+    expect(cnpgCluster.metadata.name).toBe('panoptes-pg');
+    expect(cnpgCluster.spec.instances).toBe(3);
+    expect(cnpgCluster.spec.enableSuperuserAccess).toBe(true);
+    expect(cnpgCluster.spec.bootstrap.initdb).toEqual({
+      database: 'panoptes',
+      owner: 'panoptes',
+    });
+    expect(cnpgCluster.spec.storage).toEqual({ size: '20Gi', storageClass: 'fast-ssd' });
+    const managedCnpgNetpol = managedCnpgDocs.find(
+      (d) =>
+        d.kind === 'NetworkPolicy' &&
+        String((d.metadata as { name?: string })?.name).endsWith('-dns-and-db')
+    ) as typeof existingCnpgNetpol;
+    expect(
+      managedCnpgNetpol.spec.egress.find((e) => e.ports.some((p) => p.port === 5432))?.to
+    ).toEqual([
+      {
+        podSelector: { matchLabels: { 'cnpg.io/cluster': 'panoptes-pg' } },
+        namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'secops' } },
+      },
+    ]);
+
+    const conflictingCnpg = spawnSync(
+      'helm',
+      [
+        'template',
+        'panoptes',
+        chartDir,
+        '--set',
+        'database.cnpg.create=true',
+        '--set',
+        'database.cnpg.existingClusterName=other-pg',
+      ],
+      { encoding: 'utf8', timeout: 20_000 }
+    );
+    expect(conflictingCnpg.status).not.toBe(0);
+    expect(conflictingCnpg.stderr).toContain('not both');
+
+    // 11. Hardened helm test hook pod + scoped -test-egress NetworkPolicy.
+    const testPod = docs.find((d) => d.kind === 'Pod') as {
+      metadata: { name: string; annotations?: Record<string, string> };
+      spec: {
+        restartPolicy: string;
+        automountServiceAccountToken: boolean;
+        hostNetwork: boolean;
+        hostPID: boolean;
+        hostIPC: boolean;
+        securityContext: {
+          runAsNonRoot: boolean;
+          runAsUser: number;
+          seccompProfile: { type: string };
+        };
+        containers: Array<{
+          image: string;
+          env: Array<{ name: string; value?: string }>;
+          securityContext: {
+            runAsNonRoot: boolean;
+            readOnlyRootFilesystem: boolean;
+            allowPrivilegeEscalation: boolean;
+            privileged: boolean;
+            capabilities: { drop: string[] };
+          };
+        }>;
+      };
+    };
+    expect(testPod).toBeDefined();
+    expect(testPod.metadata.name).toBe('panoptes-test-connection');
+    expect(testPod.metadata.annotations?.['helm.sh/hook']).toBe('test');
+    expect(testPod.spec.restartPolicy).toBe('Never');
+    expect(testPod.spec.automountServiceAccountToken).toBe(false);
+    expect(testPod.spec.hostNetwork).toBe(false);
+    expect(testPod.spec.hostPID).toBe(false);
+    expect(testPod.spec.hostIPC).toBe(false);
+    expect(testPod.spec.securityContext.runAsNonRoot).toBe(true);
+    expect(testPod.spec.securityContext.runAsUser).toBe(1000);
+    expect(testPod.spec.securityContext.seccompProfile.type).toBe('RuntimeDefault');
+    const testContainer = testPod.spec.containers[0]!;
+    expect(testContainer.image).toBe(expectedDeskImage);
+    expect(testContainer.securityContext.runAsNonRoot).toBe(true);
+    expect(testContainer.securityContext.readOnlyRootFilesystem).toBe(true);
+    expect(testContainer.securityContext.allowPrivilegeEscalation).toBe(false);
+    expect(testContainer.securityContext.privileged).toBe(false);
+    expect(testContainer.securityContext.capabilities.drop).toContain('ALL');
+    expect(testContainer.env.find((e) => e.name === 'PANOPTES_TEST_URL')?.value).toBe(
+      'http://panoptes:80/healthz'
+    );
+    expect(testContainer.env.find((e) => e.name === 'PANOPTES_TEST_HOST_HEADER')?.value).toBe(
+      '127.0.0.1:58080'
+    );
+    const testEgressNetpol = docs.find(
+      (d) =>
+        d.kind === 'NetworkPolicy' &&
+        String((d.metadata as { name?: string })?.name).endsWith('-test-egress')
+    );
+    expect(testEgressNetpol).toBeDefined();
+
+    // 12. Production GitOps examples (CNPG + Authentik + Traefik, ArgoCD, Flux) render cleanly against values.schema.json.
+    const cnpgValuesFile = join(examplesK8sDir, 'cnpg-authentik-traefik-values.yaml');
+    const cnpgExampleLint = execFileSync('helm', ['lint', chartDir, '-f', cnpgValuesFile], {
+      encoding: 'utf8',
+      timeout: 20_000,
+    });
+    expect(cnpgExampleLint).toContain('0 chart(s) failed');
+    const cnpgExampleDocs = renderHelm(['-f', cnpgValuesFile]);
+    const cnpgExampleIngress = cnpgExampleDocs.find((d) => d.kind === 'Ingress') as {
+      spec: { ingressClassName?: string; tls?: unknown };
+    };
+    expect(cnpgExampleIngress.spec.ingressClassName).toBe('traefik');
+    expect(cnpgExampleIngress.spec.tls).toBeUndefined();
+    expect(cnpgExampleDocs.find((d) => d.kind === 'HorizontalPodAutoscaler')).toBeDefined();
+
+    const argoDoc = z
+      .object({
+        apiVersion: z.literal('argoproj.io/v1alpha1'),
+        kind: z.literal('Application'),
+        spec: z.object({
+          source: z.object({
+            repoURL: z.literal('oci://ghcr.io/eventools-io/charts/panoptes'),
+            helm: z.object({ valuesObject: z.record(z.string(), z.unknown()) }),
+          }),
+        }),
+      })
+      .parse(parse(readRepo('examples/kubernetes/argocd-application.yaml')));
+
+    const fluxDocs = parseAllDocuments(readRepo('examples/kubernetes/flux-helmrelease.yaml')).map(
+      (doc) => {
+        expect(doc.errors).toEqual([]);
+        return doc.toJS() as Record<string, unknown>;
+      }
+    );
+    expect(fluxDocs).toHaveLength(2);
+    z.object({
+      apiVersion: z.literal('source.toolkit.fluxcd.io/v1'),
+      kind: z.literal('OCIRepository'),
+      spec: z.object({ url: z.literal('oci://ghcr.io/eventools-io/charts/panoptes') }),
+    }).parse(fluxDocs[0]);
+    const fluxRelease = z
+      .object({
+        apiVersion: z.literal('helm.toolkit.fluxcd.io/v2'),
+        kind: z.literal('HelmRelease'),
+        spec: z.object({
+          test: z.object({ enable: z.literal(true) }),
+          chartRef: z.object({
+            kind: z.literal('OCIRepository'),
+            name: z.literal('panoptes-chart'),
+          }),
+          values: z.record(z.string(), z.unknown()),
+        }),
+      })
+      .parse(fluxDocs[1]);
+
+    const scratch = mkdtempSync(join(tmpdir(), 'panoptes-gitops-values-'));
+    try {
+      const argoValsPath = join(scratch, 'argocd-values.yaml');
+      const fluxValsPath = join(scratch, 'flux-values.yaml');
+      writeFileSync(argoValsPath, stringify(argoDoc.spec.source.helm.valuesObject), 'utf8');
+      writeFileSync(fluxValsPath, stringify(fluxRelease.spec.values), 'utf8');
+      const argoRendered = renderHelm(['-f', argoValsPath]);
+      const argoTestPod = argoRendered.find((d) => d.kind === 'Pod') as {
+        metadata: { annotations?: Record<string, string> };
+      };
+      expect(argoTestPod.metadata.annotations?.['argocd.argoproj.io/hook']).toBe('PostSync');
+      const argoMigrateJob = argoRendered.find((d) => d.kind === 'Job') as {
+        metadata: { annotations?: Record<string, string> };
+      };
+      expect(argoMigrateJob.metadata.annotations?.['argocd.argoproj.io/hook']).toBe('PreSync');
+      expect(renderHelm(['-f', fluxValsPath]).length).toBeGreaterThan(0);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+
+    // 13. Strictly opt-in public proxied MCP (config.publicMcp.enabled + ingress.mcp + HTTPRoute /mcp).
+    const defaultDocs = renderHelm([]);
+    const defaultApiDeploy = defaultDocs.find(
+      (d) =>
+        d.kind === 'Deployment' && String((d.metadata as { name?: string })?.name).endsWith('-api')
+    ) as {
+      spec: {
+        template: { spec: { containers: Array<{ env: Array<{ name: string; value?: string }> }> } };
+      };
+    };
+    expect(
+      defaultApiDeploy.spec.template.spec.containers[0]?.env.find(
+        (e) => e.name === 'PANOPTES_PUBLIC_MCP_ENABLED'
+      )
+    ).toBeUndefined();
+    expect(defaultDocs.filter((d) => d.kind === 'Ingress')).toHaveLength(0);
+
+    // Fail-fast guard rejects ingress.mcp.enabled under a gateway without config.publicMcp.enabled.
+    const mcpIngressWithoutOptIn = spawnSync(
+      'helm',
+      [
+        'template',
+        'panoptes',
+        chartDir,
+        '--set',
+        'config.trustedProxy.enabled=true',
+        '--set',
+        'config.trustedProxy.preset=pangolin',
+        '--set',
+        'ingress.mcp.enabled=true',
+      ],
+      { encoding: 'utf8', timeout: 20_000 }
+    );
+    expect(mcpIngressWithoutOptIn.status).not.toBe(0);
+    expect(mcpIngressWithoutOptIn.stderr).toContain('config.publicMcp.enabled=true');
+
+    // Pangolin + Traefik priority 1000 opt-in public MCP renders cleanly with ZERO extra Deployment.
+    const publicMcpArgs = [
+      '--set',
+      'database.existingSecret=panoptes-db-secret',
+      '--set',
+      'config.publicUrl=https://panoptes.example.com',
+      '--set',
+      'config.trustedProxy.enabled=true',
+      '--set',
+      'config.trustedProxy.preset=pangolin',
+      '--set',
+      'config.trustedProxy.ips=10.42.0.0/16',
+      '--set',
+      'config.trustedProxy.domains=example.com',
+      '--set',
+      'config.publicMcp.enabled=true',
+      '--set',
+      'ingress.enabled=true',
+      '--set',
+      'ingress.className=traefik',
+      '--set',
+      'ingress.annotations.traefik\\.ingress\\.kubernetes\\.io/router\\.middlewares=panoptes-forwardauth@kubernetescrd',
+      '--set',
+      'ingress.mcp.enabled=true',
+      '--set-string',
+      'ingress.mcp.annotations.traefik\\.ingress\\.kubernetes\\.io/router\\.priority=1000',
+    ];
+    const publicMcpLint = execFileSync('helm', ['lint', chartDir, ...publicMcpArgs], {
+      encoding: 'utf8',
+      timeout: 20_000,
+    });
+    expect(publicMcpLint).toContain('0 chart(s) failed');
+
+    const publicMcpDocs = renderHelm(publicMcpArgs);
+    const publicMcpDeployments = publicMcpDocs.filter((d) => d.kind === 'Deployment') as Array<{
+      metadata: { name: string };
+      spec: {
+        template: {
+          spec: { containers: Array<{ env: Array<{ name: string; value?: string }> }> };
+        };
+      };
+    }>;
+    // Exactly api, worker, scanner -- ZERO secondary API Deployment!
+    expect(publicMcpDeployments.map((d) => d.metadata.name).sort()).toEqual([
+      'panoptes-api',
+      'panoptes-scanner',
+      'panoptes-worker',
+    ]);
+    const publicMcpApi = publicMcpDeployments.find((d) => d.metadata.name === 'panoptes-api')!;
+    const publicMcpApiEnv = publicMcpApi.spec.template.spec.containers[0]!.env;
+    expect(publicMcpApiEnv.find((e) => e.name === 'PANOPTES_PUBLIC_MCP_ENABLED')?.value).toBe(
+      'true'
+    );
+    expect(publicMcpApiEnv.find((e) => e.name === 'PANOPTES_TRUSTED_PROXY_PRESET')?.value).toBe(
+      'pangolin'
+    );
+
+    const publicMcpIngresses = publicMcpDocs.filter((d) => d.kind === 'Ingress') as Array<{
+      metadata: { name: string; annotations?: Record<string, string> };
+      spec: {
+        ingressClassName?: string;
+        tls?: Array<{ secretName: string; hosts?: string[] }>;
+        rules: Array<{
+          host: string;
+          http: {
+            paths: Array<{
+              path: string;
+              pathType: string;
+              backend: { service: { name: string; port: { number: number } } };
+            }>;
+          };
+        }>;
+      };
+    }>;
+    expect(publicMcpIngresses.map((i) => i.metadata.name).sort()).toEqual([
+      'panoptes',
+      'panoptes-mcp',
+    ]);
+    const mcpIngress = publicMcpIngresses.find((i) => i.metadata.name === 'panoptes-mcp')!;
+    expect(mcpIngress.spec.ingressClassName).toBe('traefik');
+    expect(mcpIngress.metadata.annotations?.['traefik.ingress.kubernetes.io/router.priority']).toBe(
+      '1000'
+    );
+    // Dedicated -mcp Ingress must NOT inherit browser forward-auth middleware annotations.
+    expect(
+      mcpIngress.metadata.annotations?.['traefik.ingress.kubernetes.io/router.middlewares']
+    ).toBeUndefined();
+    expect(mcpIngress.spec.rules).toEqual([
+      {
+        host: 'panoptes.example.com',
+        http: {
+          paths: [
+            {
+              path: '/mcp',
+              pathType: 'Exact',
+              backend: {
+                service: { name: 'panoptes', port: { number: 80 } },
+              },
+            },
+          ],
+        },
+      },
+    ]);
+
+    // Dedicated ingress.mcp overrides (custom className, hosts, and tls) render cleanly without main ingress.
+    const customMcpIngressDocs = renderHelm([
+      '--set',
+      'config.publicMcp.enabled=true',
+      '--set',
+      'ingress.enabled=false',
+      '--set',
+      'ingress.mcp.enabled=true',
+      '--set',
+      'ingress.mcp.className=nginx',
+      '--set',
+      'ingress.mcp.hosts={mcp.example.com}',
+      '--set',
+      'ingress.mcp.tls[0].secretName=panoptes-mcp-tls',
+      '--set',
+      'ingress.mcp.tls[0].hosts={mcp.example.com}',
+    ]);
+    const customMcpIngresses = customMcpIngressDocs.filter((d) => d.kind === 'Ingress') as Array<{
+      metadata: { name: string };
+      spec: {
+        ingressClassName?: string;
+        tls?: Array<{ secretName: string; hosts?: string[] }>;
+        rules: Array<{
+          host: string;
+          http: { paths: Array<{ path: string; pathType: string }> };
+        }>;
+      };
+    }>;
+    expect(customMcpIngresses).toHaveLength(1);
+    expect(customMcpIngresses[0]?.metadata.name).toBe('panoptes-mcp');
+    expect(customMcpIngresses[0]?.spec.ingressClassName).toBe('nginx');
+    expect(customMcpIngresses[0]?.spec.tls).toEqual([
+      { secretName: 'panoptes-mcp-tls', hosts: ['mcp.example.com'] },
+    ]);
+    expect(customMcpIngresses[0]?.spec.rules[0]?.host).toBe('mcp.example.com');
+    expect(customMcpIngresses[0]?.spec.rules[0]?.http.paths).toEqual([
+      {
+        path: '/mcp',
+        pathType: 'Exact',
+        backend: { service: { name: 'panoptes', port: { number: 80 } } },
+      },
+    ]);
+
+    // Gateway API HTTPRoute adds exact /mcp rule ahead of PathPrefix "/" when config.publicMcp.enabled=true.
+    const publicMcpRouteDocs = renderHelm([
+      '--set',
+      'config.publicMcp.enabled=true',
+      '--set',
+      'httpRoute.enabled=true',
+      '--set',
+      'httpRoute.parentRefs[0].name=eg-gateway',
+      '--set',
+      'httpRoute.hostnames={panoptes.example.com}',
+    ]);
+    const publicMcpRoute = publicMcpRouteDocs.find((d) => d.kind === 'HTTPRoute') as {
+      spec: {
+        rules: Array<{
+          matches: Array<{ path: { type: string; value: string } }>;
+          backendRefs: Array<{ name: string; port: number }>;
+        }>;
+      };
+    };
+    expect(publicMcpRoute.spec.rules).toEqual([
+      {
+        matches: [{ path: { type: 'Exact', value: '/mcp' } }],
+        backendRefs: [{ name: 'panoptes', port: 80 }],
+      },
+      {
+        matches: [{ path: { type: 'PathPrefix', value: '/' } }],
+        backendRefs: [{ name: 'panoptes', port: 80 }],
+      },
+    ]);
   });
 });

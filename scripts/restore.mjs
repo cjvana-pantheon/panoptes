@@ -78,7 +78,8 @@ function finish(version) {
     ) select setval('public.${t}_id_seq',coalesce(value,1),value is not null) from high;`
       )
       .join('\n')}
-    update public.investigator_runs set outcome='failed',failure='interrupted',finished_at=now()
+    update public.investigator_runs
+      set outcome='failed',failure='interrupted',failure_category='interrupted',finished_at=now()
       where outcome='running';
     update public.analysis_items set state='queued',claimed_by=null,claimed_at=null,
       heartbeat_at=null,lease_expires_at=null where state='claimed';

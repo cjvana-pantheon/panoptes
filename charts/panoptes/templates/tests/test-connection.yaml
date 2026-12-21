@@ -1,0 +1,80 @@
+{{- if .Values.test.enabled }}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "panoptes.fullname" . }}-test-connection
+  labels:
+    {{- include "panoptes.componentLabels" (dict "root" . "component" "test") | nindent 4 }}
+  annotations:
+    {{- $testAnnotations := dict "helm.sh/hook" "test" "helm.sh/hook-delete-policy" .Values.test.hookDeletePolicy }}
+    {{- $testAnnotations = mergeOverwrite $testAnnotations (deepCopy (.Values.commonAnnotations | default dict)) (deepCopy (.Values.test.annotations | default dict)) }}
+    {{- toYaml $testAnnotations | nindent 4 }}
+spec:
+  restartPolicy: Never
+  activeDeadlineSeconds: {{ .Values.test.activeDeadlineSeconds }}
+  serviceAccountName: {{ include "panoptes.serviceAccountName" . }}
+  automountServiceAccountToken: {{ .Values.serviceAccount.automountServiceAccountToken }}
+  hostNetwork: false
+  hostPID: false
+  hostIPC: false
+  {{- with .Values.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  securityContext:
+    {{- toYaml .Values.podSecurityContext | nindent 4 }}
+  containers:
+    - name: healthz-probe
+      image: {{ include "panoptes.deskImage" . }}
+      imagePullPolicy: {{ .Values.image.pullPolicy }}
+      securityContext:
+        {{- toYaml .Values.securityContext | nindent 8 }}
+      env:
+        - name: PANOPTES_TEST_URL
+          value: "http://{{ include "panoptes.fullname" . }}:{{ .Values.service.port }}/healthz"
+        - name: PANOPTES_TEST_HOST_HEADER
+          value: "127.0.0.1:{{ .Values.api.port }}"
+      command:
+        - node
+        - -e
+        - >-
+          const http = require('node:http');
+          const target = new URL(process.env.PANOPTES_TEST_URL);
+          const req = http.get(
+            {
+              hostname: target.hostname,
+              port: Number(target.port || 80),
+              path: target.pathname,
+              headers: { Host: process.env.PANOPTES_TEST_HOST_HEADER },
+              timeout: 10000
+            },
+            (res) => {
+              let body = '';
+              res.on('data', (chunk) => { body += chunk; });
+              res.on('end', () => {
+                if (res.statusCode !== 200) {
+                  console.error('healthz failed: HTTP ' + res.statusCode);
+                  process.exit(1);
+                }
+                const payload = JSON.parse(body);
+                if (!payload || payload.ok !== true) {
+                  console.error('healthz failed: unexpected response payload');
+                  process.exit(1);
+                }
+                console.log('healthz ok (HTTP 200)');
+              });
+            }
+          );
+          req.on('timeout', () => { req.destroy(new Error('healthz timeout')); });
+          req.on('error', (err) => { console.error(err.message); process.exit(1); });
+      resources:
+        {{- toYaml .Values.test.resources | nindent 8 }}
+      volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+  volumes:
+    - name: tmp
+      emptyDir:
+        medium: Memory
+        sizeLimit: {{ .Values.test.tmpSizeLimit }}
+{{- end }}

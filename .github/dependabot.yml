@@ -10,6 +10,11 @@ updates:
       day: monday
       time: '06:00'
       timezone: UTC
+    cooldown:
+      default-days: 5
+      semver-major-days: 7
+      semver-minor-days: 5
+      semver-patch-days: 3
     open-pull-requests-limit: 10
     commit-message:
       prefix: chore
@@ -32,6 +37,8 @@ updates:
       day: monday
       time: '06:00'
       timezone: UTC
+    cooldown:
+      default-days: 3
     open-pull-requests-limit: 6
     commit-message:
       prefix: ci

@@ -4,6 +4,11 @@
 // stored in `repos.ai_state.<branch>.mcp_tools`.
 
 import { cutText } from '../../close.js';
+import {
+  isStaticAnalysisRuleContent,
+  isStaticAnalysisRulePath,
+  isTestOrFixturePath,
+} from '../classification.js';
 import { pathTier } from '../secrets.js';
 import type { CheckFinding, CheckInput } from './platform.js';
 
@@ -637,12 +642,21 @@ export async function checkMcpAndCli(
   const findings: CheckFinding[] = [];
 
   for (const file of [...input.paths].sort()) {
-    if (!SOURCE_FILE.test(file) || IGNORED_PATH.test(file) || TEST_PATH.test(file)) continue;
+    if (
+      !SOURCE_FILE.test(file) ||
+      IGNORED_PATH.test(file) ||
+      TEST_PATH.test(file) ||
+      isTestOrFixturePath(file) ||
+      isStaticAnalysisRulePath(file)
+    ) {
+      continue;
+    }
     if (pathTier(file)?.tier === 'not_shipped') continue;
     // Skip this scanner check module itself when scanning panoptes.
     if (file.endsWith('/code/checks/mcp.ts')) continue;
     const raw = await input.read(file);
     if (raw === undefined || raw.length === 0) continue;
+    if (isStaticAnalysisRuleContent(file, raw)) continue;
     const hasSchemaToken = raw.includes('inputSchema');
     const hasWriteToken = raw.includes('writeFileSync') || raw.includes('writeFile');
     if (!hasSchemaToken && !hasWriteToken) continue;

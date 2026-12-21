@@ -3,6 +3,7 @@ import { type Actor, type Ctx, actorAllows, invokeMcpTool, mcpTools } from '@pan
 import { PanoptesError, renderUntrustedBlock } from '@panoptes/core';
 import {
   type CallToolResult,
+  LATEST_PROTOCOL_VERSION,
   McpServer,
   SUPPORTED_PROTOCOL_VERSIONS,
   WebStandardStreamableHTTPServerTransport,
@@ -11,12 +12,64 @@ import {
 import type { Context } from 'hono';
 import type { Access } from './auth.js';
 import { inputJsonSchema, jsonObject, publicError, requireJson } from './request.js';
+import { PANOPTES_SERVER_NAME, PANOPTES_VERSION } from './version.js';
 
 export interface McpSettings {
   publicUrl: URL;
   allowedOrigins: readonly string[];
   port: () => number;
   deadlineMs?: number;
+}
+
+export interface McpOnboardingInfo {
+  server_name: string;
+  server_version: string;
+  mcp_path: '/mcp';
+  protocol_version: string;
+  public_url: string;
+  private_client_port: number | null;
+  separate_client_listener: boolean;
+  public_mcp_enabled: boolean;
+  mcp_available: boolean;
+  origin_check_required: string;
+  has_allowed_origins: boolean;
+}
+
+export function buildMcpOnboarding(options: {
+  settings: McpSettings;
+  clientPort?: number | undefined;
+  hasGateway: boolean;
+  publicMcpEnabled?: boolean | undefined;
+}): McpOnboardingInfo {
+  const { settings, clientPort, hasGateway } = options;
+  const publicMcpEnabled = Boolean(options.publicMcpEnabled);
+  const separate = clientPort !== undefined;
+  const available = separate || publicMcpEnabled || !hasGateway;
+  const effectivePort = separate ? clientPort : !hasGateway ? settings.port() : null;
+  const hasAllowedOrigins = settings.allowedOrigins.length > 0;
+  const originRule = !available
+    ? 'MCP is unavailable because this gateway deployment has no private client listener configured (PANOPTES_ACCESS_CLIENT_PORT is unset) and opt-in public proxied MCP is disabled (PANOPTES_PUBLIC_MCP_ENABLED is false).'
+    : separate && publicMcpEnabled
+      ? `If an Origin header is sent to /mcp on the private client listener (port ${clientPort}), it must match http://127.0.0.1:${clientPort}; on the opt-in public route (${settings.publicUrl.origin}/mcp), it must match ${settings.publicUrl.origin}${hasAllowedOrigins ? ' or a configured PANOPTES_ALLOWED_ORIGINS entry' : ''}. Unexpected origins are rejected with 403. Non-browser CLI and MCP clients should omit Origin.`
+      : separate
+        ? `If an Origin header is sent to /mcp on the private client listener (port ${clientPort}), it must match http://127.0.0.1:${clientPort}; unexpected origins (including ${settings.publicUrl.origin}) are rejected with 403. Non-browser CLI and MCP clients should omit Origin or send http://127.0.0.1:${clientPort}.`
+        : publicMcpEnabled && hasGateway
+          ? `Opt-in public proxied MCP is enabled at ${settings.publicUrl.origin}/mcp (Bearer token required, browser cookies rejected). If an Origin header is sent to /mcp, it must match ${settings.publicUrl.origin}${hasAllowedOrigins ? ' or a configured PANOPTES_ALLOWED_ORIGINS entry' : ''}; unexpected origins are rejected with 403. Non-browser CLI and MCP clients should omit Origin or send ${settings.publicUrl.origin}.`
+          : `If an Origin header is sent to /mcp, it must match ${settings.publicUrl.origin}${hasAllowedOrigins ? ' or a configured PANOPTES_ALLOWED_ORIGINS entry' : ''}; unexpected origins are rejected with 403. Non-browser CLI and MCP clients may omit Origin or send ${settings.publicUrl.origin}.`;
+
+  return {
+    server_name: PANOPTES_SERVER_NAME,
+    server_version: PANOPTES_VERSION,
+    mcp_path: '/mcp',
+    protocol_version: LATEST_PROTOCOL_VERSION,
+    public_url: settings.publicUrl.origin,
+    private_client_port: effectivePort,
+    separate_client_listener: separate,
+    public_mcp_enabled: publicMcpEnabled,
+    mcp_available: available,
+    origin_check_required: originRule,
+    has_allowed_origins: hasAllowedOrigins,
+  };
 }
 
 function list(actor: Actor) {
@@ -70,8 +123,11 @@ export async function serveMcp(
     origin !== undefined &&
     origin !== settings.publicUrl.origin &&
     !settings.allowedOrigins.includes(origin)
-  )
-    throw new PanoptesError('forbidden', 'Unexpected request origin.');
+  ) {
+    // Fixed static text (never echoes the submitted Origin) so CLI probes and operators
+    // can distinguish an Origin-policy refusal from token scope errors.
+    return c.json({ error: { code: 'forbidden', message: 'Unexpected request origin.' } }, 403);
+  }
   const actor = await access.actor(c, true);
   if (c.req.method !== 'POST')
     return new Response(null, { status: 405, headers: { allow: 'POST' } });
@@ -85,7 +141,7 @@ export async function serveMcp(
   const { db, now, env } = access.options;
   const ctx: Ctx = { actor, db, now, signal, ...(env !== undefined && { env }) };
   const mcp = new McpServer(
-    { name: 'security-desk', version: '1.0.0' },
+    { name: PANOPTES_SERVER_NAME, version: PANOPTES_VERSION },
     {
       logger: {},
       instructions:

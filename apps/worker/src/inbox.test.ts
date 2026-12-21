@@ -424,7 +424,11 @@ it('performs a bounded TLS POST and respects rate limits even when the body stal
     const requests: boolean[] = [];
     const server = createServer({ cert: ca, key: await readFile(key) }, (req, res) => {
       req.resume();
-      requests.push(req.method === 'POST' && !!req.url?.endsWith('?wait=true'));
+      requests.push(
+        req.method === 'POST' &&
+          !!req.url?.endsWith('?wait=true') &&
+          req.headers['user-agent'] === 'panoptes-notifier'
+      );
       switch (requests.length) {
         case 1:
           res.writeHead(302, { location: '/ignore' });

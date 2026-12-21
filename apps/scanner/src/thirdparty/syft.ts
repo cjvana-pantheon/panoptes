@@ -5,12 +5,22 @@
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
-import { branchSchema, isWatchableUrl, repoNameSchema } from '@panoptes/capabilities';
+import {
+  SBOM_GENERATE,
+  branchSchema,
+  isWatchableUrl,
+  repoNameSchema,
+} from '@panoptes/capabilities';
 import type { SbomFormat } from '@panoptes/core';
 import type { Sql, TransactionSql } from '@panoptes/db';
 import { z } from 'zod';
 import { readReport, runEngine } from '../code/engine.js';
 import { writeTree } from '../code/tree.js';
+import {
+  formatEngineReason,
+  recordScanEngineRun,
+  safeEngineErrorReason,
+} from '../engine-health.js';
 import { fetchBranch } from '../inventory/git.js';
 import type { JobHandler } from '../loop.js';
 import { readPayload } from '../payload.js';
@@ -280,11 +290,33 @@ export function sbomGenerate(config: SbomGenerateConfig): JobHandler {
       throw new Error('the repository location is not one the scanner fetches');
     }
     if (config.syftBin === undefined) {
-      return { not_run: 1, snapshots_created: 0 };
+      const at = now();
+      await recordScanEngineRun(ctx.db, {
+        jobId: job.id,
+        jobKind: SBOM_GENERATE,
+        repoId: repo.id,
+        repoName: repo.name,
+        branch,
+        engine: 'syft',
+        outcome: 'not_run',
+        findingsCount: 0,
+        failureReason: 'not_configured',
+        partialCoverage: false,
+        startedAt: at,
+        finishedAt: at,
+      });
+      return {
+        not_run: 1,
+        snapshots_created: 0,
+        partial_coverage: false,
+        failed_engines: [],
+        engine_outcomes: { syft: 'not_run' },
+      };
     }
 
     const token = repo.url.startsWith('https://github.com/') ? await config.token?.() : undefined;
     const work = await mkdtemp(path.join(config.scratchDir, 'sbom-'));
+    const startedAt = now();
     try {
       const tree = path.join(work, 'tree');
       const home = path.join(work, 'home');
@@ -309,6 +341,7 @@ export function sbomGenerate(config: SbomGenerateConfig): JobHandler {
       let totalComponents = 0;
       let notRun = 0;
       let failed = 0;
+      let lastFailureReason: string | null = null;
       const at = now();
 
       for (const format of formats) {
@@ -323,11 +356,22 @@ export function sbomGenerate(config: SbomGenerateConfig): JobHandler {
         });
         await ctx.heartbeat();
         if (result.outcome === 'not_run') {
-          notRun += 1;
+          if (result.reason === 'binary_missing') {
+            failed += 1;
+            lastFailureReason = 'binary_missing';
+          } else {
+            notRun += 1;
+            lastFailureReason ??= formatEngineReason('syft', result.reason, 'not_run');
+          }
           continue;
         }
         if (result.outcome !== 'ok' || result.sbom === undefined) {
           failed += 1;
+          lastFailureReason = formatEngineReason(
+            'syft',
+            result.reason ?? result.outcome,
+            'syft_failed'
+          );
           continue;
         }
         await persistSbomSnapshot(ctx.db, {
@@ -348,12 +392,55 @@ export function sbomGenerate(config: SbomGenerateConfig): JobHandler {
         totalComponents = result.sbom.componentCount;
       }
 
+      const outcome =
+        failed > 0 && snapshotsCreated > 0
+          ? 'partial'
+          : failed > 0
+            ? 'failed'
+            : snapshotsCreated > 0
+              ? 'ok'
+              : 'not_run';
+      const partialCoverage = outcome === 'partial' || outcome === 'failed';
+      await recordScanEngineRun(ctx.db, {
+        jobId: job.id,
+        jobKind: SBOM_GENERATE,
+        repoId: repo.id,
+        repoName: repo.name,
+        branch,
+        engine: 'syft',
+        outcome,
+        findingsCount: 0,
+        failureReason: outcome === 'ok' ? null : lastFailureReason,
+        partialCoverage: outcome === 'partial',
+        startedAt,
+        finishedAt: now(),
+      });
+
       return {
         snapshots_created: snapshotsCreated,
         components: totalComponents,
         not_run: notRun,
         failed,
+        partial_coverage: partialCoverage,
+        failed_engines: outcome === 'failed' ? ['syft'] : [],
+        engine_outcomes: { syft: outcome },
       };
+    } catch (error) {
+      await recordScanEngineRun(ctx.db, {
+        jobId: job.id,
+        jobKind: SBOM_GENERATE,
+        repoId: repo.id,
+        repoName: repo.name,
+        branch,
+        engine: 'syft',
+        outcome: 'failed',
+        findingsCount: 0,
+        failureReason: safeEngineErrorReason(error, 'syft_failed'),
+        partialCoverage: false,
+        startedAt,
+        finishedAt: now(),
+      }).catch(() => undefined);
+      throw error;
     } finally {
       await rm(work, { recursive: true, force: true });
     }

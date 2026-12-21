@@ -80,7 +80,14 @@ export type ModelKeyCheck = (typeof MODEL_KEY_CHECKS)[number];
 
 export const MODEL_KEY_RESETS = ['daily', 'weekly', 'monthly'] as const;
 
-export const MODEL_PROVIDERS = ['openrouter', 'anthropic', 'openai', 'gemini', 'ollama'] as const;
+export const MODEL_PROVIDERS = [
+  'openrouter',
+  'anthropic',
+  'openai',
+  'gemini',
+  'ollama',
+  'llamacpp',
+] as const;
 export type ModelProviderName = (typeof MODEL_PROVIDERS)[number];
 export type LlmProviderKind = ModelProviderName;
 

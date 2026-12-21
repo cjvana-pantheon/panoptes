@@ -1,8 +1,23 @@
+import type { BatchRemediationPlan } from '@panoptes/core';
+
 export const DEFAULT_PORT: number;
+export const DEFAULT_MCP_PORT: number;
 export const DEFAULT_HEALTH_URL: string;
 export const DEFAULT_INSTALL_DIR: string;
 export const MCP_TOKEN_PLACEHOLDER: '<PASTE_TOKEN_FROM_/tokens>';
+export const MCP_PROTOCOL_VERSION: '2025-11-25';
+export const DEFAULT_PUBLIC_URL: string;
 export const SUPPORTED_MCP_FORMATS: readonly ('claude' | 'codex' | 'cursor' | 'json')[];
+export const SUPPORTED_MCP_TOPOLOGIES: readonly ('local' | 'tailscale' | 'kubernetes' | 'ssh')[];
+export const SUPPORTED_FIX_PREVIEW_FORMATS: readonly ('markdown' | 'json')[];
+export const SUPPORTED_VEX_STATUSES: readonly (
+  'not_affected' | 'affected' | 'fixed' | 'under_investigation'
+)[];
+export const MCP_SECRET_STORE_GUIDANCE: ReadonlyArray<{
+  readonly id: string;
+  readonly label: string;
+  readonly commands: readonly string[];
+}>;
 export const FORBIDDEN_ENV_SECRET_KEYS: readonly string[];
 export const SUBCOMMAND_SCRIPTS: Readonly<
   Record<
@@ -15,6 +30,130 @@ export const CLI_VERSION: string;
 export type CheckStatus = 'pass' | 'warn' | 'fail' | 'not_run';
 export type RuntimeMode = 'docker' | 'podman' | 'nerdctl' | 'bare-metal';
 export type McpConfigFormat = 'claude' | 'codex' | 'cursor' | 'json';
+export type McpTopology = 'local' | 'tailscale' | 'kubernetes' | 'ssh';
+export type McpTokenSource = 'token-file' | 'PANOPTES_MCP_TOKEN' | 'PANOPTES_TOKEN';
+export type FixPreviewFormat = 'markdown' | 'json';
+
+export interface FixPreviewOptions {
+  sarif?: string;
+  jsonInput?: string;
+  format?: FixPreviewFormat;
+}
+
+export interface FixPreviewReport {
+  command: 'fix-preview';
+  version: string;
+  advisoryOnly: true;
+  inputFormat: 'sarif' | 'json';
+  sourceFile: string;
+  plan: BatchRemediationPlan;
+}
+
+export interface VexImportOptions {
+  file?: string;
+  dryRun?: boolean;
+  url?: string;
+  tokenFile?: string;
+  origin?: string;
+  timeoutMs?: number | null;
+}
+
+export interface VexImportReport {
+  command: 'vex import';
+  version: string;
+  mode: 'dry-run' | 'remote';
+  ok: true;
+  exitCode: 0;
+  endpoint?: string;
+  tokenSource?: McpTokenSource;
+  sourceFile: string;
+  format: 'openvex' | 'cyclonedx';
+  document_id: string;
+  author: string;
+  issued_at: string;
+  statement_count: number;
+  status_counts: {
+    not_affected: number;
+    affected: number;
+    fixed: number;
+    under_investigation: number;
+  };
+  imported?: number;
+  skipped_duplicates?: number;
+  matched_findings_count?: number;
+  matched_finding_ids?: string[];
+  advisory_note: string;
+}
+
+export interface VexListOptions {
+  url?: string;
+  tokenFile?: string;
+  origin?: string;
+  vulnId?: string;
+  status?: 'not_affected' | 'affected' | 'fixed' | 'under_investigation' | '';
+  includeRevoked?: boolean;
+  limit?: number | null;
+  timeoutMs?: number | null;
+}
+
+export interface VexListReport {
+  command: 'vex list';
+  version: string;
+  ok: true;
+  exitCode: 0;
+  endpoint: string;
+  tokenSource: McpTokenSource;
+  count: number;
+  next_cursor: string | null;
+  items: Array<Record<string, unknown>>;
+  advisory_note: string;
+}
+
+export interface McpTestOptions {
+  url?: string;
+  port?: number | null;
+  tokenFile?: string;
+  origin?: string;
+  timeoutMs?: number;
+}
+
+export interface McpTestStepResult {
+  ok: boolean;
+  httpStatus: number | null;
+  latencyMs: number;
+}
+
+export interface McpTestReport {
+  command: 'mcp test';
+  version: string;
+  checkedAt: string;
+  endpoint: string;
+  tokenSource: McpTokenSource;
+  originSent: string | null;
+  ok: boolean;
+  status: 'pass' | 'fail';
+  exitCode: 0 | 1;
+  httpStatus: number | null;
+  errorKind: string | null;
+  server: { name: string; version: string } | null;
+  protocolVersion: string | null;
+  tools: {
+    total: number;
+    readOnly: number;
+    write: number;
+    unspecified: number;
+    readOnlyNames: string[];
+    writeNames: string[];
+    unspecifiedNames: string[];
+  } | null;
+  latencyMs: number;
+  steps: {
+    initialize: McpTestStepResult;
+    toolsList: McpTestStepResult;
+  };
+  summary: string;
+  troubleshooting: string[];
+}
 
 export class CliUsageError extends Error {
   exitCode: number;
@@ -153,6 +292,8 @@ export function resolveCliVersion(rootDir?: string): string;
 export function usageText(): string;
 export function validatePort(raw: string | number, label?: string): number;
 export function validateHealthUrl(raw: string, label?: string): string;
+export function validateMcpUrl(raw: string, label?: string): string;
+export function validateOriginHeader(raw: string, label?: string): string;
 export function extractEnvKeyNames(content: string): string[];
 export function extractSafePortFromEnv(content: string): number | null;
 export function extractSafeBindHostFromEnv(content: string): string | null;
@@ -171,7 +312,23 @@ export function runDoctor(options?: DoctorOptions, deps?: CliDeps): Promise<Doct
 export function formatDoctorReport(report: DoctorReport): string;
 export function runStatus(options?: DoctorOptions, deps?: CliDeps): Promise<StatusReport>;
 export function formatStatusReport(report: StatusReport): string;
-export function renderMcpConfig(options?: { port?: number; format?: string }): string;
+export function runMcpTest(options?: McpTestOptions, deps?: CliDeps): Promise<McpTestReport>;
+export function formatMcpTestReport(report: McpTestReport): string;
+export function runFixPreview(
+  options?: FixPreviewOptions,
+  deps?: CliDeps
+): Promise<FixPreviewReport>;
+export function formatFixPreviewReport(report: FixPreviewReport): Promise<string>;
+export function runVexImport(options?: VexImportOptions, deps?: CliDeps): Promise<VexImportReport>;
+export function formatVexImportReport(report: VexImportReport): string;
+export function runVexList(options?: VexListOptions, deps?: CliDeps): Promise<VexListReport>;
+export function formatVexListReport(report: VexListReport): string;
+export function renderMcpConfig(options?: {
+  port?: number;
+  format?: string;
+  topology?: string;
+  publicUrl?: string;
+}): string;
 export function dispatchSubcommand(
   subcommand: string,
   forwardedArgs?: string[],

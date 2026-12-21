@@ -21,16 +21,20 @@ import {
 } from './cloud-posture.js';
 import {
   FrameworkCoveragePanel,
+  NOT_AUDIT_ATTESTATION_HEADING,
   SEVEN_FRAMEWORKS,
   buildAuditEvidenceBundle,
   controlStatusLabel,
   controlStatusTone,
   frameworkReadinessPct,
+  validateDrillRecordInput,
 } from './framework-coverage.js';
+import { WorkflowScreen, groupTicketsByDuplicate } from './workflow.js';
 import { ModelsScreen, validateProviderKey } from './models.js';
 import {
   LLM_PROVIDER_META,
   isCapabilityNotWired,
+  validateLlamaCppEndpoint,
   validateOllamaEndpoint,
 } from './parity-v2-api.js';
 import {
@@ -56,13 +60,26 @@ import {
   summarizePqcReadiness,
 } from './pqc.js';
 import { PROVIDER_SETUP_GUIDE, ProvidersScreen } from './providers.js';
+import { ScannerJobsSection } from './jobs.js';
 import {
   RepositoriesScreen,
   SCANNER_ENGINE_CATALOG,
+  ScanDegradedEngineList,
+  ScanJobStatusBadge,
+  ScannerEngineCard,
   TEN_SCANNER_ENGINES,
+  engineStatusLabel,
+  engineTone,
   mergeScannerEngines,
 } from './repositories.js';
-import { SCANNER_FAMILIES, scannerFamilyOf } from './findings.js';
+import {
+  BulkTriageDialog,
+  SCANNER_FAMILIES,
+  applyBaseReasonToBlankRows,
+  scannerFamilyOf,
+  validateBulkTriageDrafts,
+} from './findings.js';
+import { DualClocksPanel } from './findings-detail.js';
 import {
   STRIDE_CATEGORIES,
   ThreatModelScreen,
@@ -87,6 +104,7 @@ function makeAppWrapper(role: Account['role'], area: string, node: ReactNode): s
     exchange: vi.fn(() => neverPromise()),
     signOut: vi.fn(() => Promise.resolve()),
     capabilityNames: vi.fn(() => Promise.resolve([])),
+    mcpOnboarding: vi.fn(() => neverPromise()),
   };
   const account: Account = {
     id: '11111111-1111-4111-8111-111111111111',
@@ -555,7 +573,7 @@ describe('PTaaS Pentests & Retests screen (/pentests)', () => {
 });
 
 describe('Upgraded screens: 14 scanner engines, HNDL-PQC, 7 frameworks, 5 LLMs, 16 feeds & 6 alert sinks', () => {
-  it('surfaces all 14 scanner engines (9 external + 5 flagship native) and never marks disabled engines as pass', () => {
+  it('surfaces all 14 scanner engines with distinct ok/partial/failing/not_run states and never renders green for degraded engines', () => {
     expect(SCANNER_ENGINE_CATALOG).toHaveLength(14);
     expect(TEN_SCANNER_ENGINES).toHaveLength(14);
     expect(
@@ -565,16 +583,59 @@ describe('Upgraded screens: 14 scanner engines, HNDL-PQC, 7 frameworks, 5 LLMs, 
       {
         engine: 'opengrep',
         enabled: true,
-        status: 'pass',
+        status: 'ok',
         version: '2.2.0',
         license: 'LGPL-2.1',
         last_run_at: '2026-12-19T12:00:00Z',
+        last_success_at: '2026-12-19T12:00:00Z',
+        last_failure_at: null,
+        last_failure_reason: null,
+        partial_coverage: false,
+        last_job_state: 'done',
+        recent_failures: [],
+        note: null,
+      },
+      {
+        engine: 'gitleaks',
+        enabled: true,
+        status: 'partial',
+        version: '8.30.1',
+        license: 'MIT',
+        last_run_at: '2026-12-19T12:00:00Z',
+        last_success_at: '2026-12-18T12:00:00Z',
+        last_failure_at: null,
+        last_failure_reason: 'truncated_tree',
+        partial_coverage: true,
+        last_job_state: 'done',
+        recent_failures: [],
+        note: null,
+      },
+      {
+        engine: 'trivy',
+        enabled: true,
+        status: 'failing',
+        version: '0.77.0',
+        license: 'Apache-2.0',
+        last_run_at: '2026-12-19T12:05:00Z',
+        last_success_at: '2026-12-18T10:00:00Z',
+        last_failure_at: '2026-12-19T12:05:00Z',
+        last_failure_reason: 'trivy_db_unavailable',
+        partial_coverage: true,
+        last_job_state: 'done',
+        recent_failures: [
+          {
+            repo_name: 'demo/api-service',
+            branch: 'staging',
+            finished_at: '2026-12-19T12:05:00Z',
+            reason: 'trivy_db_unavailable',
+          },
+        ],
         note: null,
       },
       {
         engine: 'nuclei_passive',
         enabled: false,
-        status: 'pass',
+        status: 'ok',
         version: '3.11.1',
         license: 'MIT',
         last_run_at: null,
@@ -582,14 +643,108 @@ describe('Upgraded screens: 14 scanner engines, HNDL-PQC, 7 frameworks, 5 LLMs, 
       },
     ]);
     expect(merged).toHaveLength(14);
-    expect(merged.find((e) => e.engine === 'opengrep')?.status).toBe('pass');
-    // Disabled engine MUST stay not_run even if server sent a stale pass value.
+    expect(merged.find((e) => e.engine === 'opengrep')?.status).toBe('ok');
+    expect(merged.find((e) => e.engine === 'gitleaks')?.status).toBe('partial');
+    expect(merged.find((e) => e.engine === 'trivy')?.status).toBe('failing');
+    // Disabled engine MUST stay not_run even if server sent a stale ok value.
     expect(merged.find((e) => e.engine === 'nuclei_passive')?.status).toBe('not_run');
+
+    expect(engineTone('ok')).toBe('go');
+    expect(engineTone('partial')).toBe('warn');
+    expect(engineTone('failing')).toBe('stop');
+    expect(engineTone('not_run')).toBe('neutral');
+    expect(engineStatusLabel('ok')).toBe('OK');
+    expect(engineStatusLabel('partial')).toBe('Partial');
+    expect(engineStatusLabel('failing')).toBe('Failing');
+    expect(engineStatusLabel('not_run')).toBe('Not run');
+
+    // Failing & partial engine cards MUST never contain green (`data-tone="go"`) pills.
+    const trivyCard = renderToStaticMarkup(
+      createElement(ScannerEngineCard, { eng: merged.find((e) => e.engine === 'trivy')! })
+    );
+    expect(trivyCard).toContain('Failing');
+    expect(trivyCard).toContain('Degraded');
+    expect(trivyCard).toContain('trivy_db_unavailable');
+    expect(trivyCard).toContain('demo/api-service@staging');
+    expect(trivyCard).toContain('data-tone="stop"');
+    expect(trivyCard).not.toContain('data-tone="go"');
+
+    const gitleaksCard = renderToStaticMarkup(
+      createElement(ScannerEngineCard, { eng: merged.find((e) => e.engine === 'gitleaks')! })
+    );
+    expect(gitleaksCard).toContain('Partial');
+    expect(gitleaksCard).toContain('Partial coverage');
+    expect(gitleaksCard).toContain('truncated_tree');
+    expect(gitleaksCard).toContain('data-tone="warn"');
+    expect(gitleaksCard).not.toContain('data-tone="go"');
+
+    const opengrepCard = renderToStaticMarkup(
+      createElement(ScannerEngineCard, { eng: merged.find((e) => e.engine === 'opengrep')! })
+    );
+    expect(opengrepCard).toContain('OK');
+    expect(opengrepCard).toContain('data-tone="go"');
 
     const repoHtml = makeAppWrapper('admin', 'Inventory', createElement(RepositoriesScreen));
     expect(repoHtml).toContain('Scanner engines (14)');
     expect(repoHtml).toContain('0 / 14');
     expect(repoHtml).toContain('SBOM &amp; CBOM');
+
+    // Degraded code.scan jobs MUST render Degraded coverage (never green Done/Complete) with
+    // failed engine names, sanitized failure reasons, and Last good run timestamps.
+    const degradedScanJob = {
+      id: '11111111-1111-4111-8111-111111111111',
+      kind: 'code.scan',
+      state: 'done',
+      coverage_status: 'degraded' as const,
+      repo: 'demo/api-service',
+      branch: 'staging',
+      domain: null,
+      attempts: 1,
+      created_at: '2026-12-20T12:00:00Z',
+      started_at: '2026-12-20T12:00:05Z',
+      finished_at: '2026-12-20T12:01:00Z',
+      counts: { files: 42 },
+      partial_coverage: true,
+      failed_engines: ['trivy'],
+      engine_failure_reasons: { trivy: 'trivy_db_unavailable' },
+      last_good_engine_runs: {
+        trivy: {
+          finished_at: '2026-12-19T12:00:00Z',
+          job_id: '22222222-2222-4222-8222-222222222222',
+          commit: 'abcdef1234567890abcdef1234567890abcdef12',
+        },
+      },
+      error: null,
+    };
+    const degradedBadgeHtml = renderToStaticMarkup(
+      createElement(ScanJobStatusBadge, { job: degradedScanJob })
+    );
+    expect(degradedBadgeHtml).toContain('Degraded coverage');
+    expect(degradedBadgeHtml).toContain('data-tone="stop"');
+    expect(degradedBadgeHtml).not.toContain('data-tone="go"');
+    expect(degradedBadgeHtml).not.toContain('Done');
+
+    const degradedDetailHtml = renderToStaticMarkup(
+      createElement(ScanDegradedEngineList, {
+        failedEngines: degradedScanJob.failed_engines,
+        failureReasons: degradedScanJob.engine_failure_reasons,
+        lastGoodEngineRuns: degradedScanJob.last_good_engine_runs,
+      })
+    );
+    expect(degradedDetailHtml).toContain('trivy');
+    expect(degradedDetailHtml).toContain('trivy_db_unavailable');
+    expect(degradedDetailHtml).toContain('Last good run');
+    expect(degradedDetailHtml).toContain('abcdef1');
+
+    const jobsSectionHtml = renderToStaticMarkup(
+      createElement(ScannerJobsSection, { items: [degradedScanJob] })
+    );
+    expect(jobsSectionHtml).toContain('Scanner jobs');
+    expect(jobsSectionHtml).toContain('demo/api-service@staging');
+    expect(jobsSectionHtml).toContain('Degraded coverage');
+    expect(jobsSectionHtml).toContain('trivy_db_unavailable');
+    expect(jobsSectionHtml).toContain('Last good run');
+    expect(jobsSectionHtml).not.toContain('data-tone="go"');
   });
 
   it('classifies Mosca HNDL urgency tiers and novel scanner finding rule families accurately', () => {
@@ -700,6 +855,7 @@ describe('Upgraded screens: 14 scanner engines, HNDL-PQC, 7 frameworks, 5 LLMs, 
 
     const bundle = await buildAuditEvidenceBundle('cnsa2_pqc', null, [], 'markdown');
     expect(bundle.content).toContain('CNSA 2.0 PQC');
+    expect(bundle.content).toContain('Not an Audit Attestation');
     expect(bundle.content).toContain('Not run');
     expect(bundle.digest).toMatch(/^[0-9a-f]{64}$/);
 
@@ -707,12 +863,278 @@ describe('Upgraded screens: 14 scanner engines, HNDL-PQC, 7 frameworks, 5 LLMs, 
     for (const [, title] of SEVEN_FRAMEWORKS) {
       expect(fwHtml).toContain(title);
     }
+    expect(fwHtml).toContain(NOT_AUDIT_ATTESTATION_HEADING);
+    expect(fwHtml).not.toContain('Audit Ready');
+    expect(fwHtml).toContain('Framework Remediation SLA');
+    expect(fwHtml).toContain('57.6h');
+    expect(fwHtml).toContain('Work Queue Deadline');
+    expect(fwHtml).toContain('due=week');
+    expect(fwHtml).toContain('Operational drills &amp; tabletops');
+    expect(fwHtml).toContain('Record drill');
     expect(fwHtml).toContain('Export bundle (MD)');
     expect(fwHtml).toContain('Export bundle (JSON)');
     expect(fwHtml).toContain('Remediation &amp; retest SLA rules');
+
+    const memberFwHtml = makeAppWrapper(
+      'member',
+      'Posture',
+      createElement(FrameworkCoveragePanel, {
+        serviceId: '22222222-2222-4222-8222-222222222222',
+        serviceName: 'Payments Core',
+      })
+    );
+    expect(memberFwHtml).toContain('Payments Core');
+    expect(memberFwHtml).not.toContain('Record drill');
+
+    expect(
+      validateDrillRecordInput({
+        controlId: 'CC6.1',
+        availableControlIds: ['CC6.1', 'CC7.2'],
+        title: 'Q4 Postgres restore drill',
+        performedDate: '2026-12-21',
+        nextDueDate: '2027-03-21',
+        validThrough: '2027-06-21',
+        evidenceRef: 'DRILL-2026-Q4',
+        notes: 'Completed in 18 minutes.',
+      })
+    ).toBeNull();
+    expect(
+      validateDrillRecordInput({
+        controlId: 'CC6.1',
+        availableControlIds: ['CC6.1'],
+        title: 'Drill with past next due',
+        performedDate: '2026-12-21',
+        nextDueDate: '2026-12-20',
+        validThrough: '',
+        evidenceRef: '',
+        notes: '',
+      })
+    ).toContain('Next drill due date');
+    expect(
+      validateDrillRecordInput({
+        controlId: 'CC6.1',
+        availableControlIds: ['CC6.1'],
+        title: 'Drill with invalid ref',
+        performedDate: '2026-12-21',
+        nextDueDate: '',
+        validThrough: '',
+        evidenceRef: 'https://example.invalid/not-allowed!',
+        notes: '',
+      })
+    ).toContain('Evidence reference');
+    expect(
+      validateDrillRecordInput({
+        controlId: 'UNKNOWN-99',
+        availableControlIds: ['CC6.1'],
+        title: 'Drill for undeclared control',
+        performedDate: '2026-12-21',
+        nextDueDate: '',
+        validThrough: '',
+        evidenceRef: '',
+        notes: '',
+      })
+    ).toContain('declared control');
+
+    // Work queue renders explicit at_risk (57.6h / 80%) vs due=week (7 days) clock policy banner.
+    const workHtml = makeAppWrapper('admin', 'Work', createElement(WorkflowScreen));
+    expect(workHtml).toContain('Work queue deadline (workflow_policy):');
+    expect(workHtml).toContain('Framework SLA (compliance_sla_rules):');
+    expect(workHtml).toContain('57.6h');
+    expect(workHtml).toContain('due=week');
+    expect(workHtml).toContain('View compliance SLAs');
+    expect(workHtml).toContain('Group duplicates');
+
+    // Reviewed bulk triage helpers and role-aware dialog rendering.
+    const drafts = [
+      {
+        finding_id: '11111111-1111-4111-8111-111111111111',
+        title: 'Unparameterized ledger query',
+        severity: 'high' as const,
+        current_status: 'open' as const,
+        rule_id: 'opengrep:sql-injection',
+        asset_key: 'repo:acme/payments',
+        status: 'triaged' as const,
+        reason: 'Custom per-record reason already entered.',
+      },
+      {
+        finding_id: '22222222-2222-4222-8222-222222222222',
+        title: 'Fixture secret in unit helper',
+        severity: 'medium' as const,
+        current_status: 'open' as const,
+        rule_id: 'gitleaks:generic-api-key',
+        asset_key: 'repo:acme/payments',
+        status: 'false_positive' as const,
+        reason: '',
+      },
+    ];
+    expect(validateBulkTriageDrafts(drafts).valid).toBe(false);
+    expect(validateBulkTriageDrafts(drafts).invalidIds).toEqual([
+      '22222222-2222-4222-8222-222222222222',
+    ]);
+    const filled = applyBaseReasonToBlankRows(
+      drafts,
+      'Verified synthetic fixture with no live credential.'
+    );
+    // Custom authored reason stays intact; blank row gets base reason.
+    expect(filled[0]?.reason).toBe('Custom per-record reason already entered.');
+    expect(filled[1]?.reason).toBe('Verified synthetic fixture with no live credential.');
+    expect(validateBulkTriageDrafts(filled).valid).toBe(true);
+    expect(validateBulkTriageDrafts([filled[0]!, filled[0]!]).valid).toBe(false);
+
+    const adminBulkHtml = makeAppWrapper(
+      'admin',
+      'Code',
+      createElement(BulkTriageDialog, {
+        open: true,
+        drafts: filled,
+        onChangeDrafts: () => {},
+        onClose: () => {},
+        onCommitted: () => {},
+      })
+    );
+    expect(adminBulkHtml).toContain('Reviewed bulk triage (2)');
+    expect(adminBulkHtml).toContain('Apply base reason to blank rows');
+    expect(adminBulkHtml).toContain('Preview changes');
+    expect(adminBulkHtml).toContain('Accepted risk');
+
+    const memberBulkHtml = makeAppWrapper(
+      'member',
+      'Code',
+      createElement(BulkTriageDialog, {
+        open: true,
+        drafts: filled,
+        onChangeDrafts: () => {},
+        onClose: () => {},
+        onCommitted: () => {},
+      })
+    );
+    expect(memberBulkHtml).toContain('Reviewed bulk triage (2)');
+    expect(memberBulkHtml).not.toContain('value="accepted_risk"');
+
+    // Admin bypass optional review-evidence inputs render when an admin chooses accepted_risk.
+    const adminBypassHtml = makeAppWrapper(
+      'admin',
+      'Code',
+      createElement(BulkTriageDialog, {
+        open: true,
+        drafts: [{ ...filled[0]!, status: 'accepted_risk' }],
+        onChangeDrafts: () => {},
+        onClose: () => {},
+        onCommitted: () => {},
+      })
+    );
+    expect(adminBypassHtml).toContain('Exception-review reference (optional for admin bypass)');
+
+    // DualClocksPanel renders earliest applicable deadline, policy divergence warning, 24h retest, and PR-only note.
+    const dualClocksHtml = makeAppWrapper(
+      'admin',
+      'Code',
+      createElement(DualClocksPanel, {
+        clocks: {
+          lifecycle_state: 'fixed_pending_verification',
+          is_pr_only: true,
+          pr_scope_note: 'Pull-request asset (pull:acme/payments#77): active in workflow and SLA.',
+          mapped_frameworks: ['soc2'],
+          reopened_at: null,
+          reopen_rule_note: null,
+          workflow_clock: {
+            window_hours: 168,
+            start_at: '2026-12-19T00:00:00Z',
+            due_at: '2026-12-26T00:00:00Z',
+            included: true,
+            exclusion_reason: null,
+            overdue: false,
+          },
+          framework_sla_clock: {
+            framework: 'global',
+            remediate_within_hours: 72,
+            retest_within_hours: 24,
+            escalate_at_pct: 80,
+            at_risk_after_hours: 57.6,
+            start_at: '2026-12-19T00:00:00Z',
+            due_at: '2026-12-22T00:00:00Z',
+            retest_due_at: '2026-12-20T00:00:00Z',
+            included: true,
+            exclusion_reason: null,
+            breached: false,
+            at_risk: false,
+          },
+          earliest_applicable_due_at: '2026-12-22T00:00:00Z',
+          governing_clock: 'framework_sla',
+          policy_divergence_warning: true,
+          policy_divergence_note: 'Policy divergence for critical: 168h (7d) vs 72h.',
+        },
+      })
+    );
+    expect(dualClocksHtml).toContain('Dual-clock SLA &amp; deadline reconciliation');
+    expect(dualClocksHtml).toContain('Framework SLA governs');
+    expect(dualClocksHtml).toContain('Policy divergence');
+    expect(dualClocksHtml).toContain('Retest verification due (24h window):');
+    expect(dualClocksHtml).toContain('pull:acme/payments#77');
+
+    const grouped = groupTicketsByDuplicate([
+      {
+        kind: 'finding',
+        id: '11111111-1111-4111-8111-111111111111',
+        title: { untrusted: true, text: 'Lodash CVE in web' },
+        severity: 'critical',
+        status: 'open',
+        owner_account_id: null,
+        owner_name: null,
+        owner_inactive: false,
+        opened_at: '2026-12-19T00:00:00Z',
+        due_at: '2026-12-26T00:00:00Z',
+        overdue: false,
+        comments: 0,
+        labels: [],
+        repository: null,
+        workspace: null,
+        asset_key: { untrusted: true, text: 'repo:acme/payments' },
+        asset_kind: 'repo',
+        source: 'scanner',
+        rule_id: { untrusted: true, text: 'osv:GHSA-1234' },
+        source_path: { untrusted: true, text: 'apps/web/pnpm-lock.yaml' },
+        source_branch: { untrusted: true, text: 'main' },
+        source_commit: 'a'.repeat(40),
+        duplicate_group_key: { untrusted: true, text: 'osv:ghsa-1234@repo:acme/payments' },
+        duplicate_count: 2,
+      },
+      {
+        kind: 'finding',
+        id: '22222222-2222-4222-8222-222222222222',
+        title: { untrusted: true, text: 'Lodash CVE in api' },
+        severity: 'critical',
+        status: 'open',
+        owner_account_id: null,
+        owner_name: null,
+        owner_inactive: false,
+        opened_at: '2026-12-19T00:00:00Z',
+        due_at: '2026-12-26T00:00:00Z',
+        overdue: false,
+        comments: 0,
+        labels: [],
+        repository: null,
+        workspace: null,
+        asset_key: { untrusted: true, text: 'repo:acme/payments' },
+        asset_kind: 'repo',
+        source: 'scanner',
+        rule_id: { untrusted: true, text: 'osv:GHSA-1234' },
+        source_path: { untrusted: true, text: 'apps/api/pnpm-lock.yaml' },
+        source_branch: { untrusted: true, text: 'main' },
+        source_commit: 'a'.repeat(40),
+        duplicate_group_key: { untrusted: true, text: 'osv:ghsa-1234@repo:acme/payments' },
+        duplicate_count: 2,
+      },
+    ]);
+    expect(grouped).toHaveLength(1);
+    expect(grouped[0]?.items.map((i) => i.source_path?.text)).toEqual([
+      'apps/web/pnpm-lock.yaml',
+      'apps/api/pnpm-lock.yaml',
+    ]);
+    expect(grouped[0]?.totalActive).toBe(2);
   });
 
-  it('validates all 5 LLM providers and custom Ollama endpoints safely', () => {
+  it('validates all 6 LLM providers and custom Ollama / llama.cpp endpoints safely', () => {
     expect(Object.keys(LLM_PROVIDER_META)).toEqual([...MODEL_PROVIDERS]);
     expect(validateProviderKey('openrouter', 'sk-or-v1-' + 'a'.repeat(32)).ok).toBe(true);
     expect(validateProviderKey('openrouter', 'bad').ok).toBe(false);
@@ -720,6 +1142,9 @@ describe('Upgraded screens: 14 scanner engines, HNDL-PQC, 7 frameworks, 5 LLMs, 
     expect(validateProviderKey('openai', 'sk-proj-' + 'a'.repeat(32)).ok).toBe(true);
     expect(validateProviderKey('gemini', 'AIza' + 'A'.repeat(35)).ok).toBe(true);
     expect(validateProviderKey('ollama', '').ok).toBe(true);
+    expect(validateProviderKey('llamacpp', '').ok).toBe(true);
+    expect(validateProviderKey('llamacpp', 'llamacpp-token-1234').ok).toBe(true);
+    expect(validateProviderKey('llamacpp', 'short').ok).toBe(false);
 
     expect(validateOllamaEndpoint('http://127.0.0.1:11434').ok).toBe(true);
     expect(validateOllamaEndpoint('http://192.168.1.25:11434').ok).toBe(true);
@@ -731,6 +1156,21 @@ describe('Upgraded screens: 14 scanner engines, HNDL-PQC, 7 frameworks, 5 LLMs, 
     expect(validateOllamaEndpoint('https://ollama.example.com#frag').ok).toBe(false);
     expect(validateOllamaEndpoint('https://ollama.example.com/api/tags').ok).toBe(false);
     expect(validateOllamaEndpoint('http://169.254.169.254:11434').ok).toBe(false);
+
+    expect(validateLlamaCppEndpoint('')).toEqual({ ok: true, url: 'http://127.0.0.1:8080' });
+    expect(validateLlamaCppEndpoint('http://127.0.0.1:8080/v1')).toEqual({
+      ok: true,
+      url: 'http://127.0.0.1:8080',
+    });
+    expect(validateLlamaCppEndpoint('http://192.168.1.25:8080').ok).toBe(true);
+    expect(validateLlamaCppEndpoint('https://llama.example.com/v1').ok).toBe(true);
+    expect(validateLlamaCppEndpoint('http://llama.example.com:8080').ok).toBe(false);
+    expect(validateLlamaCppEndpoint('http://169.254.169.254:8080').ok).toBe(false);
+    expect(validateLlamaCppEndpoint('http://[fe80::1]:8080').ok).toBe(false);
+    expect(validateLlamaCppEndpoint('http://[fd00:ec2::254]:8080').ok).toBe(false);
+    expect(validateLlamaCppEndpoint('http://127.0.0.1:8080/health').ok).toBe(false);
+    expect(validateLlamaCppEndpoint('http://127.0.0.1:8080?x=1').ok).toBe(false);
+    expect(validateLlamaCppEndpoint('http://127.0.0.1:8080#frag').ok).toBe(false);
 
     const modelsHtml = makeAppWrapper('admin', 'Settings', createElement(ModelsScreen));
     expect(modelsHtml).toContain('<h1>Models &amp; budget</h1>');

@@ -33,6 +33,7 @@ import { intelCapabilities } from './intel.js';
 import { postureCapabilities } from './posture.js';
 import { pullsCapabilities } from './pulls.js';
 import { reposCapabilities } from './repos.js';
+import { reposRetirementCapabilities } from './repos-retirement.js';
 import { sbomExport } from './sbom.js';
 import { scansCapabilities } from './scans.js';
 import { searchCapabilities } from './search.js';
@@ -43,7 +44,7 @@ import { ciemCapabilities } from './ciem.js';
 import { dspmCapabilities } from './dspm.js';
 import { hostedCapabilities } from './hosted.js';
 import { desktopFeedsCapabilities } from './desktop-feeds.js';
-import { frameworkCoverageCapabilities } from './framework-coverage.js';
+import { controlsDrillsCapabilities, frameworkCoverageCapabilities } from './framework-coverage.js';
 import { suppressionsCapabilities } from './suppressions.js';
 import { remediationBriefCapabilities } from './remediation-brief.js';
 import { scannersV2Capabilities } from './scanners-v2.js';
@@ -53,6 +54,7 @@ import { modelsMultiCapabilities } from './models-multi.js';
 import { complianceV2Capabilities } from './compliance-v2.js';
 import { ctemThreatCapabilities } from './ctem-threat.js';
 import { ptaasCapabilities } from './ptaas.js';
+import { vexCapabilities } from './vex-import.js';
 import * as accounts from './accounts.js';
 import * as audit from './audit.js';
 import * as cases from './cases.js';
@@ -85,6 +87,8 @@ export * from './inbox.js';
 export * from './intake.js';
 export * from './investigator.js';
 export * from './investigator-server.js';
+export * from './investigator-eval.js';
+export * from './triage-benchmark.js';
 export * from './search.js';
 export * from './timeline.js';
 export * from './services.js';
@@ -101,6 +105,7 @@ export * from './response.js';
 export * from './workflow.js';
 export * from './assets.js';
 export * from './findings.js';
+export * from './finding-verification.js';
 export * from './refined.js';
 export * from './jobs.js';
 export * from './sources.js';
@@ -122,6 +127,8 @@ export * from './posture.js';
 export * from './pulls.js';
 export * from './sbom.js';
 export * from './repos.js';
+export * from './repo-scope.js';
+export * from './repos-retirement.js';
 export * from './scans.js';
 export * from './supply.js';
 export * from './domains.js';
@@ -138,9 +145,13 @@ export * from './scanners-v2.js';
 export * from './alert-sinks.js';
 export * from './oidc-config.js';
 export * from './models-multi.js';
+export * from './clock-policy.js';
+export * from './installation.js';
 export * from './compliance-v2.js';
 export * from './ctem-threat.js';
+export * from './risk-score.js';
 export * from './ptaas.js';
+export * from './vex-import.js';
 export { INVOKE_TIMEOUT_MS, UNKNOWN_CAPABILITY, isAbandonedCall } from './invoke.js';
 export const registry: readonly Capability<unknown, unknown>[] = Object.freeze([
   health.healthGet,
@@ -198,6 +209,7 @@ export const registry: readonly Capability<unknown, unknown>[] = Object.freeze([
   ...modelsCapabilities,
   ...deepAuditCapabilities,
   ...reposCapabilities,
+  ...reposRetirementCapabilities,
   ...scansCapabilities,
   ...postureCapabilities,
   ...intelCapabilities,
@@ -212,6 +224,7 @@ export const registry: readonly Capability<unknown, unknown>[] = Object.freeze([
   ...hostedCapabilities,
   ...desktopFeedsCapabilities,
   ...frameworkCoverageCapabilities,
+  ...controlsDrillsCapabilities,
   ...suppressionsCapabilities,
   ...remediationBriefCapabilities,
   ...scannersV2Capabilities,
@@ -221,6 +234,7 @@ export const registry: readonly Capability<unknown, unknown>[] = Object.freeze([
   ...complianceV2Capabilities,
   ...ctemThreatCapabilities,
   ...ptaasCapabilities,
+  ...vexCapabilities,
   inventorySearch,
   sbomExport,
   ...searchCapabilities,

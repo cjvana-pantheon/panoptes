@@ -213,8 +213,17 @@ async function queueDueScansLocked(
     select pg_try_advisory_xact_lock(hashtextextended('scanner.schedule', 0)) as acquired`;
   if (!lock?.acquired) return queued;
 
-  const repos = await db<{ name: string; url: string; branches: string[] }[]>`
-    select name, url, branches from repos where enabled order by name collate "C"`;
+  const repos = await db<
+    {
+      id: string;
+      name: string;
+      url: string;
+      branches: string[];
+      sync_state: Record<string, unknown>;
+      scan_state: Record<string, unknown>;
+    }[]
+  >`
+    select id, name, url, branches, sync_state, scan_state from repos where enabled order by name collate "C"`;
   if (
     !engines.inventory &&
     !engines.posture &&
@@ -288,6 +297,174 @@ async function queueDueScansLocked(
   );
   const hasRecentKind = new Set(recent.map((row) => row.kind));
 
+  // Change-driven recheck state: compare each watched branch's latest observed inventory commit
+  // against the last successful code.scan / pqc.scan / sbom.generate commit for that branch.
+  const observedCommitByBranch = new Map<string, { commit: string; observedAt: Date | null }>();
+  const lastCodeCommitByBranch = new Map<string, string>();
+  const lastPqcCommitByBranch = new Map<string, string>();
+  const lastSbomCommitByBranch = new Map<string, string>();
+  const latestBranchJobByKey = new Map<
+    string,
+    { state: string; createdAt: Date; finishedAt: Date | null }
+  >();
+
+  const repoIds = repos.map((repo) => repo.id);
+  const branchStateKey = (repoName: string, branch: string): string =>
+    JSON.stringify([repoName, branch]);
+  const branchJobKey = (kind: string, repoName: string, branch: string): string =>
+    JSON.stringify([kind, repoName, branch]);
+
+  if (repoIds.length > 0 && (engines.code || engines.pqc === true || engines.syft === true)) {
+    const invRows = await db<
+      { repo_name: string; branch: string; commit_sha: string; synced_at: Date }[]
+    >`
+      select distinct on (i.repo_id, i.branch)
+             r.name as repo_name, i.branch, i.commit_sha, i.synced_at
+      from inventory_items i
+      join repos r on r.id = i.repo_id
+      where i.repo_id = any(${repoIds}::uuid[])
+      order by i.repo_id, i.branch, i.synced_at desc`;
+    for (const row of invRows) {
+      observedCommitByBranch.set(branchStateKey(row.repo_name, row.branch), {
+        commit: row.commit_sha.toLowerCase(),
+        observedAt: row.synced_at,
+      });
+    }
+
+    for (const repo of repos) {
+      for (const branch of repo.branches) {
+        const syncEntry = repo.sync_state[branch];
+        if (typeof syncEntry === 'object' && syncEntry !== null && !Array.isArray(syncEntry)) {
+          const rec = syncEntry as Record<string, unknown>;
+          if (typeof rec.commit === 'string' && /^[0-9a-f]{7,64}$/i.test(rec.commit)) {
+            const parsedTime = typeof rec.synced_at === 'string' ? new Date(rec.synced_at) : null;
+            const observedAt =
+              parsedTime !== null && !Number.isNaN(parsedTime.getTime()) ? parsedTime : null;
+            observedCommitByBranch.set(branchStateKey(repo.name, branch), {
+              commit: rec.commit.toLowerCase(),
+              observedAt,
+            });
+          }
+        }
+        const scanEntry = repo.scan_state[branch];
+        if (typeof scanEntry === 'object' && scanEntry !== null && !Array.isArray(scanEntry)) {
+          const rec = scanEntry as Record<string, unknown>;
+          if (
+            typeof rec.commit === 'string' &&
+            /^[0-9a-f]{7,64}$/i.test(rec.commit) &&
+            rec.complete === true
+          ) {
+            lastCodeCommitByBranch.set(branchStateKey(repo.name, branch), rec.commit.toLowerCase());
+          }
+        }
+      }
+    }
+
+    if (engines.pqc === true || engines.syft === true) {
+      const snapRows = await db<
+        {
+          repo_name: string;
+          branch: string | null;
+          format: string;
+          generator: string;
+          commit_sha: string | null;
+        }[]
+      >`
+        select distinct on (s.repo_id, s.branch, s.generator)
+               r.name as repo_name, s.branch, s.format, s.generator, s.commit_sha
+        from sbom_snapshots s
+        join repos r on r.id = s.repo_id
+        where s.repo_id = any(${repoIds}::uuid[])
+          and s.branch is not null
+          and s.commit_sha is not null
+          and s.generator in ('panoptes_pqc', 'syft')
+        order by s.repo_id, s.branch, s.generator, s.created_at desc, s.id desc`;
+      for (const row of snapRows) {
+        if (row.branch === null || row.commit_sha === null) continue;
+        const key = branchStateKey(row.repo_name, row.branch);
+        if (row.generator === 'panoptes_pqc') {
+          lastPqcCommitByBranch.set(key, row.commit_sha.toLowerCase());
+        } else if (row.generator === 'syft') {
+          lastSbomCommitByBranch.set(key, row.commit_sha.toLowerCase());
+        }
+      }
+    }
+
+    const trackedKinds = [CODE_SCAN, PQC_SCAN, SBOM_GENERATE];
+    const latestJobs = await db<
+      {
+        kind: string;
+        repo: string | null;
+        branch: string | null;
+        state: string;
+        commit: string | null;
+        created_at: Date;
+        finished_at: Date | null;
+      }[]
+    >`
+      select distinct on (kind, payload ->> 'repo', payload ->> 'branch')
+             kind, payload ->> 'repo' as repo, payload ->> 'branch' as branch,
+             state, result ->> 'commit' as commit, created_at, finished_at
+      from scan_jobs
+      where kind = any(${trackedKinds}::text[])
+        and payload ->> 'repo' is not null
+        and payload ->> 'branch' is not null
+      order by kind, payload ->> 'repo', payload ->> 'branch', created_at desc, id desc`;
+    for (const row of latestJobs) {
+      if (row.repo === null || row.branch === null) continue;
+      latestBranchJobByKey.set(branchJobKey(row.kind, row.repo, row.branch), {
+        state: row.state,
+        createdAt: row.created_at,
+        finishedAt: row.finished_at,
+      });
+      if (row.state === 'done' && row.commit !== null && /^[0-9a-f]{7,64}$/i.test(row.commit)) {
+        const key = branchStateKey(row.repo, row.branch);
+        const lowerCommit = row.commit.toLowerCase();
+        if (row.kind === CODE_SCAN && !lastCodeCommitByBranch.has(key)) {
+          lastCodeCommitByBranch.set(key, lowerCommit);
+        } else if (row.kind === PQC_SCAN && !lastPqcCommitByBranch.has(key)) {
+          lastPqcCommitByBranch.set(key, lowerCommit);
+        } else if (row.kind === SBOM_GENERATE && !lastSbomCommitByBranch.has(key)) {
+          lastSbomCommitByBranch.set(key, lowerCommit);
+        }
+      }
+    }
+  }
+
+  const isChangeTriggeredDue = (
+    kind: string,
+    repoName: string,
+    branch: string,
+    lastSuccessfulCommit: string | undefined
+  ): boolean => {
+    const observed = observedCommitByBranch.get(branchStateKey(repoName, branch));
+    if (observed === undefined) return false;
+    const latestJob = latestBranchJobByKey.get(branchJobKey(kind, repoName, branch));
+    if (
+      latestJob !== undefined &&
+      (latestJob.state === 'queued' || latestJob.state === 'claimed')
+    ) {
+      return false;
+    }
+    if (lastSuccessfulCommit !== undefined && lastSuccessfulCommit === observed.commit) {
+      return false;
+    }
+    // Avoid tight-looping if a job already attempted and failed/completed at or after this commit observation.
+    if (latestJob !== undefined) {
+      if (observed.observedAt !== null && latestJob.createdAt >= observed.observedAt) {
+        return false;
+      }
+      if (observed.observedAt === null && latestJob.state === 'failed') {
+        return false;
+      }
+      // If we have no recorded successful commit yet AND no newer observedAt timestamp, fall back to normal interval.
+      if (lastSuccessfulCommit === undefined && observed.observedAt === null) {
+        return false;
+      }
+    }
+    return true;
+  };
+
   if (engines.intel && !done.has(JSON.stringify([INTEL_REFRESH, null, null, null, null]))) {
     if (!(await enqueueScanJob(call, REFRESH_JOB)).deduplicated) queued.intel += 1;
   }
@@ -315,9 +492,52 @@ async function queueDueScansLocked(
         if (!(await enqueueScanJob(call, syncJob(repo.name, branch))).deduplicated)
           queued.inventory += 1;
       }
-      if (engines.code && !done.has(JSON.stringify([CODE_SCAN, repo.name, branch, null, null]))) {
+      const bKey = branchStateKey(repo.name, branch);
+      if (
+        engines.code &&
+        (!done.has(JSON.stringify([CODE_SCAN, repo.name, branch, null, null])) ||
+          isChangeTriggeredDue(CODE_SCAN, repo.name, branch, lastCodeCommitByBranch.get(bKey)))
+      ) {
         if (!(await enqueueScanJob(call, codeScanJob(repo.name, branch))).deduplicated)
           queued.code += 1;
+      }
+      if (
+        engines.syft === true &&
+        (!done.has(JSON.stringify([SBOM_GENERATE, repo.name, branch, null, null])) ||
+          isChangeTriggeredDue(SBOM_GENERATE, repo.name, branch, lastSbomCommitByBranch.get(bKey)))
+      ) {
+        if (
+          !(
+            await enqueueScanJob(call, {
+              kind: SBOM_GENERATE,
+              payload: { repo: repo.name, branch },
+              dedupe_key: `${SBOM_GENERATE}:${repo.name}:${branch}`,
+              priority: -15,
+              lease_seconds: 1_800,
+            })
+          ).deduplicated
+        ) {
+          queued.sbom += 1;
+        }
+      }
+      if (
+        engines.pqc === true &&
+        (!done.has(JSON.stringify([PQC_SCAN, repo.name, branch, null, null])) ||
+          isChangeTriggeredDue(PQC_SCAN, repo.name, branch, lastPqcCommitByBranch.get(bKey)))
+      ) {
+        if (
+          !(
+            await enqueueScanJob(call, {
+              kind: PQC_SCAN,
+              payload: { repo: repo.name, branch },
+              dedupe_key: `${PQC_SCAN}:${repo.name}:${branch}`,
+              priority: -15,
+              lease_seconds: 900,
+            })
+          ).deduplicated
+        ) {
+          queued.pqc += 1;
+        }
       }
     }
     if (engines.code && !done.has(JSON.stringify([HISTORY_SCAN, repo.name, null, null, null]))) {
@@ -358,44 +578,6 @@ async function queueDueScansLocked(
       !done.has(JSON.stringify([DSPM_SCAN, repo.name, primary, null, null]))
     ) {
       if (!(await enqueueScanJob(call, dspmJob(repo.name, primary))).deduplicated) queued.dspm += 1;
-    }
-    if (
-      engines.syft === true &&
-      primary !== undefined &&
-      !done.has(JSON.stringify([SBOM_GENERATE, repo.name, primary, null, null]))
-    ) {
-      if (
-        !(
-          await enqueueScanJob(call, {
-            kind: SBOM_GENERATE,
-            payload: { repo: repo.name, branch: primary },
-            dedupe_key: `${SBOM_GENERATE}:${repo.name}:${primary}`,
-            priority: -15,
-            lease_seconds: 1_800,
-          })
-        ).deduplicated
-      ) {
-        queued.sbom += 1;
-      }
-    }
-    if (
-      engines.pqc === true &&
-      primary !== undefined &&
-      !done.has(JSON.stringify([PQC_SCAN, repo.name, primary, null, null]))
-    ) {
-      if (
-        !(
-          await enqueueScanJob(call, {
-            kind: PQC_SCAN,
-            payload: { repo: repo.name, branch: primary },
-            dedupe_key: `${PQC_SCAN}:${repo.name}:${primary}`,
-            priority: -15,
-            lease_seconds: 900,
-          })
-        ).deduplicated
-      ) {
-        queued.pqc += 1;
-      }
     }
     if (
       engines.k8sPosture === true &&

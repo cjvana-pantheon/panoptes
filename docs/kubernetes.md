@@ -109,7 +109,18 @@ kubectl -n panoptes create secret generic panoptes-db \
   --from-literal=PANOPTES_APP_DATABASE_URL="postgresql://panoptes_app:${APP_PW}@panoptes-pg-rw.panoptes.svc.cluster.local:5432/panoptes?sslmode=no-verify"
 ```
 
-Match CNPG pods in `values.yaml` with `networkPolicy.databasePodSelector: { cnpg.io/cluster: panoptes-pg }` (and `databaseNamespaceSelector` if CNPG runs in another namespace). To enforce full CA verification (`?sslmode=verify-full`), mount `<cluster>-ca` (`ca.crt`) and set `NODE_EXTRA_CA_CERTS`.
+Match CNPG pods in `values.yaml` via the first-class `database.cnpg` block instead of hardcoding volatile pod CIDRs:
+
+```yaml
+database:
+  existingSecret: panoptes-db
+  port: 5432
+  cnpg:
+    existingClusterName: panoptes-pg
+    namespace: panoptes
+```
+
+Setting `database.cnpg.existingClusterName` (and optional `database.cnpg.namespace`, which defaults to the release namespace) automatically emits a `NetworkPolicy` TCP `5432` egress rule with `podSelector: { cnpg.io/cluster: <name> }` and `namespaceSelector: { kubernetes.io/metadata.name: <namespace> }`. To let the chart manage the `postgresql.cnpg.io/v1` `Cluster` resource directly, set `database.cnpg.create: true` (leaves `enableSuperuserAccess: true` and wires the matching `NetworkPolicy` egress automatically). To enforce full CA verification (`?sslmode=verify-full`), mount `<cluster>-ca` (`ca.crt`) and set `NODE_EXTRA_CA_CERTS`.
 
 Optional mounted secret files (all mounted read-only with mode `0440` for Kubernetes Secret volumes, or `0400` owner-only; never world-readable):
 
@@ -199,7 +210,74 @@ The chart enables default-deny ingress and egress `NetworkPolicy` resources by d
 - **External reverse-proxy TLS termination:** When an external reverse proxy or tunnel terminates TLS in front of Traefik or NGINX Ingress, keep `ingress.tls: []` while setting `config.publicUrl: 'https://panoptes.example.com'` so session cookies and OIDC redirect URLs use HTTPS without creating an unused cluster TLS secret.
 - **Outbound HTTPS for LLMs, GitHub, cloud APIs, and webhooks:** `networkPolicy.allowExternalHttpsEgress.{api,worker,scanner}` defaults to `false` (blocking private, CGNAT, loopback, and cloud metadata CIDRs even when enabled). API HTTPS egress is automatically enabled when `config.access`, `config.oidc`, or `config.gatewayJwt` is active. Set `worker: true` and/or `scanner: true` (and `api: true` when enabling live UI OIDC or external LLM APIs from API routes) as needed.
 - **Pinning OIDC egress CIDRs and IPv4-only CNIs:** Set `networkPolicy.externalHttpsEgressCidrs: ['203.0.113.20/32']` to restrict outbound TCP `443` strictly to your IdP or API peer IPs instead of broad `0.0.0.0/0` / `::/0` rules, and set `networkPolicy.enableIpv6Egress: false` on IPv4-only CNIs -- zero manual template edits required.
+- **Schema validation (`values.schema.json`):** The chart ships a Draft-07 JSON Schema ([charts/panoptes/values.schema.json](../charts/panoptes/values.schema.json)) enforced automatically by `helm lint`, `helm template`, `helm install`, and `helm upgrade`. It validates TCP port ranges (`1..65535`), replica counts, `config.oidc.trustMode` values (`allowlist`, `existing_accounts`, `idp_groups`, `issuer`), `config.trustedProxy.preset` values (`pangolin`, `cloudflare`, `authelia`, `authentik`, `oauth2-proxy`, `tailscale`, `custom`, `generic`, `none`), and IPv4/IPv6 CIDR syntax in `networkPolicy.externalHttpsEgressCidrs` and `networkPolicy.databaseCidrs` while explicitly rejecting IPv4-mapped IPv6 ranges such as `::ffff:0:0/96` so CNIs never hit Go `net.ParseCIDR` errors.
 - **Temporary isolation check:** When diagnosing connectivity issues on a new CNI, you can temporarily test with `--set networkPolicy.enabled=false` to confirm whether a NetworkPolicy peer selector is blocking traffic, then re-enable `networkPolicy.enabled=true` with the matching selector.
+
+## Production add-ons (Gateway API, HPA, ServiceMonitor, GitOps)
+
+All enterprise add-ons start off by default so the chart deploys cleanly on minimal clusters without requiring extra CRDs.
+
+### Kubernetes Gateway API (`HTTPRoute`)
+
+When using Envoy Gateway, Cilium Gateway, Traefik v3 Gateway API, or Istio instead of `Ingress`, enable `httpRoute` (`gateway.networking.k8s.io/v1`):
+
+```yaml
+ingress:
+  enabled: false
+
+httpRoute:
+  enabled: true
+  parentRefs:
+    - name: eg-gateway
+      namespace: envoy-gateway-system
+      sectionName: https
+  hostnames:
+    - panoptes.example.com
+  # Optional custom Gateway API rules; defaults to PathPrefix "/" -> panoptes Service.
+  rules: []
+
+networkPolicy:
+  ingressControllerNamespaceSelector:
+    kubernetes.io/metadata.name: envoy-gateway-system
+```
+
+### Horizontal Pod Autoscaling (`HPA`)
+
+Enable `api.autoscaling` to render an `autoscaling/v2` `HorizontalPodAutoscaler` targeting `Deployment/<fullname>-api`. When enabled, the chart omits `spec.replicas` from `deployment-api.yaml` so `helm upgrade`, ArgoCD, and Flux do not fight HPA scaling decisions:
+
+```yaml
+api:
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 75
+    targetMemoryUtilizationPercentage: 80
+```
+
+### Prometheus Operator (`ServiceMonitor`)
+
+Enable `metrics.serviceMonitor` to render a `monitoring.coreos.com/v1` `ServiceMonitor` targeting the API Service. Set `prometheusNamespaceSelector` so default-deny `NetworkPolicy` allows Prometheus pods in that namespace to reach `api.port`:
+
+```yaml
+metrics:
+  serviceMonitor:
+    enabled: true
+    path: /metrics
+    interval: 30s
+    additionalLabels:
+      release: kube-prometheus-stack
+    prometheusNamespaceSelector:
+      kubernetes.io/metadata.name: monitoring
+```
+
+### GitOps production examples (k3s/CNPG/Authentik, ArgoCD, Flux)
+
+Ready-to-adapt, redacted production manifests live under `examples/kubernetes/`:
+
+- [k3s + CloudNativePG + Authentik OIDC + Traefik values](../examples/kubernetes/cnpg-authentik-traefik-values.yaml): uses `database.cnpg.existingClusterName` + `database.cnpg.namespace` (no manual pod CIDRs), `ingress.tls: []` behind an upstream TLS proxy, pinned `networkPolicy.externalHttpsEgressCidrs`, HPA, and a separate cluster-internal MCP listener.
+- [ArgoCD `Application`](../examples/kubernetes/argocd-application.yaml): pulls `oci://ghcr.io/eventools-io/charts/panoptes` with `PreSync` migration and `PostSync` `/healthz` verification hooks plus `ignoreDifferences` for HPA-managed replicas.
+- [Flux `OCIRepository` + `HelmRelease`](../examples/kubernetes/flux-helmrelease.yaml): pulls the OCI chart tarball (`application/vnd.cncf.helm.chart.content.v1.tar+gzip`) with automated rollback remediation and `test.enable: true` running `helm test` after every release.
 
 ## Separate browser and cluster-internal MCP listeners
 
@@ -209,7 +287,7 @@ When connecting autonomous agents or CI jobs via REST (`/api/v1/capabilities/*`)
 - `api.mcpPort.enabled: true` requires an active access mode (validated fail-fast during `helm template` and `helm install`). Without an access mode, REST and MCP clients already use the main API listener.
 - Configure **at most one** external access mode in `values.yaml` (enforced fail-fast by the chart):
   - **Cloudflare Access** ([shared desk](shared-access.md)): set `config.access.enabled: true` together with `config.access.issuer`, `config.access.audience`, and `config.access.emails`.
-  - **OIDC SSO** ([OIDC SSO](oidc-sso.md), including [Authentik OIDC setup](oidc-sso.md#authentik-oidc-setup)): configure `config.oidc` (`enabled: true`, issuer, client ID, client secret Secret, and allowlists) for read-only Helm-managed SSO, or leave `config.oidc.enabled: false` and configure OIDC SSO live in the web console under **Settings -> Integrations** (`/providers`) with zero pod restarts (enable `networkPolicy.allowExternalHttpsEgress.api: true` and optionally pin `networkPolicy.externalHttpsEgressCidrs: ['<idp-ip>/32']` so API pods can reach your IdP over HTTPS) -- leave `config.access.enabled: false`.
+  - **OIDC SSO** ([OIDC SSO](oidc-sso.md), including [Authentik OIDC setup](oidc-sso.md#authentik-oidc-setup)): configure `config.oidc` (`enabled: true`, `issuer`, `clientId`, `clientSecretExistingSecret`, and `trustMode`: `allowlist` with `allowedDomains`/`allowedEmails`, `existing_accounts` for pre-created Panoptes accounts, `idp_groups` with `allowedGroups`/`adminGroups`, or `issuer` for IdP application-policy enforcement) for read-only Helm-managed SSO, or leave `config.oidc.enabled: false` and configure OIDC SSO live in the web console under **Settings -> Integrations** (`/providers`) with zero pod restarts (enable `networkPolicy.allowExternalHttpsEgress.api: true` and optionally pin `networkPolicy.externalHttpsEgressCidrs: ['<idp-ip>/32']` so API pods can reach your IdP over HTTPS) -- leave `config.access.enabled: false`.
   - **Trusted Forward-Auth Proxy** ([universal access gateways](access-gateways.md)): configure `config.trustedProxy` (`enabled: true`, preset such as `pangolin`/`authelia`/`authentik`/`oauth2-proxy`/`tailscale`/`custom`, trusted peer CIDRs, optional shared secret) -- leave `config.access.enabled: false`.
   - **Gateway JWT** ([universal access gateways](access-gateways.md)): configure `config.gatewayJwt` (`enabled: true`, provider, JWKS/issuer/audience/signer settings) -- leave `config.access.enabled: false`.
 - Scope allowed caller namespaces via `networkPolicy.mcpClientNamespaceSelector`.
@@ -241,6 +319,45 @@ service:
 
 Scope `config.trustedProxy.ips` strictly to your Newt/Traefik pod CIDR (never `0.0.0.0/0`), strip client-supplied `Remote-Email`, `Remote-Name`, `Remote-User`, `Remote-Role`, and `X-Panoptes-Proxy-Secret` headers at the proxy, and store the matching shared secret in the `panoptes-trusted-proxy` Kubernetes Secret under `trusted-proxy-secret`.
 
+### Opt-in public proxied MCP route (`config.publicMcp.enabled` and `ingress.mcp`)
+
+By default, gateway deployments (Pangolin, Cloudflare Access, Trusted Forward-Auth Proxy, Gateway JWT) and dual-listener OIDC deployments (`api.mcpPort.enabled: true`) reject `POST /mcp` on the public browser listener with HTTP `403`. When external MCP clients need to reach `https://<host>/mcp` through Pangolin, Traefik, NGINX, Cloudflare Access, or Gateway API without deploying a separate unguarded secondary API pod, enable the strictly opt-in public MCP carve-out directly on your existing `panoptes-api` pods:
+
+```yaml
+config:
+  publicUrl: 'https://panoptes.example.com'
+  publicMcp:
+    enabled: true
+  trustedProxy:
+    enabled: true
+    preset: pangolin
+    ips: '10.42.0.0/16'
+    domains: 'example.com'
+    requiredGroup: 'admin'
+    secretExistingSecret: 'panoptes-trusted-proxy'
+    secretKey: trusted-proxy-secret
+
+ingress:
+  enabled: true
+  className: traefik
+  hosts:
+    - host: panoptes.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  # Dedicated Ingress (<fullname>-mcp) routing ONLY exact path /mcp directly to the existing
+  # panoptes API Service with higher priority and without browser forward-auth annotations.
+  mcp:
+    enabled: true
+    annotations:
+      traefik.ingress.kubernetes.io/router.priority: '1000'
+```
+
+- **Zero extra Deployments:** `<fullname>-mcp` routes strictly `path: /mcp` (`pathType: Exact`) directly to the existing release `Service/<fullname>` (`service.port`), inheriting the release's exact `NetworkPolicy`, `ServiceAccount`, security context, and image.
+- **Fail-closed API guardrails:** When `PANOPTES_PUBLIC_MCP_ENABLED=true`, ONLY `POST /mcp` is carved out on the public listener, and ONLY when `Host` matches `PANOPTES_PUBLIC_URL` (or `PANOPTES_ALLOWED_HOSTS`), `Cookie` is absent, `Authorization: Bearer <token>` is present, and `Origin` (when sent) matches the allowed origin. Gateway identity headers are never trusted on `/mcp`, and every other route (`/`, `/api/v1/*`, `/signin`, `/v1/logs`, `/healthz`) keeps 100% of its browser gateway or OIDC protections.
+- **Pangolin / proxy bypass rule:** Add an exact-path bypass rule for `/mcp` in Pangolin (or your upstream proxy) so Bearer MCP requests reach the cluster without browser OTP/OIDC redirects while keeping browser authentication enforced on `/*`.
+- **Gateway API (`HTTPRoute`):** When `httpRoute.enabled: true` and `config.publicMcp.enabled: true` (with default `httpRoute.rules: []`), the chart automatically emits an `Exact` `/mcp` rule ahead of the `PathPrefix` `/` rule pointing to the existing API Service.
+
 ## Security hardening defaults
 
 Every Panoptes workload (`deployment-api`, `deployment-worker`, `deployment-scanner`, and `job-migrate`) enforces these controls out of the box (and optional `postgresql` runs as UID `999` with the same read-only, non-root, drop-`ALL`, `RuntimeDefault` posture):
@@ -257,7 +374,13 @@ Every Panoptes workload (`deployment-api`, `deployment-worker`, `deployment-scan
 
 ## Verify health and upgrades
 
-Check rollout status and verify `/healthz` over `kubectl port-forward` (because `/healthz` intentionally requires a loopback `Host` header and zero proxy-forwarded headers, requesting `/healthz` through a public Ingress returns `403`):
+Run the bundled hardened Helm smoke test (`templates/tests/test-connection.yaml`, non-root UID `1000`, `readOnlyRootFilesystem: true`, `capabilities.drop: ["ALL"]`, scoped `-test-egress` NetworkPolicy) to verify `http://<api-service>:<port>/healthz` returns HTTP `200` inside the cluster:
+
+```sh
+helm test panoptes -n panoptes
+```
+
+You can also inspect rollout status and verify `/healthz` manually over `kubectl port-forward` (because `/healthz` intentionally requires a loopback `Host` header and zero proxy-forwarded headers, requesting `/healthz` through a public Ingress returns `403`):
 
 ```sh
 kubectl -n panoptes rollout status deployment/panoptes-api

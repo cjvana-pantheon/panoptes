@@ -55,7 +55,7 @@ it('keeps workstation runner and installation model credentials separate', () =>
   for (const [path, kept, added] of [
     [
       'AGENTS.md',
-      "Keep personal workstation runner credentials (API keys, local Ollama, or optional ChatGPT Codex sign-in) on the operator's workstation.",
+      "Keep personal workstation runner credentials (API keys, local Ollama, local llama.cpp, or optional ChatGPT Codex sign-in) on the operator's workstation.",
       'is an installation credential held in a server-side secret file and is off by default',
     ],
     [
@@ -71,7 +71,7 @@ it('keeps workstation runner and installation model credentials separate', () =>
     [
       'docs/configuration.md',
       'keep their credentials on the operator',
-      'Panoptes supports all 5 providers (**OpenRouter**, **Anthropic**, **OpenAI**, **Google Gemini**, and **local Ollama**).',
+      'Panoptes supports all 6 providers (**OpenRouter**, **Anthropic**, **OpenAI**, **Google Gemini**, **local Ollama**, and **local llama.cpp**).',
     ],
   ] as const) {
     const text = read(path);

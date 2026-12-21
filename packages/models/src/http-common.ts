@@ -287,8 +287,9 @@ export function resolveVendorModel(
 
 /**
  * Verifies that a provider-reported `modelUsed` matches an allowlisted requested model,
- * accepting exact matches, dated/versioned snapshot suffixes (`req + '-'`), and Ollama
- * model tags (`req + ':tag'`).
+ * accepting exact matches, dated/versioned snapshot suffixes (`req + '-'`), Ollama
+ * model tags (`req + ':tag'`), and single-model llama.cpp servers serving under the
+ * default alias (`llamacpp/default`).
  */
 export function servedModelMatchesRequested(
   requestedModels: readonly string[],
@@ -300,6 +301,9 @@ export function servedModelMatchesRequested(
   return requestedModels.some((entry) => {
     const req = entry.trim().toLowerCase();
     if (req === '') return false;
+    if (req === 'llamacpp/default' && normalizedServed.startsWith('llamacpp/')) {
+      return true;
+    }
     const baseReq = req.replace(/:[a-z0-9._-]+$/, '');
     return (
       normalizedServed === req ||

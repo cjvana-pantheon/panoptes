@@ -16,6 +16,7 @@ import {
   type SurfaceEntry,
   type SurfaceKind,
 } from './types.js';
+import { deriveSurfaceProbeTemplates, type ProbeTemplateId } from './probe-templates.js';
 
 const SSRF_HINT_RE =
   /\b(?:url|uri|webhook|callback|fetch|proxy|redirect|endpoint|target|avatar|import|download|feed|host|domain|egress|remote)\b/i;
@@ -355,6 +356,7 @@ export interface NextCheckSelection {
   readonly surface: SurfaceEntry;
   readonly definition: CheckClassDefinition;
   readonly remainingOpen: number;
+  readonly recommendedProbeTemplates: readonly ProbeTemplateId[];
 }
 
 /**
@@ -389,5 +391,6 @@ export function nextCheck(
     surface,
     definition: CHECK_CLASSES[selected.checkClass],
     remainingOpen: openChecks.length,
+    recommendedProbeTemplates: deriveSurfaceProbeTemplates(surface),
   };
 }

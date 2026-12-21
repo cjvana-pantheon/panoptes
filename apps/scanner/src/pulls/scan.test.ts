@@ -702,4 +702,190 @@ describe('pulls.scan', () => {
       expect(stillOpen.every((f) => f.includes(' open '))).toBe(true);
       expect(stillOpen.length).toBeGreaterThanOrEqual(2);
     }));
+
+  it('suppresses false same-version hash alerts on verified Dependabot moving-tag pins while flagging unverified and exact-semver mutations', () =>
+    withRuntimeTestDb(async (db) => {
+      osvDown = false;
+      const baseSha = '1'.repeat(40);
+      const depHead = '2'.repeat(40);
+      const manualHead = '3'.repeat(40);
+      const exactHead = '4'.repeat(40);
+      const oldCheckout = 'a'.repeat(40);
+      const newCheckout = 'b'.repeat(40);
+      const oldSetup = 'c'.repeat(40);
+      const newSetup = 'd'.repeat(40);
+
+      const baseWorkflow = [
+        'name: CI',
+        'permissions: {}',
+        'jobs:',
+        '  test:',
+        '    steps:',
+        `      - uses: actions/checkout@${oldCheckout} # v7`,
+        `      - uses: actions/setup-node@${oldSetup} # v8`,
+      ].join(NL);
+      const bumpedMovingWorkflow = [
+        'name: CI',
+        'permissions: {}',
+        'jobs:',
+        '  test:',
+        '    steps:',
+        `      - uses: actions/checkout@${newCheckout} # v7`,
+        `      - uses: actions/setup-node@${newSetup} # v8`,
+      ].join(NL);
+      const baseExactWorkflow = [
+        'name: Release',
+        'permissions: {}',
+        'jobs:',
+        '  release:',
+        '    steps:',
+        `      - uses: actions/checkout@${oldCheckout} # v7.2.1`,
+      ].join(NL);
+      const mutatedExactWorkflow = [
+        'name: Release',
+        'permissions: {}',
+        'jobs:',
+        '  release:',
+        '    steps:',
+        `      - uses: actions/checkout@${newCheckout} # v7.2.1`,
+      ].join(NL);
+
+      answers = new Map();
+      answers.set('/gh/repos/o/r/pulls?state=open&per_page=100', {
+        status: 200,
+        body: [
+          {
+            number: 12,
+            title: 'Bump actions/checkout from 7.0.1 to 7.0.2',
+            user: { login: 'dependabot[bot]' },
+            html_url: 'https://github.com/o/r/pull/12',
+            draft: false,
+            created_at: '2026-12-10T10:00:00Z',
+            updated_at: '2026-12-11T10:00:00Z',
+            head: {
+              ref: 'dependabot/github_actions/actions/checkout-7',
+              sha: depHead,
+              repo: { full_name: 'o/r' },
+            },
+            base: { ref: 'main', sha: baseSha, repo: { full_name: 'o/r' } },
+          },
+          {
+            number: 13,
+            title: 'Tweak workflow checkout pin',
+            user: { login: 'contributor' },
+            html_url: 'https://github.com/o/r/pull/13',
+            draft: false,
+            created_at: '2026-12-10T10:00:00Z',
+            updated_at: '2026-12-11T10:00:00Z',
+            head: { ref: 'chore/ci-pin', sha: manualHead, repo: { full_name: 'o/r' } },
+            base: { ref: 'main', sha: baseSha, repo: { full_name: 'o/r' } },
+          },
+          {
+            number: 14,
+            title: 'Bump actions/checkout',
+            user: { login: 'dependabot[bot]' },
+            html_url: 'https://github.com/o/r/pull/14',
+            draft: false,
+            created_at: '2026-12-10T10:00:00Z',
+            updated_at: '2026-12-11T10:00:00Z',
+            head: {
+              ref: 'dependabot/github_actions/actions/checkout-7.2.1',
+              sha: exactHead,
+              repo: { full_name: 'o/r' },
+            },
+            base: { ref: 'main', sha: baseSha, repo: { full_name: 'o/r' } },
+          },
+        ],
+      });
+
+      answers.set('/gh/repos/o/r/pulls/12/files?per_page=100', {
+        status: 200,
+        body: [
+          {
+            filename: '.github/workflows/ci.yml',
+            status: 'modified',
+            sha: '5'.repeat(40),
+            patch: null,
+          },
+        ],
+      });
+      answers.set('/gh/repos/o/r/pulls/13/files?per_page=100', {
+        status: 200,
+        body: [
+          {
+            filename: '.github/workflows/ci.yml',
+            status: 'modified',
+            sha: '5'.repeat(40),
+            patch: null,
+          },
+        ],
+      });
+      answers.set('/gh/repos/o/r/pulls/14/files?per_page=100', {
+        status: 200,
+        body: [
+          {
+            filename: '.github/workflows/release.yml',
+            status: 'modified',
+            sha: '6'.repeat(40),
+            patch: null,
+          },
+        ],
+      });
+
+      answers.set(`/gh/repos/o/r/contents/.github/workflows/ci.yml?ref=${baseSha}`, {
+        status: 200,
+        body: {
+          type: 'file',
+          size: Buffer.byteLength(baseWorkflow, 'utf8'),
+          encoding: 'base64',
+          content: Buffer.from(baseWorkflow, 'utf8').toString('base64'),
+          sha: '7'.repeat(40),
+        },
+      });
+      answers.set(`/gh/repos/o/r/contents/.github/workflows/release.yml?ref=${baseSha}`, {
+        status: 200,
+        body: {
+          type: 'file',
+          size: Buffer.byteLength(baseExactWorkflow, 'utf8'),
+          encoding: 'base64',
+          content: Buffer.from(baseExactWorkflow, 'utf8').toString('base64'),
+          sha: '8'.repeat(40),
+        },
+      });
+      answers.set(`/gh/repos/o/r/git/blobs/${'5'.repeat(40)}`, blob(bumpedMovingWorkflow));
+      answers.set(`/gh/repos/o/r/git/blobs/${'6'.repeat(40)}`, blob(mutatedExactWorkflow));
+      for (const n of [12, 13, 14]) {
+        for (const kind of ['reviews', 'comments']) {
+          answers.set(`/gh/repos/o/r/pulls/${n}/${kind}?per_page=100`, { status: 200, body: [] });
+        }
+        answers.set(`/gh/repos/o/r/issues/${n}/comments?per_page=100`, { status: 200, body: [] });
+      }
+
+      await db`
+        insert into repos (id, name, url, branches, enabled)
+        values (${REPO}, 'hosted', 'https://github.com/o/r.git', array['main'], true)`;
+
+      const result = await runJob(db, config);
+      expect(result).toMatchObject({ pulls_open: 3, pulls_scanned: 3 });
+
+      const depFindings = (await findingsOf(db, 12)).filter((f) =>
+        f.startsWith('supply:intent-drift-same-version-hash-mutation')
+      );
+      expect(depFindings).toEqual([]);
+
+      const manualFindings = (await findingsOf(db, 13)).filter((f) =>
+        f.startsWith('supply:intent-drift-same-version-hash-mutation')
+      );
+      expect(manualFindings).toEqual([
+        'supply:intent-drift-same-version-hash-mutation open actions/checkout',
+        'supply:intent-drift-same-version-hash-mutation open actions/setup-node',
+      ]);
+
+      const exactFindings = (await findingsOf(db, 14)).filter((f) =>
+        f.startsWith('supply:intent-drift-same-version-hash-mutation')
+      );
+      expect(exactFindings).toEqual([
+        'supply:intent-drift-same-version-hash-mutation open actions/checkout',
+      ]);
+    }));
 });

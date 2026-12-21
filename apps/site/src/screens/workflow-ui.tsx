@@ -113,12 +113,13 @@ function savedPages(raw: string | undefined): string[] {
   }
 }
 
-export function useRows<S extends z.ZodType>(
+export function useRows<S extends z.ZodType, E extends z.ZodRawShape = Record<string, never>>(
   name: string,
   // Alternate views pass null until selected. An empty object requests all records.
   params: object | null,
   item: S,
-  route?: Record<string, string>
+  route?: Record<string, string>,
+  extra?: E
 ) {
   const { api } = useApp();
   const identity = JSON.stringify(params);
@@ -126,7 +127,7 @@ export function useRows<S extends z.ZodType>(
     identity,
     pages: [],
   });
-  const path = route ? window.location.pathname : '';
+  const path = route && typeof window !== 'undefined' ? window.location.pathname : '';
   const moving = useRef(false);
   const trail = route ? savedPages(route[name]) : stack.identity === identity ? stack.pages : [];
   function move(pages: string[], focus = true) {
@@ -156,8 +157,15 @@ export function useRows<S extends z.ZodType>(
   const query = { ...params, ...(cursor ? { cursor } : {}), limit: 20 };
   const key = params === null ? '' : name + JSON.stringify(query);
   const read = useLoad(
-    async () =>
-      params === null ? null : { key, result: await api.call(name, query, pageOf(item)) },
+    async () => {
+      if (params === null) return null;
+      const schema = extra ? pageOf(item).extend(extra) : pageOf(item);
+      return {
+        key,
+        result: (await api.call(name, query, schema)) as z.output<ReturnType<typeof pageOf<S>>> &
+          z.output<z.ZodObject<E>>,
+      };
+    },
     key,
     { enabled: params !== null }
   );
@@ -188,7 +196,19 @@ export function useRows<S extends z.ZodType>(
       onPrevious={() => move(trail.slice(0, -1))}
     />
   );
-  return { items: data?.items ?? [], busy, empty, state, pager, reload, reset, pageStart };
+  return {
+    items: data?.items ?? [],
+    data,
+    pageIndex: trail.length,
+    pageSize: 20,
+    busy,
+    empty,
+    state,
+    pager,
+    reload,
+    reset,
+    pageStart,
+  };
 }
 
 export function field(data: FormData, name: string): string {
@@ -242,11 +262,17 @@ export function TextArea({
   name,
   max = 2000,
   problem = '',
+  required = true,
+  defaultValue,
+  placeholder,
 }: {
   title: string;
   name: string;
   max?: number;
   problem?: string;
+  required?: boolean;
+  defaultValue?: string | undefined;
+  placeholder?: string | undefined;
 }): ReactNode {
   const id = useId();
   return (
@@ -255,9 +281,11 @@ export function TextArea({
         className={INPUT + ' ph-no-capture py-2'}
         id={id}
         name={name}
-        required
+        required={required}
         rows={3}
         maxLength={max}
+        defaultValue={defaultValue}
+        placeholder={placeholder}
         aria-invalid={problem ? true : undefined}
         aria-describedby={problem ? id + '-error' : undefined}
       />

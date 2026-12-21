@@ -30,6 +30,11 @@ export interface EngineRun {
   home: string;
   timeoutMs: number;
   signal: AbortSignal;
+  /**
+   * Optional pure in-memory stderr classifier returning a fixed canonical tag (never raw stderr).
+   * Stderr bytes are inspected transiently up to a small cap and immediately discarded.
+   */
+  classifyStderr?: (text: string) => string | undefined;
 }
 
 export interface EngineCaptureRun extends EngineRun {
@@ -38,7 +43,7 @@ export interface EngineCaptureRun extends EngineRun {
 }
 
 export type EngineExit =
-  | { kind: 'exited'; code: number }
+  | { kind: 'exited'; code: number; stderrTag?: string }
   | { kind: 'missing' }
   | { kind: 'timed_out' }
   | { kind: 'aborted' }
@@ -101,9 +106,25 @@ export function runEngine(run: EngineRun): Promise<EngineExit> {
       run.signal.removeEventListener('abort', onAbort);
       resolve(exit);
     };
-    // Read and dropped: see the file comment.
+    // Read and dropped: see the file comment. When classifyStderr is provided, inspect at most
+    // 8 KiB in memory purely to derive a fixed safe reason tag (never returning raw stderr).
     child.stdout.resume();
-    child.stderr.resume();
+    let stderrTag: string | undefined;
+    if (run.classifyStderr !== undefined) {
+      let inspected = 0;
+      let windowText = '';
+      const classify = run.classifyStderr;
+      child.stderr.on('data', (chunk: Buffer) => {
+        if (stderrTag !== undefined || inspected >= 8_192) return;
+        const slice = chunk.subarray(0, Math.min(chunk.length, 8_192 - inspected));
+        inspected += slice.length;
+        windowText += slice.toString('utf8');
+        stderrTag = classify(windowText);
+        if (stderrTag !== undefined || inspected >= 8_192) windowText = '';
+      });
+    } else {
+      child.stderr.resume();
+    }
     child.on('error', (error) => {
       const missing = error instanceof Error && 'code' in error && error.code === 'ENOENT';
       finish(missing ? { kind: 'missing' } : { kind: 'killed' });
@@ -113,7 +134,10 @@ export function runEngine(run: EngineRun): Promise<EngineExit> {
       killGroup(child.pid);
       if (reason !== undefined) finish({ kind: reason });
       else if (code === null) finish({ kind: 'killed' });
-      else finish({ kind: 'exited', code });
+      else
+        finish(
+          stderrTag === undefined ? { kind: 'exited', code } : { kind: 'exited', code, stderrTag }
+        );
     });
   });
 }
@@ -189,8 +213,19 @@ export interface OptionalCodeEnginesConfig {
 
 export type OptionalCodeEngineName = 'trivy' | 'kingfisher' | 'osv' | 'zizmor' | 'actionlint';
 
+export interface OptionalEngineRunDetail {
+  configured: boolean;
+  outcome: ThirdPartyOutcome;
+  reason: string | null;
+  findingsCount: number;
+  malformed: number;
+  startedAt: Date;
+  finishedAt: Date;
+}
+
 export interface OptionalCodeEnginesResult {
   outcomes: Record<OptionalCodeEngineName, ThirdPartyOutcome>;
+  details: Record<OptionalCodeEngineName, OptionalEngineRunDetail>;
   findings: NormalizedThirdPartyFinding[];
   malformed: number;
 }
@@ -202,8 +237,19 @@ export interface OptionalCodeEnginesResult {
 export async function runOptionalCodeEngines(
   config: OptionalCodeEnginesConfig,
   dirs: { tree: string; home: string; out: string },
-  ctx: { signal: AbortSignal; heartbeat: () => Promise<void> }
+  ctx: { signal: AbortSignal; heartbeat: () => Promise<void>; now?: () => Date }
 ): Promise<OptionalCodeEnginesResult> {
+  const clock = ctx.now ?? ((): Date => new Date());
+  const baseAt = clock();
+  const emptyDetail = (): OptionalEngineRunDetail => ({
+    configured: false,
+    outcome: 'not_run',
+    reason: 'not_configured',
+    findingsCount: 0,
+    malformed: 0,
+    startedAt: baseAt,
+    finishedAt: baseAt,
+  });
   const outcomes: Record<OptionalCodeEngineName, ThirdPartyOutcome> = {
     trivy: 'not_run',
     kingfisher: 'not_run',
@@ -211,10 +257,18 @@ export async function runOptionalCodeEngines(
     zizmor: 'not_run',
     actionlint: 'not_run',
   };
+  const details: Record<OptionalCodeEngineName, OptionalEngineRunDetail> = {
+    trivy: emptyDetail(),
+    kingfisher: emptyDetail(),
+    osv: emptyDetail(),
+    zizmor: emptyDetail(),
+    actionlint: emptyDetail(),
+  };
   const findings: NormalizedThirdPartyFinding[] = [];
   let malformed = 0;
 
   if (config.trivy !== undefined) {
+    const startedAt = clock();
     const res = await runTrivy({
       command: config.trivy.command,
       target: dirs.tree,
@@ -225,13 +279,24 @@ export async function runOptionalCodeEngines(
       ...(config.trivy.timeoutMs === undefined ? {} : { timeoutMs: config.trivy.timeoutMs }),
       signal: ctx.signal,
     });
+    const finishedAt = clock();
     outcomes.trivy = res.outcome;
+    details.trivy = {
+      configured: true,
+      outcome: res.outcome,
+      reason: res.reason ?? null,
+      findingsCount: res.findings.length,
+      malformed: res.malformed,
+      startedAt,
+      finishedAt,
+    };
     findings.push(...res.findings);
     malformed += res.malformed;
     await ctx.heartbeat();
   }
 
   if (config.kingfisher !== undefined) {
+    const startedAt = clock();
     const res = await runKingfisher({
       command: config.kingfisher.command,
       treeDir: dirs.tree,
@@ -245,13 +310,24 @@ export async function runOptionalCodeEngines(
         : { timeoutMs: config.kingfisher.timeoutMs }),
       signal: ctx.signal,
     });
+    const finishedAt = clock();
     outcomes.kingfisher = res.outcome;
+    details.kingfisher = {
+      configured: true,
+      outcome: res.outcome,
+      reason: res.reason ?? null,
+      findingsCount: res.findings.length,
+      malformed: res.malformed,
+      startedAt,
+      finishedAt,
+    };
     findings.push(...res.findings);
     malformed += res.malformed;
     await ctx.heartbeat();
   }
 
   if (config.osv !== undefined) {
+    const startedAt = clock();
     const res = await runOsvScanner({
       command: config.osv.command,
       targetDir: dirs.tree,
@@ -260,13 +336,24 @@ export async function runOptionalCodeEngines(
       ...(config.osv.timeoutMs === undefined ? {} : { timeoutMs: config.osv.timeoutMs }),
       signal: ctx.signal,
     });
+    const finishedAt = clock();
     outcomes.osv = res.outcome;
+    details.osv = {
+      configured: true,
+      outcome: res.outcome,
+      reason: res.reason ?? null,
+      findingsCount: res.findings.length,
+      malformed: res.malformed,
+      startedAt,
+      finishedAt,
+    };
     findings.push(...res.findings);
     malformed += res.malformed;
     await ctx.heartbeat();
   }
 
   if (config.zizmor !== undefined) {
+    const startedAt = clock();
     const res = await runZizmor({
       command: config.zizmor.command,
       treeDir: dirs.tree,
@@ -274,13 +361,24 @@ export async function runOptionalCodeEngines(
       ...(config.zizmor.timeoutMs === undefined ? {} : { timeoutMs: config.zizmor.timeoutMs }),
       signal: ctx.signal,
     });
+    const finishedAt = clock();
     outcomes.zizmor = res.outcome;
+    details.zizmor = {
+      configured: true,
+      outcome: res.outcome,
+      reason: res.reason ?? null,
+      findingsCount: res.findings.length,
+      malformed: res.malformed,
+      startedAt,
+      finishedAt,
+    };
     findings.push(...res.findings);
     malformed += res.malformed;
     await ctx.heartbeat();
   }
 
   if (config.actionlint !== undefined) {
+    const startedAt = clock();
     const res = await runActionlint({
       command: config.actionlint.command,
       treeDir: dirs.tree,
@@ -290,13 +388,23 @@ export async function runOptionalCodeEngines(
         : { timeoutMs: config.actionlint.timeoutMs }),
       signal: ctx.signal,
     });
+    const finishedAt = clock();
     outcomes.actionlint = res.outcome;
+    details.actionlint = {
+      configured: true,
+      outcome: res.outcome,
+      reason: res.reason ?? null,
+      findingsCount: res.findings.length,
+      malformed: res.malformed,
+      startedAt,
+      finishedAt,
+    };
     findings.push(...res.findings);
     malformed += res.malformed;
     await ctx.heartbeat();
   }
 
-  return { outcomes, findings, malformed };
+  return { outcomes, details, findings, malformed };
 }
 
 /** A report that could not be read: missing, too large, or not JSON. */

@@ -1,9 +1,9 @@
 // Models & budget settings (models.settings_get/settings_set, models.status_get,
 // models.provider_select, models.key_set/key_clear, models.usage_summary/usage_list,
 // investigator.status).
-// Supports all 5 LLM providers (OpenRouter, Anthropic, OpenAI, Google Gemini, Ollama local),
-// AES-256-GCM encrypted key vault (.ph-no-capture), custom Ollama endpoint, ZDR toggle,
-// $100/month hard cap, per-profile Auto vs Pinned routing, hold releases, and spend ledger.
+// Supports all 6 LLM providers (OpenRouter, Anthropic, OpenAI, Google Gemini, Ollama local,
+// llama.cpp local), AES-256-GCM encrypted key vault (.ph-no-capture), custom local endpoints, ZDR
+// toggle, $100/month hard cap, per-profile Auto vs Pinned routing, hold releases, and spend ledger.
 import {
   ArrowClockwise,
   Check,
@@ -37,6 +37,15 @@ import {
 import { useAction } from './workflow-ui.js';
 import { KpiStrip, StatusPill, type Tone, formatCapMicros, formatMicros } from './parity-ui.js';
 import {
+  blockerDisplay,
+  blockerSchema,
+  failureBreakdownItemSchema,
+  failureCategoryLabel,
+  failureStageLabel,
+  failureStageTone,
+  modelCallOutcomeLabel,
+} from './investigation-diagnostics.js';
+import {
   LLM_PROVIDER_META,
   PARITY_V2_CAPABILITIES,
   isCapabilityNotWired,
@@ -45,6 +54,7 @@ import {
   modelsProviderSelectResultSchema,
   modelsProviderTestResultSchema,
   modelsProvidersListSchema,
+  validateLlamaCppEndpoint,
   validateOllamaEndpoint,
 } from './parity-v2-api.js';
 import { refreshSpendMeter } from './spend-meter.js';
@@ -186,11 +196,17 @@ const investigatorStatusSchema = z.object({
   profile_held: z.boolean(),
   provider_over_cap: z.boolean(),
   ready: z.boolean(),
+  unavailable_reason: blockerSchema.default(null),
+  blocker: blockerSchema.default(null),
+  failure_breakdown: z.array(failureBreakdownItemSchema).default([]),
   router: z.enum(['auto', 'pinned']),
   models: z.array(z.string()),
   queued: z.int(),
+  ready_queued: z.int().nonnegative().optional(),
+  delayed_retries: z.int().nonnegative().default(0),
   manual_retry_required: z.int(),
   running_server_runs: z.int(),
+  active_server_runs: z.int().nonnegative().optional(),
   drafts_awaiting_review: z.int(),
 });
 
@@ -392,7 +408,9 @@ export function ModelsScreen(): ReactNode {
     const entry = loaded.status.providers?.[targetProvider];
     const endpoint = row?.endpoint_url?.text ?? entry?.endpoint_url ?? null;
     if (endpoint) setDraftEndpoint(endpoint);
-    else if (targetProvider === 'ollama') setDraftEndpoint('http://127.0.0.1:11434');
+    else if (LLM_PROVIDER_META[targetProvider].defaultEndpoint) {
+      setDraftEndpoint(LLM_PROVIDER_META[targetProvider].defaultEndpoint);
+    }
     setDraftZdr(row?.zdr_enforced ?? entry?.zdr_enforced ?? true);
   }, [bundle.data, selectedProvider]);
 
@@ -480,7 +498,9 @@ export function ModelsScreen(): ReactNode {
     const entry = status?.providers?.[next];
     const endpoint = row?.endpoint_url?.text ?? entry?.endpoint_url ?? null;
     if (endpoint) setDraftEndpoint(endpoint);
-    else if (next === 'ollama') setDraftEndpoint('http://127.0.0.1:11434');
+    else if (LLM_PROVIDER_META[next].defaultEndpoint) {
+      setDraftEndpoint(LLM_PROVIDER_META[next].defaultEndpoint);
+    }
     setDraftZdr(row?.zdr_enforced ?? entry?.zdr_enforced ?? true);
   }
 
@@ -533,7 +553,10 @@ export function ModelsScreen(): ReactNode {
     }
     let endpointUrl: string | undefined;
     if (providerMeta.supportsCustomEndpoint) {
-      const endpointResult = validateOllamaEndpoint(draftEndpoint);
+      const endpointResult =
+        selectedProvider === 'llamacpp'
+          ? validateLlamaCppEndpoint(draftEndpoint)
+          : validateOllamaEndpoint(draftEndpoint);
       if (!endpointResult.ok) {
         setKeyValidationError(endpointResult.error);
         return;
@@ -554,7 +577,7 @@ export function ModelsScreen(): ReactNode {
               PARITY_V2_CAPABILITIES.modelsProviderKeySet,
               {
                 provider: selectedProvider,
-                ...(selectedProvider === 'ollama' && draftKey.trim().length === 0
+                ...(!providerMeta.requiresKey && draftKey.trim().length === 0
                   ? {}
                   : { api_key: keyResult.key }),
                 zdr_enforced: draftZdr,
@@ -742,14 +765,12 @@ export function ModelsScreen(): ReactNode {
           },
           {
             term: 'Investigator',
-            value: invStatus?.provider_over_cap
-              ? 'Provider cap'
-              : invStatus?.ready
-                ? 'Ready'
-                : invStatus?.enabled
-                  ? 'Paused'
-                  : 'Off',
-            tone: invStatus?.provider_over_cap ? 'stop' : invStatus?.ready ? 'go' : 'neutral',
+            value: invStatus
+              ? blockerDisplay(invStatus.blocker ?? invStatus.unavailable_reason).shortLabel
+              : 'Off',
+            tone: invStatus
+              ? blockerDisplay(invStatus.blocker ?? invStatus.unavailable_reason).tone
+              : 'neutral',
           },
         ]}
       />
@@ -772,7 +793,7 @@ export function ModelsScreen(): ReactNode {
               <StatusPill tone={selectedProviderTone === 'stop' ? 'stop' : 'go'} dot>
                 Mounted secret file
               </StatusPill>
-            ) : selectedProvider === 'ollama' ? (
+            ) : selectedProvider === 'ollama' || selectedProvider === 'llamacpp' ? (
               <StatusPill tone={selectedProviderTone} dot>
                 Local endpoint ready
               </StatusPill>
@@ -825,7 +846,11 @@ export function ModelsScreen(): ReactNode {
                     )}
                   </div>
                   <span className="v2-card-meta">
-                    {id === 'ollama' ? '$0.00 local' : configured ? 'Key present' : 'Awaiting key'}
+                    {id === 'ollama' || id === 'llamacpp'
+                      ? '$0.00 local'
+                      : configured
+                        ? 'Key present'
+                        : 'Awaiting key'}
                   </span>
                 </button>
               );
@@ -932,9 +957,12 @@ export function ModelsScreen(): ReactNode {
               {providerMeta.supportsCustomEndpoint ? (
                 <div className="parity-field-wide">
                   <Field
-                    label="Ollama endpoint URL"
+                    label={providerMeta.endpointLabel ?? 'Local endpoint URL'}
                     htmlFor={endpointInputId}
-                    hint="Default http://127.0.0.1:11434 (loopback or private LAN only; HTTPS required elsewhere)."
+                    hint={
+                      providerMeta.endpointHint ??
+                      'Loopback or private LAN only; HTTPS required elsewhere.'
+                    }
                   >
                     <input
                       id={endpointInputId}
@@ -942,7 +970,7 @@ export function ModelsScreen(): ReactNode {
                       type="url"
                       autoComplete="off"
                       spellCheck={false}
-                      placeholder="http://127.0.0.1:11434"
+                      placeholder={providerMeta.defaultEndpoint ?? 'http://127.0.0.1:8080'}
                       disabled={!status.ui_key_available || keyAction.busy}
                       value={draftEndpoint}
                       onChange={(e) => {
@@ -1110,19 +1138,49 @@ export function ModelsScreen(): ReactNode {
         <section className="parity-panel" aria-label="Server investigator status">
           <div className="parity-panel-head">
             <h2>Server investigator status</h2>
-            <StatusPill tone={invStatus.ready ? 'go' : 'neutral'} dot>
-              {invStatus.ready ? 'Ready' : 'Not dispatching'}
+            <StatusPill
+              tone={blockerDisplay(invStatus.blocker ?? invStatus.unavailable_reason).tone}
+              dot
+            >
+              {blockerDisplay(invStatus.blocker ?? invStatus.unavailable_reason).label}
             </StatusPill>
           </div>
           <div className="flex flex-wrap gap-3 font-mono text-xs text-muted">
             <span>router: {invStatus.router}</span>
-            <span>queued: {invStatus.queued}</span>
-            <span>running: {invStatus.running_server_runs}</span>
+            <span>
+              ready queued:{' '}
+              {invStatus.ready_queued ?? Math.max(0, invStatus.queued - invStatus.delayed_retries)}
+            </span>
+            <span>delayed retries: {invStatus.delayed_retries}</span>
+            <span>
+              active runs: {invStatus.active_server_runs ?? invStatus.running_server_runs}
+            </span>
             <span>drafts awaiting review: {invStatus.drafts_awaiting_review}</span>
             {invStatus.manual_retry_required > 0 ? (
               <span className="text-danger">manual retry: {invStatus.manual_retry_required}</span>
             ) : null}
           </div>
+          {invStatus.failure_breakdown.length > 0 ? (
+            <div className="flex flex-wrap gap-2 pt-2 text-xs">
+              {invStatus.failure_breakdown.map((entry) => (
+                <span
+                  key={`${entry.category}:${entry.model_call_outcome ?? 'none'}`}
+                  className="inline-flex items-center gap-2 rounded-[var(--radius-control)] border border-line bg-surface-sunken px-2.5 py-1"
+                >
+                  <StatusPill tone={failureStageTone(entry.stage)}>
+                    {failureStageLabel(entry.stage)}
+                  </StatusPill>
+                  <span>{failureCategoryLabel(entry.category)}</span>
+                  {entry.model_call_outcome ? (
+                    <span className="font-mono text-muted">
+                      {modelCallOutcomeLabel(entry.model_call_outcome)}
+                    </span>
+                  ) : null}
+                  <strong className="font-mono">{entry.count}</strong>
+                </span>
+              ))}
+            </div>
+          ) : null}
         </section>
       ) : null}
 

@@ -5,10 +5,11 @@
 // mutating host configuration.
 
 import { isIPv4, isIPv6 } from 'node:net';
-import { fileFinding } from '@panoptes/capabilities';
+import { HOST_CIS_SCAN, fileFinding } from '@panoptes/capabilities';
 import type { PostureCheckStatus, Severity } from '@panoptes/core';
 import { z } from 'zod';
 import { closeFinding, cutText } from '../close.js';
+import { recordScanEngineRun, safeEngineErrorReason } from '../engine-health.js';
 import type { JobHandler } from '../loop.js';
 import { hostMatchesAllowlist } from '../parity/net.js';
 import { readPayload } from '../payload.js';
@@ -528,7 +529,22 @@ export interface HostCisConfig {
 export function hostCisScan(config: HostCisConfig): JobHandler {
   const now = config.now ?? ((): Date => new Date());
   return async (job, ctx) => {
+    const startedAt = now();
     if (!config.enabled) {
+      await recordScanEngineRun(ctx.db, {
+        jobId: job.id,
+        jobKind: HOST_CIS_SCAN,
+        repoId: null,
+        repoName: null,
+        branch: null,
+        engine: 'host_posture',
+        outcome: 'not_run',
+        findingsCount: 0,
+        failureReason: 'disabled',
+        partialCoverage: false,
+        startedAt,
+        finishedAt: now(),
+      });
       return { not_run: 1, checks_passed: 0, checks_failed: 0, findings_created: 0 };
     }
     const payload = readPayload(job.payload.text, payloadSchema);
@@ -552,64 +568,69 @@ export function hostCisScan(config: HostCisConfig): JobHandler {
     let findingsCreated = 0;
     let findingsClosed = 0;
     let skipped = 0;
+    const targetLabel = accounts.length === 1 ? (accounts[0]?.account_key ?? null) : null;
 
-    for (const account of accounts) {
-      let snapshot: HostCisSnapshot | null = null;
-      if (config.collectSnapshot !== undefined) {
-        const targetHost =
-          typeof account.scope_config.hostname === 'string'
-            ? account.scope_config.hostname
-            : account.account_key;
-        if (config.allowlist.length === 0 || !hostMatchesAllowlist(targetHost, config.allowlist)) {
-          skipped += 1;
-          continue;
-        }
-        snapshot = await config.collectSnapshot(
-          { id: account.id, accountKey: account.account_key, scopeConfig: account.scope_config },
-          ctx.signal
-        );
-      } else if (account.scope_config.snapshot !== undefined) {
-        const parsed = hostCisSnapshotSchema.safeParse(account.scope_config.snapshot);
-        if (parsed.success) {
-          const scopeHost =
+    try {
+      for (const account of accounts) {
+        let snapshot: HostCisSnapshot | null = null;
+        if (config.collectSnapshot !== undefined) {
+          const targetHost =
             typeof account.scope_config.hostname === 'string'
               ? account.scope_config.hostname
-              : parsed.data.hostname;
+              : account.account_key;
           if (
             config.allowlist.length === 0 ||
-            !hostMatchesAllowlist(parsed.data.hostname, config.allowlist) ||
-            !hostMatchesAllowlist(scopeHost, config.allowlist)
+            !hostMatchesAllowlist(targetHost, config.allowlist)
           ) {
             skipped += 1;
             continue;
           }
-          snapshot = parsed.data;
+          snapshot = await config.collectSnapshot(
+            { id: account.id, accountKey: account.account_key, scopeConfig: account.scope_config },
+            ctx.signal
+          );
+        } else if (account.scope_config.snapshot !== undefined) {
+          const parsed = hostCisSnapshotSchema.safeParse(account.scope_config.snapshot);
+          if (parsed.success) {
+            const scopeHost =
+              typeof account.scope_config.hostname === 'string'
+                ? account.scope_config.hostname
+                : parsed.data.hostname;
+            if (
+              config.allowlist.length === 0 ||
+              !hostMatchesAllowlist(parsed.data.hostname, config.allowlist) ||
+              !hostMatchesAllowlist(scopeHost, config.allowlist)
+            ) {
+              skipped += 1;
+              continue;
+            }
+            snapshot = parsed.data;
+          }
         }
-      }
-      if (snapshot === null) {
-        skipped += 1;
-        continue;
-      }
+        if (snapshot === null) {
+          skipped += 1;
+          continue;
+        }
 
-      const outcomes = evaluateHostCisSnapshot(snapshot);
-      const assetKey = `host:${account.account_key}`;
+        const outcomes = evaluateHostCisSnapshot(snapshot);
+        const assetKey = `host:${account.account_key}`;
 
-      await ctx.db.begin(async (tx) => {
-        await tx`select pg_advisory_xact_lock(hashtextextended(${`panoptes:posture.host_cis:${account.id}`}::text, 0))`;
-        const [hostAsset] = await tx<{ id: string }[]>`
+        await ctx.db.begin(async (tx) => {
+          await tx`select pg_advisory_xact_lock(hashtextextended(${`panoptes:posture.host_cis:${account.id}`}::text, 0))`;
+          const [hostAsset] = await tx<{ id: string }[]>`
           insert into assets as a (kind, key, name, first_seen_at, last_seen_at)
           values ('host', ${assetKey}, ${cutText(account.display_name, 200)}, ${at}, ${at})
           on conflict (key) do update set last_seen_at = excluded.last_seen_at, retired_at = null
           returning id`;
 
-        const resourceByKind = new Map<'host_os' | 'docker_daemon', string>();
-        const reported = new Set<string>();
+          const resourceByKind = new Map<'host_os' | 'docker_daemon', string>();
+          const reported = new Set<string>();
 
-        for (const outcome of outcomes) {
-          let resourceId = resourceByKind.get(outcome.resourceKind);
-          if (resourceId === undefined) {
-            const uid = `${snapshot.hostname}:${outcome.resourceKind}`;
-            const [resRow] = await tx<{ id: string }[]>`
+          for (const outcome of outcomes) {
+            let resourceId = resourceByKind.get(outcome.resourceKind);
+            if (resourceId === undefined) {
+              const uid = `${snapshot.hostname}:${outcome.resourceKind}`;
+              const [resRow] = await tx<{ id: string }[]>`
               insert into cloud_resources
                 (cloud_account_id, asset_id, provider, resource_kind, resource_uid, name,
                  exposure, posture_attrs, first_seen_at, last_seen_at)
@@ -622,38 +643,38 @@ export function hostCisScan(config: HostCisConfig): JobHandler {
                 posture_attrs = excluded.posture_attrs,
                 last_seen_at = excluded.last_seen_at
               returning id`;
-            resourceId = resRow?.id;
-            if (resourceId !== undefined) resourceByKind.set(outcome.resourceKind, resourceId);
-          }
+              resourceId = resRow?.id;
+              if (resourceId !== undefined) resourceByKind.set(outcome.resourceKind, resourceId);
+            }
 
-          let findingId: string | null = null;
-          if (outcome.status === 'fail') {
-            checksFailed += 1;
-            const filed = await fileFinding(
-              tx,
-              at,
-              {
-                source: 'cloud_posture',
-                rule_id: outcome.ruleId,
-                asset_key: assetKey,
-                title: cutText(outcome.title, 500),
-                severity: outcome.severity,
-                anchor: cutText(`${account.account_key}#${outcome.checkId}`, 2_000),
-                location: { host: cutText(snapshot.hostname, 255) },
-                evidence: outcome.evidence,
-                description: cutText(outcome.description, 10_000),
-                remediation: cutText(outcome.remediation, 10_000),
-              },
-              true
-            );
-            findingId = filed.filed.id;
-            reported.add(findingId);
-            if (filed.filed.created) findingsCreated += 1;
-          } else if (outcome.status === 'pass') {
-            checksPassed += 1;
-          }
+            let findingId: string | null = null;
+            if (outcome.status === 'fail') {
+              checksFailed += 1;
+              const filed = await fileFinding(
+                tx,
+                at,
+                {
+                  source: 'cloud_posture',
+                  rule_id: outcome.ruleId,
+                  asset_key: assetKey,
+                  title: cutText(outcome.title, 500),
+                  severity: outcome.severity,
+                  anchor: cutText(`${account.account_key}#${outcome.checkId}`, 2_000),
+                  location: { host: cutText(snapshot.hostname, 255) },
+                  evidence: outcome.evidence,
+                  description: cutText(outcome.description, 10_000),
+                  remediation: cutText(outcome.remediation, 10_000),
+                },
+                true
+              );
+              findingId = filed.filed.id;
+              reported.add(findingId);
+              if (filed.filed.created) findingsCreated += 1;
+            } else if (outcome.status === 'pass') {
+              checksPassed += 1;
+            }
 
-          await tx`
+            await tx`
             insert into posture_checks
               (cloud_account_id, cloud_resource_id, engine, check_id, title, severity, status,
                finding_id, evidence, checked_at)
@@ -661,42 +682,90 @@ export function hostCisScan(config: HostCisConfig): JobHandler {
               (${account.id}, ${resourceId ?? null}, 'host_cis', ${outcome.checkId},
                ${cutText(outcome.title, 300)}, ${outcome.severity}, ${outcome.status},
                ${findingId}, ${tx.json(outcome.evidence)}, ${at})`;
-        }
+          }
 
-        const open = await tx<{ id: string }[]>`
+          const open = await tx<{ id: string }[]>`
           select f.id from findings f join assets a on a.id = f.asset_id
           where a.key = ${assetKey} and f.source = 'cloud_posture'
             and f.rule_id like 'host_cis:%'
             and f.status in ('open', 'awaiting_promotion')`;
-        for (const row of open) {
-          if (reported.has(row.id)) continue;
-          if (
-            await closeFinding(
-              tx,
-              row.id,
-              at,
-              'Closed as fixed by the scanner: host CIS posture check now passes.'
-            )
-          ) {
-            findingsClosed += 1;
+          for (const row of open) {
+            if (reported.has(row.id)) continue;
+            if (
+              await closeFinding(
+                tx,
+                row.id,
+                at,
+                'Closed as fixed by the scanner: host CIS posture check now passes.'
+              )
+            ) {
+              findingsClosed += 1;
+            }
           }
-        }
 
-        await tx`
+          await tx`
           update cloud_accounts
           set last_scanned_at = ${at}, last_status = 'ok', updated_at = ${at}
           where id = ${account.id}`;
-      });
-      await ctx.heartbeat();
-    }
+        });
+        await ctx.heartbeat();
+      }
 
-    return {
-      accounts: accounts.length,
-      skipped,
-      checks_passed: checksPassed,
-      checks_failed: checksFailed,
-      findings_created: findingsCreated,
-      findings_closed: findingsClosed,
-    };
+      const outcome =
+        accounts.length === 0 || skipped === accounts.length
+          ? 'not_run'
+          : skipped > 0
+            ? 'partial'
+            : 'ok';
+      await recordScanEngineRun(ctx.db, {
+        jobId: job.id,
+        jobKind: HOST_CIS_SCAN,
+        repoId: null,
+        repoName: targetLabel,
+        branch: null,
+        engine: 'host_posture',
+        outcome,
+        findingsCount: checksFailed,
+        failureReason:
+          outcome === 'not_run'
+            ? accounts.length === 0
+              ? 'no_targets'
+              : 'host_posture_skipped'
+            : outcome === 'partial'
+              ? 'host_posture_partial_hosts'
+              : null,
+        partialCoverage: outcome === 'partial',
+        startedAt,
+        finishedAt: now(),
+      });
+
+      return {
+        accounts: accounts.length,
+        skipped,
+        checks_passed: checksPassed,
+        checks_failed: checksFailed,
+        findings_created: findingsCreated,
+        findings_closed: findingsClosed,
+        partial_coverage: outcome === 'partial',
+        failed_engines: [],
+        engine_outcomes: { host_posture: outcome },
+      };
+    } catch (error) {
+      await recordScanEngineRun(ctx.db, {
+        jobId: job.id,
+        jobKind: HOST_CIS_SCAN,
+        repoId: null,
+        repoName: targetLabel,
+        branch: null,
+        engine: 'host_posture',
+        outcome: 'failed',
+        findingsCount: 0,
+        failureReason: safeEngineErrorReason(error, 'host_posture_failed'),
+        partialCoverage: false,
+        startedAt,
+        finishedAt: now(),
+      }).catch(() => undefined);
+      throw error;
+    }
   };
 }

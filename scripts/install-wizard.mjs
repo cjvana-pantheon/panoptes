@@ -36,6 +36,7 @@ import { isCommand } from './entrypoint.mjs';
 export const REPO_URL = 'https://github.com/eventools-io/panoptes';
 export const DESK_IMAGE_REPO = 'ghcr.io/eventools-io/panoptes/desk';
 export const SCANNER_IMAGE_REPO = 'ghcr.io/eventools-io/panoptes/scanner';
+export const CHART_OCI_REF = 'oci://ghcr.io/eventools-io/charts/panoptes';
 
 export const DEFAULT_INSTALL_DIR = join(homedir(), '.local', 'share', 'panoptes');
 export const DEFAULT_PORT = 8080;
@@ -48,8 +49,115 @@ export const DEFAULT_DAILY_CAP_USD = 10;
 export const DEFAULT_MONTHLY_CAP_USD = 100;
 export const DEFAULT_BACKUP_RETAIN_DAYS = 14;
 export const DEFAULT_OLLAMA_URL = 'http://127.0.0.1:11434';
+export const DEFAULT_LLAMACPP_URL = 'http://127.0.0.1:8080';
+export const DEFAULT_K8S_NAMESPACE = 'panoptes';
+export const DEFAULT_K8S_RELEASE = 'panoptes';
+export const DEFAULT_K8S_STORAGE_SIZE = '20Gi';
 
-export const SUPPORTED_MODES = Object.freeze(['docker', 'podman', 'nerdctl', 'bare-metal']);
+export const SUPPORTED_MODES = Object.freeze([
+  'docker',
+  'podman',
+  'nerdctl',
+  'bare-metal',
+  'kubernetes',
+]);
+export const SUPPORTED_K8S_DB_MODES = Object.freeze(['bundled', 'cnpg', 'external']);
+export const SUPPORTED_OIDC_PRESETS = Object.freeze([
+  'authentik',
+  'authelia',
+  'keycloak',
+  'okta',
+  'google',
+  'entra',
+  'generic',
+]);
+
+export const OIDC_PROVIDER_PRESETS = Object.freeze({
+  authentik: Object.freeze({
+    id: 'authentik',
+    displayName: 'Authentik',
+    defaultLabel: 'Authentik',
+    issuerPlaceholder: 'https://auth.example.com/application/o/panoptes/',
+    defaultScopes: 'openid email profile',
+    requiresEmailVerifiedHint: true,
+    notes: Object.freeze([
+      'In Authentik, create an OAuth2/OpenID Provider (Confidential or Public PKCE S256) with "Include claims in ID token" enabled.',
+      'REQUIRED Authentik email_verified Scope Mapping: Authentik\'s default OpenID "email" mapping emits email_verified: false, which Panoptes rejects fail-closed (HTTP 401 email_unverified). Create a custom Scope Mapping for scope "email" returning {"email": request.user.email, "email_verified": True} (or bool(request.user.attributes.get("email_verified", False))) and REMOVE Authentik\'s default OpenID "email" mapping from the provider.',
+      'See docs/oidc-sso.md#authentik-oidc-setup for full Scope Mapping examples.',
+    ]),
+  }),
+  authelia: Object.freeze({
+    id: 'authelia',
+    displayName: 'Authelia',
+    defaultLabel: 'Authelia',
+    issuerPlaceholder: 'https://auth.example.com',
+    defaultScopes: 'openid email profile groups',
+    requiresEmailVerifiedHint: false,
+    notes: Object.freeze([
+      'In Authelia identity_providers.oidc.clients, enable require_pkce: true with pkce_challenge_method: S256 and grant_types: [authorization_code].',
+      'Register the exact Redirect URI shown above and allow scopes openid, email, profile (plus groups if using PANOPTES_OIDC_ADMIN_GROUPS).',
+    ]),
+  }),
+  keycloak: Object.freeze({
+    id: 'keycloak',
+    displayName: 'Keycloak',
+    defaultLabel: 'Keycloak',
+    issuerPlaceholder: 'https://keycloak.example.com/realms/ops',
+    defaultScopes: 'openid email profile',
+    requiresEmailVerifiedHint: false,
+    notes: Object.freeze([
+      'In Keycloak, create an OpenID Connect client with Standard Flow enabled and PKCE Code Challenge Method set to S256.',
+      'Ensure users have Email Verified enabled so id_token carries email_verified: true.',
+    ]),
+  }),
+  okta: Object.freeze({
+    id: 'okta',
+    displayName: 'Okta',
+    defaultLabel: 'Okta',
+    issuerPlaceholder: 'https://example-org.okta.com/oauth2/default',
+    defaultScopes: 'openid email profile',
+    requiresEmailVerifiedHint: false,
+    notes: Object.freeze([
+      'In Okta, create an OIDC Web Application with Authorization Code grant and register the exact Sign-in redirect URI shown above.',
+      'Optional: add a "groups" claim to your Okta Authorization Server to map PANOPTES_OIDC_ADMIN_GROUPS.',
+    ]),
+  }),
+  google: Object.freeze({
+    id: 'google',
+    displayName: 'Google Workspace',
+    defaultLabel: 'Google',
+    issuerPlaceholder: 'https://accounts.google.com',
+    defaultScopes: 'openid email profile',
+    requiresEmailVerifiedHint: false,
+    notes: Object.freeze([
+      'In Google Cloud Console -> APIs & Services -> Credentials, create an OAuth 2.0 Web application client and add the exact Authorized redirect URI shown above.',
+      'Set PANOPTES_OIDC_ALLOWED_DOMAINS to your Google Workspace domain to restrict sign-in.',
+    ]),
+  }),
+  entra: Object.freeze({
+    id: 'entra',
+    displayName: 'Microsoft Entra ID',
+    defaultLabel: 'Entra ID',
+    issuerPlaceholder: 'https://login.microsoftonline.com/<tenant-id>/v2.0',
+    defaultScopes: 'openid email profile',
+    requiresEmailVerifiedHint: false,
+    notes: Object.freeze([
+      'In Microsoft Entra ID App registrations, add a Web Redirect URI matching the exact callback URL shown above and use the v2.0 issuer URL.',
+      'Under Token configuration, include optional email claims and verified domain policies.',
+    ]),
+  }),
+  generic: Object.freeze({
+    id: 'generic',
+    displayName: 'Generic OIDC',
+    defaultLabel: 'SSO',
+    issuerPlaceholder: 'https://id.example.com',
+    defaultScopes: 'openid email profile',
+    requiresEmailVerifiedHint: false,
+    notes: Object.freeze([
+      'Provider must publish /.well-known/openid-configuration, support PKCE S256, sign id_token with RS256/ES256/EdDSA, and assert email_verified: true.',
+    ]),
+  }),
+});
 export const SUPPORTED_CHANNELS = Object.freeze(['latest', 'main', 'nightly']);
 export const SUPPORTED_AI_PROVIDERS = Object.freeze([
   'none',
@@ -58,6 +166,7 @@ export const SUPPORTED_AI_PROVIDERS = Object.freeze([
   'openai',
   'gemini',
   'ollama',
+  'llamacpp',
 ]);
 export const SUPPORTED_ACCESS_MODES = Object.freeze([
   'localhost',
@@ -98,6 +207,7 @@ export const PROVIDER_KEY_FILE_ENV = Object.freeze({
   openai: 'PANOPTES_OPENAI_KEY_FILE',
   gemini: 'PANOPTES_GEMINI_KEY_FILE',
   ollama: 'PANOPTES_OLLAMA_KEY_FILE',
+  llamacpp: 'PANOPTES_LLAMACPP_KEY_FILE',
 });
 
 export const PROVIDER_KEY_SHAPES = Object.freeze({
@@ -106,6 +216,7 @@ export const PROVIDER_KEY_SHAPES = Object.freeze({
   openai: /^sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,240}$/,
   gemini: /^AIza[0-9A-Za-z_-]{30,60}$/,
   ollama: /^(?:local-no-auth|[!-~]{8,256})$/,
+  llamacpp: /^(?:local-no-auth|[!-~]{8,256})$/,
 });
 
 const CHANNEL_TAG_RE = /^(?:latest|main|nightly|v[0-9]+(?:\.[0-9]+){0,2}(?:-[A-Za-z0-9.-]+)?)$/;
@@ -157,6 +268,9 @@ const GOOGLE_IAP_AUD_RES = [
 ];
 const CIDR_IPV4_RE = /^(?:0|[1-9][0-9]{0,2})(?:\.(?:0|[1-9][0-9]{0,2})){3}$/;
 const CIDR_PREFIX_RE = /^(?:0|[1-9][0-9]{0,2})$/;
+const K8S_NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const K8S_STORAGE_RE = /^[1-9][0-9]{0,4}(?:Mi|Gi|Ti)$/;
+const OIDC_SCOPE_TOKEN_RE = /^[a-zA-Z0-9._:/-]{1,64}$/;
 const TOKEN_RE = /^[!-~]{1,4096}$/;
 const CONTROL_CHAR_RE = /[\r\n\0]/;
 
@@ -503,6 +617,98 @@ function validateGoogleIapAudience(raw) {
   return aud;
 }
 
+export function validateOidcPreset(raw) {
+  const preset = assertSingleLine(String(raw ?? ''), '--oidc-preset').toLowerCase();
+  if (!SUPPORTED_OIDC_PRESETS.includes(preset)) {
+    throw new WizardError(
+      'invalid_argument',
+      `Unsupported --oidc-preset "${preset}". Choose: ${SUPPORTED_OIDC_PRESETS.join(', ')}.`
+    );
+  }
+  return preset;
+}
+
+export function validateOidcScopes(raw) {
+  const text = assertSingleLine(String(raw ?? ''), '--oidc-scopes');
+  if (!text) return '';
+  const tokens = text.split(/\s+/).filter(Boolean);
+  if (!tokens.includes('openid') || tokens.some((tok) => !OIDC_SCOPE_TOKEN_RE.test(tok))) {
+    throw new WizardError(
+      'invalid_access',
+      'PANOPTES_OIDC_SCOPES must include "openid" and space-separated valid scope tokens.'
+    );
+  }
+  return tokens.join(' ');
+}
+
+export function validateK8sName(raw, label) {
+  const value = assertSingleLine(String(raw ?? ''), label).toLowerCase();
+  if (!K8S_NAME_RE.test(value)) {
+    throw new WizardError(
+      'invalid_argument',
+      `${label} must be a lowercase RFC 1123 DNS label (letters, digits, dashes; max 63 chars).`
+    );
+  }
+  return value;
+}
+
+export function validateK8sStorageSize(raw, label = '--k8s-storage-size') {
+  const value = assertSingleLine(String(raw ?? ''), label);
+  if (!K8S_STORAGE_RE.test(value)) {
+    throw new WizardError(
+      'invalid_argument',
+      `${label} must be a Kubernetes storage quantity such as 20Gi or 500Mi.`
+    );
+  }
+  return value;
+}
+
+export function validateEgressCidrs(raw, label = '--k8s-egress-cidrs') {
+  const text = assertSingleLine(String(raw ?? ''), label);
+  if (!text) return [];
+  const entries = text
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  const normalized = [];
+  for (const entry of entries) {
+    if (entry === '0.0.0.0/0' || entry === '::/0') {
+      throw new WizardError(
+        'invalid_argument',
+        `${label} cannot contain wildcard ${entry}; specify explicit peer CIDRs.`
+      );
+    }
+    const slash = entry.indexOf('/');
+    if (slash < 0) {
+      const family = isIP(entry);
+      if (family === 4) {
+        normalized.push(`${entry}/32`);
+      } else if (family === 6) {
+        normalized.push(`${entry}/128`);
+      } else {
+        throw new WizardError('invalid_argument', `${label} contains invalid CIDR "${entry}".`);
+      }
+      continue;
+    }
+    const host = entry.slice(0, slash);
+    const prefixRaw = entry.slice(slash + 1);
+    const family = isIP(host);
+    if (family === 0 || !CIDR_PREFIX_RE.test(prefixRaw)) {
+      throw new WizardError('invalid_argument', `${label} contains invalid CIDR "${entry}".`);
+    }
+    const prefix = Number.parseInt(prefixRaw, 10);
+    const maxPrefix = family === 4 ? 32 : 128;
+    if (prefix <= 0 || prefix > maxPrefix) {
+      throw new WizardError(
+        'invalid_argument',
+        `${label} prefix must be between 1 and ${maxPrefix} for "${entry}".`
+      );
+    }
+    normalized.push(`${host}/${prefix}`);
+  }
+  return [...new Set(normalized)];
+}
+
 export function validateProviderKey(provider, value) {
   const pattern = PROVIDER_KEY_SHAPES[provider];
   if (!pattern) return false;
@@ -530,6 +736,9 @@ export function maskSecretValue(value, provider = '') {
   if (provider === 'ollama') {
     return text === 'local-no-auth' ? 'local-no-auth' : `ollama-...${text.slice(-4)}`;
   }
+  if (provider === 'llamacpp') {
+    return text === 'local-no-auth' ? 'local-no-auth' : `llamacpp-...${text.slice(-4)}`;
+  }
   if (text.length >= 12) return `${text.slice(0, 4)}...${text.slice(-4)}`;
   return '****';
 }
@@ -545,12 +754,12 @@ export function usageText() {
     '  --no-launch                    Write configs and validate compose without launching services',
     '  --no-service-enable            Write systemd/launchd unit files without enabling them',
     '  --demo                         Configure Interactive Demo Sandbox (skips API keys/providers)',
-    '  --mode <runtime>               docker | podman | nerdctl | bare-metal',
+    '  --mode <runtime>               docker | podman | nerdctl | bare-metal | kubernetes',
     '  --dir <path>                   Installation directory (default: ~/.local/share/panoptes)',
     '  --host-dir <path>              Host path label when wizard runs inside a container',
     '  --port <1-65535>               Loopback browser console port (default: 8080)',
     '  --client-port <1-65535>        Private loopback MCP/CLI port (default: 8081)',
-    '  --db-port <1-65535>            Loopback PostgreSQL port (default: 55432)',
+    '  --db-port <1-65535>            Loopback PostgreSQL port (default: 55432; published on 127.0.0.1 only with compose.db-loopback.yaml)',
     '  --public-url <url>             Public origin URL (default: http://127.0.0.1:<port>)',
     '  --project-name <name>          Compose project name (default: panoptes)',
     '  --db-name <name>               PostgreSQL database name (default: panoptes)',
@@ -575,12 +784,15 @@ export function usageText() {
     '  --cf-team <domain>             Cloudflare Access team domain or issuer URL',
     '  --cf-aud <hex64>               Cloudflare Access 64-hex application AUD tag',
     '  --cf-emails <emails>           Comma-separated approved Access emails',
+    '  --oidc-preset <name>           OIDC preset: authentik | authelia | keycloak | okta | google | entra | generic',
     '  --oidc-issuer <url>            OIDC HTTPS issuer URL',
     '  --oidc-client-id <id>          OIDC client ID',
     '  --oidc-secret-file <path>      Host file containing OIDC client secret (never pass raw secret)',
     '  --oidc-allowed-domains <list>  Comma-separated email domains allowed for OIDC sign-in',
     '  --oidc-allowed-emails <list>   Comma-separated explicit emails allowed for OIDC sign-in',
-    '  --oidc-label <label>           Optional OIDC sign-in button label (default: SSO)',
+    '  --oidc-admin-groups <list>     Optional comma-separated OIDC groups granting admin role',
+    '  --oidc-scopes <scopes>         Optional space-separated OIDC scopes (must include openid)',
+    '  --oidc-label <label>           Optional OIDC sign-in button label (default: preset name or SSO)',
     '  --gateway-jwt-provider <name>  pomerium | google-iap | aws-alb | custom-jwt (for gateway-jwt)',
     '  --gateway-jwt-header <hdr>     Explicit JWT header name (for custom-jwt)',
     '  --gateway-jwt-jwks-url <url>   HTTPS JWKS URL (for custom-jwt or optional pomerium override)',
@@ -590,15 +802,35 @@ export function usageText() {
     '  --gateway-jwt-aws-signer <arn> Optional AWS ALB ARN signer pin (for aws-alb)',
     '  --gateway-jwt-emails <list>    Comma-separated approved emails for gateway-jwt',
     '  --gateway-jwt-domains <list>   Comma-separated approved domains for gateway-jwt',
-    '  --ai-provider <name>           none | openrouter | anthropic | openai | gemini | ollama',
+    '  --ai-provider <name>           none | openrouter | anthropic | openai | gemini | ollama | llamacpp',
     '  --ai-key-file <path>           Host file containing LLM provider key (copied to secrets/)',
     '  --ollama-url <url>             Local Ollama endpoint URL (default: http://127.0.0.1:11434)',
+    '  --llamacpp-url <url>           Local llama.cpp (llama-server) endpoint URL (default: http://127.0.0.1:8080)',
     '  --daily-cap <usd>              Optional daily AI spend cap preference (0-100)',
     '  --monthly-cap <usd>            Optional monthly AI spend cap preference (0-100)',
     '  --zdr / --no-zdr               Zero Data Retention routing preference (default: --zdr)',
     '  --autoupdate <mode>            latest | main | nightly | manual',
     '  --daily-backup / --no-daily-backup  Configure automated daily local backup timer',
     '  --mcp-config / --no-mcp-config Generate redacted mcp-quickstart.json snippet',
+    '  --bootstrap-admin              Create initial local admin safely via --password-stdin',
+    '  --admin-email <email>          Initial local admin email (for --bootstrap-admin)',
+    '  --admin-name <name>            Initial local admin display name (for --bootstrap-admin)',
+    '  --admin-password-file <path>   Host file containing admin password (piped to stdin, never argv)',
+    '  --k8s-namespace <ns>           Kubernetes namespace for --mode kubernetes (default: panoptes)',
+    '  --k8s-release <name>           Helm release name for --mode kubernetes (default: panoptes)',
+    '  --k8s-db-mode <mode>           Kubernetes DB: bundled | cnpg | external (default: bundled)',
+    '  --k8s-cnpg-cluster <name>      CloudNativePG cluster name (default: panoptes-pg)',
+    '  --k8s-cnpg-namespace <ns>      CloudNativePG namespace (default: --k8s-namespace)',
+    '  --k8s-db-host <host>           External Postgres hostname for --k8s-db-mode external',
+    '  --k8s-db-cidr <cidrs>          External Postgres NetworkPolicy CIDRs (comma-separated)',
+    '  --k8s-ingress-class <class>    Kubernetes Ingress className (e.g. nginx, traefik)',
+    '  --k8s-ingress-ns <ns>          Ingress controller namespace selector (e.g. ingress-nginx)',
+    '  --k8s-external-tls             External proxy terminates TLS (emits ingress.tls: [])',
+    '  --no-k8s-external-tls          Manage TLS secret on Ingress (default)',
+    '  --k8s-egress-cidrs <cidrs>     Pin networkPolicy.externalHttpsEgressCidrs (comma-separated)',
+    '  --k8s-ipv6-egress / --no-k8s-ipv6-egress  Toggle IPv6 egress NetworkPolicy rules',
+    '  --k8s-storage-size <size>      PVC size for bundled Postgres (default: 20Gi)',
+    '  --k8s-values-out <path>        Output path for generated panoptes-values.yaml',
     '  --run-daily-backup             Execute one daily backup and prune old archives',
     '  --retain-days <days>           Daily backup retention days (default: 14)',
     '  --json                         Emit final summary as JSON',
@@ -652,12 +884,33 @@ export function parseWizardArgs(argv, env = process.env) {
     cfTeam: '',
     cfAud: '',
     cfEmails: '',
+    oidcPreset: 'generic',
     oidcIssuer: '',
     oidcClientId: '',
     oidcSecretFile: '',
     oidcAllowedDomains: '',
     oidcAllowedEmails: '',
+    oidcAdminGroups: '',
+    oidcScopes: '',
     oidcLabel: 'SSO',
+    bootstrapAdmin: false,
+    adminEmail: '',
+    adminName: '',
+    adminPasswordFile: '',
+    k8sNamespace: DEFAULT_K8S_NAMESPACE,
+    k8sRelease: DEFAULT_K8S_RELEASE,
+    k8sDbMode: 'bundled',
+    k8sCnpgCluster: 'panoptes-pg',
+    k8sCnpgNamespace: '',
+    k8sDbHost: 'db.example.internal',
+    k8sDbCidrs: [],
+    k8sIngressClass: '',
+    k8sIngressNs: '',
+    k8sExternalTls: false,
+    k8sEgressCidrs: [],
+    k8sIpv6Egress: true,
+    k8sStorageSize: DEFAULT_K8S_STORAGE_SIZE,
+    k8sValuesOut: '',
     gatewayJwtProvider: 'pomerium',
     gatewayJwtHeader: '',
     gatewayJwtJwksUrl: '',
@@ -670,6 +923,7 @@ export function parseWizardArgs(argv, env = process.env) {
     aiProvider: 'none',
     aiKeyFile: '',
     ollamaUrl: DEFAULT_OLLAMA_URL,
+    llamacppUrl: DEFAULT_LLAMACPP_URL,
     dailyCapUsd: DEFAULT_DAILY_CAP_USD,
     monthlyCapUsd: DEFAULT_MONTHLY_CAP_USD,
     zdr: true,
@@ -965,6 +1219,10 @@ export function parseWizardArgs(argv, env = process.env) {
       case '--cf-emails':
         opts.cfEmails = assertSingleLine(nextValue(), '--cf-emails');
         break;
+      case '--oidc-preset':
+        opts.oidcPreset = validateOidcPreset(nextValue());
+        opts.explicitFlags.add('oidcPreset');
+        break;
       case '--oidc-issuer':
         opts.oidcIssuer = validateHttpsOriginOrPath(nextValue(), '--oidc-issuer');
         break;
@@ -986,8 +1244,96 @@ export function parseWizardArgs(argv, env = process.env) {
           '--oidc-allowed-emails'
         ).toLowerCase();
         break;
+      case '--oidc-admin-groups':
+        opts.oidcAdminGroups = assertSingleLine(nextValue(), '--oidc-admin-groups');
+        break;
+      case '--oidc-scopes':
+        opts.oidcScopes = validateOidcScopes(nextValue());
+        break;
       case '--oidc-label':
         opts.oidcLabel = assertSingleLine(nextValue(), '--oidc-label') || 'SSO';
+        opts.explicitFlags.add('oidcLabel');
+        break;
+      case '--bootstrap-admin':
+        opts.bootstrapAdmin = true;
+        break;
+      case '--admin-email': {
+        const email = assertSingleLine(nextValue(), '--admin-email').toLowerCase();
+        if (!EMAIL_RE.test(email)) {
+          throw new WizardError('invalid_argument', '--admin-email must be a valid email address.');
+        }
+        opts.adminEmail = email;
+        break;
+      }
+      case '--admin-name':
+        opts.adminName = assertSingleLine(nextValue(), '--admin-name');
+        break;
+      case '--admin-password-file':
+        opts.adminPasswordFile = resolve(assertSingleLine(nextValue(), '--admin-password-file'));
+        break;
+      case '--admin-password':
+        throw new WizardError(
+          'invalid_argument',
+          'Passing passwords on CLI argv (--admin-password) is refused for security. Use --admin-password-file or interactive --password-stdin.'
+        );
+      case '--k8s-namespace':
+        opts.k8sNamespace = validateK8sName(nextValue(), '--k8s-namespace');
+        break;
+      case '--k8s-release':
+        opts.k8sRelease = validateK8sName(nextValue(), '--k8s-release');
+        break;
+      case '--k8s-db-mode': {
+        const dbMode = nextValue().trim().toLowerCase();
+        if (!SUPPORTED_K8S_DB_MODES.includes(dbMode)) {
+          throw new WizardError(
+            'invalid_argument',
+            `Unsupported --k8s-db-mode "${dbMode}". Choose: ${SUPPORTED_K8S_DB_MODES.join(', ')}.`
+          );
+        }
+        opts.k8sDbMode = dbMode;
+        opts.explicitFlags.add('k8sDbMode');
+        break;
+      }
+      case '--k8s-cnpg-cluster':
+        opts.k8sCnpgCluster = validateK8sName(nextValue(), '--k8s-cnpg-cluster');
+        break;
+      case '--k8s-cnpg-namespace':
+        opts.k8sCnpgNamespace = validateK8sName(nextValue(), '--k8s-cnpg-namespace');
+        break;
+      case '--k8s-db-host':
+        opts.k8sDbHost = assertSingleLine(nextValue(), '--k8s-db-host');
+        break;
+      case '--k8s-db-cidr':
+        opts.k8sDbCidrs = validateEgressCidrs(nextValue(), '--k8s-db-cidr');
+        break;
+      case '--k8s-ingress-class':
+        opts.k8sIngressClass = validateK8sName(nextValue(), '--k8s-ingress-class');
+        break;
+      case '--k8s-ingress-ns':
+        opts.k8sIngressNs = validateK8sName(nextValue(), '--k8s-ingress-ns');
+        break;
+      case '--k8s-external-tls':
+        opts.k8sExternalTls = true;
+        opts.explicitFlags.add('k8sExternalTls');
+        break;
+      case '--no-k8s-external-tls':
+        opts.k8sExternalTls = false;
+        opts.explicitFlags.add('k8sExternalTls');
+        break;
+      case '--k8s-egress-cidrs':
+        opts.k8sEgressCidrs = validateEgressCidrs(nextValue(), '--k8s-egress-cidrs');
+        break;
+      case '--k8s-ipv6-egress':
+        opts.k8sIpv6Egress = true;
+        break;
+      case '--no-k8s-ipv6-egress':
+        opts.k8sIpv6Egress = false;
+        break;
+      case '--k8s-storage-size':
+        opts.k8sStorageSize = validateK8sStorageSize(nextValue(), '--k8s-storage-size');
+        break;
+      case '--k8s-values-out':
+        opts.k8sValuesOut = resolve(assertSingleLine(nextValue(), '--k8s-values-out'));
         break;
       case '--ai-provider': {
         const aiProvider = nextValue().trim().toLowerCase();
@@ -1006,6 +1352,9 @@ export function parseWizardArgs(argv, env = process.env) {
         break;
       case '--ollama-url':
         opts.ollamaUrl = validatePublicUrl(nextValue(), '--ollama-url');
+        break;
+      case '--llamacpp-url':
+        opts.llamacppUrl = validatePublicUrl(nextValue(), '--llamacpp-url');
         break;
       case '--daily-cap': {
         const cap = Number(nextValue());
@@ -1094,12 +1443,18 @@ export function parseWizardArgs(argv, env = process.env) {
 }
 
 function defaultExecSync(file, args, options = {}) {
+  const hasStdin = typeof options.input === 'string';
   const result = spawnSync(file, args, {
     cwd: options.cwd,
     env: options.env,
+    input: hasStdin ? options.input : undefined,
     encoding: 'utf8',
     timeout: options.timeoutMs ?? 15_000,
-    stdio: options.inheritStdio ? 'inherit' : ['ignore', 'pipe', 'pipe'],
+    stdio: hasStdin
+      ? ['pipe', 'pipe', 'pipe']
+      : options.inheritStdio
+        ? 'inherit'
+        : ['ignore', 'pipe', 'pipe'],
   });
   return {
     status: result.status ?? (result.error ? 127 : 1),
@@ -1334,6 +1689,20 @@ export function runtimeSpecForMode(mode, detected, deps = {}) {
       composeVersion: '',
       diagnostics: detected.diagnostics,
       bareMetal: detectBareMetalPrerequisites(deps),
+    };
+  }
+  if (mode === 'kubernetes') {
+    const exec = deps.exec ?? defaultExecSync;
+    const helmVer = exec('helm', ['version', '--short']);
+    return {
+      mode: 'kubernetes',
+      binary: 'helm',
+      composeBinary: null,
+      composeArgs: [],
+      rootless: true,
+      version: helmVer.status === 0 ? helmVer.stdout.trim() : '',
+      composeVersion: '',
+      diagnostics: detected.diagnostics,
     };
   }
   const exec = deps.exec ?? defaultExecSync;
@@ -1750,7 +2119,7 @@ export function renderDotEnv(plan) {
     envLine('PANOPTES_APP_DB_PASSWORD', plan.secrets.appDbPassword),
     envLine('PANOPTES_SCANNER_DB_PASSWORD', plan.secrets.scannerDbPassword),
     '',
-    '# Loopback URLs for host CLI tools and bare-metal processes.',
+    '# Loopback URLs for host CLI tools (with compose.db-loopback.yaml) and bare-metal processes.',
     envLine(
       'DATABASE_URL',
       `postgresql://postgres:${plan.secrets.postgresPassword}@127.0.0.1:${plan.dbPort}/${plan.dbName}`
@@ -1793,9 +2162,19 @@ export function renderDotEnv(plan) {
       envLine('PANOPTES_ACCESS_EMAILS', plan.access.cfEmails)
     );
   } else if (plan.access.mode === 'oidc') {
+    const oidcCallback = `${String(plan.publicUrl || '').replace(/\/+$/, '')}/auth/oidc/callback`;
     lines.push(
       '',
       '# Standard OIDC SSO settings (client secret stored strictly in secrets/oidc-client-secret.private).',
+      `# Callback URL: ${oidcCallback}`
+    );
+    if (plan.access.oidcPreset === 'authentik') {
+      lines.push(
+        '# Authentik note: configure a custom "email" Scope Mapping returning email_verified: true',
+        '# and remove Authentik\'s default OpenID "email" mapping (see docs/oidc-sso.md#authentik-oidc-setup).'
+      );
+    }
+    lines.push(
       envLine('PANOPTES_OIDC_ISSUER', plan.access.oidcIssuer),
       envLine('PANOPTES_OIDC_CLIENT_ID', plan.access.oidcClientId),
       envLine('PANOPTES_OIDC_LABEL', plan.access.oidcLabel || 'SSO')
@@ -1805,6 +2184,12 @@ export function renderDotEnv(plan) {
     }
     if (plan.access.oidcAllowedEmails) {
       lines.push(envLine('PANOPTES_OIDC_ALLOWED_EMAILS', plan.access.oidcAllowedEmails));
+    }
+    if (plan.access.oidcAdminGroups) {
+      lines.push(envLine('PANOPTES_OIDC_ADMIN_GROUPS', plan.access.oidcAdminGroups));
+    }
+    if (plan.access.oidcScopes) {
+      lines.push(envLine('PANOPTES_OIDC_SCOPES', plan.access.oidcScopes));
     }
     if (plan.mode === 'bare-metal') {
       lines.push(
@@ -1915,7 +2300,12 @@ export function renderDotEnv(plan) {
         join(plan.installDir, 'secrets', 'model-key-encryption.private')
       )
     );
-    if (plan.ai.provider !== 'none' && plan.ai.provider !== 'ollama' && plan.ai.hasKeyFile) {
+    if (
+      plan.ai.provider !== 'none' &&
+      plan.ai.provider !== 'ollama' &&
+      plan.ai.provider !== 'llamacpp' &&
+      plan.ai.hasKeyFile
+    ) {
       lines.push(
         envLine(
           PROVIDER_KEY_FILE_ENV[plan.ai.provider],
@@ -1928,6 +2318,16 @@ export function renderDotEnv(plan) {
       if (plan.ai.hasKeyFile) {
         lines.push(
           envLine('PANOPTES_OLLAMA_KEY_FILE', join(plan.installDir, 'secrets', 'ollama.key'))
+        );
+      }
+    }
+    if (plan.ai.provider === 'llamacpp') {
+      lines.push(
+        envLine('PANOPTES_LLAMACPP_BASE_URL', plan.ai.llamacppUrl ?? DEFAULT_LLAMACPP_URL)
+      );
+      if (plan.ai.hasKeyFile) {
+        lines.push(
+          envLine('PANOPTES_LLAMACPP_KEY_FILE', join(plan.installDir, 'secrets', 'llamacpp.key'))
         );
       }
     }
@@ -2057,6 +2457,12 @@ export function renderComposeLocalYaml(plan) {
     if (plan.access.oidcAllowedEmails) {
       apiEnv.PANOPTES_OIDC_ALLOWED_EMAILS = plan.access.oidcAllowedEmails;
     }
+    if (plan.access.oidcAdminGroups) {
+      apiEnv.PANOPTES_OIDC_ADMIN_GROUPS = plan.access.oidcAdminGroups;
+    }
+    if (plan.access.oidcScopes) {
+      apiEnv.PANOPTES_OIDC_SCOPES = plan.access.oidcScopes;
+    }
     if (plan.access.hasOidcSecret) {
       secretsBlock.oidc_client_secret = './secrets/oidc-client-secret.private';
       apiEnv.PANOPTES_OIDC_CLIENT_SECRET_FILE = '/run/secrets/oidc_client_secret';
@@ -2162,6 +2568,9 @@ export function renderComposeLocalYaml(plan) {
   if (plan.ai.provider !== 'none') {
     if (plan.ai.provider === 'ollama') {
       workerEnv.PANOPTES_OLLAMA_BASE_URL = plan.ai.ollamaUrl;
+    }
+    if (plan.ai.provider === 'llamacpp') {
+      workerEnv.PANOPTES_LLAMACPP_BASE_URL = plan.ai.llamacppUrl ?? DEFAULT_LLAMACPP_URL;
     }
     if (plan.ai.hasKeyFile) {
       const secretKey = `${plan.ai.provider}_key`;
@@ -2965,7 +3374,7 @@ export function renderReverseProxySnippet({
       '## 2. Security Headers & Hardening',
       '',
       '- Configure Pangolin / Traefik middleware to send `Strict-Transport-Security`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `Referrer-Policy: no-referrer`.',
-      '- Restrict PostgreSQL (`55432`) and private MCP/CLI (`PANOPTES_ACCESS_CLIENT_PORT`) strictly to `127.0.0.1`.',
+      '- Keep PostgreSQL internal to Compose (or bound strictly to `127.0.0.1` if `compose.db-loopback.yaml` is enabled) and restrict private MCP/CLI (`PANOPTES_ACCESS_CLIENT_PORT`) strictly to `127.0.0.1`.',
       '',
     ];
     if (proxyAuth === 'pangolin' && auth) {
@@ -3095,6 +3504,529 @@ export function renderMcpQuickstartConfig({ mcpUrl }) {
     },
   };
   return JSON.stringify(payload, null, 2) + '\n';
+}
+
+export function renderOidcPresetTemplate({
+  preset = 'generic',
+  publicUrl = 'https://panoptes.example.com',
+  issuer = '',
+  clientId = '<YOUR_OIDC_CLIENT_ID>',
+  secretFilePath = '/run/secrets/oidc_client_secret',
+  allowedDomains = 'example.com',
+  allowedEmails = '',
+  adminGroups = '',
+  scopes = '',
+  label = '',
+} = {}) {
+  const normalizedPreset = SUPPORTED_OIDC_PRESETS.includes(preset) ? preset : 'generic';
+  const meta = OIDC_PROVIDER_PRESETS[normalizedPreset];
+  const callbackUrl = `${String(publicUrl || 'https://panoptes.example.com').replace(/\/+$/, '')}/auth/oidc/callback`;
+  const effectiveIssuer = issuer || meta.issuerPlaceholder;
+  const effectiveLabel = label || meta.defaultLabel;
+  const effectiveScopes = scopes || meta.defaultScopes;
+
+  const envLines = [
+    `# OIDC Provider Preset: ${meta.displayName}`,
+    `# Register exact callback URL: ${callbackUrl}`,
+  ];
+  if (meta.requiresEmailVerifiedHint) {
+    envLines.push(
+      '# Authentik required: configure a custom "email" Scope Mapping returning email_verified: true',
+      '# and remove Authentik\'s default OpenID "email" mapping from the provider.'
+    );
+  }
+  envLines.push(
+    envLine('PANOPTES_OIDC_ISSUER', effectiveIssuer),
+    envLine('PANOPTES_OIDC_CLIENT_ID', clientId),
+    envLine('PANOPTES_OIDC_CLIENT_SECRET_FILE', secretFilePath),
+    envLine('PANOPTES_OIDC_LABEL', effectiveLabel)
+  );
+  if (allowedDomains) envLines.push(envLine('PANOPTES_OIDC_ALLOWED_DOMAINS', allowedDomains));
+  if (allowedEmails) envLines.push(envLine('PANOPTES_OIDC_ALLOWED_EMAILS', allowedEmails));
+  if (adminGroups) envLines.push(envLine('PANOPTES_OIDC_ADMIN_GROUPS', adminGroups));
+  if (effectiveScopes && effectiveScopes !== 'openid email profile') {
+    envLines.push(envLine('PANOPTES_OIDC_SCOPES', effectiveScopes));
+  }
+
+  return {
+    preset: normalizedPreset,
+    displayName: meta.displayName,
+    label: effectiveLabel,
+    callbackUrl,
+    issuerExample: meta.issuerPlaceholder,
+    scopes: effectiveScopes,
+    requiresEmailVerifiedHint: meta.requiresEmailVerifiedHint,
+    notes: [...meta.notes],
+    envTemplate: envLines.join('\n') + '\n',
+  };
+}
+
+export function renderAdminBootstrapCommand({
+  mode = 'docker',
+  composeBinary = 'docker',
+  namespace = DEFAULT_K8S_NAMESPACE,
+  releaseName = DEFAULT_K8S_RELEASE,
+  email = 'owner@example.com',
+  name = 'Desk owner',
+} = {}) {
+  const safeEmail = assertSingleLine(email, 'admin email');
+  const safeName = assertSingleLine(name, 'admin name').replaceAll('"', '\\"');
+  if (mode === 'kubernetes') {
+    return [
+      `IFS= read -rs -p 'Initial admin password (12-128 chars): ' PW; printf '\\n'`,
+      `printf '%s\\n' "$PW" | kubectl -n ${namespace} exec -i deploy/${releaseName}-api -- node /opt/desk/api/bin/admin-create.js --email ${safeEmail} --name "${safeName}" --password-stdin`,
+      'unset PW',
+    ].join('\n');
+  }
+  if (mode === 'bare-metal') {
+    return [
+      `IFS= read -rs -p 'Initial admin password (12-128 chars): ' PW; printf '\\n'`,
+      `printf '%s\\n' "$PW" | pnpm admin:create --email ${safeEmail} --name "${safeName}" --password-stdin`,
+      'unset PW',
+    ].join('\n');
+  }
+  const composePrefix =
+    composeBinary === 'podman-compose' ? 'podman-compose' : `${composeBinary || 'docker'} compose`;
+  return [
+    `IFS= read -rs -p 'Initial admin password (12-128 chars): ' PW; printf '\\n'`,
+    `printf '%s\\n' "$PW" | ${composePrefix} exec -T api node /opt/desk/api/bin/admin-create.js --email ${safeEmail} --name "${safeName}" --password-stdin`,
+    'unset PW',
+  ].join('\n');
+}
+
+export function bootstrapLocalAdmin(
+  { mode = 'docker', runtime, composeArgs = [], installDir, email, name, password },
+  deps = {}
+) {
+  const exec = deps.exec ?? defaultExecSync;
+  const cleanEmail = assertSingleLine(String(email ?? ''), 'admin email').toLowerCase();
+  const cleanName = assertSingleLine(String(name ?? ''), 'admin name');
+  const cleanPassword = String(password ?? '');
+
+  if (!EMAIL_RE.test(cleanEmail)) {
+    throw new WizardError('invalid_argument', 'Admin email must be a valid email address.');
+  }
+  if (!cleanName || cleanName.length > 120) {
+    throw new WizardError('invalid_argument', 'Admin display name must be 1 to 120 characters.');
+  }
+  if (
+    CONTROL_CHAR_RE.test(cleanPassword) ||
+    cleanPassword.length < 12 ||
+    cleanPassword.length > 128
+  ) {
+    throw new WizardError(
+      'invalid_argument',
+      'Admin password must be 12 to 128 single-line characters.'
+    );
+  }
+
+  let file;
+  let args;
+  if (mode === 'bare-metal') {
+    file = 'pnpm';
+    args = ['admin:create', '--email', cleanEmail, '--name', cleanName, '--password-stdin'];
+  } else {
+    file = runtime?.composeBinary || 'docker';
+    const baseCompose =
+      composeArgs.length > 0 ? composeArgs : [...(runtime?.composeArgs ?? ['compose'])];
+    args = [
+      ...baseCompose,
+      'exec',
+      '-T',
+      'api',
+      'node',
+      '/opt/desk/api/bin/admin-create.js',
+      '--email',
+      cleanEmail,
+      '--name',
+      cleanName,
+      '--password-stdin',
+    ];
+  }
+
+  // Pass password strictly over stdin (never on argv, never logged).
+  const res = exec(file, args, {
+    cwd: installDir,
+    input: `${cleanPassword}\n`,
+    timeoutMs: 30_000,
+  });
+  if (res.status !== 0) {
+    return {
+      ok: false,
+      email: cleanEmail,
+      detail: (res.stderr || res.stdout || 'admin bootstrap command failed').trim(),
+    };
+  }
+  return {
+    ok: true,
+    email: cleanEmail,
+    detail: 'Administrator bootstrapped safely via --password-stdin.',
+  };
+}
+
+export function renderKubernetesValuesYaml(plan) {
+  const k8s = plan.kubernetes;
+  const release = k8s.releaseName || DEFAULT_K8S_RELEASE;
+  const namespace = k8s.namespace || DEFAULT_K8S_NAMESPACE;
+  const dbMode = k8s.dbMode || 'bundled';
+  const cnpgCluster = k8s.cnpgCluster || 'panoptes-pg';
+  const cnpgNamespace = k8s.cnpgNamespace || namespace;
+  const publicUrl = plan.publicUrl || 'https://panoptes.example.com';
+  const parsedPublic = new URL(publicUrl);
+  const publicHost = parsedPublic.hostname;
+  const hasExternalAccess =
+    plan.access.mode === 'cloudflare-access' ||
+    plan.access.mode === 'oidc' ||
+    isTrustedProxyAccess(plan.access) ||
+    plan.access.mode === 'gateway-jwt';
+  const ingressEnabled =
+    Boolean(k8s.ingressClass) ||
+    (parsedPublic.protocol === 'https:' && !['127.0.0.1', 'localhost', '::1'].includes(publicHost));
+  const egressCidrs = Array.isArray(k8s.egressCidrs) ? k8s.egressCidrs : [];
+  const apiNeedsHttpsEgress =
+    plan.access.mode === 'oidc' ||
+    plan.access.mode === 'cloudflare-access' ||
+    plan.access.mode === 'gateway-jwt' ||
+    egressCidrs.length > 0;
+
+  const lines = [
+    '# Hardened Panoptes Helm values generated by scripts/install-wizard.mjs (--mode kubernetes).',
+    '# Zero plaintext secrets belong in this file. Create Secrets via k8s-create-secrets.sh or ExternalSecrets.',
+    '',
+    'serviceAccount:',
+    '  create: true',
+    '  automountServiceAccountToken: false',
+    '',
+  ];
+
+  if (dbMode === 'bundled') {
+    lines.push(
+      '# Bundled hardened PostgreSQL 17 StatefulSet (UID 999, readOnlyRootFilesystem, SCRAM-SHA-256).',
+      'postgresql:',
+      '  enabled: true',
+      `  database: ${yamlQuote(plan.dbName || DEFAULT_DB_NAME)}`,
+      `  existingSecret: ${yamlQuote(`${release}-postgresql`)}`,
+      '  persistence:',
+      '    enabled: true',
+      `    size: ${yamlQuote(k8s.storageSize || DEFAULT_K8S_STORAGE_SIZE)}`,
+      ''
+    );
+  } else if (dbMode === 'cnpg') {
+    lines.push(
+      `# External CloudNativePG PostgreSQL 17 via cluster-internal DNS (${cnpgCluster}-rw.${cnpgNamespace}.svc.cluster.local:5432).`,
+      'postgresql:',
+      '  enabled: false',
+      '',
+      'database:',
+      `  existingSecret: ${yamlQuote(`${release}-db`)}`,
+      '  port: 5432',
+      ''
+    );
+  } else {
+    lines.push(
+      `# External managed PostgreSQL 17 (${k8s.dbHost || 'db.example.internal'}:5432).`,
+      'postgresql:',
+      '  enabled: false',
+      '',
+      'database:',
+      `  existingSecret: ${yamlQuote(`${release}-db`)}`,
+      '  port: 5432',
+      ''
+    );
+  }
+
+  lines.push(
+    'secrets:',
+    `  modelKeyEncryptionExistingSecret: ${yamlQuote(`${release}-vault-key`)}`,
+    '  modelKeyEncryptionKey: encryption.key',
+    '',
+    'config:',
+    `  publicUrl: ${yamlQuote(publicUrl)}`,
+    '  localAuthEnabled: true'
+  );
+  if (plan.access.allowedHosts) {
+    lines.push(`  allowedHosts: ${yamlQuote(plan.access.allowedHosts)}`);
+  }
+
+  if (plan.access.mode === 'cloudflare-access') {
+    lines.push(
+      '  access:',
+      '    enabled: true',
+      `    issuer: ${yamlQuote(plan.access.cfIssuer)}`,
+      `    audience: ${yamlQuote(plan.access.cfAud)}`,
+      `    emails: ${yamlQuote(plan.access.cfEmails)}`
+    );
+  } else if (plan.access.mode === 'oidc') {
+    const oidcTpl = renderOidcPresetTemplate({
+      preset: plan.access.oidcPreset,
+      publicUrl,
+      issuer: plan.access.oidcIssuer,
+      clientId: plan.access.oidcClientId,
+      allowedDomains: plan.access.oidcAllowedDomains,
+      allowedEmails: plan.access.oidcAllowedEmails,
+      adminGroups: plan.access.oidcAdminGroups,
+      scopes: plan.access.oidcScopes,
+      label: plan.access.oidcLabel,
+    });
+    lines.push(`  # OIDC SSO (${oidcTpl.displayName}) -- Callback URL: ${oidcTpl.callbackUrl}`);
+    if (oidcTpl.requiresEmailVerifiedHint) {
+      lines.push(
+        '  # Authentik required: configure a custom "email" Scope Mapping returning email_verified: true',
+        '  # and remove Authentik\'s default OpenID "email" mapping from the provider.'
+      );
+    }
+    lines.push(
+      '  oidc:',
+      '    enabled: true',
+      `    issuer: ${yamlQuote(plan.access.oidcIssuer || oidcTpl.issuerExample)}`,
+      `    clientId: ${yamlQuote(plan.access.oidcClientId || 'panoptes')}`,
+      `    label: ${yamlQuote(oidcTpl.label)}`,
+      `    allowedDomains: ${yamlQuote(plan.access.oidcAllowedDomains || '')}`,
+      `    allowedEmails: ${yamlQuote(plan.access.oidcAllowedEmails || '')}`,
+      `    adminGroups: ${yamlQuote(plan.access.oidcAdminGroups || '')}`,
+      `    scopes: ${yamlQuote(plan.access.oidcScopes || '')}`,
+      `    clientSecretExistingSecret: ${yamlQuote(`${release}-oidc`)}`,
+      '    clientSecretKey: oidc-client-secret'
+    );
+  } else if (isTrustedProxyAccess(plan.access)) {
+    const preset = plan.access.mode === 'tailscale' ? 'tailscale' : plan.access.proxyAuth;
+    lines.push(
+      '  trustedProxy:',
+      '    enabled: true',
+      `    preset: ${yamlQuote(preset)}`,
+      `    ips: ${yamlQuote(plan.access.trustedProxyIps || '10.42.0.0/16')}`,
+      `    emails: ${yamlQuote(plan.access.trustedProxyEmails || '')}`,
+      `    domains: ${yamlQuote(plan.access.trustedProxyDomains || '')}`,
+      `    requiredGroup: ${yamlQuote(plan.access.trustedProxyRequiredGroup || '')}`,
+      `    secretExistingSecret: ${yamlQuote(`${release}-trusted-proxy`)}`,
+      '    secretKey: trusted-proxy-secret'
+    );
+  } else if (plan.access.mode === 'gateway-jwt') {
+    lines.push(
+      '  gatewayJwt:',
+      '    enabled: true',
+      `    provider: ${yamlQuote(plan.access.gatewayJwtProvider)}`,
+      `    header: ${yamlQuote(plan.access.gatewayJwtHeader || '')}`,
+      `    jwksUrl: ${yamlQuote(plan.access.gatewayJwtJwksUrl || '')}`,
+      `    issuer: ${yamlQuote(plan.access.gatewayJwtIssuer || '')}`,
+      `    audience: ${yamlQuote(plan.access.gatewayJwtAudience || '')}`,
+      `    awsRegion: ${yamlQuote(plan.access.gatewayJwtAwsRegion || '')}`,
+      `    awsSigner: ${yamlQuote(plan.access.gatewayJwtAwsSigner || '')}`,
+      `    emails: ${yamlQuote(plan.access.gatewayJwtEmails || '')}`,
+      `    domains: ${yamlQuote(plan.access.gatewayJwtDomains || '')}`
+    );
+  }
+
+  lines.push(
+    '',
+    'api:',
+    '  replicaCount: 2',
+    '  port: 58080',
+    '  mcpPort:',
+    `    enabled: ${hasExternalAccess ? 'true' : 'false'}`,
+    '    port: 58081',
+    '',
+    'scanner:',
+    `  enabled: ${plan.scanner.enabled ? 'true' : 'false'}`,
+    '',
+    'service:',
+    '  type: ClusterIP',
+    '  port: 80',
+    '  mcp:',
+    `    enabled: ${hasExternalAccess ? 'true' : 'false'}`,
+    '    port: 58081',
+    '',
+    'ingress:',
+    `  enabled: ${ingressEnabled ? 'true' : 'false'}`
+  );
+  if (k8s.ingressClass) {
+    lines.push(`  className: ${yamlQuote(k8s.ingressClass)}`);
+  }
+  if (ingressEnabled) {
+    lines.push(
+      '  hosts:',
+      `    - host: ${yamlQuote(publicHost)}`,
+      '      paths:',
+      '        - path: /',
+      '          pathType: Prefix'
+    );
+    if (k8s.externalTls) {
+      lines.push(
+        '  # External reverse proxy terminates TLS upstream; keep ingress.tls empty while publicUrl stays HTTPS.',
+        '  tls: []'
+      );
+    } else {
+      lines.push(
+        '  tls:',
+        `    - secretName: ${yamlQuote(`${release}-tls`)}`,
+        '      hosts:',
+        `        - ${yamlQuote(publicHost)}`
+      );
+    }
+  } else {
+    lines.push('  tls: []');
+  }
+
+  lines.push('', 'networkPolicy:', '  enabled: true');
+  if (k8s.ingressNs) {
+    lines.push(
+      '  ingressControllerNamespaceSelector:',
+      `    kubernetes.io/metadata.name: ${yamlQuote(k8s.ingressNs)}`
+    );
+  }
+  if (dbMode === 'cnpg') {
+    lines.push('  databasePodSelector:', `    cnpg.io/cluster: ${yamlQuote(cnpgCluster)}`);
+    if (cnpgNamespace !== namespace) {
+      lines.push(
+        '  databaseNamespaceSelector:',
+        `    kubernetes.io/metadata.name: ${yamlQuote(cnpgNamespace)}`
+      );
+    }
+  } else if (dbMode === 'external' && Array.isArray(k8s.dbCidrs) && k8s.dbCidrs.length > 0) {
+    lines.push('  databaseCidrs:');
+    for (const cidr of k8s.dbCidrs) {
+      lines.push(`    - ${yamlQuote(cidr)}`);
+    }
+  }
+
+  lines.push(
+    '  allowExternalHttpsEgress:',
+    `    api: ${apiNeedsHttpsEgress ? 'true' : 'false'}`,
+    '    worker: false',
+    `    scanner: ${plan.scanner.enabled ? 'true' : 'false'}`,
+    `  enableIpv6Egress: ${k8s.ipv6Egress ? 'true' : 'false'}`
+  );
+  if (egressCidrs.length > 0) {
+    lines.push('  externalHttpsEgressCidrs:');
+    for (const cidr of egressCidrs) {
+      lines.push(`    - ${yamlQuote(cidr)}`);
+    }
+  } else {
+    lines.push('  externalHttpsEgressCidrs: []');
+  }
+
+  lines.push('');
+  return lines.join('\n');
+}
+
+export function renderKubernetesSecretsScript(plan) {
+  const k8s = plan.kubernetes;
+  const release = k8s.releaseName || DEFAULT_K8S_RELEASE;
+  const namespace = k8s.namespace || DEFAULT_K8S_NAMESPACE;
+  const dbName = plan.dbName || DEFAULT_DB_NAME;
+  const dbMode = k8s.dbMode || 'bundled';
+  const cnpgCluster = k8s.cnpgCluster || 'panoptes-pg';
+  const cnpgNamespace = k8s.cnpgNamespace || namespace;
+  const dbHost = k8s.dbHost || 'db.example.internal';
+  const valuesFile = basename(k8s.valuesPath || 'panoptes-values.yaml');
+
+  const lines = [
+    '#!/bin/sh',
+    '# Generated by Panoptes setup wizard (--mode kubernetes).',
+    '# Generates URL-safe hex passwords (never base64) and creates Kubernetes Secrets without storing plaintext in YAML.',
+    'set -eu',
+    'umask 077',
+    '',
+    `NAMESPACE="${namespace}"`,
+    `RELEASE="${release}"`,
+    '',
+    'kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f -',
+    '',
+    '# 1. Create 32-byte AES-256-GCM host vault key Secret (mode 0440 mount in pods).',
+    'VAULT_KEY="$(openssl rand -hex 32)"',
+    'kubectl -n "$NAMESPACE" create secret generic "${RELEASE}-vault-key" \\',
+    '  --from-literal=encryption.key="$VAULT_KEY" \\',
+    '  --dry-run=client -o yaml | kubectl apply -f -',
+    'unset VAULT_KEY',
+    '',
+  ];
+
+  if (dbMode === 'bundled') {
+    lines.push(
+      '# 2. Create bundled PostgreSQL 17 credentials Secret (URL-safe hex passwords).',
+      'PG_PW="$(openssl rand -hex 24)"',
+      'APP_PW="$(openssl rand -hex 24)"',
+      'kubectl -n "$NAMESPACE" create secret generic "${RELEASE}-postgresql" \\',
+      '  --from-literal=POSTGRES_PASSWORD="$PG_PW" \\',
+      '  --from-literal=PANOPTES_APP_DB_PASSWORD="$APP_PW" \\',
+      '  --dry-run=client -o yaml | kubectl apply -f -',
+      'unset PG_PW APP_PW',
+      ''
+    );
+  } else if (dbMode === 'cnpg') {
+    const cnpgDns = `${cnpgCluster}-rw.${cnpgNamespace}.svc.cluster.local:5432`;
+    lines.push(
+      `# 2. Build external CloudNativePG database Secret using cluster-internal Service DNS (${cnpgDns}).`,
+      `# Always use <cluster>-superuser for DATABASE_URL (CREATEROLE required) and internal DNS (avoid LoadBalancer hairpin NAT).`,
+      `SUPER_PW="$(kubectl -n ${cnpgNamespace} get secret ${cnpgCluster}-superuser -o jsonpath='{.data.password}' | base64 -d)"`,
+      'APP_PW="$(openssl rand -hex 24)"',
+      'kubectl -n "$NAMESPACE" create secret generic "${RELEASE}-db" \\',
+      `  --from-literal=DATABASE_URL="postgresql://postgres:\${SUPER_PW}@${cnpgDns}/${dbName}?sslmode=no-verify" \\`,
+      '  --from-literal=PANOPTES_APP_DB_PASSWORD="$APP_PW" \\',
+      `  --from-literal=PANOPTES_APP_DATABASE_URL="postgresql://panoptes_app:\${APP_PW}@${cnpgDns}/${dbName}?sslmode=no-verify" \\`,
+      '  --dry-run=client -o yaml | kubectl apply -f -',
+      'unset SUPER_PW APP_PW',
+      ''
+    );
+  } else {
+    lines.push(
+      `# 2. Create external managed PostgreSQL Secret (${dbHost}:5432).`,
+      '# Supply OWNER_PW in your shell or replace the prompt below before running.',
+      'if [ -z "${OWNER_PW:-}" ]; then',
+      '  printf "External PostgreSQL superuser/owner password: " >/dev/tty',
+      '  stty -echo </dev/tty 2>/dev/null || true',
+      '  IFS= read -r OWNER_PW </dev/tty',
+      '  stty echo </dev/tty 2>/dev/null || true',
+      '  printf "\\n" >/dev/tty',
+      'fi',
+      'APP_PW="$(openssl rand -hex 24)"',
+      'kubectl -n "$NAMESPACE" create secret generic "${RELEASE}-db" \\',
+      `  --from-literal=DATABASE_URL="postgresql://postgres:\${OWNER_PW}@${dbHost}:5432/${dbName}?sslmode=require" \\`,
+      '  --from-literal=PANOPTES_APP_DB_PASSWORD="$APP_PW" \\',
+      `  --from-literal=PANOPTES_APP_DATABASE_URL="postgresql://panoptes_app:\${APP_PW}@${dbHost}:5432/${dbName}?sslmode=require" \\`,
+      '  --dry-run=client -o yaml | kubectl apply -f -',
+      'unset OWNER_PW APP_PW',
+      ''
+    );
+  }
+
+  if (plan.access.mode === 'oidc') {
+    lines.push(
+      '# 3. Create OIDC client secret Kubernetes Secret (never placed in panoptes-values.yaml).',
+      'if [ -z "${OIDC_CLIENT_SECRET:-}" ]; then',
+      '  printf "OIDC client secret: " >/dev/tty',
+      '  stty -echo </dev/tty 2>/dev/null || true',
+      '  IFS= read -r OIDC_CLIENT_SECRET </dev/tty',
+      '  stty echo </dev/tty 2>/dev/null || true',
+      '  printf "\\n" >/dev/tty',
+      'fi',
+      'kubectl -n "$NAMESPACE" create secret generic "${RELEASE}-oidc" \\',
+      '  --from-literal=oidc-client-secret="$OIDC_CLIENT_SECRET" \\',
+      '  --dry-run=client -o yaml | kubectl apply -f -',
+      'unset OIDC_CLIENT_SECRET',
+      ''
+    );
+  } else if (isTrustedProxyAccess(plan.access)) {
+    lines.push(
+      '# 3. Create shared trusted-proxy header verification Secret.',
+      'PROXY_SECRET="$(openssl rand -hex 24)"',
+      'kubectl -n "$NAMESPACE" create secret generic "${RELEASE}-trusted-proxy" \\',
+      '  --from-literal=trusted-proxy-secret="$PROXY_SECRET" \\',
+      '  --dry-run=client -o yaml | kubectl apply -f -',
+      'unset PROXY_SECRET',
+      ''
+    );
+  }
+
+  lines.push(
+    '# Deploy Panoptes with Helm:',
+    `#   helm upgrade --install ${release} ${CHART_OCI_REF} --namespace ${namespace} --values ${valuesFile} --wait`,
+    '#',
+    '# Bootstrap initial administrator safely via --password-stdin (never CLI argv):',
+    `#   printf '%s\\n' 'REPLACE_WITH_STRONG_PASSWORD' | kubectl -n ${namespace} exec -i deploy/${release}-api -- node /opt/desk/api/bin/admin-create.js --email owner@example.com --name "Desk owner" --password-stdin`,
+    ''
+  );
+  return lines.join('\n');
 }
 
 export function runDailyBackup({ installDir, retainDays = DEFAULT_BACKUP_RETAIN_DAYS }, deps = {}) {
@@ -3650,6 +4582,50 @@ async function waitForHealth(healthUrl, timeoutSec, deps = {}) {
 
 export function renderSummaryCard(result, fmt) {
   const displayDir = result.hostDir || result.installDir;
+  if (result.mode === 'kubernetes' && result.kubernetes) {
+    const k8s = result.kubernetes;
+    const lines = [
+      '',
+      fmt.bold('======================================================================'),
+      fmt.bold('  Panoptes Kubernetes Helm Configuration Summary'),
+      fmt.bold('======================================================================'),
+      `  Mode:             kubernetes (Helm chart ${CHART_OCI_REF})`,
+      `  Namespace:        ${k8s.namespace}`,
+      `  Helm release:     ${k8s.releaseName}`,
+      `  Database mode:    ${k8s.dbMode}${k8s.dbMode === 'cnpg' ? ` (${k8s.cnpgCluster}-rw.${k8s.cnpgNamespace}.svc.cluster.local:5432)` : ''}`,
+      `  Public URL:       ${result.publicUrl}`,
+      `  Access mode:      ${result.accessMode}${result.oidcPreset ? ` (preset: ${result.oidcPreset})` : ''}`,
+      `  Ingress TLS:      ${k8s.externalTls ? 'External reverse-proxy termination (ingress.tls: [])' : 'Cluster-managed TLS Secret'}`,
+      `  HTTPS egress pin: ${k8s.egressCidrs.length > 0 ? k8s.egressCidrs.join(', ') : 'chart default (public-only when enabled)'}`,
+      `  Values YAML:      ${result.kubernetesValuesPath} (mode 0600, zero plaintext secrets)`,
+      `  Secrets script:   ${result.kubernetesSecretsScriptPath} (mode 0700)`,
+    ];
+    if (result.oidcCallbackUrl) {
+      lines.push(`  OIDC Callback:    ${result.oidcCallbackUrl}`);
+    }
+    if (Array.isArray(result.oidcNotes) && result.oidcNotes.length > 0) {
+      lines.push('', fmt.bold('  OIDC provider setup notes:'));
+      for (const note of result.oidcNotes) {
+        lines.push(`  - ${note}`);
+      }
+    }
+    lines.push(
+      '',
+      fmt.bold('  Next steps:'),
+      `  1. Create Kubernetes Secrets (never put plaintext secrets in YAML):`,
+      `     sh ${result.kubernetesSecretsScriptPath}`,
+      `  2. Deploy or upgrade with Helm:`,
+      `     helm upgrade --install ${k8s.releaseName} ${CHART_OCI_REF} --namespace ${k8s.namespace} --values ${result.kubernetesValuesPath} --wait`,
+      `  3. Bootstrap the first local admin safely via --password-stdin (never CLI argv):`,
+      ...String(result.adminBootstrapCommand || '')
+        .split('\n')
+        .map((line) => `     ${line}`),
+      fmt.bold('======================================================================'),
+      ''
+    );
+    return lines.join('\n');
+  }
+
   const lines = [
     '',
     fmt.bold('======================================================================'),
@@ -3692,7 +4668,11 @@ export function renderSummaryCard(result, fmt) {
       `     node --env-file=.env apps/api/dist/bin/migrate-main.js`,
       `  3. Start services using generated templates in ${join(displayDir, 'services')}:`,
       '     Review panoptes-api / panoptes-worker unit files and start them.',
-      '  4. Bootstrap your first administrator account (one-time link valid 15 minutes):',
+      '  4. Bootstrap your first administrator account (password piped safely via --password-stdin, or one-time link):',
+      ...String(result.adminBootstrapCommand || '')
+        .split('\n')
+        .map((line) => `     ${line}`),
+      '     # Or one-time link valid 15 minutes:',
       '     pnpm admin:create --email owner@example.com --name "Desk owner" --out "$HOME/first.signin"'
     );
   } else {
@@ -3707,11 +4687,47 @@ export function renderSummaryCard(result, fmt) {
         `     cd ${displayDir} && ${composePrefix}${profileFlag} up -d --wait`
       );
     }
+    const composePrefixForLink =
+      result.composeBinary === 'podman-compose'
+        ? 'podman-compose'
+        : `${result.composeBinary || 'docker'} compose`;
+    const isExternalGateway =
+      result.accessMode === 'cloudflare-access' ||
+      result.accessMode === 'gateway-jwt' ||
+      (result.accessMode === 'tailscale' && Boolean(result.trustedProxyPreset)) ||
+      (result.accessMode === 'reverse-proxy' && Boolean(result.trustedProxyPreset));
     lines.push(
       `  - Open the console at ${result.publicUrl}`,
-      '  - Create the first administrator account from a checkout with .env pointing to this host:',
-      '    pnpm admin:create --email owner@example.com --name "Desk owner" --out "$HOME/first.signin"',
+      '  - Bootstrap the first administrator inside the API container via --password-stdin (no host DB port or Node/pnpm required; never pass passwords on argv):',
+      ...String(result.adminBootstrapCommand || '')
+        .split('\n')
+        .map((line) => `    ${line}`),
+      ...(isExternalGateway
+        ? [
+            '  - External gateway mode is active: one-time sign-in links are disabled; after creating the admin account above, sign in through your configured gateway.',
+          ]
+        : [
+            `  - Or issue a 15-minute one-time link inside the API container (${composePrefixForLink} exec -T api node /opt/desk/api/bin/admin-create.js --email owner@example.com --name "Desk owner" --out /tmp/first.signin), read it privately and remove /tmp/first.signin. Host pnpm admin:create requires compose.db-loopback.yaml.`,
+          ]),
+      '  - Run operator diagnostics anytime: sh install.sh --doctor --dir ' + displayDir,
       '  - Mint least-privilege MCP/CLI bearer tokens in the web console under /tokens.'
+    );
+  }
+
+  if (result.adminBootstrap) {
+    lines.push(
+      '',
+      fmt.bold('  Local admin bootstrap:'),
+      `  - ${fmt.pill(result.adminBootstrap.ok ? 'pass' : 'fail', result.adminBootstrap.ok ? 'pass' : 'fail')} ${result.adminBootstrap.email}: ${result.adminBootstrap.detail}`
+    );
+  }
+
+  if (result.oidcCallbackUrl) {
+    lines.push(
+      '',
+      fmt.bold(`  OIDC SSO (${result.oidcPreset || 'generic'}):`),
+      `  - Callback URL: ${result.oidcCallbackUrl}`,
+      ...(Array.isArray(result.oidcNotes) ? result.oidcNotes.map((note) => `  - ${note}`) : [])
     );
   }
 
@@ -3855,7 +4871,23 @@ export async function runWizard(rawOptions, deps = {}) {
     let port = options.port;
     let clientPort = options.clientPort;
     let dbPort = options.dbPort;
-    let publicUrl = options.publicUrl || `http://127.0.0.1:${port}`;
+    let publicUrl =
+      options.publicUrl ||
+      (mode === 'kubernetes' ? 'https://panoptes.example.com' : `http://127.0.0.1:${port}`);
+
+    let k8sNamespace = options.k8sNamespace;
+    let k8sRelease = options.k8sRelease;
+    let k8sDbMode = options.k8sDbMode;
+    let k8sCnpgCluster = options.k8sCnpgCluster;
+    let k8sCnpgNamespace = options.k8sCnpgNamespace || k8sNamespace;
+    let k8sDbHost = options.k8sDbHost;
+    let k8sDbCidrs = [...options.k8sDbCidrs];
+    let k8sIngressClass = options.k8sIngressClass;
+    let k8sIngressNs = options.k8sIngressNs;
+    let k8sExternalTls = options.k8sExternalTls;
+    let k8sEgressCidrs = [...options.k8sEgressCidrs];
+    let k8sIpv6Egress = options.k8sIpv6Egress;
+    let k8sStorageSize = options.k8sStorageSize;
 
     if (interactive) {
       output.write(fmt.bold('Step 1 of 6: Runtime and Location') + '\n');
@@ -3869,12 +4901,12 @@ export async function runWizard(rawOptions, deps = {}) {
       }
 
       output.write(`  Detected runtime: ${fmt.signal(detected.mode)}\n`);
-      output.write('  [1] docker   [2] podman   [3] nerdctl   [4] bare-metal\n');
+      output.write('  [1] docker   [2] podman   [3] nerdctl   [4] bare-metal   [5] kubernetes\n');
       const modeIndexDefault = String(SUPPORTED_MODES.indexOf(mode) + 1 || 1);
       const chosenModeRaw = (
-        await prompter.ask('  Runtime mode [1-4 or name]', modeIndexDefault)
+        await prompter.ask('  Runtime mode [1-5 or name]', modeIndexDefault)
       ).toLowerCase();
-      if (['1', '2', '3', '4'].includes(chosenModeRaw)) {
+      if (['1', '2', '3', '4', '5'].includes(chosenModeRaw)) {
         mode = SUPPORTED_MODES[Number.parseInt(chosenModeRaw, 10) - 1] ?? mode;
       } else if (SUPPORTED_MODES.includes(chosenModeRaw)) {
         mode = chosenModeRaw;
@@ -3882,27 +4914,127 @@ export async function runWizard(rawOptions, deps = {}) {
         throw new WizardError('invalid_argument', `Unsupported runtime "${chosenModeRaw}".`);
       }
 
-      const dirInput = await prompter.ask('  Install directory', installDir);
+      const dirInput = await prompter.ask('  Install / output directory', installDir);
       installDir = resolve(assertSingleLine(dirInput, 'Install directory'));
-      port = validatePort(
-        await prompter.ask('  Browser console loopback port (127.0.0.1)', String(port)),
-        'PANOPTES_PORT'
-      );
-      clientPort = validatePort(
-        await prompter.ask('  Private MCP/CLI loopback port (127.0.0.1)', String(clientPort)),
-        'PANOPTES_CLIENT_PORT'
-      );
-      dbPort = validatePort(
-        await prompter.ask('  PostgreSQL loopback port (127.0.0.1)', String(dbPort)),
-        'PANOPTES_DB_PORT'
-      );
-      if (port === clientPort || port === dbPort || clientPort === dbPort) {
-        throw new WizardError(
-          'invalid_port',
-          'Browser port, private MCP/CLI port, and PostgreSQL port must be distinct.'
+
+      if (mode === 'kubernetes') {
+        k8sNamespace = validateK8sName(
+          await prompter.ask('  Kubernetes namespace', k8sNamespace),
+          '--k8s-namespace'
         );
+        k8sRelease = validateK8sName(
+          await prompter.ask('  Helm release name', k8sRelease),
+          '--k8s-release'
+        );
+        output.write('  Kubernetes PostgreSQL 17 backend:\n');
+        output.write('    [1] Bundled PostgreSQL 17 StatefulSet (fastest single-cluster)\n');
+        output.write(
+          '    [2] External CloudNativePG (CNPG internal DNS <cluster>-rw.<ns>.svc.cluster.local:5432)\n'
+        );
+        output.write('    [3] External managed PostgreSQL (RDS / Cloud SQL)\n');
+        const dbChoiceRaw = (
+          await prompter.ask(
+            '  PostgreSQL mode [1-3]',
+            String(SUPPORTED_K8S_DB_MODES.indexOf(k8sDbMode) + 1 || 1)
+          )
+        )
+          .trim()
+          .toLowerCase();
+        const dbIdx = Number.parseInt(dbChoiceRaw, 10) - 1;
+        k8sDbMode =
+          dbIdx >= 0 && dbIdx < SUPPORTED_K8S_DB_MODES.length
+            ? SUPPORTED_K8S_DB_MODES[dbIdx]
+            : dbChoiceRaw;
+        if (!SUPPORTED_K8S_DB_MODES.includes(k8sDbMode)) {
+          throw new WizardError(
+            'invalid_argument',
+            `Choose one of: ${SUPPORTED_K8S_DB_MODES.join(', ')}.`
+          );
+        }
+        if (k8sDbMode === 'bundled') {
+          k8sStorageSize = validateK8sStorageSize(
+            await prompter.ask('  Bundled PostgreSQL PVC size', k8sStorageSize),
+            '--k8s-storage-size'
+          );
+        } else if (k8sDbMode === 'cnpg') {
+          k8sCnpgCluster = validateK8sName(
+            await prompter.ask('  CloudNativePG cluster name', k8sCnpgCluster),
+            '--k8s-cnpg-cluster'
+          );
+          k8sCnpgNamespace = validateK8sName(
+            await prompter.ask('  CloudNativePG namespace', k8sNamespace),
+            '--k8s-cnpg-namespace'
+          );
+        } else {
+          k8sDbHost = assertSingleLine(
+            await prompter.ask('  External PostgreSQL hostname', k8sDbHost),
+            '--k8s-db-host'
+          );
+          const rawDbCidrs = (
+            await prompter.ask(
+              '  External PostgreSQL NetworkPolicy CIDRs (optional, comma-separated)',
+              ''
+            )
+          ).trim();
+          k8sDbCidrs = rawDbCidrs ? validateEgressCidrs(rawDbCidrs, '--k8s-db-cidr') : [];
+        }
+        publicUrl = validatePublicUrl(
+          await prompter.ask('  Public URL', options.publicUrl || 'https://panoptes.example.com'),
+          'PANOPTES_PUBLIC_URL'
+        );
+        const rawClass = (
+          await prompter.ask(
+            '  Ingress className (e.g. nginx, traefik; blank to skip)',
+            k8sIngressClass || 'nginx'
+          )
+        ).trim();
+        k8sIngressClass = rawClass ? validateK8sName(rawClass, '--k8s-ingress-class') : '';
+        if (k8sIngressClass) {
+          const defaultIngNs = k8sIngressClass === 'traefik' ? 'kube-system' : 'ingress-nginx';
+          const rawIngNs = (
+            await prompter.ask(
+              '  Ingress controller namespace selector',
+              k8sIngressNs || defaultIngNs
+            )
+          ).trim();
+          k8sIngressNs = rawIngNs ? validateK8sName(rawIngNs, '--k8s-ingress-ns') : '';
+          k8sExternalTls = await prompter.confirm(
+            '  Does an external reverse proxy terminate TLS upstream (sets ingress.tls: [])?',
+            k8sExternalTls
+          );
+        }
+        const rawEgress = (
+          await prompter.ask(
+            '  Pin networkPolicy.externalHttpsEgressCidrs (optional comma-separated CIDRs, e.g. 203.0.113.20/32)',
+            ''
+          )
+        ).trim();
+        k8sEgressCidrs = rawEgress ? validateEgressCidrs(rawEgress, '--k8s-egress-cidrs') : [];
+        k8sIpv6Egress = await prompter.confirm(
+          '  Emit IPv6 public HTTPS egress rules (disable on IPv4-only CNIs)?',
+          k8sIpv6Egress
+        );
+      } else {
+        port = validatePort(
+          await prompter.ask('  Browser console loopback port (127.0.0.1)', String(port)),
+          'PANOPTES_PORT'
+        );
+        clientPort = validatePort(
+          await prompter.ask('  Private MCP/CLI loopback port (127.0.0.1)', String(clientPort)),
+          'PANOPTES_CLIENT_PORT'
+        );
+        dbPort = validatePort(
+          await prompter.ask('  PostgreSQL loopback port (127.0.0.1)', String(dbPort)),
+          'PANOPTES_DB_PORT'
+        );
+        if (port === clientPort || port === dbPort || clientPort === dbPort) {
+          throw new WizardError(
+            'invalid_port',
+            'Browser port, private MCP/CLI port, and PostgreSQL port must be distinct.'
+          );
+        }
+        publicUrl = `http://127.0.0.1:${port}`;
       }
-      publicUrl = `http://127.0.0.1:${port}`;
     }
 
     const runtime = runtimeSpecForMode(mode, detected, { exec, platform });
@@ -3930,12 +5062,15 @@ export async function runWizard(rawOptions, deps = {}) {
     let cfIssuer = '';
     let cfAud = options.cfAud;
     let cfEmails = options.cfEmails;
+    let oidcPreset = options.oidcPreset;
     let oidcIssuer = options.oidcIssuer;
     let oidcClientId = options.oidcClientId;
     let oidcSecretValue = '';
     let oidcSecretSourceFile = options.oidcSecretFile;
     let oidcAllowedDomains = options.oidcAllowedDomains;
     let oidcAllowedEmails = options.oidcAllowedEmails;
+    let oidcAdminGroups = options.oidcAdminGroups;
+    let oidcScopes = options.oidcScopes;
     let oidcLabel = options.oidcLabel;
     let gatewayJwtProvider = options.gatewayJwtProvider;
     let gatewayJwtHeader = options.gatewayJwtHeader;
@@ -4191,40 +5326,69 @@ export async function runWizard(rawOptions, deps = {}) {
         );
       } else if (accessChoice === '5' || accessChoice === 'oidc') {
         accessMode = 'oidc';
-        publicUrl = validateHttpsOrigin(
-          await prompter.ask('  Public HTTPS origin (e.g. https://desk.example.com)'),
-          'PANOPTES_PUBLIC_URL'
-        );
+        if (mode !== 'kubernetes') {
+          publicUrl = validateHttpsOrigin(
+            await prompter.ask('  Public HTTPS origin (e.g. https://desk.example.com)'),
+            'PANOPTES_PUBLIC_URL'
+          );
+        } else {
+          publicUrl = validateHttpsOrigin(publicUrl, 'PANOPTES_PUBLIC_URL');
+        }
+        output.write('  OIDC identity provider preset:\n');
+        output.write('    [1] Authentik         [2] Authelia      [3] Keycloak\n');
+        output.write('    [4] Okta              [5] Google        [6] Microsoft Entra ID\n');
+        output.write('    [7] Generic OIDC\n');
+        const presetDefault = String(SUPPORTED_OIDC_PRESETS.indexOf(oidcPreset) + 1 || 7);
+        const rawPreset = (
+          await prompter.ask('  OIDC provider preset [1-7 or name]', presetDefault)
+        )
+          .trim()
+          .toLowerCase();
+        const presetIdx = Number.parseInt(rawPreset, 10) - 1;
+        oidcPreset =
+          presetIdx >= 0 && presetIdx < SUPPORTED_OIDC_PRESETS.length
+            ? SUPPORTED_OIDC_PRESETS[presetIdx]
+            : validateOidcPreset(rawPreset);
+        const oidcMeta = OIDC_PROVIDER_PRESETS[oidcPreset];
+        const oidcCallbackUrl = `${publicUrl.replace(/\/+$/, '')}/auth/oidc/callback`;
+        output.write(`  Callback URL to register in ${oidcMeta.displayName}: ${oidcCallbackUrl}\n`);
+        for (const note of oidcMeta.notes) {
+          output.write(`  Note: ${note}\n`);
+        }
+
         oidcIssuer = validateHttpsOriginOrPath(
           await prompter.ask(
-            '  OIDC Issuer HTTPS URL (e.g. https://id.example.com or https://kc.example.com/realms/ops)'
+            `  OIDC Issuer HTTPS URL (e.g. ${oidcMeta.issuerPlaceholder})`,
+            oidcIssuer || ''
           ),
           'PANOPTES_OIDC_ISSUER'
         );
         oidcClientId = assertSingleLine(
-          await prompter.ask('  OIDC Client ID'),
+          await prompter.ask('  OIDC Client ID', oidcClientId || ''),
           'PANOPTES_OIDC_CLIENT_ID'
         );
         if (!oidcClientId) {
           throw new WizardError('invalid_access', 'OIDC Client ID is required.');
         }
-        oidcSecretValue = await prompter.askSecret(
-          '  OIDC Client Secret (stored in 0400 secrets/oidc-client-secret.private)'
-        );
-        if (!oidcSecretValue || !TOKEN_RE.test(oidcSecretValue)) {
-          throw new WizardError('invalid_access', 'OIDC Client Secret is required.');
+        if (mode !== 'kubernetes') {
+          oidcSecretValue = await prompter.askSecret(
+            '  OIDC Client Secret (stored in 0400 secrets/oidc-client-secret.private)'
+          );
+          if (!oidcSecretValue || !TOKEN_RE.test(oidcSecretValue)) {
+            throw new WizardError('invalid_access', 'OIDC Client Secret is required.');
+          }
         }
         oidcAllowedDomains = validateDomainList(
           await prompter.ask(
             '  Allowed email domains for OIDC sign-in (comma-separated, e.g. example.com; blank to restrict by email)',
-            ''
+            oidcAllowedDomains || ''
           ),
           'PANOPTES_OIDC_ALLOWED_DOMAINS'
         );
         oidcAllowedEmails = validateEmailList(
           await prompter.ask(
             '  Allowed individual email addresses for OIDC sign-in (comma-separated, optional if domains set)',
-            ''
+            oidcAllowedEmails || ''
           ),
           'PANOPTES_OIDC_ALLOWED_EMAILS'
         );
@@ -4234,11 +5398,21 @@ export async function runWizard(rawOptions, deps = {}) {
             'OIDC SSO requires at least one allowed email domain or allowed email address.'
           );
         }
+        oidcAdminGroups = assertSingleLine(
+          await prompter.ask(
+            '  Optional OIDC admin groups claim values (comma-separated, blank to skip)',
+            oidcAdminGroups || ''
+          ),
+          'PANOPTES_OIDC_ADMIN_GROUPS'
+        );
         oidcLabel =
           assertSingleLine(
-            await prompter.ask('  OIDC sign-in button label', oidcLabel || 'SSO'),
+            await prompter.ask(
+              '  OIDC sign-in button label',
+              options.explicitFlags.has('oidcLabel') ? oidcLabel : oidcMeta.defaultLabel
+            ),
             'PANOPTES_OIDC_LABEL'
-          ) || 'SSO';
+          ) || oidcMeta.defaultLabel;
         allowedHosts = validateAllowedHosts(
           await prompter.ask('  Optional extra allowed Host headers (blank to skip)', ''),
           'PANOPTES_ALLOWED_HOSTS'
@@ -4430,6 +5604,14 @@ export async function runWizard(rawOptions, deps = {}) {
         }
       } else if (accessMode === 'oidc') {
         publicUrl = validateHttpsOrigin(publicUrl, 'PANOPTES_PUBLIC_URL');
+        const oidcMeta = OIDC_PROVIDER_PRESETS[oidcPreset] ?? OIDC_PROVIDER_PRESETS.generic;
+        if (!options.explicitFlags.has('oidcLabel')) {
+          oidcLabel = oidcMeta.defaultLabel;
+        }
+        if (mode === 'kubernetes') {
+          if (!oidcIssuer) oidcIssuer = oidcMeta.issuerPlaceholder;
+          if (!oidcClientId) oidcClientId = 'panoptes';
+        }
         if (!oidcIssuer || !oidcClientId) {
           throw new WizardError(
             'invalid_access',
@@ -4437,14 +5619,16 @@ export async function runWizard(rawOptions, deps = {}) {
           );
         }
         oidcIssuer = validateHttpsOriginOrPath(oidcIssuer, '--oidc-issuer');
-        const existingOidcSecret = existsSync(
-          join(installDir, 'secrets', 'oidc-client-secret.private')
-        );
-        if (!oidcSecretSourceFile && !existingOidcSecret) {
-          throw new WizardError(
-            'invalid_access',
-            'OIDC mode requires --oidc-secret-file pointing to a host file containing the client secret.'
+        if (mode !== 'kubernetes') {
+          const existingOidcSecret = existsSync(
+            join(installDir, 'secrets', 'oidc-client-secret.private')
           );
+          if (!oidcSecretSourceFile && !existingOidcSecret) {
+            throw new WizardError(
+              'invalid_access',
+              'OIDC mode requires --oidc-secret-file pointing to a host file containing the client secret.'
+            );
+          }
         }
         oidcAllowedDomains = validateDomainList(oidcAllowedDomains, '--oidc-allowed-domains');
         oidcAllowedEmails = validateEmailList(oidcAllowedEmails, '--oidc-allowed-emails');
@@ -4539,11 +5723,151 @@ export async function runWizard(rawOptions, deps = {}) {
       }
     }
 
+    // --- Fast-path for --mode kubernetes (Helm values + secret creation snippet) ---
+    if (mode === 'kubernetes') {
+      mkdirSync(installDir, { recursive: true, mode: 0o700 });
+      if (process.platform !== 'win32') chmodSync(installDir, 0o700);
+
+      const valuesPath = options.k8sValuesOut || join(installDir, 'panoptes-values.yaml');
+      const secretsScriptPath = join(dirname(valuesPath), 'k8s-create-secrets.sh');
+      const k8sPlan = {
+        mode: 'kubernetes',
+        dbName: options.dbName,
+        publicUrl,
+        scanner: {
+          enabled: scannerEnabled,
+          nucleiPassive,
+          nucleiHosts,
+        },
+        access: {
+          mode: accessMode,
+          allowedHosts,
+          tailscaleAuth,
+          proxyType,
+          proxyAuth,
+          trustedProxyIps,
+          trustedProxyEmails,
+          trustedProxyDomains,
+          trustedProxyRequiredGroup,
+          cfTeam,
+          cfIssuer,
+          cfAud,
+          cfEmails,
+          oidcPreset,
+          oidcIssuer,
+          oidcClientId,
+          oidcAllowedDomains,
+          oidcAllowedEmails,
+          oidcAdminGroups,
+          oidcScopes,
+          oidcLabel,
+          gatewayJwtProvider,
+          gatewayJwtHeader,
+          gatewayJwtJwksUrl,
+          gatewayJwtIssuer,
+          gatewayJwtAudience,
+          gatewayJwtAwsRegion,
+          gatewayJwtAwsSigner,
+          gatewayJwtEmails,
+          gatewayJwtDomains,
+        },
+        kubernetes: {
+          namespace: k8sNamespace,
+          releaseName: k8sRelease,
+          dbMode: k8sDbMode,
+          cnpgCluster: k8sCnpgCluster,
+          cnpgNamespace: k8sCnpgNamespace || k8sNamespace,
+          dbHost: k8sDbHost,
+          dbCidrs: k8sDbCidrs,
+          ingressClass: k8sIngressClass,
+          ingressNs: k8sIngressNs,
+          externalTls: k8sExternalTls,
+          egressCidrs: k8sEgressCidrs,
+          ipv6Egress: k8sIpv6Egress,
+          storageSize: k8sStorageSize,
+          valuesPath,
+        },
+      };
+
+      const valuesYaml = renderKubernetesValuesYaml(k8sPlan);
+      const secretsScript = renderKubernetesSecretsScript(k8sPlan);
+      writeFileAtomic(valuesPath, valuesYaml, 0o600);
+      writeFileAtomic(secretsScriptPath, secretsScript, 0o700);
+
+      const oidcMeta =
+        accessMode === 'oidc'
+          ? renderOidcPresetTemplate({
+              preset: oidcPreset,
+              publicUrl,
+              issuer: oidcIssuer,
+              clientId: oidcClientId,
+              allowedDomains: oidcAllowedDomains,
+              allowedEmails: oidcAllowedEmails,
+              adminGroups: oidcAdminGroups,
+              scopes: oidcScopes,
+              label: oidcLabel,
+            })
+          : null;
+
+      const adminBootstrapCommand = renderAdminBootstrapCommand({
+        mode: 'kubernetes',
+        namespace: k8sNamespace,
+        releaseName: k8sRelease,
+        email: options.adminEmail || 'owner@example.com',
+        name: options.adminName || 'Desk owner',
+      });
+
+      const k8sResult = {
+        exitCode: 0,
+        mode: 'kubernetes',
+        demo: false,
+        dryRun: options.dryRun,
+        noLaunch: true,
+        installDir,
+        hostDir: options.hostDir || installDir,
+        composeBinary: null,
+        dbName: options.dbName,
+        publicUrl,
+        channel: options.channel,
+        accessMode,
+        scannerEnabled,
+        oidcPreset: oidcMeta ? oidcMeta.preset : undefined,
+        oidcCallbackUrl: oidcMeta ? oidcMeta.callbackUrl : undefined,
+        oidcNotes: oidcMeta ? oidcMeta.notes : undefined,
+        adminBootstrapCommand,
+        kubernetesValuesPath: valuesPath,
+        kubernetesSecretsScriptPath: secretsScriptPath,
+        kubernetes: {
+          namespace: k8sNamespace,
+          releaseName: k8sRelease,
+          dbMode: k8sDbMode,
+          cnpgCluster: k8sCnpgCluster,
+          cnpgNamespace: k8sCnpgNamespace || k8sNamespace,
+          externalTls: k8sExternalTls,
+          egressCidrs: k8sEgressCidrs,
+          valuesYaml,
+          secretsScript,
+        },
+        files: {
+          [basename(valuesPath)]: 'created',
+          'k8s-create-secrets.sh': 'created',
+        },
+      };
+
+      if (options.json) {
+        output.write(JSON.stringify(k8sResult, null, 2) + '\n');
+      } else {
+        output.write(renderSummaryCard(k8sResult, fmt));
+      }
+      return k8sResult;
+    }
+
     // --- Step 3: Agent & AI Model Keys ---
     let aiProvider = demo ? 'none' : options.aiProvider;
     let aiKeyValue = '';
     let aiKeySourceFile = demo ? '' : options.aiKeyFile;
     let ollamaUrl = options.ollamaUrl;
+    let llamacppUrl = options.llamacppUrl;
     let dailyCapUsd = options.dailyCapUsd;
     let monthlyCapUsd = options.monthlyCapUsd;
     let zdr = options.zdr;
@@ -4561,7 +5885,10 @@ export async function runWizard(rawOptions, deps = {}) {
       output.write('  [4] OpenAI\n');
       output.write('  [5] Google Gemini\n');
       output.write('  [6] Local Ollama (loopback inference, zero external calls)\n');
-      const aiChoice = await prompter.ask('  Choose AI model provider [1-6]', '1');
+      output.write(
+        '  [7] Local llama.cpp (llama-server loopback inference, zero external calls)\n'
+      );
+      const aiChoice = await prompter.ask('  Choose AI model provider [1-7]', '1');
       const aiIdx = Number.parseInt(aiChoice, 10) - 1;
       if (aiIdx >= 0 && aiIdx < SUPPORTED_AI_PROVIDERS.length) {
         aiProvider = SUPPORTED_AI_PROVIDERS[aiIdx] ?? 'none';
@@ -4574,6 +5901,15 @@ export async function runWizard(rawOptions, deps = {}) {
         );
         const token = await prompter.askSecret(
           '  Optional Ollama bearer token (press Enter for local-no-auth)'
+        );
+        aiKeyValue = token || 'local-no-auth';
+      } else if (aiProvider === 'llamacpp') {
+        llamacppUrl = validatePublicUrl(
+          await prompter.ask('  Local llama.cpp (llama-server) endpoint URL', DEFAULT_LLAMACPP_URL),
+          'PANOPTES_LLAMACPP_BASE_URL'
+        );
+        const token = await prompter.askSecret(
+          '  Optional llama-server --api-key bearer token (press Enter for local-no-auth)'
         );
         aiKeyValue = token || 'local-no-auth';
       } else if (aiProvider !== 'none') {
@@ -4843,10 +6179,13 @@ export async function runWizard(rawOptions, deps = {}) {
         cfIssuer,
         cfAud,
         cfEmails,
+        oidcPreset,
         oidcIssuer,
         oidcClientId,
         oidcAllowedDomains,
         oidcAllowedEmails,
+        oidcAdminGroups,
+        oidcScopes,
         oidcLabel,
         hasOidcSecret,
         gatewayJwtProvider,
@@ -4863,6 +6202,7 @@ export async function runWizard(rawOptions, deps = {}) {
         provider: aiProvider,
         hasKeyFile: hasAiKeyFile,
         ollamaUrl,
+        llamacppUrl,
         dailyCapUsd,
         monthlyCapUsd,
         zdr,
@@ -5105,7 +6445,7 @@ export async function runWizard(rawOptions, deps = {}) {
       }
     }
 
-    // 11. Compose config validation + pull/migrate/up + /healthz wait
+    // 11. Compose config validation + pull/migrate/up + /healthz wait + optional admin bootstrap
     const doctor = {
       composeConfig: 'not_run',
       health: 'not_run',
@@ -5113,6 +6453,7 @@ export async function runWizard(rawOptions, deps = {}) {
       autoupdate: autoupdateDoctor,
       dailyBackup: dailyBackupDoctor,
     };
+    let adminBootstrap = null;
 
     const composeBaseFiles = ['docker-compose.yml'];
     if (accessMode === 'cloudflare-access') composeBaseFiles.push('compose.access.yaml');
@@ -5208,12 +6549,94 @@ export async function runWizard(rawOptions, deps = {}) {
             doctor.healthDetail = `demo seed failed: ${(seedRes.stderr || seedRes.stdout || 'non-zero exit').trim()}`;
           }
         }
+
+        // Optional local admin bootstrap via --password-stdin (never argv, never logged)
+        if (health.ok && !demo) {
+          if (
+            options.bootstrapAdmin &&
+            options.adminEmail &&
+            options.adminName &&
+            options.adminPasswordFile
+          ) {
+            const pwRaw = readFileSync(options.adminPasswordFile, 'utf8').replace(/\r?\n$/, '');
+            adminBootstrap = bootstrapLocalAdmin(
+              {
+                mode,
+                runtime,
+                composeArgs,
+                installDir,
+                email: options.adminEmail,
+                name: options.adminName,
+                password: pwRaw,
+              },
+              { exec }
+            );
+          } else if (interactive) {
+            const wantAdmin = await prompter.confirm(
+              '  Create initial local administrator account now (password piped safely via --password-stdin)?',
+              true
+            );
+            if (wantAdmin) {
+              const admEmail = assertSingleLine(
+                await prompter.ask('  Initial admin email', options.adminEmail || ''),
+                'admin email'
+              ).toLowerCase();
+              const admName = assertSingleLine(
+                await prompter.ask(
+                  '  Initial admin display name',
+                  options.adminName || 'Desk owner'
+                ),
+                'admin name'
+              );
+              const admPass = await prompter.askSecret(
+                '  Initial admin password (12-128 chars, masked, sent via stdin)'
+              );
+              const admConfirm = await prompter.askSecret('  Confirm initial admin password');
+              if (admPass !== admConfirm) {
+                throw new WizardError('invalid_argument', 'Admin passwords did not match.');
+              }
+              adminBootstrap = bootstrapLocalAdmin(
+                {
+                  mode,
+                  runtime,
+                  composeArgs,
+                  installDir,
+                  email: admEmail,
+                  name: admName,
+                  password: admPass,
+                },
+                { exec }
+              );
+            }
+          }
+        }
       } else {
         doctor.healthDetail = options.dryRun ? 'dry-run skipped launch' : 'launch deferred to host';
       }
     } else if (mode === 'bare-metal') {
       doctor.healthDetail = 'build and start bare-metal services to verify';
     }
+
+    const oidcMetaResult =
+      accessMode === 'oidc'
+        ? renderOidcPresetTemplate({
+            preset: oidcPreset,
+            publicUrl,
+            issuer: oidcIssuer,
+            clientId: oidcClientId,
+            allowedDomains: oidcAllowedDomains,
+            allowedEmails: oidcAllowedEmails,
+            adminGroups: oidcAdminGroups,
+            scopes: oidcScopes,
+            label: oidcLabel,
+          })
+        : null;
+    const adminBootstrapCommand = renderAdminBootstrapCommand({
+      mode,
+      composeBinary: runtime.composeBinary || 'docker',
+      email: options.adminEmail || 'owner@example.com',
+      name: options.adminName || 'Desk owner',
+    });
 
     const result = {
       exitCode: doctor.health === 'fail' ? 1 : 0,
@@ -5232,6 +6655,11 @@ export async function runWizard(rawOptions, deps = {}) {
       mcpUrl,
       channel,
       accessMode,
+      oidcPreset: oidcMetaResult ? oidcMetaResult.preset : undefined,
+      oidcCallbackUrl: oidcMetaResult ? oidcMetaResult.callbackUrl : undefined,
+      oidcNotes: oidcMetaResult ? oidcMetaResult.notes : undefined,
+      adminBootstrapCommand,
+      ...(adminBootstrap ? { adminBootstrap } : {}),
       scannerEnabled,
       nucleiPassive,
       nucleiHosts,

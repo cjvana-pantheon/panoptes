@@ -4,7 +4,7 @@
 // Persists `cloud_resources`, appends `posture_checks` (`engine: 'cspm'`), files/closes
 // `cloud_posture` findings (`cspm:<provider>:<check>`), and updates `cloud_accounts.last_status`.
 
-import { fileFinding } from '@panoptes/capabilities';
+import { CLOUD_POSTURE_SCAN, fileFinding } from '@panoptes/capabilities';
 import type {
   CloudExposure,
   CloudResourceKind,
@@ -13,6 +13,7 @@ import type {
 } from '@panoptes/core';
 import { z } from 'zod';
 import { closeFinding, cutText } from '../close.js';
+import { recordScanEngineRun, safeEngineErrorReason } from '../engine-health.js';
 import type { JobHandler } from '../loop.js';
 import { readPayload } from '../payload.js';
 
@@ -899,7 +900,22 @@ export interface CloudCspmConfig {
 export function cloudCspmScan(config: CloudCspmConfig): JobHandler {
   const now = config.now ?? ((): Date => new Date());
   return async (job, ctx) => {
+    const startedAt = now();
     if (!config.enabled) {
+      await recordScanEngineRun(ctx.db, {
+        jobId: job.id,
+        jobKind: CLOUD_POSTURE_SCAN,
+        repoId: null,
+        repoName: null,
+        branch: null,
+        engine: 'cloud_posture',
+        outcome: 'not_run',
+        findingsCount: 0,
+        failureReason: 'disabled',
+        partialCoverage: false,
+        startedAt,
+        finishedAt: now(),
+      });
       return { not_run: 1, checks_passed: 0, checks_failed: 0, findings_created: 0 };
     }
     const payload = readPayload(job.payload.text, payloadSchema);
@@ -914,6 +930,20 @@ export function cloudCspmScan(config: CloudCspmConfig): JobHandler {
 
     const accounts = rawAccounts.map((r) => accountRowSchema.parse(r));
     if (accounts.length === 0) {
+      await recordScanEngineRun(ctx.db, {
+        jobId: job.id,
+        jobKind: CLOUD_POSTURE_SCAN,
+        repoId: null,
+        repoName: null,
+        branch: null,
+        engine: 'cloud_posture',
+        outcome: 'not_run',
+        findingsCount: 0,
+        failureReason: 'no_targets',
+        partialCoverage: false,
+        startedAt,
+        finishedAt: now(),
+      });
       return {
         accounts: 0,
         checks_passed: 0,
@@ -929,52 +959,54 @@ export function cloudCspmScan(config: CloudCspmConfig): JobHandler {
     let findingsCreated = 0;
     let findingsClosed = 0;
     let resourcesEvaluated = 0;
+    const targetLabel = accounts.length === 1 ? (accounts[0]?.account_key ?? null) : null;
 
-    for (const account of accounts) {
-      const snapshotList: CloudResourceSnapshot[] = [];
-      let hasAuthoritativeSnapshot = false;
-      if (config.collectResources !== undefined) {
-        hasAuthoritativeSnapshot = true;
-        snapshotList.push(
-          ...(await config.collectResources(
-            {
-              id: account.id,
-              provider: account.provider,
-              accountKey: account.account_key,
-              scopeConfig: account.scope_config,
-            },
-            ctx.signal
-          ))
-        );
-      } else if (Array.isArray(account.scope_config.resources)) {
-        hasAuthoritativeSnapshot = true;
-        for (const rawRes of account.scope_config.resources) {
-          const parsedRes = cloudResourceSnapshotSchema.safeParse(rawRes);
-          if (parsedRes.success) snapshotList.push(parsedRes.data);
+    try {
+      for (const account of accounts) {
+        const snapshotList: CloudResourceSnapshot[] = [];
+        let hasAuthoritativeSnapshot = false;
+        if (config.collectResources !== undefined) {
+          hasAuthoritativeSnapshot = true;
+          snapshotList.push(
+            ...(await config.collectResources(
+              {
+                id: account.id,
+                provider: account.provider,
+                accountKey: account.account_key,
+                scopeConfig: account.scope_config,
+              },
+              ctx.signal
+            ))
+          );
+        } else if (Array.isArray(account.scope_config.resources)) {
+          hasAuthoritativeSnapshot = true;
+          for (const rawRes of account.scope_config.resources) {
+            const parsedRes = cloudResourceSnapshotSchema.safeParse(rawRes);
+            if (parsedRes.success) snapshotList.push(parsedRes.data);
+          }
         }
-      }
 
-      await ctx.db.begin(async (tx) => {
-        await tx`select pg_advisory_xact_lock(hashtextextended(${`panoptes:posture.cloud:${account.id}`}::text, 0))`;
-        const assetKey = `cloud_account:${account.provider}:${account.account_key}`;
-        const [accountAsset] = await tx<{ id: string }[]>`
+        await ctx.db.begin(async (tx) => {
+          await tx`select pg_advisory_xact_lock(hashtextextended(${`panoptes:posture.cloud:${account.id}`}::text, 0))`;
+          const assetKey = `cloud_account:${account.provider}:${account.account_key}`;
+          const [accountAsset] = await tx<{ id: string }[]>`
           insert into assets as a (kind, key, name, first_seen_at, last_seen_at)
           values ('cloud_account', ${assetKey}, ${cutText(account.display_name, 200)}, ${at}, ${at})
           on conflict (key) do update set last_seen_at = excluded.last_seen_at, retired_at = null
           returning id`;
 
-        const seenResourceKeys = new Set<string>();
-        for (const item of snapshotList) {
-          const dbKind = toDbResourceKind(item.resource_kind);
-          const uid = cutText(item.resource_uid, 400);
-          seenResourceKeys.add(`${dbKind}\0${uid}`);
-          const storedAttrs: Record<string, unknown> = { ...item.posture_attrs };
-          delete storedAttrs.panoptes_retired;
-          delete storedAttrs.panoptes_retired_at;
-          if (item.resource_kind !== dbKind) {
-            storedAttrs.panoptes_logical_kind = item.resource_kind;
-          }
-          await tx`
+          const seenResourceKeys = new Set<string>();
+          for (const item of snapshotList) {
+            const dbKind = toDbResourceKind(item.resource_kind);
+            const uid = cutText(item.resource_uid, 400);
+            seenResourceKeys.add(`${dbKind}\0${uid}`);
+            const storedAttrs: Record<string, unknown> = { ...item.posture_attrs };
+            delete storedAttrs.panoptes_retired;
+            delete storedAttrs.panoptes_retired_at;
+            if (item.resource_kind !== dbKind) {
+              storedAttrs.panoptes_logical_kind = item.resource_kind;
+            }
+            await tx`
             insert into cloud_resources
               (cloud_account_id, asset_id, provider, resource_kind, resource_uid, name, region,
                exposure, crown_jewel, tags, posture_attrs, first_seen_at, last_seen_at)
@@ -993,93 +1025,93 @@ export function cloudCspmScan(config: CloudCspmConfig): JobHandler {
               tags = excluded.tags,
               posture_attrs = excluded.posture_attrs,
               last_seen_at = excluded.last_seen_at`;
-        }
+          }
 
-        if (hasAuthoritativeSnapshot) {
-          const existingRows = await tx<
-            { id: string; resource_kind: CloudResourceKind; resource_uid: string }[]
-          >`
+          if (hasAuthoritativeSnapshot) {
+            const existingRows = await tx<
+              { id: string; resource_kind: CloudResourceKind; resource_uid: string }[]
+            >`
             select id, resource_kind, resource_uid
             from cloud_resources
             where cloud_account_id = ${account.id}
               and coalesce((posture_attrs ->> 'panoptes_retired')::boolean, false) = false`;
-          const retiredIds = existingRows
-            .filter((row) => !seenResourceKeys.has(`${row.resource_kind}\0${row.resource_uid}`))
-            .map((row) => row.id);
-          if (retiredIds.length > 0) {
-            await tx`
+            const retiredIds = existingRows
+              .filter((row) => !seenResourceKeys.has(`${row.resource_kind}\0${row.resource_uid}`))
+              .map((row) => row.id);
+            if (retiredIds.length > 0) {
+              await tx`
               update cloud_resources
               set posture_attrs = posture_attrs || ${tx.json({
                 panoptes_retired: true,
                 panoptes_retired_at: at.toISOString(),
               })}
               where id = any(${retiredIds}::uuid[])`;
+            }
           }
-        }
 
-        const storedResources = await tx<
-          {
-            id: string;
-            resource_kind: CloudResourceKind;
-            resource_uid: string;
-            name: string;
-            region: string | null;
-            exposure: CloudExposure;
-            tags: Record<string, unknown>;
-            posture_attrs: Record<string, unknown>;
-          }[]
-        >`
+          const storedResources = await tx<
+            {
+              id: string;
+              resource_kind: CloudResourceKind;
+              resource_uid: string;
+              name: string;
+              region: string | null;
+              exposure: CloudExposure;
+              tags: Record<string, unknown>;
+              posture_attrs: Record<string, unknown>;
+            }[]
+          >`
           select id, resource_kind, resource_uid, name, region, exposure, tags, posture_attrs
           from cloud_resources
           where cloud_account_id = ${account.id}
             and coalesce((posture_attrs ->> 'panoptes_retired')::boolean, false) = false
           order by resource_kind, resource_uid`;
 
-        const reportedFindings = new Set<string>();
+          const reportedFindings = new Set<string>();
 
-        for (const res of storedResources) {
-          resourcesEvaluated += 1;
-          const logicalKind = resolveLogicalResourceKind(res.resource_kind, res.posture_attrs);
-          const outcomes = evaluateCloudResource(account.provider, {
-            ...res,
-            resource_kind: logicalKind,
-          });
-          for (const outcome of outcomes) {
-            let findingId: string | null = null;
-            if (outcome.status === 'fail') {
-              checksFailed += 1;
-              const filed = await fileFinding(
-                tx,
-                at,
-                {
-                  source: 'cloud_posture',
-                  rule_id: outcome.ruleId,
-                  asset_key: assetKey,
-                  title: cutText(outcome.title, 500),
-                  severity: outcome.severity,
-                  anchor: cutText(
-                    `${account.account_key}#${res.resource_uid}#${outcome.checkId}`,
-                    2_000
-                  ),
-                  location: {
-                    provider: account.provider,
-                    account: account.account_key,
-                    resource: cutText(res.resource_uid, 300),
+          for (const res of storedResources) {
+            resourcesEvaluated += 1;
+            const logicalKind = resolveLogicalResourceKind(res.resource_kind, res.posture_attrs);
+            const outcomes = evaluateCloudResource(account.provider, {
+              ...res,
+              resource_kind: logicalKind,
+            });
+            for (const outcome of outcomes) {
+              let findingId: string | null = null;
+              if (outcome.status === 'fail') {
+                checksFailed += 1;
+                const filed = await fileFinding(
+                  tx,
+                  at,
+                  {
+                    source: 'cloud_posture',
+                    rule_id: outcome.ruleId,
+                    asset_key: assetKey,
+                    title: cutText(outcome.title, 500),
+                    severity: outcome.severity,
+                    anchor: cutText(
+                      `${account.account_key}#${res.resource_uid}#${outcome.checkId}`,
+                      2_000
+                    ),
+                    location: {
+                      provider: account.provider,
+                      account: account.account_key,
+                      resource: cutText(res.resource_uid, 300),
+                    },
+                    evidence: outcome.evidence,
+                    description: cutText(outcome.description, 10_000),
+                    remediation: cutText(outcome.remediation, 10_000),
                   },
-                  evidence: outcome.evidence,
-                  description: cutText(outcome.description, 10_000),
-                  remediation: cutText(outcome.remediation, 10_000),
-                },
-                true
-              );
-              findingId = filed.filed.id;
-              reportedFindings.add(findingId);
-              if (filed.filed.created) findingsCreated += 1;
-            } else if (outcome.status === 'pass') {
-              checksPassed += 1;
-            }
+                  true
+                );
+                findingId = filed.filed.id;
+                reportedFindings.add(findingId);
+                if (filed.filed.created) findingsCreated += 1;
+              } else if (outcome.status === 'pass') {
+                checksPassed += 1;
+              }
 
-            await tx`
+              await tx`
               insert into posture_checks
                 (cloud_account_id, cloud_resource_id, engine, check_id, title, severity, status,
                  finding_id, evidence, checked_at)
@@ -1087,43 +1119,78 @@ export function cloudCspmScan(config: CloudCspmConfig): JobHandler {
                 (${account.id}, ${res.id}, 'cspm', ${outcome.checkId},
                  ${cutText(outcome.title, 300)}, ${outcome.severity}, ${outcome.status},
                  ${findingId}, ${tx.json(outcome.evidence)}, ${at})`;
+            }
           }
-        }
 
-        const openFindings = await tx<{ id: string }[]>`
+          const openFindings = await tx<{ id: string }[]>`
           select f.id from findings f join assets a on a.id = f.asset_id
           where a.key = ${assetKey} and f.source = 'cloud_posture'
             and f.rule_id like 'cspm:%'
             and f.status in ('open', 'awaiting_promotion')`;
-        for (const row of openFindings) {
-          if (reportedFindings.has(row.id)) continue;
-          if (
-            await closeFinding(
-              tx,
-              row.id,
-              at,
-              'Closed as fixed by the scanner: cloud CSPM posture check now passes.'
-            )
-          ) {
-            findingsClosed += 1;
+          for (const row of openFindings) {
+            if (reportedFindings.has(row.id)) continue;
+            if (
+              await closeFinding(
+                tx,
+                row.id,
+                at,
+                'Closed as fixed by the scanner: cloud CSPM posture check now passes.'
+              )
+            ) {
+              findingsClosed += 1;
+            }
           }
-        }
 
-        await tx`
+          await tx`
           update cloud_accounts
           set last_scanned_at = ${at}, last_status = 'ok', updated_at = ${at}
           where id = ${account.id}`;
-      });
-      await ctx.heartbeat();
-    }
+        });
+        await ctx.heartbeat();
+      }
 
-    return {
-      accounts: accounts.length,
-      resources: resourcesEvaluated,
-      checks_passed: checksPassed,
-      checks_failed: checksFailed,
-      findings_created: findingsCreated,
-      findings_closed: findingsClosed,
-    };
+      await recordScanEngineRun(ctx.db, {
+        jobId: job.id,
+        jobKind: CLOUD_POSTURE_SCAN,
+        repoId: null,
+        repoName: targetLabel,
+        branch: null,
+        engine: 'cloud_posture',
+        outcome: 'ok',
+        findingsCount: checksFailed,
+        failureReason: null,
+        partialCoverage: false,
+        startedAt,
+        finishedAt: now(),
+      });
+
+      return {
+        accounts: accounts.length,
+        resources: resourcesEvaluated,
+        checks_passed: checksPassed,
+        checks_failed: checksFailed,
+        findings_created: findingsCreated,
+        findings_closed: findingsClosed,
+        partial_coverage: false,
+        failed_engines: [],
+        engine_outcomes: { cloud_posture: 'ok' },
+      };
+    } catch (error) {
+      await recordScanEngineRun(ctx.db, {
+        jobId: job.id,
+        jobKind: CLOUD_POSTURE_SCAN,
+        repoId: null,
+        repoName: targetLabel,
+        branch: null,
+        engine: 'cloud_posture',
+        outcome: 'failed',
+        findingsCount: 0,
+        failureReason: safeEngineErrorReason(error, 'cloud_posture_failed'),
+        partialCoverage: false,
+        startedAt,
+        finishedAt: now(),
+      }).catch(() => undefined);
+      throw error;
+    }
   };
 }

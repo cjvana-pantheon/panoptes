@@ -24,7 +24,8 @@
       "evidence_types": ["sbom", "findings", "desk_control"],
       "mappings": [
         { "rule_prefix": "eol:", "finding_source": null },
-        { "rule_prefix": "supply:", "finding_source": null }
+        { "rule_prefix": "supply:", "finding_source": null },
+        { "rule_prefix": "intent-drift-", "finding_source": null }
       ]
     },
     {
@@ -36,13 +37,14 @@
       "evidence_types": ["findings", "pqc_assets", "pqc_tls", "posture_checks"],
       "posture_engines": ["cspm"],
       "mappings": [
-        { "rule_prefix": "dspm:", "finding_source": "posture" },
-        { "rule_prefix": "ciem:public_storage_bucket", "finding_source": "posture" },
-        { "rule_prefix": "ciem:unbounded_public_share", "finding_source": "posture" },
-        { "rule_prefix": "cspm:aws:s3", "finding_source": "cloud_posture" },
-        { "rule_prefix": "cspm:gcp:gcs", "finding_source": "cloud_posture" },
-        { "rule_prefix": "cspm:azure:blob", "finding_source": "cloud_posture" },
-        { "rule_prefix": "pqc:", "finding_source": "pqc" }
+        { "rule_prefix": "dspm:", "finding_source": null },
+        { "rule_prefix": "ciem:public_storage_bucket", "finding_source": null },
+        { "rule_prefix": "ciem:unbounded_public_share", "finding_source": null },
+        { "rule_prefix": "cspm:aws:s3", "finding_source": null },
+        { "rule_prefix": "cspm:gcp:gcs", "finding_source": null },
+        { "rule_prefix": "cspm:azure:blob", "finding_source": null },
+        { "rule_prefix": "pqc:", "finding_source": null },
+        { "rule_prefix": "pqc_hndl:", "finding_source": null }
       ]
     },
     {
@@ -60,8 +62,10 @@
         { "rule_prefix": "surface:", "finding_source": null },
         { "rule_prefix": "crawl:", "finding_source": "posture" },
         { "rule_prefix": "trivy_config:", "finding_source": null },
-        { "rule_prefix": "host_cis:", "finding_source": "cloud_posture" },
-        { "rule_prefix": "kspm:", "finding_source": "cloud_posture" }
+        { "rule_prefix": "trivy:", "finding_source": null },
+        { "rule_prefix": "host_cis:", "finding_source": null },
+        { "rule_prefix": "host-cis:", "finding_source": null },
+        { "rule_prefix": "kspm:", "finding_source": null }
       ]
     },
     {
@@ -73,10 +77,11 @@
       "evidence_types": ["findings", "detections"],
       "detection_keys": ["member_changes", "membership_loss", "invitation_volume"],
       "mappings": [
-        { "rule_prefix": "ciem:", "finding_source": "posture" },
+        { "rule_prefix": "ciem:", "finding_source": null },
         { "rule_prefix": "gitleaks:", "finding_source": null },
         { "rule_prefix": "kingfisher:", "finding_source": null },
-        { "rule_prefix": "trivy_secret:", "finding_source": null }
+        { "rule_prefix": "trivy_secret:", "finding_source": null },
+        { "rule_prefix": "history:", "finding_source": null }
       ]
     },
     {
@@ -89,11 +94,16 @@
       "posture_engines": ["cspm", "kspm", "owasp_llm_mcp"],
       "detection_keys": ["role_then_export", "unfamiliar_region"],
       "mappings": [
-        { "rule_prefix": "cspm:aws:iam", "finding_source": "cloud_posture" },
-        { "rule_prefix": "cspm:gcp:iam", "finding_source": "cloud_posture" },
-        { "rule_prefix": "cspm:azure:rbac", "finding_source": "cloud_posture" },
-        { "rule_prefix": "kspm:rbac", "finding_source": "cloud_posture" },
-        { "rule_prefix": "mcp_guard:", "finding_source": "posture" }
+        { "rule_prefix": "cspm:aws:iam", "finding_source": null },
+        { "rule_prefix": "cspm:gcp:iam", "finding_source": null },
+        { "rule_prefix": "cspm:azure:rbac", "finding_source": null },
+        { "rule_prefix": "kspm:rbac", "finding_source": null },
+        { "rule_prefix": "kspm:wildcard_cluster_role", "finding_source": null },
+        { "rule_prefix": "kspm:cluster_admin_binding", "finding_source": null },
+        { "rule_prefix": "auth-parity:", "finding_source": null },
+        { "rule_prefix": "auth-parity-", "finding_source": null },
+        { "rule_prefix": "panoptes:auth-parity-", "finding_source": null },
+        { "rule_prefix": "mcp_guard:", "finding_source": null }
       ]
     },
     {
@@ -105,10 +115,19 @@
       "evidence_types": ["findings"],
       "mappings": [
         { "rule_prefix": "dependabot:", "finding_source": null },
+        { "rule_prefix": "github.dependabot", "finding_source": null },
         { "rule_prefix": "intel:", "finding_source": null },
         { "rule_prefix": "inventory:", "finding_source": "posture" },
         { "rule_prefix": "osv:", "finding_source": null },
-        { "rule_prefix": "trivy_vuln:", "finding_source": null }
+        { "rule_prefix": "trivy_vuln:", "finding_source": null },
+        { "rule_prefix": "trivy:", "finding_source": null },
+        { "rule_prefix": "CVE-", "finding_source": null },
+        { "rule_prefix": "GHSA-", "finding_source": null },
+        { "rule_prefix": "MAL-", "finding_source": null },
+        { "rule_prefix": "PYSEC-", "finding_source": null },
+        { "rule_prefix": "RUSTSEC-", "finding_source": null },
+        { "rule_prefix": "GO-", "finding_source": null },
+        { "rule_prefix": "OSV-", "finding_source": null }
       ]
     },
     {
@@ -133,7 +152,7 @@
       "mappings": [
         { "rule_prefix": "hosted_drift:missing_csp", "finding_source": "posture" },
         { "rule_prefix": "hosted_drift:header_drift", "finding_source": "posture" },
-        { "rule_prefix": "pqc_tls:", "finding_source": "pqc" }
+        { "rule_prefix": "pqc_tls:", "finding_source": null }
       ]
     },
     {
@@ -145,7 +164,9 @@
       "evidence_types": ["findings"],
       "mappings": [
         { "rule_prefix": "desktop_feeds:", "finding_source": null },
-        { "rule_prefix": "supply:", "finding_source": null }
+        { "rule_prefix": "supply:", "finding_source": null },
+        { "rule_prefix": "intent-drift-", "finding_source": null },
+        { "rule_prefix": "MAL-", "finding_source": null }
       ]
     },
     {
@@ -166,10 +187,14 @@
       "evidence_types": ["posture_checks", "findings"],
       "posture_engines": ["cspm", "kspm", "host_cis"],
       "mappings": [
-        { "rule_prefix": "cspm:aws:sg", "finding_source": "cloud_posture" },
-        { "rule_prefix": "cspm:gcp:firewall", "finding_source": "cloud_posture" },
-        { "rule_prefix": "cspm:azure:nsg", "finding_source": "cloud_posture" },
-        { "rule_prefix": "kspm:network_policy", "finding_source": "cloud_posture" }
+        { "rule_prefix": "cspm:aws:sg", "finding_source": null },
+        { "rule_prefix": "cspm:gcp:firewall", "finding_source": null },
+        { "rule_prefix": "cspm:azure:nsg", "finding_source": null },
+        { "rule_prefix": "kspm:network_policy", "finding_source": null },
+        { "rule_prefix": "kspm:missing_network_policy", "finding_source": null },
+        { "rule_prefix": "host_cis:firewall_enabled", "finding_source": null },
+        { "rule_prefix": "host_cis:exposed_ports", "finding_source": null },
+        { "rule_prefix": "host-cis:", "finding_source": null }
       ]
     },
     {
@@ -188,6 +213,7 @@
       ],
       "mappings": [
         { "rule_prefix": "nuclei_passive:", "finding_source": null },
+        { "rule_prefix": "nuclei:", "finding_source": null },
         { "rule_prefix": "detection:", "finding_source": "detection" }
       ]
     },
@@ -223,10 +249,17 @@
         { "rule_prefix": "opengrep:", "finding_source": null },
         { "rule_prefix": "deep_audit:", "finding_source": null },
         { "rule_prefix": "probe:", "finding_source": "posture" },
-        { "rule_prefix": "panoptes:", "finding_source": "scanner" },
+        { "rule_prefix": "panoptes:", "finding_source": null },
+        { "rule_prefix": "panoptes-", "finding_source": null },
+        { "rule_prefix": "auth-parity:", "finding_source": null },
+        { "rule_prefix": "auth-parity-", "finding_source": null },
+        { "rule_prefix": "agent:", "finding_source": null },
+        { "rule_prefix": "agent-", "finding_source": null },
+        { "rule_prefix": "mcp-", "finding_source": null },
+        { "rule_prefix": "ide-", "finding_source": null },
         { "rule_prefix": "zizmor:", "finding_source": null },
         { "rule_prefix": "actionlint:", "finding_source": null },
-        { "rule_prefix": "owasp_llm:", "finding_source": "posture" }
+        { "rule_prefix": "owasp_llm:", "finding_source": null }
       ]
     },
     {

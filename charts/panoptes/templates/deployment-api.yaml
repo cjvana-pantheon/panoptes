@@ -10,7 +10,9 @@ metadata:
     {{- toYaml . | nindent 4 }}
   {{- end }}
 spec:
+  {{- if not .Values.api.autoscaling.enabled }}
   replicas: {{ .Values.api.replicaCount }}
+  {{- end }}
   selector:
     matchLabels:
       {{- include "panoptes.componentSelectorLabels" (dict "root" . "component" "api") | nindent 6 }}
@@ -83,6 +85,10 @@ spec:
               value: {{ .Values.config.usageEnabled | quote }}
             - name: PANOPTES_LOCAL_AUTH_ENABLED
               value: {{ .Values.config.localAuthEnabled | quote }}
+            {{- if .Values.config.publicMcp.enabled }}
+            - name: PANOPTES_PUBLIC_MCP_ENABLED
+              value: "true"
+            {{- end }}
             {{- if .Values.config.allowedHosts }}
             - name: PANOPTES_ALLOWED_HOSTS
               value: {{ .Values.config.allowedHosts | quote }}
@@ -112,6 +118,10 @@ spec:
             - name: PANOPTES_OIDC_LABEL
               value: {{ .Values.config.oidc.label | quote }}
             {{- end }}
+            {{- if .Values.config.oidc.trustMode }}
+            - name: PANOPTES_OIDC_TRUST_MODE
+              value: {{ .Values.config.oidc.trustMode | quote }}
+            {{- end }}
             {{- if .Values.config.oidc.allowedDomains }}
             - name: PANOPTES_OIDC_ALLOWED_DOMAINS
               value: {{ .Values.config.oidc.allowedDomains | quote }}
@@ -119,6 +129,10 @@ spec:
             {{- if .Values.config.oidc.allowedEmails }}
             - name: PANOPTES_OIDC_ALLOWED_EMAILS
               value: {{ .Values.config.oidc.allowedEmails | quote }}
+            {{- end }}
+            {{- if .Values.config.oidc.allowedGroups }}
+            - name: PANOPTES_OIDC_ALLOWED_GROUPS
+              value: {{ .Values.config.oidc.allowedGroups | quote }}
             {{- end }}
             {{- if .Values.config.oidc.adminGroups }}
             - name: PANOPTES_OIDC_ADMIN_GROUPS

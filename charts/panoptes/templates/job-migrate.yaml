@@ -26,20 +26,20 @@ metadata:
   name: {{ include "panoptes.fullname" . }}-migrate-{{ .Release.Revision }}
   labels:
     {{- include "panoptes.componentLabels" (dict "root" . "component" "migrate") | nindent 4 }}
-  {{- if or $isHook .Values.commonAnnotations }}
+  {{- if or $isHook .Values.commonAnnotations .Values.migrate.annotations }}
   annotations:
+    {{- $jobAnnotations := dict }}
     {{- if $isHook }}
     {{- if .Values.postgresql.enabled }}
-    "helm.sh/hook": pre-upgrade
+    {{- $_ := set $jobAnnotations "helm.sh/hook" "pre-upgrade" }}
     {{- else }}
-    "helm.sh/hook": pre-install,pre-upgrade
+    {{- $_ := set $jobAnnotations "helm.sh/hook" "pre-install,pre-upgrade" }}
     {{- end }}
-    "helm.sh/hook-weight": {{ .Values.migrate.hookWeight | quote }}
-    "helm.sh/hook-delete-policy": {{ .Values.migrate.hookDeletePolicy }}
+    {{- $_ := set $jobAnnotations "helm.sh/hook-weight" (printf "%v" .Values.migrate.hookWeight) }}
+    {{- $_ := set $jobAnnotations "helm.sh/hook-delete-policy" .Values.migrate.hookDeletePolicy }}
     {{- end }}
-    {{- with .Values.commonAnnotations }}
-    {{- toYaml . | nindent 4 }}
-    {{- end }}
+    {{- $jobAnnotations = mergeOverwrite $jobAnnotations (deepCopy (.Values.commonAnnotations | default dict)) (deepCopy (.Values.migrate.annotations | default dict)) }}
+    {{- toYaml $jobAnnotations | nindent 4 }}
   {{- end }}
 spec:
   backoffLimit: {{ .Values.migrate.backoffLimit }}

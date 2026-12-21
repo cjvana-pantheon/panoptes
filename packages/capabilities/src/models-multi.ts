@@ -1,5 +1,5 @@
-// Standalone multi-LLM provider management capabilities across all 5 supported providers
-// (openrouter, anthropic, openai, gemini, ollama):
+// Standalone multi-LLM provider management capabilities across all 6 supported providers
+// (openrouter, anthropic, openai, gemini, ollama, llamacpp):
 //   models.providers_list, models.provider_select, models.provider_key_set,
 //   models.provider_key_clear, models.provider_test
 //
@@ -30,6 +30,7 @@ import {
 } from '@panoptes/core';
 import type { Sql, TransactionSql } from '@panoptes/db';
 import {
+  LLAMACPP_NO_AUTH_SENTINEL,
   MODEL_PROVIDER_METADATA,
   OLLAMA_NO_AUTH_SENTINEL,
   type CreateModelProviderOptions,
@@ -42,6 +43,7 @@ import {
   readProviderKeyFile,
   sealModelProviderSecret,
   servedModelMatchesRequested,
+  validateLlamaCppEndpointUrl,
   validateOllamaEndpointUrl,
 } from '@panoptes/models';
 import { z } from 'zod';
@@ -56,6 +58,29 @@ import {
 } from './models.js';
 
 type Db = Sql | TransactionSql;
+
+function isLocalEndpointProvider(provider: ModelProviderName): provider is 'ollama' | 'llamacpp' {
+  return provider === 'ollama' || provider === 'llamacpp';
+}
+
+function validateLocalProviderEndpoint(
+  provider: 'ollama' | 'llamacpp',
+  endpointUrl: string | null | undefined,
+  env: Environment
+): string | null {
+  if (provider === 'ollama') {
+    return validateOllamaEndpointUrl(endpointUrl ?? env.PANOPTES_OLLAMA_BASE_URL, {
+      allowPrivateHost: env.PANOPTES_OLLAMA_ALLOW_LAN === 'true',
+      allowRemoteHttps: env.PANOPTES_OLLAMA_ALLOW_REMOTE_HTTPS === 'true',
+    });
+  }
+  return validateLlamaCppEndpointUrl(endpointUrl ?? env.PANOPTES_LLAMACPP_BASE_URL, {
+    allowPrivateHost:
+      env.PANOPTES_LLAMACPP_ALLOW_PRIVATE_NETWORK === 'true' ||
+      env.PANOPTES_LLAMACPP_ALLOW_LAN === 'true',
+    allowRemoteHttps: env.PANOPTES_LLAMACPP_ALLOW_REMOTE_HTTPS === 'true',
+  });
+}
 
 async function assertActiveAdmin(db: TransactionSql, actor: Actor): Promise<string> {
   const actorId = actor.kind === 'account' ? actor.id : null;
@@ -90,32 +115,43 @@ export async function resolveModelProviderSecret(
   if (fromFile !== null) return fromFile;
 
   const masterKey = await readModelKeyEncryptionKey(options.encryptionKeyFilePath ?? env);
-  if (masterKey === null) return null;
-  try {
-    const [row] = await db`
-      select provider, key_version, iv, ciphertext, auth_tag, key_masked, key_fingerprint,
-             updated_at, updated_by, endpoint_url, zdr_enforced, default_model, metadata
-      from model_provider_secrets
-      where provider = ${provider}`;
-    if (!row) return null;
-    const parsed = modelProviderSecretFromRow(row);
+  if (masterKey !== null) {
     try {
-      return openModelProviderSecret(
-        provider,
-        {
-          keyVersion: parsed.key_version,
-          iv: Buffer.from(parsed.iv),
-          ciphertext: Buffer.from(parsed.ciphertext),
-          authTag: Buffer.from(parsed.auth_tag),
-        },
-        masterKey
-      );
-    } catch {
-      return null;
+      const [row] = await db`
+        select provider, key_version, iv, ciphertext, auth_tag, key_masked, key_fingerprint,
+               updated_at, updated_by, endpoint_url, zdr_enforced, default_model, metadata
+        from model_provider_secrets
+        where provider = ${provider}`;
+      if (row) {
+        const parsed = modelProviderSecretFromRow(row);
+        try {
+          return openModelProviderSecret(
+            provider,
+            {
+              keyVersion: parsed.key_version,
+              iv: Buffer.from(parsed.iv),
+              ciphertext: Buffer.from(parsed.ciphertext),
+              authTag: Buffer.from(parsed.auth_tag),
+            },
+            masterKey
+          );
+        } catch {
+          return null;
+        }
+      }
+    } finally {
+      masterKey.fill(0);
     }
-  } finally {
-    masterKey.fill(0);
   }
+  if (
+    provider === 'llamacpp' &&
+    options.keyFilePath === undefined &&
+    (env.PANOPTES_LLAMACPP_KEY_FILE === undefined || env.PANOPTES_LLAMACPP_KEY_FILE.trim() === '')
+  ) {
+    const rawEnvKey = env.PANOPTES_LLAMACPP_API_KEY?.trim();
+    if (rawEnvKey && isValidProviderKey('llamacpp', rawEnvKey)) return rawEnvKey;
+  }
+  return null;
 }
 
 /**
@@ -125,7 +161,10 @@ export async function resolveModelProviderSecret(
 export async function loadActiveModelProvider(
   db: Db,
   env: Environment = process.env,
-  options: Pick<CreateModelProviderOptions, 'fetch' | 'ollamaPolicy' | 'resolveHost'> = {}
+  options: Pick<
+    CreateModelProviderOptions,
+    'fetch' | 'ollamaPolicy' | 'llamaCppPolicy' | 'resolveHost'
+  > = {}
 ): Promise<{
   readonly name: ModelProviderName;
   readonly provider: ModelProvider;
@@ -150,6 +189,7 @@ export async function loadActiveModelProvider(
     env,
     ...(options.fetch ? { fetch: options.fetch } : {}),
     ...(options.ollamaPolicy ? { ollamaPolicy: options.ollamaPolicy } : {}),
+    ...(options.llamaCppPolicy ? { llamaCppPolicy: options.llamaCppPolicy } : {}),
     ...(options.resolveHost ? { resolveHost: options.resolveHost } : {}),
     ...(endpointUrl !== null ? { endpointUrl } : {}),
     ...(defaultModel !== null ? { defaultModel } : {}),
@@ -177,7 +217,7 @@ function refusalError(refusal: ModelRefusal): ModelCallError {
 }
 
 /**
- * Transactional spend-ledger execution wrapper supporting all 5 LLM providers and recording
+ * Transactional spend-ledger execution wrapper supporting all 6 LLM providers and recording
  * the exact `model_calls.provider` column under the same advisory spend lock, profile holds,
  * daily/monthly caps, and anomaly enforcement as `runModelCallTracked`.
  */
@@ -300,7 +340,8 @@ export async function runMultiModelCallTracked<T>(
         };
       };
 
-      const isFreeLocal = provider.name === 'ollama' && call.boundMicros === 0;
+      const isFreeLocal =
+        (provider.name === 'ollama' || provider.name === 'llamacpp') && call.boundMicros === 0;
       if (!isFreeLocal) {
         const providerOver =
           (locked.key_usage_month_micros !== null &&
@@ -402,7 +443,7 @@ export const modelsProvidersList = defineCapability({
   title: 'List configured LLM providers',
   description:
     'Returns the active LLM provider and safe masked credential metadata, ZDR posture, ' +
-    'endpoint configuration, and last health check for all five supported providers. ' +
+    'endpoint configuration, and last health check for all six supported providers. ' +
     'Plaintext API keys are never returned.',
   scope: 'read',
   write: false,
@@ -446,13 +487,9 @@ export const modelsProvidersList = defineCapability({
       const meta = MODEL_PROVIDER_METADATA[name];
       const stored = byProvider.get(name);
       const filePresent = fileMap.get(name) === true;
-      const endpointValid =
-        name === 'ollama'
-          ? validateOllamaEndpointUrl(stored?.endpoint_url ?? env.PANOPTES_OLLAMA_BASE_URL, {
-              allowPrivateHost: env.PANOPTES_OLLAMA_ALLOW_LAN === 'true',
-              allowRemoteHttps: env.PANOPTES_OLLAMA_ALLOW_REMOTE_HTTPS === 'true',
-            }) !== null
-          : false;
+      const endpointValid = isLocalEndpointProvider(name)
+        ? validateLocalProviderEndpoint(name, stored?.endpoint_url, env) !== null
+        : false;
       const keySource: ModelKeySource = filePresent
         ? 'secret_file'
         : stored !== undefined
@@ -461,7 +498,7 @@ export const modelsProvidersList = defineCapability({
       const keyPresent =
         filePresent ||
         stored !== undefined ||
-        (name === 'ollama' && endpointValid) ||
+        (isLocalEndpointProvider(name) && endpointValid) ||
         (name === settings.active_provider && settings.key_present);
       const rawStatus = statusMap[name];
       const statusObj =
@@ -502,8 +539,8 @@ export const modelsProviderSelect = defineCapability({
   title: 'Select active LLM provider',
   description:
     'Switches the installation active LLM provider among OpenRouter, Anthropic, OpenAI, ' +
-    'Google Gemini, and local Ollama using optimistic revision checking. Signed-in administrators ' +
-    'only; never exposed over MCP.',
+    'Google Gemini, local Ollama, and local llama.cpp using optimistic revision checking. ' +
+    'Signed-in administrators only; never exposed over MCP.',
   scope: 'admin',
   write: true,
   accountOnly: true,
@@ -529,13 +566,10 @@ export const modelsProviderSelect = defineCapability({
     const [stored] = await ctx.db<{ provider: string; endpoint_url: string | null }[]>`
       select provider, endpoint_url from model_provider_secrets where provider = ${input.provider}`;
     const filePresent = (await readProviderKeyFile(input.provider, env)) !== null;
-    const ollamaReady =
-      input.provider === 'ollama' &&
-      validateOllamaEndpointUrl(stored?.endpoint_url ?? env.PANOPTES_OLLAMA_BASE_URL, {
-        allowPrivateHost: env.PANOPTES_OLLAMA_ALLOW_LAN === 'true',
-        allowRemoteHttps: env.PANOPTES_OLLAMA_ALLOW_REMOTE_HTTPS === 'true',
-      }) !== null;
-    const keyPresent = filePresent || stored !== undefined || ollamaReady;
+    const localReady =
+      isLocalEndpointProvider(input.provider) &&
+      validateLocalProviderEndpoint(input.provider, stored?.endpoint_url, env) !== null;
+    const keyPresent = filePresent || stored !== undefined || localReady;
     const now = ctx.now();
 
     const [updated] = await ctx.db`
@@ -597,23 +631,25 @@ export const modelsProviderKeySet = defineCapability({
     const actorId = await assertActiveAdmin(ctx.db, ctx.actor);
     const env = ctx.env ?? process.env;
     const plaintext =
-      input.api_key ?? (input.provider === 'ollama' ? OLLAMA_NO_AUTH_SENTINEL : undefined);
+      input.api_key ??
+      (input.provider === 'ollama'
+        ? OLLAMA_NO_AUTH_SENTINEL
+        : input.provider === 'llamacpp'
+          ? LLAMACPP_NO_AUTH_SENTINEL
+          : undefined);
     if (plaintext === undefined || !isValidProviderKey(input.provider, plaintext)) {
       throw new PanoptesError('invalid_input', 'provider API key does not match expected format');
     }
 
     let endpointUrl: string | null = null;
     if (input.endpoint_url !== undefined && input.endpoint_url !== null) {
-      if (input.provider !== 'ollama') {
+      if (!isLocalEndpointProvider(input.provider)) {
         throw new PanoptesError(
           'invalid_input',
-          'custom endpoint URLs are only supported for local Ollama providers'
+          'custom endpoint URLs are only supported for local Ollama and llama.cpp providers'
         );
       }
-      const validated = validateOllamaEndpointUrl(input.endpoint_url, {
-        allowPrivateHost: env.PANOPTES_OLLAMA_ALLOW_LAN === 'true',
-        allowRemoteHttps: env.PANOPTES_OLLAMA_ALLOW_REMOTE_HTTPS === 'true',
-      });
+      const validated = validateLocalProviderEndpoint(input.provider, input.endpoint_url, env);
       if (validated === null) {
         throw new PanoptesError(
           'invalid_input',
@@ -787,19 +823,16 @@ export const modelsProviderTest = defineCapability({
     let check: 'ok' | 'key_missing' | 'invalid_setting' | 'decrypt_failed' = 'key_missing';
     const zdrEnforced = parsedStored?.zdr_enforced ?? true;
 
-    if (input.provider === 'ollama') {
+    if (isLocalEndpointProvider(input.provider)) {
       const endpointOk =
-        validateOllamaEndpointUrl(parsedStored?.endpoint_url ?? env.PANOPTES_OLLAMA_BASE_URL, {
-          allowPrivateHost: env.PANOPTES_OLLAMA_ALLOW_LAN === 'true',
-          allowRemoteHttps: env.PANOPTES_OLLAMA_ALLOW_REMOTE_HTTPS === 'true',
-        }) !== null;
+        validateLocalProviderEndpoint(input.provider, parsedStored?.endpoint_url, env) !== null;
       if (!endpointOk) {
         check = 'invalid_setting';
       } else if (fileKey !== null) {
         keySource = 'secret_file';
         check = 'ok';
       } else if (parsedStored !== null) {
-        const decrypted = await resolveModelProviderSecret(ctx.db, 'ollama', { env });
+        const decrypted = await resolveModelProviderSecret(ctx.db, input.provider, { env });
         keySource = 'ui_encrypted';
         check = decrypted !== null ? 'ok' : 'decrypt_failed';
       } else {

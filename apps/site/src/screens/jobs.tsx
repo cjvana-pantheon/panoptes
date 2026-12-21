@@ -1,10 +1,17 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { JobState } from '@panoptes/core';
-import { jobPageSchema } from '../api.js';
+import { jobPageSchema, pageOf } from '../api.js';
 import { JOB_STATES, label } from '../enums.js';
 import { formatAge, formatTime } from '../format.js';
 import { useLoad } from '../load.js';
 import { Button, ErrorNotice, Mark, Pager, ScreenHeader, Text, useApp } from '../ui.js';
+import {
+  ScanDegradedEngineList,
+  ScanJobStatusBadge,
+  type ScanJobView,
+  isScanJobDegraded,
+  scanJobSchema,
+} from './repositories.js';
 import './jobs.css';
 
 const names: Readonly<Record<string, string>> = {
@@ -14,6 +21,61 @@ const names: Readonly<Record<string, string>> = {
   'baselines.refresh': 'Refresh identity baselines',
 };
 const title = (kind: string) => names[kind] ?? 'Activity job';
+
+export function ScannerJobsSection({ items }: { items: readonly ScanJobView[] }): ReactNode {
+  if (items.length === 0) return null;
+  return (
+    <section aria-label="Scanner jobs" className="flex flex-col gap-3">
+      <h2 className="text-sm font-semibold">Scanner jobs</h2>
+      <ol
+        aria-label="Scanner jobs"
+        className="divide-y divide-line rounded-[var(--radius-control)] border border-line bg-surface ph-no-capture"
+      >
+        {items.map((job) => {
+          const degraded = isScanJobDegraded(job);
+          const target = `${job.repo ?? job.domain ?? 'All'}${job.branch ? '@' + job.branch : ''}`;
+          return (
+            <li
+              key={job.id}
+              className="grid min-w-0 items-start gap-x-4 gap-y-2 px-4 py-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]"
+            >
+              <div className="min-w-0">
+                <h3 className="font-mono text-sm font-semibold text-ink">{job.kind}</h3>
+                <p className="mt-0.5 font-mono text-xs text-muted">
+                  {target} &middot; Attempts {job.attempts}
+                </p>
+              </div>
+              <div className="text-xs text-muted">
+                <p>Queued {formatTime(job.created_at)}</p>
+                {job.finished_at ? (
+                  <p className="mt-0.5">Finished {formatTime(job.finished_at)}</p>
+                ) : null}
+              </div>
+              <div>
+                <ScanJobStatusBadge job={job} />
+              </div>
+              {degraded ? (
+                <div className="sm:col-span-3">
+                  <ScanDegradedEngineList
+                    failedEngines={job.failed_engines}
+                    partialEngines={Object.keys(job.engine_failure_reasons)}
+                    failureReasons={job.engine_failure_reasons}
+                    lastGoodEngineRuns={job.last_good_engine_runs}
+                  />
+                </div>
+              ) : null}
+              {job.error ? (
+                <p className="text-xs text-danger [overflow-wrap:anywhere] sm:col-span-3">
+                  <Text value={job.error} />
+                </p>
+              ) : null}
+            </li>
+          );
+        })}
+      </ol>
+    </section>
+  );
+}
 
 export function JobsScreen(): ReactNode {
   const { api, analytics } = useApp();
@@ -29,6 +91,14 @@ export function JobsScreen(): ReactNode {
     ...(cursor ? { cursor } : {}),
   };
   const page = useLoad(() => api.call('jobs.list', input, jobPageSchema), JSON.stringify(input));
+  const scanInput = {
+    limit: 25,
+    ...(selected ? { state: selected } : {}),
+  };
+  const scans = useLoad(
+    () => api.call('scans.list', scanInput, pageOf(scanJobSchema)),
+    JSON.stringify(scanInput)
+  );
   // Paging can remove or disable the focused control. A later response must
   // not steal focus if the operator moved to another control while waiting.
   useEffect(() => {
@@ -47,9 +117,12 @@ export function JobsScreen(): ReactNode {
         <Button
           ref={refresh}
           className="scroll-mt-20"
-          busy={page.loading}
+          busy={page.loading || scans.loading}
           busyLabel="Refreshing..."
-          onClick={page.reload}
+          onClick={() => {
+            page.reload();
+            scans.reload();
+          }}
         >
           Refresh
         </Button>
@@ -164,6 +237,9 @@ export function JobsScreen(): ReactNode {
           setStack([...stack, next]);
         }}
       />
+      {scans.data && scans.data.items.length > 0 ? (
+        <ScannerJobsSection items={scans.data.items} />
+      ) : null}
     </div>
   );
 }
