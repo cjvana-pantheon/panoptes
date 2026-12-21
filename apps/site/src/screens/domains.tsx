@@ -50,6 +50,16 @@ const hostSchema = z.object({
   watched: z.boolean(),
 });
 
+export const NON_CHECKABLE_DOMAIN_REASON =
+  'Reserved or local domain names cannot be scanned externally';
+
+/** Guards external scan/watch actions for legacy or reserved domain rows. */
+export function domainActionGuard(name: string): { allowed: boolean; title?: string } {
+  return isValidDomainName(name)
+    ? { allowed: true }
+    : { allowed: false, title: NON_CHECKABLE_DOMAIN_REASON };
+}
+
 function summarizeCheckState(raw: string): string {
   const parsed = safeJsonParse(raw);
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return 'Not checked yet';
@@ -159,6 +169,7 @@ export function DomainsScreen(): ReactNode {
   }
 
   function checkDomain(name: string): void {
+    if (!isValidDomainName(name)) return;
     action.run(async () => {
       await api.call(
         'scans.launch',
@@ -318,6 +329,7 @@ export function DomainsScreen(): ReactNode {
               />
               {domainItems.map((d) => {
                 const count = openFindingCount(d.open_findings);
+                const checkGuard = domainActionGuard(d.name);
                 return (
                   <tr key={d.id}>
                     <DataCell label="Domain" className={TD + ' font-mono text-xs font-medium'}>
@@ -335,7 +347,17 @@ export function DomainsScreen(): ReactNode {
                     {isAdmin ? (
                       <DataCell label="Actions" className={TD}>
                         <div className="flex flex-wrap gap-1.5">
-                          <Button busy={action.busy} onClick={() => checkDomain(d.name)}>
+                          <Button
+                            busy={action.busy}
+                            disabled={!checkGuard.allowed}
+                            {...(checkGuard.title ? { title: checkGuard.title } : {})}
+                            aria-label={
+                              checkGuard.allowed
+                                ? `Check ${d.name}`
+                                : `Check ${d.name} (${NON_CHECKABLE_DOMAIN_REASON})`
+                            }
+                            onClick={() => checkDomain(d.name)}
+                          >
                             <Play size={14} aria-hidden="true" />
                             Check
                           </Button>
@@ -397,75 +419,86 @@ export function DomainsScreen(): ReactNode {
                 empty={!hosts.loading && hostItems.length === 0}
                 emptyText="No hostnames discovered yet. Code and CT discovery record subdomains under watched domains here."
               />
-              {hostItems.map((h) => (
-                <tr key={h.name.text}>
-                  <DataCell label="Hostname" className={TD + ' font-mono text-xs font-medium'}>
-                    <Text value={h.name} />
-                  </DataCell>
-                  <DataCell label="Parent" className={TD + ' font-mono text-xs text-muted'}>
-                    {h.parent}
-                  </DataCell>
-                  <DataCell label="Resolution" className={TD}>
-                    {h.resolution ? (
-                      <StatusPill tone={h.resolution === 'resolves' ? 'go' : 'neutral'}>
-                        {label(h.resolution)}
-                      </StatusPill>
-                    ) : (
-                      <span className="text-xs text-muted">Pending</span>
-                    )}
-                  </DataCell>
-                  <DataCell label="State" className={TD}>
-                    {h.watched ? (
-                      <StatusPill tone="go" dot>
-                        Watched
-                      </StatusPill>
-                    ) : h.dismissed_at ? (
-                      <div className="flex flex-col gap-0.5">
-                        <StatusPill>Dismissed</StatusPill>
-                        {h.dismissed_reason ? (
-                          <span className="text-xs text-muted">
-                            <Text value={h.dismissed_reason} />
-                          </span>
-                        ) : null}
-                      </div>
-                    ) : (
-                      <StatusPill tone="warn">Unwatched</StatusPill>
-                    )}
-                  </DataCell>
-                  {isAdmin ? (
-                    <DataCell label="Actions" className={TD}>
-                      <div className="flex flex-wrap gap-1.5">
-                        {!h.watched ? (
-                          <Button
-                            busy={action.busy}
-                            onClick={() =>
-                              action.run(async () => {
-                                await api.call(
-                                  'domains.add',
-                                  { name: h.name.text },
-                                  z.object({ name: z.string() })
-                                );
-                                domains.reload();
-                                hosts.reload();
-                                return `Watching ${h.name.text}.`;
-                              })
-                            }
-                          >
-                            <Plus size={14} aria-hidden="true" />
-                            Watch
-                          </Button>
-                        ) : null}
-                        {!h.watched && !h.dismissed_at ? (
-                          <Button onClick={() => openDismissDialog(h.name.text)}>
-                            <XCircle size={14} aria-hidden="true" />
-                            Dismiss
-                          </Button>
-                        ) : null}
-                      </div>
+              {hostItems.map((h) => {
+                const watchGuard = domainActionGuard(h.name.text);
+                return (
+                  <tr key={h.name.text}>
+                    <DataCell label="Hostname" className={TD + ' font-mono text-xs font-medium'}>
+                      <Text value={h.name} />
                     </DataCell>
-                  ) : null}
-                </tr>
-              ))}
+                    <DataCell label="Parent" className={TD + ' font-mono text-xs text-muted'}>
+                      {h.parent}
+                    </DataCell>
+                    <DataCell label="Resolution" className={TD}>
+                      {h.resolution ? (
+                        <StatusPill tone={h.resolution === 'resolves' ? 'go' : 'neutral'}>
+                          {label(h.resolution)}
+                        </StatusPill>
+                      ) : (
+                        <span className="text-xs text-muted">Pending</span>
+                      )}
+                    </DataCell>
+                    <DataCell label="State" className={TD}>
+                      {h.watched ? (
+                        <StatusPill tone="go" dot>
+                          Watched
+                        </StatusPill>
+                      ) : h.dismissed_at ? (
+                        <div className="flex flex-col gap-0.5">
+                          <StatusPill>Dismissed</StatusPill>
+                          {h.dismissed_reason ? (
+                            <span className="text-xs text-muted">
+                              <Text value={h.dismissed_reason} />
+                            </span>
+                          ) : null}
+                        </div>
+                      ) : (
+                        <StatusPill tone="warn">Unwatched</StatusPill>
+                      )}
+                    </DataCell>
+                    {isAdmin ? (
+                      <DataCell label="Actions" className={TD}>
+                        <div className="flex flex-wrap gap-1.5">
+                          {!h.watched ? (
+                            <Button
+                              busy={action.busy}
+                              disabled={!watchGuard.allowed}
+                              {...(watchGuard.title ? { title: watchGuard.title } : {})}
+                              aria-label={
+                                watchGuard.allowed
+                                  ? `Watch ${h.name.text}`
+                                  : `Watch ${h.name.text} (${NON_CHECKABLE_DOMAIN_REASON})`
+                              }
+                              onClick={() => {
+                                if (!watchGuard.allowed) return;
+                                action.run(async () => {
+                                  await api.call(
+                                    'domains.add',
+                                    { name: h.name.text },
+                                    z.object({ name: z.string() })
+                                  );
+                                  domains.reload();
+                                  hosts.reload();
+                                  return `Watching ${h.name.text}.`;
+                                });
+                              }}
+                            >
+                              <Plus size={14} aria-hidden="true" />
+                              Watch
+                            </Button>
+                          ) : null}
+                          {!h.watched && !h.dismissed_at ? (
+                            <Button onClick={() => openDismissDialog(h.name.text)}>
+                              <XCircle size={14} aria-hidden="true" />
+                              Dismiss
+                            </Button>
+                          ) : null}
+                        </div>
+                      </DataCell>
+                    ) : null}
+                  </tr>
+                );
+              })}
             </tbody>
           </TableFrame>
         </section>

@@ -3,6 +3,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { Field, fieldHintId } from '../ui.js';
+import { NON_CHECKABLE_DOMAIN_REASON, domainActionGuard } from './domains.js';
 import {
   isAddressOrBlock,
   isIpv4Address,
@@ -55,9 +56,16 @@ describe('Shared form validation helpers', () => {
     );
     expect(normalizeDomainInput('API.ACME.ORG./status')).toBe('api.acme.org');
     expect(isValidDomainName('app.northwind.com')).toBe(true);
+    expect(isValidDomainName('api.acme.example.com')).toBe(true);
     expect(isValidDomainName('localhost')).toBe(false);
     expect(isValidDomainName('internal.local')).toBe(false);
     expect(isValidDomainName('demo.example')).toBe(false);
+    expect(isValidDomainName('api.acme.example')).toBe(false);
+    expect(domainActionGuard('api.acme.example.com')).toEqual({ allowed: true });
+    expect(domainActionGuard('api.acme.example')).toEqual({
+      allowed: false,
+      title: NON_CHECKABLE_DOMAIN_REASON,
+    });
 
     expect(isValidPublicHttpsUrl('https://status.northwind.com/health')).toBe(true);
     expect(isValidPublicHttpsUrl('https://acme.atlassian.net', true)).toBe(true);
