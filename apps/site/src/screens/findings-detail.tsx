@@ -29,6 +29,7 @@ import {
   remediationBriefGetSchema,
   remediationBriefRunSchema,
 } from './remediation-brief-api.js';
+import { ExceptionDriftBadge, FindingPrecedentsCard } from './triage-memory-card.js';
 import { FindingVexCard } from './vex-panel.js';
 import { navigate } from '../navigation.js';
 import { Button, Dialog, Field, INPUT, Link, Mark, Text, useApp } from '../ui.js';
@@ -585,6 +586,7 @@ export function FindingDetail({ id }: { id: string }): ReactNode {
               />
             ) : null}
             <RemediationBriefCard key={item.id} item={item} />
+            <FindingPrecedentsCard key={`precedents-${item.id}`} findingId={item.id} />
             <FindingVexCard key={`vex-${item.id}`} findingId={item.id} />
             <Comments item={item} saved={info.reload} />
           </div>
@@ -1045,6 +1047,9 @@ function Decide({ item, saved }: { item: Item; saved: () => void }): ReactNode {
                 <Text value={activeException.compensating_controls} />
               </p>
             </div>
+          ) : null}
+          {item.status === 'accepted_risk' ? (
+            <ExceptionDriftBadge key={`drift-${item.id}`} findingId={item.id} />
           ) : null}
           <div className={bar}>
             {activeException?.can_revoke ? (

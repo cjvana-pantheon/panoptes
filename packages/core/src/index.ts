@@ -40,6 +40,7 @@ export * from './reachability.js';
 export * from './remediation-brief.js';
 export * from './remediation-recipes.js';
 export * from './sarif-export.js';
+export * from './triage-memory.js';
 export * from './triage-score.js';
 export * from './untrusted.js';
 export * from './vex-import.js';

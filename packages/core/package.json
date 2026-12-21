@@ -29,6 +29,7 @@
     "./search": "./src/search.ts",
     "./parity-v2": "./src/parity-v2.ts",
     "./reachability": "./src/reachability.ts",
+    "./triage-memory": "./src/triage-memory.ts",
     "./vex-import": "./src/vex-import.ts"
   },
   "scripts": {

@@ -109,7 +109,7 @@
     },
     {
       "name": "findings",
-      "description": "Findings capability operations (12 REST operations, 9 exposed over MCP)."
+      "description": "Findings capability operations (13 REST operations, 10 exposed over MCP)."
     },
     {
       "name": "governance",
@@ -310,7 +310,7 @@
     },
     {
       "name": "workflow",
-      "description": "Workflow capability operations (15 REST operations, 12 exposed over MCP)."
+      "description": "Workflow capability operations (16 REST operations, 13 exposed over MCP)."
     },
     {
       "name": "workspaces",
@@ -16665,6 +16665,219 @@
           "mcp": true,
           "mcp_name": "findings_groups",
           "name": "findings.groups",
+          "roles": ["admin", "member"],
+          "scope": "read",
+          "service_token_allowed": true,
+          "write": false
+        }
+      }
+    },
+    "/api/v1/capabilities/findings.precedents": {
+      "post": {
+        "description": "Deterministically matches a finding against up to 500 recent historical human-decided findings (false_positive, accepted_risk, fixed) sharing its rule family or repository/asset using weighted similarity scoring (0 to 100) across rule ID, repository/asset, normalized file path/directory/module, and title/snippet tokens. Emits advisory-only suggestions (suppression-rule promotion when >= 3 high-similarity false positives exist in the same repo/rule, likely regression when the top match was previously fixed, or prior risk acceptance) and never auto-closes or auto-suppresses findings. Returned title, repo, path, and rationale fields are untrusted.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"findings_precedents\".",
+        "operationId": "findings.precedents",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "finding_id": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                    "type": "string"
+                  },
+                  "limit": { "default": 5, "maximum": 10, "minimum": 1, "type": "integer" }
+                },
+                "required": ["finding_id"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "result": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "advisory_note": { "type": "string" },
+                        "finding_id": {
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                          "type": "string"
+                        },
+                        "precedents": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "decided_at": {
+                                "anyOf": [
+                                  { "format": "date-time", "type": "string" },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "finding_id": {
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                "type": "string"
+                              },
+                              "matched_signals": {
+                                "items": {
+                                  "enum": [
+                                    "exact_rule_id",
+                                    "same_rule_family",
+                                    "same_repo",
+                                    "same_asset",
+                                    "same_path",
+                                    "same_directory",
+                                    "same_path_pattern",
+                                    "same_top_level_module",
+                                    "token_overlap"
+                                  ],
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              },
+                              "path": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": { "type": "string" },
+                                      "untrusted": { "const": true, "type": "boolean" }
+                                    },
+                                    "readOnly": true,
+                                    "required": ["untrusted", "text"],
+                                    "type": "object"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "rationale": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": { "type": "string" },
+                                      "untrusted": { "const": true, "type": "boolean" }
+                                    },
+                                    "readOnly": true,
+                                    "required": ["untrusted", "text"],
+                                    "type": "object"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "repo": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": { "type": "string" },
+                                      "untrusted": { "const": true, "type": "boolean" }
+                                    },
+                                    "readOnly": true,
+                                    "required": ["untrusted", "text"],
+                                    "type": "object"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "severity": {
+                                "enum": ["info", "low", "medium", "high", "critical"],
+                                "type": "string"
+                              },
+                              "similarity_score": {
+                                "maximum": 100,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "status": {
+                                "enum": ["false_positive", "accepted_risk", "fixed"],
+                                "type": "string"
+                              },
+                              "title": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "text": { "type": "string" },
+                                  "untrusted": { "const": true, "type": "boolean" }
+                                },
+                                "readOnly": true,
+                                "required": ["untrusted", "text"],
+                                "type": "object"
+                              }
+                            },
+                            "required": [
+                              "finding_id",
+                              "title",
+                              "status",
+                              "severity",
+                              "repo",
+                              "path",
+                              "similarity_score",
+                              "matched_signals",
+                              "rationale",
+                              "decided_at"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "suggestion": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "kind": {
+                                  "enum": [
+                                    "promote_suppression_rule",
+                                    "likely_real_regression",
+                                    "prior_risk_acceptance"
+                                  ],
+                                  "type": "string"
+                                },
+                                "message": { "type": "string" }
+                              },
+                              "required": ["kind", "message"],
+                              "type": "object"
+                            },
+                            { "type": "null" }
+                          ]
+                        }
+                      },
+                      "required": ["finding_id", "precedents", "suggestion", "advisory_note"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["result"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful capability execution wrapped in a result envelope."
+          },
+          "400": { "$ref": "#/components/responses/InvalidInput" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        },
+        "security": [{ "BearerAuth": [] }, { "SessionCookie": [] }],
+        "summary": "Match triage precedents",
+        "tags": ["findings"],
+        "x-panoptes-capability": {
+          "account_only": false,
+          "mcp": true,
+          "mcp_name": "findings_precedents",
+          "name": "findings.precedents",
           "roles": ["admin", "member"],
           "scope": "read",
           "service_token_allowed": true,
@@ -57584,6 +57797,181 @@
         }
       }
     },
+    "/api/v1/capabilities/workflow.exceptions_drift": {
+      "post": {
+        "description": "Evaluates active approved formal risk exceptions (workflow_exceptions where state is approved) against post-approval findings and severity changes observed after decided_at on the same asset or repository. Extracts referenced paths, filenames, headers, middleware/config identifiers, and control keywords from compensating_controls and reports high, medium, or none drift with recommendations. Finding titles, repositories, compensating controls, and drift signal strings are returned as untrusted text.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"workflow_exceptions_drift\".",
+        "operationId": "workflow.exceptions_drift",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "finding_id": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                    "type": "string"
+                  },
+                  "limit": { "default": 50, "maximum": 100, "minimum": 1, "type": "integer" },
+                  "repo": { "type": "string" }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "result": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "checked_count": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "drifted_count": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "items": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "compensating_controls": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": { "type": "string" },
+                                      "untrusted": { "const": true, "type": "boolean" }
+                                    },
+                                    "readOnly": true,
+                                    "required": ["untrusted", "text"],
+                                    "type": "object"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "drift_severity": {
+                                "enum": ["none", "medium", "high"],
+                                "type": "string"
+                              },
+                              "drift_signals": {
+                                "items": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "text": { "type": "string" },
+                                    "untrusted": { "const": true, "type": "boolean" }
+                                  },
+                                  "readOnly": true,
+                                  "required": ["untrusted", "text"],
+                                  "type": "object"
+                                },
+                                "type": "array"
+                              },
+                              "drifted": { "type": "boolean" },
+                              "exception_id": {
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                "type": "string"
+                              },
+                              "expires_at": {
+                                "anyOf": [
+                                  { "format": "date-time", "type": "string" },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "finding_id": {
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                "type": "string"
+                              },
+                              "recommendation": { "type": "string" },
+                              "repo": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": { "type": "string" },
+                                      "untrusted": { "const": true, "type": "boolean" }
+                                    },
+                                    "readOnly": true,
+                                    "required": ["untrusted", "text"],
+                                    "type": "object"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "title": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "text": { "type": "string" },
+                                  "untrusted": { "const": true, "type": "boolean" }
+                                },
+                                "readOnly": true,
+                                "required": ["untrusted", "text"],
+                                "type": "object"
+                              }
+                            },
+                            "required": [
+                              "exception_id",
+                              "finding_id",
+                              "title",
+                              "repo",
+                              "expires_at",
+                              "compensating_controls",
+                              "drifted",
+                              "drift_severity",
+                              "drift_signals",
+                              "recommendation"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "required": ["checked_count", "drifted_count", "items"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["result"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful capability execution wrapped in a result envelope."
+          },
+          "400": { "$ref": "#/components/responses/InvalidInput" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        },
+        "security": [{ "BearerAuth": [] }, { "SessionCookie": [] }],
+        "summary": "Detect compensating-control drift",
+        "tags": ["workflow"],
+        "x-panoptes-capability": {
+          "account_only": false,
+          "mcp": true,
+          "mcp_name": "workflow_exceptions_drift",
+          "name": "workflow.exceptions_drift",
+          "roles": ["admin", "member"],
+          "scope": "read",
+          "service_token_allowed": true,
+          "write": false
+        }
+      }
+    },
     "/api/v1/capabilities/workflow.exceptions_list": {
       "post": {
         "description": "Lists your risk exception requests, or the full team risk exception register for administrators, with summary counts, compensating controls, risk ownership, revocation metadata, renewal lineage, days_remaining, and expiring_soon (<= 7 days) indicators. Optional expiring_within_days filters active approved exceptions due to expire within the window. Request, compensating control, and decision text is untrusted.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"workflow_exceptions_list\".",
@@ -60884,7 +61272,7 @@
           "methods": ["initialize", "tools/list", "tools/call"],
           "protocol_version": "2025-11-25",
           "stateless": true,
-          "tool_count": 174,
+          "tool_count": 176,
           "transport": "streamable-http"
         }
       }

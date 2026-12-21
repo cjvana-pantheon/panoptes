@@ -12074,6 +12074,176 @@
       }
     },
     {
+      "name": "findings.precedents",
+      "title": "Match triage precedents",
+      "description": "Deterministically matches a finding against up to 500 recent historical human-decided findings (false_positive, accepted_risk, fixed) sharing its rule family or repository/asset using weighted similarity scoring (0 to 100) across rule ID, repository/asset, normalized file path/directory/module, and title/snippet tokens. Emits advisory-only suggestions (suppression-rule promotion when >= 3 high-similarity false positives exist in the same repo/rule, likely regression when the top match was previously fixed, or prior risk acceptance) and never auto-closes or auto-suppresses findings. Returned title, repo, path, and rationale fields are untrusted.",
+      "scope": "read",
+      "write": false,
+      "account_only": false,
+      "roles": ["admin", "member"],
+      "mcp": true,
+      "mcp_name": "findings_precedents",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "finding_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+          },
+          "limit": { "default": 5, "type": "integer", "minimum": 1, "maximum": 10 }
+        },
+        "required": ["finding_id"],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "finding_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+          },
+          "precedents": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "finding_id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                },
+                "title": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                },
+                "status": {
+                  "type": "string",
+                  "enum": ["false_positive", "accepted_risk", "fixed"]
+                },
+                "severity": {
+                  "type": "string",
+                  "enum": ["info", "low", "medium", "high", "critical"]
+                },
+                "repo": {
+                  "anyOf": [
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "untrusted": { "type": "boolean", "const": true },
+                        "text": { "type": "string" }
+                      },
+                      "required": ["untrusted", "text"],
+                      "additionalProperties": false
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "path": {
+                  "anyOf": [
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "untrusted": { "type": "boolean", "const": true },
+                        "text": { "type": "string" }
+                      },
+                      "required": ["untrusted", "text"],
+                      "additionalProperties": false
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "similarity_score": { "type": "integer", "minimum": 0, "maximum": 100 },
+                "matched_signals": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "exact_rule_id",
+                      "same_rule_family",
+                      "same_repo",
+                      "same_asset",
+                      "same_path",
+                      "same_directory",
+                      "same_path_pattern",
+                      "same_top_level_module",
+                      "token_overlap"
+                    ]
+                  }
+                },
+                "rationale": {
+                  "anyOf": [
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "untrusted": { "type": "boolean", "const": true },
+                        "text": { "type": "string" }
+                      },
+                      "required": ["untrusted", "text"],
+                      "additionalProperties": false
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "decided_at": {
+                  "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+                }
+              },
+              "required": [
+                "finding_id",
+                "title",
+                "status",
+                "severity",
+                "repo",
+                "path",
+                "similarity_score",
+                "matched_signals",
+                "rationale",
+                "decided_at"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "suggestion": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "promote_suppression_rule",
+                      "likely_real_regression",
+                      "prior_risk_acceptance"
+                    ]
+                  },
+                  "message": { "type": "string" }
+                },
+                "required": ["kind", "message"],
+                "additionalProperties": false
+              },
+              { "type": "null" }
+            ]
+          },
+          "advisory_note": { "type": "string" }
+        },
+        "required": ["finding_id", "precedents", "suggestion", "advisory_note"],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "findings.recheck",
       "title": "Recheck one finding",
       "description": "Queues a scoped verification scan for the finding relevant engine across the requested branch or all watched branches of its watched repository (or watched domain). Returns manual_only_reason with zero queued jobs for manual-review-only findings such as git history, deep analysis, or imported CI reports. Requires an active administrator session.",
@@ -43021,6 +43191,131 @@
           "exception_review_recorded",
           "review_evidence"
         ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "workflow.exceptions_drift",
+      "title": "Detect compensating-control drift",
+      "description": "Evaluates active approved formal risk exceptions (workflow_exceptions where state is approved) against post-approval findings and severity changes observed after decided_at on the same asset or repository. Extracts referenced paths, filenames, headers, middleware/config identifiers, and control keywords from compensating_controls and reports high, medium, or none drift with recommendations. Finding titles, repositories, compensating controls, and drift signal strings are returned as untrusted text.",
+      "scope": "read",
+      "write": false,
+      "account_only": false,
+      "roles": ["admin", "member"],
+      "mcp": true,
+      "mcp_name": "workflow_exceptions_drift",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "finding_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+          },
+          "repo": { "type": "string" },
+          "limit": { "default": 50, "type": "integer", "minimum": 1, "maximum": 100 }
+        },
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "checked_count": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "drifted_count": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "exception_id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                },
+                "finding_id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                },
+                "title": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                },
+                "repo": {
+                  "anyOf": [
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "untrusted": { "type": "boolean", "const": true },
+                        "text": { "type": "string" }
+                      },
+                      "required": ["untrusted", "text"],
+                      "additionalProperties": false
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "expires_at": {
+                  "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+                },
+                "compensating_controls": {
+                  "anyOf": [
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "untrusted": { "type": "boolean", "const": true },
+                        "text": { "type": "string" }
+                      },
+                      "required": ["untrusted", "text"],
+                      "additionalProperties": false
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "drifted": { "type": "boolean" },
+                "drift_severity": { "type": "string", "enum": ["none", "medium", "high"] },
+                "drift_signals": {
+                  "type": "array",
+                  "items": {
+                    "readOnly": true,
+                    "type": "object",
+                    "properties": {
+                      "untrusted": { "type": "boolean", "const": true },
+                      "text": { "type": "string" }
+                    },
+                    "required": ["untrusted", "text"],
+                    "additionalProperties": false
+                  }
+                },
+                "recommendation": { "type": "string" }
+              },
+              "required": [
+                "exception_id",
+                "finding_id",
+                "title",
+                "repo",
+                "expires_at",
+                "compensating_controls",
+                "drifted",
+                "drift_severity",
+                "drift_signals",
+                "recommendation"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["checked_count", "drifted_count", "items"],
         "additionalProperties": false
       }
     },

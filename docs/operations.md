@@ -1,6 +1,6 @@
 # Operation reference
 
-Find the scope and tool name for each of the 272 operations in this checkout. Check `GET /api/v1/capabilities` or MCP `tools/list` to see which ones your account or token can discover.
+Find the scope and tool name for each of the 274 operations in this checkout. Check `GET /api/v1/capabilities` or MCP `tools/list` to see which ones your account or token can discover.
 
 See [API access and permissions](api.md) for authentication and requests, [the agent guide](agents.md) for tool use and [the JSON reference](operations.json) for descriptions and schemas.
 
@@ -200,6 +200,7 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 | `findings.get`                   | Read one finding                             | `read`   | No     | No           | `findings_get`                   |
 | `findings.group_action`          | Change one filtered group                    | `triage` | Yes    | No           | `findings_group_action`          |
 | `findings.groups`                | Group active report items                    | `read`   | No     | No           | `findings_groups`                |
+| `findings.precedents`            | Match triage precedents                      | `read`   | No     | No           | `findings_precedents`            |
 | `findings.recheck`               | Recheck one finding                          | `admin`  | Yes    | Yes          | None                             |
 | `findings.remediation_brief`     | Draft or read cached remediation brief       | `run`    | Yes    | No           | None                             |
 | `findings.remediation_brief_get` | Read cached remediation brief                | `read`   | No     | No           | `findings_remediation_brief_get` |
@@ -628,6 +629,7 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 | `workflow.due_set`            | Update the deadline policy          | `admin`  | Yes    | No           | `workflow_due_set`            |
 | `workflow.exceptions_accept`  | Accept risk with a formal exception | `admin`  | Yes    | Yes          | None                          |
 | `workflow.exceptions_decide`  | Decide a timed request              | `admin`  | Yes    | Yes          | None                          |
+| `workflow.exceptions_drift`   | Detect compensating-control drift   | `read`   | No     | No           | `workflow_exceptions_drift`   |
 | `workflow.exceptions_list`    | Review risk exception register      | `read`   | No     | No           | `workflow_exceptions_list`    |
 | `workflow.exceptions_renew`   | Renew a risk exception              | `triage` | Yes    | No           | `workflow_exceptions_renew`   |
 | `workflow.exceptions_request` | Request a timed risk exception      | `triage` | Yes    | No           | `workflow_exceptions_request` |
