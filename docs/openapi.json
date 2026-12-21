@@ -109,7 +109,7 @@
     },
     {
       "name": "findings",
-      "description": "Findings capability operations (10 REST operations, 9 exposed over MCP)."
+      "description": "Findings capability operations (11 REST operations, 9 exposed over MCP)."
     },
     {
       "name": "governance",
@@ -2290,6 +2290,16 @@
                                 "type": "string"
                               },
                               "asset_key": { "type": "string" },
+                              "closure_evidence": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": {},
+                                    "propertyNames": { "type": "string" },
+                                    "type": "object"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
                               "description": {
                                 "anyOf": [
                                   {
@@ -2331,6 +2341,8 @@
                               },
                               "fingerprint": { "type": "string" },
                               "first_seen_at": { "format": "date-time", "type": "string" },
+                              "fresh_review_reason": { "type": ["string", "null"] },
+                              "fresh_review_required": { "type": "boolean" },
                               "id": {
                                 "format": "uuid",
                                 "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
@@ -2374,6 +2386,12 @@
                                     "required": ["untrusted", "text"],
                                     "type": "object"
                                   },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "reopened_at": {
+                                "anyOf": [
+                                  { "format": "date-time", "type": "string" },
                                   { "type": "null" }
                                 ]
                               },
@@ -2450,6 +2468,12 @@
                                 "readOnly": true,
                                 "required": ["untrusted", "text"],
                                 "type": "object"
+                              },
+                              "verified_absent_at": {
+                                "anyOf": [
+                                  { "format": "date-time", "type": "string" },
+                                  { "type": "null" }
+                                ]
                               }
                             },
                             "required": [
@@ -2472,6 +2496,11 @@
                               "first_seen_at",
                               "last_seen_at",
                               "resolved_at",
+                              "reopened_at",
+                              "fresh_review_required",
+                              "fresh_review_reason",
+                              "verified_absent_at",
+                              "closure_evidence",
                               "asset_key"
                             ],
                             "type": "object"
@@ -13133,7 +13162,7 @@
     },
     "/api/v1/capabilities/findings.get": {
       "post": {
-        "description": "Reads a stored finding, asset, deployment correlation status, active deadline and the latest 100 comments. Imported fields, labels and notes are untrusted.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"findings_get\".",
+        "description": "Reads a stored finding, asset, deployment correlation status, full remediation verification metadata (watched vs seen branches, per-engine health, coverage failures with recovery hints, repository vs deployed state, closure evidence, SLA reopen policy, false-positive drift alert, and shared remediation paths), active deadline and the latest 100 comments. Imported fields, labels and notes are untrusted.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"findings_get\".",
         "operationId": "findings.get",
         "requestBody": {
           "content": {
@@ -13215,6 +13244,16 @@
                           "format": "uuid",
                           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
                           "type": "string"
+                        },
+                        "closure_evidence": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": {},
+                              "propertyNames": { "type": "string" },
+                              "type": "object"
+                            },
+                            { "type": "null" }
+                          ]
                         },
                         "comments": {
                           "items": {
@@ -13324,6 +13363,8 @@
                         },
                         "fingerprint": { "type": "string" },
                         "first_seen_at": { "format": "date-time", "type": "string" },
+                        "fresh_review_reason": { "type": ["string", "null"] },
+                        "fresh_review_required": { "type": "boolean" },
                         "id": {
                           "format": "uuid",
                           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
@@ -13384,6 +13425,9 @@
                             },
                             { "type": "null" }
                           ]
+                        },
+                        "reopened_at": {
+                          "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }]
                         },
                         "request_state": {
                           "anyOf": [
@@ -13461,6 +13505,302 @@
                           "readOnly": true,
                           "required": ["untrusted", "text"],
                           "type": "object"
+                        },
+                        "verification": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "closure_evidence": {
+                              "anyOf": [
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "branches_verified": {
+                                      "items": { "type": "string" },
+                                      "type": "array"
+                                    },
+                                    "commits": {
+                                      "additionalProperties": { "type": "string" },
+                                      "propertyNames": { "type": "string" },
+                                      "type": "object"
+                                    },
+                                    "engine": { "type": "string" },
+                                    "job_id": {
+                                      "anyOf": [
+                                        {
+                                          "format": "uuid",
+                                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                          "type": "string"
+                                        },
+                                        { "type": "null" }
+                                      ]
+                                    },
+                                    "mode": {
+                                      "enum": ["auto_all_watched_branches", "manual_review_only"],
+                                      "type": "string"
+                                    },
+                                    "verified_at": { "type": "string" }
+                                  },
+                                  "required": [
+                                    "engine",
+                                    "branches_verified",
+                                    "commits",
+                                    "job_id",
+                                    "verified_at",
+                                    "mode"
+                                  ],
+                                  "type": "object"
+                                },
+                                { "type": "null" }
+                              ]
+                            },
+                            "closure_mode": {
+                              "enum": ["auto_all_watched_branches", "manual_review_only"],
+                              "type": "string"
+                            },
+                            "closure_mode_reason": { "type": "string" },
+                            "deployed_state": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "deployed_revision": { "type": ["string", "null"] },
+                                "deployment_status": {
+                                  "enum": [
+                                    "live_in_prod",
+                                    "staging_only",
+                                    "ahead_of_prod",
+                                    "unknown"
+                                  ],
+                                  "type": "string"
+                                },
+                                "matches_observed_commit": { "type": ["boolean", "null"] },
+                                "note": { "type": "string" },
+                                "production_revision": { "type": ["string", "null"] },
+                                "staging_revision": { "type": ["string", "null"] }
+                              },
+                              "required": [
+                                "deployment_status",
+                                "deployed_revision",
+                                "production_revision",
+                                "staging_revision",
+                                "matches_observed_commit",
+                                "note"
+                              ],
+                              "type": "object"
+                            },
+                            "failed_or_skipped_coverage": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "branch": { "type": ["string", "null"] },
+                                  "engine": { "type": "string" },
+                                  "finished_at": {
+                                    "anyOf": [
+                                      { "format": "date-time", "type": "string" },
+                                      { "type": "null" }
+                                    ]
+                                  },
+                                  "job_id": {
+                                    "anyOf": [
+                                      {
+                                        "format": "uuid",
+                                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                        "type": "string"
+                                      },
+                                      { "type": "null" }
+                                    ]
+                                  },
+                                  "outcome": {
+                                    "enum": ["failed", "partial", "not_run", "never_run"],
+                                    "type": "string"
+                                  },
+                                  "reason": { "type": "string" },
+                                  "recovery_hint": { "type": "string" }
+                                },
+                                "required": [
+                                  "engine",
+                                  "branch",
+                                  "outcome",
+                                  "finished_at",
+                                  "job_id",
+                                  "reason",
+                                  "recovery_hint"
+                                ],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "fresh_review_reason": { "type": ["string", "null"] },
+                            "fresh_review_required": { "type": "boolean" },
+                            "last_observed_commit": { "type": ["string", "null"] },
+                            "last_successful_engine_run": {
+                              "anyOf": [
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "branch": { "type": ["string", "null"] },
+                                    "finished_at": { "format": "date-time", "type": "string" },
+                                    "job_id": {
+                                      "anyOf": [
+                                        {
+                                          "format": "uuid",
+                                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                          "type": "string"
+                                        },
+                                        { "type": "null" }
+                                      ]
+                                    },
+                                    "outcome": {
+                                      "enum": ["ok", "partial", "failed", "not_run"],
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": ["finished_at", "outcome", "job_id", "branch"],
+                                  "type": "object"
+                                },
+                                { "type": "null" }
+                              ]
+                            },
+                            "next_scheduled_check": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "cadence": {
+                                  "enum": [
+                                    "hourly",
+                                    "daily",
+                                    "change_triggered",
+                                    "queued",
+                                    "manual",
+                                    "unwatched"
+                                  ],
+                                  "type": "string"
+                                },
+                                "estimated_at": {
+                                  "anyOf": [
+                                    { "format": "date-time", "type": "string" },
+                                    { "type": "null" }
+                                  ]
+                                },
+                                "note": { "type": "string" }
+                              },
+                              "required": ["estimated_at", "cadence", "note"],
+                              "type": "object"
+                            },
+                            "relevant_engine": { "type": "string" },
+                            "reopened_at": {
+                              "anyOf": [
+                                { "format": "date-time", "type": "string" },
+                                { "type": "null" }
+                              ]
+                            },
+                            "repository_state": {
+                              "enum": [
+                                "open_on_production",
+                                "awaiting_promotion",
+                                "clean_all_watched",
+                                "stale_or_partial_coverage",
+                                "unwatched"
+                              ],
+                              "type": "string"
+                            },
+                            "seen_branches": { "items": { "type": "string" }, "type": "array" },
+                            "shared_remediation": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "active_count": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "group_key": { "type": "string" },
+                                "label": { "type": "string" },
+                                "matching_count": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "paths": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "finding_id": {
+                                        "format": "uuid",
+                                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                        "type": "string"
+                                      },
+                                      "path": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "severity": {
+                                        "enum": ["info", "low", "medium", "high", "critical"],
+                                        "type": "string"
+                                      },
+                                      "status": {
+                                        "enum": [
+                                          "open",
+                                          "triaged",
+                                          "accepted_risk",
+                                          "false_positive",
+                                          "awaiting_promotion",
+                                          "fixed",
+                                          "retired"
+                                        ],
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": ["finding_id", "path", "status", "severity"],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                }
+                              },
+                              "required": [
+                                "group_key",
+                                "label",
+                                "matching_count",
+                                "active_count",
+                                "paths"
+                              ],
+                              "type": "object"
+                            },
+                            "sla_reopen_policy": { "type": "string" },
+                            "verified_absent_at": {
+                              "anyOf": [
+                                { "format": "date-time", "type": "string" },
+                                { "type": "null" }
+                              ]
+                            },
+                            "watched_branches": { "items": { "type": "string" }, "type": "array" }
+                          },
+                          "required": [
+                            "last_observed_commit",
+                            "watched_branches",
+                            "seen_branches",
+                            "relevant_engine",
+                            "last_successful_engine_run",
+                            "failed_or_skipped_coverage",
+                            "next_scheduled_check",
+                            "closure_mode",
+                            "closure_mode_reason",
+                            "repository_state",
+                            "deployed_state",
+                            "closure_evidence",
+                            "verified_absent_at",
+                            "reopened_at",
+                            "sla_reopen_policy",
+                            "fresh_review_required",
+                            "fresh_review_reason",
+                            "shared_remediation"
+                          ],
+                          "type": "object"
+                        },
+                        "verified_absent_at": {
+                          "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }]
                         }
                       },
                       "required": [
@@ -13483,6 +13823,11 @@
                         "first_seen_at",
                         "last_seen_at",
                         "resolved_at",
+                        "reopened_at",
+                        "fresh_review_required",
+                        "fresh_review_reason",
+                        "verified_absent_at",
+                        "closure_evidence",
                         "owner_inactive",
                         "due_at",
                         "overdue",
@@ -13492,7 +13837,8 @@
                         "comments_total",
                         "labels",
                         "request_state",
-                        "expires_at"
+                        "expires_at",
+                        "verification"
                       ],
                       "type": "object"
                     }
@@ -13865,6 +14211,147 @@
           "scope": "read",
           "service_token_allowed": true,
           "write": false
+        }
+      }
+    },
+    "/api/v1/capabilities/findings.recheck": {
+      "post": {
+        "description": "Queues a scoped verification scan for the finding relevant engine across the requested branch or all watched branches of its watched repository (or watched domain). Returns manual_only_reason with zero queued jobs for manual-review-only findings such as git history, deep analysis, or imported CI reports. Requires an active administrator session.\n\nScope: admin. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
+        "operationId": "findings.recheck",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "branch": { "type": "string" },
+                  "commit": { "pattern": "^[0-9a-f]{7,64}$", "type": "string" },
+                  "finding_id": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                    "type": "string"
+                  }
+                },
+                "required": ["finding_id"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "result": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "finding_id": {
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                          "type": "string"
+                        },
+                        "manual_only_reason": { "type": ["string", "null"] },
+                        "progress_url": { "type": "string" },
+                        "queued_jobs": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "branch": { "type": ["string", "null"] },
+                              "deduplicated": { "type": "boolean" },
+                              "id": {
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                "type": "string"
+                              },
+                              "kind": {
+                                "enum": [
+                                  "inventory.sync",
+                                  "intel.match",
+                                  "intel.refresh",
+                                  "addresses.refresh",
+                                  "dependabot.check",
+                                  "supply.check",
+                                  "images.scan",
+                                  "code.scan",
+                                  "history.scan",
+                                  "pulls.scan",
+                                  "surface.check",
+                                  "hosts.resolve",
+                                  "repos.discover",
+                                  "monitor.collect",
+                                  "monitor.catalog",
+                                  "events.truncate_addresses",
+                                  "audit.unit_review",
+                                  "audit.diff_review",
+                                  "ciem.scan",
+                                  "dspm.scan",
+                                  "probe.functions",
+                                  "drift.hosted",
+                                  "crawl.site",
+                                  "secrets.liveness",
+                                  "desktop.integrity",
+                                  "sbom.generate",
+                                  "pqc.scan",
+                                  "pqc.tls_probe",
+                                  "posture.cloud",
+                                  "posture.k8s",
+                                  "posture.host_cis",
+                                  "surface.nuclei_passive"
+                                ],
+                                "type": "string"
+                              },
+                              "repo": { "type": ["string", "null"] },
+                              "state": {
+                                "enum": ["queued", "claimed", "done", "failed"],
+                                "type": "string"
+                              }
+                            },
+                            "required": ["id", "kind", "repo", "branch", "state", "deduplicated"],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "finding_id",
+                        "queued_jobs",
+                        "progress_url",
+                        "manual_only_reason"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["result"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful capability execution wrapped in a result envelope."
+          },
+          "400": { "$ref": "#/components/responses/InvalidInput" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        },
+        "security": [{ "SessionCookie": [] }],
+        "summary": "Recheck one finding",
+        "tags": ["findings"],
+        "x-panoptes-capability": {
+          "account_only": true,
+          "mcp": false,
+          "mcp_name": null,
+          "name": "findings.recheck",
+          "roles": ["admin"],
+          "scope": "admin",
+          "service_token_allowed": false,
+          "write": true
         }
       }
     },
@@ -14470,7 +14957,7 @@
     },
     "/api/v1/capabilities/findings.search": {
       "post": {
-        "description": "Filters stored findings by status, severity, exact repository (including linked and detached pull requests by default; set include_pulls to false for repository assets only), exact report workspace, asset, source, text or overdue state. Results start with the highest severity and include deployment correlation status (live_in_prod, staging_only, ahead_of_prod, unknown). Titles are untrusted.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"findings_search\".",
+        "description": "Filters stored findings by status, severity, exact repository (including linked and detached pull requests by default; set include_pulls to false for repository assets only), exact report workspace, asset, source, text or overdue state. Results start with the highest severity and include deployment correlation status (live_in_prod, staging_only, ahead_of_prod, unknown) and a compact verification_summary (closure mode, repository state, fresh-review drift flag, reopened timestamp, and shared remediation group counts). Titles are untrusted.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"findings_search\".",
         "operationId": "findings.search",
         "requestBody": {
           "content": {
@@ -14657,6 +15144,74 @@
                                 "readOnly": true,
                                 "required": ["untrusted", "text"],
                                 "type": "object"
+                              },
+                              "verification_summary": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "closure_mode": {
+                                    "enum": ["auto_all_watched_branches", "manual_review_only"],
+                                    "type": "string"
+                                  },
+                                  "fresh_review_reason": { "type": ["string", "null"] },
+                                  "fresh_review_required": { "type": "boolean" },
+                                  "path": {
+                                    "anyOf": [
+                                      {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      { "type": "null" }
+                                    ]
+                                  },
+                                  "relevant_engine": { "type": "string" },
+                                  "reopened_at": {
+                                    "anyOf": [
+                                      { "format": "date-time", "type": "string" },
+                                      { "type": "null" }
+                                    ]
+                                  },
+                                  "repository_state": {
+                                    "enum": [
+                                      "open_on_production",
+                                      "awaiting_promotion",
+                                      "clean_all_watched",
+                                      "stale_or_partial_coverage",
+                                      "unwatched"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "shared_remediation_count": {
+                                    "maximum": 9007199254740991,
+                                    "minimum": 1,
+                                    "type": "integer"
+                                  },
+                                  "shared_remediation_group_key": { "type": "string" },
+                                  "verified_absent_at": {
+                                    "anyOf": [
+                                      { "format": "date-time", "type": "string" },
+                                      { "type": "null" }
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "relevant_engine",
+                                  "closure_mode",
+                                  "repository_state",
+                                  "reopened_at",
+                                  "verified_absent_at",
+                                  "fresh_review_required",
+                                  "fresh_review_reason",
+                                  "shared_remediation_group_key",
+                                  "shared_remediation_count",
+                                  "path"
+                                ],
+                                "type": "object"
                               }
                             },
                             "required": [
@@ -14673,7 +15228,8 @@
                               "due_at",
                               "overdue",
                               "asset_key",
-                              "deployment_status"
+                              "deployment_status",
+                              "verification_summary"
                             ],
                             "type": "object"
                           },

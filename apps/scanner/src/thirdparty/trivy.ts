@@ -298,10 +298,13 @@ export interface TrivyRunOptions {
 }
 
 const TRIVY_DB_UNAVAILABLE_RE =
-  /cannot be specified on the first run|failed to download vulnerability db|failed to initialize db|db error|vulnerability db|metadata\.json.*no such file|trivy\.db.*no such file/i;
+  /cannot be specified on the first run|failed to download vulnerability db|failed to initialize db|db error|vulnerability db|metadata\.json.*no such file|trivy\.db.*no such file|offline.*db/i;
+const TRIVY_CACHE_UNWRITABLE_RE =
+  /(?:read-only file system|permission denied).*(?:trivy|cache|db)|(?:trivy|cache|db).*(?:read-only file system|permission denied)/i;
 
 function classifyTrivyStderr(text: string): string | undefined {
   if (TRIVY_DB_UNAVAILABLE_RE.test(text)) return 'trivy_db_unavailable';
+  if (TRIVY_CACHE_UNWRITABLE_RE.test(text)) return 'trivy_cache_unwritable';
   return undefined;
 }
 

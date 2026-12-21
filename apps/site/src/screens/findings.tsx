@@ -39,13 +39,34 @@ const common = {
   asset_key: z.string(),
   due_at: z.string().nullable(),
 };
+const verificationSummary = z.object({
+  relevant_engine: z.string(),
+  closure_mode: z.enum(['auto_all_watched_branches', 'manual_review_only']),
+  repository_state: z.enum([
+    'open_on_production',
+    'awaiting_promotion',
+    'clean_all_watched',
+    'stale_or_partial_coverage',
+    'unwatched',
+  ]),
+  reopened_at: z.string().nullable(),
+  verified_absent_at: z.string().nullable(),
+  fresh_review_required: z.boolean(),
+  fresh_review_reason: z.string().nullable(),
+  shared_remediation_group_key: z.string(),
+  shared_remediation_count: z.int(),
+  path: outside.nullable(),
+});
+
 const finding = z.object({
   ...common,
   id: z.guid(),
   status: z.enum(FINDING_STATUSES),
   overdue: z.boolean(),
   deployment_status: z.enum(DEPLOYMENT_STATUSES).optional(),
+  verification_summary: verificationSummary.optional(),
 });
+type FindingRow = z.output<typeof finding>;
 const group = z.object({
   ...common,
   key: z.string(),
@@ -500,6 +521,64 @@ function Empty({ filtered }: { filtered: boolean }): ReactNode {
     </div>
   );
 }
+function FindingRowItem({
+  item,
+  returnState,
+}: {
+  item: FindingRow;
+  returnState: Record<string, string>;
+}): ReactNode {
+  const deploy = deploymentPill(item.deployment_status);
+  const summary = item.verification_summary;
+  const fam = scannerFamilyOf(item.rule_id);
+  return (
+    <li className="finding-entry">
+      <div className="work-level">
+        <Mark value={item.severity} />
+        <FindingStatusBadge status={item.status} />
+      </div>
+      <div className="work-title">
+        <Link
+          to={`/findings/${item.id}`}
+          state={{ ...returnState, origin: 'findings' }}
+          className="work-name"
+        >
+          <Text value={item.title} />
+        </Link>
+        <div className="work-meta">
+          {deploy ? (
+            <span title={deploy.title}>
+              <StatusPill tone={deploy.tone} dot>
+                {deploy.label}
+              </StatusPill>
+            </span>
+          ) : null}
+          {summary?.fresh_review_required ? (
+            <span title={summary.fresh_review_reason ?? 'False positive requires fresh review'}>
+              <StatusPill tone="warn">Fresh review</StatusPill>
+            </span>
+          ) : null}
+          {summary?.reopened_at ? <StatusPill tone="stop">Reopened</StatusPill> : null}
+          {summary && summary.shared_remediation_count > 1 ? (
+            <StatusPill tone="signal">{summary.shared_remediation_count} shared paths</StatusPill>
+          ) : null}
+          {fam ? <StatusPill tone={fam.tone}>{fam.label}</StatusPill> : null}
+          <span className="finding-source">{label(item.source)}</span>
+          <code className="finding-asset">{item.asset_key}</code>
+          <code className="finding-rule">{item.rule_id}</code>
+          {summary?.path ? (
+            <code className="finding-path">
+              <Text value={summary.path} />
+            </code>
+          ) : null}
+          <code title={item.id}>ID {shortId(item.id)}</code>
+        </div>
+      </div>
+      <Deadline date={item.due_at} late={item.overdue} />
+    </li>
+  );
+}
+
 function FindingRows({
   page,
   filtered,
@@ -508,6 +587,27 @@ function FindingRows({
   filtered: boolean;
 }): ReactNode {
   const returnState = useListState();
+  const [groupShared, setGroupShared] = useState(false);
+
+  const sharedBuckets = (() => {
+    if (!groupShared) return [];
+    const byKey = new Map<string, { key: string; totalCount: number; items: FindingRow[] }>();
+    for (const item of page.items) {
+      const key =
+        item.verification_summary?.shared_remediation_group_key ??
+        `${item.asset_key}|${item.rule_id}`;
+      const existing = byKey.get(key);
+      const total = item.verification_summary?.shared_remediation_count ?? 1;
+      if (existing) {
+        existing.items.push(item);
+        existing.totalCount = Math.max(existing.totalCount, total, existing.items.length);
+      } else {
+        byKey.set(key, { key, totalCount: Math.max(1, total), items: [item] });
+      }
+    }
+    return [...byKey.values()];
+  })();
+
   return (
     <>
       {page.state ??
@@ -515,47 +615,55 @@ function FindingRows({
           <Empty filtered={filtered} />
         ) : (
           <>
-            <ResultLine size={page.items.length} />
-            <ul ref={page.pageStart} className={rows + ' work-list'} aria-label="Findings">
-              {page.items.map((item) => {
-                const deploy = deploymentPill(item.deployment_status);
-                return (
-                  <li key={item.id} className="finding-entry">
-                    <div className="work-level">
-                      <Mark value={item.severity} />
-                      <FindingStatusBadge status={item.status} />
-                    </div>
-                    <div className="work-title">
-                      <Link
-                        to={`/findings/${item.id}`}
-                        state={{ ...returnState, origin: 'findings' }}
-                        className="work-name"
-                      >
-                        <Text value={item.title} />
-                      </Link>
-                      <div className="work-meta">
-                        {deploy ? (
-                          <span title={deploy.title}>
-                            <StatusPill tone={deploy.tone} dot>
-                              {deploy.label}
-                            </StatusPill>
-                          </span>
-                        ) : null}
-                        {(() => {
-                          const fam = scannerFamilyOf(item.rule_id);
-                          return fam ? <StatusPill tone={fam.tone}>{fam.label}</StatusPill> : null;
-                        })()}
-                        <span className="finding-source">{label(item.source)}</span>
-                        <code className="finding-asset">{item.asset_key}</code>
-                        <code className="finding-rule">{item.rule_id}</code>
-                        <code title={item.id}>ID {shortId(item.id)}</code>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <ResultLine size={page.items.length} />
+              <label className={check}>
+                <input
+                  type="checkbox"
+                  checked={groupShared}
+                  onChange={(e) => setGroupShared(e.target.checked)}
+                />
+                Group by shared remediation
+              </label>
+            </div>
+            {groupShared ? (
+              <ul
+                ref={page.pageStart}
+                className={column + ' list-none p-0'}
+                aria-label="Shared remediation groups"
+              >
+                {sharedBuckets.map((bucket) => (
+                  <li key={bucket.key}>
+                    <section className={card + ' text-sm'}>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <code className="font-semibold">{bucket.key}</code>
+                          <StatusPill tone="signal">
+                            {bucket.totalCount} {bucket.totalCount === 1 ? 'path' : 'paths'} total
+                          </StatusPill>
+                          {bucket.totalCount > bucket.items.length ? (
+                            <span className="text-xs text-muted">
+                              ({bucket.items.length} on this page)
+                            </span>
+                          ) : null}
+                        </div>
                       </div>
-                    </div>
-                    <Deadline date={item.due_at} late={item.overdue} />
+                      <ul className={rows + ' work-list'} aria-label={`Paths for ${bucket.key}`}>
+                        {bucket.items.map((item) => (
+                          <FindingRowItem key={item.id} item={item} returnState={returnState} />
+                        ))}
+                      </ul>
+                    </section>
                   </li>
-                );
-              })}
-            </ul>
+                ))}
+              </ul>
+            ) : (
+              <ul ref={page.pageStart} className={rows + ' work-list'} aria-label="Findings">
+                {page.items.map((item) => (
+                  <FindingRowItem key={item.id} item={item} returnState={returnState} />
+                ))}
+              </ul>
+            )}
           </>
         ))}
       {page.pager}

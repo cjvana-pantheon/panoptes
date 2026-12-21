@@ -1,6 +1,6 @@
 # Operation reference
 
-Find the scope and tool name for each of the 260 operations in this checkout. Check `GET /api/v1/capabilities` or MCP `tools/list` to see which ones your account or token can discover.
+Find the scope and tool name for each of the 261 operations in this checkout. Check `GET /api/v1/capabilities` or MCP `tools/list` to see which ones your account or token can discover.
 
 See [API access and permissions](api.md) for authentication and requests, [the agent guide](agents.md) for tool use and [the JSON reference](operations.json) for descriptions and schemas.
 
@@ -197,6 +197,7 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 | `findings.get`                   | Read one finding                       | `read`   | No     | No           | `findings_get`                   |
 | `findings.group_action`          | Change one filtered group              | `triage` | Yes    | No           | `findings_group_action`          |
 | `findings.groups`                | Group active report items              | `read`   | No     | No           | `findings_groups`                |
+| `findings.recheck`               | Recheck one finding                    | `admin`  | Yes    | Yes          | None                             |
 | `findings.remediation_brief`     | Draft or read cached remediation brief | `run`    | Yes    | No           | None                             |
 | `findings.remediation_brief_get` | Read cached remediation brief          | `read`   | No     | No           | `findings_remediation_brief_get` |
 | `findings.search`                | List reported findings                 | `read`   | No     | No           | `findings_search`                |

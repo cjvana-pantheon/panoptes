@@ -1,4 +1,4 @@
-import { Copy, Sparkle } from '@phosphor-icons/react';
+import { ArrowClockwise, Copy, Sparkle } from '@phosphor-icons/react';
 import { Activity, type FormEvent, type ReactNode, useId, useState } from 'react';
 import { z } from 'zod';
 import { errorCodeOf } from '../api.js';
@@ -15,7 +15,7 @@ import { Sharing } from './sharing.js';
 import { alertHistory, alertSelection } from './dependabot-schema.js';
 import { DEPLOYMENT_STATUSES, deploymentPill } from './desktop-feeds-api.js';
 import { FindingStatusBadge } from './finding-status.js';
-import { StatusPill, formatMicros } from './parity-ui.js';
+import { StatusPill, type Tone, formatMicros } from './parity-ui.js';
 import {
   type RemediationBriefView,
   formatPrChecklistMarkdown,
@@ -43,6 +43,100 @@ import {
   useListState,
 } from './workflow-ui.js';
 
+const closureEvidenceSchema = z.object({
+  engine: z.string(),
+  branches_verified: z.array(z.string()),
+  commits: z.record(z.string(), z.string()),
+  job_id: z.guid().nullable(),
+  verified_at: z.string(),
+  mode: z.enum(['auto_all_watched_branches', 'manual_review_only']),
+});
+
+const verificationSchema = z.object({
+  last_observed_commit: z.string().nullable(),
+  watched_branches: z.array(z.string()),
+  seen_branches: z.array(z.string()),
+  relevant_engine: z.string(),
+  last_successful_engine_run: z
+    .object({
+      finished_at: z.string(),
+      outcome: z.string(),
+      job_id: z.guid().nullable(),
+      branch: z.string().nullable(),
+    })
+    .nullable(),
+  failed_or_skipped_coverage: z.array(
+    z.object({
+      engine: z.string(),
+      branch: z.string().nullable(),
+      outcome: z.enum(['failed', 'partial', 'not_run', 'never_run']),
+      finished_at: z.string().nullable(),
+      job_id: z.guid().nullable(),
+      reason: z.string(),
+      recovery_hint: z.string(),
+    })
+  ),
+  next_scheduled_check: z.object({
+    estimated_at: z.string().nullable(),
+    cadence: z.enum(['hourly', 'daily', 'change_triggered', 'queued', 'manual', 'unwatched']),
+    note: z.string(),
+  }),
+  closure_mode: z.enum(['auto_all_watched_branches', 'manual_review_only']),
+  closure_mode_reason: z.string(),
+  repository_state: z.enum([
+    'open_on_production',
+    'awaiting_promotion',
+    'clean_all_watched',
+    'stale_or_partial_coverage',
+    'unwatched',
+  ]),
+  deployed_state: z.object({
+    deployment_status: z.enum(DEPLOYMENT_STATUSES),
+    deployed_revision: z.string().nullable(),
+    production_revision: z.string().nullable(),
+    staging_revision: z.string().nullable(),
+    matches_observed_commit: z.boolean().nullable(),
+    note: z.string(),
+  }),
+  closure_evidence: closureEvidenceSchema.nullable(),
+  verified_absent_at: z.string().nullable(),
+  reopened_at: z.string().nullable(),
+  sla_reopen_policy: z.string(),
+  fresh_review_required: z.boolean(),
+  fresh_review_reason: z.string().nullable(),
+  shared_remediation: z.object({
+    group_key: z.string(),
+    label: z.string(),
+    matching_count: z.int(),
+    active_count: z.int(),
+    paths: z.array(
+      z.object({
+        finding_id: z.guid(),
+        path: outside,
+        status: z.enum(FINDING_STATUSES),
+        severity: z.enum(SEVERITIES),
+      })
+    ),
+  }),
+});
+
+const recheckResponseSchema = z.object({
+  finding_id: z.guid(),
+  queued_jobs: z.array(
+    z.object({
+      id: z.guid(),
+      kind: z.string(),
+      repo: z.string().nullable(),
+      branch: z.string().nullable(),
+      state: z.string(),
+      deduplicated: z.boolean(),
+    })
+  ),
+  progress_url: z.string(),
+  manual_only_reason: z.string().nullable(),
+});
+type RecheckResult = z.output<typeof recheckResponseSchema>;
+
 export const decisions = [
   'open',
   'triaged',
@@ -68,6 +162,12 @@ const record = z.object({
   overdue: z.boolean(),
   suppressed_reason: outside.nullable(),
   false_positive_severity: z.enum(SEVERITIES).nullable(),
+  reopened_at: z.string().nullable().optional(),
+  fresh_review_required: z.boolean().optional(),
+  fresh_review_reason: z.string().nullable().optional(),
+  verified_absent_at: z.string().nullable().optional(),
+  closure_evidence: closureEvidenceSchema.nullable().optional(),
+  verification: verificationSchema.optional(),
   description: outside.nullable(),
   remediation: outside.nullable(),
   evidence: outside.nullable(),
@@ -128,6 +228,12 @@ export function FindingDetail({ id }: { id: string }): ReactNode {
             <div className={bar + ' text-sm'}>
               <Mark value={item.severity} />
               <FindingStatusBadge status={item.status} />
+              {item.verification?.fresh_review_required || item.fresh_review_required ? (
+                <StatusPill tone="warn">Fresh review needed</StatusPill>
+              ) : null}
+              {item.verification?.reopened_at || item.reopened_at ? (
+                <StatusPill tone="stop">Reopened</StatusPill>
+              ) : null}
               {(() => {
                 const pill = deploymentPill(item.deployment_status);
                 return pill ? (
@@ -222,6 +328,13 @@ export function FindingDetail({ id }: { id: string }): ReactNode {
               })}
             </article>
             <Decide item={item} saved={info.reload} />
+            {item.verification ? (
+              <VerificationPanel
+                item={item}
+                verification={item.verification}
+                onRechecked={info.reload}
+              />
+            ) : null}
             <RemediationBriefCard key={item.id} item={item} />
             <Comments item={item} saved={info.reload} />
           </div>
@@ -713,6 +826,444 @@ function RemediationBriefCard({ item }: { item: Item }): ReactNode {
           remediation plan cached by evidence hash.
         </p>
       ) : null}
+    </section>
+  );
+}
+
+type Verification = z.output<typeof verificationSchema>;
+
+function repoStateDisplay(state: Verification['repository_state']): { label: string; tone: Tone } {
+  switch (state) {
+    case 'open_on_production':
+      return { label: 'Open on production branch', tone: 'stop' };
+    case 'awaiting_promotion':
+      return { label: 'Awaiting promotion', tone: 'warn' };
+    case 'clean_all_watched':
+      return { label: 'Clean across watched branches', tone: 'go' };
+    case 'stale_or_partial_coverage':
+      return { label: 'Stale or partial coverage', tone: 'warn' };
+    case 'unwatched':
+      return { label: 'Repository unwatched', tone: 'neutral' };
+  }
+}
+
+function shortCommit(sha: string | null): string {
+  if (!sha) return 'Not recorded';
+  return sha.length > 12 ? sha.slice(0, 12) : sha;
+}
+
+function VerificationPanel({
+  item,
+  verification,
+  onRechecked,
+}: {
+  item: Item;
+  verification: Verification;
+  onRechecked: () => void;
+}): ReactNode {
+  const { api, account } = useApp();
+  const headingId = useId();
+  const branchSelectId = useId();
+  const [selectedBranch, setSelectedBranch] = useState('');
+  const [rechecking, setRechecking] = useState(false);
+  const [recheckError, setRecheckError] = useState<string | null>(null);
+  const [recheckResult, setRecheckResult] = useState<RecheckResult | null>(null);
+
+  const repoPill = repoStateDisplay(verification.repository_state);
+  const deployPill = deploymentPill(verification.deployed_state.deployment_status);
+  const canRecheck =
+    account.role === 'admin' &&
+    verification.closure_mode === 'auto_all_watched_branches' &&
+    verification.repository_state !== 'unwatched';
+
+  function triggerRecheck(): void {
+    if (rechecking) return;
+    setRechecking(true);
+    setRecheckError(null);
+    void api
+      .call(
+        'findings.recheck',
+        {
+          finding_id: item.id,
+          ...(selectedBranch ? { branch: selectedBranch } : {}),
+        },
+        recheckResponseSchema
+      )
+      .then(
+        (res) => {
+          setRecheckResult(res);
+          onRechecked();
+        },
+        (err: unknown) => {
+          setRecheckError(errorCodeOf(err));
+        }
+      )
+      .finally(() => setRechecking(false));
+  }
+
+  return (
+    <section
+      aria-labelledby={headingId}
+      className={card + ' finding-verification ph-no-capture col-start-1 text-sm'}
+    >
+      <div className={bar + ' justify-between'}>
+        <div className={bar}>
+          <h2 id={headingId} className="font-semibold">
+            Verification &amp; remediation status
+          </h2>
+          <StatusPill tone={repoPill.tone}>{repoPill.label}</StatusPill>
+          <StatusPill
+            tone={verification.closure_mode === 'auto_all_watched_branches' ? 'signal' : 'neutral'}
+          >
+            {verification.closure_mode === 'auto_all_watched_branches'
+              ? 'Auto-verifies across watched branches'
+              : 'Manual review only'}
+          </StatusPill>
+        </div>
+        {canRecheck ? (
+          <div className={bar}>
+            {verification.watched_branches.length > 1 ? (
+              <label className="sr-only" htmlFor={branchSelectId}>
+                Branch scope for recheck
+              </label>
+            ) : null}
+            {verification.watched_branches.length > 1 ? (
+              <select
+                id={branchSelectId}
+                className={INPUT}
+                aria-label="Branch scope for recheck"
+                value={selectedBranch}
+                disabled={rechecking}
+                onChange={(e) => setSelectedBranch(e.target.value)}
+              >
+                <option value="">All watched branches</option>
+                {verification.watched_branches.map((branch) => (
+                  <option key={branch} value={branch}>
+                    {branch}
+                  </option>
+                ))}
+              </select>
+            ) : null}
+            <Button
+              variant="primary"
+              busy={rechecking}
+              busyLabel="Queuing..."
+              onClick={triggerRecheck}
+            >
+              <ArrowClockwise aria-hidden="true" size={15} />
+              Recheck now
+            </Button>
+          </div>
+        ) : null}
+      </div>
+
+      {verification.fresh_review_required ? (
+        <div
+          role="status"
+          className="rounded-[var(--radius-control)] border border-warn/50 bg-sunken p-3 text-sm"
+        >
+          <p className="font-semibold text-warn">Fresh review required</p>
+          <p className="mt-1">
+            {verification.fresh_review_reason ??
+              'This false-positive finding changed scope, severity, or evidence on re-observation. Re-verify the evidence before keeping it suppressed.'}
+          </p>
+        </div>
+      ) : null}
+
+      {recheckError ? <ErrorLine error={recheckError} retry={triggerRecheck} /> : null}
+
+      {recheckResult ? (
+        <div
+          role="status"
+          className="rounded-[var(--radius-control)] border border-line-strong bg-sunken p-3 text-sm"
+        >
+          {recheckResult.queued_jobs.length > 0 ? (
+            <>
+              <p className="font-medium">
+                Queued {recheckResult.queued_jobs.length}{' '}
+                {recheckResult.queued_jobs.length === 1
+                  ? 'verification scan'
+                  : 'verification scans'}
+                .
+              </p>
+              <ul className="mt-2 space-y-1 text-xs">
+                {recheckResult.queued_jobs.map((job) => (
+                  <li key={job.id}>
+                    <code>{job.kind}</code>
+                    {job.repo ? ` on ${job.repo}` : ''}
+                    {job.branch ? ` (${job.branch})` : ''} - {job.state}
+                    {job.deduplicated ? ' (already queued)' : ''} - job{' '}
+                    <code>{shortId(job.id)}</code>
+                  </li>
+                ))}
+              </ul>
+              <p className="mt-2">
+                <Link to={recheckResult.progress_url} className={actionLink}>
+                  Track progress in Scan jobs
+                </Link>
+              </p>
+            </>
+          ) : (
+            <p>{recheckResult.manual_only_reason ?? 'Manual verification required.'}</p>
+          )}
+        </div>
+      ) : null}
+
+      <div className="grid gap-3 md:grid-cols-2">
+        <div className="rounded-[var(--radius-control)] border border-line bg-sunken/40 p-3">
+          <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">
+            Repository scan state
+          </h3>
+          <p className="mt-1 font-medium">{repoPill.label}</p>
+          <dl className="mt-2 space-y-1 text-xs">
+            <div className="flex flex-wrap gap-1.5">
+              <dt className="text-muted">Last observed commit:</dt>
+              <dd>
+                <code title={verification.last_observed_commit ?? undefined}>
+                  {shortCommit(verification.last_observed_commit)}
+                </code>
+              </dd>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              <dt className="text-muted">Watched branches:</dt>
+              <dd>
+                {verification.watched_branches.length > 0 ? (
+                  verification.watched_branches.map((branch) => (
+                    <code key={branch} className="mr-1 rounded bg-sunken px-1.5 py-0.5">
+                      {branch}
+                    </code>
+                  ))
+                ) : (
+                  <span>None</span>
+                )}
+              </dd>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              <dt className="text-muted">Observed on branches:</dt>
+              <dd>
+                {verification.seen_branches.length > 0 ? (
+                  verification.seen_branches.map((branch) => (
+                    <code key={branch} className="mr-1 rounded bg-sunken px-1.5 py-0.5">
+                      {branch}
+                    </code>
+                  ))
+                ) : (
+                  <span>None currently observed</span>
+                )}
+              </dd>
+            </div>
+          </dl>
+        </div>
+
+        <div className="rounded-[var(--radius-control)] border border-line bg-sunken/40 p-3">
+          <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">
+            Deployed revision state
+          </h3>
+          <div className="mt-1 flex flex-wrap items-center gap-2">
+            {deployPill ? (
+              <StatusPill tone={deployPill.tone}>{deployPill.label}</StatusPill>
+            ) : (
+              <span className="font-medium">
+                {label(verification.deployed_state.deployment_status)}
+              </span>
+            )}
+            {verification.deployed_state.matches_observed_commit === true ? (
+              <span className="text-xs text-muted">Matches observed commit</span>
+            ) : verification.deployed_state.matches_observed_commit === false ? (
+              <span className="text-xs text-warn">Differs from observed commit</span>
+            ) : null}
+          </div>
+          <p className="mt-2 text-xs text-muted">{verification.deployed_state.note}</p>
+          <dl className="mt-2 space-y-1 text-xs">
+            <div className="flex flex-wrap gap-1.5">
+              <dt className="text-muted">Deployed revision:</dt>
+              <dd>
+                <code title={verification.deployed_state.deployed_revision ?? undefined}>
+                  {shortCommit(verification.deployed_state.deployed_revision)}
+                </code>
+              </dd>
+            </div>
+            {verification.deployed_state.staging_revision ? (
+              <div className="flex flex-wrap gap-1.5">
+                <dt className="text-muted">Staging revision:</dt>
+                <dd>
+                  <code title={verification.deployed_state.staging_revision}>
+                    {shortCommit(verification.deployed_state.staging_revision)}
+                  </code>
+                </dd>
+              </div>
+            ) : null}
+          </dl>
+        </div>
+      </div>
+
+      <dl className="grid gap-y-2 border-t border-line pt-3 text-sm sm:grid-cols-[180px_minmax(0,1fr)] sm:gap-x-4">
+        <dt className="text-muted">Relevant engine</dt>
+        <dd>
+          <code>{verification.relevant_engine}</code>
+        </dd>
+        <dt className="text-muted">Last clean engine run</dt>
+        <dd>
+          {verification.last_successful_engine_run ? (
+            <>
+              <time dateTime={verification.last_successful_engine_run.finished_at}>
+                {formatTime(verification.last_successful_engine_run.finished_at)}
+              </time>{' '}
+              ({verification.last_successful_engine_run.outcome}
+              {verification.last_successful_engine_run.branch
+                ? ` on ${verification.last_successful_engine_run.branch}`
+                : ''}
+              {verification.last_successful_engine_run.job_id
+                ? `, job ${shortId(verification.last_successful_engine_run.job_id)}`
+                : ''}
+              )
+            </>
+          ) : (
+            <span className="text-muted">No clean full-coverage run recorded yet.</span>
+          )}
+        </dd>
+        <dt className="text-muted">Next scheduled check</dt>
+        <dd>
+          <span>{verification.next_scheduled_check.note}</span>
+          {verification.next_scheduled_check.estimated_at ? (
+            <span className="ml-1 text-muted">
+              (next window{' '}
+              <time dateTime={verification.next_scheduled_check.estimated_at}>
+                {formatTime(verification.next_scheduled_check.estimated_at)}
+              </time>
+              )
+            </span>
+          ) : null}
+        </dd>
+        <dt className="text-muted">Closure policy</dt>
+        <dd>{verification.closure_mode_reason}</dd>
+        {verification.verified_absent_at ? (
+          <>
+            <dt className="text-muted">Verified absent</dt>
+            <dd>
+              <time dateTime={verification.verified_absent_at}>
+                {formatTime(verification.verified_absent_at)}
+              </time>
+            </dd>
+          </>
+        ) : null}
+        {verification.closure_evidence ? (
+          <>
+            <dt className="text-muted">Closure evidence</dt>
+            <dd className="space-y-1 text-xs">
+              <div>
+                Engine <code>{verification.closure_evidence.engine}</code> verified clean across{' '}
+                {verification.closure_evidence.branches_verified.length > 0
+                  ? verification.closure_evidence.branches_verified.join(', ')
+                  : 'target scope'}{' '}
+                at{' '}
+                <time dateTime={verification.closure_evidence.verified_at}>
+                  {formatTime(verification.closure_evidence.verified_at)}
+                </time>
+                {verification.closure_evidence.job_id
+                  ? ` (job ${shortId(verification.closure_evidence.job_id)})`
+                  : ''}
+                .
+              </div>
+              {Object.keys(verification.closure_evidence.commits).length > 0 ? (
+                <div className="flex flex-wrap gap-2">
+                  {Object.entries(verification.closure_evidence.commits).map(([branch, sha]) => (
+                    <code key={branch} className="rounded bg-sunken px-1.5 py-0.5">
+                      {branch}@{shortCommit(sha)}
+                    </code>
+                  ))}
+                </div>
+              ) : null}
+            </dd>
+          </>
+        ) : null}
+        <dt className="text-muted">SLA &amp; reopen policy</dt>
+        <dd>
+          {verification.reopened_at ? (
+            <p className="mb-1 font-medium text-danger">
+              Reopened on regression at{' '}
+              <time dateTime={verification.reopened_at}>
+                {formatTime(verification.reopened_at)}
+              </time>
+              .
+            </p>
+          ) : null}
+          <p className="text-muted">{verification.sla_reopen_policy}</p>
+        </dd>
+      </dl>
+
+      {verification.failed_or_skipped_coverage.length > 0 ? (
+        <div className="border-t border-line pt-3">
+          <h3 className="font-medium text-danger">
+            Failed or skipped coverage ({verification.failed_or_skipped_coverage.length})
+          </h3>
+          <ul className="mt-2 space-y-2">
+            {verification.failed_or_skipped_coverage.map((gap, index) => (
+              <li
+                key={`${gap.engine}-${gap.branch ?? 'all'}-${index}`}
+                className="rounded-[var(--radius-control)] border border-danger/35 bg-sunken p-3 text-xs"
+              >
+                <div className={bar}>
+                  <code>{gap.engine}</code>
+                  {gap.branch ? (
+                    <code className="rounded bg-surface px-1.5 py-0.5">{gap.branch}</code>
+                  ) : null}
+                  <StatusPill tone={gap.outcome === 'failed' ? 'stop' : 'warn'}>
+                    {label(gap.outcome)}
+                  </StatusPill>
+                  {gap.finished_at ? (
+                    <time className="text-muted" dateTime={gap.finished_at}>
+                      {formatTime(gap.finished_at)}
+                    </time>
+                  ) : null}
+                </div>
+                <p className="mt-1 font-medium">{gap.reason}</p>
+                <p className="mt-1 text-muted">Recovery: {gap.recovery_hint}</p>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      <div className="border-t border-line pt-3">
+        <div className={bar + ' justify-between'}>
+          <h3 className="font-medium">Shared remediation group</h3>
+          <span className="text-xs text-muted">
+            {verification.shared_remediation.matching_count}{' '}
+            {verification.shared_remediation.matching_count === 1 ? 'path' : 'paths'} total (
+            {verification.shared_remediation.active_count} active)
+          </span>
+        </div>
+        <p className="mt-1 text-xs text-muted">
+          {verification.shared_remediation.label} (group{' '}
+          <code>{verification.shared_remediation.group_key}</code>)
+        </p>
+        <ul className="mt-2 space-y-1 text-xs">
+          {verification.shared_remediation.paths.map((entry) => (
+            <li
+              key={entry.finding_id}
+              className="flex flex-wrap items-center justify-between gap-2 rounded bg-sunken/60 px-2.5 py-1.5"
+            >
+              <div className={bar}>
+                <Mark value={entry.severity} />
+                <span>{label(entry.status)}</span>
+                {entry.finding_id === item.id ? (
+                  <code className="font-semibold">
+                    <Text value={entry.path} /> (current)
+                  </code>
+                ) : (
+                  <Link to={`/findings/${entry.finding_id}`} className={actionLink}>
+                    <code>
+                      <Text value={entry.path} />
+                    </code>
+                  </Link>
+                )}
+              </div>
+              <code className="text-muted">ID {shortId(entry.finding_id)}</code>
+            </li>
+          ))}
+        </ul>
+      </div>
     </section>
   );
 }

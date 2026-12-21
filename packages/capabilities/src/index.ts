@@ -103,6 +103,7 @@ export * from './response.js';
 export * from './workflow.js';
 export * from './assets.js';
 export * from './findings.js';
+export * from './finding-verification.js';
 export * from './refined.js';
 export * from './jobs.js';
 export * from './sources.js';

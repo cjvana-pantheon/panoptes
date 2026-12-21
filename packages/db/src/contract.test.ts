@@ -2450,6 +2450,101 @@ describe('database contract', () => {
       });
     }));
 
+  it('upgrades to 0074 atomically with remediation verification columns, constraints, and reopen trigger', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        const step = '0074_remediation_verification.sql';
+        for (const name of await readdir(MIGRATIONS_DIR)) {
+          if (name.endsWith('.sql') && name < '0074_')
+            await writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+        }
+        await migrate(owner, dir);
+        expect(
+          await owner`select column_name from information_schema.columns
+            where table_schema = 'public' and table_name = 'findings'
+              and column_name = 'reopened_at'`
+        ).toHaveLength(0);
+
+        const [asset] = await owner<{ id: string }[]>`
+          insert into assets (kind, key, name)
+          values ('repo', 'repo:acme/verify', 'acme/verify')
+          returning id`;
+        const [preFinding] = await owner<{ id: string }[]>`
+          insert into findings (asset_id, fingerprint, source, rule_id, severity, title, status, resolved_at)
+          values (${asset!.id}, 'fp-pre-0074', 'scanner', 'osv:CVE-2026-0001', 'high', 'Pre-existing fixed finding', 'fixed', now())
+          returning id`;
+
+        await writeFile(join(dir, step), await readFile(join(MIGRATIONS_DIR, step)));
+        const bad = join(dir, '0075_rollback_test.sql');
+        await writeFile(bad, 'select 1/0;');
+        await expect(migrate(owner, dir)).rejects.toThrow('Failed to apply 0075_rollback_test.sql');
+        expect(
+          await owner`select column_name from information_schema.columns
+            where table_schema = 'public' and table_name = 'findings'
+              and column_name = 'reopened_at'`
+        ).toHaveLength(0);
+        await rm(bad);
+
+        expect(await migrate(owner, dir)).toEqual([step]);
+        expect(await migrate(owner, dir)).toEqual([]);
+
+        // Existing rows get safe defaults without breaking history.
+        const [afterUpgrade] = await owner<
+          {
+            reopened_at: Date | null;
+            fresh_review_required: boolean;
+            fresh_review_reason: string | null;
+            verified_absent_at: Date | null;
+            closure_evidence: Record<string, unknown> | null;
+          }[]
+        >`
+          select reopened_at, fresh_review_required, fresh_review_reason, verified_absent_at, closure_evidence
+          from findings where id = ${preFinding!.id}`;
+        expect(afterUpgrade).toEqual({
+          reopened_at: null,
+          fresh_review_required: false,
+          fresh_review_reason: null,
+          verified_absent_at: null,
+          closure_evidence: null,
+        });
+
+        // Constraints reject overlong/control-char fresh_review_reason and non-object closure_evidence.
+        for (const badUpdate of [
+          owner`update findings set fresh_review_reason = ${'x'.repeat(301)} where id = ${preFinding!.id}`,
+          owner`update findings set fresh_review_reason = ${'bad\nline'} where id = ${preFinding!.id}`,
+          owner`update findings set fresh_review_reason = '   ' where id = ${preFinding!.id}`,
+          owner`update findings set closure_evidence = '[]'::jsonb where id = ${preFinding!.id}`,
+        ]) {
+          await expect(badUpdate).rejects.toMatchObject({ code: '23514' });
+        }
+
+        // Valid closure_evidence and verified_absent_at are accepted.
+        const verifiedAt = new Date('2026-12-20T12:00:00.000Z');
+        await owner`
+          update findings
+          set verified_absent_at = ${verifiedAt},
+              closure_evidence = ${owner.json({ engine: 'osv', branches_verified: ['main'], commits: { main: 'a'.repeat(40) }, job_id: null, verified_at: verifiedAt.toISOString(), mode: 'auto_all_watched_branches' })}::jsonb
+          where id = ${preFinding!.id}`;
+
+        // Reopening a closed finding via UPDATE automatically records reopened_at and clears closure metadata.
+        await owner`update findings set status = 'open', resolved_at = null where id = ${preFinding!.id}`;
+        const [reopened] = await owner<
+          {
+            status: string;
+            reopened_at: Date | null;
+            verified_absent_at: Date | null;
+            closure_evidence: Record<string, unknown> | null;
+          }[]
+        >`
+          select status, reopened_at, verified_absent_at, closure_evidence
+          from findings where id = ${preFinding!.id}`;
+        expect(reopened?.status).toBe('open');
+        expect(reopened?.reopened_at).toBeInstanceOf(Date);
+        expect(reopened?.verified_absent_at).toBeNull();
+        expect(reopened?.closure_evidence).toBeNull();
+      });
+    }));
+
   it('removes a failed isolated database and preserves the original callback error', async () => {
     let name = '';
     await expect(

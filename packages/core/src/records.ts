@@ -283,6 +283,11 @@ const findingRecord = projected(
     first_seen_at: time,
     last_seen_at: time,
     resolved_at: time.nullable(),
+    reopened_at: time.nullable(),
+    fresh_review_required: flag,
+    fresh_review_reason: text.nullable(),
+    verified_absent_at: time.nullable(),
+    closure_evidence: object.nullable(),
   },
   {
     title: outside,

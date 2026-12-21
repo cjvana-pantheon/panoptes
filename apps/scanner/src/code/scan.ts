@@ -297,6 +297,9 @@ const findingRowSchema = z.object({
   status: z.string(),
   seen_on: z.record(z.string(), z.unknown()),
   location: z.record(z.string(), z.unknown()).nullable(),
+  first_seen_at: z.date(),
+  last_seen_at: z.date(),
+  reopened_at: z.date().nullable(),
 });
 
 const COMMENT_GONE =
@@ -440,8 +443,14 @@ export function codeScan(config: ScanConfig): JobHandler {
 
       const stored = await ctx.db.begin(async (tx) => {
         await tx`select pg_advisory_xact_lock(hashtextextended(${`panoptes:code.scan:${repo.id}`}::text, 0))`;
-        const live = await tx<{ branches: string[]; scan_state: Record<string, unknown> }[]>`
-          select branches, scan_state from repos where id = ${repo.id} for update`;
+        const live = await tx<
+          {
+            branches: string[];
+            sync_state: Record<string, unknown>;
+            scan_state: Record<string, unknown>;
+          }[]
+        >`
+          select branches, sync_state, scan_state from repos where id = ${repo.id} for update`;
         const current = live[0];
         if (current === undefined || !current.branches.includes(branch)) return false;
         await repositoryAsset(tx, repo.name, at);
@@ -699,30 +708,23 @@ export function codeScan(config: ScanConfig): JobHandler {
         }
         await recordSuppressionHits(tx, suppressionHits, at);
 
-        // Staging's last code scan: this one when this is staging.
-        const stagingState = z
-          .object({ complete: z.boolean() })
-          .safeParse(
-            branch === 'staging' ? { complete: coreComplete } : current.scan_state.staging
-          );
-        const stagingComplete =
-          current.branches.includes('staging') &&
-          stagingState.success &&
-          stagingState.data.complete;
+        await recordScanEngineRuns(tx, engineRuns);
 
         await settle(tx, {
+          repoId: repo.id,
+          jobId: job.id,
           assetKey,
           branch,
+          commit: fetched.commit,
           branches: current.branches,
+          syncState: current.sync_state,
+          scanState: current.scan_state,
           reported,
           completed,
           opengrepErrorPaths,
-          stagingComplete,
           at,
           counts,
         });
-
-        await recordScanEngineRuns(tx, engineRuns);
 
         const state = {
           commit: fetched.commit,
@@ -1700,14 +1702,18 @@ export async function scanTree(
 }
 
 interface Settle {
+  repoId: string;
+  jobId: string;
   assetKey: string;
   branch: string;
+  commit: string;
   branches: readonly string[];
+  syncState: Record<string, unknown>;
+  scanState: Record<string, unknown>;
   /** The ids of the findings this scan filed. */
   reported: ReadonlySet<string>;
   completed: Readonly<Record<Namespace, boolean>>;
   opengrepErrorPaths: ReadonlySet<string>;
-  stagingComplete: boolean;
   at: Date;
   counts: { findings_closed: number };
 }
@@ -1724,24 +1730,139 @@ const SETTLE_NAMESPACES: ReadonlySet<string> = new Set([
   'actionlint',
 ]);
 
+type CodeEngineKey =
+  'opengrep' | 'gitleaks' | 'panoptes' | 'trivy' | 'kingfisher' | 'osv' | 'zizmor' | 'actionlint';
+
+const ENGINE_BY_NAMESPACE: Readonly<Record<Namespace, CodeEngineKey>> = {
+  opengrep: 'opengrep',
+  gitleaks: 'gitleaks',
+  panoptes: 'panoptes',
+  trivy_config: 'trivy',
+  trivy_vuln: 'trivy',
+  kingfisher: 'kingfisher',
+  osv: 'osv',
+  zizmor: 'zizmor',
+  actionlint: 'actionlint',
+};
+
+const CODE_PRODUCTION_BRANCHES: ReadonlySet<string> = new Set(['main', 'master', 'production']);
+
 function namespaceOf(ruleId: string): Namespace | undefined {
   const prefix = ruleId.slice(0, ruleId.indexOf(':'));
   return SETTLE_NAMESPACES.has(prefix) ? (prefix as Namespace) : undefined;
 }
 
+function readBranchCommit(stateMap: Record<string, unknown>, branch: string): string | null {
+  const raw = stateMap[branch];
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const commit = (raw as Record<string, unknown>).commit;
+  return typeof commit === 'string' && /^[0-9a-f]{7,64}$/i.test(commit)
+    ? commit.toLowerCase()
+    : null;
+}
+
+function readBranchLegacyEngineClean(
+  scanState: Record<string, unknown>,
+  branch: string,
+  engine: CodeEngineKey
+): { finishedAt: Date; commit: string | null } | null {
+  const raw = scanState[branch];
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const entry = raw as Record<string, unknown>;
+  if (entry.truncated === true) return null;
+  const engines =
+    typeof entry.engines === 'object' && entry.engines !== null && !Array.isArray(entry.engines)
+      ? (entry.engines as Record<string, unknown>)
+      : null;
+  if (engines?.[engine] !== 'ok') return null;
+  const scannedRaw = typeof entry.scanned_at === 'string' ? new Date(entry.scanned_at) : null;
+  if (scannedRaw === null || Number.isNaN(scannedRaw.getTime())) return null;
+  return { finishedAt: scannedRaw, commit: readBranchCommit(scanState, branch) };
+}
+
+function isStaleForBranch(seenOn: Record<string, unknown>, branch: string, at: Date): boolean {
+  const raw = seenOn[branch];
+  if (typeof raw !== 'string') return false;
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) && at.getTime() < parsed;
+}
+
 /**
- * After the filings: drops this branch from the seen_on of every scanner finding of a completed
- * namespace this scan did not report (and any branch no longer watched), closes as fixed what is
- * left seen on no branch, and sets awaiting promotion or open on the rest. Only findings open or
- * awaiting promotion that belong to no CI intake receipt are touched.
+ * After the filings: drops this branch from `seen_on` independently per completed engine (so clean
+ * `osv` resolves its own findings even when `trivy` fails, while `trivy` findings stay untouched),
+ * enforces strict fail-closed multi-branch verification before closing (including `triaged`
+ * findings while preserving owner & triage comments), and moves production findings cleared on
+ * staging to `awaiting_promotion`.
  */
 async function settle(tx: TransactionSql, s: Settle): Promise<void> {
+  // Load latest per-(branch, engine) execution health for this repository from `scan_engine_runs`.
+  const runRows = await tx<
+    {
+      branch: string | null;
+      engine: string;
+      outcome: string;
+      partial_coverage: boolean;
+      finished_at: Date;
+    }[]
+  >`
+    select distinct on (branch, engine) branch, engine, outcome, partial_coverage, finished_at
+    from scan_engine_runs
+    where repo_id = ${s.repoId}
+      and branch = any(${[...s.branches]}::text[])
+      and engine in ('opengrep', 'gitleaks', 'trivy', 'kingfisher', 'osv', 'zizmor', 'actionlint')
+    order by branch, engine, finished_at desc, id desc`;
+
+  const latestRunByKey = new Map<
+    string,
+    { outcome: string; partialCoverage: boolean; finishedAt: Date }
+  >();
+  for (const row of runRows) {
+    if (row.branch === null) continue;
+    latestRunByKey.set(`${row.branch}\0${row.engine}`, {
+      outcome: row.outcome,
+      partialCoverage: row.partial_coverage,
+      finishedAt: row.finished_at,
+    });
+  }
+
+  const branchCleanRun = (
+    wb: string,
+    namespace: Namespace
+  ): { finishedAt: Date; commit: string | null } | null => {
+    const engine = ENGINE_BY_NAMESPACE[namespace];
+    if (wb === s.branch) {
+      return s.completed[namespace] ? { finishedAt: s.at, commit: s.commit.toLowerCase() } : null;
+    }
+    const syncCommit = readBranchCommit(s.syncState, wb);
+    const scanCommit = readBranchCommit(s.scanState, wb);
+    if (engine === 'panoptes') {
+      const legacy = readBranchLegacyEngineClean(s.scanState, wb, 'panoptes');
+      if (legacy === null) return null;
+      if (syncCommit !== null && legacy.commit !== null && syncCommit !== legacy.commit) {
+        return null;
+      }
+      return legacy;
+    }
+    const recorded = latestRunByKey.get(`${wb}\0${engine}`);
+    if (recorded !== undefined) {
+      if (recorded.outcome !== 'ok' || recorded.partialCoverage) return null;
+      if (syncCommit !== null && scanCommit !== null && syncCommit !== scanCommit) return null;
+      return { finishedAt: recorded.finishedAt, commit: scanCommit };
+    }
+    const fallback = readBranchLegacyEngineClean(s.scanState, wb, engine);
+    if (fallback === null) return null;
+    if (syncCommit !== null && fallback.commit !== null && syncCommit !== fallback.commit) {
+      return null;
+    }
+    return fallback;
+  };
+
   const rows = (
     await tx`
-      select f.id, f.rule_id, f.status, f.seen_on, f.location
+      select f.id, f.rule_id, f.status, f.seen_on, f.location, f.first_seen_at, f.last_seen_at, f.reopened_at
       from findings f join assets a on a.id = f.asset_id
       where a.key = ${s.assetKey} and f.source = 'scanner'
-        and f.status in ('open', 'awaiting_promotion')
+        and f.status in ('open', 'awaiting_promotion', 'triaged')
         and (
           f.rule_id like 'opengrep:%'
           or f.rule_id like 'gitleaks:%'
@@ -1756,9 +1877,15 @@ async function settle(tx: TransactionSql, s: Settle): Promise<void> {
         and not exists (select 1 from intake_entries e where e.finding_id = f.id)
       for no key update of f`
   ).map((row) => findingRowSchema.parse(row));
+
   for (const row of rows) {
     const namespace = namespaceOf(row.rule_id);
     if (namespace === undefined) continue;
+    const engine = ENGINE_BY_NAMESPACE[namespace];
+    const staleScan =
+      s.at.getTime() < row.last_seen_at.getTime() || isStaleForBranch(row.seen_on, s.branch, s.at);
+    if (staleScan) continue;
+
     const seen = Object.keys(row.seen_on).filter((key) => s.branches.includes(key));
     let keep = seen;
     if (!s.reported.has(row.id) && s.completed[namespace]) {
@@ -1775,19 +1902,59 @@ async function settle(tx: TransactionSql, s: Settle): Promise<void> {
         where id = ${row.id}`;
     }
     if (keep.length === 0) {
-      // A finding that was seen on no branch to begin with was not filed by a scan; it is left.
+      // A finding that was never filed by a branch scan (empty seen_on and no location.branch) is left alone.
+      const hadBranchProvenance =
+        Object.keys(row.seen_on).length > 0 || typeof row.location?.branch === 'string';
+      if (!hadBranchProvenance || !s.completed[namespace]) continue;
+
+      // Fail closed: require every watched branch to have a clean full-coverage run for THIS engine
+      // at or after the finding's latest observation/reopen before closing as fixed.
+      const verificationAnchor = row.reopened_at ?? row.first_seen_at;
+      const commits: Record<string, string> = {};
+      let allBranchesClean = true;
+      for (const wb of s.branches) {
+        const clean = branchCleanRun(wb, namespace);
+        if (clean === null || clean.finishedAt.getTime() < verificationAnchor.getTime()) {
+          allBranchesClean = false;
+          break;
+        }
+        if (clean.commit !== null) commits[wb] = clean.commit;
+      }
       if (
-        Object.keys(row.seen_on).length > 0 &&
-        (await closeFinding(tx, row.id, s.at, COMMENT_GONE))
+        allBranchesClean &&
+        (await closeFinding(tx, row.id, s.at, COMMENT_GONE, {
+          includeTriaged: true,
+          closureEvidence: {
+            engine,
+            branches_verified: [...s.branches].sort(),
+            commits,
+            job_id: s.jobId,
+            verified_at: s.at.toISOString(),
+            mode: 'auto_all_watched_branches',
+          },
+        }))
       ) {
         s.counts.findings_closed += 1;
       }
       continue;
     }
+    if (row.status === 'triaged') {
+      // Preserve human triage acknowledgment while the finding still exists on remaining branches.
+      continue;
+    }
+    const verificationAnchor = row.reopened_at ?? row.first_seen_at;
+    const stagingCleanRun = s.branches.includes('staging')
+      ? branchCleanRun('staging', namespace)
+      : null;
+    const stagingCleanForEngine =
+      stagingCleanRun !== null &&
+      stagingCleanRun.finishedAt.getTime() >= verificationAnchor.getTime();
+    const hasProd = keep.some((b) => CODE_PRODUCTION_BRANCHES.has(b));
     const status =
-      keep.includes('main') &&
+      hasProd &&
       !keep.includes('staging') &&
-      (s.stagingComplete || row.status === 'awaiting_promotion')
+      s.branches.includes('staging') &&
+      (stagingCleanForEngine || row.status === 'awaiting_promotion')
         ? 'awaiting_promotion'
         : 'open';
     if (status !== row.status) {

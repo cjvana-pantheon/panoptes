@@ -826,7 +826,7 @@ export function pqcTlsProbe(config: PqcTlsProbeConfig): JobHandler {
           select f.id from findings f join assets a on a.id = f.asset_id
           where a.key = ${assetKey} and f.source = 'pqc'
             and f.rule_id like 'pqc_tls:%'
-            and f.status in ('open', 'awaiting_promotion')`;
+            and f.status in ('open', 'awaiting_promotion', 'triaged')`;
         for (const row of open) {
           if (reported.has(row.id)) continue;
           if (
@@ -834,7 +834,18 @@ export function pqcTlsProbe(config: PqcTlsProbeConfig): JobHandler {
               tx,
               row.id,
               at,
-              'Closed as fixed by the scanner: the live PQC TLS probe passed this check.'
+              'Closed as fixed by the scanner: the live PQC TLS probe passed this check.',
+              {
+                includeTriaged: true,
+                closureEvidence: {
+                  engine: 'pqc',
+                  branches_verified: [],
+                  commits: {},
+                  job_id: job.id,
+                  verified_at: at.toISOString(),
+                  mode: 'auto_all_watched_branches',
+                },
+              }
             )
           ) {
             findingsClosed += 1;

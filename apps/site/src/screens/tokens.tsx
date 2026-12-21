@@ -43,6 +43,77 @@ import {
 
 const PAGE_SIZE = 25;
 
+/**
+ * Masks a freshly minted one-time API token for default visual and assistive-technology display.
+ * Never exposes secret tail characters until the operator explicitly activates Show token.
+ */
+export function maskOneTimeToken(raw: string): string {
+  return raw.startsWith('panoptes_') ? 'panoptes_...****' : '****';
+}
+
+export function OneTimeTokenReveal({
+  name,
+  value,
+  expiresAt,
+  revealed,
+  copy,
+  onToggleReveal,
+  onCopy,
+  onDone,
+}: {
+  name: string;
+  value: string;
+  expiresAt: string;
+  revealed: boolean;
+  copy: 'idle' | 'copied' | 'failed';
+  onToggleReveal: () => void;
+  onCopy: () => void;
+  onDone: () => void;
+}): ReactNode {
+  const displayed = revealed ? value : maskOneTimeToken(value);
+  return (
+    <div className="flex flex-col gap-4">
+      <p className="text-sm">
+        The token <span className="ph-no-capture font-medium [overflow-wrap:anywhere]">{name}</span>{' '}
+        is ready. Copy it to your credential store now. You cannot view it again.
+      </p>
+      <p className="text-xs text-muted">
+        Expires {formatTime(expiresAt)}. Schedule rotation in your secret store before expiry and
+        revoke the old grant afterward.
+      </p>
+      <div aria-live="off" className="ph-no-capture">
+        <code
+          data-testid="token-value"
+          data-masked={revealed ? 'false' : 'true'}
+          aria-live="off"
+          aria-label={
+            revealed ? 'One-time API token value revealed' : 'One-time API token value masked'
+          }
+          className="ph-no-capture block rounded-[var(--radius-control)] bg-sunken p-3 font-mono text-sm [overflow-wrap:anywhere]"
+        >
+          {displayed}
+        </code>
+      </div>
+      <div className="flex flex-wrap items-center gap-3">
+        <Button variant="primary" onClick={onCopy}>
+          Copy token
+        </Button>
+        <Button aria-pressed={revealed} onClick={onToggleReveal}>
+          {revealed ? 'Hide token' : 'Show token'}
+        </Button>
+        <Button onClick={onDone}>Done</Button>
+        <p role="status" className="text-sm">
+          {copy === 'copied'
+            ? 'Token copied to clipboard'
+            : copy === 'failed'
+              ? 'Copying failed. Show the token to select and copy it by hand.'
+              : ''}
+        </p>
+      </div>
+    </div>
+  );
+}
+
 export function TokensScreen(): ReactNode {
   const { api, analytics } = useApp();
   const [cursors, setCursors] = useState<(string | null)[]>([null]);
@@ -344,6 +415,7 @@ function CreateTokenForm({
     expiresAt: string;
   } | null>(null);
   const [copy, setCopy] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const [revealed, setRevealed] = useState(false);
   const dayCount = Number(days);
   const valid =
     name.trim() !== '' &&
@@ -401,36 +473,16 @@ function CreateTokenForm({
 
   if (created !== null) {
     return (
-      <div className="flex flex-col gap-4">
-        <p className="text-sm">
-          The token{' '}
-          <span className="ph-no-capture font-medium [overflow-wrap:anywhere]">{created.name}</span>{' '}
-          is ready. Copy it to your credential store now. You cannot view it again.
-        </p>
-        <p className="text-xs text-muted">
-          Expires {formatTime(created.expiresAt)}. Schedule rotation in your secret store before
-          expiry and revoke the old grant afterward.
-        </p>
-        <code
-          data-testid="token-value"
-          className="ph-no-capture block rounded-[var(--radius-control)] bg-sunken p-3 font-mono text-sm [overflow-wrap:anywhere]"
-        >
-          {created.value}
-        </code>
-        <div className="flex flex-wrap items-center gap-3">
-          <Button variant="primary" onClick={() => void copyValue(created.value, created.scopes)}>
-            Copy token
-          </Button>
-          <Button onClick={onClose}>Done</Button>
-          <p role="status" className="text-sm">
-            {copy === 'copied'
-              ? 'Copied to the clipboard.'
-              : copy === 'failed'
-                ? 'Copying failed. Select the token and copy it by hand.'
-                : ''}
-          </p>
-        </div>
-      </div>
+      <OneTimeTokenReveal
+        name={created.name}
+        value={created.value}
+        expiresAt={created.expiresAt}
+        revealed={revealed}
+        copy={copy}
+        onToggleReveal={() => setRevealed((prev) => !prev)}
+        onCopy={() => void copyValue(created.value, created.scopes)}
+        onDone={onClose}
+      />
     );
   }
 

@@ -780,6 +780,13 @@ export function intelMatch(config: MatchConfig): JobHandler {
     };
     const everyBranchComplete = repo.branches.every(syncedComplete);
     const stagingComplete = repo.branches.includes('staging') && syncedComplete('staging');
+    const verifiedCommits: Record<string, string> = {};
+    for (const branch of repo.branches) {
+      const commit =
+        rows.find((row) => row.branch === branch)?.commit_sha ??
+        z.object({ commit: z.string() }).safeParse(repo.sync_state[branch]).data?.commit;
+      if (commit !== undefined) verifiedCommits[branch] = commit;
+    }
 
     // 5-6. Write matches and findings in one transaction.
     const at = now();
@@ -847,9 +854,23 @@ export function intelMatch(config: MatchConfig): JobHandler {
         let findingId: string | null = previous?.finding_id ?? null;
         if (state === 'suppressed') {
           counts.matches_suppressed += 1;
-          if (findingId !== null) {
+          if (findingId !== null && everyBranchComplete) {
             const comment = `Closed as fixed by the platform: suppressed (${[...reasons].join('; ')}).`;
-            if (await closeFinding(tx, findingId, at, comment)) counts.findings_closed += 1;
+            if (
+              await closeFinding(tx, findingId, at, comment, {
+                includeTriaged: true,
+                closureEvidence: {
+                  engine: 'intel',
+                  branches_verified: [...repo.branches].sort(),
+                  commits: verifiedCommits,
+                  job_id: job.id,
+                  verified_at: at.toISOString(),
+                  mode: 'auto_all_watched_branches',
+                },
+              })
+            ) {
+              counts.findings_closed += 1;
+            }
           }
         } else {
           if (state === 'open') counts.matches_open += 1;
@@ -1022,7 +1043,17 @@ export function intelMatch(config: MatchConfig): JobHandler {
             where id = ${match.id}`;
           if (
             match.finding_id !== null &&
-            (await closeFinding(tx, match.finding_id, at, CLOSE_COMMENT_GONE))
+            (await closeFinding(tx, match.finding_id, at, CLOSE_COMMENT_GONE, {
+              includeTriaged: true,
+              closureEvidence: {
+                engine: 'intel',
+                branches_verified: [...repo.branches].sort(),
+                commits: verifiedCommits,
+                job_id: job.id,
+                verified_at: at.toISOString(),
+                mode: 'auto_all_watched_branches',
+              },
+            }))
           ) {
             counts.findings_closed += 1;
           }

@@ -485,7 +485,8 @@ describe('native PQC CBOM scanner (cbom.ts)', () => {
         expect(openOnMain[0]?.evidence.hndl_data_classification).toBe('auth_secrets_and_backups');
         expect(Object.keys(openOnMain[0]?.seen_on ?? {})).toEqual(['main']);
 
-        // 2. Scan `staging` where RSA-OAEP is absent: must NOT close `main`'s open finding!
+        // 2. Scan `staging` where RSA-OAEP is absent: must NOT close `main`'s open finding;
+        //    instead it moves cleanly to `awaiting_promotion` while `main` still observes it!
         const stagingRes = (await handler(
           makeFakeJob('00000000-0000-0000-0000-000000000011', PQC_SCAN, {
             repo: 'acme/pqc-branches',
@@ -497,10 +498,10 @@ describe('native PQC CBOM scanner (cbom.ts)', () => {
 
         const afterStaging = await scanner<{ status: string; seen_on: Record<string, unknown> }[]>`
           select status, seen_on from findings where source = 'pqc'`;
-        expect(afterStaging[0]?.status).toBe('open');
+        expect(afterStaging[0]?.status).toBe('awaiting_promotion');
         expect(Object.keys(afterStaging[0]?.seen_on ?? {})).toEqual(['main']);
 
-        // 3. Truncated scan on `main` (maxAssets: 1): must NOT close open findings even if omitted!
+        // 3. Truncated scan on `main` (maxAssets: 1): must NOT close open/awaiting findings even if omitted!
         const truncatedHandler = pqcScan({
           scratchDir: scratch,
           maxAssets: 1,
@@ -519,7 +520,7 @@ describe('native PQC CBOM scanner (cbom.ts)', () => {
 
         const afterTrunc = await scanner<{ status: string }[]>`
           select status from findings where source = 'pqc'`;
-        expect(afterTrunc[0]?.status).toBe('open');
+        expect(afterTrunc[0]?.status).toBe('awaiting_promotion');
 
         // 4. Fix RSA-OAEP on `main` and re-scan `main`: now the finding closes cleanly!
         await execFileAsync('git', ['-C', repoDir, 'checkout', 'main'], { env: gitEnv });

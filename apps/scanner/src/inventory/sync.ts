@@ -20,9 +20,11 @@ import {
   isWatchableBranch,
   isWatchableUrl,
   matchJob,
+  pqcScanJob,
   repoNameSchema,
   reportDigest,
   repositoryAsset,
+  sbomGenerateJob,
 } from '@panoptes/capabilities';
 import { fingerprint } from '@panoptes/core';
 import type { TransactionSql } from '@panoptes/db';
@@ -185,6 +187,10 @@ export interface SyncConfig {
   queueCiemScan?: boolean;
   /** When true (dspm engine enabled), enqueue `dspm.scan` when the primary branch advances commits. */
   queueDspmScan?: boolean;
+  /** When true (pqc engine enabled), enqueue `pqc.scan` when a watched branch advances commits. */
+  queuePqcScan?: boolean;
+  /** When true (syft engine enabled), enqueue `sbom.generate` when a watched branch advances commits. */
+  queueSbomGenerate?: boolean;
   /** Cooldown window in ms per (repo, kind) for commit-triggered scans (defaults to 10 minutes). */
   commitTriggerCooldownMs?: number;
   now?: () => Date;
@@ -587,6 +593,8 @@ export function inventorySync(config: SyncConfig): JobHandler {
       if (commitChanged) {
         const candidates = [
           ...(config.queueCodeScan === true ? [codeScanJob(repo.name, branch)] : []),
+          ...(config.queuePqcScan === true ? [pqcScanJob(repo.name, branch)] : []),
+          ...(config.queueSbomGenerate === true ? [sbomGenerateJob(repo.name, branch)] : []),
           ...(isPrimaryBranch && config.queueCiemScan === true ? [ciemJob(repo.name, branch)] : []),
           ...(isPrimaryBranch && config.queueDspmScan === true ? [dspmJob(repo.name, branch)] : []),
         ];

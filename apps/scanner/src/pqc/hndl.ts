@@ -2384,12 +2384,24 @@ function assessSingleCbomAsset(input: {
   const threatHorizonYears = override?.threatHorizonYears ?? policy.threatHorizonYears;
 
   const mosca = computeMoscaMargin(shelfLifeYears, migrationLeadYears, threatHorizonYears);
-  const { tier, wave, severity, urgencyScore } = evaluateTierAndScore({
+  const evaluated = evaluateTierAndScore({
     profile: effectiveProfile,
     dataClass: dataClassification,
     mosca,
     posture: policy.posture,
   });
+  // Standard TLS 1.2 (`vulnerable_2030`) is classically valid today and must not be falsely lumped
+  // into `critical` immediate deprecation (like SSLv3/TLS 1.0/TLS 1.1) solely from inferred repo
+  // schema heuristics. Escalate TLS 1.2 to `critical` only when an explicit long-shelf-life HNDL
+  // policy override or explicit strict CNSA 2.0 policy requires it.
+  const isTls12Protocol = asset.algorithm === 'TLS-1.2' && asset.pqcStatus === 'vulnerable_2030';
+  const hasExplicitCriticalPolicy =
+    override !== null || (policy.source !== 'default' && policy.posture === 'cnsa_2_0_strict');
+  const { tier, wave, urgencyScore } = evaluated;
+  const severity: Severity =
+    isTls12Protocol && !hasExplicitCriticalPolicy && evaluated.severity === 'critical'
+      ? 'high'
+      : evaluated.severity;
 
   const { ruleId, cwe } = selectRuleId(effectiveProfile, tier);
   const recommendation = buildRecommendation(
@@ -2398,7 +2410,7 @@ function assessSingleCbomAsset(input: {
     tier,
     asset.algorithm
   );
-  const rationale = buildRationale({
+  const baseRationale = buildRationale({
     algorithm: asset.algorithm,
     profile: effectiveProfile,
     dataClass: dataClassification,
@@ -2406,6 +2418,10 @@ function assessSingleCbomAsset(input: {
     tier,
     hybridPairedWith,
   });
+  const rationale =
+    isTls12Protocol && !hasExplicitCriticalPolicy && evaluated.severity === 'critical'
+      ? `${baseRationale} Severity kept at high PQC transition planning (not critical immediate deprecation like TLS 1.0/SSLv3) because no explicit long-shelf-life HNDL critical policy override was configured.`
+      : baseRationale;
 
   const evidence = [...inferred.evidence];
   if (override !== null) {

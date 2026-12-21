@@ -157,7 +157,7 @@ test('keyboard token setup locks during submit, clears its result and rechecks t
   await copy.press('Enter');
   await expect(dialog.getByRole('status')).toContainText('Copying failed');
   await copy.press('Enter');
-  await expect(dialog.getByRole('status')).toContainText('Copied to the clipboard');
+  await expect(dialog.getByRole('status')).toContainText('Token copied to clipboard');
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
   await expect(open).toBeFocused();

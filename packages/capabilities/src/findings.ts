@@ -1,6 +1,8 @@
+import { createHash } from 'node:crypto';
 import {
   PanoptesError,
   FINDING_SOURCES,
+  FINDING_STATUSES,
   SEVERITIES,
   assetSchema,
   deploymentStatusSchema,
@@ -28,6 +30,14 @@ import {
   pageSchema,
   storedTextSchema,
 } from './define.js';
+import {
+  type FindingClosureEvidence,
+  buildFindingVerification,
+  buildFindingVerificationSummaries,
+  findingVerificationSchema,
+  findingVerificationSummarySchema,
+  findingsRecheck,
+} from './finding-verification.js';
 import { checkOwner, expectedOwner } from './ticket-owner.js';
 import { members, searchFilter } from './findings-filter.js';
 import { findingObservation } from './dependabot.js';
@@ -52,6 +62,110 @@ const filedRow = findingSchema
   .pick({ id: true, status: true, first_seen_at: true, last_seen_at: true, fingerprint: true })
   .extend({ created: z.boolean() });
 
+const VOLATILE_DRIFT_KEYS: ReadonlySet<string> = new Set([
+  'commit',
+  'commit_sha',
+  'branch',
+  'scanned_at',
+  'observed_at',
+  'engine_version',
+  'marked_branches',
+  'suppressed_by',
+  'suppression_rule_id',
+  'suppression_action',
+  'suppression_reason',
+  'mark_without_reason',
+]);
+
+function canonicalizeDriftValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalizeDriftValue);
+  if (typeof value === 'object' && value !== null) {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([key, val]) => !VOLATILE_DRIFT_KEYS.has(key) && val !== undefined)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([key, val]) => [key, canonicalizeDriftValue(val)]);
+    return Object.fromEntries(entries);
+  }
+  return value;
+}
+
+function evidenceLocationDigest(
+  location: Record<string, unknown> | null | undefined,
+  evidence: Record<string, unknown> | null | undefined
+): string {
+  const payload = {
+    location: location == null ? null : canonicalizeDriftValue(location),
+    evidence: evidence == null ? null : canonicalizeDriftValue(evidence),
+  };
+  return createHash('sha256').update(JSON.stringify(payload), 'utf8').digest('hex');
+}
+
+function sanitizeFreshReviewReason(raw: string): string {
+  const cleaned = raw
+    .replace(/[\p{Cc}\p{Cf}]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned.slice(0, 300);
+}
+
+function detectFalsePositiveDrift(
+  prior: {
+    severity: string;
+    false_positive_severity: string | null;
+    seen_on: Record<string, unknown>;
+    location: Record<string, unknown> | null;
+    evidence: Record<string, unknown> | null;
+  },
+  item: z.output<typeof filing>
+): string | null {
+  const reasons: string[] = [];
+  const reviewedSeverity = prior.false_positive_severity ?? prior.severity;
+  const oldRank = SEVERITIES.indexOf(reviewedSeverity as (typeof SEVERITIES)[number]);
+  const newRank = SEVERITIES.indexOf(item.severity);
+  if (oldRank >= 0 && newRank > oldRank) {
+    reasons.push(
+      `Severity increased from ${reviewedSeverity} to ${item.severity} after false-positive review.`
+    );
+  }
+  if (
+    item.ref !== undefined &&
+    Object.keys(prior.seen_on).length > 0 &&
+    !(item.ref in prior.seen_on)
+  ) {
+    const safeRef = item.ref.replace(/[^A-Za-z0-9._/-]/g, '').slice(0, 80) || 'new-branch';
+    reasons.push(
+      `Observed on branch ${safeRef} outside the scope of the prior false-positive review.`
+    );
+  }
+  const nextLocation = item.location ?? prior.location;
+  const nextEvidence = item.evidence ?? prior.evidence;
+  if (
+    (item.location !== undefined || item.evidence !== undefined) &&
+    evidenceLocationDigest(prior.location, prior.evidence) !==
+      evidenceLocationDigest(nextLocation, nextEvidence)
+  ) {
+    reasons.push('Finding location or evidence changed since the prior false-positive review.');
+  }
+  if (reasons.length === 0) return null;
+  return sanitizeFreshReviewReason(reasons.join(' '));
+}
+
+const priorFilingRowSchema = z.object({
+  id: uuid,
+  status: z.enum(FINDING_STATUSES),
+  severity: z.enum(SEVERITIES),
+  false_positive_severity: z.enum(SEVERITIES).nullable(),
+  fingerprint: z.string(),
+  first_seen_at: z.date(),
+  last_seen_at: z.date(),
+  seen_on: z.record(z.string(), z.unknown()),
+  location: z.record(z.string(), z.unknown()).nullable(),
+  evidence: z.record(z.string(), z.unknown()).nullable(),
+  fresh_review_required: z.boolean(),
+  fresh_review_reason: z.string().nullable(),
+  stale: z.boolean(),
+});
+
 /** Attach a submitted report item to a known asset. The caller owns the transaction. */
 export async function fileFinding(
   db: TransactionSql,
@@ -74,10 +188,26 @@ export async function fileFinding(
   // Serialize duplicate reports for a stable created flag. Only a new
   // observation of a fixed finding returns it to the active queue.
   await db`select pg_advisory_xact_lock(hashtextextended(${key},1))`;
-  const [prior] = await db`select id,status,fingerprint,first_seen_at,last_seen_at,
+  const [rawPrior] = await db`select id,status,severity,false_positive_severity,fingerprint,
+      first_seen_at,last_seen_at,seen_on,location,evidence,fresh_review_required,fresh_review_reason,
       (last_seen_at>${at} or (status='fixed' and resolved_at>=${at})) as stale
     from findings where fingerprint=${key} for no key update`;
+  const prior = rawPrior === undefined ? undefined : priorFilingRowSchema.parse(rawPrior);
   if (prior?.stale === true) return { filed: filedRow.parse({ ...prior, created: false }) };
+
+  let freshReviewRequired = prior?.fresh_review_required ?? false;
+  let freshReviewReason: string | null = prior?.fresh_review_reason ?? null;
+  if (prior?.status === 'false_positive') {
+    const driftReason = detectFalsePositiveDrift(prior, item);
+    if (driftReason !== null) {
+      freshReviewRequired = true;
+      freshReviewReason = driftReason;
+    }
+  } else if (prior?.status === 'fixed') {
+    freshReviewRequired = false;
+    freshReviewReason = null;
+  }
+
   const refs = item.ref ? { [item.ref]: at.toISOString() } : {};
   const [row] =
     await db`insert into findings as f(asset_id,fingerprint,source,rule_id,title,severity,
@@ -91,9 +221,23 @@ export async function fileFinding(
     description=coalesce(excluded.description,f.description),remediation=coalesce(excluded.remediation,f.remediation),
     seen_on=f.seen_on||excluded.seen_on,last_seen_at=greatest(f.last_seen_at,excluded.last_seen_at),
     status=case when f.status='fixed' then 'open' else f.status end,
-    resolved_at=case when f.status<>'fixed' then f.resolved_at end
+    resolved_at=case when f.status<>'fixed' then f.resolved_at end,
+    reopened_at=case when f.status='fixed' then ${at} else f.reopened_at end,
+    verified_absent_at=case when f.status='fixed' then null else f.verified_absent_at end,
+    closure_evidence=case when f.status='fixed' then null else f.closure_evidence end,
+    fresh_review_required=${freshReviewRequired},
+    fresh_review_reason=${freshReviewReason}
   returning f.id,f.fingerprint,f.status,f.first_seen_at,f.last_seen_at`;
-  return { filed: filedRow.parse({ ...row, created: !prior }) };
+  const filed = filedRow.parse({ ...row, created: !prior });
+  if (prior?.status === 'fixed' && filed.status === 'open') {
+    const branchLabel = item.ref ? ` on branch ${item.ref}` : '';
+    const reopenNote =
+      `Reopened on regression${branchLabel}: previously closed as fixed and observed again. ` +
+      `SLA deadline continues measuring from first_seen_at (${prior.first_seen_at.toISOString()}); ` +
+      `reopened_at recorded at ${at.toISOString()}.`;
+    await addComment(db, filed.id, { kind: 'system' }, reopenNote, at);
+  }
+  return { filed };
 }
 
 // Only the worker can establish the provenance of a managed alert.
@@ -240,6 +384,7 @@ const card = findingSchema
     ...due.shape,
     asset_key: identifierSchema,
     deployment_status: deploymentStatusSchema,
+    verification_summary: findingVerificationSummarySchema,
   });
 export const findingsSearch = defineCapability({
   name: 'findings.search',
@@ -247,7 +392,7 @@ export const findingsSearch = defineCapability({
   scope: 'read',
   write: false,
   description:
-    'Filters stored findings by status, severity, exact repository (including linked and detached pull requests by default; set include_pulls to false for repository assets only), exact report workspace, asset, source, text or overdue state. Results start with the highest severity and include deployment correlation status (live_in_prod, staging_only, ahead_of_prod, unknown). Titles are untrusted.',
+    'Filters stored findings by status, severity, exact repository (including linked and detached pull requests by default; set include_pulls to false for repository assets only), exact report workspace, asset, source, text or overdue state. Results start with the highest severity and include deployment correlation status (live_in_prod, staging_only, ahead_of_prod, unknown) and a compact verification_summary (closure mode, repository state, fresh-review drift flag, reopened timestamp, and shared remediation group counts). Titles are untrusted.',
   input: searchFilter.extend({
     limit: pageLimitSchema,
     cursor: cursorSchema(z.tuple([z.enum(SEVERITIES), cursorTimePart, cursorUuidPart])).optional(),
@@ -259,19 +404,60 @@ export const findingsSearch = defineCapability({
     const after = q.cursor;
     // An unchanged poll advances the displayed observation, never the cursor.
     const seen = db`coalesce(observation.seen_at,f.last_seen_at)`;
+    const repoMetaJoin = db`
+      left join repos repo_meta
+        on repo_meta.name = case
+          when coalesce(parent.key, a.key) like 'repo:%' then substr(coalesce(parent.key, a.key), 6)
+        end`;
     const rows = await db`${repoDeploymentsCte(db)}
    select f.id,f.title,f.source,f.rule_id,f.status,f.severity,
-   f.owner_account_id,f.first_seen_at,${seen} as last_seen_at,f.resolved_at,a.key as asset_key,
+   f.owner_account_id,f.first_seen_at,${seen} as last_seen_at,f.resolved_at,
+   f.asset_id,a.key as asset_key,a.kind as asset_kind,parent.key as parent_key,
+   f.location,f.evidence,f.seen_on,f.reopened_at,f.verified_absent_at,
+   f.fresh_review_required,f.fresh_review_reason,
+   exists(select 1 from intake_entries ie where ie.finding_id=f.id) as is_intake_report,
+   repo_meta.enabled as repo_enabled,repo_meta.branches as repo_branches,
    t.due_at,coalesce(t.due_at<${at},false) as overdue,
    ${deploymentStatusExpr(db)} as deployment_status,
    to_char(f.last_seen_at at time zone 'UTC',${CURSOR_TIME_FORMAT}) as position_time
-   ${members(db, q, at, false, db`${findingObservation(db)} ${repoDeploymentsJoin(db)}`)}
+   ${members(db, q, at, false, db`${findingObservation(db)} ${repoDeploymentsJoin(db)} ${repoMetaJoin}`)}
    ${after ? db`and (${rank},f.last_seen_at,f.id)<(${SEVERITIES.indexOf(after[0]) + 1}::int,${after[1]}::timestamptz,${after[2]}::uuid)` : db``}
    order by ${rank} desc,f.last_seen_at desc,f.id desc limit ${q.limit + 1}`;
+    const pageRows = rows.slice(0, q.limit);
+    const summaries = await buildFindingVerificationSummaries(
+      db,
+      pageRows.map((row) => ({
+        id: uuid.parse(row.id),
+        asset_id: uuid.parse(row.asset_id),
+        asset_key: z.string().parse(row.asset_key),
+        asset_kind: z.string().parse(row.asset_kind),
+        parent_key: z.string().nullable().parse(row.parent_key),
+        source: z.string().parse(row.source),
+        rule_id: z.string().parse(row.rule_id),
+        status: z.enum(FINDING_STATUSES).parse(row.status),
+        location: z.record(z.string(), z.unknown()).nullable().parse(row.location),
+        evidence: z.record(z.string(), z.unknown()).nullable().parse(row.evidence),
+        seen_on: z.record(z.string(), z.unknown()).parse(row.seen_on),
+        reopened_at: z.date().nullable().parse(row.reopened_at),
+        verified_absent_at: z.date().nullable().parse(row.verified_absent_at),
+        fresh_review_required: z.boolean().parse(row.fresh_review_required),
+        fresh_review_reason: z.string().nullable().parse(row.fresh_review_reason),
+        is_intake_report: z.boolean().parse(row.is_intake_report),
+        repo_enabled: z.boolean().nullable().parse(row.repo_enabled),
+        repo_branches: z.array(z.string()).nullable().parse(row.repo_branches),
+      }))
+    );
     return pageFrom(
       rows,
       q.limit,
-      (row) => card.parse({ ...row, title: untrusted(z.string().parse(row.title)) }),
+      (row) => {
+        const id = uuid.parse(row.id);
+        return card.parse({
+          ...row,
+          title: untrusted(z.string().parse(row.title)),
+          verification_summary: summaries.get(id),
+        });
+      },
       (r) => [z.string().parse(r.severity), z.string().parse(r.position_time), uuid.parse(r.id)]
     );
   },
@@ -287,6 +473,7 @@ const detail = findingSchema.extend({
   labels: z.array(untrustedTextSchema),
   request_state: z.enum(['pending', 'approved']).nullable(),
   expires_at: z.date().nullable(),
+  verification: findingVerificationSchema,
 });
 export const findingsGet = defineCapability({
   name: 'findings.get',
@@ -294,13 +481,15 @@ export const findingsGet = defineCapability({
   scope: 'read',
   write: false,
   description:
-    'Reads a stored finding, asset, deployment correlation status, active deadline and the latest 100 comments. Imported fields, labels and notes are untrusted.',
+    'Reads a stored finding, asset, deployment correlation status, full remediation verification metadata (watched vs seen branches, per-engine health, coverage failures with recovery hints, repository vs deployed state, closure evidence, SLA reopen policy, false-positive drift alert, and shared remediation paths), active deadline and the latest 100 comments. Imported fields, labels and notes are untrusted.',
   input: z.strictObject({ id: uuid }),
   output: detail,
   async handler({ db, now }, { id }) {
+    const at = now();
     const [row] = await db`${repoDeploymentsCte(db)}
-    select f.*,t.due_at,coalesce(t.due_at<${now()},false) as overdue,t.labels,
-    a.name as asset_name,a.key as asset_key,a.kind as asset_kind,
+    select f.*,t.due_at,coalesce(t.due_at<${at},false) as overdue,t.labels,
+    a.name as asset_name,a.key as asset_key,a.kind as asset_kind,parent.key as parent_key,
+    rd.prod_sha,rd.staging_sha,
     exists(select 1 from accounts u where u.id=f.owner_account_id and u.disabled_at is not null) as owner_inactive,
     x.state as request_state,x.expires_at,coalesce(observation.seen_at,f.last_seen_at) as observed_at,
     ${deploymentStatusExpr(db)} as deployment_status
@@ -314,10 +503,41 @@ export const findingsGet = defineCapability({
     if (!row) throw new PanoptesError('not_found', 'no matching finding');
     const comments = await db`select c.*,count(*) over()::int as total from finding_comments c
     where c.finding_id=${id} order by c.created_at desc,c.id desc limit 100`;
+    const observedAt = z.date().parse(row.observed_at);
+    const deploymentStatus = deploymentStatusSchema.parse(row.deployment_status);
+    const verification = await buildFindingVerification(
+      db,
+      {
+        id: uuid.parse(row.id),
+        asset_id: uuid.parse(row.asset_id),
+        asset_key: identifierSchema.parse(row.asset_key),
+        asset_kind: assetSchema.shape.kind.parse(row.asset_kind),
+        parent_key: z.string().nullable().parse(row.parent_key),
+        source: z.string().parse(row.source),
+        rule_id: identifierSchema.parse(row.rule_id),
+        status: z.enum(FINDING_STATUSES).parse(row.status),
+        severity: z.enum(SEVERITIES).parse(row.severity),
+        location: z.record(z.string(), z.unknown()).nullable().parse(row.location),
+        evidence: z.record(z.string(), z.unknown()).nullable().parse(row.evidence),
+        seen_on: z.record(z.string(), z.unknown()).parse(row.seen_on),
+        first_seen_at: z.date().parse(row.first_seen_at),
+        last_seen_at: observedAt,
+        resolved_at: z.date().nullable().parse(row.resolved_at),
+        reopened_at: z.date().nullable().parse(row.reopened_at),
+        fresh_review_required: z.boolean().parse(row.fresh_review_required),
+        fresh_review_reason: z.string().nullable().parse(row.fresh_review_reason),
+        verified_absent_at: z.date().nullable().parse(row.verified_absent_at),
+        closure_evidence: z.record(z.string(), z.unknown()).nullable().parse(row.closure_evidence),
+        deployment_status: deploymentStatus,
+        prod_sha: z.string().nullable().parse(row.prod_sha),
+        staging_sha: z.string().nullable().parse(row.staging_sha),
+      },
+      at
+    );
     return detail.parse({
-      ...findingFromRow({ ...row, last_seen_at: z.date().parse(row.observed_at) }),
+      ...findingFromRow({ ...row, last_seen_at: observedAt }),
       ...due.parse(row),
-      deployment_status: deploymentStatusSchema.parse(row.deployment_status),
+      deployment_status: deploymentStatus,
       asset: {
         key: identifierSchema.parse(row.asset_key),
         kind: assetSchema.shape.kind.parse(row.asset_kind),
@@ -327,6 +547,7 @@ export const findingsGet = defineCapability({
       ...detail.pick({ request_state: true, expires_at: true, owner_inactive: true }).parse(row),
       comments: comments.map(findingCommentFromRow),
       comments_total: z.int().parse(comments[0]?.total ?? 0),
+      verification,
     });
   },
 });
@@ -360,13 +581,34 @@ export async function setStatus(
   status: z.output<typeof transition>,
   reason: string,
   actor: Actor,
-  at: Date
+  at: Date,
+  options?: {
+    verifiedAbsentAt?: Date | null;
+    closureEvidence?: FindingClosureEvidence | null;
+  }
 ) {
   const ended = status === 'fixed' || status === 'false_positive';
+  const isActive = status === 'open' || status === 'triaged' || status === 'awaiting_promotion';
   const clearMark = actor.kind !== 'system';
+  const clearFreshReview = actor.kind !== 'system' || isActive;
+  const setVerifiedAbsent = options?.verifiedAbsentAt !== undefined;
+  const setClosureEvidence = options?.closureEvidence !== undefined;
   const changed = await db`update findings set status=${status},resolved_at=${ended ? at : null},
+   reopened_at=case when ${isActive} and status not in ('open','triaged','awaiting_promotion') then ${at} else reopened_at end,
    false_positive_severity=case when ${status === 'false_positive'} then severity end,
    suppressed_reason=${status === 'false_positive' ? reason : null},
+   fresh_review_required=case when ${clearFreshReview} then false else fresh_review_required end,
+   fresh_review_reason=case when ${clearFreshReview} then null else fresh_review_reason end,
+   verified_absent_at=case
+     when ${setVerifiedAbsent} then ${options?.verifiedAbsentAt ?? null}::timestamptz
+     when ${isActive} then null
+     else verified_absent_at
+   end,
+   closure_evidence=case
+     when ${setClosureEvidence} then ${options?.closureEvidence ? db.json(options.closureEvidence) : null}::jsonb
+     when ${isActive} then null
+     else closure_evidence
+   end,
    evidence=case when ${clearMark} and evidence is not null then evidence - 'suppressed_by' else evidence end
    where id=any(${ids}::uuid[]) returning id`;
   if (changed.length !== ids.length)
@@ -461,4 +703,5 @@ export const findingsCapabilities = [
   findingsTriage,
   findingsAssign,
   findingsComment,
+  findingsRecheck,
 ] as const;

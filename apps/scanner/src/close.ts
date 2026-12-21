@@ -1,7 +1,7 @@
 // Closing a finding the scanner filed, shared by the engines that file them (the repository
 // posture check and the inventory sync's coverage finding).
 
-import { setStatus, storableText } from '@panoptes/capabilities';
+import { type FindingClosureEvidence, setStatus, storableText } from '@panoptes/capabilities';
 import type { TransactionSql } from '@panoptes/db';
 
 /** Text as a text column takes it: cut to `max` and made storable. */
@@ -12,25 +12,41 @@ export function cutText(text: string, max: number): string {
   return storableText(kept);
 }
 
+export interface CloseFindingOptions {
+  /**
+   * When true (deterministic auto-verifiable repo/domain scanners such as code, osv, pqc, intel),
+   * also resolve `triaged` findings cleanly when verified absent across all required branches,
+   * preserving `owner_account_id` and all prior human triage comments.
+   */
+  includeTriaged?: boolean;
+  /** Structured sanitized verification evidence stored on `findings.closure_evidence`. */
+  closureEvidence?: FindingClosureEvidence;
+}
+
 /**
- * Closes a finding as fixed with a system note, if it is open or awaiting promotion; one a
- * person triaged, marked a false positive or accepted is left as it is. Returns whether it closed.
- *
- * The caller chooses the finding by its own source and rule, so an engine closes only what it
- * filed. The status change itself goes through the desk's one place for it, so the note, the
- * resolution time and the workflow bookkeeping are the same as for any other close.
+ * Closes a finding as fixed with a system note. Never closes `false_positive` or `accepted_risk`
+ * decisions; closes `triaged` only when `options.includeTriaged` is true (preserving owner and
+ * prior human comments). Records `verified_absent_at` and optional structured `closure_evidence`.
  */
 export async function closeFinding(
   tx: TransactionSql,
   findingId: string,
   now: Date,
-  comment: string
+  comment: string,
+  options: CloseFindingOptions = {}
 ): Promise<boolean> {
+  const allowed =
+    options.includeTriaged === true
+      ? ['open', 'awaiting_promotion', 'triaged']
+      : ['open', 'awaiting_promotion'];
   const open = await tx`
     select id from findings
-    where id = ${findingId} and status in ('open', 'awaiting_promotion')
+    where id = ${findingId} and status = any(${allowed}::text[])
     for no key update`;
   if (open[0] === undefined) return false;
-  await setStatus(tx, [findingId], 'fixed', cutText(comment, 1_900), { kind: 'system' }, now);
+  await setStatus(tx, [findingId], 'fixed', cutText(comment, 1_900), { kind: 'system' }, now, {
+    verifiedAbsentAt: now,
+    ...(options.closureEvidence === undefined ? {} : { closureEvidence: options.closureEvidence }),
+  });
   return true;
 }

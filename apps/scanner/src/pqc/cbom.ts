@@ -15,6 +15,7 @@ import {
   isWatchableUrl,
   repoNameSchema,
   repositoryAsset,
+  setStatus,
 } from '@panoptes/capabilities';
 import type { PqcAssetType, PqcPrimitive, PqcStatus, Severity } from '@panoptes/core';
 import { z } from 'zod';
@@ -946,9 +947,35 @@ const repoRowSchema = z.object({
 
 const openPqcFindingSchema = z.object({
   id: z.guid(),
+  status: z.string(),
   seen_on: z.record(z.string(), z.unknown()),
   location: z.record(z.string(), z.unknown()).nullable(),
+  first_seen_at: z.date(),
+  last_seen_at: z.date(),
+  reopened_at: z.date().nullable(),
 });
+
+const PQC_PRODUCTION_BRANCHES: ReadonlySet<string> = new Set(['main', 'master', 'production']);
+
+function extractSyncCommit(syncState: Record<string, unknown>, branch: string): string | null {
+  const raw = syncState[branch];
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const commit = (raw as Record<string, unknown>).commit;
+  return typeof commit === 'string' && /^[0-9a-f]{7,64}$/i.test(commit)
+    ? commit.toLowerCase()
+    : null;
+}
+
+function isBranchObservationNewer(
+  seenOn: Record<string, unknown>,
+  branch: string,
+  at: Date
+): boolean {
+  const raw = seenOn[branch];
+  if (typeof raw !== 'string') return false;
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) && at.getTime() < parsed;
+}
 
 export interface PqcScanConfig {
   scratchDir: string;
@@ -1117,9 +1144,10 @@ export function pqcScan(config: PqcScanConfig): JobHandler {
       await ctx.db.begin(async (tx) => {
         // Lock at the repository level so concurrent branch scans cannot race on shared findings.
         await tx`select pg_advisory_xact_lock(hashtextextended(${`panoptes:pqc.scan:${repo.id}`}::text, 0))`;
-        const liveRepo = await tx<{ branches: string[] }[]>`
-          select branches from repos where id = ${repo.id}`;
+        const liveRepo = await tx<{ branches: string[]; sync_state: Record<string, unknown> }[]>`
+          select branches, sync_state from repos where id = ${repo.id}`;
         const watchedBranches = liveRepo[0]?.branches ?? repo.branches;
+        const liveSyncState = liveRepo[0]?.sync_state ?? {};
         if (liveRepo[0] === undefined || !watchedBranches.includes(branch)) return;
 
         await repositoryAsset(tx, repo.name, at);
@@ -1146,10 +1174,26 @@ export function pqcScan(config: PqcScanConfig): JobHandler {
               assessment.hybridPairedWith !== null);
 
           if (isCandidate && !isSuppressed) {
-            const effectiveSeverity =
+            const rawSeverity =
               assessment === undefined
                 ? item.severity
                 : maxSeverity(item.severity, assessment.severity);
+            const isTls12Planning =
+              item.ruleId === 'pqc:tls_1_2_classical' && item.pqcStatus === 'vulnerable_2030';
+            const hasExplicitCriticalHndlPolicy =
+              assessment?.policyOverrideApplied !== null &&
+              assessment?.policyOverrideApplied !== undefined
+                ? true
+                : repoHndlPolicy?.posture === 'cnsa_2_0_strict';
+            const effectiveSeverity: Severity =
+              isTls12Planning && !hasExplicitCriticalHndlPolicy && rawSeverity === 'critical'
+                ? 'high'
+                : rawSeverity;
+            const description = isTls12Planning
+              ? effectiveSeverity === 'critical'
+                ? `${item.description} Escalated to critical by explicit long-shelf-life HNDL policy (${assessment?.policyOverrideApplied ?? 'cnsa_2_0_strict'}).`
+                : `${item.description} TLS 1.2 remains classically valid today (vulnerable_2030, distinct from immediately deprecated SSLv3/TLS 1.0/TLS 1.1) and is tracked at ${effectiveSeverity} PQC transition planning severity unless escalated by an explicit long-shelf-life HNDL policy.`
+              : item.description;
             const filed = await fileFinding(
               tx,
               at,
@@ -1192,7 +1236,7 @@ export function pqcScan(config: PqcScanConfig): JobHandler {
                             }),
                       }),
                 },
-                description: cutText(item.description, 10_000),
+                description: cutText(description, 10_000),
                 remediation: cutText(item.remediation, 10_000),
                 ref: branch,
               },
@@ -1224,29 +1268,106 @@ export function pqcScan(config: PqcScanConfig): JobHandler {
         }
 
         if (!written.truncated && !pqcTruncated) {
+          // Load latest PQC engine health and CBOM commit per watched branch so closure is
+          // strictly fail-closed across ALL watched branches.
+          const latestPqcRuns = await tx<
+            {
+              branch: string | null;
+              outcome: string;
+              partial_coverage: boolean;
+              finished_at: Date;
+            }[]
+          >`
+            select distinct on (branch) branch, outcome, partial_coverage, finished_at
+            from scan_engine_runs
+            where repo_id = ${repo.id} and engine = 'pqc' and branch is not null
+            order by branch, finished_at desc, id desc`;
+          const latestCbomCommits = await tx<
+            { branch: string | null; commit_sha: string | null }[]
+          >`
+            select distinct on (branch) branch, commit_sha
+            from sbom_snapshots
+            where repo_id = ${repo.id}
+              and format = 'cbom_cyclonedx_1_7'
+              and generator = 'panoptes_pqc'
+              and branch is not null
+            order by branch, created_at desc, id desc`;
+          const cbomCommitByBranch = new Map<string, string>();
+          for (const row of latestCbomCommits) {
+            if (row.branch !== null && row.commit_sha !== null) {
+              cbomCommitByBranch.set(row.branch, row.commit_sha.toLowerCase());
+            }
+          }
+          const cleanPqcByBranch = new Map<string, { finishedAt: Date; commit: string | null }>();
+          cleanPqcByBranch.set(branch, { finishedAt: at, commit: fetched.commit.toLowerCase() });
+          for (const run of latestPqcRuns) {
+            if (run.branch === null || run.branch === branch) continue;
+            if (run.outcome !== 'ok' || run.partial_coverage) continue;
+            const cbomCommit = cbomCommitByBranch.get(run.branch) ?? null;
+            const syncCommit = extractSyncCommit(liveSyncState, run.branch);
+            if (syncCommit !== null && cbomCommit !== null && syncCommit !== cbomCommit) continue;
+            cleanPqcByBranch.set(run.branch, { finishedAt: run.finished_at, commit: cbomCommit });
+          }
+
+          const allWatchedVerifiedCleanAt = (firstSeenAt: Date): boolean =>
+            watchedBranches.every((wb) => {
+              const run = cleanPqcByBranch.get(wb);
+              return run !== undefined && run.finishedAt.getTime() >= firstSeenAt.getTime();
+            });
+          const verifiedCommits = (): Record<string, string> => {
+            const out: Record<string, string> = {};
+            for (const wb of watchedBranches) {
+              const c = cleanPqcByBranch.get(wb)?.commit;
+              if (c !== null && c !== undefined) out[wb] = c;
+            }
+            return out;
+          };
+
           const openRows = (
             await tx`
-              select f.id, f.seen_on, f.location
+              select f.id, f.status, f.seen_on, f.location, f.first_seen_at, f.last_seen_at, f.reopened_at
               from findings f join assets a on a.id = f.asset_id
               where a.key = ${assetKey} and f.source = 'pqc'
                 and f.rule_id like 'pqc:%'
-                and f.status in ('open', 'awaiting_promotion')
+                and f.status in ('open', 'awaiting_promotion', 'triaged')
               for no key update of f`
           ).map((row) => openPqcFindingSchema.parse(row));
 
           for (const row of openRows) {
+            const staleScan =
+              at.getTime() < row.last_seen_at.getTime() ||
+              isBranchObservationNewer(row.seen_on, branch, at);
+            if (staleScan) continue;
+
+            const verificationAnchor = row.reopened_at ?? row.first_seen_at;
             const rawSeenKeys = Object.keys(row.seen_on);
+            const locBranch = typeof row.location?.branch === 'string' ? row.location.branch : null;
             if (rawSeenKeys.length === 0) {
-              // Legacy rows without seen_on: only close when location branch matches this branch.
-              const locBranch =
-                typeof row.location?.branch === 'string' ? row.location.branch : null;
-              if (locBranch === branch && !reportedFindingIds.has(row.id)) {
+              // Rows whose seen_on is already empty (e.g. previously cleared from staging while main
+              // was unscanned, or legacy rows with location.branch) close once every watched branch
+              // has completed a clean full-coverage scan at or after verificationAnchor.
+              if (
+                locBranch !== null &&
+                !reportedFindingIds.has(row.id) &&
+                allWatchedVerifiedCleanAt(verificationAnchor)
+              ) {
                 if (
                   await closeFinding(
                     tx,
                     row.id,
                     at,
-                    'Closed as fixed by the scanner: PQC CBOM scan no longer observes this cryptographic asset.'
+                    'Closed as fixed by the scanner: clean full-coverage PQC CBOM scans confirmed absence across every watched branch.',
+                    {
+                      includeTriaged: true,
+                      closureEvidence: {
+                        engine: 'pqc',
+                        branches_verified: [...watchedBranches].sort(),
+                        commits: verifiedCommits(),
+                        job_id: job.id,
+                        verified_at: at.toISOString(),
+                        mode: 'auto_all_watched_branches',
+                      },
+                    }
                   )
                 ) {
                   findingsClosed += 1;
@@ -1265,15 +1386,55 @@ export function pqcScan(config: PqcScanConfig): JobHandler {
                 where id = ${row.id}`;
             }
             if (keep.length === 0) {
-              if (
-                await closeFinding(
+              if (allWatchedVerifiedCleanAt(verificationAnchor)) {
+                if (
+                  await closeFinding(
+                    tx,
+                    row.id,
+                    at,
+                    'Closed as fixed by the scanner: clean full-coverage PQC CBOM scans confirmed absence across every watched branch.',
+                    {
+                      includeTriaged: true,
+                      closureEvidence: {
+                        engine: 'pqc',
+                        branches_verified: [...watchedBranches].sort(),
+                        commits: verifiedCommits(),
+                        job_id: job.id,
+                        verified_at: at.toISOString(),
+                        mode: 'auto_all_watched_branches',
+                      },
+                    }
+                  )
+                ) {
+                  findingsClosed += 1;
+                }
+              }
+              continue;
+            }
+            if (row.status === 'open' || row.status === 'awaiting_promotion') {
+              const hasProd = keep.some((b) => PQC_PRODUCTION_BRANCHES.has(b));
+              const stagingCleanRun = cleanPqcByBranch.get('staging');
+              const stagingClean =
+                stagingCleanRun !== undefined &&
+                stagingCleanRun.finishedAt.getTime() >= verificationAnchor.getTime();
+              const nextStatus =
+                hasProd &&
+                !keep.includes('staging') &&
+                watchedBranches.includes('staging') &&
+                (stagingClean || row.status === 'awaiting_promotion')
+                  ? 'awaiting_promotion'
+                  : 'open';
+              if (nextStatus !== row.status) {
+                await setStatus(
                   tx,
-                  row.id,
-                  at,
-                  'Closed as fixed by the scanner: PQC CBOM scan no longer observes this cryptographic asset.'
-                )
-              ) {
-                findingsClosed += 1;
+                  [row.id],
+                  nextStatus,
+                  nextStatus === 'awaiting_promotion'
+                    ? 'Moved to awaiting promotion by the scanner: no longer reported on staging, still on production.'
+                    : 'Reopened by the scanner: reported again on staging.',
+                  { kind: 'system' },
+                  at
+                );
               }
             }
           }
@@ -1329,6 +1490,7 @@ export function pqcScan(config: PqcScanConfig): JobHandler {
 
       const isPartial = written.truncated || pqcTruncated;
       return {
+        commit: fetched.commit,
         assets: assets.length,
         quantum_safe: summary.quantumSafe,
         hybrid_ready: summary.hybridReady,
