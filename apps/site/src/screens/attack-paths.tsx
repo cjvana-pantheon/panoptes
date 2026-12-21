@@ -9,7 +9,7 @@ import {
   Graph,
   Target,
 } from '@phosphor-icons/react';
-import { type FormEvent, type ReactNode, useEffect, useId, useState } from 'react';
+import { type FormEvent, type ReactNode, useEffect, useId, useMemo, useState } from 'react';
 import { z } from 'zod';
 import { pageOf } from '../api.js';
 import { SEVERITIES, label } from '../enums.js';
@@ -29,6 +29,7 @@ import {
   Link,
   Mark,
   Pager,
+  PrintBriefingHeader,
   ScreenHeader,
   TD,
   TH,
@@ -53,6 +54,11 @@ import {
   type CtemPriorityItem,
   ctemPrioritiesListSchema,
 } from './parity-v2-api.js';
+import {
+  AttackPathsVisualGraph,
+  buildChainVisualGraph,
+  buildNeighborhoodVisualGraph,
+} from './attack-paths-graph.js';
 import './parity.css';
 import './parity-v2.css';
 
@@ -238,6 +244,34 @@ export function parseChainSteps(
   return steps;
 }
 
+export function extractStepNodeIds(stepsJsonText: string): Map<string, string> {
+  const parsed = safeJsonParse(stepsJsonText);
+  const map = new Map<string, string>();
+  if (!Array.isArray(parsed)) return map;
+  for (const entry of parsed) {
+    const res = z
+      .object({
+        from: z.string().nullable().optional(),
+        to: z.string().optional(),
+        from_id: z.guid().optional(),
+        to_id: z.guid().optional(),
+      })
+      .safeParse(entry);
+    if (!res.success) continue;
+    if (res.data.from && res.data.from_id) {
+      map.set(res.data.from.toLowerCase(), res.data.from_id);
+      const q = parseQualifiedNode(res.data.from);
+      if (q.text) map.set(q.text.toLowerCase(), res.data.from_id);
+    }
+    if (res.data.to && res.data.to_id) {
+      map.set(res.data.to.toLowerCase(), res.data.to_id);
+      const q = parseQualifiedNode(res.data.to);
+      if (q.text) map.set(q.text.toLowerCase(), res.data.to_id);
+    }
+  }
+  return map;
+}
+
 function liveTone(state: string): 'go' | 'warn' | 'stop' | 'neutral' {
   if (state === 'confirmed') return 'stop';
   if (state === 'contradicted') return 'go';
@@ -413,8 +447,30 @@ export function AttackPathsScreen(): ReactNode {
   const effectiveCtemScore = chainDetail.data?.ctem_score ?? detailCtem?.composite_score ?? null;
   const effectiveSlaBreached = chainDetail.data?.sla_breached ?? detailCtem?.sla_breached ?? false;
 
+  const activeChainSteps = useMemo(
+    () => (chainDetail.data ? parseChainSteps(chainDetail.data) : []),
+    [chainDetail.data]
+  );
+  const activeStepNodeIds = useMemo(
+    () => (chainDetail.data ? extractStepNodeIds(chainDetail.data.steps.text) : undefined),
+    [chainDetail.data]
+  );
+  const chainVisualGraph = useMemo(
+    () => buildChainVisualGraph(chainItems, chainDetail.data, activeChainSteps, activeStepNodeIds),
+    [chainItems, chainDetail.data, activeChainSteps, activeStepNodeIds]
+  );
+  const neighborVisualGraph = useMemo(
+    () =>
+      neighbors.data ? buildNeighborhoodVisualGraph(neighbors.data) : { nodes: [], edges: [] },
+    [neighbors.data]
+  );
+
   return (
     <div className="parity-page">
+      <PrintBriefingHeader
+        title="Attack paths & graph topology"
+        subtitle={`${chainItems.length} chains shown, ${criticalChains} critical, ${confirmedChains} live confirmed`}
+      />
       <ScreenHeader title="Attack paths">
         <Link
           to="/threat-model"
@@ -477,6 +533,20 @@ export function AttackPathsScreen(): ReactNode {
           Graph explorer
         </button>
       </div>
+
+      <AttackPathsVisualGraph
+        graph={mode === 'chains' ? chainVisualGraph : neighborVisualGraph}
+        mode={mode}
+        onSelectChain={(chainId) => {
+          setSelectedChainId(chainId);
+          setMode('chains');
+          triageAction.reset();
+        }}
+        onInspectInGraph={(nodeId, nodeLabel) => {
+          setMode('graph');
+          walkToNode(nodeId, nodeLabel);
+        }}
+      />
 
       {mode === 'chains' ? (
         <div className="parity-split">
@@ -613,10 +683,10 @@ export function AttackPathsScreen(): ReactNode {
                       onKeyDown={(e) => onSelectableRowKeyDown(e, selectChain)}
                     >
                       <DataCell label="Path" className={TD}>
-                        <div className="font-medium text-ink">
+                        <div className="font-medium text-ink [overflow-wrap:anywhere]">
                           <Text value={chain.title} />
                         </div>
-                        <div className="mt-1 flex flex-wrap items-center gap-1 font-mono text-xs text-muted">
+                        <div className="mt-1 flex flex-wrap items-center gap-1 font-mono text-xs text-muted [overflow-wrap:anywhere]">
                           <span>
                             <Text value={chain.entry.label} />
                           </span>
@@ -625,7 +695,7 @@ export function AttackPathsScreen(): ReactNode {
                             <Text value={chain.target.label} />
                           </span>
                         </div>
-                        <div className="font-mono text-xs text-muted">
+                        <div className="font-mono text-xs text-muted [overflow-wrap:anywhere]">
                           {chain.repo}@{chain.branch}
                         </div>
                       </DataCell>
@@ -709,10 +779,10 @@ export function AttackPathsScreen(): ReactNode {
                     </StatusPill>
                   ) : null}
                 </div>
-                <h3 className="text-base font-medium text-ink">
+                <h3 className="text-base font-medium text-ink [overflow-wrap:anywhere]">
                   <Text value={chainDetail.data.title} />
                 </h3>
-                <p className="font-mono text-xs text-muted">
+                <p className="font-mono text-xs text-muted [overflow-wrap:anywhere]">
                   {chainDetail.data.repo}@{chainDetail.data.branch} &middot; {chainDetail.data.rule}
                 </p>
 
@@ -924,10 +994,10 @@ export function AttackPathsScreen(): ReactNode {
                     }
                   >
                     <DataCell label="Node" className={TD}>
-                      <div className="font-mono text-xs font-medium text-ink">
+                      <div className="font-mono text-xs font-medium text-ink [overflow-wrap:anywhere]">
                         <Text value={n.label} />
                       </div>
-                      <div className="font-mono text-xs text-muted">
+                      <div className="font-mono text-xs text-muted [overflow-wrap:anywhere]">
                         {n.repo}@{n.branch}
                       </div>
                     </DataCell>
@@ -1009,10 +1079,10 @@ export function AttackPathsScreen(): ReactNode {
                   ) : null}
                 </div>
                 <div>
-                  <h3 className="font-mono text-sm font-medium text-ink">
+                  <h3 className="font-mono text-sm font-medium text-ink [overflow-wrap:anywhere]">
                     <Text value={neighbors.data.node.label} />
                   </h3>
-                  <p className="font-mono text-xs text-muted">
+                  <p className="font-mono text-xs text-muted [overflow-wrap:anywhere]">
                     <Text value={neighbors.data.node.natural_key} />
                   </p>
                   {neighbors.data.node.target ? (

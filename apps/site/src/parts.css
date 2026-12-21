@@ -214,3 +214,196 @@ textarea.desk-field {
     outline: 3px double Highlight;
   }
 }
+
+/* Print-only executive briefing header: hidden on screen, revealed cleanly in @media print. */
+.print-briefing-header {
+  display: none;
+}
+
+/* Board-ready executive report print stylesheet scoped to the console shell (.desk-shell)
+   so offline brand and design guides preserve their fixed slide print layout. */
+@media print {
+  .desk-shell .print-briefing-header {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: var(--space-4);
+    margin-bottom: var(--space-4);
+    padding-bottom: var(--space-3);
+    border-bottom: 2px solid var(--paper-fg);
+    color: var(--paper-fg);
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+  .desk-shell .print-briefing-brand {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .desk-shell .print-briefing-kicker {
+    color: var(--paper-fg-2);
+    font: 500 10px/1.3 var(--face-data);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .desk-shell .print-briefing-title {
+    color: var(--paper-fg);
+    font: 700 18px/1.2 var(--face-display);
+    letter-spacing: -0.02em;
+  }
+  .desk-shell .print-briefing-sub {
+    color: var(--paper-fg-2);
+    font: 400 12px/1.4 var(--face-body);
+  }
+  .desk-shell .print-briefing-meta {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 2px;
+    flex: none;
+    color: var(--paper-fg);
+    font: 500 11px/1.4 var(--face-data);
+    font-variant-numeric: tabular-nums;
+  }
+  .desk-shell .desk-header,
+  .desk-shell .desk-side,
+  .desk-shell .area-tabs,
+  .desk-shell .network-status,
+  .desk-shell .screen-header > .page-actions,
+  .desk-shell .parity-filters,
+  .desk-shell .parity-segments,
+  .desk-shell .apg-toolbar,
+  .desk-shell .apg-detail-actions,
+  .desk-shell .rundown-assign,
+  .desk-shell .rundown-more button,
+  .desk-shell .press[data-variant],
+  .desk-shell .primary-action,
+  .desk-shell .option-track,
+  .desk-shell dialog,
+  .desk-shell .desk-sheet,
+  .desk-shell a[href='#main'] {
+    display: none !important;
+  }
+  .desk-shell,
+  .desk-shell .desk-body,
+  .desk-shell .desk-work,
+  .desk-shell .desk-main {
+    display: block;
+    width: 100%;
+    max-width: none;
+    background: var(--paper-0) !important;
+    color: var(--paper-fg) !important;
+  }
+  .desk-shell .desk-panel,
+  .desk-shell .parity-panel,
+  .desk-shell .parity-kpis,
+  .desk-shell .apg-shell,
+  .desk-shell .apg-canvas-shell,
+  .desk-shell .apg-detail,
+  .desk-shell .attack-node,
+  .desk-shell .rundown-strip {
+    background: var(--paper-0) !important;
+    border-color: var(--paper-fg-3) !important;
+    color: var(--paper-fg) !important;
+    box-shadow: none !important;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+  .desk-shell .desk-panel,
+  .desk-shell .metric,
+  .desk-shell .parity-kpi,
+  .desk-shell .v2-card,
+  .desk-shell .v2-callout,
+  .desk-shell .pqc-milestone,
+  .desk-shell .attack-node,
+  .desk-shell .apg-shell,
+  .desk-shell .apg-detail,
+  .desk-shell .priority-item,
+  .desk-shell .rundown-row,
+  .desk-shell .rundown-seg,
+  .desk-shell table tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .desk-shell main h1,
+  .desk-shell main h2,
+  .desk-shell main h3 {
+    color: var(--paper-fg) !important;
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+  .desk-shell .panorama,
+  .desk-shell .activity-columns,
+  .desk-shell .parity-split,
+  .desk-shell .rundown {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-3);
+  }
+  .desk-shell .metric-row {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .desk-shell .metric {
+    background: var(--paper-0) !important;
+    color: var(--paper-fg) !important;
+    border-color: var(--paper-2) !important;
+  }
+  .desk-shell .metric-key,
+  .desk-shell .rundown-why,
+  .desk-shell .rundown-repo,
+  .desk-shell .rundown-folder,
+  .desk-shell .rundown-strip dt,
+  .desk-shell .apg-meta {
+    color: var(--paper-fg-2) !important;
+  }
+  .desk-shell .metric-value,
+  .desk-shell .rundown-title,
+  .desk-shell .rundown-strip dd,
+  .desk-shell .rundown-row td,
+  .desk-shell .rundown-seg th {
+    color: var(--paper-fg) !important;
+  }
+  .desk-shell .rundown-head {
+    padding: 0 0 var(--space-3);
+  }
+  .desk-shell .rundown-table thead th {
+    position: static;
+    background: var(--paper-1) !important;
+    color: var(--paper-fg) !important;
+    border-color: var(--paper-fg-3) !important;
+  }
+  .desk-shell .rundown-title,
+  .desk-shell .rundown-why {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+  }
+  .desk-shell .rundown-strip {
+    position: static;
+    margin-top: var(--space-3);
+    border: 1px solid var(--paper-fg-3);
+  }
+  .desk-shell .rundown-side {
+    display: none;
+  }
+  .desk-shell .apg-viewport {
+    height: auto !important;
+    overflow: visible !important;
+    background: var(--paper-0) !important;
+    border-color: var(--paper-fg-3) !important;
+  }
+  .desk-shell .apg-svg {
+    width: 100%;
+    height: auto;
+  }
+  .desk-shell .desk-table,
+  .desk-shell .desk-table table {
+    overflow: visible !important;
+    width: 100%;
+  }
+  .desk-shell a {
+    color: var(--paper-fg) !important;
+    text-decoration: none;
+  }
+}

@@ -7,12 +7,15 @@ import {
   CircleHalf,
   Keyboard,
   MagnifyingGlass,
+  Monitor,
+  Printer,
   X,
   type Icon,
 } from '@phosphor-icons/react';
 import {
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -21,13 +24,13 @@ import {
 } from 'react';
 import { navigate } from './navigation.js';
 import { menu, routeAliases, tabPath, type Area, type resolveRoute } from './routes.js';
-import { Button, Dialog, INPUT, Link } from './ui.js';
+import { Button, Dialog, INPUT, Link, printCurrentBriefing } from './ui.js';
 import './command-palette.css';
 
 export type AppearanceMode = 'dark' | 'light';
 
 export interface PaletteAction {
-  id: 'refresh' | 'appearance' | 'shortcuts';
+  id: 'refresh' | 'appearance' | 'theme-system' | 'print' | 'shortcuts';
   title: string;
   description: string;
   keywords: string;
@@ -43,21 +46,72 @@ export interface ShortcutKeyInfo {
   target?: EventTarget | null;
 }
 
-export const CONSOLE_SHORTCUTS: readonly { action: string; keys: readonly string[] }[] = [
-  { action: 'Open command palette', keys: ['Cmd K', 'Ctrl K'] },
-  { action: 'Open keyboard shortcuts help', keys: ['?'] },
-  { action: 'Move through palette results', keys: ['ArrowUp', 'ArrowDown'] },
-  { action: 'Jump to first or last palette item', keys: ['Home', 'End'] },
-  { action: 'Activate selected page or action', keys: ['Enter'] },
-  { action: 'Close dialog and restore focus', keys: ['Escape'] },
-  { action: 'Move across area tabs', keys: ['ArrowLeft', 'ArrowRight'] },
+export type ShortcutCategory = 'Global' | 'Command palette' | 'Attack graph & tables';
+
+export const CONSOLE_SHORTCUTS: readonly {
+  category: ShortcutCategory;
+  action: string;
+  keys: readonly string[];
+}[] = [
+  { category: 'Global', action: 'Open command palette', keys: ['Cmd K', 'Ctrl K'] },
+  { category: 'Global', action: 'Open keyboard shortcuts help', keys: ['?'] },
+  { category: 'Global', action: 'Print current briefing', keys: ['Cmd P', 'Ctrl P'] },
+  { category: 'Global', action: 'Move across area tabs', keys: ['ArrowLeft', 'ArrowRight'] },
+  {
+    category: 'Command palette',
+    action: 'Move through palette results',
+    keys: ['ArrowUp', 'ArrowDown'],
+  },
+  {
+    category: 'Command palette',
+    action: 'Jump to first or last palette item',
+    keys: ['Home', 'End'],
+  },
+  { category: 'Command palette', action: 'Activate selected page or action', keys: ['Enter'] },
+  { category: 'Command palette', action: 'Close dialog and restore focus', keys: ['Escape'] },
+  {
+    category: 'Attack graph & tables',
+    action: 'Zoom in, zoom out, or reset attack graph',
+    keys: ['+', '-', '0'],
+  },
+  {
+    category: 'Attack graph & tables',
+    action: 'Inspect focused graph node or table row',
+    keys: ['Enter', 'Space'],
+  },
 ] as const;
+
+const SHORTCUT_CATEGORIES: readonly ShortcutCategory[] = [
+  'Global',
+  'Command palette',
+  'Attack graph & tables',
+];
+
+/** Supplementary command-palette search aliases layered atop routes.ts aliases. */
+const PALETTE_EXTRA_ALIASES: Readonly<Record<string, string>> = {
+  '': 'rundown briefing queue',
+  overview: 'trends overview executive briefing',
+  tokens: 'mcp bearer api token onboarding client',
+  'attack-paths': 'visual graph choke point zoom svg',
+  pqc: 'quantum cbom ml-kem ml-dsa fips',
+  'cloud-posture': 'cloud posture k8s kspm cspm',
+  pentests: 'pentests retests ptaas',
+  'threat-model': 'threat model mitre stride',
+  'deep-audit': 'deep audit security review',
+};
 
 /** Returns pure-ASCII platform shortcut label for the masthead command palette trigger. */
 export function platformShortcutLabel(
   platform = typeof navigator !== 'undefined' ? navigator.platform : ''
 ): 'Cmd K' | 'Ctrl K' {
   return /Mac|iPhone|iPad|iPod/i.test(platform) ? 'Cmd K' : 'Ctrl K';
+}
+
+/** Returns pure-ASCII platform shortcut label for printing the active briefing. */
+export function platformPrintShortcutLabel(
+  platform = typeof navigator !== 'undefined' ? navigator.platform : ''
+): 'Cmd P' | 'Ctrl P' {
+  return /Mac|iPhone|iPad|iPod/i.test(platform) ? 'Cmd P' : 'Ctrl P';
 }
 
 /** True when keyboard focus is inside an editable field where single-key shortcuts must not fire. */
@@ -67,11 +121,18 @@ export function isEditableTarget(target: EventTarget | null | undefined): boolea
     tagName?: unknown;
     isContentEditable?: unknown;
     getAttribute?: (name: string) => string | null;
+    closest?: (selector: string) => Element | null;
   };
   if (el.isContentEditable === true) return true;
   if (typeof el.getAttribute === 'function') {
     const editable = el.getAttribute('contenteditable');
     if (editable === '' || editable === 'true' || editable === 'plaintext-only') return true;
+  }
+  if (
+    typeof el.closest === 'function' &&
+    el.closest('[contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]')
+  ) {
+    return true;
   }
   const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
@@ -184,7 +245,9 @@ export function filterPaletteRoutes(admin: boolean, query: string): Area[] {
       const title = tab.title.toLowerCase();
       const slug = (tab.name || 'rundown').toLowerCase();
       const path = tabPath(tab).toLowerCase();
-      const aliasText = (routeAliases[tab.name] ?? '').toLowerCase();
+      const aliasText = `${routeAliases[tab.name] ?? ''} ${PALETTE_EXTRA_ALIASES[tab.name] ?? ''}`
+        .trim()
+        .toLowerCase();
       const areaTitle = area.title.toLowerCase();
       const combined = `${title} ${slug} ${path} ${aliasText} ${areaTitle}`;
 
@@ -253,9 +316,24 @@ export function buildQuickActions(appearance: AppearanceMode): PaletteAction[] {
       icon: CircleHalf,
     },
     {
+      id: 'theme-system',
+      title: 'Match system appearance (session)',
+      description: 'Align session preview with your OS color scheme preference',
+      keywords: 'system os device auto appearance theme mode session preference',
+      icon: Monitor,
+    },
+    {
+      id: 'print',
+      title: 'Print current briefing',
+      description: 'Open board-ready print or PDF layout for this screen',
+      keywords: 'print pdf briefing report executive paper export',
+      shortcut: platformPrintShortcutLabel(),
+      icon: Printer,
+    },
+    {
       id: 'shortcuts',
       title: 'Open keyboard shortcuts help',
-      description: 'View global navigation and palette keys',
+      description: 'View global navigation, graph, and palette keys',
       keywords: 'keyboard shortcuts help hotkeys keys navigation reference',
       shortcut: '?',
       icon: Keyboard,
@@ -350,10 +428,12 @@ export function CommandPalette({
   const listboxId = useId();
   const actionsLabelId = useId();
 
-  useEffect(() => {
-    if (!open) return;
-    setQuery('');
-    setActiveIndex(-1);
+  useLayoutEffect(() => {
+    if (!open) {
+      setQuery('');
+      setActiveIndex(-1);
+      return;
+    }
     inputRef.current?.focus();
   }, [open]);
 
@@ -404,7 +484,16 @@ export function CommandPalette({
     onClose();
     if (action.id === 'refresh') onRefresh();
     else if (action.id === 'appearance') onToggleAppearance();
-    else if (action.id === 'shortcuts') onOpenShortcuts();
+    else if (action.id === 'theme-system') {
+      const prefersLight =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-color-scheme: light)').matches;
+      const desired: AppearanceMode = prefersLight ? 'light' : 'dark';
+      if (desired !== appearance) onToggleAppearance();
+    } else if (action.id === 'print') {
+      printCurrentBriefing();
+    } else if (action.id === 'shortcuts') onOpenShortcuts();
   }
 
   function activateItem(item: PaletteItem): void {
@@ -624,24 +713,36 @@ export function KeyboardShortcutsDialog({
   return (
     <Dialog title="Keyboard shortcuts" open={open} onClose={onClose} dismissOnBackdrop>
       <p className="text-sm text-muted">
-        Every Panoptes console view can be navigated by keyboard alone. Shortcuts marked with a
-        single key pause while you type in a form field.
+        Every Panoptes console view can be navigated by keyboard alone. Single-key shortcuts pause
+        automatically while focus is inside an input, textarea, select, or editable field.
       </p>
-      <dl className="cmdp-shortcuts-list">
-        {CONSOLE_SHORTCUTS.map((entry) => (
-          <div key={entry.action} className="cmdp-shortcut-row">
-            <dt>{entry.action}</dt>
-            <dd>
-              {entry.keys.map((keyLabel) => (
-                <kbd key={keyLabel} className="cmdp-kbd">
-                  {keyLabel}
-                </kbd>
-              ))}
-            </dd>
-          </div>
-        ))}
-      </dl>
+      <div className="cmdp-shortcuts-groups">
+        {SHORTCUT_CATEGORIES.map((category) => {
+          const entries = CONSOLE_SHORTCUTS.filter((entry) => entry.category === category);
+          if (entries.length === 0) return null;
+          return (
+            <section key={category} aria-label={category} className="cmdp-shortcuts-group">
+              <p className="tag-type cmdp-shortcuts-heading">{category}</p>
+              <dl className="cmdp-shortcuts-list">
+                {entries.map((entry) => (
+                  <div key={entry.action} className="cmdp-shortcut-row">
+                    <dt>{entry.action}</dt>
+                    <dd>
+                      {entry.keys.map((keyLabel) => (
+                        <kbd key={keyLabel} className="cmdp-kbd">
+                          {keyLabel}
+                        </kbd>
+                      ))}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            </section>
+          );
+        })}
+      </div>
       <div className="cmdp-shortcuts-foot">
+        <span className="text-xs text-muted">Press Escape to close and return focus.</span>
         <Button onClick={onClose}>Close</Button>
       </div>
     </Dialog>

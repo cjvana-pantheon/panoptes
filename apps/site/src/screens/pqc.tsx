@@ -13,6 +13,7 @@ import {
   ErrorNotice,
   Field,
   INPUT,
+  PrintBriefingHeader,
   ScreenHeader,
   TD,
   TH,
@@ -476,6 +477,10 @@ export function PqcReadinessScreen(): ReactNode {
 
   return (
     <div className="parity-page">
+      <PrintBriefingHeader
+        title="Post-quantum cryptography readiness"
+        subtitle={`CNSA 2.0 / NIST FIPS 203-205 CBOM readiness: ${metrics.readinessPct !== null ? `${metrics.readinessPct}%` : 'Not run'}`}
+      />
       <ScreenHeader
         title="PQC readiness"
         chips={
@@ -516,7 +521,7 @@ export function PqcReadinessScreen(): ReactNode {
 
       {notWired ? (
         <div className="v2-callout" data-tone="warn" role="status">
-          <span>
+          <span className="[overflow-wrap:anywhere]">
             PQC inventory and TLS 1.3 probe capabilities are not enabled on this API instance yet.
             Enable <code>PANOPTES_SCANNER_PQC_ENABLED=true</code> to populate live CBOM and{' '}
             <code>X25519MLKEM768</code> probe results.
@@ -580,7 +585,7 @@ export function PqcReadinessScreen(): ReactNode {
       <section className="parity-panel" aria-label="CNSA 2.0 and NIST FIPS transition milestones">
         <div className="parity-panel-head">
           <h2>CNSA 2.0 &amp; NIST FIPS 203-205 milestones</h2>
-          <span className="font-mono text-xs text-muted">
+          <span className="font-mono text-xs text-muted [overflow-wrap:anywhere]">
             ML-KEM (FIPS 203) &middot; ML-DSA (FIPS 204) &middot; SLH-DSA (FIPS 205)
           </span>
         </div>
@@ -775,7 +780,7 @@ export function PqcReadinessScreen(): ReactNode {
                 return (
                   <tr key={asset.id}>
                     <DataCell label="Algorithm" className={TD}>
-                      <div className="font-mono text-xs font-medium text-ink">
+                      <div className="font-mono text-xs font-medium text-ink [overflow-wrap:anywhere]">
                         <Text value={asset.algorithm} />
                         {asset.key_size_bits !== null ? ` (${asset.key_size_bits} bit)` : ''}
                       </div>
@@ -783,7 +788,10 @@ export function PqcReadinessScreen(): ReactNode {
                         {label(asset.asset_type)} &middot; {label(asset.primitive)}
                       </div>
                     </DataCell>
-                    <DataCell label="Location" className={TD + ' font-mono text-xs text-muted'}>
+                    <DataCell
+                      label="Location"
+                      className={TD + ' font-mono text-xs text-muted [overflow-wrap:anywhere]'}
+                    >
                       <Text value={asset.source_path} />
                       {asset.line_number !== null ? `:${asset.line_number}` : ''}
                     </DataCell>

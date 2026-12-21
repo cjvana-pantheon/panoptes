@@ -1,3 +1,16 @@
+.desk-table {
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.desk-table:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.desk-table td {
+  overflow-wrap: anywhere;
+}
 .desk-table[data-layout] {
   container: desk-rows/inline-size;
 }

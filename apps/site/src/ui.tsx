@@ -399,6 +399,8 @@ export function Dialog({
   return (
     <dialog
       ref={ref}
+      role="dialog"
+      aria-modal="true"
       aria-labelledby={titleId}
       onCancel={(event) => {
         event.preventDefault();
@@ -500,6 +502,47 @@ export const INPUT =
 
 /** The area the current screen sits in. The shell provides it; a screen header shows it as a tag. */
 export const PlaceContext = createContext<string | null>(null);
+
+/** Safely invokes browser print without throwing in restricted or headless contexts. */
+export function printCurrentBriefing(): boolean {
+  if (typeof window === 'undefined' || typeof window.print !== 'function') return false;
+  try {
+    window.print();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Print-only executive header showing product identity, briefing title, and UTC timestamp. */
+export function PrintBriefingHeader({
+  title,
+  subtitle,
+  generatedAt,
+}: {
+  title: string;
+  subtitle?: string;
+  generatedAt?: string | null;
+}): ReactNode {
+  const [fallbackStamp] = useState(() => new Date().toISOString());
+  const stamp = generatedAt || fallbackStamp;
+  const formatted = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(stamp)
+    ? `${stamp.slice(0, 16).replace('T', ' ')} UTC`
+    : stamp;
+  return (
+    <div className="print-briefing-header" data-print-briefing-header="true">
+      <div className="print-briefing-brand">
+        <span className="print-briefing-kicker">Panoptes Executive Security Briefing</span>
+        <strong className="print-briefing-title">{title}</strong>
+        {subtitle ? <span className="print-briefing-sub">{subtitle}</span> : null}
+      </div>
+      <div className="print-briefing-meta">
+        <span className="print-briefing-kicker">Snapshot</span>
+        <time dateTime={stamp}>{formatted}</time>
+      </div>
+    </div>
+  );
+}
 
 /**
  * A screen's heading row: the area as a tag, the title, optional state chips and, on the right,

@@ -13,6 +13,7 @@ import {
   ArrowSquareOut,
   CaretRight,
   FileArrowUp,
+  Printer,
   UserPlus,
   X,
 } from '@phosphor-icons/react';
@@ -23,7 +24,18 @@ import { formatTime } from '../format.js';
 import { useLoad } from '../load.js';
 import { INSPECTOR_QUERY, useMedia } from '../media.js';
 import { navigate } from '../navigation.js';
-import { Button, Dialog, ErrorNotice, Link, Mark, ScreenHeader, Text, useApp } from '../ui.js';
+import {
+  Button,
+  Dialog,
+  ErrorNotice,
+  Link,
+  Mark,
+  PrintBriefingHeader,
+  ScreenHeader,
+  Text,
+  printCurrentBriefing,
+  useApp,
+} from '../ui.js';
 import { OwnerConflict, inactiveOwnerLabel } from './ticket-owner.js';
 import { ErrorLine, ack, outside as word, useAction, useListState } from './workflow-ui.js';
 import { PathChips, StatusPill, SteppedAttackPath } from './parity-ui.js';
@@ -456,6 +468,15 @@ export function RundownScreen(): ReactNode {
     <section className="rundown" aria-busy={first.loading || undefined}>
       <div className="rundown-doc" ref={doc}>
         <div className="rundown-head">
+          <PrintBriefingHeader
+            title="Security rundown"
+            subtitle={
+              base
+                ? `${num(base.totals.open)} open items (${num(base.totals.act_now)} act now, ${num(base.totals.overdue)} overdue)`
+                : 'Ranked open security work'
+            }
+            generatedAt={base?.at ?? null}
+          />
           <ScreenHeader
             title="Rundown"
             chips={
@@ -475,6 +496,13 @@ export function RundownScreen(): ReactNode {
             <Button onClick={refresh} busy={busy} title="Refresh the rundown">
               <ArrowClockwise size={16} aria-hidden="true" />
               Refresh
+            </Button>
+            <Button
+              onClick={() => printCurrentBriefing()}
+              title="Print or save executive briefing as PDF"
+            >
+              <Printer size={16} aria-hidden="true" />
+              <span className="max-sm:sr-only">Print briefing</span>
             </Button>
             {selected && unowned(selected) ? (
               <Button
