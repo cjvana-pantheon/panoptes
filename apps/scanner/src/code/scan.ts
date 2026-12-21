@@ -48,6 +48,7 @@ import type { TransactionSql } from '@panoptes/db';
 import { z } from 'zod';
 import { type AgentGuardFinding, scanAgentSupplyChainTree } from '../agent-guard/index.js';
 import { type AuthParityReport, scanAuthParity } from '../auth-parity/scan.js';
+import { extractArchitectureSnapshot } from '../arch-diff/extract.js';
 import { closeFinding, cutText } from '../close.js';
 import {
   type ScanEngineRunRecord,
@@ -899,6 +900,78 @@ export function codeScan(config: ScanConfig): JobHandler {
       }
       await ctx.heartbeat();
 
+      // Living architecture security snapshot (non-fatal, bounded, deduplicated per commit).
+      // Only persisted on a complete tree so truncated checkouts never emit false surface removals.
+      let archSnapshot:
+        | {
+            arch_snapshot_saved: 0 | 1;
+            arch_routes: number;
+            arch_tables: number;
+            arch_domains: number;
+            arch_mcp_tools: number;
+            arch_env_secrets: number;
+          }
+        | { arch_snapshot_failed: 1; arch_snapshot_error: string };
+      if (!wholeTree) {
+        archSnapshot = {
+          arch_snapshot_saved: 0,
+          arch_routes: 0,
+          arch_tables: 0,
+          arch_domains: 0,
+          arch_mcp_tools: 0,
+          arch_env_secrets: 0,
+        };
+      } else {
+        try {
+          const snapshot = await extractArchitectureSnapshot(tree, {
+            allowedPaths: known,
+            read: readTree,
+            signal: ctx.signal,
+            ...(authParity === null ? {} : { preExtractedRoutes: authParity.routes }),
+          });
+          const inserted = await ctx.db<{ id: string }[]>`
+            insert into architecture_snapshots (
+              repo,
+              branch,
+              commit,
+              snapshot_hash,
+              routes,
+              tables_rls,
+              outbound_domains,
+              mcp_tools,
+              env_secrets,
+              summary,
+              captured_at
+            )
+            values (
+              ${repo.name},
+              ${branch},
+              ${fetched.commit.toLowerCase()},
+              ${snapshot.snapshot_hash},
+              ${ctx.db.json(snapshot.routes)}::jsonb,
+              ${ctx.db.json(snapshot.tables_rls)}::jsonb,
+              ${ctx.db.json(snapshot.outbound_domains)}::jsonb,
+              ${ctx.db.json(snapshot.mcp_tools)}::jsonb,
+              ${ctx.db.json(snapshot.env_secrets)}::jsonb,
+              ${ctx.db.json(snapshot.summary)}::jsonb,
+              ${new Date(Math.max(Date.now(), at.getTime()))}
+            )
+            on conflict (repo, branch, commit) do nothing
+            returning id`;
+          archSnapshot = {
+            arch_snapshot_saved: inserted.length > 0 ? 1 : 0,
+            arch_routes: snapshot.routes.length,
+            arch_tables: snapshot.tables_rls.length,
+            arch_domains: snapshot.outbound_domains.length,
+            arch_mcp_tools: snapshot.mcp_tools.length,
+            arch_env_secrets: snapshot.env_secrets.length,
+          };
+        } catch (error) {
+          archSnapshot = { arch_snapshot_failed: 1, arch_snapshot_error: errorTag(error) };
+        }
+      }
+      await ctx.heartbeat();
+
       const byCheck: Record<string, number> = Object.fromEntries(
         CHECK_IDS.map((id) => [`check_${id.replaceAll('-', '_')}`, 0])
       );
@@ -944,6 +1017,7 @@ export function codeScan(config: ScanConfig): JobHandler {
         ),
         ...graph,
         ...hosts,
+        ...archSnapshot,
         ...byCheck,
         ...counts,
       };

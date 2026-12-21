@@ -150,6 +150,7 @@ export const tables = [
   'alert_sink_deliveries',
   'vex_statements',
   'ci_gate_policies',
+  'architecture_snapshots',
 ];
 export const sequences = [
   'audit_log',

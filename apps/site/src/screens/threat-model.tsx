@@ -42,6 +42,7 @@ import {
   safeJsonParse,
 } from './parity-ui.js';
 import { isValidIdentifier } from './form-validation.js';
+import { ArchChangelogPanel } from './arch-changelog-panel.js';
 import {
   PARITY_V2_CAPABILITIES,
   THREAT_MODEL_SCOPES,
@@ -316,7 +317,7 @@ export function buildThreatModelMarkdown(snapshot: ThreatModelSnapshotItem): str
   return lines.join('\n');
 }
 
-type View = 'mitre' | 'ctem' | 'stride' | 'guardrails';
+type View = 'mitre' | 'ctem' | 'stride' | 'guardrails' | 'architecture';
 
 export function ThreatModelScreen(): ReactNode {
   const { api, account, analytics } = useApp();
@@ -338,7 +339,11 @@ export function ThreatModelScreen(): ReactNode {
   // Optional live guardrail audit result
   const [liveGuardrails, setLiveGuardrails] = useState<LlmGuardrailCheck[] | null>(null);
 
-  const reposLoad = useLoad(() => loadAllRepos(api, z.object({ name: z.string() })), account.id);
+  const reposLoad = useLoad(
+    () =>
+      loadAllRepos(api, z.object({ name: z.string(), branches: z.array(z.string()).default([]) })),
+    account.id
+  );
   const scopeSuggestions = (reposLoad.data ?? []).map((r) => r.name);
 
   const mitreFilterRef = useRef<HTMLSelectElement>(null);
@@ -573,6 +578,13 @@ export function ThreatModelScreen(): ReactNode {
           onClick={() => setView('guardrails')}
         >
           OWASP LLM &amp; MCP guardrails
+        </button>
+        <button
+          type="button"
+          aria-pressed={view === 'architecture'}
+          onClick={() => setView('architecture')}
+        >
+          Architecture changelog
         </button>
       </div>
 
@@ -1113,6 +1125,8 @@ export function ThreatModelScreen(): ReactNode {
           </TableFrame>
         </section>
       ) : null}
+
+      {view === 'architecture' ? <ArchChangelogPanel repos={reposLoad.data ?? []} /> : null}
 
       <Dialog
         open={genOpen}

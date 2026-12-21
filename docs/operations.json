@@ -350,6 +350,2747 @@
       }
     },
     {
+      "name": "architecture.changelog",
+      "title": "Get architecture security changelog",
+      "description": "Loads the latest N architecture snapshots for a repository and branch, computes consecutive commit-to-commit security surface diffs plus cumulative latest-vs-baseline delta, and flags newly unauthenticated routes, SQL tables missing RLS, RLS disablement, new outbound domains, write-capable MCP tools, and sensitive env var names.",
+      "scope": "read",
+      "write": false,
+      "account_only": false,
+      "roles": ["admin", "member"],
+      "mcp": true,
+      "mcp_name": "architecture_changelog",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "repo": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100,
+            "description": "Watched repository name (for example demo/api-service)."
+          },
+          "branch": {
+            "description": "Optional branch name; when omitted, uses the most recently captured branch.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "limit": {
+            "default": 10,
+            "description": "Maximum number of recent snapshots to load for changelog diffing (1-50, default 10).",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
+          }
+        },
+        "required": ["repo"],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "repo": { "type": "string", "minLength": 1, "maxLength": 100 },
+          "branch": {
+            "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 100 }, { "type": "null" }]
+          },
+          "branches": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1, "maxLength": 100 }
+          },
+          "snapshot_count": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "latest_snapshot": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                  },
+                  "repo": { "type": "string", "minLength": 1, "maxLength": 100 },
+                  "branch": { "type": "string", "minLength": 1, "maxLength": 100 },
+                  "commit": { "type": "string", "pattern": "^[0-9a-f]{40,64}$" },
+                  "snapshot_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+                  "routes": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "method": { "type": "string", "minLength": 1, "maxLength": 16 },
+                        "path": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "line": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                        "auth_guarded": { "type": "boolean" }
+                      },
+                      "required": ["method", "path", "file", "line", "auth_guarded"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "tables_rls": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "table_name": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "rls_enabled": { "type": "boolean" },
+                        "policy_count": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": ["table_name", "file", "rls_enabled", "policy_count"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "outbound_domains": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "domain": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "line": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+                      },
+                      "required": ["domain", "file", "line"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "mcp_tools": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "line": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                        "write_capable": { "type": "boolean" }
+                      },
+                      "required": ["name", "file", "line", "write_capable"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "env_secrets": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "line": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+                      },
+                      "required": ["name", "file", "line"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "summary": {
+                    "type": "object",
+                    "properties": {
+                      "routes_total": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "routes_auth_guarded": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "routes_unauthenticated": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "tables_total": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "tables_rls_enabled": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "tables_without_rls": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "outbound_domains_total": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "mcp_tools_total": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "mcp_tools_write_capable": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "env_secrets_total": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "files_scanned": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "truncated": { "type": "boolean" }
+                    },
+                    "required": [
+                      "routes_total",
+                      "routes_auth_guarded",
+                      "routes_unauthenticated",
+                      "tables_total",
+                      "tables_rls_enabled",
+                      "tables_without_rls",
+                      "outbound_domains_total",
+                      "mcp_tools_total",
+                      "mcp_tools_write_capable",
+                      "env_secrets_total"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "captured_at": { "type": "string", "format": "date-time" }
+                },
+                "required": [
+                  "id",
+                  "repo",
+                  "branch",
+                  "commit",
+                  "snapshot_hash",
+                  "routes",
+                  "tables_rls",
+                  "outbound_domains",
+                  "mcp_tools",
+                  "env_secrets",
+                  "summary",
+                  "captured_at"
+                ],
+                "additionalProperties": false
+              },
+              { "type": "null" }
+            ]
+          },
+          "latest_diff": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "added_routes": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "method": { "type": "string", "minLength": 1, "maxLength": 16 },
+                        "path": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "line": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                        "auth_guarded": { "type": "boolean" }
+                      },
+                      "required": ["method", "path", "file", "line", "auth_guarded"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "removed_routes": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "method": { "type": "string", "minLength": 1, "maxLength": 16 },
+                        "path": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "line": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                        "auth_guarded": { "type": "boolean" }
+                      },
+                      "required": ["method", "path", "file", "line", "auth_guarded"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "unauthenticated_routes_added": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "method": { "type": "string", "minLength": 1, "maxLength": 16 },
+                        "path": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "line": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                        "auth_guarded": { "type": "boolean" }
+                      },
+                      "required": ["method", "path", "file", "line", "auth_guarded"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "routes_auth_downgraded": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "method": { "type": "string", "minLength": 1, "maxLength": 16 },
+                        "path": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "line": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                        "auth_guarded": { "type": "boolean" }
+                      },
+                      "required": ["method", "path", "file", "line", "auth_guarded"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "routes_auth_added": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "method": { "type": "string", "minLength": 1, "maxLength": 16 },
+                        "path": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "line": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                        "auth_guarded": { "type": "boolean" }
+                      },
+                      "required": ["method", "path", "file", "line", "auth_guarded"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "tables_added": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "table_name": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "rls_enabled": { "type": "boolean" },
+                        "policy_count": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": ["table_name", "file", "rls_enabled", "policy_count"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "tables_removed": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "table_name": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "rls_enabled": { "type": "boolean" },
+                        "policy_count": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": ["table_name", "file", "rls_enabled", "policy_count"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "tables_added_without_rls": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "table_name": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "rls_enabled": { "type": "boolean" },
+                        "policy_count": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": ["table_name", "file", "rls_enabled", "policy_count"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "rls_disabled_on_existing_tables": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "table_name": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "rls_enabled": { "type": "boolean" },
+                        "policy_count": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": ["table_name", "file", "rls_enabled", "policy_count"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "rls_enabled_on_existing_tables": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "table_name": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "rls_enabled": { "type": "boolean" },
+                        "policy_count": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": ["table_name", "file", "rls_enabled", "policy_count"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "outbound_domains_added": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "domain": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "line": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+                      },
+                      "required": ["domain", "file", "line"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "outbound_domains_removed": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "domain": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "line": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+                      },
+                      "required": ["domain", "file", "line"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "mcp_tools_added": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "line": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                        "write_capable": { "type": "boolean" }
+                      },
+                      "required": ["name", "file", "line", "write_capable"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "mcp_tools_removed": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "line": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                        "write_capable": { "type": "boolean" }
+                      },
+                      "required": ["name", "file", "line", "write_capable"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "write_mcp_tools_added": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "line": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                        "write_capable": { "type": "boolean" }
+                      },
+                      "required": ["name", "file", "line", "write_capable"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "mcp_tools_escalated_to_write": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "line": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                        "write_capable": { "type": "boolean" }
+                      },
+                      "required": ["name", "file", "line", "write_capable"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "env_secrets_added": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "line": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+                      },
+                      "required": ["name", "file", "line"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "env_secrets_removed": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "line": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+                      },
+                      "required": ["name", "file", "line"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "risk_delta": { "type": "string", "enum": ["elevated", "neutral", "reduced"] },
+                  "headline": { "type": "string" },
+                  "audit_prompt_summary": {
+                    "readOnly": true,
+                    "type": "object",
+                    "properties": {
+                      "untrusted": { "type": "boolean", "const": true },
+                      "text": { "type": "string" }
+                    },
+                    "required": ["untrusted", "text"],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "added_routes",
+                  "removed_routes",
+                  "unauthenticated_routes_added",
+                  "routes_auth_downgraded",
+                  "routes_auth_added",
+                  "tables_added",
+                  "tables_removed",
+                  "tables_added_without_rls",
+                  "rls_disabled_on_existing_tables",
+                  "rls_enabled_on_existing_tables",
+                  "outbound_domains_added",
+                  "outbound_domains_removed",
+                  "mcp_tools_added",
+                  "mcp_tools_removed",
+                  "write_mcp_tools_added",
+                  "mcp_tools_escalated_to_write",
+                  "env_secrets_added",
+                  "env_secrets_removed",
+                  "risk_delta",
+                  "headline",
+                  "audit_prompt_summary"
+                ],
+                "additionalProperties": false
+              },
+              { "type": "null" }
+            ]
+          },
+          "baseline_diff": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "added_routes": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "method": { "type": "string", "minLength": 1, "maxLength": 16 },
+                        "path": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "line": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                        "auth_guarded": { "type": "boolean" }
+                      },
+                      "required": ["method", "path", "file", "line", "auth_guarded"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "removed_routes": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "method": { "type": "string", "minLength": 1, "maxLength": 16 },
+                        "path": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "line": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                        "auth_guarded": { "type": "boolean" }
+                      },
+                      "required": ["method", "path", "file", "line", "auth_guarded"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "unauthenticated_routes_added": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "method": { "type": "string", "minLength": 1, "maxLength": 16 },
+                        "path": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "line": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                        "auth_guarded": { "type": "boolean" }
+                      },
+                      "required": ["method", "path", "file", "line", "auth_guarded"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "routes_auth_downgraded": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "method": { "type": "string", "minLength": 1, "maxLength": 16 },
+                        "path": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "line": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                        "auth_guarded": { "type": "boolean" }
+                      },
+                      "required": ["method", "path", "file", "line", "auth_guarded"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "routes_auth_added": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "method": { "type": "string", "minLength": 1, "maxLength": 16 },
+                        "path": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "line": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                        "auth_guarded": { "type": "boolean" }
+                      },
+                      "required": ["method", "path", "file", "line", "auth_guarded"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "tables_added": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "table_name": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "rls_enabled": { "type": "boolean" },
+                        "policy_count": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": ["table_name", "file", "rls_enabled", "policy_count"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "tables_removed": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "table_name": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "rls_enabled": { "type": "boolean" },
+                        "policy_count": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": ["table_name", "file", "rls_enabled", "policy_count"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "tables_added_without_rls": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "table_name": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "rls_enabled": { "type": "boolean" },
+                        "policy_count": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": ["table_name", "file", "rls_enabled", "policy_count"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "rls_disabled_on_existing_tables": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "table_name": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "rls_enabled": { "type": "boolean" },
+                        "policy_count": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": ["table_name", "file", "rls_enabled", "policy_count"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "rls_enabled_on_existing_tables": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "table_name": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "rls_enabled": { "type": "boolean" },
+                        "policy_count": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": ["table_name", "file", "rls_enabled", "policy_count"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "outbound_domains_added": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "domain": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "line": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+                      },
+                      "required": ["domain", "file", "line"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "outbound_domains_removed": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "domain": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "line": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+                      },
+                      "required": ["domain", "file", "line"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "mcp_tools_added": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "line": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                        "write_capable": { "type": "boolean" }
+                      },
+                      "required": ["name", "file", "line", "write_capable"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "mcp_tools_removed": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "line": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                        "write_capable": { "type": "boolean" }
+                      },
+                      "required": ["name", "file", "line", "write_capable"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "write_mcp_tools_added": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "line": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                        "write_capable": { "type": "boolean" }
+                      },
+                      "required": ["name", "file", "line", "write_capable"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "mcp_tools_escalated_to_write": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "line": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                        "write_capable": { "type": "boolean" }
+                      },
+                      "required": ["name", "file", "line", "write_capable"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "env_secrets_added": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "line": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+                      },
+                      "required": ["name", "file", "line"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "env_secrets_removed": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "line": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+                      },
+                      "required": ["name", "file", "line"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "risk_delta": { "type": "string", "enum": ["elevated", "neutral", "reduced"] },
+                  "headline": { "type": "string" },
+                  "audit_prompt_summary": {
+                    "readOnly": true,
+                    "type": "object",
+                    "properties": {
+                      "untrusted": { "type": "boolean", "const": true },
+                      "text": { "type": "string" }
+                    },
+                    "required": ["untrusted", "text"],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "added_routes",
+                  "removed_routes",
+                  "unauthenticated_routes_added",
+                  "routes_auth_downgraded",
+                  "routes_auth_added",
+                  "tables_added",
+                  "tables_removed",
+                  "tables_added_without_rls",
+                  "rls_disabled_on_existing_tables",
+                  "rls_enabled_on_existing_tables",
+                  "outbound_domains_added",
+                  "outbound_domains_removed",
+                  "mcp_tools_added",
+                  "mcp_tools_removed",
+                  "write_mcp_tools_added",
+                  "mcp_tools_escalated_to_write",
+                  "env_secrets_added",
+                  "env_secrets_removed",
+                  "risk_delta",
+                  "headline",
+                  "audit_prompt_summary"
+                ],
+                "additionalProperties": false
+              },
+              { "type": "null" }
+            ]
+          },
+          "history": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                },
+                "commit": { "type": "string", "pattern": "^[0-9a-f]{40,64}$" },
+                "previous_commit": {
+                  "anyOf": [
+                    { "type": "string", "pattern": "^[0-9a-f]{40,64}$" },
+                    { "type": "null" }
+                  ]
+                },
+                "captured_at": { "type": "string", "format": "date-time" },
+                "snapshot_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+                "summary": {
+                  "type": "object",
+                  "properties": {
+                    "routes_total": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "routes_auth_guarded": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "routes_unauthenticated": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "tables_total": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "tables_rls_enabled": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "tables_without_rls": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "outbound_domains_total": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "mcp_tools_total": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "mcp_tools_write_capable": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "env_secrets_total": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "files_scanned": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "truncated": { "type": "boolean" }
+                  },
+                  "required": [
+                    "routes_total",
+                    "routes_auth_guarded",
+                    "routes_unauthenticated",
+                    "tables_total",
+                    "tables_rls_enabled",
+                    "tables_without_rls",
+                    "outbound_domains_total",
+                    "mcp_tools_total",
+                    "mcp_tools_write_capable",
+                    "env_secrets_total"
+                  ],
+                  "additionalProperties": false
+                },
+                "diff": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "added_routes": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "method": { "type": "string", "minLength": 1, "maxLength": 16 },
+                              "path": {
+                                "readOnly": true,
+                                "type": "object",
+                                "properties": {
+                                  "untrusted": { "type": "boolean", "const": true },
+                                  "text": { "type": "string" }
+                                },
+                                "required": ["untrusted", "text"],
+                                "additionalProperties": false
+                              },
+                              "file": {
+                                "readOnly": true,
+                                "type": "object",
+                                "properties": {
+                                  "untrusted": { "type": "boolean", "const": true },
+                                  "text": { "type": "string" }
+                                },
+                                "required": ["untrusted", "text"],
+                                "additionalProperties": false
+                              },
+                              "line": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 9007199254740991
+                              },
+                              "auth_guarded": { "type": "boolean" }
+                            },
+                            "required": ["method", "path", "file", "line", "auth_guarded"],
+                            "additionalProperties": false
+                          }
+                        },
+                        "removed_routes": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "method": { "type": "string", "minLength": 1, "maxLength": 16 },
+                              "path": {
+                                "readOnly": true,
+                                "type": "object",
+                                "properties": {
+                                  "untrusted": { "type": "boolean", "const": true },
+                                  "text": { "type": "string" }
+                                },
+                                "required": ["untrusted", "text"],
+                                "additionalProperties": false
+                              },
+                              "file": {
+                                "readOnly": true,
+                                "type": "object",
+                                "properties": {
+                                  "untrusted": { "type": "boolean", "const": true },
+                                  "text": { "type": "string" }
+                                },
+                                "required": ["untrusted", "text"],
+                                "additionalProperties": false
+                              },
+                              "line": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 9007199254740991
+                              },
+                              "auth_guarded": { "type": "boolean" }
+                            },
+                            "required": ["method", "path", "file", "line", "auth_guarded"],
+                            "additionalProperties": false
+                          }
+                        },
+                        "unauthenticated_routes_added": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "method": { "type": "string", "minLength": 1, "maxLength": 16 },
+                              "path": {
+                                "readOnly": true,
+                                "type": "object",
+                                "properties": {
+                                  "untrusted": { "type": "boolean", "const": true },
+                                  "text": { "type": "string" }
+                                },
+                                "required": ["untrusted", "text"],
+                                "additionalProperties": false
+                              },
+                              "file": {
+                                "readOnly": true,
+                                "type": "object",
+                                "properties": {
+                                  "untrusted": { "type": "boolean", "const": true },
+                                  "text": { "type": "string" }
+                                },
+                                "required": ["untrusted", "text"],
+                                "additionalProperties": false
+                              },
+                              "line": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 9007199254740991
+                              },
+                              "auth_guarded": { "type": "boolean" }
+                            },
+                            "required": ["method", "path", "file", "line", "auth_guarded"],
+                            "additionalProperties": false
+                          }
+                        },
+                        "routes_auth_downgraded": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "method": { "type": "string", "minLength": 1, "maxLength": 16 },
+                              "path": {
+                                "readOnly": true,
+                                "type": "object",
+                                "properties": {
+                                  "untrusted": { "type": "boolean", "const": true },
+                                  "text": { "type": "string" }
+                                },
+                                "required": ["untrusted", "text"],
+                                "additionalProperties": false
+                              },
+                              "file": {
+                                "readOnly": true,
+                                "type": "object",
+                                "properties": {
+                                  "untrusted": { "type": "boolean", "const": true },
+                                  "text": { "type": "string" }
+                                },
+                                "required": ["untrusted", "text"],
+                                "additionalProperties": false
+                              },
+                              "line": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 9007199254740991
+                              },
+                              "auth_guarded": { "type": "boolean" }
+                            },
+                            "required": ["method", "path", "file", "line", "auth_guarded"],
+                            "additionalProperties": false
+                          }
+                        },
+                        "routes_auth_added": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "method": { "type": "string", "minLength": 1, "maxLength": 16 },
+                              "path": {
+                                "readOnly": true,
+                                "type": "object",
+                                "properties": {
+                                  "untrusted": { "type": "boolean", "const": true },
+                                  "text": { "type": "string" }
+                                },
+                                "required": ["untrusted", "text"],
+                                "additionalProperties": false
+                              },
+                              "file": {
+                                "readOnly": true,
+                                "type": "object",
+                                "properties": {
+                                  "untrusted": { "type": "boolean", "const": true },
+                                  "text": { "type": "string" }
+                                },
+                                "required": ["untrusted", "text"],
+                                "additionalProperties": false
+                              },
+                              "line": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 9007199254740991
+                              },
+                              "auth_guarded": { "type": "boolean" }
+                            },
+                            "required": ["method", "path", "file", "line", "auth_guarded"],
+                            "additionalProperties": false
+                          }
+                        },
+                        "tables_added": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "table_name": {
+                                "readOnly": true,
+                                "type": "object",
+                                "properties": {
+                                  "untrusted": { "type": "boolean", "const": true },
+                                  "text": { "type": "string" }
+                                },
+                                "required": ["untrusted", "text"],
+                                "additionalProperties": false
+                              },
+                              "file": {
+                                "readOnly": true,
+                                "type": "object",
+                                "properties": {
+                                  "untrusted": { "type": "boolean", "const": true },
+                                  "text": { "type": "string" }
+                                },
+                                "required": ["untrusted", "text"],
+                                "additionalProperties": false
+                              },
+                              "rls_enabled": { "type": "boolean" },
+                              "policy_count": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              }
+                            },
+                            "required": ["table_name", "file", "rls_enabled", "policy_count"],
+                            "additionalProperties": false
+                          }
+                        },
+                        "tables_removed": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "table_name": {
+                                "readOnly": true,
+                                "type": "object",
+                                "properties": {
+                                  "untrusted": { "type": "boolean", "const": true },
+                                  "text": { "type": "string" }
+                                },
+                                "required": ["untrusted", "text"],
+                                "additionalProperties": false
+                              },
+                              "file": {
+                                "readOnly": true,
+                                "type": "object",
+                                "properties": {
+                                  "untrusted": { "type": "boolean", "const": true },
+                                  "text": { "type": "string" }
+                                },
+                                "required": ["untrusted", "text"],
+                                "additionalProperties": false
+                              },
+                              "rls_enabled": { "type": "boolean" },
+                              "policy_count": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              }
+                            },
+                            "required": ["table_name", "file", "rls_enabled", "policy_count"],
+                            "additionalProperties": false
+                          }
+                        },
+                        "tables_added_without_rls": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "table_name": {
+                                "readOnly": true,
+                                "type": "object",
+                                "properties": {
+                                  "untrusted": { "type": "boolean", "const": true },
+                                  "text": { "type": "string" }
+                                },
+                                "required": ["untrusted", "text"],
+                                "additionalProperties": false
+                              },
+                              "file": {
+                                "readOnly": true,
+                                "type": "object",
+                                "properties": {
+                                  "untrusted": { "type": "boolean", "const": true },
+                                  "text": { "type": "string" }
+                                },
+                                "required": ["untrusted", "text"],
+                                "additionalProperties": false
+                              },
+                              "rls_enabled": { "type": "boolean" },
+                              "policy_count": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              }
+                            },
+                            "required": ["table_name", "file", "rls_enabled", "policy_count"],
+                            "additionalProperties": false
+                          }
+                        },
+                        "rls_disabled_on_existing_tables": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "table_name": {
+                                "readOnly": true,
+                                "type": "object",
+                                "properties": {
+                                  "untrusted": { "type": "boolean", "const": true },
+                                  "text": { "type": "string" }
+                                },
+                                "required": ["untrusted", "text"],
+                                "additionalProperties": false
+                              },
+                              "file": {
+                                "readOnly": true,
+                                "type": "object",
+                                "properties": {
+                                  "untrusted": { "type": "boolean", "const": true },
+                                  "text": { "type": "string" }
+                                },
+                                "required": ["untrusted", "text"],
+                                "additionalProperties": false
+                              },
+                              "rls_enabled": { "type": "boolean" },
+                              "policy_count": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              }
+                            },
+                            "required": ["table_name", "file", "rls_enabled", "policy_count"],
+                            "additionalProperties": false
+                          }
+                        },
+                        "rls_enabled_on_existing_tables": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "table_name": {
+                                "readOnly": true,
+                                "type": "object",
+                                "properties": {
+                                  "untrusted": { "type": "boolean", "const": true },
+                                  "text": { "type": "string" }
+                                },
+                                "required": ["untrusted", "text"],
+                                "additionalProperties": false
+                              },
+                              "file": {
+                                "readOnly": true,
+                                "type": "object",
+                                "properties": {
+                                  "untrusted": { "type": "boolean", "const": true },
+                                  "text": { "type": "string" }
+                                },
+                                "required": ["untrusted", "text"],
+                                "additionalProperties": false
+                              },
+                              "rls_enabled": { "type": "boolean" },
+                              "policy_count": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              }
+                            },
+                            "required": ["table_name", "file", "rls_enabled", "policy_count"],
+                            "additionalProperties": false
+                          }
+                        },
+                        "outbound_domains_added": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "domain": {
+                                "readOnly": true,
+                                "type": "object",
+                                "properties": {
+                                  "untrusted": { "type": "boolean", "const": true },
+                                  "text": { "type": "string" }
+                                },
+                                "required": ["untrusted", "text"],
+                                "additionalProperties": false
+                              },
+                              "file": {
+                                "readOnly": true,
+                                "type": "object",
+                                "properties": {
+                                  "untrusted": { "type": "boolean", "const": true },
+                                  "text": { "type": "string" }
+                                },
+                                "required": ["untrusted", "text"],
+                                "additionalProperties": false
+                              },
+                              "line": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 9007199254740991
+                              }
+                            },
+                            "required": ["domain", "file", "line"],
+                            "additionalProperties": false
+                          }
+                        },
+                        "outbound_domains_removed": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "domain": {
+                                "readOnly": true,
+                                "type": "object",
+                                "properties": {
+                                  "untrusted": { "type": "boolean", "const": true },
+                                  "text": { "type": "string" }
+                                },
+                                "required": ["untrusted", "text"],
+                                "additionalProperties": false
+                              },
+                              "file": {
+                                "readOnly": true,
+                                "type": "object",
+                                "properties": {
+                                  "untrusted": { "type": "boolean", "const": true },
+                                  "text": { "type": "string" }
+                                },
+                                "required": ["untrusted", "text"],
+                                "additionalProperties": false
+                              },
+                              "line": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 9007199254740991
+                              }
+                            },
+                            "required": ["domain", "file", "line"],
+                            "additionalProperties": false
+                          }
+                        },
+                        "mcp_tools_added": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "name": {
+                                "readOnly": true,
+                                "type": "object",
+                                "properties": {
+                                  "untrusted": { "type": "boolean", "const": true },
+                                  "text": { "type": "string" }
+                                },
+                                "required": ["untrusted", "text"],
+                                "additionalProperties": false
+                              },
+                              "file": {
+                                "readOnly": true,
+                                "type": "object",
+                                "properties": {
+                                  "untrusted": { "type": "boolean", "const": true },
+                                  "text": { "type": "string" }
+                                },
+                                "required": ["untrusted", "text"],
+                                "additionalProperties": false
+                              },
+                              "line": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 9007199254740991
+                              },
+                              "write_capable": { "type": "boolean" }
+                            },
+                            "required": ["name", "file", "line", "write_capable"],
+                            "additionalProperties": false
+                          }
+                        },
+                        "mcp_tools_removed": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "name": {
+                                "readOnly": true,
+                                "type": "object",
+                                "properties": {
+                                  "untrusted": { "type": "boolean", "const": true },
+                                  "text": { "type": "string" }
+                                },
+                                "required": ["untrusted", "text"],
+                                "additionalProperties": false
+                              },
+                              "file": {
+                                "readOnly": true,
+                                "type": "object",
+                                "properties": {
+                                  "untrusted": { "type": "boolean", "const": true },
+                                  "text": { "type": "string" }
+                                },
+                                "required": ["untrusted", "text"],
+                                "additionalProperties": false
+                              },
+                              "line": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 9007199254740991
+                              },
+                              "write_capable": { "type": "boolean" }
+                            },
+                            "required": ["name", "file", "line", "write_capable"],
+                            "additionalProperties": false
+                          }
+                        },
+                        "write_mcp_tools_added": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "name": {
+                                "readOnly": true,
+                                "type": "object",
+                                "properties": {
+                                  "untrusted": { "type": "boolean", "const": true },
+                                  "text": { "type": "string" }
+                                },
+                                "required": ["untrusted", "text"],
+                                "additionalProperties": false
+                              },
+                              "file": {
+                                "readOnly": true,
+                                "type": "object",
+                                "properties": {
+                                  "untrusted": { "type": "boolean", "const": true },
+                                  "text": { "type": "string" }
+                                },
+                                "required": ["untrusted", "text"],
+                                "additionalProperties": false
+                              },
+                              "line": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 9007199254740991
+                              },
+                              "write_capable": { "type": "boolean" }
+                            },
+                            "required": ["name", "file", "line", "write_capable"],
+                            "additionalProperties": false
+                          }
+                        },
+                        "mcp_tools_escalated_to_write": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "name": {
+                                "readOnly": true,
+                                "type": "object",
+                                "properties": {
+                                  "untrusted": { "type": "boolean", "const": true },
+                                  "text": { "type": "string" }
+                                },
+                                "required": ["untrusted", "text"],
+                                "additionalProperties": false
+                              },
+                              "file": {
+                                "readOnly": true,
+                                "type": "object",
+                                "properties": {
+                                  "untrusted": { "type": "boolean", "const": true },
+                                  "text": { "type": "string" }
+                                },
+                                "required": ["untrusted", "text"],
+                                "additionalProperties": false
+                              },
+                              "line": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 9007199254740991
+                              },
+                              "write_capable": { "type": "boolean" }
+                            },
+                            "required": ["name", "file", "line", "write_capable"],
+                            "additionalProperties": false
+                          }
+                        },
+                        "env_secrets_added": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "name": {
+                                "readOnly": true,
+                                "type": "object",
+                                "properties": {
+                                  "untrusted": { "type": "boolean", "const": true },
+                                  "text": { "type": "string" }
+                                },
+                                "required": ["untrusted", "text"],
+                                "additionalProperties": false
+                              },
+                              "file": {
+                                "readOnly": true,
+                                "type": "object",
+                                "properties": {
+                                  "untrusted": { "type": "boolean", "const": true },
+                                  "text": { "type": "string" }
+                                },
+                                "required": ["untrusted", "text"],
+                                "additionalProperties": false
+                              },
+                              "line": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 9007199254740991
+                              }
+                            },
+                            "required": ["name", "file", "line"],
+                            "additionalProperties": false
+                          }
+                        },
+                        "env_secrets_removed": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "name": {
+                                "readOnly": true,
+                                "type": "object",
+                                "properties": {
+                                  "untrusted": { "type": "boolean", "const": true },
+                                  "text": { "type": "string" }
+                                },
+                                "required": ["untrusted", "text"],
+                                "additionalProperties": false
+                              },
+                              "file": {
+                                "readOnly": true,
+                                "type": "object",
+                                "properties": {
+                                  "untrusted": { "type": "boolean", "const": true },
+                                  "text": { "type": "string" }
+                                },
+                                "required": ["untrusted", "text"],
+                                "additionalProperties": false
+                              },
+                              "line": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 9007199254740991
+                              }
+                            },
+                            "required": ["name", "file", "line"],
+                            "additionalProperties": false
+                          }
+                        },
+                        "risk_delta": {
+                          "type": "string",
+                          "enum": ["elevated", "neutral", "reduced"]
+                        },
+                        "headline": { "type": "string" },
+                        "audit_prompt_summary": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "added_routes",
+                        "removed_routes",
+                        "unauthenticated_routes_added",
+                        "routes_auth_downgraded",
+                        "routes_auth_added",
+                        "tables_added",
+                        "tables_removed",
+                        "tables_added_without_rls",
+                        "rls_disabled_on_existing_tables",
+                        "rls_enabled_on_existing_tables",
+                        "outbound_domains_added",
+                        "outbound_domains_removed",
+                        "mcp_tools_added",
+                        "mcp_tools_removed",
+                        "write_mcp_tools_added",
+                        "mcp_tools_escalated_to_write",
+                        "env_secrets_added",
+                        "env_secrets_removed",
+                        "risk_delta",
+                        "headline",
+                        "audit_prompt_summary"
+                      ],
+                      "additionalProperties": false
+                    },
+                    { "type": "null" }
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "commit",
+                "previous_commit",
+                "captured_at",
+                "snapshot_hash",
+                "summary",
+                "diff"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "repo",
+          "branch",
+          "branches",
+          "snapshot_count",
+          "latest_snapshot",
+          "latest_diff",
+          "baseline_diff",
+          "history"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "architecture.snapshot_latest",
+      "title": "Get latest architecture snapshot",
+      "description": "Returns the most recent static security architecture snapshot (HTTP routes and auth guards, SQL tables and RLS policy counts, outbound domains, MCP tools, and sensitive env var names) for a repository and optional branch. All repository-derived paths, domains, and names are wrapped as untrusted text.",
+      "scope": "read",
+      "write": false,
+      "account_only": false,
+      "roles": ["admin", "member"],
+      "mcp": true,
+      "mcp_name": "architecture_snapshot_latest",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "repo": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100,
+            "description": "Watched repository name (for example demo/api-service)."
+          },
+          "branch": {
+            "description": "Optional branch name; when omitted, selects the most recently captured branch.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          }
+        },
+        "required": ["repo"],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "repo": { "type": "string", "minLength": 1, "maxLength": 100 },
+          "branch": {
+            "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 100 }, { "type": "null" }]
+          },
+          "snapshot": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                  },
+                  "repo": { "type": "string", "minLength": 1, "maxLength": 100 },
+                  "branch": { "type": "string", "minLength": 1, "maxLength": 100 },
+                  "commit": { "type": "string", "pattern": "^[0-9a-f]{40,64}$" },
+                  "snapshot_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+                  "routes": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "method": { "type": "string", "minLength": 1, "maxLength": 16 },
+                        "path": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "line": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                        "auth_guarded": { "type": "boolean" }
+                      },
+                      "required": ["method", "path", "file", "line", "auth_guarded"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "tables_rls": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "table_name": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "rls_enabled": { "type": "boolean" },
+                        "policy_count": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": ["table_name", "file", "rls_enabled", "policy_count"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "outbound_domains": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "domain": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "line": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+                      },
+                      "required": ["domain", "file", "line"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "mcp_tools": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "line": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                        "write_capable": { "type": "boolean" }
+                      },
+                      "required": ["name", "file", "line", "write_capable"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "env_secrets": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "file": {
+                          "readOnly": true,
+                          "type": "object",
+                          "properties": {
+                            "untrusted": { "type": "boolean", "const": true },
+                            "text": { "type": "string" }
+                          },
+                          "required": ["untrusted", "text"],
+                          "additionalProperties": false
+                        },
+                        "line": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+                      },
+                      "required": ["name", "file", "line"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "summary": {
+                    "type": "object",
+                    "properties": {
+                      "routes_total": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "routes_auth_guarded": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "routes_unauthenticated": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "tables_total": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "tables_rls_enabled": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "tables_without_rls": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "outbound_domains_total": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "mcp_tools_total": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "mcp_tools_write_capable": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "env_secrets_total": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "files_scanned": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "truncated": { "type": "boolean" }
+                    },
+                    "required": [
+                      "routes_total",
+                      "routes_auth_guarded",
+                      "routes_unauthenticated",
+                      "tables_total",
+                      "tables_rls_enabled",
+                      "tables_without_rls",
+                      "outbound_domains_total",
+                      "mcp_tools_total",
+                      "mcp_tools_write_capable",
+                      "env_secrets_total"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "captured_at": { "type": "string", "format": "date-time" }
+                },
+                "required": [
+                  "id",
+                  "repo",
+                  "branch",
+                  "commit",
+                  "snapshot_hash",
+                  "routes",
+                  "tables_rls",
+                  "outbound_domains",
+                  "mcp_tools",
+                  "env_secrets",
+                  "summary",
+                  "captured_at"
+                ],
+                "additionalProperties": false
+              },
+              { "type": "null" }
+            ]
+          }
+        },
+        "required": ["repo", "branch", "snapshot"],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "assets.list",
       "title": "List declared assets",
       "description": "Lists active records entered by a user or a report, in key order. Filter by kind or parent. Names are untrusted text.",

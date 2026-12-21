@@ -58,6 +58,7 @@ import { ptaasCapabilities } from './ptaas.js';
 import { vexCapabilities } from './vex-import.js';
 import { triageMemoryCapabilities } from './triage-memory.js';
 import { ciGateCapabilities } from './ci-gate.js';
+import { architectureCapabilities } from './arch-diff.js';
 import * as accounts from './accounts.js';
 import * as audit from './audit.js';
 import * as cases from './cases.js';
@@ -158,6 +159,7 @@ export * from './ptaas.js';
 export * from './vex-import.js';
 export * from './triage-memory.js';
 export * from './ci-gate.js';
+export * from './arch-diff.js';
 export { INVOKE_TIMEOUT_MS, UNKNOWN_CAPABILITY, isAbandonedCall } from './invoke.js';
 export const registry: readonly Capability<unknown, unknown>[] = Object.freeze([
   health.healthGet,
@@ -244,6 +246,7 @@ export const registry: readonly Capability<unknown, unknown>[] = Object.freeze([
   ...vexCapabilities,
   ...triageMemoryCapabilities,
   ...ciGateCapabilities,
+  ...architectureCapabilities,
   inventorySearch,
   sbomExport,
   ...searchCapabilities,

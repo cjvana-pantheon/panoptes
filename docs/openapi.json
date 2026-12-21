@@ -36,6 +36,10 @@
       "description": "Alerts capability operations (1 REST operation, 1 exposed over MCP)."
     },
     {
+      "name": "architecture",
+      "description": "Architecture capability operations (2 REST operations, 2 exposed over MCP)."
+    },
+    {
       "name": "assets",
       "description": "Assets capability operations (2 REST operations, 2 exposed over MCP)."
     },
@@ -1353,6 +1357,3154 @@
           "mcp": true,
           "mcp_name": "alerts_search",
           "name": "alerts.search",
+          "roles": ["admin", "member"],
+          "scope": "read",
+          "service_token_allowed": true,
+          "write": false
+        }
+      }
+    },
+    "/api/v1/capabilities/architecture.changelog": {
+      "post": {
+        "description": "Loads the latest N architecture snapshots for a repository and branch, computes consecutive commit-to-commit security surface diffs plus cumulative latest-vs-baseline delta, and flags newly unauthenticated routes, SQL tables missing RLS, RLS disablement, new outbound domains, write-capable MCP tools, and sensitive env var names.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"architecture_changelog\".",
+        "operationId": "architecture.changelog",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "branch": {
+                    "description": "Optional branch name; when omitted, uses the most recently captured branch.",
+                    "maxLength": 100,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "limit": {
+                    "default": 10,
+                    "description": "Maximum number of recent snapshots to load for changelog diffing (1-50, default 10).",
+                    "maximum": 50,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "repo": {
+                    "description": "Watched repository name (for example demo/api-service).",
+                    "maxLength": 100,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": ["repo"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "result": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "baseline_diff": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "added_routes": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "auth_guarded": { "type": "boolean" },
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "line": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      },
+                                      "method": {
+                                        "maxLength": 16,
+                                        "minLength": 1,
+                                        "type": "string"
+                                      },
+                                      "path": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      }
+                                    },
+                                    "required": ["method", "path", "file", "line", "auth_guarded"],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "audit_prompt_summary": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "text": { "type": "string" },
+                                    "untrusted": { "const": true, "type": "boolean" }
+                                  },
+                                  "readOnly": true,
+                                  "required": ["untrusted", "text"],
+                                  "type": "object"
+                                },
+                                "env_secrets_added": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "line": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      },
+                                      "name": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      }
+                                    },
+                                    "required": ["name", "file", "line"],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "env_secrets_removed": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "line": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      },
+                                      "name": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      }
+                                    },
+                                    "required": ["name", "file", "line"],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "headline": { "type": "string" },
+                                "mcp_tools_added": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "line": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      },
+                                      "name": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "write_capable": { "type": "boolean" }
+                                    },
+                                    "required": ["name", "file", "line", "write_capable"],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "mcp_tools_escalated_to_write": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "line": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      },
+                                      "name": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "write_capable": { "type": "boolean" }
+                                    },
+                                    "required": ["name", "file", "line", "write_capable"],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "mcp_tools_removed": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "line": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      },
+                                      "name": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "write_capable": { "type": "boolean" }
+                                    },
+                                    "required": ["name", "file", "line", "write_capable"],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "outbound_domains_added": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "domain": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "line": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      }
+                                    },
+                                    "required": ["domain", "file", "line"],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "outbound_domains_removed": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "domain": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "line": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      }
+                                    },
+                                    "required": ["domain", "file", "line"],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "removed_routes": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "auth_guarded": { "type": "boolean" },
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "line": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      },
+                                      "method": {
+                                        "maxLength": 16,
+                                        "minLength": 1,
+                                        "type": "string"
+                                      },
+                                      "path": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      }
+                                    },
+                                    "required": ["method", "path", "file", "line", "auth_guarded"],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "risk_delta": {
+                                  "enum": ["elevated", "neutral", "reduced"],
+                                  "type": "string"
+                                },
+                                "rls_disabled_on_existing_tables": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "policy_count": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 0,
+                                        "type": "integer"
+                                      },
+                                      "rls_enabled": { "type": "boolean" },
+                                      "table_name": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      }
+                                    },
+                                    "required": [
+                                      "table_name",
+                                      "file",
+                                      "rls_enabled",
+                                      "policy_count"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "rls_enabled_on_existing_tables": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "policy_count": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 0,
+                                        "type": "integer"
+                                      },
+                                      "rls_enabled": { "type": "boolean" },
+                                      "table_name": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      }
+                                    },
+                                    "required": [
+                                      "table_name",
+                                      "file",
+                                      "rls_enabled",
+                                      "policy_count"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "routes_auth_added": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "auth_guarded": { "type": "boolean" },
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "line": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      },
+                                      "method": {
+                                        "maxLength": 16,
+                                        "minLength": 1,
+                                        "type": "string"
+                                      },
+                                      "path": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      }
+                                    },
+                                    "required": ["method", "path", "file", "line", "auth_guarded"],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "routes_auth_downgraded": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "auth_guarded": { "type": "boolean" },
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "line": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      },
+                                      "method": {
+                                        "maxLength": 16,
+                                        "minLength": 1,
+                                        "type": "string"
+                                      },
+                                      "path": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      }
+                                    },
+                                    "required": ["method", "path", "file", "line", "auth_guarded"],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "tables_added": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "policy_count": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 0,
+                                        "type": "integer"
+                                      },
+                                      "rls_enabled": { "type": "boolean" },
+                                      "table_name": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      }
+                                    },
+                                    "required": [
+                                      "table_name",
+                                      "file",
+                                      "rls_enabled",
+                                      "policy_count"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "tables_added_without_rls": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "policy_count": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 0,
+                                        "type": "integer"
+                                      },
+                                      "rls_enabled": { "type": "boolean" },
+                                      "table_name": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      }
+                                    },
+                                    "required": [
+                                      "table_name",
+                                      "file",
+                                      "rls_enabled",
+                                      "policy_count"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "tables_removed": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "policy_count": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 0,
+                                        "type": "integer"
+                                      },
+                                      "rls_enabled": { "type": "boolean" },
+                                      "table_name": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      }
+                                    },
+                                    "required": [
+                                      "table_name",
+                                      "file",
+                                      "rls_enabled",
+                                      "policy_count"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "unauthenticated_routes_added": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "auth_guarded": { "type": "boolean" },
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "line": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      },
+                                      "method": {
+                                        "maxLength": 16,
+                                        "minLength": 1,
+                                        "type": "string"
+                                      },
+                                      "path": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      }
+                                    },
+                                    "required": ["method", "path", "file", "line", "auth_guarded"],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "write_mcp_tools_added": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "line": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      },
+                                      "name": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "write_capable": { "type": "boolean" }
+                                    },
+                                    "required": ["name", "file", "line", "write_capable"],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                }
+                              },
+                              "required": [
+                                "added_routes",
+                                "removed_routes",
+                                "unauthenticated_routes_added",
+                                "routes_auth_downgraded",
+                                "routes_auth_added",
+                                "tables_added",
+                                "tables_removed",
+                                "tables_added_without_rls",
+                                "rls_disabled_on_existing_tables",
+                                "rls_enabled_on_existing_tables",
+                                "outbound_domains_added",
+                                "outbound_domains_removed",
+                                "mcp_tools_added",
+                                "mcp_tools_removed",
+                                "write_mcp_tools_added",
+                                "mcp_tools_escalated_to_write",
+                                "env_secrets_added",
+                                "env_secrets_removed",
+                                "risk_delta",
+                                "headline",
+                                "audit_prompt_summary"
+                              ],
+                              "type": "object"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "branch": {
+                          "anyOf": [
+                            { "maxLength": 100, "minLength": 1, "type": "string" },
+                            { "type": "null" }
+                          ]
+                        },
+                        "branches": {
+                          "items": { "maxLength": 100, "minLength": 1, "type": "string" },
+                          "type": "array"
+                        },
+                        "history": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "captured_at": { "format": "date-time", "type": "string" },
+                              "commit": { "pattern": "^[0-9a-f]{40,64}$", "type": "string" },
+                              "diff": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "added_routes": {
+                                        "items": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "auth_guarded": { "type": "boolean" },
+                                            "file": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "text": { "type": "string" },
+                                                "untrusted": { "const": true, "type": "boolean" }
+                                              },
+                                              "readOnly": true,
+                                              "required": ["untrusted", "text"],
+                                              "type": "object"
+                                            },
+                                            "line": {
+                                              "maximum": 9007199254740991,
+                                              "minimum": 1,
+                                              "type": "integer"
+                                            },
+                                            "method": {
+                                              "maxLength": 16,
+                                              "minLength": 1,
+                                              "type": "string"
+                                            },
+                                            "path": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "text": { "type": "string" },
+                                                "untrusted": { "const": true, "type": "boolean" }
+                                              },
+                                              "readOnly": true,
+                                              "required": ["untrusted", "text"],
+                                              "type": "object"
+                                            }
+                                          },
+                                          "required": [
+                                            "method",
+                                            "path",
+                                            "file",
+                                            "line",
+                                            "auth_guarded"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        "type": "array"
+                                      },
+                                      "audit_prompt_summary": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "env_secrets_added": {
+                                        "items": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "file": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "text": { "type": "string" },
+                                                "untrusted": { "const": true, "type": "boolean" }
+                                              },
+                                              "readOnly": true,
+                                              "required": ["untrusted", "text"],
+                                              "type": "object"
+                                            },
+                                            "line": {
+                                              "maximum": 9007199254740991,
+                                              "minimum": 1,
+                                              "type": "integer"
+                                            },
+                                            "name": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "text": { "type": "string" },
+                                                "untrusted": { "const": true, "type": "boolean" }
+                                              },
+                                              "readOnly": true,
+                                              "required": ["untrusted", "text"],
+                                              "type": "object"
+                                            }
+                                          },
+                                          "required": ["name", "file", "line"],
+                                          "type": "object"
+                                        },
+                                        "type": "array"
+                                      },
+                                      "env_secrets_removed": {
+                                        "items": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "file": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "text": { "type": "string" },
+                                                "untrusted": { "const": true, "type": "boolean" }
+                                              },
+                                              "readOnly": true,
+                                              "required": ["untrusted", "text"],
+                                              "type": "object"
+                                            },
+                                            "line": {
+                                              "maximum": 9007199254740991,
+                                              "minimum": 1,
+                                              "type": "integer"
+                                            },
+                                            "name": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "text": { "type": "string" },
+                                                "untrusted": { "const": true, "type": "boolean" }
+                                              },
+                                              "readOnly": true,
+                                              "required": ["untrusted", "text"],
+                                              "type": "object"
+                                            }
+                                          },
+                                          "required": ["name", "file", "line"],
+                                          "type": "object"
+                                        },
+                                        "type": "array"
+                                      },
+                                      "headline": { "type": "string" },
+                                      "mcp_tools_added": {
+                                        "items": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "file": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "text": { "type": "string" },
+                                                "untrusted": { "const": true, "type": "boolean" }
+                                              },
+                                              "readOnly": true,
+                                              "required": ["untrusted", "text"],
+                                              "type": "object"
+                                            },
+                                            "line": {
+                                              "maximum": 9007199254740991,
+                                              "minimum": 1,
+                                              "type": "integer"
+                                            },
+                                            "name": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "text": { "type": "string" },
+                                                "untrusted": { "const": true, "type": "boolean" }
+                                              },
+                                              "readOnly": true,
+                                              "required": ["untrusted", "text"],
+                                              "type": "object"
+                                            },
+                                            "write_capable": { "type": "boolean" }
+                                          },
+                                          "required": ["name", "file", "line", "write_capable"],
+                                          "type": "object"
+                                        },
+                                        "type": "array"
+                                      },
+                                      "mcp_tools_escalated_to_write": {
+                                        "items": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "file": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "text": { "type": "string" },
+                                                "untrusted": { "const": true, "type": "boolean" }
+                                              },
+                                              "readOnly": true,
+                                              "required": ["untrusted", "text"],
+                                              "type": "object"
+                                            },
+                                            "line": {
+                                              "maximum": 9007199254740991,
+                                              "minimum": 1,
+                                              "type": "integer"
+                                            },
+                                            "name": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "text": { "type": "string" },
+                                                "untrusted": { "const": true, "type": "boolean" }
+                                              },
+                                              "readOnly": true,
+                                              "required": ["untrusted", "text"],
+                                              "type": "object"
+                                            },
+                                            "write_capable": { "type": "boolean" }
+                                          },
+                                          "required": ["name", "file", "line", "write_capable"],
+                                          "type": "object"
+                                        },
+                                        "type": "array"
+                                      },
+                                      "mcp_tools_removed": {
+                                        "items": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "file": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "text": { "type": "string" },
+                                                "untrusted": { "const": true, "type": "boolean" }
+                                              },
+                                              "readOnly": true,
+                                              "required": ["untrusted", "text"],
+                                              "type": "object"
+                                            },
+                                            "line": {
+                                              "maximum": 9007199254740991,
+                                              "minimum": 1,
+                                              "type": "integer"
+                                            },
+                                            "name": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "text": { "type": "string" },
+                                                "untrusted": { "const": true, "type": "boolean" }
+                                              },
+                                              "readOnly": true,
+                                              "required": ["untrusted", "text"],
+                                              "type": "object"
+                                            },
+                                            "write_capable": { "type": "boolean" }
+                                          },
+                                          "required": ["name", "file", "line", "write_capable"],
+                                          "type": "object"
+                                        },
+                                        "type": "array"
+                                      },
+                                      "outbound_domains_added": {
+                                        "items": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "domain": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "text": { "type": "string" },
+                                                "untrusted": { "const": true, "type": "boolean" }
+                                              },
+                                              "readOnly": true,
+                                              "required": ["untrusted", "text"],
+                                              "type": "object"
+                                            },
+                                            "file": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "text": { "type": "string" },
+                                                "untrusted": { "const": true, "type": "boolean" }
+                                              },
+                                              "readOnly": true,
+                                              "required": ["untrusted", "text"],
+                                              "type": "object"
+                                            },
+                                            "line": {
+                                              "maximum": 9007199254740991,
+                                              "minimum": 1,
+                                              "type": "integer"
+                                            }
+                                          },
+                                          "required": ["domain", "file", "line"],
+                                          "type": "object"
+                                        },
+                                        "type": "array"
+                                      },
+                                      "outbound_domains_removed": {
+                                        "items": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "domain": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "text": { "type": "string" },
+                                                "untrusted": { "const": true, "type": "boolean" }
+                                              },
+                                              "readOnly": true,
+                                              "required": ["untrusted", "text"],
+                                              "type": "object"
+                                            },
+                                            "file": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "text": { "type": "string" },
+                                                "untrusted": { "const": true, "type": "boolean" }
+                                              },
+                                              "readOnly": true,
+                                              "required": ["untrusted", "text"],
+                                              "type": "object"
+                                            },
+                                            "line": {
+                                              "maximum": 9007199254740991,
+                                              "minimum": 1,
+                                              "type": "integer"
+                                            }
+                                          },
+                                          "required": ["domain", "file", "line"],
+                                          "type": "object"
+                                        },
+                                        "type": "array"
+                                      },
+                                      "removed_routes": {
+                                        "items": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "auth_guarded": { "type": "boolean" },
+                                            "file": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "text": { "type": "string" },
+                                                "untrusted": { "const": true, "type": "boolean" }
+                                              },
+                                              "readOnly": true,
+                                              "required": ["untrusted", "text"],
+                                              "type": "object"
+                                            },
+                                            "line": {
+                                              "maximum": 9007199254740991,
+                                              "minimum": 1,
+                                              "type": "integer"
+                                            },
+                                            "method": {
+                                              "maxLength": 16,
+                                              "minLength": 1,
+                                              "type": "string"
+                                            },
+                                            "path": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "text": { "type": "string" },
+                                                "untrusted": { "const": true, "type": "boolean" }
+                                              },
+                                              "readOnly": true,
+                                              "required": ["untrusted", "text"],
+                                              "type": "object"
+                                            }
+                                          },
+                                          "required": [
+                                            "method",
+                                            "path",
+                                            "file",
+                                            "line",
+                                            "auth_guarded"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        "type": "array"
+                                      },
+                                      "risk_delta": {
+                                        "enum": ["elevated", "neutral", "reduced"],
+                                        "type": "string"
+                                      },
+                                      "rls_disabled_on_existing_tables": {
+                                        "items": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "file": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "text": { "type": "string" },
+                                                "untrusted": { "const": true, "type": "boolean" }
+                                              },
+                                              "readOnly": true,
+                                              "required": ["untrusted", "text"],
+                                              "type": "object"
+                                            },
+                                            "policy_count": {
+                                              "maximum": 9007199254740991,
+                                              "minimum": 0,
+                                              "type": "integer"
+                                            },
+                                            "rls_enabled": { "type": "boolean" },
+                                            "table_name": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "text": { "type": "string" },
+                                                "untrusted": { "const": true, "type": "boolean" }
+                                              },
+                                              "readOnly": true,
+                                              "required": ["untrusted", "text"],
+                                              "type": "object"
+                                            }
+                                          },
+                                          "required": [
+                                            "table_name",
+                                            "file",
+                                            "rls_enabled",
+                                            "policy_count"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        "type": "array"
+                                      },
+                                      "rls_enabled_on_existing_tables": {
+                                        "items": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "file": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "text": { "type": "string" },
+                                                "untrusted": { "const": true, "type": "boolean" }
+                                              },
+                                              "readOnly": true,
+                                              "required": ["untrusted", "text"],
+                                              "type": "object"
+                                            },
+                                            "policy_count": {
+                                              "maximum": 9007199254740991,
+                                              "minimum": 0,
+                                              "type": "integer"
+                                            },
+                                            "rls_enabled": { "type": "boolean" },
+                                            "table_name": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "text": { "type": "string" },
+                                                "untrusted": { "const": true, "type": "boolean" }
+                                              },
+                                              "readOnly": true,
+                                              "required": ["untrusted", "text"],
+                                              "type": "object"
+                                            }
+                                          },
+                                          "required": [
+                                            "table_name",
+                                            "file",
+                                            "rls_enabled",
+                                            "policy_count"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        "type": "array"
+                                      },
+                                      "routes_auth_added": {
+                                        "items": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "auth_guarded": { "type": "boolean" },
+                                            "file": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "text": { "type": "string" },
+                                                "untrusted": { "const": true, "type": "boolean" }
+                                              },
+                                              "readOnly": true,
+                                              "required": ["untrusted", "text"],
+                                              "type": "object"
+                                            },
+                                            "line": {
+                                              "maximum": 9007199254740991,
+                                              "minimum": 1,
+                                              "type": "integer"
+                                            },
+                                            "method": {
+                                              "maxLength": 16,
+                                              "minLength": 1,
+                                              "type": "string"
+                                            },
+                                            "path": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "text": { "type": "string" },
+                                                "untrusted": { "const": true, "type": "boolean" }
+                                              },
+                                              "readOnly": true,
+                                              "required": ["untrusted", "text"],
+                                              "type": "object"
+                                            }
+                                          },
+                                          "required": [
+                                            "method",
+                                            "path",
+                                            "file",
+                                            "line",
+                                            "auth_guarded"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        "type": "array"
+                                      },
+                                      "routes_auth_downgraded": {
+                                        "items": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "auth_guarded": { "type": "boolean" },
+                                            "file": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "text": { "type": "string" },
+                                                "untrusted": { "const": true, "type": "boolean" }
+                                              },
+                                              "readOnly": true,
+                                              "required": ["untrusted", "text"],
+                                              "type": "object"
+                                            },
+                                            "line": {
+                                              "maximum": 9007199254740991,
+                                              "minimum": 1,
+                                              "type": "integer"
+                                            },
+                                            "method": {
+                                              "maxLength": 16,
+                                              "minLength": 1,
+                                              "type": "string"
+                                            },
+                                            "path": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "text": { "type": "string" },
+                                                "untrusted": { "const": true, "type": "boolean" }
+                                              },
+                                              "readOnly": true,
+                                              "required": ["untrusted", "text"],
+                                              "type": "object"
+                                            }
+                                          },
+                                          "required": [
+                                            "method",
+                                            "path",
+                                            "file",
+                                            "line",
+                                            "auth_guarded"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        "type": "array"
+                                      },
+                                      "tables_added": {
+                                        "items": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "file": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "text": { "type": "string" },
+                                                "untrusted": { "const": true, "type": "boolean" }
+                                              },
+                                              "readOnly": true,
+                                              "required": ["untrusted", "text"],
+                                              "type": "object"
+                                            },
+                                            "policy_count": {
+                                              "maximum": 9007199254740991,
+                                              "minimum": 0,
+                                              "type": "integer"
+                                            },
+                                            "rls_enabled": { "type": "boolean" },
+                                            "table_name": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "text": { "type": "string" },
+                                                "untrusted": { "const": true, "type": "boolean" }
+                                              },
+                                              "readOnly": true,
+                                              "required": ["untrusted", "text"],
+                                              "type": "object"
+                                            }
+                                          },
+                                          "required": [
+                                            "table_name",
+                                            "file",
+                                            "rls_enabled",
+                                            "policy_count"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        "type": "array"
+                                      },
+                                      "tables_added_without_rls": {
+                                        "items": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "file": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "text": { "type": "string" },
+                                                "untrusted": { "const": true, "type": "boolean" }
+                                              },
+                                              "readOnly": true,
+                                              "required": ["untrusted", "text"],
+                                              "type": "object"
+                                            },
+                                            "policy_count": {
+                                              "maximum": 9007199254740991,
+                                              "minimum": 0,
+                                              "type": "integer"
+                                            },
+                                            "rls_enabled": { "type": "boolean" },
+                                            "table_name": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "text": { "type": "string" },
+                                                "untrusted": { "const": true, "type": "boolean" }
+                                              },
+                                              "readOnly": true,
+                                              "required": ["untrusted", "text"],
+                                              "type": "object"
+                                            }
+                                          },
+                                          "required": [
+                                            "table_name",
+                                            "file",
+                                            "rls_enabled",
+                                            "policy_count"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        "type": "array"
+                                      },
+                                      "tables_removed": {
+                                        "items": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "file": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "text": { "type": "string" },
+                                                "untrusted": { "const": true, "type": "boolean" }
+                                              },
+                                              "readOnly": true,
+                                              "required": ["untrusted", "text"],
+                                              "type": "object"
+                                            },
+                                            "policy_count": {
+                                              "maximum": 9007199254740991,
+                                              "minimum": 0,
+                                              "type": "integer"
+                                            },
+                                            "rls_enabled": { "type": "boolean" },
+                                            "table_name": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "text": { "type": "string" },
+                                                "untrusted": { "const": true, "type": "boolean" }
+                                              },
+                                              "readOnly": true,
+                                              "required": ["untrusted", "text"],
+                                              "type": "object"
+                                            }
+                                          },
+                                          "required": [
+                                            "table_name",
+                                            "file",
+                                            "rls_enabled",
+                                            "policy_count"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        "type": "array"
+                                      },
+                                      "unauthenticated_routes_added": {
+                                        "items": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "auth_guarded": { "type": "boolean" },
+                                            "file": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "text": { "type": "string" },
+                                                "untrusted": { "const": true, "type": "boolean" }
+                                              },
+                                              "readOnly": true,
+                                              "required": ["untrusted", "text"],
+                                              "type": "object"
+                                            },
+                                            "line": {
+                                              "maximum": 9007199254740991,
+                                              "minimum": 1,
+                                              "type": "integer"
+                                            },
+                                            "method": {
+                                              "maxLength": 16,
+                                              "minLength": 1,
+                                              "type": "string"
+                                            },
+                                            "path": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "text": { "type": "string" },
+                                                "untrusted": { "const": true, "type": "boolean" }
+                                              },
+                                              "readOnly": true,
+                                              "required": ["untrusted", "text"],
+                                              "type": "object"
+                                            }
+                                          },
+                                          "required": [
+                                            "method",
+                                            "path",
+                                            "file",
+                                            "line",
+                                            "auth_guarded"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        "type": "array"
+                                      },
+                                      "write_mcp_tools_added": {
+                                        "items": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "file": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "text": { "type": "string" },
+                                                "untrusted": { "const": true, "type": "boolean" }
+                                              },
+                                              "readOnly": true,
+                                              "required": ["untrusted", "text"],
+                                              "type": "object"
+                                            },
+                                            "line": {
+                                              "maximum": 9007199254740991,
+                                              "minimum": 1,
+                                              "type": "integer"
+                                            },
+                                            "name": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "text": { "type": "string" },
+                                                "untrusted": { "const": true, "type": "boolean" }
+                                              },
+                                              "readOnly": true,
+                                              "required": ["untrusted", "text"],
+                                              "type": "object"
+                                            },
+                                            "write_capable": { "type": "boolean" }
+                                          },
+                                          "required": ["name", "file", "line", "write_capable"],
+                                          "type": "object"
+                                        },
+                                        "type": "array"
+                                      }
+                                    },
+                                    "required": [
+                                      "added_routes",
+                                      "removed_routes",
+                                      "unauthenticated_routes_added",
+                                      "routes_auth_downgraded",
+                                      "routes_auth_added",
+                                      "tables_added",
+                                      "tables_removed",
+                                      "tables_added_without_rls",
+                                      "rls_disabled_on_existing_tables",
+                                      "rls_enabled_on_existing_tables",
+                                      "outbound_domains_added",
+                                      "outbound_domains_removed",
+                                      "mcp_tools_added",
+                                      "mcp_tools_removed",
+                                      "write_mcp_tools_added",
+                                      "mcp_tools_escalated_to_write",
+                                      "env_secrets_added",
+                                      "env_secrets_removed",
+                                      "risk_delta",
+                                      "headline",
+                                      "audit_prompt_summary"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "id": {
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                "type": "string"
+                              },
+                              "previous_commit": {
+                                "anyOf": [
+                                  { "pattern": "^[0-9a-f]{40,64}$", "type": "string" },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "snapshot_hash": { "pattern": "^[0-9a-f]{64}$", "type": "string" },
+                              "summary": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "env_secrets_total": {
+                                    "maximum": 9007199254740991,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "files_scanned": {
+                                    "maximum": 9007199254740991,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "mcp_tools_total": {
+                                    "maximum": 9007199254740991,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "mcp_tools_write_capable": {
+                                    "maximum": 9007199254740991,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "outbound_domains_total": {
+                                    "maximum": 9007199254740991,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "routes_auth_guarded": {
+                                    "maximum": 9007199254740991,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "routes_total": {
+                                    "maximum": 9007199254740991,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "routes_unauthenticated": {
+                                    "maximum": 9007199254740991,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "tables_rls_enabled": {
+                                    "maximum": 9007199254740991,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "tables_total": {
+                                    "maximum": 9007199254740991,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "tables_without_rls": {
+                                    "maximum": 9007199254740991,
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "truncated": { "type": "boolean" }
+                                },
+                                "required": [
+                                  "routes_total",
+                                  "routes_auth_guarded",
+                                  "routes_unauthenticated",
+                                  "tables_total",
+                                  "tables_rls_enabled",
+                                  "tables_without_rls",
+                                  "outbound_domains_total",
+                                  "mcp_tools_total",
+                                  "mcp_tools_write_capable",
+                                  "env_secrets_total"
+                                ],
+                                "type": "object"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "commit",
+                              "previous_commit",
+                              "captured_at",
+                              "snapshot_hash",
+                              "summary",
+                              "diff"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "latest_diff": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "added_routes": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "auth_guarded": { "type": "boolean" },
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "line": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      },
+                                      "method": {
+                                        "maxLength": 16,
+                                        "minLength": 1,
+                                        "type": "string"
+                                      },
+                                      "path": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      }
+                                    },
+                                    "required": ["method", "path", "file", "line", "auth_guarded"],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "audit_prompt_summary": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "text": { "type": "string" },
+                                    "untrusted": { "const": true, "type": "boolean" }
+                                  },
+                                  "readOnly": true,
+                                  "required": ["untrusted", "text"],
+                                  "type": "object"
+                                },
+                                "env_secrets_added": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "line": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      },
+                                      "name": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      }
+                                    },
+                                    "required": ["name", "file", "line"],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "env_secrets_removed": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "line": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      },
+                                      "name": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      }
+                                    },
+                                    "required": ["name", "file", "line"],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "headline": { "type": "string" },
+                                "mcp_tools_added": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "line": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      },
+                                      "name": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "write_capable": { "type": "boolean" }
+                                    },
+                                    "required": ["name", "file", "line", "write_capable"],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "mcp_tools_escalated_to_write": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "line": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      },
+                                      "name": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "write_capable": { "type": "boolean" }
+                                    },
+                                    "required": ["name", "file", "line", "write_capable"],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "mcp_tools_removed": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "line": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      },
+                                      "name": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "write_capable": { "type": "boolean" }
+                                    },
+                                    "required": ["name", "file", "line", "write_capable"],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "outbound_domains_added": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "domain": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "line": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      }
+                                    },
+                                    "required": ["domain", "file", "line"],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "outbound_domains_removed": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "domain": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "line": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      }
+                                    },
+                                    "required": ["domain", "file", "line"],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "removed_routes": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "auth_guarded": { "type": "boolean" },
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "line": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      },
+                                      "method": {
+                                        "maxLength": 16,
+                                        "minLength": 1,
+                                        "type": "string"
+                                      },
+                                      "path": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      }
+                                    },
+                                    "required": ["method", "path", "file", "line", "auth_guarded"],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "risk_delta": {
+                                  "enum": ["elevated", "neutral", "reduced"],
+                                  "type": "string"
+                                },
+                                "rls_disabled_on_existing_tables": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "policy_count": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 0,
+                                        "type": "integer"
+                                      },
+                                      "rls_enabled": { "type": "boolean" },
+                                      "table_name": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      }
+                                    },
+                                    "required": [
+                                      "table_name",
+                                      "file",
+                                      "rls_enabled",
+                                      "policy_count"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "rls_enabled_on_existing_tables": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "policy_count": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 0,
+                                        "type": "integer"
+                                      },
+                                      "rls_enabled": { "type": "boolean" },
+                                      "table_name": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      }
+                                    },
+                                    "required": [
+                                      "table_name",
+                                      "file",
+                                      "rls_enabled",
+                                      "policy_count"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "routes_auth_added": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "auth_guarded": { "type": "boolean" },
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "line": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      },
+                                      "method": {
+                                        "maxLength": 16,
+                                        "minLength": 1,
+                                        "type": "string"
+                                      },
+                                      "path": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      }
+                                    },
+                                    "required": ["method", "path", "file", "line", "auth_guarded"],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "routes_auth_downgraded": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "auth_guarded": { "type": "boolean" },
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "line": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      },
+                                      "method": {
+                                        "maxLength": 16,
+                                        "minLength": 1,
+                                        "type": "string"
+                                      },
+                                      "path": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      }
+                                    },
+                                    "required": ["method", "path", "file", "line", "auth_guarded"],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "tables_added": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "policy_count": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 0,
+                                        "type": "integer"
+                                      },
+                                      "rls_enabled": { "type": "boolean" },
+                                      "table_name": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      }
+                                    },
+                                    "required": [
+                                      "table_name",
+                                      "file",
+                                      "rls_enabled",
+                                      "policy_count"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "tables_added_without_rls": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "policy_count": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 0,
+                                        "type": "integer"
+                                      },
+                                      "rls_enabled": { "type": "boolean" },
+                                      "table_name": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      }
+                                    },
+                                    "required": [
+                                      "table_name",
+                                      "file",
+                                      "rls_enabled",
+                                      "policy_count"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "tables_removed": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "policy_count": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 0,
+                                        "type": "integer"
+                                      },
+                                      "rls_enabled": { "type": "boolean" },
+                                      "table_name": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      }
+                                    },
+                                    "required": [
+                                      "table_name",
+                                      "file",
+                                      "rls_enabled",
+                                      "policy_count"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "unauthenticated_routes_added": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "auth_guarded": { "type": "boolean" },
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "line": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      },
+                                      "method": {
+                                        "maxLength": 16,
+                                        "minLength": 1,
+                                        "type": "string"
+                                      },
+                                      "path": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      }
+                                    },
+                                    "required": ["method", "path", "file", "line", "auth_guarded"],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "write_mcp_tools_added": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "line": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      },
+                                      "name": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "write_capable": { "type": "boolean" }
+                                    },
+                                    "required": ["name", "file", "line", "write_capable"],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                }
+                              },
+                              "required": [
+                                "added_routes",
+                                "removed_routes",
+                                "unauthenticated_routes_added",
+                                "routes_auth_downgraded",
+                                "routes_auth_added",
+                                "tables_added",
+                                "tables_removed",
+                                "tables_added_without_rls",
+                                "rls_disabled_on_existing_tables",
+                                "rls_enabled_on_existing_tables",
+                                "outbound_domains_added",
+                                "outbound_domains_removed",
+                                "mcp_tools_added",
+                                "mcp_tools_removed",
+                                "write_mcp_tools_added",
+                                "mcp_tools_escalated_to_write",
+                                "env_secrets_added",
+                                "env_secrets_removed",
+                                "risk_delta",
+                                "headline",
+                                "audit_prompt_summary"
+                              ],
+                              "type": "object"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "latest_snapshot": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "branch": { "maxLength": 100, "minLength": 1, "type": "string" },
+                                "captured_at": { "format": "date-time", "type": "string" },
+                                "commit": { "pattern": "^[0-9a-f]{40,64}$", "type": "string" },
+                                "env_secrets": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "line": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      },
+                                      "name": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      }
+                                    },
+                                    "required": ["name", "file", "line"],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "id": {
+                                  "format": "uuid",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                  "type": "string"
+                                },
+                                "mcp_tools": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "line": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      },
+                                      "name": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "write_capable": { "type": "boolean" }
+                                    },
+                                    "required": ["name", "file", "line", "write_capable"],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "outbound_domains": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "domain": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "line": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      }
+                                    },
+                                    "required": ["domain", "file", "line"],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "repo": { "maxLength": 100, "minLength": 1, "type": "string" },
+                                "routes": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "auth_guarded": { "type": "boolean" },
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "line": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      },
+                                      "method": {
+                                        "maxLength": 16,
+                                        "minLength": 1,
+                                        "type": "string"
+                                      },
+                                      "path": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      }
+                                    },
+                                    "required": ["method", "path", "file", "line", "auth_guarded"],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "snapshot_hash": { "pattern": "^[0-9a-f]{64}$", "type": "string" },
+                                "summary": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "env_secrets_total": {
+                                      "maximum": 9007199254740991,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "files_scanned": {
+                                      "maximum": 9007199254740991,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "mcp_tools_total": {
+                                      "maximum": 9007199254740991,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "mcp_tools_write_capable": {
+                                      "maximum": 9007199254740991,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "outbound_domains_total": {
+                                      "maximum": 9007199254740991,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "routes_auth_guarded": {
+                                      "maximum": 9007199254740991,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "routes_total": {
+                                      "maximum": 9007199254740991,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "routes_unauthenticated": {
+                                      "maximum": 9007199254740991,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "tables_rls_enabled": {
+                                      "maximum": 9007199254740991,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "tables_total": {
+                                      "maximum": 9007199254740991,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "tables_without_rls": {
+                                      "maximum": 9007199254740991,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "truncated": { "type": "boolean" }
+                                  },
+                                  "required": [
+                                    "routes_total",
+                                    "routes_auth_guarded",
+                                    "routes_unauthenticated",
+                                    "tables_total",
+                                    "tables_rls_enabled",
+                                    "tables_without_rls",
+                                    "outbound_domains_total",
+                                    "mcp_tools_total",
+                                    "mcp_tools_write_capable",
+                                    "env_secrets_total"
+                                  ],
+                                  "type": "object"
+                                },
+                                "tables_rls": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "policy_count": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 0,
+                                        "type": "integer"
+                                      },
+                                      "rls_enabled": { "type": "boolean" },
+                                      "table_name": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      }
+                                    },
+                                    "required": [
+                                      "table_name",
+                                      "file",
+                                      "rls_enabled",
+                                      "policy_count"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                }
+                              },
+                              "required": [
+                                "id",
+                                "repo",
+                                "branch",
+                                "commit",
+                                "snapshot_hash",
+                                "routes",
+                                "tables_rls",
+                                "outbound_domains",
+                                "mcp_tools",
+                                "env_secrets",
+                                "summary",
+                                "captured_at"
+                              ],
+                              "type": "object"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "repo": { "maxLength": 100, "minLength": 1, "type": "string" },
+                        "snapshot_count": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "repo",
+                        "branch",
+                        "branches",
+                        "snapshot_count",
+                        "latest_snapshot",
+                        "latest_diff",
+                        "baseline_diff",
+                        "history"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["result"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful capability execution wrapped in a result envelope."
+          },
+          "400": { "$ref": "#/components/responses/InvalidInput" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        },
+        "security": [{ "BearerAuth": [] }, { "SessionCookie": [] }],
+        "summary": "Get architecture security changelog",
+        "tags": ["architecture"],
+        "x-panoptes-capability": {
+          "account_only": false,
+          "mcp": true,
+          "mcp_name": "architecture_changelog",
+          "name": "architecture.changelog",
+          "roles": ["admin", "member"],
+          "scope": "read",
+          "service_token_allowed": true,
+          "write": false
+        }
+      }
+    },
+    "/api/v1/capabilities/architecture.snapshot_latest": {
+      "post": {
+        "description": "Returns the most recent static security architecture snapshot (HTTP routes and auth guards, SQL tables and RLS policy counts, outbound domains, MCP tools, and sensitive env var names) for a repository and optional branch. All repository-derived paths, domains, and names are wrapped as untrusted text.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"architecture_snapshot_latest\".",
+        "operationId": "architecture.snapshot_latest",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "branch": {
+                    "description": "Optional branch name; when omitted, selects the most recently captured branch.",
+                    "maxLength": 100,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "repo": {
+                    "description": "Watched repository name (for example demo/api-service).",
+                    "maxLength": 100,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": ["repo"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "result": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "branch": {
+                          "anyOf": [
+                            { "maxLength": 100, "minLength": 1, "type": "string" },
+                            { "type": "null" }
+                          ]
+                        },
+                        "repo": { "maxLength": 100, "minLength": 1, "type": "string" },
+                        "snapshot": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "branch": { "maxLength": 100, "minLength": 1, "type": "string" },
+                                "captured_at": { "format": "date-time", "type": "string" },
+                                "commit": { "pattern": "^[0-9a-f]{40,64}$", "type": "string" },
+                                "env_secrets": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "line": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      },
+                                      "name": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      }
+                                    },
+                                    "required": ["name", "file", "line"],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "id": {
+                                  "format": "uuid",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                  "type": "string"
+                                },
+                                "mcp_tools": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "line": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      },
+                                      "name": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "write_capable": { "type": "boolean" }
+                                    },
+                                    "required": ["name", "file", "line", "write_capable"],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "outbound_domains": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "domain": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "line": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      }
+                                    },
+                                    "required": ["domain", "file", "line"],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "repo": { "maxLength": 100, "minLength": 1, "type": "string" },
+                                "routes": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "auth_guarded": { "type": "boolean" },
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "line": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      },
+                                      "method": {
+                                        "maxLength": 16,
+                                        "minLength": 1,
+                                        "type": "string"
+                                      },
+                                      "path": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      }
+                                    },
+                                    "required": ["method", "path", "file", "line", "auth_guarded"],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "snapshot_hash": { "pattern": "^[0-9a-f]{64}$", "type": "string" },
+                                "summary": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "env_secrets_total": {
+                                      "maximum": 9007199254740991,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "files_scanned": {
+                                      "maximum": 9007199254740991,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "mcp_tools_total": {
+                                      "maximum": 9007199254740991,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "mcp_tools_write_capable": {
+                                      "maximum": 9007199254740991,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "outbound_domains_total": {
+                                      "maximum": 9007199254740991,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "routes_auth_guarded": {
+                                      "maximum": 9007199254740991,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "routes_total": {
+                                      "maximum": 9007199254740991,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "routes_unauthenticated": {
+                                      "maximum": 9007199254740991,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "tables_rls_enabled": {
+                                      "maximum": 9007199254740991,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "tables_total": {
+                                      "maximum": 9007199254740991,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "tables_without_rls": {
+                                      "maximum": 9007199254740991,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "truncated": { "type": "boolean" }
+                                  },
+                                  "required": [
+                                    "routes_total",
+                                    "routes_auth_guarded",
+                                    "routes_unauthenticated",
+                                    "tables_total",
+                                    "tables_rls_enabled",
+                                    "tables_without_rls",
+                                    "outbound_domains_total",
+                                    "mcp_tools_total",
+                                    "mcp_tools_write_capable",
+                                    "env_secrets_total"
+                                  ],
+                                  "type": "object"
+                                },
+                                "tables_rls": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "file": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      },
+                                      "policy_count": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": 0,
+                                        "type": "integer"
+                                      },
+                                      "rls_enabled": { "type": "boolean" },
+                                      "table_name": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": { "type": "string" },
+                                          "untrusted": { "const": true, "type": "boolean" }
+                                        },
+                                        "readOnly": true,
+                                        "required": ["untrusted", "text"],
+                                        "type": "object"
+                                      }
+                                    },
+                                    "required": [
+                                      "table_name",
+                                      "file",
+                                      "rls_enabled",
+                                      "policy_count"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                }
+                              },
+                              "required": [
+                                "id",
+                                "repo",
+                                "branch",
+                                "commit",
+                                "snapshot_hash",
+                                "routes",
+                                "tables_rls",
+                                "outbound_domains",
+                                "mcp_tools",
+                                "env_secrets",
+                                "summary",
+                                "captured_at"
+                              ],
+                              "type": "object"
+                            },
+                            { "type": "null" }
+                          ]
+                        }
+                      },
+                      "required": ["repo", "branch", "snapshot"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["result"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful capability execution wrapped in a result envelope."
+          },
+          "400": { "$ref": "#/components/responses/InvalidInput" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        },
+        "security": [{ "BearerAuth": [] }, { "SessionCookie": [] }],
+        "summary": "Get latest architecture snapshot",
+        "tags": ["architecture"],
+        "x-panoptes-capability": {
+          "account_only": false,
+          "mcp": true,
+          "mcp_name": "architecture_snapshot_latest",
+          "name": "architecture.snapshot_latest",
           "roles": ["admin", "member"],
           "scope": "read",
           "service_token_allowed": true,
@@ -62809,7 +65961,7 @@
           "methods": ["initialize", "tools/list", "tools/call"],
           "protocol_version": "2025-11-25",
           "stateless": true,
-          "tool_count": 181,
+          "tool_count": 183,
           "transport": "streamable-http"
         }
       }

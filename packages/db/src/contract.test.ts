@@ -3266,6 +3266,97 @@ describe('database contract', () => {
       });
     }));
 
+  it('upgrades to 0081_architecture_snapshots atomically with commit dedupe index, check constraints, and append-only grants', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        const step = '0081_architecture_snapshots.sql';
+        for (const name of await readdir(MIGRATIONS_DIR)) {
+          if (name.endsWith('.sql') && name < '0081_')
+            await writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+        }
+        await migrate(owner, dir);
+        expect(await owner`select to_regclass('architecture_snapshots') as tbl`).toEqual([
+          { tbl: null },
+        ]);
+
+        // Atomic rollback test: a broken migration after 0081 rolls back 0081 too.
+        await writeFile(join(dir, step), await readFile(join(MIGRATIONS_DIR, step)));
+        const bad = join(dir, '0082_rollback_test.sql');
+        await writeFile(bad, 'select 1/0;');
+        await expect(migrate(owner, dir)).rejects.toThrow('Failed to apply 0082_rollback_test.sql');
+        expect(await owner`select to_regclass('architecture_snapshots') as tbl`).toEqual([
+          { tbl: null },
+        ]);
+        await rm(bad);
+
+        expect(await migrate(owner, dir)).toEqual([step]);
+        expect(await migrate(owner, dir)).toEqual([]);
+
+        const commit1 = 'a'.repeat(40);
+        const hash1 = '1'.repeat(64);
+        const [inserted] = await owner<{ id: string }[]>`
+          insert into architecture_snapshots (repo, branch, commit, snapshot_hash)
+          values ('demo/api-service', 'main', ${commit1}, ${hash1})
+          returning id`;
+        expect(inserted?.id).toBeTruthy();
+
+        // Unique deduplication index on (repo, branch, commit) rejects duplicate commits.
+        await expect(
+          owner`
+            insert into architecture_snapshots (repo, branch, commit, snapshot_hash)
+            values ('demo/api-service', 'main', ${commit1}, ${hash1})`
+        ).rejects.toMatchObject({ code: '23505' });
+
+        // Check constraints reject invalid repo paths, empty/oversized branch, bad commit/hash, and malformed jsonb types.
+        for (const badWrite of [
+          owner`insert into architecture_snapshots (repo, branch, commit, snapshot_hash)
+            values ('demo/../escape', 'main', ${'b'.repeat(40)}, ${hash1})`,
+          owner`insert into architecture_snapshots (repo, branch, commit, snapshot_hash)
+            values ('demo/api-service', '', ${'b'.repeat(40)}, ${hash1})`,
+          owner`insert into architecture_snapshots (repo, branch, commit, snapshot_hash)
+            values ('demo/api-service', 'main', 'not-a-sha', ${hash1})`,
+          owner`insert into architecture_snapshots (repo, branch, commit, snapshot_hash)
+            values ('demo/api-service', 'main', ${'b'.repeat(40)}, 'short-hash')`,
+          owner`insert into architecture_snapshots (repo, branch, commit, snapshot_hash, routes)
+            values ('demo/api-service', 'main', ${'b'.repeat(40)}, ${hash1}, '{}'::jsonb)`,
+          owner`insert into architecture_snapshots (repo, branch, commit, snapshot_hash, summary)
+            values ('demo/api-service', 'main', ${'b'.repeat(40)}, ${hash1}, '[]'::jsonb)`,
+        ]) {
+          await expect(badWrite).rejects.toMatchObject({ code: '23514' });
+        }
+
+        // Least-privilege append-only grants: both panoptes_app and panoptes_scanner have
+        // SELECT, INSERT only (NO UPDATE, DELETE, TRUNCATE).
+        expect(
+          await owner`
+            select
+              has_table_privilege('panoptes_app', 'public.architecture_snapshots', 'SELECT') as app_sel,
+              has_table_privilege('panoptes_app', 'public.architecture_snapshots', 'INSERT') as app_ins,
+              has_table_privilege('panoptes_app', 'public.architecture_snapshots', 'UPDATE') as app_upd,
+              has_table_privilege('panoptes_app', 'public.architecture_snapshots', 'DELETE') as app_del,
+              has_table_privilege('panoptes_app', 'public.architecture_snapshots', 'TRUNCATE') as app_trunc,
+              has_table_privilege('panoptes_scanner', 'public.architecture_snapshots', 'SELECT') as sc_sel,
+              has_table_privilege('panoptes_scanner', 'public.architecture_snapshots', 'INSERT') as sc_ins,
+              has_table_privilege('panoptes_scanner', 'public.architecture_snapshots', 'UPDATE') as sc_upd,
+              has_table_privilege('panoptes_scanner', 'public.architecture_snapshots', 'DELETE') as sc_del,
+              has_table_privilege('panoptes_scanner', 'public.architecture_snapshots', 'TRUNCATE') as sc_trunc`
+        ).toEqual([
+          {
+            app_sel: true,
+            app_ins: true,
+            app_upd: false,
+            app_del: false,
+            app_trunc: false,
+            sc_sel: true,
+            sc_ins: true,
+            sc_upd: false,
+            sc_del: false,
+            sc_trunc: false,
+          },
+        ]);
+      });
+    }));
+
   it('removes a failed isolated database and preserves the original callback error', async () => {
     let name = '';
     await expect(

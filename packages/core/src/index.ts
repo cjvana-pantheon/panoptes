@@ -1,4 +1,5 @@
 export * from './activity.js';
+export * from './arch-diff.js';
 export * from './corpus.js';
 export * from './enums.js';
 export * from './errors.js';
