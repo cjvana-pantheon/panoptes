@@ -216,6 +216,9 @@ describe('MCP onboarding HTTP endpoint and read-only JSON-RPC probe', () => {
         }),
       });
       expect(badOrigin.status).toBe(403);
+      expect(await badOrigin.json()).toEqual({
+        error: { code: 'forbidden', message: 'Unexpected request origin.' },
+      });
 
       // Documented read-only initialize probe succeeds with panoptes identity.
       const initRes = await clientsApp.request('http://127.0.0.1:8090/mcp', {

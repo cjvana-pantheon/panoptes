@@ -2,7 +2,7 @@
 // after a confirmation that names it.
 
 import type { Scope } from '@panoptes/core';
-import { type FormEvent, type ReactNode, useCallback, useState } from 'react';
+import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import {
   type McpOnboardingInfo,
   type Token,
@@ -70,6 +70,10 @@ export function OneTimeTokenReveal({
   onCopy: () => void;
   onDone: () => void;
 }): ReactNode {
+  const copyRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    copyRef.current?.focus({ preventScroll: true });
+  }, []);
   const displayed = revealed ? value : maskOneTimeToken(value);
   return (
     <div className="flex flex-col gap-4">
@@ -95,7 +99,7 @@ export function OneTimeTokenReveal({
         </code>
       </div>
       <div className="flex flex-wrap items-center gap-3">
-        <Button variant="primary" onClick={onCopy}>
+        <Button ref={copyRef} variant="primary" onClick={onCopy}>
           Copy token
         </Button>
         <Button aria-pressed={revealed} onClick={onToggleReveal}>
@@ -119,6 +123,8 @@ export function TokensScreen(): ReactNode {
   const [cursors, setCursors] = useState<(string | null)[]>([null]);
   const [creating, setCreating] = useState(false);
   const [revoking, setRevoking] = useState<Token | null>(null);
+  const [revokeNotice, setRevokeNotice] = useState<string | null>(null);
+  const createButtonRef = useRef<HTMLButtonElement>(null);
   const cursor = cursors[cursors.length - 1] ?? null;
   const input = { limit: PAGE_SIZE, ...(cursor === null ? {} : { cursor }) };
   const page = useLoad(
@@ -144,6 +150,7 @@ export function TokensScreen(): ReactNode {
             Refresh
           </Button>
           <Button
+            ref={createButtonRef}
             variant="primary"
             onClick={() => {
               analytics.track('token_dialog_opened', {});
@@ -347,10 +354,24 @@ export function TokensScreen(): ReactNode {
       <RevokeDialog
         token={revoking}
         onClose={(revoked) => {
+          const revokedName = revoking?.name ?? null;
           setRevoking(null);
-          if (revoked) page.reload();
+          if (revoked) {
+            if (revokedName !== null) {
+              setRevokeNotice(
+                `Revoked token ${revokedName}. Create a replacement token and update your secret store if an MCP client still needs access.`
+              );
+            }
+            page.reload();
+            window.requestAnimationFrame(() => {
+              createButtonRef.current?.focus({ preventScroll: true });
+            });
+          }
         }}
       />
+      <p role="status" className="sr-only">
+        {revokeNotice ?? ''}
+      </p>
     </div>
   );
 }
@@ -658,8 +679,11 @@ function CreateTokenForm({
       )}
       {!valid ? (
         <p className="text-xs text-muted">
-          Enter a token label, select at least one scope, and set an expiry between 1 and 365 days
-          to enable creation.
+          {purpose === 'custom'
+            ? 'Enter a token label, select at least one scope, and set an expiry between 1 and 365 days to enable creation.'
+            : purpose === 'collector'
+              ? 'Enter a token label, a valid lowercase service name, and an expiry between 1 and 365 days to enable creation.'
+              : 'Enter a token label, repository, workspace, branch, and an expiry between 1 and 365 days to enable creation.'}
         </p>
       ) : null}
       <div className="flex flex-wrap justify-end gap-2">

@@ -162,7 +162,7 @@ export function usageText() {
     '      Run read-only runtime, file permission, secret hygiene, Compose, /healthz, and timer checks.',
     '  status [--dir <path>] [--health-url <url>] [--json]',
     '      Show a quick snapshot of Node.js, container runtime, containers, and /healthz.',
-    '  mcp test [--url <url>] [--port <port>] [--token-file <path>] [--origin <origin>] [--json]',
+    '  mcp test [<url>] [--url <url>] [--port <port>] [--token-file <path>] [--origin <origin>] [--json]',
     '      Run a strictly read-only MCP initialize + tools/list probe against <url>/mcp.',
     '      Reads bearer token from --token-file, PANOPTES_MCP_TOKEN, or PANOPTES_TOKEN (never --token).',
     '  mcp config [--topology local|tailscale|kubernetes|ssh] [--port <port>] [--public-url <url>] [--format claude|codex|cursor|json]',
@@ -272,7 +272,7 @@ function scrubBriefDetail(raw) {
   const scrubbed = asciiOnly
     .replace(/\bBearer [!-~]+/gi, 'Bearer [REDACTED]')
     .replace(
-      /\b(?:sk-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{16,}|gh[pousr]_[A-Za-z0-9]{12,})\b/g,
+      /\b(?:panoptes_[A-Za-z0-9]{8}_[A-Za-z0-9]{16,}|sk-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{16,}|gh[pousr]_[A-Za-z0-9]{12,})\b/g,
       '[REDACTED]'
     );
   return scrubbed.length > 180 ? `${scrubbed.slice(0, 177)}...` : scrubbed;
@@ -1525,7 +1525,7 @@ function resolveMcpBearerToken(options, env) {
     return { token: fromTokenEnv, source: 'PANOPTES_TOKEN' };
   }
   throw new CliUsageError(
-    'No bearer token supplied. Provide --token-file <path>, PANOPTES_MCP_TOKEN, or PANOPTES_TOKEN (never pass raw tokens via --token).'
+    'No bearer token supplied. Provide --token-file <path>, PANOPTES_MCP_TOKEN, or PANOPTES_TOKEN (never pass raw tokens via --token). Mint a read-scoped token at /tokens and store it in your secret store or a chmod 600 env file.'
   );
 }
 
@@ -1649,6 +1649,7 @@ function buildMcpHttpTroubleshooting({ status, snippet, endpoint, originSent }) 
       errorKind: 'unauthorized',
       troubleshooting: [
         'Verify the bearer token in --token-file, PANOPTES_MCP_TOKEN, or PANOPTES_TOKEN is active, unexpired, and not revoked at /tokens.',
+        'If the token expired or was revoked, create a replacement read-scoped custom token at /tokens, update your secret store, and re-run "panoptes mcp test".',
         'Check for accidental quotes, trailing spaces, or stale values in your OS secret store or chmod 600 env file.',
         `On gateway/OIDC deployments, verify you are targeting the private client listener port (default ${DEFAULT_MCP_PORT}) instead of the browser SSO port.`,
       ],
@@ -2423,6 +2424,15 @@ function parseMcpTestArgs(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
     if (!token) continue;
+    if (!token.startsWith('-')) {
+      if (options.url) {
+        throw new CliUsageError(
+          'Specify at most one MCP URL (positional <url> or --url <url>) in "panoptes mcp test".'
+        );
+      }
+      options.url = token;
+      continue;
+    }
     const eqIndex = token.indexOf('=');
     const flag = eqIndex >= 0 ? token.slice(0, eqIndex) : token;
     const inlineValue = eqIndex >= 0 ? token.slice(eqIndex + 1) : null;
@@ -2444,9 +2454,16 @@ function parseMcpTestArgs(argv) {
       case '--json':
         options.json = true;
         break;
-      case '--url':
-        options.url = nextValue();
+      case '--url': {
+        const nextUrl = nextValue();
+        if (options.url) {
+          throw new CliUsageError(
+            'Specify at most one MCP URL (positional <url> or --url <url>) in "panoptes mcp test".'
+          );
+        }
+        options.url = nextUrl;
         break;
+      }
       case '--port':
         options.port = validatePort(nextValue(), '--port');
         break;

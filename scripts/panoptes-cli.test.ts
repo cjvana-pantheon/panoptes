@@ -1257,7 +1257,7 @@ describe('panoptes mcp test (read-only live MCP probe)', () => {
       expect(err.text()).not.toContain(secretToken);
     }
 
-    // Missing token fails cleanly with exit 2
+    // Missing token fails cleanly with exit 2 and actionable recovery guidance
     const noTokErr = captureStream();
     const noTokCode = await runCli(['mcp', 'test', '--url', server.baseUrl], {
       env: {},
@@ -1266,6 +1266,31 @@ describe('panoptes mcp test (read-only live MCP probe)', () => {
     });
     expect(noTokCode).toBe(2);
     expect(noTokErr.text()).toContain('No bearer token supplied');
+    expect(noTokErr.text()).toContain('/tokens');
+
+    // Positional URL argument works identically to --url and rejects duplicate URL inputs
+    const posOut = captureStream();
+    const posErr = captureStream();
+    const posCode = await runCli(['mcp', 'test', server.mcpUrl, '--json'], {
+      env: { PANOPTES_MCP_TOKEN: secretToken },
+      stdout: posOut,
+      stderr: posErr,
+    });
+    expect(posCode).toBe(1);
+    expect(posErr.text()).toBe('');
+    expect(posOut.text()).not.toContain(secretToken);
+    const posReport = JSON.parse(posOut.text()) as McpTestReport;
+    expect(posReport.endpoint).toBe(server.mcpUrl);
+    expect(posReport.httpStatus).toBe(401);
+    expect(posReport.troubleshooting.join(' ')).toContain('replacement');
+
+    const dupUrlErr = captureStream();
+    const dupUrlCode = await runCli(
+      ['mcp', 'test', server.mcpUrl, '--url', server.baseUrl, '--json'],
+      { env: { PANOPTES_MCP_TOKEN: secretToken }, stdout: captureStream(), stderr: dupUrlErr }
+    );
+    expect(dupUrlCode).toBe(2);
+    expect(dupUrlErr.text()).toContain('at most one MCP URL');
   });
 });
 

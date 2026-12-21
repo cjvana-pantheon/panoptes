@@ -115,8 +115,11 @@ export async function serveMcp(
     origin !== undefined &&
     origin !== settings.publicUrl.origin &&
     !settings.allowedOrigins.includes(origin)
-  )
-    throw new PanoptesError('forbidden', 'Unexpected request origin.');
+  ) {
+    // Fixed static text (never echoes the submitted Origin) so CLI probes and operators
+    // can distinguish an Origin-policy refusal from token scope errors.
+    return c.json({ error: { code: 'forbidden', message: 'Unexpected request origin.' } }, 403);
+  }
   const actor = await access.actor(c, true);
   if (c.req.method !== 'POST')
     return new Response(null, { status: 405, headers: { allow: 'POST' } });
