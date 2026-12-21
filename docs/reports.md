@@ -80,3 +80,52 @@ The worker removes uncited events older than 13 calendar months. It uses UTC and
 Alert event IDs, structured case citations and samples linked from a saved query to a case are held even after closure. A number typed in a free-form note does not create a hold. Searches before the retention cutoff can return incomplete results. This cleanup leaves findings, cases, alerts and audit history in place.
 
 Separately, the worker reduces event IP addresses older than 30 days to IPv4 `/24` or IPv6 `/48` networks, including held events. This policy applies to the event address column. Keep sensitive details out of free-form text. If the worker is offline, cleanup and address reduction resume when it starts again.
+
+## Composite risk scoring
+
+`@panoptes/core` provides a deterministic, zero-dependency composite risk scorer (`computeFindingRiskScore`) and canonical cross-branch deduplication (`deduplicateFindings`). Every score is clamped to `0..100` and returns an ordered factor ledger (`factors[]` with `code`, `delta`, and `reason`) so operators and investigation drafts can cite the exact calculation without opaque weights.
+
+| Signal category            | Factor                                          | Score delta                    |
+| -------------------------- | ----------------------------------------------- | ------------------------------ |
+| Base severity anchor       | `critical` / `high` / `medium` / `low` / `info` | `55` / `38` / `20` / `8` / `2` |
+| Threat intelligence        | CISA KEV listed                                 | `+25`                          |
+| Threat intelligence        | EPSS 30-day probability (`0..1`)                | `+0..18`                       |
+| Threat intelligence        | Public exploit or proof-of-concept known        | `+14`                          |
+| Exposure and graph context | Internet-exposed or public entry point          | `+12`                          |
+| Exposure and graph context | Attack-path choke point                         | `+12`                          |
+| Exposure and graph context | Crown-jewel asset                               | `+10`                          |
+| Reachability and scope     | Direct / imported reachable dependency          | `+6`                           |
+| Reachability and scope     | Unreachable / unused transitive package         | `-14`                          |
+| Reachability and scope     | Non-shipped dev, test, or fixture path          | `-28`                          |
+| Operational urgency        | SLA breached / SLA at risk                      | `+12` / `+6`                   |
+| Operational urgency        | Duplicate instances across branches/repos       | `+3..6`                        |
+
+Priority tiers map deterministically from the clamped score:
+
+| Tier           | Score range | Intended response window                |
+| -------------- | ----------- | --------------------------------------- |
+| `p0_immediate` | `80..100`   | Immediate remediation or containment    |
+| `p1_urgent`    | `55..79`    | Urgent triage and near-term remediation |
+| `p2_scheduled` | `25..54`    | Planned sprint remediation              |
+| `p3_backlog`   | `0..24`     | Backlog tracking or low-impact hygiene  |
+
+`deduplicateFindings` groups findings by canonical correlation key (`rule_id` + normalized relative path + asset/package) while retaining every branch, repository, and source occurrence in deterministic order.
+
+## Export SARIF 2.1.0 and CycloneDX 1.6 VEX
+
+`@panoptes/core` exports standards-compliant machine artifacts for external code scanning, audit evidence, and vulnerability exploitability exchange (VEX):
+
+- **SARIF 2.1.0 (`exportFindingsToSarif`)**: Emits `$schema`, `version: "2.1.0"`, `runs[].tool.driver` with deduplicated `rules[]`, `invocations[]`, relative `locations[].physicalLocation`, deterministic `partialFingerprints.primaryLocationLineHash`, `security-severity`, and allowlisted Panoptes composite risk properties (`panoptesRiskScore`, `panoptesRiskTier`, `panoptesRiskFactors`, `panoptesStatus`). Findings in `false_positive`, `accepted_risk`, or `retired` carry external SARIF suppressions.
+- **CycloneDX 1.6 VEX (`exportFindingsToCycloneDxVex`)**: Emits `bomFormat: "CycloneDX"`, `specVersion: "1.6"`, deduplicated `components[]` with PURLs where available, and `vulnerabilities[]` with strict VEX status mapping:
+
+| Panoptes status      | CycloneDX VEX `analysis.state` | Justification / response                               | Notes                                                                              |
+| -------------------- | ------------------------------ | ------------------------------------------------------ | ---------------------------------------------------------------------------------- |
+| `open`               | `in_triage` or `exploitable`   | None                                                   | Escalates to `exploitable` when KEV, public exploit, or confirmation is set.       |
+| `triaged`            | `exploitable` or `in_triage`   | None                                                   | Defaults to `exploitable` unless explicitly marked unconfirmed.                    |
+| `awaiting_promotion` | `in_triage` or `exploitable`   | `response: ["update"]`                                 | Fix exists in a lower branch; production remains affected until promoted.          |
+| `fixed`              | `resolved`                     | `response: ["update"]`                                 | Verified remediation; component version marked `unaffected`.                       |
+| `false_positive`     | `false_positive`               | `analysis.detail`                                      | Preserves sanitized triage explanation.                                            |
+| `accepted_risk`      | `not_affected`                 | `protected_at_perimeter`, `response: ["will_not_fix"]` | Explicitly distinguished from fixes and retired assets in `detail` and properties. |
+| `retired`            | `not_affected`                 | `code_not_reachable`                                   | Decommissioned asset closure; never reported as a `resolved` code fix.             |
+
+Both exporters sanitize all free-text fields before serialization (`sanitizeExportText`), redacting PEM private keys, prefixed API/cloud tokens, JWTs, HTTP `Authorization`/`Cookie` headers, URL credentials, query-string secrets, and inline credential assignments. Raw finding `evidence` blobs are never copied blindly into exported properties.

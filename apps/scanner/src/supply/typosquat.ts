@@ -5,6 +5,8 @@
 
 import type { LockfileEcosystem } from './lockfile-diff.js';
 
+export type TyposquatEcosystem = LockfileEcosystem | 'go';
+
 export type TyposquatReason =
   | 'damerau_levenshtein'
   | 'delimiter_confusion'
@@ -12,10 +14,11 @@ export type TyposquatReason =
   | 'scope_confusion'
   | 'combosquat_affix'
   | 'action_owner_typosquat'
-  | 'action_repo_typosquat';
+  | 'action_repo_typosquat'
+  | 'go_module_typosquat';
 
-export interface TyposquatMatch {
-  ecosystem: LockfileEcosystem;
+export interface TyposquatMatch<E extends TyposquatEcosystem = LockfileEcosystem> {
+  ecosystem: E;
   candidate: string;
   target: string;
   reason: TyposquatReason;
@@ -473,6 +476,68 @@ export const TOP_CARGO_PACKAGES: readonly string[] = [
   'prost',
 ];
 
+export const TOP_GO_PACKAGES: readonly string[] = [
+  'github.com/gin-gonic/gin',
+  'github.com/stretchr/testify',
+  'github.com/spf13/cobra',
+  'github.com/spf13/viper',
+  'github.com/gorilla/mux',
+  'github.com/gorilla/websocket',
+  'github.com/sirupsen/logrus',
+  'github.com/rs/zerolog',
+  'github.com/google/uuid',
+  'github.com/jackc/pgx',
+  'github.com/lib/pq',
+  'github.com/go-sql-driver/mysql',
+  'github.com/redis/go-redis',
+  'github.com/prometheus/client_golang',
+  'github.com/labstack/echo',
+  'github.com/gofiber/fiber',
+  'github.com/go-chi/chi',
+  'github.com/aws/aws-sdk-go-v2',
+  'github.com/aws/aws-sdk-go',
+  'github.com/pkg/errors',
+  'github.com/joho/godotenv',
+  'github.com/golang-jwt/jwt',
+  'github.com/hashicorp/hcl',
+  'github.com/hashicorp/vault',
+  'github.com/urfave/cli',
+  'github.com/fsnotify/fsnotify',
+  'github.com/mitchellh/mapstructure',
+  'github.com/klauspost/compress',
+  'github.com/shopspring/decimal',
+  'github.com/cenkalti/backoff',
+  'github.com/go-playground/validator',
+  'github.com/onsi/ginkgo',
+  'github.com/onsi/gomega',
+  'github.com/nats-io/nats.go',
+  'github.com/segmentio/kafka-go',
+  'github.com/cloudflare/circl',
+  'github.com/grpc-ecosystem/grpc-gateway',
+  'github.com/uber-go/zap',
+  'go.uber.org/zap',
+  'go.uber.org/fx',
+  'go.opentelemetry.io/otel',
+  'golang.org/x/crypto',
+  'golang.org/x/net',
+  'golang.org/x/sync',
+  'golang.org/x/sys',
+  'golang.org/x/text',
+  'golang.org/x/time',
+  'golang.org/x/oauth2',
+  'golang.org/x/tools',
+  'google.golang.org/grpc',
+  'google.golang.org/protobuf',
+  'google.golang.org/api',
+  'gorm.io/gorm',
+  'gorm.io/driver/postgres',
+  'k8s.io/client-go',
+  'k8s.io/apimachinery',
+  'k8s.io/api',
+  'gopkg.in/yaml.v3',
+  'gopkg.in/yaml.v2',
+];
+
 export const TOP_GITHUB_ACTIONS: readonly string[] = [
   'actions/checkout',
   'actions/setup-node',
@@ -515,7 +580,7 @@ export const TOP_GITHUB_ACTIONS: readonly string[] = [
 ];
 
 /** Legitimate sibling packages that share stems/affixes with top packages and must not false-positive. */
-const LEGITIMATE_SIBLINGS: Readonly<Record<LockfileEcosystem, ReadonlySet<string>>> = {
+const LEGITIMATE_SIBLINGS: Readonly<Record<TyposquatEcosystem, ReadonlySet<string>>> = {
   npm: new Set([
     ...TOP_NPM_PACKAGES.map((p) => p.toLowerCase()),
     'lodash.merge',
@@ -645,9 +710,10 @@ const LEGITIMATE_SIBLINGS: Readonly<Record<LockfileEcosystem, ReadonlySet<string
     ].map((p) => p.toLowerCase().replace(/[-_]+/g, '-'))
   ),
   'github-actions': new Set(TOP_GITHUB_ACTIONS.map((a) => a.toLowerCase())),
+  go: new Set(TOP_GO_PACKAGES.map((g) => g.toLowerCase())),
 };
 
-export function canonicalCorpusFor(ecosystem: LockfileEcosystem): readonly string[] {
+export function canonicalCorpusFor(ecosystem: TyposquatEcosystem): readonly string[] {
   switch (ecosystem) {
     case 'npm':
       return TOP_NPM_PACKAGES;
@@ -657,6 +723,8 @@ export function canonicalCorpusFor(ecosystem: LockfileEcosystem): readonly strin
       return TOP_CARGO_PACKAGES;
     case 'github-actions':
       return TOP_GITHUB_ACTIONS;
+    case 'go':
+      return TOP_GO_PACKAGES;
   }
 }
 
@@ -710,10 +778,11 @@ export function damerauLevenshtein(a: string, b: string): number {
   return d[m]?.[n] ?? Math.max(m, n);
 }
 
-function normalizeName(ecosystem: LockfileEcosystem, raw: string): string {
+function normalizeName(ecosystem: TyposquatEcosystem, raw: string): string {
   const lower = raw.trim().toLowerCase();
   if (ecosystem === 'pypi') return lower.replace(/[-_.]+/g, '-');
   if (ecosystem === 'cargo') return lower.replace(/[-_]+/g, '-');
+  if (ecosystem === 'go') return lower.replace(/\/v[2-9][0-9]*$/, '');
   return lower;
 }
 
@@ -722,11 +791,36 @@ function stripDelimiters(name: string): string {
 }
 
 /**
- * Collapses multi-character ASCII visual confusables (`rn`<->`m`, `vv`<->`w`, `cl`<->`d`) into a
- * canonical skeleton to catch homoglyph spoofs like `rnoment`, `vvebpack`, and `loclash`.
+ * Collapses multi-character ASCII visual confusables (`rn`<->`m`, `vv`<->`w`, `cl`<->`d`) and
+ * interior digit-for-letter homoglyphs (`0`->`o`, `1`->`l` or `i`, `3`->`e`, `5`->`s`) into
+ * canonical skeletons to catch spoofs like `rnoment`, `vvebpack`, `loclash`, `l0dash`, `10dash`,
+ * `ax1os`, and `requ3sts` without flagging trailing version numbers like `mysql2` or `urllib3`.
  */
+function visualHomoglyphSkeletons(name: string): readonly [string, string] {
+  const multi = name.replaceAll('rn', 'm').replaceAll('vv', 'w').replaceAll('cl', 'd');
+  // Replace non-trailing visual confusable digits (`0`, `1`, `3`, `5` when followed by a letter
+  // or delimiter, or `0` anywhere inside a lowercase word).
+  const leetL = multi
+    .replace(/0(?=[a-z_-])|(?<=[a-z_-])0/g, 'o')
+    .replace(/1(?=[a-z_-])/g, 'l')
+    .replace(/3(?=[a-z])/g, 'e')
+    .replace(/5(?=[a-z])/g, 's');
+  const leetI = multi
+    .replace(/0(?=[a-z_-])|(?<=[a-z_-])0/g, 'o')
+    .replace(/1(?=[a-z_-])|(?<=[a-z])1(?=[a-z])/g, 'i')
+    .replace(/3(?=[a-z])/g, 'e')
+    .replace(/5(?=[a-z])/g, 's');
+  return [leetL, leetI];
+}
+
 function visualHomoglyphSkeleton(name: string): string {
-  return name.replaceAll('rn', 'm').replaceAll('vv', 'w').replaceAll('cl', 'd');
+  return visualHomoglyphSkeletons(name)[0];
+}
+
+function sharesVisualHomoglyph(a: string, b: string): boolean {
+  const [aL, aI] = visualHomoglyphSkeletons(a);
+  const [bL, bI] = visualHomoglyphSkeletons(b);
+  return aL === bL || aI === bI || aL === bI || aI === bL;
 }
 
 function isAdjacentTransposition(a: string, b: string): boolean {
@@ -909,16 +1003,213 @@ function detectActionTyposquat(
   return null;
 }
 
+function parseGoModulePath(raw: string): {
+  host: string;
+  owner: string | null;
+  repo: string;
+  base: string;
+} | null {
+  const trimmed = raw
+    .trim()
+    .toLowerCase()
+    .replace(/\/v[2-9][0-9]*$/, '');
+  const parts = trimmed.split('/').filter((s) => s !== '');
+  if (parts.length < 2) return null;
+  const host = parts[0] ?? '';
+  if (!host.includes('.')) return null;
+  if (parts.length === 2) {
+    const repo = parts[1] ?? '';
+    return { host, owner: null, repo, base: `${host}/${repo}` };
+  }
+  const owner = parts[1] ?? '';
+  const repo = parts[2] ?? '';
+  return { host, owner, repo, base: `${host}/${owner}/${repo}` };
+}
+
+function detectGoModuleTyposquat(
+  candidateRaw: string,
+  corpus: readonly { name: string; norm: string; fromRepo: boolean }[]
+): TyposquatMatch<'go'> | null {
+  const candNorm = normalizeName('go', candidateRaw);
+  const cand = parseGoModulePath(candNorm);
+  if (cand === null) return null;
+
+  // Exempt exact matches and subpackages under any canonical/known Go module (e.g.
+  // `golang.org/x/crypto/bcrypt`, `github.com/gin-gonic/gin/binding`, `github.com/jackc/pgx/v5`).
+  for (const entry of corpus) {
+    if (candNorm === entry.norm || candNorm.startsWith(`${entry.norm}/`)) return null;
+    const tParsed = parseGoModulePath(entry.norm);
+    if (tParsed !== null && cand.base === tParsed.base) return null;
+  }
+
+  for (const entry of corpus) {
+    const target = parseGoModulePath(entry.norm);
+    if (target === null) continue;
+
+    // 1. Host typosquat with identical owner/repo path (e.g. `g0.uber.org/zap`, `golnag.org/x/crypto`).
+    if (cand.owner === target.owner && cand.repo === target.repo && cand.host !== target.host) {
+      const hostDist = damerauLevenshtein(cand.host, target.host);
+      if (hostDist === 1 || sharesVisualHomoglyph(cand.host, target.host)) {
+        return {
+          ecosystem: 'go',
+          candidate: candidateRaw,
+          target: entry.name,
+          reason: 'go_module_typosquat',
+          distance: Math.max(1, hostDist),
+          confidence: 'high',
+          fromRepoCorpus: entry.fromRepo,
+          detail: `Go module host "${cand.host}" resembles "${target.host}" for module "${entry.name}"`,
+        };
+      }
+    }
+
+    if (cand.host !== target.host) continue;
+
+    // 2. Owner typosquat or delimiter/homoglyph confusion for same repo under same host
+    // (e.g. `github.com/gin-gnoic/gin`, `github.com/gin_gonic/gin`, `github.com/strtchr/testify`).
+    if (
+      cand.owner !== null &&
+      target.owner !== null &&
+      cand.owner !== target.owner &&
+      cand.repo === target.repo
+    ) {
+      if (
+        stripDelimiters(cand.owner) === stripDelimiters(target.owner) &&
+        stripDelimiters(cand.owner).length >= MIN_EDIT_DISTANCE_LEN
+      ) {
+        return {
+          ecosystem: 'go',
+          candidate: candidateRaw,
+          target: entry.name,
+          reason: 'delimiter_confusion',
+          distance: 1,
+          confidence: 'high',
+          fromRepoCorpus: entry.fromRepo,
+          detail: `Go module owner "${cand.owner}" differs from "${target.owner}" only by delimiters`,
+        };
+      }
+      if (
+        cand.owner.length >= MIN_EDIT_DISTANCE_LEN &&
+        target.owner.length >= MIN_EDIT_DISTANCE_LEN
+      ) {
+        const ownerDist = damerauLevenshtein(cand.owner, target.owner);
+        if (ownerDist === 1 || sharesVisualHomoglyph(cand.owner, target.owner)) {
+          return {
+            ecosystem: 'go',
+            candidate: candidateRaw,
+            target: entry.name,
+            reason: sharesVisualHomoglyph(cand.owner, target.owner)
+              ? 'homoglyph_confusion'
+              : 'go_module_typosquat',
+            distance: 1,
+            confidence: 'high',
+            fromRepoCorpus: entry.fromRepo,
+            detail: `Go module owner "${cand.owner}" resembles "${target.owner}" for "${entry.name}"`,
+          };
+        }
+      } else if (
+        cand.owner.length === MIN_TRANSPOSITION_ONLY_LEN &&
+        target.owner.length === MIN_TRANSPOSITION_ONLY_LEN &&
+        isAdjacentTransposition(cand.owner, target.owner)
+      ) {
+        return {
+          ecosystem: 'go',
+          candidate: candidateRaw,
+          target: entry.name,
+          reason: 'go_module_typosquat',
+          distance: 1,
+          confidence: 'high',
+          fromRepoCorpus: entry.fromRepo,
+          detail: `Go module owner "${cand.owner}" transposes "${target.owner}" for "${entry.name}"`,
+        };
+      }
+      for (const suffix of COMBOSQUAT_SUFFIXES) {
+        if (cand.owner === `${target.owner}${suffix}`) {
+          return {
+            ecosystem: 'go',
+            candidate: candidateRaw,
+            target: entry.name,
+            reason: 'combosquat_affix',
+            distance: suffix.length,
+            confidence: 'high',
+            fromRepoCorpus: entry.fromRepo,
+            detail: `Go module owner "${cand.owner}" appends combosquat suffix "${suffix}" to "${target.owner}"`,
+          };
+        }
+      }
+    }
+
+    // Exempt same-owner sibling repos from the repository's own dependency corpus.
+    if (entry.fromRepo && cand.owner === target.owner) continue;
+
+    // 3. Same host and owner with misspelled/homoglyph/delimiter repo name
+    // (e.g. `github.com/stretchr/testfiy`, `golang.org/x/crytpo`, `go.uber.org/zpa`).
+    if (cand.owner === target.owner && cand.repo !== target.repo) {
+      if (
+        stripDelimiters(cand.repo) === stripDelimiters(target.repo) &&
+        stripDelimiters(cand.repo).length >= MIN_EDIT_DISTANCE_LEN
+      ) {
+        return {
+          ecosystem: 'go',
+          candidate: candidateRaw,
+          target: entry.name,
+          reason: 'delimiter_confusion',
+          distance: 1,
+          confidence: 'high',
+          fromRepoCorpus: entry.fromRepo,
+          detail: `Go module "${cand.repo}" differs from "${target.repo}" only by delimiters`,
+        };
+      }
+      if (
+        cand.repo.length >= MIN_EDIT_DISTANCE_LEN &&
+        target.repo.length >= MIN_EDIT_DISTANCE_LEN
+      ) {
+        const repoDist = damerauLevenshtein(cand.repo, target.repo);
+        if (repoDist === 1 || sharesVisualHomoglyph(cand.repo, target.repo)) {
+          return {
+            ecosystem: 'go',
+            candidate: candidateRaw,
+            target: entry.name,
+            reason: sharesVisualHomoglyph(cand.repo, target.repo)
+              ? 'homoglyph_confusion'
+              : 'go_module_typosquat',
+            distance: 1,
+            confidence: 'high',
+            fromRepoCorpus: entry.fromRepo,
+            detail: `Go module "${cand.repo}" resembles "${target.repo}" under "${cand.host}${cand.owner ? '/' + cand.owner : ''}"`,
+          };
+        }
+      } else if (
+        cand.repo.length >= 3 &&
+        cand.repo.length === target.repo.length &&
+        isAdjacentTransposition(cand.repo, target.repo)
+      ) {
+        return {
+          ecosystem: 'go',
+          candidate: candidateRaw,
+          target: entry.name,
+          reason: 'go_module_typosquat',
+          distance: 1,
+          confidence: 'high',
+          fromRepoCorpus: entry.fromRepo,
+          detail: `Go module "${cand.repo}" transposes "${target.repo}"`,
+        };
+      }
+    }
+  }
+  return null;
+}
+
 /**
  * Checks a single newly added package name for typosquatting, delimiter confusion,
  * scope confusion, or malicious combosquatting against curated ecosystem corpora
  * and the repository's existing dependencies.
  */
-export function detectTyposquat(
-  ecosystem: LockfileEcosystem,
+export function detectTyposquat<E extends TyposquatEcosystem = LockfileEcosystem>(
+  ecosystem: E,
   candidateRaw: string,
   options: TyposquatOptions = {}
-): TyposquatMatch | null {
+): TyposquatMatch<E> | null {
   const candidate = normalizeName(ecosystem, candidateRaw);
   if (candidate === '' || candidate.length > MAX_COMPARE_LENGTH) return null;
 
@@ -948,7 +1239,11 @@ export function detectTyposquat(
   if (seenTargets.has(candidate)) return null;
 
   if (ecosystem === 'github-actions') {
-    return detectActionTyposquat(candidateRaw, targets);
+    return detectActionTyposquat(candidateRaw, targets) as TyposquatMatch<E> | null;
+  }
+
+  if (ecosystem === 'go') {
+    return detectGoModuleTyposquat(candidateRaw, targets) as TyposquatMatch<E> | null;
   }
 
   const candSplit =
@@ -1091,16 +1386,16 @@ export function detectTyposquat(
     }
   }
 
-  // 3b. ASCII visual homoglyph skeleton check (`rn`<->`m`, `vv`<->`w`, `cl`<->`d`).
+  // 3b. ASCII visual homoglyph skeleton check (`rn`<->`m`, `vv`<->`w`, `cl`<->`d`, and
+  // interior digit-for-letter substitutions such as `0`->`o`, `1`->`l`/`i`, `3`->`e`, `5`->`s`).
   if (candSplit.pkg.length >= MIN_EDIT_DISTANCE_LEN) {
-    const candSkeleton = visualHomoglyphSkeleton(candSplit.pkg);
     for (const target of targets) {
       const tSplit =
         ecosystem === 'npm' ? splitNpmScope(target.norm) : { scope: null, pkg: target.norm };
       if (candSplit.scope !== tSplit.scope) continue;
       if (target.fromRepo && candSplit.scope !== null && candSplit.scope === tSplit.scope) continue;
       if (tSplit.pkg.length < MIN_EDIT_DISTANCE_LEN || candSplit.pkg === tSplit.pkg) continue;
-      if (candSkeleton === visualHomoglyphSkeleton(tSplit.pkg)) {
+      if (sharesVisualHomoglyph(candSplit.pkg, tSplit.pkg)) {
         return {
           ecosystem,
           candidate: candidateRaw,
@@ -1118,7 +1413,7 @@ export function detectTyposquat(
   // 4. Damerau-Levenshtein edit distance check (len >= 5; adjacent transposition only at len 4).
   if (candSplit.pkg.length < MIN_TRANSPOSITION_ONLY_LEN) return null;
 
-  let bestMatch: TyposquatMatch | null = null;
+  let bestMatch: TyposquatMatch<E> | null = null;
   for (const target of targets) {
     const tSplit =
       ecosystem === 'npm' ? splitNpmScope(target.norm) : { scope: null, pkg: target.norm };
@@ -1135,7 +1430,7 @@ export function detectTyposquat(
         tSplit.pkg.length === MIN_TRANSPOSITION_ONLY_LEN &&
         isAdjacentTransposition(candSplit.pkg, tSplit.pkg)
       ) {
-        const match: TyposquatMatch = {
+        const match: TyposquatMatch<E> = {
           ecosystem,
           candidate: candidateRaw,
           target: target.name,
@@ -1164,7 +1459,7 @@ export function detectTyposquat(
     const dist = damerauLevenshtein(candSplit.pkg, tSplit.pkg);
     if (dist === 0 || dist > maxAllowedDist) continue;
 
-    const match: TyposquatMatch = {
+    const match: TyposquatMatch<E> = {
       ecosystem,
       candidate: candidateRaw,
       target: target.name,
