@@ -100,7 +100,8 @@ function settings() {
     'POSTGRES_PASSWORD=' + owner,
     'PANOPTES_APP_DB_PASSWORD=' + app,
     '',
-    '# Host tools connect over loopback. Compose supplies separate internal URLs.',
+    '# Host tools connect over loopback (add compose.db-loopback.yaml to publish db on 127.0.0.1).',
+    '# Compose services use internal db:5432 URLs without publishing a host PostgreSQL port.',
     'DATABASE_URL=postgresql://postgres:' + owner + address,
     'PANOPTES_APP_DATABASE_URL=postgresql://panoptes_app:' + app + address,
     'PANOPTES_PUBLIC_URL=' + origin,
@@ -158,7 +159,9 @@ function setup() {
   if (Number(process.versions.node.split('.')[0]) < 24)
     throw new SetupError('Use Node.js 24 or later.');
   if (!lstatSync(destination, { throwIfNoEntry: false }) && firstInstall()) {
-    console.log('Created a private .env for this checkout. Run pnpm start to launch the desk.');
+    console.log(
+      'Created a private .env for this checkout. Run pnpm start to launch the desk (PostgreSQL stays internal on db:5432; add compose.db-loopback.yaml for host DB tools).'
+    );
     return;
   }
   const existing = lstatSync(destination);

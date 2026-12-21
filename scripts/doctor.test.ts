@@ -286,14 +286,19 @@ describe('checkEnvFile', () => {
     }
   });
 
-  it('warns on non-loopback HTTP PANOPTES_PUBLIC_URL and fails on external auth over HTTP', async () => {
+  it('fails on non-loopback HTTP PANOPTES_PUBLIC_URL with Secure cookie & proxy guidance and fails on external auth over HTTP', async () => {
     const dir = makeTempDir();
     const envPath = join(dir, '.env');
     writeFileSync(envPath, makeValidEnvText({ PANOPTES_PUBLIC_URL: 'http://desk.corp.example' }), {
       mode: 0o600,
     });
-    const httpWarn = await checkEnvFile(makeOptions(dir));
-    expect(httpWarn.checks.find((c) => c.id === 'env.public_url')?.status).toBe('warn');
+    const httpFail = await checkEnvFile(makeOptions(dir));
+    const publicUrlCheck = httpFail.checks.find((c) => c.id === 'env.public_url');
+    expect(publicUrlCheck?.status).toBe('fail');
+    expect(publicUrlCheck?.detail).toContain('Secure session cookies');
+    expect(publicUrlCheck?.detail).toContain('remote plain HTTP');
+    expect(publicUrlCheck?.remediation.join('\n')).toContain('Cookie and Set-Cookie');
+    expect(publicUrlCheck?.remediation.join('\n')).toContain('127.0.0.1');
 
     writeFileSync(
       envPath,

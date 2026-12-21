@@ -752,7 +752,7 @@ export function usageText() {
     '  --host-dir <path>              Host path label when wizard runs inside a container',
     '  --port <1-65535>               Loopback browser console port (default: 8080)',
     '  --client-port <1-65535>        Private loopback MCP/CLI port (default: 8081)',
-    '  --db-port <1-65535>            Loopback PostgreSQL port (default: 55432)',
+    '  --db-port <1-65535>            Loopback PostgreSQL port (default: 55432; published on 127.0.0.1 only with compose.db-loopback.yaml)',
     '  --public-url <url>             Public origin URL (default: http://127.0.0.1:<port>)',
     '  --project-name <name>          Compose project name (default: panoptes)',
     '  --db-name <name>               PostgreSQL database name (default: panoptes)',
@@ -2107,7 +2107,7 @@ export function renderDotEnv(plan) {
     envLine('PANOPTES_APP_DB_PASSWORD', plan.secrets.appDbPassword),
     envLine('PANOPTES_SCANNER_DB_PASSWORD', plan.secrets.scannerDbPassword),
     '',
-    '# Loopback URLs for host CLI tools and bare-metal processes.',
+    '# Loopback URLs for host CLI tools (with compose.db-loopback.yaml) and bare-metal processes.',
     envLine(
       'DATABASE_URL',
       `postgresql://postgres:${plan.secrets.postgresPassword}@127.0.0.1:${plan.dbPort}/${plan.dbName}`
@@ -3344,7 +3344,7 @@ export function renderReverseProxySnippet({
       '## 2. Security Headers & Hardening',
       '',
       '- Configure Pangolin / Traefik middleware to send `Strict-Transport-Security`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `Referrer-Policy: no-referrer`.',
-      '- Restrict PostgreSQL (`55432`) and private MCP/CLI (`PANOPTES_ACCESS_CLIENT_PORT`) strictly to `127.0.0.1`.',
+      '- Keep PostgreSQL internal to Compose (or bound strictly to `127.0.0.1` if `compose.db-loopback.yaml` is enabled) and restrict private MCP/CLI (`PANOPTES_ACCESS_CLIENT_PORT`) strictly to `127.0.0.1`.',
       '',
     ];
     if (proxyAuth === 'pangolin' && auth) {
@@ -4657,14 +4657,28 @@ export function renderSummaryCard(result, fmt) {
         `     cd ${displayDir} && ${composePrefix}${profileFlag} up -d --wait`
       );
     }
+    const composePrefixForLink =
+      result.composeBinary === 'podman-compose'
+        ? 'podman-compose'
+        : `${result.composeBinary || 'docker'} compose`;
+    const isExternalGateway =
+      result.accessMode === 'cloudflare-access' ||
+      result.accessMode === 'gateway-jwt' ||
+      (result.accessMode === 'tailscale' && Boolean(result.trustedProxyPreset)) ||
+      (result.accessMode === 'reverse-proxy' && Boolean(result.trustedProxyPreset));
     lines.push(
       `  - Open the console at ${result.publicUrl}`,
-      '  - Bootstrap the first administrator safely via --password-stdin (never pass passwords on argv):',
+      '  - Bootstrap the first administrator inside the API container via --password-stdin (no host DB port or Node/pnpm required; never pass passwords on argv):',
       ...String(result.adminBootstrapCommand || '')
         .split('\n')
         .map((line) => `    ${line}`),
-      '  - Or create a one-time link from a checkout with .env pointing to this host:',
-      '    pnpm admin:create --email owner@example.com --name "Desk owner" --out "$HOME/first.signin"',
+      ...(isExternalGateway
+        ? [
+            '  - External gateway mode is active: one-time sign-in links are disabled; after creating the admin account above, sign in through your configured gateway.',
+          ]
+        : [
+            `  - Or issue a 15-minute one-time link inside the API container (${composePrefixForLink} exec -T api node /opt/desk/api/bin/admin-create.js --email owner@example.com --name "Desk owner" --out /tmp/first.signin), read it privately and remove /tmp/first.signin. Host pnpm admin:create requires compose.db-loopback.yaml.`,
+          ]),
       '  - Run operator diagnostics anytime: sh install.sh --doctor --dir ' + displayDir,
       '  - Mint least-privilege MCP/CLI bearer tokens in the web console under /tokens.'
     );

@@ -45,7 +45,7 @@ Every SQL function, trigger function, and especially any `SECURITY DEFINER` rout
 
 ## Isolated PostgreSQL testing patterns
 
-Never run database tests against a shared or production database. Use an isolated local PostgreSQL 17 container (`COMPOSE_PROJECT_NAME` + dedicated port, torn down with `docker compose down -v`):
+Never run database tests against a shared or production database. Default Compose deployments (`compose.yaml` and `docker-compose.yml`) keep PostgreSQL internal on `db:5432` with no published host port; for host-side database tests, layer `compose.db-loopback.yaml` with an isolated `COMPOSE_PROJECT_NAME` and dedicated loopback port (`docker compose -f compose.yaml -f compose.db-loopback.yaml up -d --wait db`), and tear down with `docker compose down -v`:
 
 - **Template cloning (`packages/db/src/testing.ts`, `template.test.ts`):** Tests initialize a migrated template database once and clone disposable per-test databases from it (`CREATE DATABASE ... TEMPLATE ...`) so suites stay fast and completely isolated.
 - **Connection cleanup assertions:** Always close test pools (`sql.end()`) cleanly; `template.test.ts` explicitly asserts zero stray clients remain connected to the template database.

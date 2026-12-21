@@ -31,7 +31,7 @@ Select checks proportional to the change, and re-run every invalidated check aft
 ### Focused workspace testing tips
 
 - Target single packages during fast iteration using `pnpm --filter @panoptes/<pkg> test` or `pnpm --filter @panoptes/<pkg> exec vitest run src/path.test.ts`.
-- Keep database tests isolated on a dedicated `COMPOSE_PROJECT_NAME` and unused loopback port (`127.0.0.1:<port>`), and tear down cleanly with `docker compose down -v` afterward.
+- Keep database tests isolated on a dedicated `COMPOSE_PROJECT_NAME` and unused loopback port (`127.0.0.1:<port>`) using `compose.db-loopback.yaml` (`docker compose -f compose.yaml -f compose.db-loopback.yaml up -d --wait db`), and tear down cleanly with `docker compose down -v` afterward. Default Compose stacks keep PostgreSQL internal on `db:5432` with no published host port.
 - Playwright browser workers run concurrently (up to 6 workers); give every browser test its own isolated fixture so parallel runs never collide.
 - Keep Git hooks (`husky`, `lint-staged`, `commitlint`) intact. Never commit with `--no-verify`.
 
@@ -104,7 +104,7 @@ For self-hosted Linux servers running Docker Compose, Panoptes provides `pnpm ru
 
 1. **Channel pinning:** Tracks an explicit tag or release channel (never unverified arbitrary branches) and checks upstream digest + provenance attestation (when `gh` or `cosign` verification is enabled) before pulling.
 2. **Pre-upgrade backup gate:** Runs `pnpm backup` (or container-backed logical snapshot) to a mode `0600` archive and verifies gzip + SHA-256 integrity BEFORE touching any running container or running migrations. If backup fails, the update aborts cleanly with zero service disruption.
-3. **Preserve host overlays and secrets:** Retains all host-local Compose overlays (`compose.access.yaml`, `compose.scanner.yaml`, `compose.models.yaml`, local `.env`, `0400` secret files, and PostgreSQL data volumes) untouched.
+3. **Preserve host overlays and secrets:** Retains all host-local Compose overlays (`compose.access.yaml`, `compose.db-loopback.yaml`, `compose.scanner.yaml`, `compose.models.yaml`, local `.env`, `0400` secret files, and PostgreSQL data volumes) untouched.
 4. **Atomic migrate and health wait:** Runs the `migrate` service first (single-transaction forward-only `public.schema_migrations` check), then recreates `api`, `worker`, and enabled `scanner` with `--wait` healthchecks and verifies `/healthz` readiness.
 5. **Safe failure handling:** Never deletes the previous database snapshot or previous image digest during rollout. If migrations fail, PostgreSQL rolls back cleanly and prior containers stay intact; if post-upgrade healthchecks fail, logs exit non-zero and alerts the operator with the exact pre-upgrade backup path for deterministic side-by-side `pnpm restore`.
 

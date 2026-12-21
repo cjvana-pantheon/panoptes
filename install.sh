@@ -160,7 +160,7 @@ Options:
   --nuclei-hosts <hosts>     Comma-separated owned public hostnames for passive Nuclei
   --port <1-65535>           Loopback browser console port (default: 8080)
   --client-port <1-65535>    Private loopback MCP/CLI port (default: 8081)
-  --db-port <1-65535>        Loopback PostgreSQL port (default: 55432)
+  --db-port <1-65535>        Loopback PostgreSQL port (default: 55432; published only with compose.db-loopback.yaml)
   --project-name <name>      Compose project name (default: panoptes)
   --db-name <name>           PostgreSQL database name (default: panoptes)
   --public-url <url>         Public origin URL
@@ -1145,6 +1145,7 @@ stage_runtime_bundle() {
 
   for BUNDLE_FILE in \
     docker-compose.yml \
+    compose.db-loopback.yaml \
     compose.models.yaml \
     compose.scanner.yaml \
     compose.access.yaml \
@@ -1358,6 +1359,9 @@ host_compose_finish() {
     set -- -f docker-compose.yml
     if grep -q '^COMPOSE_FILE=.*compose\.access\.yaml' .env 2>/dev/null && [ -f compose.access.yaml ]; then
       set -- "$@" -f compose.access.yaml
+    fi
+    if grep -q '^COMPOSE_FILE=.*compose\.db-loopback\.yaml' .env 2>/dev/null && [ -f compose.db-loopback.yaml ]; then
+      set -- "$@" -f compose.db-loopback.yaml
     fi
     set -- "$@" -f compose.local.yaml
     if [ "$FINISH_SCANNER" -eq 1 ] || grep -q '^COMPOSE_PROFILES=scanner' .env 2>/dev/null; then

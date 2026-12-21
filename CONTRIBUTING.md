@@ -20,7 +20,7 @@ pnpm install --frozen-lockfile
 node scripts/notices.mjs --check
 pnpm exec vitest run scripts/maintenance.test.ts
 COMPOSE_PROJECT_NAME=panoptes-dev PANOPTES_PORT=58180 PANOPTES_DB_PORT=55532 pnpm run setup
-docker compose up -d --wait db
+docker compose -f compose.yaml -f compose.db-loopback.yaml up -d --wait db
 pnpm check
 pnpm run docs:check
 pnpm run inventory

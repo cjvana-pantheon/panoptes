@@ -4,6 +4,7 @@ import { RUN_FAILURES } from '@panoptes/core/investigator';
 import { collectorName } from '@panoptes/core/providers';
 import { ciAccess } from '@panoptes/core/intake';
 import { planResult, type PlanAction } from '@panoptes/core/chatgpt';
+import { SessionCookieBlockedError, sessionCookieBlockedReason } from './errors.js';
 import {
   ACCOUNT_ROLES,
   ACTOR_KINDS,
@@ -51,6 +52,25 @@ export class ApiError extends Error {
 /** The error code of anything a call threw. */
 export function errorCodeOf(error: unknown): string {
   return error instanceof ApiError ? error.code : 'internal';
+}
+
+/**
+ * Verifies that a newly issued browser session cookie persisted across requests by immediately
+ * probing GET /api/v1/session. Throws SessionCookieBlockedError if the probe returns 401.
+ */
+export async function confirmSessionCookiePersisted(
+  probeSession: () => Promise<{ account: Account }>,
+  loc?: Pick<Location, 'protocol' | 'hostname'> | null
+): Promise<Account> {
+  try {
+    const verified = await probeSession();
+    return verified.account;
+  } catch (error) {
+    if (errorCodeOf(error) === 'unauthenticated') {
+      throw new SessionCookieBlockedError(sessionCookieBlockedReason(loc));
+    }
+    throw error;
+  }
 }
 
 /** The issue messages of an invalid_input refusal, or none. */

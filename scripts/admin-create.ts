@@ -27,6 +27,7 @@ import { isCommand } from './entrypoint.mjs';
 
 export const DEFAULT_PUBLIC_URL = 'http://127.0.0.1:58080';
 
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 const MAX_PASSWORD_INPUT_BYTES = 1024;
 const K8S_DATA_LINK_PATTERN = /^\.\.data\/([^/\\]+)$/;
 const K8S_DATA_DIR_PATTERN = /^\.\.[0-9]{4}_[0-9]{2}_[0-9]{2}_[0-9]{2}_[0-9]{2}_[0-9]{2}\.[0-9]+$/;
@@ -44,6 +45,30 @@ export interface AdminCreateOptions {
   publicUrl: string;
   /** Injectable stdin stream for tests; defaults to process.stdin. */
   stdin?: Readable;
+  /** Injectable stderr writer for non-secret warnings; defaults to process.stderr. */
+  stderr?: Pick<NodeJS.WriteStream, 'write'>;
+}
+
+/**
+ * Returns an operator warning when PANOPTES_PUBLIC_URL uses plain HTTP on a non-loopback host,
+ * where remote browsers drop Panoptes's Secure session cookie. Never includes secrets or tokens.
+ */
+export function publicUrlHttpWarning(publicUrl: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(publicUrl);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:') return null;
+  const host = parsed.hostname.toLowerCase();
+  if (!host || LOOPBACK_HOSTS.has(host)) return null;
+  const displayOrigin = `${parsed.protocol}//${parsed.host}`;
+  return (
+    `admin:create: warning: PANOPTES_PUBLIC_URL (${displayOrigin}) uses plain HTTP on a non-loopback host. ` +
+    `Remote browsers drop Secure session cookies over plain HTTP, so sign-in will not persist. ` +
+    `Configure HTTPS (PANOPTES_PUBLIC_URL=https://...) behind a TLS reverse proxy, or use SSH loopback forwarding (http://127.0.0.1:<port>).`
+  );
 }
 
 export interface AdminCreateResult {
@@ -218,23 +243,100 @@ export function readPasswordFile(filePath: string): string {
   }
 }
 
-async function readPasswordFromStream(stream: Readable): Promise<string> {
-  const chunks: Buffer[] = [];
-  let total = 0;
-  for await (const chunk of stream) {
-    const buf =
-      typeof chunk === 'string'
-        ? Buffer.from(chunk, 'utf8')
-        : Buffer.isBuffer(chunk)
-          ? chunk
-          : Buffer.from(chunk as Uint8Array);
-    total += buf.byteLength;
-    if (total > MAX_PASSWORD_INPUT_BYTES) {
-      throw new Error('--password-stdin input exceeds maximum length');
-    }
-    chunks.push(buf);
-  }
-  return decodePasswordBytes(Buffer.concat(chunks, total), '--password-stdin');
+/**
+ * Reads a password from stdin and finishes immediately on the first newline (`\n` / `\r\n`) or EOF
+ * so interactive or non-closing streams exit without waiting for Ctrl+D.
+ */
+export async function readPasswordFromStream(stream: Readable): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let settled = false;
+
+    const cleanup = () => {
+      stream.off('data', onData);
+      stream.off('end', onEnd);
+      stream.off('close', onClose);
+      stream.off('error', onError);
+    };
+
+    const stopStream = () => {
+      try {
+        stream.pause();
+      } catch {
+        // Ignore pause errors on custom streams.
+      }
+      const unref = (stream as { unref?: () => void }).unref;
+      if (typeof unref === 'function') {
+        try {
+          unref.call(stream);
+        } catch {
+          // Ignore unref errors on custom streams.
+        }
+      }
+    };
+
+    const finishOk = (raw: Buffer) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      stopStream();
+      try {
+        resolve(decodePasswordBytes(raw, '--password-stdin'));
+      } catch (error) {
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    };
+
+    const finishErr = (error: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      stopStream();
+      reject(error instanceof Error ? error : new Error(String(error)));
+    };
+
+    const onData = (chunk: unknown) => {
+      if (settled) return;
+      const buf =
+        typeof chunk === 'string'
+          ? Buffer.from(chunk, 'utf8')
+          : Buffer.isBuffer(chunk)
+            ? chunk
+            : Buffer.from(chunk as Uint8Array);
+      const newlineIndex = buf.indexOf(0x0a);
+      const slice = newlineIndex >= 0 ? buf.subarray(0, newlineIndex + 1) : buf;
+      total += slice.byteLength;
+      if (total > MAX_PASSWORD_INPUT_BYTES) {
+        finishErr(new Error('--password-stdin input exceeds maximum length'));
+        return;
+      }
+      chunks.push(slice);
+      if (newlineIndex >= 0) {
+        finishOk(Buffer.concat(chunks, total));
+      }
+    };
+
+    const onEnd = () => {
+      finishOk(Buffer.concat(chunks, total));
+    };
+
+    const onClose = () => {
+      if (!settled) {
+        finishOk(Buffer.concat(chunks, total));
+      }
+    };
+
+    const onError = (error: Error) => {
+      finishErr(error);
+    };
+
+    stream.on('data', onData);
+    stream.on('end', onEnd);
+    stream.on('close', onClose);
+    stream.on('error', onError);
+    stream.resume();
+  });
 }
 
 /**
@@ -266,10 +368,18 @@ export async function adminCreate(options: AdminCreateOptions): Promise<AdminCre
       file = await open(options.out, 'wx', 0o600);
     } catch (error) {
       if (error instanceof Error && 'code' in error && error.code === 'EEXIST') {
-        throw new Error(`${options.out} already exists; choose a new file`, { cause: error });
+        throw new Error(
+          `${options.out} already exists; pass a fresh unique filename (for example /tmp/first-<timestamp>.signin or /var/lib/panoptes/plan/signin-<timestamp>.url)`,
+          { cause: error }
+        );
       }
       throw error;
     }
+  }
+
+  const httpWarning = publicUrlHttpWarning(options.publicUrl);
+  if (httpWarning !== null) {
+    (options.stderr ?? process.stderr).write(`${httpWarning}\n`);
   }
 
   const db = createDb(options.databaseUrl);

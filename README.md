@@ -91,7 +91,6 @@ umask 077
 cat > .env <<EOF
 COMPOSE_PROJECT_NAME=panoptes
 PANOPTES_PORT=58080
-PANOPTES_DB_PORT=55432
 PANOPTES_DB_NAME=panoptes
 POSTGRES_PASSWORD=$(openssl rand -hex 32)
 PANOPTES_APP_DB_PASSWORD=$(openssl rand -hex 32)
@@ -120,7 +119,7 @@ Run `pnpm panoptes doctor` to verify Node.js 24, container runtime, `0400`/`0600
 
 ## Automatic GHCR updates
 
-Keep self-hosted servers on signed releases with verified pre-update backups, forward migrations, `/healthz` gating, and automatic rollback on any failure. Host-local overlays (`compose.local.yaml`, `compose.access.yaml`, `compose.models.yaml`, `compose.scanner.yaml`, `.env`, and secret files) are never overwritten:
+Keep self-hosted servers on signed releases with verified pre-update backups, forward migrations, `/healthz` gating, and automatic rollback on any failure. Host-local overlays (`compose.local.yaml`, `compose.access.yaml`, `compose.db-loopback.yaml`, `compose.models.yaml`, `compose.scanner.yaml`, `.env`, and secret files) are never overwritten:
 
 ```sh
 node scripts/autoupdate.mjs --dry-run --channel latest
@@ -130,16 +129,17 @@ For unattended 15-minute update checks using the hardened systemd service and ti
 
 ## Local development quickstart
 
-Use Node.js 24, pnpm 12.3.4, and Docker Compose v2. From a fresh checkout with ports 58080 and 55432 free:
+Use Node.js 24, pnpm 12.3.4, and Docker Compose v2. From a fresh checkout with port 58080 free (PostgreSQL stays internal on `db:5432` by default; layer [compose.db-loopback.yaml](compose.db-loopback.yaml) when running host-side DB tests or `pnpm admin:create` from the host):
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm run setup
 pnpm start
-pnpm admin:create --email owner@example.test --name "Desk owner" --out "$HOME/first.signin"
+printf '%s\n' 'REPLACE_WITH_STRONG_PASSWORD' | docker compose exec -T api \
+  node /opt/desk/api/bin/admin-create.js --email owner@example.test --name "Desk owner" --password-stdin
 ```
 
-Open the one-time sign-in link from `first.signin` in a browser within 15 minutes and discard the file afterward.
+Or layer `compose.db-loopback.yaml` to issue a one-time link from the host with `pnpm admin:create --email owner@example.test --name "Desk owner" --out "$HOME/first.signin"` (open within 15 minutes and discard the file afterward).
 
 Preview [the checkout example](examples/checkout.issues.json) without starting services or configuring credentials:
 

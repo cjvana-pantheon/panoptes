@@ -1,11 +1,17 @@
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Readable } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
 import { verifyPassword } from '@panoptes/capabilities';
 import { withRuntimeTestDb } from '@panoptes/db';
 import { describe, expect, it } from 'vitest';
-import { adminCreate, parseAdminCreateArgs, readPasswordFile } from './admin-create.js';
+import {
+  adminCreate,
+  parseAdminCreateArgs,
+  publicUrlHttpWarning,
+  readPasswordFile,
+  readPasswordFromStream,
+} from './admin-create.js';
 
 const VALID_PW = 'northwind-bootstrap-secret-2026!';
 
@@ -119,6 +125,61 @@ describe('admin-create CLI argument and secret-file validation', () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it('resolves --password-stdin immediately on newline without waiting for EOF and enforces bounds', async () => {
+    // Unclosed stream receiving LF resolves immediately without .end().
+    const lfStream = new PassThrough();
+    const lfPromise = readPasswordFromStream(lfStream);
+    lfStream.write(VALID_PW + '\n');
+    await expect(lfPromise).resolves.toBe(VALID_PW);
+    lfStream.destroy();
+
+    // Unclosed stream receiving chunked CRLF resolves immediately without .end().
+    const crlfStream = new PassThrough();
+    const crlfPromise = readPasswordFromStream(crlfStream);
+    crlfStream.write(VALID_PW.slice(0, 10));
+    crlfStream.write(VALID_PW.slice(10) + '\r\n');
+    await expect(crlfPromise).resolves.toBe(VALID_PW);
+    crlfStream.destroy();
+
+    // EOF without trailing newline still works.
+    await expect(readPasswordFromStream(Readable.from([VALID_PW]))).resolves.toBe(VALID_PW);
+
+    // Oversize input without newline rejects immediately.
+    const hugeStream = new PassThrough();
+    const hugePromise = readPasswordFromStream(hugeStream);
+    hugeStream.write('a'.repeat(1025));
+    await expect(hugePromise).rejects.toThrow('exceeds maximum length');
+    hugeStream.destroy();
+
+    // Invalid UTF-8 rejects cleanly.
+    const badUtf8 = new PassThrough();
+    const badUtf8Promise = readPasswordFromStream(badUtf8);
+    badUtf8.write(Buffer.from([0xff, 0xfe, 0x0a]));
+    await expect(badUtf8Promise).rejects.toThrow('not valid UTF-8');
+    badUtf8.destroy();
+  });
+
+  it('warns on non-loopback plain HTTP PANOPTES_PUBLIC_URL without printing secrets or tokens', () => {
+    expect(publicUrlHttpWarning('https://panoptes.example.com')).toBeNull();
+    expect(publicUrlHttpWarning('http://127.0.0.1:58080')).toBeNull();
+    expect(publicUrlHttpWarning('http://localhost:58080')).toBeNull();
+    expect(publicUrlHttpWarning('http://[::1]:58080')).toBeNull();
+
+    const ipWarn = publicUrlHttpWarning('http://198.51.100.10:58080');
+    expect(ipWarn).toContain('http://198.51.100.10:58080');
+    expect(ipWarn).toContain('Secure session cookies');
+    expect(ipWarn).toContain('PANOPTES_PUBLIC_URL=https://...');
+    expect(ipWarn).toContain('SSH loopback forwarding');
+
+    // Never leaks path/query/credentials if malformed URL passed.
+    const scrubbedWarn = publicUrlHttpWarning(
+      'http://user:secret-pass@panoptes.lan:58080/signin?token=pansl_do_not_leak'
+    );
+    expect(scrubbedWarn).toContain('http://panoptes.lan:58080');
+    expect(scrubbedWarn).not.toContain('secret-pass');
+    expect(scrubbedWarn).not.toContain('pansl_do_not_leak');
+  });
 });
 
 describe('adminCreate execution against PostgreSQL 17', () => {
@@ -173,7 +234,7 @@ describe('adminCreate execution against PostgreSQL 17', () => {
           expect((await stat(linkFile)).mode & 0o777).toBe(0o600);
         }
 
-        // Refuses to overwrite existing --out file.
+        // Refuses to overwrite existing --out file with actionable unique-filename reminder.
         await expect(
           adminCreate({
             email: 'admin@acme.example',
@@ -182,7 +243,82 @@ describe('adminCreate execution against PostgreSQL 17', () => {
             databaseUrl: url,
             publicUrl: 'https://panoptes.example.com',
           })
+        ).rejects.toThrow(/already exists.*unique filename/);
+
+        // Unclosed --password-stdin stream finishes on newline AND warns on non-loopback HTTP publicUrl without leaking secrets.
+        const openStdin = new PassThrough();
+        const stderrChunks: string[] = [];
+        const remoteHttpPromise = adminCreate({
+          email: 'remote-http@acme.example',
+          name: 'Remote HTTP Admin',
+          passwordStdin: true,
+          stdin: openStdin,
+          stderr: {
+            write(chunk: string | Uint8Array) {
+              stderrChunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString());
+              return true;
+            },
+          },
+          databaseUrl: url,
+          publicUrl: 'http://198.51.100.10:58080',
+        });
+        openStdin.write(VALID_PW + '\n');
+        const remoteResult = await remoteHttpPromise;
+        openStdin.destroy();
+        expect(remoteResult.created).toBe(true);
+        expect(remoteResult.password_set).toBe(true);
+        const stderrText = stderrChunks.join('');
+        expect(stderrText).toContain('http://198.51.100.10:58080');
+        expect(stderrText).toContain('Secure session cookies');
+        expect(stderrText).not.toContain(VALID_PW);
+
+        // Refuses to follow a pre-existing symlink (or dangling symlink) at --out.
+        const decoyTarget = join(dir, 'decoy.txt');
+        await writeFile(decoyTarget, 'unchanged', { mode: 0o600 });
+        const symOut = join(dir, 'sym.signin');
+        await symlink(decoyTarget, symOut);
+        await expect(
+          adminCreate({
+            email: 'admin@acme.example',
+            name: 'Platform Admin',
+            out: symOut,
+            databaseUrl: url,
+            publicUrl: 'https://panoptes.example.com',
+          })
         ).rejects.toThrow('already exists');
+        expect(await readFile(decoyTarget, 'utf8')).toBe('unchanged');
+
+        const danglingOut = join(dir, 'dangling.signin');
+        await symlink(join(dir, 'nonexistent.target'), danglingOut);
+        await expect(
+          adminCreate({
+            email: 'admin@acme.example',
+            name: 'Platform Admin',
+            out: danglingOut,
+            databaseUrl: url,
+            publicUrl: 'https://panoptes.example.com',
+          })
+        ).rejects.toThrow('already exists');
+
+        // Read-only parent directory fails cleanly (matching read_only container rootfs outside /tmp).
+        if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+          const roDir = join(dir, 'readonly');
+          await mkdir(roDir, { mode: 0o500 });
+          await chmod(roDir, 0o500);
+          try {
+            await expect(
+              adminCreate({
+                email: 'admin@acme.example',
+                name: 'Platform Admin',
+                out: join(roDir, 'blocked.signin'),
+                databaseUrl: url,
+                publicUrl: 'https://panoptes.example.com',
+              })
+            ).rejects.toThrow();
+          } finally {
+            await chmod(roDir, 0o700);
+          }
+        }
 
         // Refuses to promote a member and cleans up newly created --out on failure.
         await db`

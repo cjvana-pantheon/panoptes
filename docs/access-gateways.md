@@ -172,7 +172,7 @@ node scripts/install-wizard.mjs --non-interactive --yes --dry-run \
 
 Security requirements for `vpn-lan`:
 
-- Keep PostgreSQL (`PANOPTES_DB_PORT`, default `55432`) bound strictly to `127.0.0.1`.
+- Keep PostgreSQL internal to Compose by default (no host port published); if host tools need direct access, layer [compose.db-loopback.yaml](../compose.db-loopback.yaml) so `PANOPTES_DB_PORT` (default `55432`) stays bound strictly to `127.0.0.1`.
 - Restrict the bound API port with host firewall rules so only your WireGuard/VPN or trusted management subnet can connect.
 - Terminate TLS (using the optional Caddy `tls internal` or Nginx internal CA template) before issuing browser sessions across shared LANs.
 

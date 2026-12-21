@@ -1,10 +1,24 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { localMetrics } from '../analytics.js';
+import { ApiError, confirmSessionCookiePersisted, createApi } from '../api.js';
+import {
+  HTTP_COOKIE_BLOCKED_SENTENCE,
+  PROXY_COOKIE_BLOCKED_SENTENCE,
+  REMOTE_HTTP_WARNING_SENTENCE,
+  SessionCookieBlockedError,
+  isRemotePlainHttp,
+  sessionCookieBlockedReason,
+} from '../errors.js';
 import { SigninScreen, fetchAuthMethods, fetchOidcStatus } from './signin.js';
 
 const analytics = localMetrics();
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 describe('SigninScreen OIDC SSO and local authentication integration', () => {
   it('hides the SSO button and keeps one-time link primary when OIDC is disabled', () => {
@@ -136,5 +150,154 @@ describe('SigninScreen OIDC SSO and local authentication integration', () => {
       gateway: false,
       oidc: { enabled: false, label: 'SSO' },
     });
+  });
+
+  it('classifies remote plain HTTP vs loopback/HTTPS and surfaces targeted cookie diagnostics', async () => {
+    expect(isRemotePlainHttp({ protocol: 'https:', hostname: 'panoptes.example.com' })).toBe(false);
+    expect(isRemotePlainHttp({ protocol: 'http:', hostname: '127.0.0.1' })).toBe(false);
+    expect(isRemotePlainHttp({ protocol: 'http:', hostname: 'localhost' })).toBe(false);
+    expect(isRemotePlainHttp({ protocol: 'http:', hostname: '[::1]' })).toBe(false);
+    expect(isRemotePlainHttp({ protocol: 'http:', hostname: '198.51.100.10' })).toBe(true);
+    expect(isRemotePlainHttp({ protocol: 'http:', hostname: 'panoptes.lan' })).toBe(true);
+
+    expect(sessionCookieBlockedReason({ protocol: 'http:', hostname: '198.51.100.10' })).toBe(
+      'http_cookie_blocked'
+    );
+    expect(
+      sessionCookieBlockedReason({ protocol: 'https:', hostname: 'panoptes.example.com' })
+    ).toBe('proxy_cookie_blocked');
+    expect(sessionCookieBlockedReason({ protocol: 'http:', hostname: '127.0.0.1' })).toBe(
+      'proxy_cookie_blocked'
+    );
+
+    const account = {
+      id: 'admin-1',
+      email: 'admin@northwind.example',
+      display_name: 'Desk Admin',
+      role: 'admin' as const,
+    };
+
+    // 1. Over HTTPS / loopback HTTP: POST /api/v1/session succeeds and immediate GET /api/v1/session persists.
+    const okTransport = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ account }))
+      .mockResolvedValueOnce(Response.json({ account, app_version: '1.0.0' }));
+    vi.stubGlobal('fetch', okTransport);
+    const onUnauthenticated = vi.fn();
+    const okApi = createApi({ onUnauthenticated });
+    await expect(okApi.exchange('synthetic-token')).resolves.toEqual(account);
+    await expect(
+      confirmSessionCookiePersisted(() => okApi.session(), {
+        protocol: 'https:',
+        hostname: 'panoptes.example.com',
+      })
+    ).resolves.toEqual(account);
+    expect(onUnauthenticated).not.toHaveBeenCalled();
+
+    // 2. Remote plain HTTP where browser drops Secure cookie: immediate GET returns 401 -> http_cookie_blocked.
+    const httpBlockedTransport = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ account }))
+      .mockResolvedValueOnce(
+        Response.json({ error: { code: 'unauthenticated' } }, { status: 401 })
+      );
+    vi.stubGlobal('fetch', httpBlockedTransport);
+    const httpApi = createApi({ onUnauthenticated });
+    await expect(httpApi.exchange('synthetic-token')).resolves.toEqual(account);
+    await expect(
+      confirmSessionCookiePersisted(() => httpApi.session(), {
+        protocol: 'http:',
+        hostname: '198.51.100.10',
+      })
+    ).rejects.toMatchObject({
+      name: 'SessionCookieBlockedError',
+      reason: 'http_cookie_blocked',
+    });
+    expect(onUnauthenticated).not.toHaveBeenCalled();
+
+    // 3. HTTPS behind a misconfigured reverse proxy stripping Cookie/Set-Cookie -> proxy_cookie_blocked.
+    const proxyBlockedTransport = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ account }))
+      .mockResolvedValueOnce(
+        Response.json({ error: { code: 'unauthenticated' } }, { status: 401 })
+      );
+    vi.stubGlobal('fetch', proxyBlockedTransport);
+    const proxyApi = createApi({ onUnauthenticated });
+    await expect(proxyApi.exchange('synthetic-token')).resolves.toEqual(account);
+    await expect(
+      confirmSessionCookiePersisted(() => proxyApi.session(), {
+        protocol: 'https:',
+        hostname: 'panoptes.example.com',
+      })
+    ).rejects.toEqual(new SessionCookieBlockedError('proxy_cookie_blocked'));
+    expect(onUnauthenticated).not.toHaveBeenCalled();
+
+    // 4. Transient network/5xx errors during probe remain ApiError('internal') for offline retry.
+    const offlineTransport = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response('unavailable', { status: 503 }));
+    vi.stubGlobal('fetch', offlineTransport);
+    const offlineApi = createApi({ onUnauthenticated });
+    await expect(
+      confirmSessionCookiePersisted(() => offlineApi.session(), {
+        protocol: 'https:',
+        hostname: 'panoptes.example.com',
+      })
+    ).rejects.toBeInstanceOf(ApiError);
+  });
+
+  it('renders pre-login remote HTTP warning and distinct http/proxy cookie-blocked alerts', () => {
+    // Loopback HTTP shows no remote-HTTP warning.
+    vi.stubGlobal('window', { location: { protocol: 'http:', hostname: '127.0.0.1' } });
+    const loopbackHtml = renderToStaticMarkup(
+      createElement(SigninScreen, {
+        reason: null,
+        analytics,
+        oidcStatus: { enabled: false, label: 'SSO' },
+      })
+    );
+    expect(loopbackHtml).not.toContain('signin-warning');
+
+    // Remote plain HTTP shows calm pre-login warning BEFORE burning a one-time link.
+    vi.stubGlobal('window', { location: { protocol: 'http:', hostname: '198.51.100.10' } });
+    const preLoginHttpHtml = renderToStaticMarkup(
+      createElement(SigninScreen, {
+        reason: null,
+        analytics,
+        oidcStatus: { enabled: false, label: 'SSO' },
+      })
+    );
+    const escapeHtml = (text: string) => text.replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+    expect(preLoginHttpHtml).toContain('signin-warning');
+    expect(preLoginHttpHtml).toContain(escapeHtml(REMOTE_HTTP_WARNING_SENTENCE));
+    expect(preLoginHttpHtml).not.toContain('role="alert"');
+
+    // http_cookie_blocked renders crisp remote-HTTP alert without duplicate pre-login banner or expired text.
+    const httpBlockedHtml = renderToStaticMarkup(
+      createElement(SigninScreen, {
+        reason: 'http_cookie_blocked',
+        analytics,
+        oidcStatus: { enabled: false, label: 'SSO' },
+      })
+    );
+    expect(httpBlockedHtml).toContain('role="alert"');
+    expect(httpBlockedHtml).toContain(escapeHtml(HTTP_COOKIE_BLOCKED_SENTENCE));
+    expect(httpBlockedHtml).not.toContain('signin-warning');
+    expect(httpBlockedHtml).not.toContain('Your session has ended');
+
+    // proxy_cookie_blocked on HTTPS renders reverse-proxy Cookie/Set-Cookie guidance instead of expired text.
+    vi.stubGlobal('window', { location: { protocol: 'https:', hostname: 'panoptes.example.com' } });
+    const proxyBlockedHtml = renderToStaticMarkup(
+      createElement(SigninScreen, {
+        reason: 'proxy_cookie_blocked',
+        analytics,
+        oidcStatus: { enabled: false, label: 'SSO' },
+      })
+    );
+    expect(proxyBlockedHtml).toContain('role="alert"');
+    expect(proxyBlockedHtml).toContain(escapeHtml(PROXY_COOKIE_BLOCKED_SENTENCE));
+    expect(proxyBlockedHtml).not.toContain('signin-warning');
+    expect(proxyBlockedHtml).not.toContain('Your session has ended');
   });
 });

@@ -25,7 +25,8 @@ import {
   X,
 } from '@phosphor-icons/react';
 import { flushSync } from 'react-dom';
-import { createApi, errorCodeOf, type Account } from './api.js';
+import { confirmSessionCookiePersisted, createApi, errorCodeOf, type Account } from './api.js';
+import { SessionCookieBlockedError } from './errors.js';
 import { fetchAuthMethods } from './auth-api.js';
 import { localMetrics } from './analytics.js';
 import { createUsage, UsageScreen, UsageSharing, type Usage } from './usage.js';
@@ -61,6 +62,7 @@ import {
   AccessHold,
   EntryBrand,
   SigninScreen,
+  type SignedOutReason,
 } from './screens/signin.js';
 const RundownScreen = lazy(async () => ({
   default: (await import('./screens/rundown.js')).RundownScreen,
@@ -869,11 +871,11 @@ export function App({
 }) {
   const pathname = usePathname();
   const [session, setSession] = useState<Account | null | 'checking' | AccessProblem>('checking');
-  const [reason, setReason] = useState<'expired' | 'failed' | null>(null);
+  const [reason, setReason] = useState<SignedOutReason>(null);
   const [analytics] = useState(localMetrics);
   const [usage] = useState(createUsage);
   const [retry, setRetry] = useState(0);
-  const pending = useRef<Promise<Account> | null>(null);
+  const pending = useRef<{ promise: Promise<Account>; fromExchange: boolean } | null>(null);
   const initialToken = useRef(cloudflareAccess ? null : token);
   const invalidate = useCallback(
     (problem: AccessProblem) => {
@@ -912,26 +914,44 @@ export function App({
   useEffect(() => {
     let here = true;
     const value = initialToken.current;
-    const request =
+    const entry =
       pending.current ??
       (value
-        ? api.exchange(value)
-        : (cloudflareAccess ? openShared(api) : api.session()).then((s) => s.account));
-    pending.current = request;
-    request.then(
+        ? {
+            fromExchange: true,
+            promise: api.exchange(value).then(async () => {
+              // Token is consumed once exchange succeeds; retries should probe the session, not replay it.
+              initialToken.current = null;
+              return confirmSessionCookiePersisted(() => api.session());
+            }),
+          }
+        : {
+            fromExchange: false,
+            promise: (cloudflareAccess ? openShared(api) : api.session()).then((s) => s.account),
+          });
+    pending.current = entry;
+    entry.promise.then(
       (account) => {
-        if (here && pending.current === request) {
+        if (here && pending.current === entry) {
           initialToken.current = null;
           pending.current = null;
           setSession(account);
-          if (value) accountChanged();
+          if (entry.fromExchange) accountChanged();
           if (window.location.pathname === '/signin') navigate('/', { replace: true });
         }
       },
       (err) => {
-        if (!here || pending.current !== request) return;
+        if (!here || pending.current !== entry) return;
         if (cloudflareAccess) {
           invalidate(accessProblem(err));
+          return;
+        }
+        if (err instanceof SessionCookieBlockedError) {
+          initialToken.current = null;
+          pending.current = null;
+          setSession(null);
+          setReason(err.reason);
+          navigate('/signin', { replace: true });
           return;
         }
         if (errorCodeOf(err) === 'internal') {
@@ -941,7 +961,7 @@ export function App({
         initialToken.current = null;
         pending.current = null;
         setSession(null);
-        setReason(value ? 'failed' : null);
+        setReason(entry.fromExchange ? 'failed' : null);
         navigate('/signin', { replace: true });
       }
     );
@@ -994,6 +1014,10 @@ export function App({
       <SigninScreen
         reason={reason}
         analytics={analytics}
+        verifySession={() => confirmSessionCookiePersisted(() => api.session())}
+        onSessionBlocked={(blockedReason) => {
+          setReason(blockedReason);
+        }}
         onSignedIn={(signedInAccount) => {
           accountChanged();
           setReason(null);

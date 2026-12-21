@@ -35,8 +35,8 @@ services:
     image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
     user: postgres
     restart: unless-stopped
-    ports:
-      - '127.0.0.1:${PANOPTES_DB_PORT:-55432}:5432'
+    # PostgreSQL stays internal to the Compose network by default (db:5432).
+    # Layer compose.db-loopback.yaml when host tools or tests need 127.0.0.1:${PANOPTES_DB_PORT:-55432}.
     environment:
       POSTGRES_USER: postgres
       POSTGRES_DB: ${PANOPTES_DB_NAME:-panoptes}

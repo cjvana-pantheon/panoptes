@@ -39,6 +39,7 @@ export const ROLLBACK_STATE_FILENAME = 'rollback-state.json';
 export const PROTECTED_HOST_FILES = new Set([
   'compose.local.yaml',
   'compose.access.yaml',
+  'compose.db-loopback.yaml',
   'compose.models.yaml',
   'compose.scanner.yaml',
   '.env',

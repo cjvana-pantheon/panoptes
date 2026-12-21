@@ -799,7 +799,8 @@ export async function checkEnvFile(options, deps = {}) {
           title: 'Public URL & HTTPS Posture',
           status: 'pass',
           summary: `PANOPTES_PUBLIC_URL uses HTTPS (${sanitizeUrlForDisplay(rawPublicUrl)})`,
-          detail: 'Secure session cookies and OIDC/gateway callbacks are properly protected.',
+          detail:
+            'Secure session cookies and OIDC/gateway callbacks are properly protected. Ensure your TLS reverse proxy forwards Cookie and Set-Cookie headers unchanged for this exact host and path.',
           meta: { protocol: 'https:', origin: sanitizeUrlForDisplay(rawPublicUrl) },
         })
       );
@@ -835,13 +836,14 @@ export async function checkEnvFile(options, deps = {}) {
         makeCheck({
           id: 'env.public_url',
           title: 'Public URL & HTTPS Posture',
-          status: 'warn',
-          summary: `Non-loopback PANOPTES_PUBLIC_URL uses plaintext HTTP (${sanitizeUrlForDisplay(rawPublicUrl)})`,
+          status: 'fail',
+          summary: `Non-loopback PANOPTES_PUBLIC_URL uses plain HTTP (${sanitizeUrlForDisplay(rawPublicUrl)})`,
           detail:
-            'Serving non-loopback sessions over HTTP exposes cookies and breaks OIDC/WebAuthn passkeys.',
+            'Browsers drop Secure session cookies over remote plain HTTP, so sign-in links, passwords, OIDC, and WebAuthn passkeys will not stay signed in.',
           remediation: [
-            'Terminate TLS in front of Panoptes (Caddy, Nginx, Traefik, Tailscale Serve, or Cloudflare Tunnel).',
-            'Update PANOPTES_PUBLIC_URL to https://<your-domain> in .env.',
+            'Terminate TLS in front of Panoptes (Caddy, Nginx, Traefik, Tailscale Serve, or Cloudflare Tunnel) and set PANOPTES_PUBLIC_URL=https://<your-domain> in .env.',
+            'Verify your reverse proxy forwards Cookie and Set-Cookie headers unchanged for the exact PANOPTES_PUBLIC_URL host and path.',
+            'For temporary local-only access without TLS, use SSH loopback forwarding and open http://127.0.0.1:<port> with PANOPTES_PUBLIC_URL=http://127.0.0.1:<port>.',
           ],
           meta: { protocol: 'http:', loopback: false },
         })
