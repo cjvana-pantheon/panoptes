@@ -129,3 +129,7 @@ Priority tiers map deterministically from the clamped score:
 | `retired`            | `not_affected`                 | `code_not_reachable`                                   | Decommissioned asset closure; never reported as a `resolved` code fix.             |
 
 Both exporters sanitize all free-text fields before serialization (`sanitizeExportText`), redacting PEM private keys, prefixed API/cloud tokens, JWTs, HTTP `Authorization`/`Cookie` headers, URL credentials, query-string secrets, and inline credential assignments. Raw finding `evidence` blobs are never copied blindly into exported properties.
+
+## Publish a static public Trust Center
+
+To share an allowlisted, zero-tracking security posture page (`trust-center.html` and `trust-summary.json`) with external customers without exposing raw findings, internal hosts, or private repositories, follow [Static Customer Security and Trust Center](trust-center.md).
