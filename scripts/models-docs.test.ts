@@ -71,7 +71,7 @@ it('keeps workstation runner and installation model credentials separate', () =>
     [
       'docs/configuration.md',
       'keep their credentials on the operator',
-      'Panoptes supports all 5 providers (**OpenRouter**, **Anthropic**, **OpenAI**, **Google Gemini**, and **local Ollama**).',
+      'Panoptes supports all 6 providers (**OpenRouter**, **Anthropic**, **OpenAI**, **Google Gemini**, **local Ollama**, and **local llama.cpp**).',
     ],
   ] as const) {
     const text = read(path);

@@ -1,9 +1,9 @@
 // Models & budget settings (models.settings_get/settings_set, models.status_get,
 // models.provider_select, models.key_set/key_clear, models.usage_summary/usage_list,
 // investigator.status).
-// Supports all 5 LLM providers (OpenRouter, Anthropic, OpenAI, Google Gemini, Ollama local),
-// AES-256-GCM encrypted key vault (.ph-no-capture), custom Ollama endpoint, ZDR toggle,
-// $100/month hard cap, per-profile Auto vs Pinned routing, hold releases, and spend ledger.
+// Supports all 6 LLM providers (OpenRouter, Anthropic, OpenAI, Google Gemini, Ollama local,
+// llama.cpp local), AES-256-GCM encrypted key vault (.ph-no-capture), custom local endpoints, ZDR
+// toggle, $100/month hard cap, per-profile Auto vs Pinned routing, hold releases, and spend ledger.
 import {
   ArrowClockwise,
   Check,
@@ -54,6 +54,7 @@ import {
   modelsProviderSelectResultSchema,
   modelsProviderTestResultSchema,
   modelsProvidersListSchema,
+  validateLlamaCppEndpoint,
   validateOllamaEndpoint,
 } from './parity-v2-api.js';
 import { refreshSpendMeter } from './spend-meter.js';
@@ -407,7 +408,9 @@ export function ModelsScreen(): ReactNode {
     const entry = loaded.status.providers?.[targetProvider];
     const endpoint = row?.endpoint_url?.text ?? entry?.endpoint_url ?? null;
     if (endpoint) setDraftEndpoint(endpoint);
-    else if (targetProvider === 'ollama') setDraftEndpoint('http://127.0.0.1:11434');
+    else if (LLM_PROVIDER_META[targetProvider].defaultEndpoint) {
+      setDraftEndpoint(LLM_PROVIDER_META[targetProvider].defaultEndpoint);
+    }
     setDraftZdr(row?.zdr_enforced ?? entry?.zdr_enforced ?? true);
   }, [bundle.data, selectedProvider]);
 
@@ -495,7 +498,9 @@ export function ModelsScreen(): ReactNode {
     const entry = status?.providers?.[next];
     const endpoint = row?.endpoint_url?.text ?? entry?.endpoint_url ?? null;
     if (endpoint) setDraftEndpoint(endpoint);
-    else if (next === 'ollama') setDraftEndpoint('http://127.0.0.1:11434');
+    else if (LLM_PROVIDER_META[next].defaultEndpoint) {
+      setDraftEndpoint(LLM_PROVIDER_META[next].defaultEndpoint);
+    }
     setDraftZdr(row?.zdr_enforced ?? entry?.zdr_enforced ?? true);
   }
 
@@ -548,7 +553,10 @@ export function ModelsScreen(): ReactNode {
     }
     let endpointUrl: string | undefined;
     if (providerMeta.supportsCustomEndpoint) {
-      const endpointResult = validateOllamaEndpoint(draftEndpoint);
+      const endpointResult =
+        selectedProvider === 'llamacpp'
+          ? validateLlamaCppEndpoint(draftEndpoint)
+          : validateOllamaEndpoint(draftEndpoint);
       if (!endpointResult.ok) {
         setKeyValidationError(endpointResult.error);
         return;
@@ -569,7 +577,7 @@ export function ModelsScreen(): ReactNode {
               PARITY_V2_CAPABILITIES.modelsProviderKeySet,
               {
                 provider: selectedProvider,
-                ...(selectedProvider === 'ollama' && draftKey.trim().length === 0
+                ...(!providerMeta.requiresKey && draftKey.trim().length === 0
                   ? {}
                   : { api_key: keyResult.key }),
                 zdr_enforced: draftZdr,
@@ -785,7 +793,7 @@ export function ModelsScreen(): ReactNode {
               <StatusPill tone={selectedProviderTone === 'stop' ? 'stop' : 'go'} dot>
                 Mounted secret file
               </StatusPill>
-            ) : selectedProvider === 'ollama' ? (
+            ) : selectedProvider === 'ollama' || selectedProvider === 'llamacpp' ? (
               <StatusPill tone={selectedProviderTone} dot>
                 Local endpoint ready
               </StatusPill>
@@ -838,7 +846,11 @@ export function ModelsScreen(): ReactNode {
                     )}
                   </div>
                   <span className="v2-card-meta">
-                    {id === 'ollama' ? '$0.00 local' : configured ? 'Key present' : 'Awaiting key'}
+                    {id === 'ollama' || id === 'llamacpp'
+                      ? '$0.00 local'
+                      : configured
+                        ? 'Key present'
+                        : 'Awaiting key'}
                   </span>
                 </button>
               );
@@ -945,9 +957,12 @@ export function ModelsScreen(): ReactNode {
               {providerMeta.supportsCustomEndpoint ? (
                 <div className="parity-field-wide">
                   <Field
-                    label="Ollama endpoint URL"
+                    label={providerMeta.endpointLabel ?? 'Local endpoint URL'}
                     htmlFor={endpointInputId}
-                    hint="Default http://127.0.0.1:11434 (loopback or private LAN only; HTTPS required elsewhere)."
+                    hint={
+                      providerMeta.endpointHint ??
+                      'Loopback or private LAN only; HTTPS required elsewhere.'
+                    }
                   >
                     <input
                       id={endpointInputId}
@@ -955,7 +970,7 @@ export function ModelsScreen(): ReactNode {
                       type="url"
                       autoComplete="off"
                       spellCheck={false}
-                      placeholder="http://127.0.0.1:11434"
+                      placeholder={providerMeta.defaultEndpoint ?? 'http://127.0.0.1:8080'}
                       disabled={!status.ui_key_available || keyAction.busy}
                       value={draftEndpoint}
                       onChange={(e) => {

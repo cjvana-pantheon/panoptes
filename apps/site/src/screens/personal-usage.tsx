@@ -13,7 +13,7 @@ import { pendingComputer, forgetComputer } from '../connection.js';
 import { clientOrigin, privateConnectionUnavailable } from '../client-origin.js';
 
 export type PersonalDraftProviderId =
-  'openrouter' | 'anthropic' | 'openai' | 'gemini' | 'ollama' | 'codex';
+  'openrouter' | 'anthropic' | 'openai' | 'gemini' | 'ollama' | 'llamacpp' | 'codex';
 
 export interface PersonalDraftProviderOption {
   readonly id: PersonalDraftProviderId;
@@ -53,6 +53,13 @@ export const PERSONAL_DRAFT_PROVIDERS: readonly PersonalDraftProviderOption[] = 
     modelPlaceholder: 'ollama/llama3.2',
     setupHint:
       'Connects to local Ollama at http://127.0.0.1:11434 (or --ollama-url) with no API key required.',
+  },
+  {
+    id: 'llamacpp',
+    label: 'llama.cpp (local)',
+    modelPlaceholder: 'llamacpp/default',
+    setupHint:
+      'Connects to local llama-server at http://127.0.0.1:8080 (or --llamacpp-url) with optional LLAMACPP_API_KEY.',
   },
   {
     id: 'codex',
@@ -512,8 +519,8 @@ export function PersonalUsage(): ReactNode {
       <div className="usage-server-banner">
         <p>
           <strong>Server-side team drafting</strong> Configure OpenRouter, Anthropic, OpenAI, Google
-          Gemini, or local Ollama on the server with hard spend caps. No ChatGPT Codex account is
-          required.
+          Gemini, local Ollama, or local llama.cpp on the server with hard spend caps. No ChatGPT
+          Codex account is required.
         </p>
         <Link to="/models" className="usage-server-link">
           Model providers <ArrowRight size={15} aria-hidden="true" />
@@ -851,8 +858,8 @@ function UsageForm({
       {!valid ? <p role="alert">Use a whole number within each range.</p> : null}
       <p className="max-w-3xl text-muted">
         For ChatGPT Codex connections, Panoptes checks your allowance before each draft and waits if
-        the remaining percentage is unknown or at your reserve or below. API and local Ollama
-        runners enforce your 24-hour attempt cap.
+        the remaining percentage is unknown or at your reserve or below. API, local Ollama, and
+        local llama.cpp runners enforce your 24-hour attempt cap.
       </p>
       {value.linked ? (
         <p id="draft-queue-scope" className="max-w-3xl">

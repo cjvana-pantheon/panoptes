@@ -146,6 +146,8 @@ describe('Command palette fuzzy and substring route filtering', () => {
       'openai',
       'gemini',
       'ollama',
+      'llamacpp',
+      'llama-server',
       'drafts',
       'provider',
     ]) {

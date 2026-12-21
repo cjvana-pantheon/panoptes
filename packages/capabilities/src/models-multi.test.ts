@@ -4,7 +4,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MODEL_PROVIDERS } from '@panoptes/core';
 import { withRuntimeTestDb } from '@panoptes/db';
-import { MODEL_KEY_ENCRYPTION_KEY_ENV, anthropicProvider, ollamaProvider } from '@panoptes/models';
+import {
+  MODEL_KEY_ENCRYPTION_KEY_ENV,
+  anthropicProvider,
+  llamaCppProvider,
+  ollamaProvider,
+} from '@panoptes/models';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { type Actor, exposedOverMcp } from './define.js';
@@ -160,6 +165,46 @@ describe('multi-LLM key vault, provider selection, readiness test, and ledger ex
       )) as { key_masked: string; endpoint_url: { untrusted: true; text: string } };
       expect(savedOllama.key_masked).toBe('local-no-auth');
       expect(savedOllama.endpoint_url).toEqual({ untrusted: true, text: 'http://127.0.0.1:11434' });
+
+      // llama.cpp rejects cloud metadata SSRF URLs and accepts loopback endpoint with zero API key.
+      await expectCode(
+        invokeWith(
+          modelsMultiCapabilities,
+          { ...ctxFor(db, admin), env },
+          'models.provider_key_set',
+          {
+            provider: 'llamacpp',
+            endpoint_url: 'http://169.254.169.254/latest/meta-data',
+          }
+        ),
+        'invalid_input'
+      );
+      const savedLlamaCpp = (await invokeWith(
+        modelsMultiCapabilities,
+        { ...ctxFor(db, admin), env },
+        'models.provider_key_set',
+        {
+          provider: 'llamacpp',
+          endpoint_url: 'http://127.0.0.1:8080/v1',
+          default_model: 'llamacpp/default',
+        }
+      )) as { key_masked: string; endpoint_url: { untrusted: true; text: string } };
+      expect(savedLlamaCpp.key_masked).toBe('local-no-auth');
+      expect(savedLlamaCpp.endpoint_url).toEqual({
+        untrusted: true,
+        text: 'http://127.0.0.1:8080',
+      });
+      const testedLlamaCpp = (await invokeWith(
+        modelsMultiCapabilities,
+        { ...ctxFor(db, admin), env },
+        'models.provider_test',
+        { provider: 'llamacpp' }
+      )) as { ready: boolean; check: string; key_source: string };
+      expect(testedLlamaCpp).toMatchObject({
+        ready: true,
+        check: 'ok',
+        key_source: 'ui_encrypted',
+      });
 
       // Decrypt verification via helper.
       expect(await resolveModelProviderSecret(db, 'anthropic', { env })).toBe(FAKE_ANTHROPIC_KEY);
@@ -318,6 +363,35 @@ describe('multi-LLM key vault, provider selection, readiness test, and ledger ex
       });
       expect(r2.outcome.ok).toBe(true);
 
+      // 2b. llama.cpp call recorded with provider = 'llamacpp' and cost_micros = 0.
+      const llamacpp = llamaCppProvider({
+        env: {},
+        defaultModel: 'llamacpp/default',
+        fetch: () =>
+          Promise.resolve(
+            Response.json({
+              id: 'llamacpp-ledger-1',
+              model: '/models/qwen2.5-coder-7b.gguf',
+              choices: [{ finish_reason: 'stop', message: { content: '{"ok":true}' } }],
+              usage: { prompt_tokens: 95, completion_tokens: 18 },
+            })
+          ),
+      });
+      const r2b = await runMultiModelCallTracked({
+        db,
+        provider: llamacpp,
+        request: {
+          profile: 'investigation',
+          purpose: 'case:multi-2b',
+          messages: [{ role: 'user', content: ['Check case via llama-server'] }],
+          output: { name: 'check', schema: outputSchema },
+          maxOutputTokens: 200,
+        },
+        actor: SYSTEM,
+        now: () => NOW,
+      });
+      expect(r2b.outcome.ok).toBe(true);
+
       const rows = await db<
         {
           provider: string;
@@ -334,6 +408,13 @@ describe('multi-LLM key vault, provider selection, readiness test, and ledger ex
           cost_micros: 3000,
           tokens_in: 500,
           tokens_out: 100,
+        },
+        {
+          provider: 'llamacpp',
+          state: 'settled',
+          cost_micros: 0,
+          tokens_in: 95,
+          tokens_out: 18,
         },
         { provider: 'ollama', state: 'settled', cost_micros: 0, tokens_in: 120, tokens_out: 25 },
       ]);

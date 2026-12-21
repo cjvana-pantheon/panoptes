@@ -1723,6 +1723,87 @@ describe('interactive TTY flows: masked secrets, AI providers, and Cloud/SCM/Net
       );
     }
   });
+
+  it('configures local llama.cpp (llama-server) keyless and with optional --ai-key-file without leaking secrets', async () => {
+    expect(validateProviderKey('llamacpp', 'local-no-auth')).toBe(true);
+    expect(validateProviderKey('llamacpp', 'llama-server-token-12345')).toBe(true);
+    expect(validateProviderKey('llamacpp', 'short')).toBe(false);
+
+    // 1. Keyless local llama.cpp in Docker mode.
+    const keylessDir = makeTempDir('panoptes-llamacpp-keyless-');
+    stageComposeFiles(keylessDir);
+    const keylessOut = captureOutput();
+    const keylessRes = await runWizard(
+      parseWizardArgs([
+        '--non-interactive',
+        '--yes',
+        '--dry-run',
+        '--dir',
+        keylessDir,
+        '--mode',
+        'docker',
+        '--ai-provider',
+        'llamacpp',
+        '--llamacpp-url',
+        'http://127.0.0.1:8080',
+      ]),
+      {
+        output: keylessOut.stream,
+        env: { NO_COLOR: '1' },
+        platform: 'linux',
+        exec: dockerComposeConfigExec(keylessDir),
+      }
+    );
+    expect(keylessRes.exitCode).toBe(0);
+    expect(keylessRes.aiProvider).toBe('llamacpp');
+    expect(keylessRes.doctor?.composeConfig).toBe('pass');
+    const keylessOverlay = readFileSync(join(keylessDir, 'compose.local.yaml'), 'utf8');
+    expect(keylessOverlay).toContain('PANOPTES_LLAMACPP_BASE_URL: "http://127.0.0.1:8080"');
+    expect(keylessOverlay).not.toContain('PANOPTES_LLAMACPP_KEY_FILE');
+    expect(existsSync(join(keylessDir, 'secrets', 'llamacpp.key'))).toBe(false);
+
+    // 2. Optional llama-server --api-key token file in bare-metal mode.
+    const keyedDir = makeTempDir('panoptes-llamacpp-keyed-');
+    const srcKeyDir = makeTempDir('panoptes-llamacpp-src-');
+    const syntheticLlamaKey = 'llama-server-synthetic-secret-987654321';
+    const srcKeyPath = join(srcKeyDir, 'llamacpp.key');
+    writeFileSync(srcKeyPath, syntheticLlamaKey + '\n', { mode: 0o600 });
+
+    const keyedOut = captureOutput();
+    const keyedRes = await runWizard(
+      parseWizardArgs([
+        '--non-interactive',
+        '--yes',
+        '--dry-run',
+        '--dir',
+        keyedDir,
+        '--mode',
+        'bare-metal',
+        '--ai-provider',
+        'llamacpp',
+        '--llamacpp-url',
+        'http://127.0.0.1:8090',
+        '--ai-key-file',
+        srcKeyPath,
+      ]),
+      {
+        output: keyedOut.stream,
+        env: { NO_COLOR: '1' },
+        platform: 'linux',
+      }
+    );
+    expect(keyedRes.exitCode).toBe(0);
+    expect(keyedRes.aiProvider).toBe('llamacpp');
+    const bmEnvText = readFileSync(join(keyedDir, '.env'), 'utf8');
+    expect(bmEnvText).not.toContain(syntheticLlamaKey);
+    expect(keyedOut.text()).not.toContain(syntheticLlamaKey);
+    const bmEnv = parseEnv(bmEnvText);
+    expect(bmEnv.PANOPTES_LLAMACPP_BASE_URL).toBe('http://127.0.0.1:8090');
+    expect(bmEnv.PANOPTES_LLAMACPP_KEY_FILE).toBe(join(keyedDir, 'secrets', 'llamacpp.key'));
+    const savedKey = readFileWithMode(join(keyedDir, 'secrets', 'llamacpp.key'));
+    expect(savedKey.content.trim()).toBe(syntheticLlamaKey);
+    if (POSIX) expect(savedKey.mode).toBe(0o400);
+  });
 });
 
 describe('auto-update, daily backup units (Linux systemd + macOS launchd), and retention pruning', () => {

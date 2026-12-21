@@ -374,6 +374,8 @@ describe('scanner settings', () => {
       PANOPTES_GEMINI_KEY_FILE: '/run/secrets/gemini_key',
       PANOPTES_OLLAMA_BASE_URL: 'http://127.0.0.1:11434',
       PANOPTES_OLLAMA_ALLOW_LAN: 'true',
+      PANOPTES_LLAMACPP_BASE_URL: 'http://127.0.0.1:8080',
+      PANOPTES_LLAMACPP_ALLOW_PRIVATE_NETWORK: 'true',
     });
     expect(configured.intentDrift).toEqual({
       enabled: true,
@@ -387,6 +389,8 @@ describe('scanner settings', () => {
       PANOPTES_GEMINI_KEY_FILE: '/run/secrets/gemini_key',
       PANOPTES_OLLAMA_BASE_URL: 'http://127.0.0.1:11434',
       PANOPTES_OLLAMA_ALLOW_LAN: 'true',
+      PANOPTES_LLAMACPP_BASE_URL: 'http://127.0.0.1:8080',
+      PANOPTES_LLAMACPP_ALLOW_PRIVATE_NETWORK: 'true',
     });
 
     const disabled = readSettings({

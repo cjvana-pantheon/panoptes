@@ -1074,6 +1074,9 @@ export interface LlmProviderMeta {
   envFile: string;
   requiresKey: boolean;
   supportsCustomEndpoint: boolean;
+  defaultEndpoint?: string;
+  endpointLabel?: string;
+  endpointHint?: string;
 }
 
 export const LLM_PROVIDER_META: Record<ModelProviderName, LlmProviderMeta> = {
@@ -1137,15 +1140,38 @@ export const LLM_PROVIDER_META: Record<ModelProviderName, LlmProviderMeta> = {
     envFile: 'PANOPTES_OLLAMA_BASE_URL',
     requiresKey: false,
     supportsCustomEndpoint: true,
+    defaultEndpoint: 'http://127.0.0.1:11434',
+    endpointLabel: 'Ollama endpoint URL',
+    endpointHint:
+      'Default http://127.0.0.1:11434 (loopback or private LAN only; HTTPS required elsewhere).',
+  },
+  llamacpp: {
+    id: 'llamacpp',
+    name: 'llama.cpp (local)',
+    keyLabel: 'llama.cpp API key (optional)',
+    keyPlaceholder: 'Optional llama-server --api-key token',
+    keyPattern: /^[!-~]{8,256}$/,
+    keyHint:
+      'Optional bearer token for llama-server --api-key (8 to 256 printable ASCII characters, no spaces).',
+    zdrNote:
+      'Runs locally via llama-server with json_schema structured output, $0.00 spend, and zero cloud egress.',
+    envFile: 'PANOPTES_LLAMACPP_BASE_URL',
+    requiresKey: false,
+    supportsCustomEndpoint: true,
+    defaultEndpoint: 'http://127.0.0.1:8080',
+    endpointLabel: 'llama.cpp endpoint URL',
+    endpointHint:
+      'Default http://127.0.0.1:8080 (loopback or private LAN only; HTTPS required elsewhere).',
   },
 };
 
-/** Validates a custom Ollama endpoint URL before submitting to the server. */
-export function validateOllamaEndpoint(
-  raw: string
+function validateLocalModelEndpoint(
+  raw: string,
+  defaultUrl: string,
+  providerLabel: string
 ): { ok: true; url: string } | { ok: false; error: string } {
   const trimmed = raw.trim();
-  if (!trimmed) return { ok: true, url: 'http://127.0.0.1:11434' };
+  if (!trimmed) return { ok: true, url: defaultUrl };
   if (trimmed.length > 500 || trimmed.includes('\0') || trimmed.includes('#')) {
     return {
       ok: false,
@@ -1156,7 +1182,7 @@ export function validateOllamaEndpoint(
   try {
     parsed = new URL(trimmed);
   } catch {
-    return { ok: false, error: 'Enter a valid URL such as http://127.0.0.1:11434.' };
+    return { ok: false, error: `Enter a valid URL such as ${defaultUrl}.` };
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     return { ok: false, error: 'Use http:// for local loopback or https:// for remote endpoints.' };
@@ -1167,13 +1193,13 @@ export function validateOllamaEndpoint(
   if (parsed.search !== '' || parsed.hash !== '') {
     return {
       ok: false,
-      error: 'Do not include query strings or fragments in the Ollama endpoint.',
+      error: `Do not include query strings or fragments in the ${providerLabel} endpoint.`,
     };
   }
   if (!['/', '/v1', '/v1/'].includes(parsed.pathname)) {
     return {
       ok: false,
-      error: 'Use the Ollama root URL or /v1 path only (for example http://127.0.0.1:11434).',
+      error: `Use the ${providerLabel} root URL or /v1 path only (for example ${defaultUrl}).`,
     };
   }
   const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
@@ -1182,6 +1208,7 @@ export function validateOllamaEndpoint(
     /^0\./.test(host) ||
     /^169\.254\./.test(host) ||
     /^fe80:/i.test(host) ||
+    /^fd00:ec2:/i.test(host) ||
     /^::ffff:169\.254\./i.test(host)
   ) {
     return {
@@ -1202,6 +1229,20 @@ export function validateOllamaEndpoint(
     };
   }
   return { ok: true, url: parsed.origin };
+}
+
+/** Validates a custom Ollama endpoint URL before submitting to the server. */
+export function validateOllamaEndpoint(
+  raw: string
+): { ok: true; url: string } | { ok: false; error: string } {
+  return validateLocalModelEndpoint(raw, 'http://127.0.0.1:11434', 'Ollama');
+}
+
+/** Validates a custom llama.cpp (`llama-server`) endpoint URL before submitting to the server. */
+export function validateLlamaCppEndpoint(
+  raw: string
+): { ok: true; url: string } | { ok: false; error: string } {
+  return validateLocalModelEndpoint(raw, 'http://127.0.0.1:8080', 'llama.cpp');
 }
 
 /** Computes a lowercase hex SHA-256 digest via SubtleCrypto (with safe deterministic fallback). */

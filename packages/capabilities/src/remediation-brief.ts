@@ -173,6 +173,7 @@ const SECRET_FIELD_WORDS = [
   'anonkey',
   'providerkey',
   'openrouterkey',
+  'llamacppkey',
   'authorization',
   'authheader',
   'cookie',
@@ -198,7 +199,7 @@ const SECRET_FIELD_WORDS = [
 ] as const;
 
 const SECRET_KEY_NAME_PATTERN =
-  /(?:^|[_.-])(password|passwd|pwd|passphrase|secret|secret_?key|api_?key|access_?key|signing_?key|auth_?key|auth_?header|client_?key|admin_?key|webhook_?key|hmac_?key|session_?key|cookie_?key|csrf_?key|deploy_?key|ssh_?key|tls_?key|ssl_?key|storage_?key|stripe_?key|supabase_?key|openrouter_?key|openai_?key|anthropic_?key|access_?token|refresh_?token|auth_?token|bearer_?token|session_?token|private_?key|client_?secret|signing_?secret|webhook_?secret|jwt_?secret|service_?role_?key|db_?pass(?:word)?|encryption_?key|master_?key|anon_?key|database_?url|redis_?url|postgres(?:ql)?_?url|mongo(?:db)?_?uri|mysql_?url|dsn|connection_?string|conn_?str|credentials?|token)(?:[_.-][a-z0-9]+){0,3}$/;
+  /(?:^|[_.-])(password|passwd|pwd|passphrase|secret|secret_?key|api_?key|access_?key|signing_?key|auth_?key|auth_?header|client_?key|admin_?key|webhook_?key|hmac_?key|session_?key|cookie_?key|csrf_?key|deploy_?key|ssh_?key|tls_?key|ssl_?key|storage_?key|stripe_?key|supabase_?key|openrouter_?key|openai_?key|anthropic_?key|gemini_?key|ollama_?key|llamacpp_?key|access_?token|refresh_?token|auth_?token|bearer_?token|session_?token|private_?key|client_?secret|signing_?secret|webhook_?secret|jwt_?secret|service_?role_?key|db_?pass(?:word)?|encryption_?key|master_?key|anon_?key|database_?url|redis_?url|postgres(?:ql)?_?url|mongo(?:db)?_?uri|mysql_?url|dsn|connection_?string|conn_?str|credentials?|token)(?:[_.-][a-z0-9]+){0,3}$/;
 
 const NON_SECRET_FIELD_SUFFIXES = [
   'count',

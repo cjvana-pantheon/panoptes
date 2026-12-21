@@ -3,9 +3,18 @@
 #
 # PANOPTES_OPENROUTER_KEY_FILE is the absolute path of the OpenRouter key file on this host. It is
 # mounted read-only into the worker alone, and the worker is told its path inside the container.
-# Direct provider file paths (Anthropic, OpenAI, Gemini, Ollama) are forwarded when mounted via a
-# host overlay such as compose.local.yaml. Keys never become environment values, and the API service
-# never receives provider key files.
+# Direct provider file paths (Anthropic, OpenAI, Gemini, Ollama, llama.cpp) are forwarded when
+# mounted via a host overlay such as compose.local.yaml. Keys never become environment values, and
+# the API service never receives provider key files.
+#
+# Optional local llama.cpp (llama-server) guidance:
+#   1. Run llama-server on the host or private network, for example:
+#        llama-server -m /models/qwen2.5-coder-7b-instruct-q4_k_m.gguf --host 127.0.0.1 --port 8080
+#      Add `--api-key <token>` and mount a mode-0400 key file via PANOPTES_LLAMACPP_KEY_FILE when
+#      exposing llama-server across a private LAN or HTTPS proxy.
+#   2. Set PANOPTES_LLAMACPP_BASE_URL (default http://127.0.0.1:8080) and, only if reaching a
+#      private RFC1918/LAN or public HTTPS host, opt in with PANOPTES_LLAMACPP_ALLOW_PRIVATE_NETWORK=true
+#      or PANOPTES_LLAMACPP_ALLOW_REMOTE_HTTPS=true.
 #
 # To manage encrypted provider keys from Settings -> Models & budget instead (or alongside mounted
 # secret files), mount a 32-byte host encryption key file into api, worker and optional scanner and
@@ -19,6 +28,10 @@ services:
       PANOPTES_GEMINI_KEY_FILE: ${PANOPTES_GEMINI_KEY_FILE:-}
       PANOPTES_OLLAMA_BASE_URL: ${PANOPTES_OLLAMA_BASE_URL:-}
       PANOPTES_OLLAMA_KEY_FILE: ${PANOPTES_OLLAMA_KEY_FILE:-}
+      PANOPTES_LLAMACPP_BASE_URL: ${PANOPTES_LLAMACPP_BASE_URL:-}
+      PANOPTES_LLAMACPP_KEY_FILE: ${PANOPTES_LLAMACPP_KEY_FILE:-}
+      PANOPTES_LLAMACPP_ALLOW_PRIVATE_NETWORK: ${PANOPTES_LLAMACPP_ALLOW_PRIVATE_NETWORK:-}
+      PANOPTES_LLAMACPP_ALLOW_REMOTE_HTTPS: ${PANOPTES_LLAMACPP_ALLOW_REMOTE_HTTPS:-}
     secrets:
       - source: openrouter_key
         target: /run/secrets/openrouter_key

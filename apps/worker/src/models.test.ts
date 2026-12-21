@@ -425,4 +425,40 @@ it('routes modelsCycleWith and investigatorCycleWith through active Anthropic an
       () => Promise.resolve(Response.json({ data: [] }))
     );
     expect(invResult).toEqual({ ran: false, reason: 'idle' });
+
+    // Switch active provider to llama.cpp and verify modelsCycleWith probes /health + /v1/models
+    // and investigatorCycleWith resolves llamaCppProvider cleanly.
+    await db`update model_settings set active_provider = 'llamacpp', key_checked_at = null`;
+    const llamaSeen: string[] = [];
+    const llamaFetcher: typeof fetch = (input) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      llamaSeen.push(url);
+      if (url.endsWith('/health')) return Promise.resolve(Response.json({ status: 'ok' }));
+      return Promise.resolve(Response.json({ object: 'list', data: [{ id: 'default' }] }));
+    };
+    await modelsCycleWith(
+      db,
+      later(MODEL_KEY_CHECK_INTERVAL_MS),
+      { PANOPTES_LLAMACPP_BASE_URL: 'http://127.0.0.1:8080' },
+      undefined,
+      llamaFetcher
+    );
+    expect(llamaSeen).toEqual(['http://127.0.0.1:8080/health', 'http://127.0.0.1:8080/v1/models']);
+    const [afterLlama] = await db<
+      { key_check: string | null; provider_status: Record<string, unknown> }[]
+    >`
+      select key_check, provider_status from model_settings`;
+    expect(afterLlama?.key_check).toBe('ok');
+    expect(afterLlama?.provider_status).toMatchObject({
+      llamacpp: { check: 'ok', checked_at: later(MODEL_KEY_CHECK_INTERVAL_MS).toISOString() },
+    });
+    const llamaInvResult = await investigatorCycleWith(
+      db,
+      later(MODEL_KEY_CHECK_INTERVAL_MS),
+      { PANOPTES_LLAMACPP_BASE_URL: 'http://127.0.0.1:8080' },
+      undefined,
+      llamaFetcher
+    );
+    expect(llamaInvResult).toEqual({ ran: false, reason: 'idle' });
   }));

@@ -33,6 +33,7 @@ import { ModelsScreen, validateProviderKey } from './models.js';
 import {
   LLM_PROVIDER_META,
   isCapabilityNotWired,
+  validateLlamaCppEndpoint,
   validateOllamaEndpoint,
 } from './parity-v2-api.js';
 import {
@@ -884,7 +885,7 @@ describe('Upgraded screens: 14 scanner engines, HNDL-PQC, 7 frameworks, 5 LLMs, 
     expect(grouped[0]?.totalActive).toBe(2);
   });
 
-  it('validates all 5 LLM providers and custom Ollama endpoints safely', () => {
+  it('validates all 6 LLM providers and custom Ollama / llama.cpp endpoints safely', () => {
     expect(Object.keys(LLM_PROVIDER_META)).toEqual([...MODEL_PROVIDERS]);
     expect(validateProviderKey('openrouter', 'sk-or-v1-' + 'a'.repeat(32)).ok).toBe(true);
     expect(validateProviderKey('openrouter', 'bad').ok).toBe(false);
@@ -892,6 +893,9 @@ describe('Upgraded screens: 14 scanner engines, HNDL-PQC, 7 frameworks, 5 LLMs, 
     expect(validateProviderKey('openai', 'sk-proj-' + 'a'.repeat(32)).ok).toBe(true);
     expect(validateProviderKey('gemini', 'AIza' + 'A'.repeat(35)).ok).toBe(true);
     expect(validateProviderKey('ollama', '').ok).toBe(true);
+    expect(validateProviderKey('llamacpp', '').ok).toBe(true);
+    expect(validateProviderKey('llamacpp', 'llamacpp-token-1234').ok).toBe(true);
+    expect(validateProviderKey('llamacpp', 'short').ok).toBe(false);
 
     expect(validateOllamaEndpoint('http://127.0.0.1:11434').ok).toBe(true);
     expect(validateOllamaEndpoint('http://192.168.1.25:11434').ok).toBe(true);
@@ -903,6 +907,21 @@ describe('Upgraded screens: 14 scanner engines, HNDL-PQC, 7 frameworks, 5 LLMs, 
     expect(validateOllamaEndpoint('https://ollama.example.com#frag').ok).toBe(false);
     expect(validateOllamaEndpoint('https://ollama.example.com/api/tags').ok).toBe(false);
     expect(validateOllamaEndpoint('http://169.254.169.254:11434').ok).toBe(false);
+
+    expect(validateLlamaCppEndpoint('')).toEqual({ ok: true, url: 'http://127.0.0.1:8080' });
+    expect(validateLlamaCppEndpoint('http://127.0.0.1:8080/v1')).toEqual({
+      ok: true,
+      url: 'http://127.0.0.1:8080',
+    });
+    expect(validateLlamaCppEndpoint('http://192.168.1.25:8080').ok).toBe(true);
+    expect(validateLlamaCppEndpoint('https://llama.example.com/v1').ok).toBe(true);
+    expect(validateLlamaCppEndpoint('http://llama.example.com:8080').ok).toBe(false);
+    expect(validateLlamaCppEndpoint('http://169.254.169.254:8080').ok).toBe(false);
+    expect(validateLlamaCppEndpoint('http://[fe80::1]:8080').ok).toBe(false);
+    expect(validateLlamaCppEndpoint('http://[fd00:ec2::254]:8080').ok).toBe(false);
+    expect(validateLlamaCppEndpoint('http://127.0.0.1:8080/health').ok).toBe(false);
+    expect(validateLlamaCppEndpoint('http://127.0.0.1:8080?x=1').ok).toBe(false);
+    expect(validateLlamaCppEndpoint('http://127.0.0.1:8080#frag').ok).toBe(false);
 
     const modelsHtml = makeAppWrapper('admin', 'Settings', createElement(ModelsScreen));
     expect(modelsHtml).toContain('<h1>Models &amp; budget</h1>');

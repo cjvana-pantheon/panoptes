@@ -15,6 +15,7 @@ export const DEFAULT_DAILY_CAP_USD: number;
 export const DEFAULT_MONTHLY_CAP_USD: number;
 export const DEFAULT_BACKUP_RETAIN_DAYS: number;
 export const DEFAULT_OLLAMA_URL: string;
+export const DEFAULT_LLAMACPP_URL: string;
 export const DEFAULT_K8S_NAMESPACE: string;
 export const DEFAULT_K8S_RELEASE: string;
 export const DEFAULT_K8S_STORAGE_SIZE: string;
@@ -23,7 +24,8 @@ export type RuntimeMode = 'docker' | 'podman' | 'nerdctl' | 'bare-metal' | 'kube
 export type K8sDbMode = 'bundled' | 'cnpg' | 'external';
 export type OidcPresetChoice =
   'authentik' | 'authelia' | 'keycloak' | 'okta' | 'google' | 'entra' | 'generic';
-export type AiProviderChoice = 'none' | 'openrouter' | 'anthropic' | 'openai' | 'gemini' | 'ollama';
+export type AiProviderChoice =
+  'none' | 'openrouter' | 'anthropic' | 'openai' | 'gemini' | 'ollama' | 'llamacpp';
 export type AccessMode =
   | 'localhost'
   | 'tailscale'
@@ -210,6 +212,7 @@ export interface WizardOptions {
   aiProvider: AiProviderChoice;
   aiKeyFile: string;
   ollamaUrl: string;
+  llamacppUrl: string;
   dailyCapUsd: number;
   monthlyCapUsd: number;
   zdr: boolean;

@@ -317,6 +317,11 @@ describe('Panoptes Kubernetes Helm chart', () => {
             existingSecret: z.literal(''),
             key: z.string().min(1),
           }),
+          llamacpp: z.object({
+            baseUrl: z.literal(''),
+            existingSecret: z.literal(''),
+            key: z.string().min(1),
+          }),
         }),
       }),
       httpRoute: z.object({
@@ -388,6 +393,8 @@ describe('Panoptes Kubernetes Helm chart', () => {
       'PANOPTES_GEMINI_KEY_FILE',
       'PANOPTES_OLLAMA_BASE_URL',
       'PANOPTES_OLLAMA_KEY_FILE',
+      'PANOPTES_LLAMACPP_BASE_URL',
+      'PANOPTES_LLAMACPP_KEY_FILE',
     ]) {
       expect(worker, envName).toContain(envName);
     }

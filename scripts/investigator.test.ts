@@ -797,6 +797,7 @@ describe('multi-provider local investigator runner', () => {
   const syntheticAnthropicKey = 'sk-ant-' + 'B'.repeat(32);
   const syntheticOpenAiKey = 'sk-proj-' + 'C'.repeat(32);
   const syntheticGeminiKey = 'AIza' + 'D'.repeat(35);
+  const syntheticLlamaCppKey = 'llamacpp-workstation-key-12345678';
 
   async function startMockProviderServer() {
     const seen: { method: string; url: string; auth: string; body: string }[] = [];
@@ -848,15 +849,26 @@ describe('multi-provider local investigator runner', () => {
           res.end(JSON.stringify({ data: [{ id: 'claude-sonnet-5.5' }] }));
           return;
         }
+        if (method === 'GET' && url === '/health') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ status: 'ok' }));
+          return;
+        }
         if (method === 'GET' && url === '/v1/models') {
-          // Used by both OpenAI (with Bearer key) and Ollama (no auth required)
-          if (auth !== '' && auth !== 'Bearer ' + syntheticOpenAiKey) {
+          // Used by OpenAI (with Bearer key), Ollama (no auth required), and llama.cpp (keyless or optional Bearer)
+          if (
+            auth !== '' &&
+            auth !== 'Bearer ' + syntheticOpenAiKey &&
+            auth !== 'Bearer ' + syntheticLlamaCppKey
+          ) {
             res.writeHead(401);
             res.end();
             return;
           }
           res.writeHead(200, { 'content-type': 'application/json' });
-          res.end(JSON.stringify({ data: [{ id: 'gpt-6.1-sol' }, { id: 'llama3.2' }] }));
+          res.end(
+            JSON.stringify({ data: [{ id: 'gpt-6.1-sol' }, { id: 'llama3.2' }, { id: 'default' }] })
+          );
           return;
         }
         if (method === 'GET' && url === '/v1beta/models?pageSize=1') {
@@ -909,19 +921,25 @@ describe('multi-provider local investigator runner', () => {
         if (method === 'POST' && url === '/v1/chat/completions') {
           const parsedBody = z.object({ model: z.string() }).safeParse(JSON.parse(body));
           const isOpenAi = auth === 'Bearer ' + syntheticOpenAiKey;
-          const isOllama = auth === '';
-          if (!isOpenAi && !isOllama) {
+          const isLlamaCppAuth = auth === 'Bearer ' + syntheticLlamaCppKey;
+          const isKeyless = auth === '';
+          if (!isOpenAi && !isLlamaCppAuth && !isKeyless) {
             res.writeHead(401);
             res.end();
             return;
           }
+          const isLlamaCpp =
+            isLlamaCppAuth || (parsedBody.success && parsedBody.data.model === 'default');
           res.writeHead(200, { 'content-type': 'application/json' });
           res.end(
             JSON.stringify({
-              id: isOpenAi ? 'chatcmpl-openai-1' : 'ollama-1',
+              id: isOpenAi ? 'chatcmpl-openai-1' : isLlamaCpp ? 'llamacpp-1' : 'ollama-1',
               model: parsedBody.success ? parsedBody.data.model : 'llama3.2',
               choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(brief) } }],
-              usage: { prompt_tokens: isOpenAi ? 61 : 33, completion_tokens: isOpenAi ? 27 : 15 },
+              usage: {
+                prompt_tokens: isOpenAi ? 61 : isLlamaCpp ? 39 : 33,
+                completion_tokens: isOpenAi ? 27 : isLlamaCpp ? 17 : 15,
+              },
             })
           );
           return;
@@ -964,13 +982,14 @@ describe('multi-provider local investigator runner', () => {
     };
   }
 
-  it('parses provider, model, and ollama-url flags and env vars while rejecting invalid inputs', () => {
+  it('parses provider, model, ollama-url, and llamacpp-url flags and env vars while rejecting invalid inputs', () => {
     expect(INVESTIGATOR_PROVIDERS).toEqual([
       'openrouter',
       'anthropic',
       'openai',
       'gemini',
       'ollama',
+      'llamacpp',
       'codex',
     ]);
     expect(parseInvestigatorArgs(['--once'], {})).toEqual({ mode: '--once', provider: 'codex' });
@@ -1011,7 +1030,21 @@ describe('multi-provider local investigator runner', () => {
       model: 'ollama/llama3.2',
       ollamaUrl: 'http://127.0.0.1:11434',
     });
+    expect(
+      parseInvestigatorArgs(
+        ['--check', '--provider', 'llamacpp', '--llamacpp-url', 'http://127.0.0.1:8080/v1'],
+        {}
+      )
+    ).toEqual({
+      mode: '--check',
+      provider: 'llamacpp',
+      model: 'llamacpp/default',
+      llamacppUrl: 'http://127.0.0.1:8080',
+    });
     expect(resolveInvestigatorModel('openai', 'gpt-6.1-sol')).toBe('openai/gpt-6.1-sol');
+    expect(resolveInvestigatorModel('llamacpp', 'qwen2.5-coder-7b')).toBe(
+      'llamacpp/qwen2.5-coder-7b'
+    );
 
     for (const [argv, env] of [
       [['--once', '--provider', 'unknown-llm'], {}],
@@ -1021,6 +1054,8 @@ describe('multi-provider local investigator runner', () => {
       [['--once', '--provider', 'codex', '--model', 'openai/gpt-6.1-sol'], {}],
       [['--once', '--provider', 'openrouter', '--ollama-url', 'http://127.0.0.1:11434'], {}],
       [['--once', '--provider', 'ollama', '--ollama-url', 'http://169.254.169.254'], {}],
+      [['--once', '--provider', 'ollama', '--llamacpp-url', 'http://127.0.0.1:8080'], {}],
+      [['--once', '--provider', 'llamacpp', '--llamacpp-url', 'http://169.254.169.254'], {}],
       [['--once', '--provider'], {}],
       [['--provider', 'ollama'], {}],
       [['--once', '--watch'], {}],
@@ -1069,15 +1104,19 @@ describe('multi-provider local investigator runner', () => {
       expect(await resolveLocalProviderKey('gemini', { GEMINI_API_KEY: syntheticGeminiKey })).toBe(
         syntheticGeminiKey
       );
-      // Rejects malformed env keys and allows no-auth Ollama.
+      // Rejects malformed env keys and allows no-auth Ollama / llama.cpp (with optional LLAMACPP_API_KEY).
       expect(await resolveLocalProviderKey('openai', { OPENAI_API_KEY: 'bad-key' })).toBeNull();
       expect(await resolveLocalProviderKey('ollama', {})).toBeNull();
+      expect(await resolveLocalProviderKey('llamacpp', {})).toBeNull();
+      expect(
+        await resolveLocalProviderKey('llamacpp', { LLAMACPP_API_KEY: syntheticLlamaCppKey })
+      ).toBe(syntheticLlamaCppKey);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
   });
 
-  it('verifies --check, --smoke, and invalid provider exit codes across all 5 model providers with zero secret leakage', async () => {
+  it('verifies --check, --smoke, and invalid provider exit codes across all 6 model providers with zero secret leakage', async () => {
     const mock = await startMockProviderServer();
     const dir = await mkdtemp(join(tmpdir(), 'investigator-providers-'));
     try {
@@ -1100,7 +1139,7 @@ describe('multi-provider local investigator runner', () => {
         );
 
       const cases: readonly {
-        provider: 'openrouter' | 'anthropic' | 'openai' | 'gemini' | 'ollama';
+        provider: 'openrouter' | 'anthropic' | 'openai' | 'gemini' | 'ollama' | 'llamacpp';
         env: Record<string, string>;
         extraArgs?: string[];
         secret?: string;
@@ -1141,6 +1180,12 @@ describe('multi-provider local investigator runner', () => {
           provider: 'ollama',
           env: {},
           extraArgs: ['--ollama-url', mock.origin],
+        },
+        {
+          provider: 'llamacpp',
+          env: { LLAMACPP_API_KEY: syntheticLlamaCppKey },
+          extraArgs: ['--llamacpp-url', mock.origin],
+          secret: syntheticLlamaCppKey,
         },
       ];
 
@@ -1191,7 +1236,7 @@ describe('multi-provider local investigator runner', () => {
     }
   });
 
-  it('runs --once against the desk with OpenRouter, Anthropic, OpenAI, Gemini, and local Ollama while enforcing redaction and 24-hour limits', () =>
+  it('runs --once against the desk with OpenRouter, Anthropic, OpenAI, Gemini, local Ollama, and local llama.cpp while enforcing redaction and 24-hour limits', () =>
     withRuntimeTestDb(async (db) => {
       const mock = await startMockProviderServer();
       const directory = await mkdtemp(join(tmpdir(), 'investigator-multi-once-'));
@@ -1208,7 +1253,7 @@ describe('multi-provider local investigator runner', () => {
         await writeFile(openRouterFile, syntheticOpenRouterKey + '\n', { mode: 0o400 });
 
         const runs: readonly {
-          provider: 'openrouter' | 'anthropic' | 'openai' | 'gemini' | 'ollama';
+          provider: 'openrouter' | 'anthropic' | 'openai' | 'gemini' | 'ollama' | 'llamacpp';
           env: Record<string, string>;
           extraArgs?: string[];
           expectedTokens: { input_tokens: number; output_tokens: number };
@@ -1255,6 +1300,13 @@ describe('multi-provider local investigator runner', () => {
             env: {},
             extraArgs: ['--ollama-url', mock.origin],
             expectedTokens: { input_tokens: 33, output_tokens: 15 },
+          },
+          {
+            provider: 'llamacpp',
+            env: { LLAMACPP_API_KEY: syntheticLlamaCppKey },
+            extraArgs: ['--llamacpp-url', mock.origin],
+            expectedTokens: { input_tokens: 39, output_tokens: 17 },
+            secret: syntheticLlamaCppKey,
           },
         ];
 

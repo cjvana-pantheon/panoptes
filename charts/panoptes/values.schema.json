@@ -305,6 +305,15 @@
                 "existingSecret": { "type": "string" },
                 "key": { "type": "string", "minLength": 1 }
               }
+            },
+            "llamacpp": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "baseUrl": { "type": "string" },
+                "existingSecret": { "type": "string" },
+                "key": { "type": "string", "minLength": 1 }
+              }
             }
           }
         },

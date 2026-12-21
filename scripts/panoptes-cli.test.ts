@@ -607,6 +607,7 @@ describe('panoptes doctor diagnostics', () => {
       'PANOPTES_TRUSTED_PROXY_SECRET',
       'PANOPTES_SCANNER_GITHUB_TOKEN',
       'PANOPTES_OLLAMA_KEY',
+      'PANOPTES_LLAMACPP_KEY',
       'PANOPTES_PROXY_SECRET',
     ]) {
       expect(FORBIDDEN_ENV_SECRET_KEYS).toContain(key);

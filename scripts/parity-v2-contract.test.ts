@@ -140,6 +140,18 @@ describe('Wave 2 capability registry & UI contract reconciliation', () => {
       ],
       [PARITY_V2_CAPABILITIES.modelsProviderKeyClear, { provider: 'ollama' }],
       [PARITY_V2_CAPABILITIES.modelsProviderTest, { provider: 'ollama' }],
+      [PARITY_V2_CAPABILITIES.modelsProviderSelect, { revision: 1, provider: 'llamacpp' }],
+      [
+        PARITY_V2_CAPABILITIES.modelsProviderKeySet,
+        {
+          provider: 'llamacpp',
+          endpoint_url: 'http://127.0.0.1:8080',
+          default_model: 'llamacpp/default',
+          zdr_enforced: true,
+        },
+      ],
+      [PARITY_V2_CAPABILITIES.modelsProviderKeyClear, { provider: 'llamacpp' }],
+      [PARITY_V2_CAPABILITIES.modelsProviderTest, { provider: 'llamacpp' }],
       [PARITY_V2_CAPABILITIES.sinksList, {}],
       [
         PARITY_V2_CAPABILITIES.sinksUpsert,
@@ -572,6 +584,18 @@ describe('Wave 2 capability registry & UI contract reconciliation', () => {
         cap: PARITY_V2_CAPABILITIES.modelsProviderTest,
         backendOutput: {
           provider: 'ollama',
+          ready: true,
+          key_source: 'none',
+          zdr_enforced: true,
+          check: 'ok',
+          checked_at: SAMPLE_DATE,
+        },
+        uiSchema: modelsProviderTestResultSchema,
+      },
+      {
+        cap: PARITY_V2_CAPABILITIES.modelsProviderTest,
+        backendOutput: {
+          provider: 'llamacpp',
           ready: true,
           key_source: 'none',
           zdr_enforced: true,

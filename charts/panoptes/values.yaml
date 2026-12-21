@@ -167,6 +167,10 @@ secrets:
       baseUrl: ''
       existingSecret: ''
       key: ollama.key
+    llamacpp:
+      baseUrl: ''
+      existingSecret: ''
+      key: llamacpp.key
   # Optional read-only posture and infrastructure scanner credential Secret mounts.
   scannerAwsCredsExistingSecret: ''
   scannerAwsCredsKey: aws-creds.json

@@ -218,7 +218,9 @@ async function reserveModelCallTracked(
       const id = await recordRefusal(tx, input, 'budget_exceeded');
       return { ok: false, refusal: { kind: 'budget_exceeded', window }, id };
     };
-    const isFreeLocal = effectiveProvider === 'ollama' && input.boundMicros === 0;
+    const isFreeLocal =
+      (effectiveProvider === 'ollama' || effectiveProvider === 'llamacpp') &&
+      input.boundMicros === 0;
     if (!isFreeLocal) {
       // The provider counts calls this ledger may have missed. Its figure can only stop work.
       if (overProviderCap(settings)) return refuse('provider');
@@ -412,12 +414,12 @@ export async function readModelAvailability(
 ): Promise<ModelAvailability> {
   const { row, profiles, releases } = await readSettings(db);
   const profile = profiles[profileName];
-  const isLocalOllama = row.active_provider === 'ollama';
+  const isFreeLocal = row.active_provider === 'ollama' || row.active_provider === 'llamacpp';
   const zdrEnforced = await isProviderZdrEnforced(db, row.active_provider);
   const keyPresent = keyPresentOverride ?? (row.key_present || row.file_key_present);
   const held = await heldProfiles(db, releases);
   const profileHeld = held.includes(profileName);
-  const providerOverCap = isLocalOllama ? false : overProviderCap(row);
+  const providerOverCap = isFreeLocal ? false : overProviderCap(row);
   const since = windows(now);
   const [spent] = await db<{ day: string; month: string }[]>`
     select coalesce(sum(coalesce(cost_micros,reserved_micros))
@@ -437,7 +439,7 @@ export async function readModelAvailability(
       : 0;
   const needed = Math.max(1, minBoundMicros);
   const overBudget =
-    !isLocalOllama &&
+    !isFreeLocal &&
     (providerOverCap ||
       row.monthly_cap_micros < needed ||
       row.daily_cap_micros < needed ||

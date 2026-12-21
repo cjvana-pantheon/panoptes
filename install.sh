@@ -101,6 +101,7 @@ OPT_GATEWAY_JWT_DOMAINS=""
 OPT_AI_PROVIDER=""
 OPT_AI_KEY_FILE=""
 OPT_OLLAMA_URL=""
+OPT_LLAMACPP_URL=""
 OPT_DAILY_CAP=""
 OPT_MONTHLY_CAP=""
 OPT_ZDR=""
@@ -199,9 +200,10 @@ Options:
   --gateway-jwt-aws-signer <arn> AWS ALB ARN signer pin for aws-alb
   --gateway-jwt-emails <e>   Comma-separated approved emails for gateway-jwt
   --gateway-jwt-domains <d>  Comma-separated approved domains for gateway-jwt
-  --ai-provider <name>       none | openrouter | anthropic | openai | gemini | ollama
+  --ai-provider <name>       none | openrouter | anthropic | openai | gemini | ollama | llamacpp
   --ai-key-file <path>       Host file containing LLM provider API key
   --ollama-url <url>         Local Ollama endpoint URL
+  --llamacpp-url <url>       Local llama.cpp (llama-server) endpoint URL
   --daily-cap <usd>          Daily AI spend cap preference (0-100)
   --monthly-cap <usd>        Monthly AI spend cap preference (0-100)
   --zdr / --no-zdr           Zero Data Retention routing preference
@@ -870,6 +872,14 @@ parse_args() {
       --ollama-url=*)
         OPT_OLLAMA_URL="${1#*=}"
         ;;
+      --llamacpp-url)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --llamacpp-url."; exit 2; }
+        OPT_LLAMACPP_URL="$1"
+        ;;
+      --llamacpp-url=*)
+        OPT_LLAMACPP_URL="${1#*=}"
+        ;;
       --daily-cap)
         shift
         [ "$#" -gt 0 ] || { log_err "Missing value for --daily-cap."; exit 2; }
@@ -1491,6 +1501,7 @@ run_node_wizard_on_host() {
   [ -n "$OPT_AI_PROVIDER" ] && set -- "$@" --ai-provider "$OPT_AI_PROVIDER"
   [ -n "$OPT_AI_KEY_FILE" ] && set -- "$@" --ai-key-file "$OPT_AI_KEY_FILE"
   [ -n "$OPT_OLLAMA_URL" ] && set -- "$@" --ollama-url "$OPT_OLLAMA_URL"
+  [ -n "$OPT_LLAMACPP_URL" ] && set -- "$@" --llamacpp-url "$OPT_LLAMACPP_URL"
   [ -n "$OPT_DAILY_CAP" ] && set -- "$@" --daily-cap "$OPT_DAILY_CAP"
   [ -n "$OPT_MONTHLY_CAP" ] && set -- "$@" --monthly-cap "$OPT_MONTHLY_CAP"
   [ "$OPT_ZDR" = "yes" ] && set -- "$@" --zdr
@@ -1592,6 +1603,7 @@ run_container_node_wizard() {
   [ -n "$OPT_AI_PROVIDER" ] && set -- "$@" --ai-provider "$OPT_AI_PROVIDER"
   [ -n "$CTR_AI_KEY_ARG" ] && set -- "$@" --ai-key-file "$CTR_AI_KEY_ARG"
   [ -n "$OPT_OLLAMA_URL" ] && set -- "$@" --ollama-url "$OPT_OLLAMA_URL"
+  [ -n "$OPT_LLAMACPP_URL" ] && set -- "$@" --llamacpp-url "$OPT_LLAMACPP_URL"
   [ -n "$OPT_DAILY_CAP" ] && set -- "$@" --daily-cap "$OPT_DAILY_CAP"
   [ -n "$OPT_MONTHLY_CAP" ] && set -- "$@" --monthly-cap "$OPT_MONTHLY_CAP"
   [ "$OPT_ZDR" = "yes" ] && set -- "$@" --zdr

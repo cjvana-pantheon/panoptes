@@ -20810,7 +20810,7 @@
         "properties": {
           "provider": {
             "type": "string",
-            "enum": ["openrouter", "anthropic", "openai", "gemini", "ollama"]
+            "enum": ["openrouter", "anthropic", "openai", "gemini", "ollama", "llamacpp"]
           },
           "cleared": { "type": "boolean" },
           "key_source": { "type": "string", "enum": ["secret_file", "ui_encrypted", "none"] },
@@ -20850,7 +20850,7 @@
         "properties": {
           "provider": {
             "type": "string",
-            "enum": ["openrouter", "anthropic", "openai", "gemini", "ollama"]
+            "enum": ["openrouter", "anthropic", "openai", "gemini", "ollama", "llamacpp"]
           },
           "key_source": { "type": "string", "enum": ["secret_file", "ui_encrypted", "none"] },
           "key_present": { "type": "boolean" },
@@ -20885,7 +20885,7 @@
         "properties": {
           "provider": {
             "type": "string",
-            "enum": ["openrouter", "anthropic", "openai", "gemini", "ollama"]
+            "enum": ["openrouter", "anthropic", "openai", "gemini", "ollama", "llamacpp"]
           }
         },
         "required": ["provider"],
@@ -20897,7 +20897,7 @@
         "properties": {
           "provider": {
             "type": "string",
-            "enum": ["openrouter", "anthropic", "openai", "gemini", "ollama"]
+            "enum": ["openrouter", "anthropic", "openai", "gemini", "ollama", "llamacpp"]
           },
           "cleared": { "type": "boolean" },
           "key_source": { "type": "string", "enum": ["secret_file", "ui_encrypted", "none"] },
@@ -20923,7 +20923,7 @@
         "properties": {
           "provider": {
             "type": "string",
-            "enum": ["openrouter", "anthropic", "openai", "gemini", "ollama"]
+            "enum": ["openrouter", "anthropic", "openai", "gemini", "ollama", "llamacpp"]
           },
           "api_key": { "type": "string", "minLength": 8, "maxLength": 256 },
           "endpoint_url": {
@@ -20949,7 +20949,7 @@
         "properties": {
           "provider": {
             "type": "string",
-            "enum": ["openrouter", "anthropic", "openai", "gemini", "ollama"]
+            "enum": ["openrouter", "anthropic", "openai", "gemini", "ollama", "llamacpp"]
           },
           "key_source": { "type": "string", "enum": ["secret_file", "ui_encrypted", "none"] },
           "key_present": { "type": "boolean" },
@@ -20991,7 +20991,7 @@
     {
       "name": "models.provider_select",
       "title": "Select active LLM provider",
-      "description": "Switches the installation active LLM provider among OpenRouter, Anthropic, OpenAI, Google Gemini, and local Ollama using optimistic revision checking. Signed-in administrators only; never exposed over MCP.",
+      "description": "Switches the installation active LLM provider among OpenRouter, Anthropic, OpenAI, Google Gemini, local Ollama, and local llama.cpp using optimistic revision checking. Signed-in administrators only; never exposed over MCP.",
       "scope": "admin",
       "write": true,
       "account_only": true,
@@ -21005,7 +21005,7 @@
           "revision": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
           "provider": {
             "type": "string",
-            "enum": ["openrouter", "anthropic", "openai", "gemini", "ollama"]
+            "enum": ["openrouter", "anthropic", "openai", "gemini", "ollama", "llamacpp"]
           }
         },
         "required": ["revision", "provider"],
@@ -21022,7 +21022,7 @@
           },
           "active_provider": {
             "type": "string",
-            "enum": ["openrouter", "anthropic", "openai", "gemini", "ollama"]
+            "enum": ["openrouter", "anthropic", "openai", "gemini", "ollama", "llamacpp"]
           },
           "key_present": { "type": "boolean" },
           "changed_at": { "type": "string", "format": "date-time" }
@@ -21047,7 +21047,7 @@
         "properties": {
           "provider": {
             "type": "string",
-            "enum": ["openrouter", "anthropic", "openai", "gemini", "ollama"]
+            "enum": ["openrouter", "anthropic", "openai", "gemini", "ollama", "llamacpp"]
           }
         },
         "required": ["provider"],
@@ -21059,7 +21059,7 @@
         "properties": {
           "provider": {
             "type": "string",
-            "enum": ["openrouter", "anthropic", "openai", "gemini", "ollama"]
+            "enum": ["openrouter", "anthropic", "openai", "gemini", "ollama", "llamacpp"]
           },
           "ready": { "type": "boolean" },
           "key_source": { "type": "string", "enum": ["secret_file", "ui_encrypted", "none"] },
@@ -21077,7 +21077,7 @@
     {
       "name": "models.providers_list",
       "title": "List configured LLM providers",
-      "description": "Returns the active LLM provider and safe masked credential metadata, ZDR posture, endpoint configuration, and last health check for all five supported providers. Plaintext API keys are never returned.",
+      "description": "Returns the active LLM provider and safe masked credential metadata, ZDR posture, endpoint configuration, and last health check for all six supported providers. Plaintext API keys are never returned.",
       "scope": "read",
       "write": false,
       "account_only": false,
@@ -21103,7 +21103,7 @@
           "enabled": { "type": "boolean" },
           "active_provider": {
             "type": "string",
-            "enum": ["openrouter", "anthropic", "openai", "gemini", "ollama"]
+            "enum": ["openrouter", "anthropic", "openai", "gemini", "ollama", "llamacpp"]
           },
           "ui_key_available": { "type": "boolean" },
           "providers": {
@@ -21113,7 +21113,7 @@
               "properties": {
                 "provider": {
                   "type": "string",
-                  "enum": ["openrouter", "anthropic", "openai", "gemini", "ollama"]
+                  "enum": ["openrouter", "anthropic", "openai", "gemini", "ollama", "llamacpp"]
                 },
                 "display_name": { "type": "string" },
                 "active": { "type": "boolean" },
@@ -21920,7 +21920,7 @@
                 },
                 "provider": {
                   "type": "string",
-                  "enum": ["openrouter", "anthropic", "openai", "gemini", "ollama"]
+                  "enum": ["openrouter", "anthropic", "openai", "gemini", "ollama", "llamacpp"]
                 },
                 "profile": {
                   "type": "string",

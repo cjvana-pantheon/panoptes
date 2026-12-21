@@ -1,6 +1,6 @@
 // The model provider cycle. Every pass gives up reservations a stopped process left behind,
 // settling each at its reserved bound, and checks whether this worker can read credentials for
-// the active LLM provider (OpenRouter, Anthropic, OpenAI, Google Gemini, or local Ollama).
+// the active LLM provider (OpenRouter, Anthropic, OpenAI, Google Gemini, local Ollama, or local llama.cpp).
 // While model use is on and credentials are present, it probes key/endpoint health every fifteen
 // minutes and updates model_settings + provider_status without holding a DB connection during HTTP.
 import {

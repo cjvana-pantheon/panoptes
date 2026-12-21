@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
   ANTHROPIC_VERSION,
+  LLAMACPP_NO_AUTH_SENTINEL,
   OLLAMA_NO_AUTH_SENTINEL,
   alertSinkSecretAad,
   anthropicBaseUrl,
@@ -40,6 +41,7 @@ const FAKE_ANTHROPIC_KEY = ['sk', 'ant', 'api03', 'A1B2C3D4E5F6G7H8I9J0K1L2M3N4'
 const FAKE_OPENAI_KEY = ['sk', 'proj', 'Z9Y8X7W6V5U4T3S2R1Q0P9O8N7M6'].join('-');
 const FAKE_GEMINI_KEY = 'AIza' + 'SyD1234567890abcdefghijklmnopqrstuvwx';
 const FAKE_OLLAMA_KEY = 'ollama-local-token-12345678';
+const FAKE_LLAMACPP_KEY = 'llamacpp-local-token-87654321';
 const bodyText = (init?: RequestInit): string => (typeof init?.body === 'string' ? init.body : '');
 
 const structuredSchema = z.strictObject({
@@ -73,7 +75,7 @@ afterEach(async () => {
 });
 
 describe('multi-provider secret box and opaque secret box', () => {
-  it('validates, masks, seals, and opens keys for all 5 LLM providers with distinct AADs', () => {
+  it('validates, masks, seals, and opens keys for all 6 LLM providers with distinct AADs', () => {
     const master = randomBytes(32);
     const cases = [
       ['anthropic', FAKE_ANTHROPIC_KEY, 'sk-ant-...M3N4'],
@@ -81,6 +83,8 @@ describe('multi-provider secret box and opaque secret box', () => {
       ['gemini', FAKE_GEMINI_KEY, 'AIza...uvwx'],
       ['ollama', OLLAMA_NO_AUTH_SENTINEL, 'local-no-auth'],
       ['ollama', FAKE_OLLAMA_KEY, 'ollama-...5678'],
+      ['llamacpp', LLAMACPP_NO_AUTH_SENTINEL, 'local-no-auth'],
+      ['llamacpp', FAKE_LLAMACPP_KEY, 'llamacpp-...4321'],
     ] as const;
 
     for (const [provider, key, expectedMask] of cases) {
@@ -542,6 +546,13 @@ describe('Ollama local/self-hosted adapter & SSRF guard', () => {
       servedModelMatchesRequested(['google/gemini-2.5-flash'], 'google/gemini-2.5-flash-001')
     ).toBe(true);
     expect(servedModelMatchesRequested(['ollama/llama3.2'], 'ollama/llama3.2:3b')).toBe(true);
+    expect(servedModelMatchesRequested(['llamacpp/default'], 'llamacpp/qwen2.5-coder-7b')).toBe(
+      true
+    );
+    expect(servedModelMatchesRequested(['llamacpp/default'], 'openai/gpt-4o')).toBe(false);
+    expect(servedModelMatchesRequested(['llamacpp/qwen2.5-coder-7b'], 'llamacpp/other-model')).toBe(
+      false
+    );
     expect(servedModelMatchesRequested(['openai/gpt-4o'], 'openai/gpt-3.5-turbo')).toBe(false);
     expect(servedModelMatchesRequested(['anthropic/claude-sonnet-4-5'], 'vendor/other')).toBe(
       false
@@ -630,8 +641,15 @@ describe('unified dispatchModelCall router', () => {
     });
     expect(networkCalled).toBe(false);
 
-    // Factory constructs all 5 providers cleanly.
-    for (const name of ['openrouter', 'anthropic', 'openai', 'gemini', 'ollama'] as const) {
+    // Factory constructs all 6 providers cleanly.
+    for (const name of [
+      'openrouter',
+      'anthropic',
+      'openai',
+      'gemini',
+      'ollama',
+      'llamacpp',
+    ] as const) {
       expect(createModelProvider(name, { env: {} }).name).toBe(name);
     }
 

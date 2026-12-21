@@ -56,6 +56,7 @@ export const PROTECTED_HOST_FILES = new Set([
   'openai.key',
   'gemini.key',
   'ollama.key',
+  'llamacpp.key',
 ]);
 
 export const HOST_OVERLAY_CANDIDATES = ['compose.local.yaml'];

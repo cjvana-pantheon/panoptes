@@ -444,6 +444,7 @@ describe('autoupdate argument parsing and helpers', () => {
       'openai.key',
       'gemini.key',
       'ollama.key',
+      'llamacpp.key',
       'autoupdate.env',
     ]) {
       expect(isProtectedConfigFile(`/opt/panoptes/secrets/${secretName}`), secretName).toBe(true);

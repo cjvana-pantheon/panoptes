@@ -36,6 +36,16 @@ export {
   readProviderKeyFile,
 } from './key-file.js';
 export {
+  LLAMACPP_DEFAULT_BASE_URL,
+  LLAMACPP_DEFAULT_MODEL,
+  type LlamaCppEndpointPolicy,
+  type LlamaCppOptions,
+  llamaCppProvider,
+  resolveAndVerifyLlamaCppHost,
+  validateLlamaCppEndpointUrl,
+  verifyLlamaCppResolvedHost,
+} from './llamacpp.js';
+export {
   OLLAMA_DEFAULT_BASE_URL,
   OLLAMA_DEFAULT_MODEL,
   type OllamaEndpointPolicy,
@@ -76,6 +86,8 @@ export {
 export {
   ANTHROPIC_KEY_SHAPE,
   GEMINI_KEY_SHAPE,
+  LLAMACPP_KEY_SHAPE,
+  LLAMACPP_NO_AUTH_SENTINEL,
   MODEL_KEY_ENCRYPTION_KEY_ENV,
   OLLAMA_KEY_SHAPE,
   OLLAMA_NO_AUTH_SENTINEL,

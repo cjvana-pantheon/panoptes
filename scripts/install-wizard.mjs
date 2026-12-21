@@ -49,6 +49,7 @@ export const DEFAULT_DAILY_CAP_USD = 10;
 export const DEFAULT_MONTHLY_CAP_USD = 100;
 export const DEFAULT_BACKUP_RETAIN_DAYS = 14;
 export const DEFAULT_OLLAMA_URL = 'http://127.0.0.1:11434';
+export const DEFAULT_LLAMACPP_URL = 'http://127.0.0.1:8080';
 export const DEFAULT_K8S_NAMESPACE = 'panoptes';
 export const DEFAULT_K8S_RELEASE = 'panoptes';
 export const DEFAULT_K8S_STORAGE_SIZE = '20Gi';
@@ -165,6 +166,7 @@ export const SUPPORTED_AI_PROVIDERS = Object.freeze([
   'openai',
   'gemini',
   'ollama',
+  'llamacpp',
 ]);
 export const SUPPORTED_ACCESS_MODES = Object.freeze([
   'localhost',
@@ -205,6 +207,7 @@ export const PROVIDER_KEY_FILE_ENV = Object.freeze({
   openai: 'PANOPTES_OPENAI_KEY_FILE',
   gemini: 'PANOPTES_GEMINI_KEY_FILE',
   ollama: 'PANOPTES_OLLAMA_KEY_FILE',
+  llamacpp: 'PANOPTES_LLAMACPP_KEY_FILE',
 });
 
 export const PROVIDER_KEY_SHAPES = Object.freeze({
@@ -213,6 +216,7 @@ export const PROVIDER_KEY_SHAPES = Object.freeze({
   openai: /^sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,240}$/,
   gemini: /^AIza[0-9A-Za-z_-]{30,60}$/,
   ollama: /^(?:local-no-auth|[!-~]{8,256})$/,
+  llamacpp: /^(?:local-no-auth|[!-~]{8,256})$/,
 });
 
 const CHANNEL_TAG_RE = /^(?:latest|main|nightly|v[0-9]+(?:\.[0-9]+){0,2}(?:-[A-Za-z0-9.-]+)?)$/;
@@ -732,6 +736,9 @@ export function maskSecretValue(value, provider = '') {
   if (provider === 'ollama') {
     return text === 'local-no-auth' ? 'local-no-auth' : `ollama-...${text.slice(-4)}`;
   }
+  if (provider === 'llamacpp') {
+    return text === 'local-no-auth' ? 'local-no-auth' : `llamacpp-...${text.slice(-4)}`;
+  }
   if (text.length >= 12) return `${text.slice(0, 4)}...${text.slice(-4)}`;
   return '****';
 }
@@ -795,9 +802,10 @@ export function usageText() {
     '  --gateway-jwt-aws-signer <arn> Optional AWS ALB ARN signer pin (for aws-alb)',
     '  --gateway-jwt-emails <list>    Comma-separated approved emails for gateway-jwt',
     '  --gateway-jwt-domains <list>   Comma-separated approved domains for gateway-jwt',
-    '  --ai-provider <name>           none | openrouter | anthropic | openai | gemini | ollama',
+    '  --ai-provider <name>           none | openrouter | anthropic | openai | gemini | ollama | llamacpp',
     '  --ai-key-file <path>           Host file containing LLM provider key (copied to secrets/)',
     '  --ollama-url <url>             Local Ollama endpoint URL (default: http://127.0.0.1:11434)',
+    '  --llamacpp-url <url>           Local llama.cpp (llama-server) endpoint URL (default: http://127.0.0.1:8080)',
     '  --daily-cap <usd>              Optional daily AI spend cap preference (0-100)',
     '  --monthly-cap <usd>            Optional monthly AI spend cap preference (0-100)',
     '  --zdr / --no-zdr               Zero Data Retention routing preference (default: --zdr)',
@@ -915,6 +923,7 @@ export function parseWizardArgs(argv, env = process.env) {
     aiProvider: 'none',
     aiKeyFile: '',
     ollamaUrl: DEFAULT_OLLAMA_URL,
+    llamacppUrl: DEFAULT_LLAMACPP_URL,
     dailyCapUsd: DEFAULT_DAILY_CAP_USD,
     monthlyCapUsd: DEFAULT_MONTHLY_CAP_USD,
     zdr: true,
@@ -1343,6 +1352,9 @@ export function parseWizardArgs(argv, env = process.env) {
         break;
       case '--ollama-url':
         opts.ollamaUrl = validatePublicUrl(nextValue(), '--ollama-url');
+        break;
+      case '--llamacpp-url':
+        opts.llamacppUrl = validatePublicUrl(nextValue(), '--llamacpp-url');
         break;
       case '--daily-cap': {
         const cap = Number(nextValue());
@@ -2288,7 +2300,12 @@ export function renderDotEnv(plan) {
         join(plan.installDir, 'secrets', 'model-key-encryption.private')
       )
     );
-    if (plan.ai.provider !== 'none' && plan.ai.provider !== 'ollama' && plan.ai.hasKeyFile) {
+    if (
+      plan.ai.provider !== 'none' &&
+      plan.ai.provider !== 'ollama' &&
+      plan.ai.provider !== 'llamacpp' &&
+      plan.ai.hasKeyFile
+    ) {
       lines.push(
         envLine(
           PROVIDER_KEY_FILE_ENV[plan.ai.provider],
@@ -2301,6 +2318,16 @@ export function renderDotEnv(plan) {
       if (plan.ai.hasKeyFile) {
         lines.push(
           envLine('PANOPTES_OLLAMA_KEY_FILE', join(plan.installDir, 'secrets', 'ollama.key'))
+        );
+      }
+    }
+    if (plan.ai.provider === 'llamacpp') {
+      lines.push(
+        envLine('PANOPTES_LLAMACPP_BASE_URL', plan.ai.llamacppUrl ?? DEFAULT_LLAMACPP_URL)
+      );
+      if (plan.ai.hasKeyFile) {
+        lines.push(
+          envLine('PANOPTES_LLAMACPP_KEY_FILE', join(plan.installDir, 'secrets', 'llamacpp.key'))
         );
       }
     }
@@ -2541,6 +2568,9 @@ export function renderComposeLocalYaml(plan) {
   if (plan.ai.provider !== 'none') {
     if (plan.ai.provider === 'ollama') {
       workerEnv.PANOPTES_OLLAMA_BASE_URL = plan.ai.ollamaUrl;
+    }
+    if (plan.ai.provider === 'llamacpp') {
+      workerEnv.PANOPTES_LLAMACPP_BASE_URL = plan.ai.llamacppUrl ?? DEFAULT_LLAMACPP_URL;
     }
     if (plan.ai.hasKeyFile) {
       const secretKey = `${plan.ai.provider}_key`;
@@ -5837,6 +5867,7 @@ export async function runWizard(rawOptions, deps = {}) {
     let aiKeyValue = '';
     let aiKeySourceFile = demo ? '' : options.aiKeyFile;
     let ollamaUrl = options.ollamaUrl;
+    let llamacppUrl = options.llamacppUrl;
     let dailyCapUsd = options.dailyCapUsd;
     let monthlyCapUsd = options.monthlyCapUsd;
     let zdr = options.zdr;
@@ -5854,7 +5885,10 @@ export async function runWizard(rawOptions, deps = {}) {
       output.write('  [4] OpenAI\n');
       output.write('  [5] Google Gemini\n');
       output.write('  [6] Local Ollama (loopback inference, zero external calls)\n');
-      const aiChoice = await prompter.ask('  Choose AI model provider [1-6]', '1');
+      output.write(
+        '  [7] Local llama.cpp (llama-server loopback inference, zero external calls)\n'
+      );
+      const aiChoice = await prompter.ask('  Choose AI model provider [1-7]', '1');
       const aiIdx = Number.parseInt(aiChoice, 10) - 1;
       if (aiIdx >= 0 && aiIdx < SUPPORTED_AI_PROVIDERS.length) {
         aiProvider = SUPPORTED_AI_PROVIDERS[aiIdx] ?? 'none';
@@ -5867,6 +5901,15 @@ export async function runWizard(rawOptions, deps = {}) {
         );
         const token = await prompter.askSecret(
           '  Optional Ollama bearer token (press Enter for local-no-auth)'
+        );
+        aiKeyValue = token || 'local-no-auth';
+      } else if (aiProvider === 'llamacpp') {
+        llamacppUrl = validatePublicUrl(
+          await prompter.ask('  Local llama.cpp (llama-server) endpoint URL', DEFAULT_LLAMACPP_URL),
+          'PANOPTES_LLAMACPP_BASE_URL'
+        );
+        const token = await prompter.askSecret(
+          '  Optional llama-server --api-key bearer token (press Enter for local-no-auth)'
         );
         aiKeyValue = token || 'local-no-auth';
       } else if (aiProvider !== 'none') {
@@ -6159,6 +6202,7 @@ export async function runWizard(rawOptions, deps = {}) {
         provider: aiProvider,
         hasKeyFile: hasAiKeyFile,
         ollamaUrl,
+        llamacppUrl,
         dailyCapUsd,
         monthlyCapUsd,
         zdr,

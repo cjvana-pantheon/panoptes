@@ -2659,6 +2659,63 @@ describe('database contract', () => {
       });
     }));
 
+  it('upgrades to 0076 atomically allowing llamacpp across model_provider_secrets, model_settings, and model_calls', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        const step = '0076_llamacpp_provider.sql';
+        for (const name of await readdir(MIGRATIONS_DIR)) {
+          if (name.endsWith('.sql') && name < '0076_')
+            await writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+        }
+        await migrate(owner, dir);
+
+        const iv = Buffer.alloc(12, 1);
+        const ct = Buffer.alloc(32, 2);
+        const tag = Buffer.alloc(16, 3);
+        const fp = 'c'.repeat(64);
+
+        // Before 0076, llamacpp is rejected on all three tables.
+        await expect(
+          owner`insert into model_provider_secrets
+            (provider, key_version, iv, ciphertext, auth_tag, key_masked, key_fingerprint, endpoint_url, default_model)
+            values ('llamacpp', 1, ${iv}, ${ct}, ${tag}, 'local-no-auth', ${fp}, 'http://127.0.0.1:8080', 'llamacpp/default')`
+        ).rejects.toMatchObject({ code: '23514' });
+        await expect(
+          owner`update model_settings set active_provider = 'llamacpp'`
+        ).rejects.toMatchObject({ code: '23514' });
+        await expect(
+          owner`insert into model_calls
+            (provider, profile, purpose, router, requested_models, state, reserved_micros, actor_kind, reserved_at)
+            values ('llamacpp', 'triage', 'job:pre76', 'pinned', array['llamacpp/default'], 'reserved', 0, 'system', now())`
+        ).rejects.toMatchObject({ code: '23514' });
+
+        // Atomic rollback test.
+        await writeFile(join(dir, step), await readFile(join(MIGRATIONS_DIR, step)));
+        const bad = join(dir, '0077_rollback_test.sql');
+        await writeFile(bad, 'select 1/0');
+        await expect(migrate(owner, dir)).rejects.toThrow('Failed to apply 0077_rollback_test.sql');
+        await expect(
+          owner`update model_settings set active_provider = 'llamacpp'`
+        ).rejects.toMatchObject({ code: '23514' });
+
+        await rm(bad);
+        expect(await migrate(owner, dir)).toEqual([step]);
+        expect(await migrate(owner, dir)).toEqual([]);
+
+        // After 0076, llamacpp is accepted across all three tables while unknown providers stay rejected.
+        await owner`insert into model_provider_secrets
+          (provider, key_version, iv, ciphertext, auth_tag, key_masked, key_fingerprint, endpoint_url, default_model)
+          values ('llamacpp', 1, ${iv}, ${ct}, ${tag}, 'local-no-auth', ${fp}, 'http://127.0.0.1:8080', 'llamacpp/default')`;
+        await owner`update model_settings set active_provider = 'llamacpp'`;
+        await owner`insert into model_calls
+          (provider, profile, purpose, router, requested_models, state, reserved_micros, actor_kind, reserved_at)
+          values ('llamacpp', 'triage', 'job:post76', 'pinned', array['llamacpp/default'], 'reserved', 0, 'system', now())`;
+        await expect(
+          owner`update model_settings set active_provider = 'unknown_provider'`
+        ).rejects.toMatchObject({ code: '23514' });
+      });
+    }));
+
   it('removes a failed isolated database and preserves the original callback error', async () => {
     let name = '';
     await expect(
