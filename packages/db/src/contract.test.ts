@@ -2997,6 +2997,133 @@ describe('database contract', () => {
       });
     }));
 
+  it('upgrades to 0079_vex_statements atomically with active dedupe index, check constraints, and least-privilege grants', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        const step = '0079_vex_statements.sql';
+        for (const name of await readdir(MIGRATIONS_DIR)) {
+          if (name.endsWith('.sql') && name < '0079_')
+            await writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+        }
+        await migrate(owner, dir);
+
+        const [account] = await owner<{ id: string }[]>`
+          insert into accounts (role, email, display_name)
+          values ('admin', 'vex-admin@example.test', 'VEX Admin')
+          returning id`;
+        expect(await owner`select to_regclass('vex_statements') as tbl`).toEqual([{ tbl: null }]);
+
+        // Atomic rollback test: a broken migration after 0079 rolls back 0079 too.
+        await writeFile(join(dir, step), await readFile(join(MIGRATIONS_DIR, step)));
+        const bad = join(dir, '0080_rollback_test.sql');
+        await writeFile(bad, 'select 1/0;');
+        await expect(migrate(owner, dir)).rejects.toThrow('Failed to apply 0080_rollback_test.sql');
+        expect(await owner`select to_regclass('vex_statements') as tbl`).toEqual([{ tbl: null }]);
+        await rm(bad);
+
+        expect(await migrate(owner, dir)).toEqual([step]);
+        expect(await migrate(owner, dir)).toEqual([]);
+
+        const issuedAt = new Date('2026-12-20T10:00:00.000Z');
+        const [inserted] = await owner<{ id: string }[]>`
+          insert into vex_statements
+            (format, document_id, author, issued_at, vuln_id, product_id, status, justification, impact_statement, imported_by_account_id)
+          values
+            ('openvex', 'https://northwind.example/vex/1', 'Northwind Security', ${issuedAt},
+             'CVE-2026-1001', 'pkg:npm/lodash@4.17.20', 'not_affected',
+             'vulnerable_code_not_in_execute_path', 'Not reachable in production bundle.', ${account!.id})
+          returning id`;
+        expect(inserted?.id).toBeTruthy();
+
+        // Active deduplication index rejects duplicate active (format, document_id, vuln_id, product_id).
+        await expect(
+          owner`
+            insert into vex_statements
+              (format, document_id, author, issued_at, vuln_id, product_id, status, justification)
+            values
+              ('openvex', 'https://northwind.example/vex/1', 'Northwind Security', ${issuedAt},
+               'CVE-2026-1001', 'pkg:npm/lodash@4.17.20', 'not_affected', 'component_not_present')`
+        ).rejects.toMatchObject({ code: '23505' });
+
+        // Revoking allows a fresh replacement statement for the same tuple while preserving the revoked row.
+        await owner`
+          update vex_statements
+          set revoked_at = now(),
+              revoked_by_account_id = ${account!.id},
+              revocation_reason = 'Superseded by updated vendor statement'
+          where id = ${inserted!.id}`;
+        await owner`
+          insert into vex_statements
+            (format, document_id, author, issued_at, vuln_id, product_id, status, action_statement)
+          values
+            ('openvex', 'https://northwind.example/vex/1', 'Northwind Security', ${issuedAt},
+             'CVE-2026-1001', 'pkg:npm/lodash@4.17.20', 'affected', 'Upgrade to 4.17.21')`;
+
+        // Check constraints reject invalid format, status, justification, not_affected without justification/impact,
+        // and inconsistent revocation fields.
+        for (const badWrite of [
+          owner`
+            insert into vex_statements
+              (format, document_id, author, issued_at, vuln_id, product_id, status)
+            values
+              ('csaf', 'doc-1', 'Vendor', ${issuedAt}, 'CVE-2026-2001', 'pkg:npm/a@1.0.0', 'affected')`,
+          owner`
+            insert into vex_statements
+              (format, document_id, author, issued_at, vuln_id, product_id, status)
+            values
+              ('openvex', 'doc-2', 'Vendor', ${issuedAt}, 'CVE-2026-2002', 'pkg:npm/a@1.0.0', 'dismissed')`,
+          owner`
+            insert into vex_statements
+              (format, document_id, author, issued_at, vuln_id, product_id, status, justification)
+            values
+              ('openvex', 'doc-3', 'Vendor', ${issuedAt}, 'CVE-2026-2003', 'pkg:npm/a@1.0.0', 'not_affected', 'bogus_justification')`,
+          owner`
+            insert into vex_statements
+              (format, document_id, author, issued_at, vuln_id, product_id, status)
+            values
+              ('openvex', 'doc-4', 'Vendor', ${issuedAt}, 'CVE-2026-2004', 'pkg:npm/a@1.0.0', 'not_affected')`,
+          owner`
+            insert into vex_statements
+              (format, document_id, author, issued_at, vuln_id, product_id, status, revoked_at)
+            values
+              ('openvex', 'doc-5', 'Vendor', ${issuedAt}, 'CVE-2026-2005', 'pkg:npm/a@1.0.0', 'fixed', now())`,
+          owner`
+            insert into vex_statements
+              (format, document_id, author, issued_at, vuln_id, product_id, status, revocation_reason)
+            values
+              ('openvex', 'doc-6', 'Vendor', ${issuedAt}, 'CVE-2026-2006', 'pkg:npm/a@1.0.0', 'fixed', 'Reason without revoked_at')`,
+        ]) {
+          await expect(badWrite).rejects.toMatchObject({ code: '23514' });
+        }
+
+        // Least-privilege role grants: panoptes_app has SELECT, INSERT, UPDATE only (NO DELETE/TRUNCATE);
+        // panoptes_scanner has zero privileges.
+        expect(
+          await owner`
+            select
+              has_table_privilege('panoptes_app', 'public.vex_statements', 'SELECT') as app_sel,
+              has_table_privilege('panoptes_app', 'public.vex_statements', 'INSERT') as app_ins,
+              has_table_privilege('panoptes_app', 'public.vex_statements', 'UPDATE') as app_upd,
+              has_table_privilege('panoptes_app', 'public.vex_statements', 'DELETE') as app_del,
+              has_table_privilege('panoptes_app', 'public.vex_statements', 'TRUNCATE') as app_trunc,
+              has_table_privilege('panoptes_scanner', 'public.vex_statements', 'SELECT') as sc_sel,
+              has_table_privilege('panoptes_scanner', 'public.vex_statements', 'INSERT') as sc_ins,
+              has_table_privilege('panoptes_scanner', 'public.vex_statements', 'UPDATE') as sc_upd`
+        ).toEqual([
+          {
+            app_sel: true,
+            app_ins: true,
+            app_upd: true,
+            app_del: false,
+            app_trunc: false,
+            sc_sel: false,
+            sc_ins: false,
+            sc_upd: false,
+          },
+        ]);
+      });
+    }));
+
   it('removes a failed isolated database and preserves the original callback error', async () => {
     let name = '';
     await expect(

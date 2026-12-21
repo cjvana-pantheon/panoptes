@@ -40569,6 +40569,790 @@
       }
     },
     {
+      "name": "vex.for_finding",
+      "title": "Get VEX provenance for finding",
+      "description": "Extracts CVE, GHSA, and OSV identifiers from a finding rule ID and evidence and returns correlated active vendor VEX statements as advisory provenance without mutating finding status.",
+      "scope": "read",
+      "write": false,
+      "account_only": false,
+      "roles": ["admin", "member"],
+      "mcp": true,
+      "mcp_name": "vex_for_finding",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "finding_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+          }
+        },
+        "required": ["finding_id"],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "finding_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+          },
+          "advisory_ids": { "type": "array", "items": { "type": "string" } },
+          "advisory_note": { "type": "string" },
+          "statements": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                },
+                "format": { "type": "string", "enum": ["openvex", "cyclonedx"] },
+                "document_id": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                },
+                "author": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                },
+                "issued_at": { "type": "string", "format": "date-time" },
+                "vuln_id": { "type": "string" },
+                "product_id": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                },
+                "status": {
+                  "type": "string",
+                  "enum": ["not_affected", "affected", "fixed", "under_investigation"]
+                },
+                "justification": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "component_not_present",
+                        "vulnerable_code_not_present",
+                        "vulnerable_code_not_in_execute_path",
+                        "vulnerable_code_cannot_be_controlled_by_adversary",
+                        "inline_mitigations_already_exist"
+                      ]
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "impact_statement": {
+                  "anyOf": [
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "untrusted": { "type": "boolean", "const": true },
+                        "text": { "type": "string" }
+                      },
+                      "required": ["untrusted", "text"],
+                      "additionalProperties": false
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "action_statement": {
+                  "anyOf": [
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "untrusted": { "type": "boolean", "const": true },
+                        "text": { "type": "string" }
+                      },
+                      "required": ["untrusted", "text"],
+                      "additionalProperties": false
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "imported_by_account_id": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "imported_at": { "type": "string", "format": "date-time" },
+                "revoked_at": {
+                  "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+                },
+                "revoked_by_account_id": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "revocation_reason": {
+                  "anyOf": [
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "untrusted": { "type": "boolean", "const": true },
+                        "text": { "type": "string" }
+                      },
+                      "required": ["untrusted", "text"],
+                      "additionalProperties": false
+                    },
+                    { "type": "null" }
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "format",
+                "document_id",
+                "author",
+                "issued_at",
+                "vuln_id",
+                "product_id",
+                "status",
+                "justification",
+                "impact_statement",
+                "action_statement",
+                "imported_by_account_id",
+                "imported_at",
+                "revoked_at",
+                "revoked_by_account_id",
+                "revocation_reason"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["finding_id", "advisory_ids", "advisory_note", "statements"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "vex.import",
+      "title": "Import VEX document",
+      "description": "Imports an OpenVEX v0.2.0 or CycloneDX 1.4-1.6 VEX JSON document, deduplicates active statements, and counts correlated active findings. Vendor VEX statements are advisory provenance and never auto-close findings.",
+      "scope": "triage",
+      "write": true,
+      "account_only": false,
+      "roles": ["admin", "member"],
+      "mcp": true,
+      "mcp_name": "vex_import",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "document": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2097152,
+            "description": "Raw OpenVEX v0.2.0 or CycloneDX 1.4-1.6 VEX JSON document (up to 2 MiB, max 500 statements)."
+          }
+        },
+        "required": ["document"],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "format": { "type": "string", "enum": ["openvex", "cyclonedx"] },
+          "document_id": {
+            "readOnly": true,
+            "type": "object",
+            "properties": {
+              "untrusted": { "type": "boolean", "const": true },
+              "text": { "type": "string" }
+            },
+            "required": ["untrusted", "text"],
+            "additionalProperties": false
+          },
+          "imported": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "skipped_duplicates": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "matched_findings_count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "matched_finding_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+            }
+          },
+          "advisory_note": { "type": "string" },
+          "statements": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                },
+                "format": { "type": "string", "enum": ["openvex", "cyclonedx"] },
+                "document_id": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                },
+                "author": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                },
+                "issued_at": { "type": "string", "format": "date-time" },
+                "vuln_id": { "type": "string" },
+                "product_id": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                },
+                "status": {
+                  "type": "string",
+                  "enum": ["not_affected", "affected", "fixed", "under_investigation"]
+                },
+                "justification": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "component_not_present",
+                        "vulnerable_code_not_present",
+                        "vulnerable_code_not_in_execute_path",
+                        "vulnerable_code_cannot_be_controlled_by_adversary",
+                        "inline_mitigations_already_exist"
+                      ]
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "impact_statement": {
+                  "anyOf": [
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "untrusted": { "type": "boolean", "const": true },
+                        "text": { "type": "string" }
+                      },
+                      "required": ["untrusted", "text"],
+                      "additionalProperties": false
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "action_statement": {
+                  "anyOf": [
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "untrusted": { "type": "boolean", "const": true },
+                        "text": { "type": "string" }
+                      },
+                      "required": ["untrusted", "text"],
+                      "additionalProperties": false
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "imported_by_account_id": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "imported_at": { "type": "string", "format": "date-time" },
+                "revoked_at": {
+                  "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+                },
+                "revoked_by_account_id": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "revocation_reason": {
+                  "anyOf": [
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "untrusted": { "type": "boolean", "const": true },
+                        "text": { "type": "string" }
+                      },
+                      "required": ["untrusted", "text"],
+                      "additionalProperties": false
+                    },
+                    { "type": "null" }
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "format",
+                "document_id",
+                "author",
+                "issued_at",
+                "vuln_id",
+                "product_id",
+                "status",
+                "justification",
+                "impact_statement",
+                "action_statement",
+                "imported_by_account_id",
+                "imported_at",
+                "revoked_at",
+                "revoked_by_account_id",
+                "revocation_reason"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "format",
+          "document_id",
+          "imported",
+          "skipped_duplicates",
+          "matched_findings_count",
+          "matched_finding_ids",
+          "advisory_note",
+          "statements"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "vex.list",
+      "title": "List VEX statements",
+      "description": "Lists imported OpenVEX and CycloneDX VEX statements with optional vulnerability, status, and revocation filters plus matched active finding counts. Imported vendor text fields are returned as untrusted text.",
+      "scope": "read",
+      "write": false,
+      "account_only": false,
+      "roles": ["admin", "member"],
+      "mcp": true,
+      "mcp_name": "vex_list",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "vuln_id": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "status": {
+            "type": "string",
+            "enum": ["not_affected", "affected", "fixed", "under_investigation"]
+          },
+          "include_revoked": { "default": false, "type": "boolean" },
+          "limit": { "type": "number", "minimum": 1 },
+          "cursor": { "type": "string", "maxLength": 512 }
+        },
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                },
+                "format": { "type": "string", "enum": ["openvex", "cyclonedx"] },
+                "document_id": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                },
+                "author": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                },
+                "issued_at": { "type": "string", "format": "date-time" },
+                "vuln_id": { "type": "string" },
+                "product_id": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                },
+                "status": {
+                  "type": "string",
+                  "enum": ["not_affected", "affected", "fixed", "under_investigation"]
+                },
+                "justification": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "component_not_present",
+                        "vulnerable_code_not_present",
+                        "vulnerable_code_not_in_execute_path",
+                        "vulnerable_code_cannot_be_controlled_by_adversary",
+                        "inline_mitigations_already_exist"
+                      ]
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "impact_statement": {
+                  "anyOf": [
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "untrusted": { "type": "boolean", "const": true },
+                        "text": { "type": "string" }
+                      },
+                      "required": ["untrusted", "text"],
+                      "additionalProperties": false
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "action_statement": {
+                  "anyOf": [
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "untrusted": { "type": "boolean", "const": true },
+                        "text": { "type": "string" }
+                      },
+                      "required": ["untrusted", "text"],
+                      "additionalProperties": false
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "imported_by_account_id": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "imported_at": { "type": "string", "format": "date-time" },
+                "revoked_at": {
+                  "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+                },
+                "revoked_by_account_id": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "revocation_reason": {
+                  "anyOf": [
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "untrusted": { "type": "boolean", "const": true },
+                        "text": { "type": "string" }
+                      },
+                      "required": ["untrusted", "text"],
+                      "additionalProperties": false
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "matched_findings_count": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "id",
+                "format",
+                "document_id",
+                "author",
+                "issued_at",
+                "vuln_id",
+                "product_id",
+                "status",
+                "justification",
+                "impact_statement",
+                "action_statement",
+                "imported_by_account_id",
+                "imported_at",
+                "revoked_at",
+                "revoked_by_account_id",
+                "revocation_reason",
+                "matched_findings_count"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "next_cursor": { "type": ["string", "null"] }
+        },
+        "required": ["items", "next_cursor"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "vex.revoke",
+      "title": "Revoke VEX statement",
+      "description": "Soft-revokes an active imported VEX statement with a mandatory reason while preserving the immutable audit trail. Requires a signed-in administrator account.",
+      "scope": "admin",
+      "write": true,
+      "account_only": true,
+      "roles": ["admin"],
+      "mcp": false,
+      "mcp_name": null,
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+          },
+          "reason": { "type": "string", "minLength": 1, "maxLength": 500 }
+        },
+        "required": ["id", "reason"],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+          },
+          "format": { "type": "string", "enum": ["openvex", "cyclonedx"] },
+          "document_id": {
+            "readOnly": true,
+            "type": "object",
+            "properties": {
+              "untrusted": { "type": "boolean", "const": true },
+              "text": { "type": "string" }
+            },
+            "required": ["untrusted", "text"],
+            "additionalProperties": false
+          },
+          "author": {
+            "readOnly": true,
+            "type": "object",
+            "properties": {
+              "untrusted": { "type": "boolean", "const": true },
+              "text": { "type": "string" }
+            },
+            "required": ["untrusted", "text"],
+            "additionalProperties": false
+          },
+          "issued_at": { "type": "string", "format": "date-time" },
+          "vuln_id": { "type": "string" },
+          "product_id": {
+            "readOnly": true,
+            "type": "object",
+            "properties": {
+              "untrusted": { "type": "boolean", "const": true },
+              "text": { "type": "string" }
+            },
+            "required": ["untrusted", "text"],
+            "additionalProperties": false
+          },
+          "status": {
+            "type": "string",
+            "enum": ["not_affected", "affected", "fixed", "under_investigation"]
+          },
+          "justification": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "component_not_present",
+                  "vulnerable_code_not_present",
+                  "vulnerable_code_not_in_execute_path",
+                  "vulnerable_code_cannot_be_controlled_by_adversary",
+                  "inline_mitigations_already_exist"
+                ]
+              },
+              { "type": "null" }
+            ]
+          },
+          "impact_statement": {
+            "anyOf": [
+              {
+                "readOnly": true,
+                "type": "object",
+                "properties": {
+                  "untrusted": { "type": "boolean", "const": true },
+                  "text": { "type": "string" }
+                },
+                "required": ["untrusted", "text"],
+                "additionalProperties": false
+              },
+              { "type": "null" }
+            ]
+          },
+          "action_statement": {
+            "anyOf": [
+              {
+                "readOnly": true,
+                "type": "object",
+                "properties": {
+                  "untrusted": { "type": "boolean", "const": true },
+                  "text": { "type": "string" }
+                },
+                "required": ["untrusted", "text"],
+                "additionalProperties": false
+              },
+              { "type": "null" }
+            ]
+          },
+          "imported_by_account_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              { "type": "null" }
+            ]
+          },
+          "imported_at": { "type": "string", "format": "date-time" },
+          "revoked_at": {
+            "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+          },
+          "revoked_by_account_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              { "type": "null" }
+            ]
+          },
+          "revocation_reason": {
+            "anyOf": [
+              {
+                "readOnly": true,
+                "type": "object",
+                "properties": {
+                  "untrusted": { "type": "boolean", "const": true },
+                  "text": { "type": "string" }
+                },
+                "required": ["untrusted", "text"],
+                "additionalProperties": false
+              },
+              { "type": "null" }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "format",
+          "document_id",
+          "author",
+          "issued_at",
+          "vuln_id",
+          "product_id",
+          "status",
+          "justification",
+          "impact_statement",
+          "action_statement",
+          "imported_by_account_id",
+          "imported_at",
+          "revoked_at",
+          "revoked_by_account_id",
+          "revocation_reason"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "views.delete",
       "title": "Delete event view",
       "description": "Remove a view you own and its team access. Event records remain unchanged.",

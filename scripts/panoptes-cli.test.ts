@@ -1636,3 +1636,236 @@ describe('panoptes fix-preview (offline deterministic remediation playbook)', ()
     expect(invalidSarifErr.text()).toContain('Invalid SARIF input');
   });
 });
+
+describe('panoptes vex import and vex list', () => {
+  it('validates OpenVEX and CycloneDX VEX files offline (--dry-run and standalone Node.js) with zero network calls', async () => {
+    const dir = makeTempDir('panoptes-vex-cli-');
+    const vexPath = join(dir, 'advisory.openvex.json');
+    const openVexDoc = {
+      '@context': 'https://openvex.dev/ns/v0.2.0',
+      '@id': 'https://northwind.example/vex/cli-1',
+      author: 'Northwind Security',
+      timestamp: '2026-12-20T10:00:00Z',
+      statements: [
+        {
+          vulnerability: { name: 'CVE-2026-1001' },
+          products: ['pkg:npm/acme-xml@2.1.0'],
+          status: 'not_affected',
+          justification: 'vulnerable_code_not_in_execute_path',
+        },
+      ],
+    };
+    writeFileSync(vexPath, JSON.stringify(openVexDoc, null, 2), 'utf8');
+
+    const neverFetch: typeof fetch = () => {
+      throw new Error('Network should not be called during --dry-run');
+    };
+
+    const out = captureStream();
+    const err = captureStream();
+    const code = await runCli(['vex', 'import', vexPath, '--dry-run', '--json'], {
+      stdout: out,
+      stderr: err,
+      fetch: neverFetch,
+      env: {
+        PANOPTES_URL: 'http://127.0.0.1:58080',
+        PANOPTES_TOKEN: 'panoptes_test_secret_123456',
+      },
+    });
+    expect(code).toBe(0);
+    expect(err.text()).toBe('');
+    const parsed = JSON.parse(out.text()) as {
+      mode: string;
+      format: string;
+      statement_count: number;
+      advisory_note: string;
+    };
+    expect(parsed.mode).toBe('dry-run');
+    expect(parsed.format).toBe('openvex');
+    expect(parsed.statement_count).toBe(1);
+    expect(parsed.advisory_note).toContain('never auto-close findings');
+
+    // Direct standalone Node.js invocation without tsx
+    const directRes = spawnSync(
+      process.execPath,
+      [CLI_PATH, 'vex', 'import', vexPath, '--dry-run'],
+      { cwd: REPO_ROOT, encoding: 'utf8', timeout: 20_000 }
+    );
+    expect(directRes.status).toBe(0);
+    expect(directRes.stderr).toBe('');
+    expect(directRes.stdout).toContain('offline validation (dry-run)');
+    expect(directRes.stdout).toContain('never auto-close findings');
+
+    // Invalid VEX fails locally with exit 2 and never calls fetch
+    const badPath = join(dir, 'invalid.vex.json');
+    writeFileSync(
+      badPath,
+      JSON.stringify({
+        '@context': 'https://openvex.dev/ns/v0.2.0',
+        '@id': 'https://northwind.example/vex/bad',
+        author: 'Northwind Security',
+        timestamp: '2026-12-20T10:00:00Z',
+        statements: [
+          {
+            vulnerability: 'CVE-2026-1001',
+            products: ['pkg:npm/acme@1.0.0'],
+            status: 'not_affected',
+          },
+        ],
+      }),
+      'utf8'
+    );
+    const badErr = captureStream();
+    expect(
+      await runCli(['vex', 'import', badPath, '--url', 'http://127.0.0.1:58080'], {
+        stdout: captureStream(),
+        stderr: badErr,
+        fetch: neverFetch,
+        env: { PANOPTES_TOKEN: 'panoptes_test_secret_123456' },
+      })
+    ).toBe(2);
+    expect(badErr.text()).toContain('requires either justification or impact_statement');
+  });
+
+  it('uploads validated VEX to vex.import and queries vex.list with scrubbed secrets and rejects --token', async () => {
+    const dir = makeTempDir('panoptes-vex-remote-');
+    const vexPath = join(dir, 'cdx.vex.json');
+    writeFileSync(
+      vexPath,
+      JSON.stringify({
+        bomFormat: 'CycloneDX',
+        specVersion: '1.6',
+        serialNumber: 'urn:uuid:11111111-2222-4333-8444-555555555555',
+        metadata: {
+          timestamp: '2026-12-20T12:00:00Z',
+          authors: [{ name: 'Acme Security' }],
+        },
+        vulnerabilities: [
+          {
+            id: 'CVE-2026-2002',
+            analysis: { state: 'exploitable' },
+            affects: [{ ref: 'pkg:npm/acme@1.0.0' }],
+          },
+        ],
+      }),
+      'utf8'
+    );
+
+    const secretToken = 'panoptes_12345678_abcdefghijklmnopqrstuvwxyz123456';
+    const requests: Array<{ url: string; body: string; auth: string | null }> = [];
+    const mockFetch: typeof fetch = (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const headers = new Headers(init?.headers);
+      requests.push({
+        url,
+        body: typeof init?.body === 'string' ? init.body : '',
+        auth: headers.get('authorization'),
+      });
+      if (url.endsWith('/api/v1/capabilities/vex.import')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              result: {
+                format: 'cyclonedx',
+                document_id: {
+                  untrusted: true,
+                  text: 'urn:uuid:11111111-2222-4333-8444-555555555555',
+                },
+                imported: 1,
+                skipped_duplicates: 0,
+                matched_findings_count: 2,
+                matched_finding_ids: [
+                  '11111111-1111-4111-8111-111111111111',
+                  '22222222-2222-4222-8222-222222222222',
+                ],
+                advisory_note:
+                  'Vendor VEX statements are advisory provenance and never auto-close findings; verify locally before triaging.',
+                statements: [],
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          )
+        );
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            result: {
+              items: [
+                {
+                  id: '33333333-3333-4333-8333-333333333333',
+                  format: 'cyclonedx',
+                  vuln_id: 'CVE-2026-2002',
+                  status: 'affected',
+                  author: { untrusted: true, text: 'Acme Security' },
+                  product_id: { untrusted: true, text: 'pkg:npm/acme@1.0.0' },
+                  matched_findings_count: 2,
+                  revoked_at: null,
+                },
+              ],
+              next_cursor: null,
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      );
+    };
+
+    const impOut = captureStream();
+    const impErr = captureStream();
+    expect(
+      await runCli(['vex', 'import', vexPath, '--url', 'http://127.0.0.1:58080'], {
+        stdout: impOut,
+        stderr: impErr,
+        fetch: mockFetch,
+        env: { PANOPTES_TOKEN: secretToken },
+      })
+    ).toBe(0);
+    expect(impErr.text()).toBe('');
+    expect(impOut.text()).toContain('Imported:    1 new, 0 duplicate(s) skipped');
+    expect(impOut.text()).toContain('Correlated:  2 active finding(s)');
+    expect(impOut.text()).not.toContain(secretToken);
+
+    const listOut = captureStream();
+    const listErr = captureStream();
+    expect(
+      await runCli(
+        [
+          'vex',
+          'list',
+          '--url',
+          'http://127.0.0.1:58080',
+          '--vuln-id',
+          'CVE-2026-2002',
+          '--limit',
+          '10',
+        ],
+        {
+          stdout: listOut,
+          stderr: listErr,
+          fetch: mockFetch,
+          env: { PANOPTES_TOKEN: secretToken },
+        }
+      )
+    ).toBe(0);
+    expect(listErr.text()).toBe('');
+    expect(listOut.text()).toContain('CVE-2026-2002 | affected | cyclonedx | active findings: 2');
+    expect(listOut.text()).not.toContain(secretToken);
+
+    expect(requests).toHaveLength(2);
+    expect(requests[0]?.url).toBe('http://127.0.0.1:58080/api/v1/capabilities/vex.import');
+    expect(requests[0]?.auth).toBe(`Bearer ${secretToken}`);
+    expect(requests[1]?.url).toBe('http://127.0.0.1:58080/api/v1/capabilities/vex.list');
+    expect(JSON.parse(requests[1]!.body)).toEqual({ vuln_id: 'CVE-2026-2002', limit: 10 });
+
+    // Refuses raw --token on argv
+    const tokenErr = captureStream();
+    expect(
+      await runCli(['vex', 'list', '--url', 'http://127.0.0.1:58080', '--token', 'raw'], {
+        stdout: captureStream(),
+        stderr: tokenErr,
+      })
+    ).toBe(2);
+    expect(tokenErr.text()).toContain('not accepted on --token');
+  });
+});

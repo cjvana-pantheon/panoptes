@@ -10,6 +10,9 @@ export const DEFAULT_PUBLIC_URL: string;
 export const SUPPORTED_MCP_FORMATS: readonly ('claude' | 'codex' | 'cursor' | 'json')[];
 export const SUPPORTED_MCP_TOPOLOGIES: readonly ('local' | 'tailscale' | 'kubernetes' | 'ssh')[];
 export const SUPPORTED_FIX_PREVIEW_FORMATS: readonly ('markdown' | 'json')[];
+export const SUPPORTED_VEX_STATUSES: readonly (
+  'not_affected' | 'affected' | 'fixed' | 'under_investigation'
+)[];
 export const MCP_SECRET_STORE_GUIDANCE: ReadonlyArray<{
   readonly id: string;
   readonly label: string;
@@ -44,6 +47,66 @@ export interface FixPreviewReport {
   inputFormat: 'sarif' | 'json';
   sourceFile: string;
   plan: BatchRemediationPlan;
+}
+
+export interface VexImportOptions {
+  file?: string;
+  dryRun?: boolean;
+  url?: string;
+  tokenFile?: string;
+  origin?: string;
+  timeoutMs?: number | null;
+}
+
+export interface VexImportReport {
+  command: 'vex import';
+  version: string;
+  mode: 'dry-run' | 'remote';
+  ok: true;
+  exitCode: 0;
+  endpoint?: string;
+  tokenSource?: McpTokenSource;
+  sourceFile: string;
+  format: 'openvex' | 'cyclonedx';
+  document_id: string;
+  author: string;
+  issued_at: string;
+  statement_count: number;
+  status_counts: {
+    not_affected: number;
+    affected: number;
+    fixed: number;
+    under_investigation: number;
+  };
+  imported?: number;
+  skipped_duplicates?: number;
+  matched_findings_count?: number;
+  matched_finding_ids?: string[];
+  advisory_note: string;
+}
+
+export interface VexListOptions {
+  url?: string;
+  tokenFile?: string;
+  origin?: string;
+  vulnId?: string;
+  status?: 'not_affected' | 'affected' | 'fixed' | 'under_investigation' | '';
+  includeRevoked?: boolean;
+  limit?: number | null;
+  timeoutMs?: number | null;
+}
+
+export interface VexListReport {
+  command: 'vex list';
+  version: string;
+  ok: true;
+  exitCode: 0;
+  endpoint: string;
+  tokenSource: McpTokenSource;
+  count: number;
+  next_cursor: string | null;
+  items: Array<Record<string, unknown>>;
+  advisory_note: string;
 }
 
 export interface McpTestOptions {
@@ -256,6 +319,10 @@ export function runFixPreview(
   deps?: CliDeps
 ): Promise<FixPreviewReport>;
 export function formatFixPreviewReport(report: FixPreviewReport): Promise<string>;
+export function runVexImport(options?: VexImportOptions, deps?: CliDeps): Promise<VexImportReport>;
+export function formatVexImportReport(report: VexImportReport): string;
+export function runVexList(options?: VexListOptions, deps?: CliDeps): Promise<VexListReport>;
+export function formatVexListReport(report: VexListReport): string;
 export function renderMcpConfig(options?: {
   port?: number;
   format?: string;

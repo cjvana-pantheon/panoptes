@@ -21,6 +21,12 @@ export const DEFAULT_PUBLIC_URL = 'https://panoptes.example.com';
 export const SUPPORTED_MCP_FORMATS = Object.freeze(['claude', 'codex', 'cursor', 'json']);
 export const SUPPORTED_MCP_TOPOLOGIES = Object.freeze(['local', 'tailscale', 'kubernetes', 'ssh']);
 export const SUPPORTED_FIX_PREVIEW_FORMATS = Object.freeze(['markdown', 'json']);
+export const SUPPORTED_VEX_STATUSES = Object.freeze([
+  'not_affected',
+  'affected',
+  'fixed',
+  'under_investigation',
+]);
 
 export const MCP_SECRET_STORE_GUIDANCE = Object.freeze([
   Object.freeze({
@@ -172,6 +178,10 @@ export function usageText() {
     '      Alias for "panoptes mcp config".',
     '  fix-preview (--sarif <file> | --json <findings.json>) [--format markdown|json]',
     '      Build a strictly read-only, deterministic remediation playbook and patch preview offline.',
+    '  vex import <file.json> [--dry-run] [--url <url>] [--token-file <path>] [--origin <origin>] [--json]',
+    '      Validate an OpenVEX v0.2.0 or CycloneDX 1.4-1.6 VEX file offline, then upload to vex.import when --url or PANOPTES_URL is set.',
+    '  vex list [--url <url>] [--token-file <path>] [--vuln-id <id>] [--status <status>] [--include-revoked] [--limit <n>] [--json]',
+    '      List imported vendor VEX statements and correlated active finding counts from a Panoptes server.',
     '',
     'Operator workflows (forwarded directly without shell interpolation):',
     '  install [args...]       Run the interactive or non-interactive installation wizard',
@@ -192,6 +202,8 @@ export function usageText() {
     '  panoptes mcp-config --port 8080 --format claude',
     '  panoptes fix-preview --sarif panoptes-native.sarif',
     '  panoptes fix-preview --json findings.json --format json',
+    '  panoptes vex import advisory.openvex.json --dry-run',
+    '  panoptes vex list --url http://127.0.0.1:58080 --vuln-id CVE-2025-12345',
   ].join('\n');
 }
 
@@ -2668,6 +2680,550 @@ function parseFixPreviewArgs(argv) {
   return options;
 }
 
+const MAX_VEX_FILE_BYTES = 2 * 1024 * 1024;
+let vexParserPromise = null;
+
+async function loadVexParser() {
+  if (vexParserPromise !== null) return vexParserPromise;
+  const parserPath = resolve(REPO_ROOT, 'packages', 'core', 'src', 'vex-parser.ts');
+  vexParserPromise = import(pathToFileURL(parserPath).href).catch((error) => {
+    vexParserPromise = null;
+    throw error;
+  });
+  return vexParserPromise;
+}
+
+function resolveVexCapabilityEndpoint(rawUrl, capabilityName, label = '--url') {
+  const validated = validateHealthUrl(rawUrl, label);
+  const parsed = new URL(validated);
+  const basePath = parsed.pathname.replace(/\/+$/, '');
+  parsed.pathname = `${basePath}/api/v1/capabilities/${capabilityName}`;
+  parsed.search = '';
+  parsed.hash = '';
+  return parsed.toString();
+}
+
+function resolveApiBearerToken(options, env) {
+  if (options.tokenFile) {
+    return {
+      token: readBearerTokenFile(options.tokenFile),
+      source: 'token-file',
+    };
+  }
+  const fromTokenEnv = typeof env.PANOPTES_TOKEN === 'string' ? env.PANOPTES_TOKEN.trim() : '';
+  if (fromTokenEnv) {
+    if (/[\r\n\0]/.test(fromTokenEnv)) {
+      throw new CliUsageError('PANOPTES_TOKEN must be a single-line bearer token.');
+    }
+    return { token: fromTokenEnv, source: 'PANOPTES_TOKEN' };
+  }
+  const fromMcpEnv =
+    typeof env.PANOPTES_MCP_TOKEN === 'string' ? env.PANOPTES_MCP_TOKEN.trim() : '';
+  if (fromMcpEnv) {
+    if (/[\r\n\0]/.test(fromMcpEnv)) {
+      throw new CliUsageError('PANOPTES_MCP_TOKEN must be a single-line bearer token.');
+    }
+    return { token: fromMcpEnv, source: 'PANOPTES_MCP_TOKEN' };
+  }
+  throw new CliUsageError(
+    'No bearer token supplied. Provide --token-file <path>, PANOPTES_TOKEN, or PANOPTES_MCP_TOKEN (never pass raw tokens via --token).'
+  );
+}
+
+function readRawVexFile(filePath) {
+  let fd;
+  try {
+    fd = openSync(filePath, 'r');
+  } catch (error) {
+    const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : 'EIO';
+    throw new CliUsageError(`Unable to open VEX file "${filePath}" (${code}).`);
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      throw new CliUsageError(`VEX file "${filePath}" must be a regular file.`);
+    }
+    if (st.size === 0) {
+      throw new CliUsageError(`VEX file "${filePath}" must not be empty.`);
+    }
+    if (st.size > MAX_VEX_FILE_BYTES) {
+      throw new CliUsageError(
+        `VEX file "${filePath}" exceeds the ${MAX_VEX_FILE_BYTES} byte (2 MiB) limit.`
+      );
+    }
+    const bytes = readFileSync(fd);
+    try {
+      return new globalThis.TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch {
+      throw new CliUsageError(`VEX file "${filePath}" is not valid UTF-8.`);
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export async function runVexImport(options = {}, deps = {}) {
+  const env = deps.env ?? process.env;
+  const fetchFn = deps.fetch ?? fetch;
+  const version = deps.version ?? CLI_VERSION;
+  const rawFile = typeof options.file === 'string' ? options.file.trim() : '';
+  if (!rawFile) {
+    throw new CliUsageError('Provide a VEX JSON file path: panoptes vex import <file.json>.');
+  }
+
+  const sourceFile = resolve(deps.cwd ?? process.cwd(), rawFile);
+  const rawJson = readRawVexFile(sourceFile);
+  const parser = await loadVexParser();
+
+  let parsed;
+  try {
+    parsed = parser.parseVexDocumentRaw(rawJson);
+  } catch (error) {
+    const detail =
+      error instanceof Error ? scrubBriefDetail(error.message) : 'invalid VEX document';
+    throw new CliUsageError(`Invalid VEX document in "${rawFile}": ${detail}`);
+  }
+
+  const statusCounts = {
+    not_affected: 0,
+    affected: 0,
+    fixed: 0,
+    under_investigation: 0,
+  };
+  for (const stmt of parsed.statements) {
+    statusCounts[stmt.status] += 1;
+  }
+
+  const rawUrl =
+    typeof options.url === 'string' && options.url.trim()
+      ? options.url.trim()
+      : typeof env.PANOPTES_URL === 'string' && env.PANOPTES_URL.trim()
+        ? env.PANOPTES_URL.trim()
+        : '';
+
+  if (options.dryRun || !rawUrl) {
+    return {
+      command: 'vex import',
+      version,
+      mode: 'dry-run',
+      ok: true,
+      exitCode: 0,
+      sourceFile,
+      format: parsed.format,
+      document_id: parsed.document_id,
+      author: parsed.author,
+      issued_at: parsed.issued_at.toISOString(),
+      statement_count: parsed.statements.length,
+      status_counts: statusCounts,
+      advisory_note: parser.VEX_ADVISORY_NOTE,
+    };
+  }
+
+  const endpoint = resolveVexCapabilityEndpoint(
+    rawUrl,
+    'vex.import',
+    options.url ? '--url' : 'PANOPTES_URL'
+  );
+  const { token, source: tokenSource } = resolveApiBearerToken(options, env);
+  const originSent = options.origin ? validateOriginHeader(options.origin, '--origin') : null;
+  const timeoutMs =
+    options.timeoutMs !== undefined && options.timeoutMs !== null
+      ? Number(options.timeoutMs)
+      : 15_000;
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 60_000) {
+    throw new CliUsageError('--timeout-ms must be an integer between 100 and 60000.');
+  }
+
+  let response;
+  try {
+    response = await fetchFn(endpoint, {
+      method: 'POST',
+      redirect: 'error',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...(originSent ? { Origin: originSent } : {}),
+      },
+      body: JSON.stringify({ document: rawJson }),
+      signal: globalThis.AbortSignal.timeout(timeoutMs),
+    });
+  } catch (error) {
+    const reason = scrubMcpDetail(
+      error instanceof Error ? error.message : 'connection failed',
+      token
+    );
+    throw new Error(`Failed to upload VEX document to ${endpoint}: ${reason}`, { cause: error });
+  }
+
+  const rawBody = await response.text().catch(() => '');
+  let body = null;
+  try {
+    body = JSON.parse(rawBody);
+  } catch {
+    // Non-JSON response falls through with body = null.
+  }
+  if (!response.ok) {
+    const errMsg =
+      body && body.error && typeof body.error.message === 'string'
+        ? scrubMcpDetail(body.error.message, token)
+        : scrubMcpDetail(rawBody, token);
+    throw new Error(
+      `vex.import failed with HTTP ${response.status}${errMsg ? `: ${errMsg}` : ''}.`
+    );
+  }
+  const result = body && typeof body === 'object' ? body.result : null;
+  if (!result || typeof result !== 'object') {
+    throw new Error('vex.import returned an unexpected response payload.');
+  }
+
+  const docId =
+    result.document_id && typeof result.document_id.text === 'string'
+      ? result.document_id.text
+      : parsed.document_id;
+
+  return {
+    command: 'vex import',
+    version,
+    mode: 'remote',
+    ok: true,
+    exitCode: 0,
+    endpoint,
+    tokenSource,
+    sourceFile,
+    format: result.format ?? parsed.format,
+    document_id: docId,
+    author: parsed.author,
+    issued_at: parsed.issued_at.toISOString(),
+    statement_count: parsed.statements.length,
+    status_counts: statusCounts,
+    imported: Number(result.imported ?? 0),
+    skipped_duplicates: Number(result.skipped_duplicates ?? 0),
+    matched_findings_count: Number(result.matched_findings_count ?? 0),
+    matched_finding_ids: Array.isArray(result.matched_finding_ids)
+      ? result.matched_finding_ids
+      : [],
+    advisory_note:
+      typeof result.advisory_note === 'string' ? result.advisory_note : parser.VEX_ADVISORY_NOTE,
+  };
+}
+
+export function formatVexImportReport(report) {
+  const lines = [
+    `Panoptes VEX import (v${report.version})`,
+    `Mode:        ${report.mode === 'remote' ? 'remote upload' : 'offline validation (dry-run)'}`,
+    `Source:      ${report.sourceFile}`,
+    `Format:      ${report.format}`,
+    `Document ID: ${report.document_id}`,
+    `Author:      ${report.author}`,
+    `Statements:  ${report.statement_count} (not_affected: ${report.status_counts.not_affected}, affected: ${report.status_counts.affected}, fixed: ${report.status_counts.fixed}, under_investigation: ${report.status_counts.under_investigation})`,
+  ];
+  if (report.mode === 'remote') {
+    lines.push(
+      `Endpoint:    ${report.endpoint}`,
+      `Token:       ${report.tokenSource} (value never printed)`,
+      `Imported:    ${report.imported} new, ${report.skipped_duplicates} duplicate(s) skipped`,
+      `Correlated:  ${report.matched_findings_count} active finding(s)`
+    );
+  }
+  lines.push(`Advisory:    ${report.advisory_note}`);
+  return `${lines.join('\n')}\n`;
+}
+
+export async function runVexList(options = {}, deps = {}) {
+  const env = deps.env ?? process.env;
+  const fetchFn = deps.fetch ?? fetch;
+  const version = deps.version ?? CLI_VERSION;
+  const parser = await loadVexParser();
+
+  const rawUrl =
+    typeof options.url === 'string' && options.url.trim()
+      ? options.url.trim()
+      : typeof env.PANOPTES_URL === 'string' && env.PANOPTES_URL.trim()
+        ? env.PANOPTES_URL.trim()
+        : '';
+  if (!rawUrl) {
+    throw new CliUsageError('Specify --url <url> or set PANOPTES_URL for "panoptes vex list".');
+  }
+
+  const endpoint = resolveVexCapabilityEndpoint(
+    rawUrl,
+    'vex.list',
+    options.url ? '--url' : 'PANOPTES_URL'
+  );
+  const { token, source: tokenSource } = resolveApiBearerToken(options, env);
+  const originSent = options.origin ? validateOriginHeader(options.origin, '--origin') : null;
+  const timeoutMs =
+    options.timeoutMs !== undefined && options.timeoutMs !== null
+      ? Number(options.timeoutMs)
+      : 15_000;
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 60_000) {
+    throw new CliUsageError('--timeout-ms must be an integer between 100 and 60000.');
+  }
+
+  const payload = {
+    ...(options.vulnId ? { vuln_id: options.vulnId } : {}),
+    ...(options.status ? { status: options.status } : {}),
+    ...(options.includeRevoked ? { include_revoked: true } : {}),
+    ...(options.limit !== undefined && options.limit !== null ? { limit: options.limit } : {}),
+  };
+
+  let response;
+  try {
+    response = await fetchFn(endpoint, {
+      method: 'POST',
+      redirect: 'error',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...(originSent ? { Origin: originSent } : {}),
+      },
+      body: JSON.stringify(payload),
+      signal: globalThis.AbortSignal.timeout(timeoutMs),
+    });
+  } catch (error) {
+    const reason = scrubMcpDetail(
+      error instanceof Error ? error.message : 'connection failed',
+      token
+    );
+    throw new Error(`Failed to fetch VEX statements from ${endpoint}: ${reason}`, { cause: error });
+  }
+
+  const rawBody = await response.text().catch(() => '');
+  let body = null;
+  try {
+    body = JSON.parse(rawBody);
+  } catch {
+    // Non-JSON response falls through with body = null.
+  }
+  if (!response.ok) {
+    const errMsg =
+      body && body.error && typeof body.error.message === 'string'
+        ? scrubMcpDetail(body.error.message, token)
+        : scrubMcpDetail(rawBody, token);
+    throw new Error(`vex.list failed with HTTP ${response.status}${errMsg ? `: ${errMsg}` : ''}.`);
+  }
+  const result = body && typeof body === 'object' ? body.result : null;
+  if (!result || !Array.isArray(result.items)) {
+    throw new Error('vex.list returned an unexpected response payload.');
+  }
+
+  return {
+    command: 'vex list',
+    version,
+    ok: true,
+    exitCode: 0,
+    endpoint,
+    tokenSource,
+    count: result.items.length,
+    next_cursor: typeof result.next_cursor === 'string' ? result.next_cursor : null,
+    items: result.items,
+    advisory_note: parser.VEX_ADVISORY_NOTE,
+  };
+}
+
+export function formatVexListReport(report) {
+  const lines = [
+    `Panoptes VEX statements (v${report.version})`,
+    `Endpoint: ${report.endpoint}`,
+    `Token:    ${report.tokenSource} (value never printed)`,
+    `Returned: ${report.count} statement(s)${report.next_cursor ? ' (more pages available)' : ''}`,
+    `Advisory: ${report.advisory_note}`,
+  ];
+  if (report.items.length === 0) {
+    lines.push('', 'No matching VEX statements.');
+    return `${lines.join('\n')}\n`;
+  }
+  lines.push('');
+  for (const item of report.items) {
+    const authorText = item.author && typeof item.author.text === 'string' ? item.author.text : '';
+    const productText =
+      item.product_id && typeof item.product_id.text === 'string' ? item.product_id.text : '';
+    const revokedTag = item.revoked_at ? ' [REVOKED]' : '';
+    lines.push(
+      `- ${item.vuln_id} | ${item.status}${revokedTag} | ${item.format} | active findings: ${item.matched_findings_count ?? 0} | author: ${scrubBriefDetail(authorText)} | product: ${scrubBriefDetail(productText)}`
+    );
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+function parseVexImportArgs(argv) {
+  const options = {
+    help: false,
+    file: '',
+    dryRun: false,
+    url: '',
+    tokenFile: '',
+    origin: '',
+    timeoutMs: null,
+    json: false,
+  };
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i];
+    if (!token) continue;
+    if (!token.startsWith('-')) {
+      if (options.file) {
+        throw new CliUsageError(
+          'Specify a single VEX file path in "panoptes vex import <file.json>".'
+        );
+      }
+      options.file = token;
+      continue;
+    }
+    const eqIndex = token.indexOf('=');
+    const flag = eqIndex >= 0 ? token.slice(0, eqIndex) : token;
+    const inlineValue = eqIndex >= 0 ? token.slice(eqIndex + 1) : null;
+    const nextValue = () => {
+      if (inlineValue !== null) return inlineValue;
+      i += 1;
+      const val = argv[i];
+      if (val === undefined || val.startsWith('-')) {
+        throw new CliUsageError(`Missing value for ${flag} in "panoptes vex import".`);
+      }
+      return val;
+    };
+
+    switch (flag) {
+      case '--help':
+      case '-h':
+        options.help = true;
+        break;
+      case '--dry-run':
+        options.dryRun = true;
+        break;
+      case '--json':
+        options.json = true;
+        break;
+      case '--url':
+        options.url = nextValue();
+        break;
+      case '--token-file':
+        options.tokenFile = nextValue();
+        break;
+      case '--origin':
+        options.origin = nextValue();
+        break;
+      case '--timeout-ms': {
+        const rawTimeout = nextValue().trim();
+        if (!/^[0-9]+$/.test(rawTimeout)) {
+          throw new CliUsageError('--timeout-ms must be an integer between 100 and 60000.');
+        }
+        options.timeoutMs = Number.parseInt(rawTimeout, 10);
+        break;
+      }
+      case '--token':
+        throw new CliUsageError(
+          'Raw bearer tokens are not accepted on --token because CLI arguments appear in process listings. Use --token-file <path>, PANOPTES_TOKEN, or PANOPTES_MCP_TOKEN instead.'
+        );
+      default:
+        throw new CliUsageError(
+          `Unknown option "${flag}" for "panoptes vex import". Run "panoptes --help" for usage.`
+        );
+    }
+  }
+
+  return options;
+}
+
+function parseVexListArgs(argv) {
+  const options = {
+    help: false,
+    url: '',
+    tokenFile: '',
+    origin: '',
+    vulnId: '',
+    status: '',
+    includeRevoked: false,
+    limit: null,
+    timeoutMs: null,
+    json: false,
+  };
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i];
+    if (!token) continue;
+    const eqIndex = token.indexOf('=');
+    const flag = eqIndex >= 0 ? token.slice(0, eqIndex) : token;
+    const inlineValue = eqIndex >= 0 ? token.slice(eqIndex + 1) : null;
+    const nextValue = () => {
+      if (inlineValue !== null) return inlineValue;
+      i += 1;
+      const val = argv[i];
+      if (val === undefined || val.startsWith('-')) {
+        throw new CliUsageError(`Missing value for ${flag} in "panoptes vex list".`);
+      }
+      return val;
+    };
+
+    switch (flag) {
+      case '--help':
+      case '-h':
+        options.help = true;
+        break;
+      case '--json':
+        options.json = true;
+        break;
+      case '--url':
+        options.url = nextValue();
+        break;
+      case '--token-file':
+        options.tokenFile = nextValue();
+        break;
+      case '--origin':
+        options.origin = nextValue();
+        break;
+      case '--vuln-id':
+        options.vulnId = nextValue().trim();
+        break;
+      case '--status': {
+        const rawStatus = nextValue().trim().toLowerCase();
+        if (!SUPPORTED_VEX_STATUSES.includes(rawStatus)) {
+          throw new CliUsageError(
+            `Unsupported --status "${rawStatus}" for "panoptes vex list". Choose one of: ${SUPPORTED_VEX_STATUSES.join(', ')}.`
+          );
+        }
+        options.status = rawStatus;
+        break;
+      }
+      case '--include-revoked':
+        options.includeRevoked = true;
+        break;
+      case '--limit': {
+        const rawLimit = nextValue().trim();
+        if (!/^[1-9][0-9]*$/.test(rawLimit)) {
+          throw new CliUsageError('--limit must be an integer between 1 and 200.');
+        }
+        const parsedLimit = Number.parseInt(rawLimit, 10);
+        if (parsedLimit < 1 || parsedLimit > 200) {
+          throw new CliUsageError('--limit must be an integer between 1 and 200.');
+        }
+        options.limit = parsedLimit;
+        break;
+      }
+      case '--timeout-ms': {
+        const rawTimeout = nextValue().trim();
+        if (!/^[0-9]+$/.test(rawTimeout)) {
+          throw new CliUsageError('--timeout-ms must be an integer between 100 and 60000.');
+        }
+        options.timeoutMs = Number.parseInt(rawTimeout, 10);
+        break;
+      }
+      case '--token':
+        throw new CliUsageError(
+          'Raw bearer tokens are not accepted on --token because CLI arguments appear in process listings. Use --token-file <path>, PANOPTES_TOKEN, or PANOPTES_MCP_TOKEN instead.'
+        );
+      default:
+        throw new CliUsageError(
+          `Unknown option "${flag}" for "panoptes vex list". Run "panoptes --help" for usage.`
+        );
+    }
+  }
+
+  return options;
+}
+
 export async function runCli(argv = process.argv.slice(2), deps = {}) {
   const stdout = deps.stdout ?? process.stdout;
   const stderr = deps.stderr ?? process.stderr;
@@ -2778,6 +3334,45 @@ export async function runCli(argv = process.argv.slice(2), deps = {}) {
         stdout.write(await formatFixPreviewReport(report));
       }
       return 0;
+    }
+
+    if (command === 'vex') {
+      const [sub, ...subRest] = rest;
+      if (!sub || sub === '--help' || sub === '-h' || sub === 'help') {
+        stdout.write(usageText() + '\n');
+        return 0;
+      }
+      if (sub === 'import') {
+        const options = parseVexImportArgs(subRest);
+        if (options.help) {
+          stdout.write(usageText() + '\n');
+          return 0;
+        }
+        const report = await runVexImport(options, deps);
+        if (options.json) {
+          stdout.write(JSON.stringify(report, null, 2) + '\n');
+        } else {
+          stdout.write(formatVexImportReport(report));
+        }
+        return report.exitCode;
+      }
+      if (sub === 'list') {
+        const options = parseVexListArgs(subRest);
+        if (options.help) {
+          stdout.write(usageText() + '\n');
+          return 0;
+        }
+        const report = await runVexList(options, deps);
+        if (options.json) {
+          stdout.write(JSON.stringify(report, null, 2) + '\n');
+        } else {
+          stdout.write(formatVexListReport(report));
+        }
+        return report.exitCode;
+      }
+      throw new CliUsageError(
+        `Unknown vex subcommand "${sub}". Use "panoptes vex import <file.json>" or "panoptes vex list".`
+      );
     }
 
     if (Object.hasOwn(SUBCOMMAND_SCRIPTS, command)) {

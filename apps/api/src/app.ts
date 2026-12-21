@@ -1251,8 +1251,9 @@ export function createApp(deps: AppDeps) {
     return c.json({ capabilities });
   });
   app.post('/api/v1/capabilities/:name', async (c) => {
+    const capabilityName = c.req.param('name');
     const actor = await access.actor(c);
-    if (hasGateway && c.req.param('name') === 'accounts.create_signin_link') {
+    if (hasGateway && capabilityName === 'accounts.create_signin_link') {
       await writeAudit(db, {
         actor,
         capability: 'accounts.create_signin_link',
@@ -1262,8 +1263,8 @@ export function createApp(deps: AppDeps) {
       });
       throw new PanoptesError('forbidden', 'Sign-in links are disabled.');
     }
-    const args = await jsonObject(c);
-    if (c.req.param('name') === 'findings.remediation_brief') {
+    const args = await jsonObject(c, capabilityName === 'vex.import' ? 3 * 1024 * 1024 : undefined);
+    if (capabilityName === 'findings.remediation_brief') {
       const result = await invokeRemediationBrief(
         {
           db,
@@ -1277,7 +1278,6 @@ export function createApp(deps: AppDeps) {
       );
       return c.json({ result });
     }
-    const capabilityName = c.req.param('name');
     const isOidcConfigCap =
       capabilityName === 'oidc.config_get' ||
       capabilityName === 'oidc.config_save' ||

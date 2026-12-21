@@ -620,7 +620,7 @@ dialog.desk-sheet .insp-scroll {
   display: grid;
   place-items: center;
 }
-.rundown-table[data-layout='stacked'] :is(.rundown-row > .c-where, .rundown-row > .c-select) {
+.rundown-table[data-layout='stacked'] :is(.c-where, .c-select) {
   display: none;
 }
 .rundown-table[data-where='inline'] .rundown-where-inline,

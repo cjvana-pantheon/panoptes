@@ -26,6 +26,8 @@ When installed via the package `bin` entry (`"panoptes": "./scripts/panoptes-cli
 | `panoptes mcp config [--topology local\|tailscale\|kubernetes\|ssh] [--port <port>] [--public-url <url>] [--format claude\|codex\|cursor\|json]`                                                            | Prints redacted MCP client snippets (default private client port `8090` for dual-listener setups), public-vs-private port guidance, and OS secret-store recipes. Alias: `panoptes mcp-config`.                                   |
 | `panoptes scan [--dir <path>] [--engines <list>] [--base-ref <ref>] [--diff <ref> \| --staged] [--format sarif\|json\|markdown\|pr-markdown\|table] [--summary-markdown <file>] [--fail-on-partial-engine]` | Runs any subset or all 5 flagship native deterministic analyzers (`agent-guard`, `auth-parity`, `intent-drift`, `attack-delta`, `hndl-pqc`) locally or in CI with diff scoping and SARIF/JSON/Markdown/PR-Markdown/table output. |
 | `panoptes fix-preview (--sarif <file> \| --json <findings.json>) [--format markdown\|json]`                                                                                                                 | Builds a strictly read-only, zero-LLM deterministic remediation playbook and patch preview offline with shared-fix grouping and sanitized commands ([remediation recipes](./remediation-recipes.md)).                            |
+| `panoptes vex import <file.json> [--dry-run] [--url <url>] [--token-file <path>] [--json]`                                                                                                                  | Validates OpenVEX v0.2.0 or CycloneDX 1.4-1.6 VEX JSON strictly offline first, then uploads to `vex.import` when `--url` or `PANOPTES_URL` is set (advisory provenance only; never auto-closes findings).                        |
+| `panoptes vex list [--url <url>] [--token-file <path>] [--vuln-id <id>] [--status <status>] [--include-revoked] [--limit <n>] [--json]`                                                                     | Lists imported OpenVEX and CycloneDX VEX statements and correlated active finding counts from a Panoptes server via `vex.list`.                                                                                                  |
 | `panoptes install [args...]`                                                                                                                                                                                | Forwards arguments verbatim to `scripts/install-wizard.mjs` ([setup](./setup.md)).                                                                                                                                               |
 | `panoptes autoupdate [args...]`                                                                                                                                                                             | Forwards arguments verbatim to `scripts/autoupdate.mjs` ([auto-updates](./auto-updates.md)).                                                                                                                                     |
 | `panoptes backup [args...]`                                                                                                                                                                                 | Forwards arguments verbatim to `scripts/backup.mjs` ([recovery](./recovery.md)).                                                                                                                                                 |
@@ -141,6 +143,23 @@ pnpm panoptes fix-preview --json findings.json --format markdown
 
 - **Exit code `0`:** Input parsed and advisory remediation playbook printed to stdout.
 - **Exit code `2`:** Invalid CLI flag, missing or unreadable input file, malformed JSON, or invalid SARIF structure.
+
+## Inbound VEX validation and ingestion (`panoptes vex`)
+
+Validate OpenVEX v0.2.0 and CycloneDX 1.4-1.6 VEX JSON documents strictly offline (max 2 MiB, max 500 statements, zero network fetches, mandatory justification or impact statement for `not_affected`), then optionally upload them to `vex.import` or inspect imported statements with `vex.list`. Vendor VEX statements are strictly advisory provenance and never auto-close findings.
+
+```sh
+# Offline validation only (zero network traffic):
+pnpm panoptes vex import advisory.openvex.json --dry-run
+
+# Validate offline first, then upload to a running Panoptes server:
+PANOPTES_TOKEN="<triage-token>" pnpm panoptes vex import advisory.openvex.json --url http://127.0.0.1:58080
+
+# List active imported VEX statements correlated with a CVE:
+PANOPTES_TOKEN="<read-token>" pnpm panoptes vex list --url http://127.0.0.1:58080 --vuln-id CVE-2026-1001
+```
+
+Bearer tokens are read ONLY from `--token-file <path>`, `PANOPTES_TOKEN`, or `PANOPTES_MCP_TOKEN` (never `--token`).
 
 ## Live read-only MCP probe (`panoptes mcp test`)
 

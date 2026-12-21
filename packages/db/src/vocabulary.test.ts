@@ -178,6 +178,9 @@ const fields: Record<string, readonly string[]> = {
   'alert_sinks.min_severity': values.SEVERITIES,
   'alert_sink_deliveries.subject_kind': values.ALERT_SINK_SUBJECT_KINDS,
   'alert_sink_deliveries.status': values.ALERT_SINK_DELIVERY_STATUSES,
+  'vex_statements.format': values.VEX_FORMATS,
+  'vex_statements.status': values.VEX_STATUSES,
+  'vex_statements.justification': values.VEX_JUSTIFICATIONS,
 };
 
 it('keeps the PostgreSQL vocabulary in sync with application records', () =>

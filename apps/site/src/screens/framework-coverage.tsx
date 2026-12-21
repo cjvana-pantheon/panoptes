@@ -8,6 +8,7 @@ import {
   COMPLIANCE_FRAMEWORKS,
   CONTROL_DRILL_KINDS,
   CONTROL_DRILL_OUTCOMES,
+  REFERENCE_PATTERN,
   type ComplianceFramework,
   type ControlDrillKind,
   type ControlDrillOutcome,
@@ -81,6 +82,89 @@ export const SEVEN_FRAMEWORKS: readonly [ComplianceFramework, string][] = COMPLI
 const CONTROL_ID_PATTERN = /^[A-Za-z0-9._-]{1,40}$/;
 const DESK_CONTROL_ID_PATTERN = /^[A-Z0-9.-]{1,40}$/;
 const RULE_PREFIX_PATTERN = /^[A-Za-z0-9._:/@+#~=-]{1,300}$/;
+const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const REDACTED_SECRET_PATTERN =
+  /panoptes_[A-Za-z0-9]{8}_[A-Za-z0-9]{32}|pansl_[A-Za-z0-9]{32}|sk-or-v1-[!-~]{11,247}|sk-ant-[A-Za-z0-9_-]{20,240}|sk-(?:proj-|svcacct-)[A-Za-z0-9_-]{20,240}|sk-[A-Za-z0-9_-]{32,240}|AIza[0-9A-Za-z_-]{30,60}|https:\/\/(?:[\w-]+\.)?discord(?:app)?\.com\/api\/(?:v\d+\/)?webhooks\/[^\s]+|https:\/\/hooks\.slack\.com\/services\/[^\s]+/i;
+
+function isValidIsoDate(raw: string): boolean {
+  if (!ISO_DATE_PATTERN.test(raw)) return false;
+  const parsed = Date.parse(`${raw}T00:00:00Z`);
+  if (!Number.isFinite(parsed)) return false;
+  return new Date(parsed).toISOString().slice(0, 10) === raw;
+}
+
+function isCleanClientAuditText(value: string): boolean {
+  return !value.includes('\0') && value.isWellFormed() && !REDACTED_SECRET_PATTERN.test(value);
+}
+
+export function validateDrillRecordInput(input: {
+  controlId: string;
+  availableControlIds: readonly string[];
+  title: string;
+  performedDate: string;
+  nextDueDate: string;
+  validThrough: string;
+  evidenceRef: string;
+  notes: string;
+  todayUtc?: string;
+}): string | null {
+  const controlId = input.controlId.trim();
+  const title = input.title.trim();
+  if (!controlId || !title) {
+    return 'Choose a control ID and enter a drill title.';
+  }
+  if (!CONTROL_ID_PATTERN.test(controlId)) {
+    return 'Control ID must be 1 to 40 characters using letters, numbers, dots, underscores, or hyphens.';
+  }
+  if (input.availableControlIds.length === 0) {
+    return 'Wait for framework controls to load before recording a drill.';
+  }
+  if (!input.availableControlIds.includes(controlId)) {
+    return 'Choose a declared control for the selected framework.';
+  }
+  if (title.length > 200 || !isCleanClientAuditText(title)) {
+    return 'Exercise title must be 1 to 200 valid characters without credentials or webhooks.';
+  }
+  const performedDate = input.performedDate.trim();
+  if (performedDate && !isValidIsoDate(performedDate)) {
+    return 'Performed date must be a valid YYYY-MM-DD UTC date.';
+  }
+  const effectivePerformedDate =
+    performedDate || (input.todayUtc ?? new Date().toISOString().slice(0, 10));
+  const nextDueDate = input.nextDueDate.trim();
+  if (nextDueDate) {
+    if (!isValidIsoDate(nextDueDate)) {
+      return 'Next drill due date must be a valid YYYY-MM-DD UTC date.';
+    }
+    if (nextDueDate < effectivePerformedDate) {
+      return 'Next drill due date must be on or after the drill date.';
+    }
+  }
+  const validThrough = input.validThrough.trim();
+  if (validThrough) {
+    if (!isValidIsoDate(validThrough)) {
+      return 'Valid through date must be a valid YYYY-MM-DD UTC date.';
+    }
+    if (validThrough < effectivePerformedDate) {
+      return 'Valid through date must be on or after the drill date.';
+    }
+  }
+  const evidenceRef = input.evidenceRef.trim();
+  if (evidenceRef) {
+    if (
+      evidenceRef.length > 96 ||
+      !REFERENCE_PATTERN.test(evidenceRef) ||
+      !isCleanClientAuditText(evidenceRef)
+    ) {
+      return 'Evidence reference must start with a letter or number and use at most 96 characters (letters, numbers, spaces, ., _, /, #, or -).';
+    }
+  }
+  const notes = input.notes.trim();
+  if (notes && (notes.length > 1000 || !isCleanClientAuditText(notes))) {
+    return 'Notes must be at most 1000 valid characters without credentials or webhooks.';
+  }
+  return null;
+}
 
 const DEFAULT_SLA_ROWS: readonly Omit<ComplianceSlaRuleItem, 'id'>[] = [
   {
@@ -453,8 +537,23 @@ export function FrameworkCoveragePanel({
     event.preventDefault();
     const control_id = dControlId.trim();
     const title = dTitle.trim();
-    if (!control_id || !title) {
-      setDrillError('Choose a control ID and enter a drill title.');
+    const performed_date = dPerformedDate.trim();
+    const next_due_date = dNextDueDate.trim();
+    const valid_through = dValidThrough.trim();
+    const evidence_ref = dRef.trim();
+    const notes = dNotes.trim();
+    const validationError = validateDrillRecordInput({
+      controlId: control_id,
+      availableControlIds: (fw?.controls ?? []).map((c) => c.control_id),
+      title,
+      performedDate: performed_date,
+      nextDueDate: next_due_date,
+      validThrough: valid_through,
+      evidenceRef: evidence_ref,
+      notes,
+    });
+    if (validationError) {
+      setDrillError(validationError);
       return;
     }
     setDrillError(null);
@@ -468,11 +567,11 @@ export function FrameworkCoveragePanel({
           drill_kind: dKind,
           title,
           outcome: dOutcome,
-          ...(dPerformedDate ? { performed_date: dPerformedDate } : {}),
-          ...(dNextDueDate ? { next_due_date: dNextDueDate } : {}),
-          ...(dValidThrough ? { valid_through: dValidThrough } : {}),
-          ...(dRef.trim() ? { evidence_ref: dRef.trim() } : {}),
-          ...(dNotes.trim() ? { notes: dNotes.trim() } : {}),
+          ...(performed_date ? { performed_date } : {}),
+          ...(next_due_date ? { next_due_date } : {}),
+          ...(valid_through ? { valid_through } : {}),
+          ...(evidence_ref ? { evidence_ref } : {}),
+          ...(notes ? { notes } : {}),
         },
         z.object({ id: z.string() }).passthrough()
       );
@@ -518,6 +617,12 @@ export function FrameworkCoveragePanel({
       );
       return;
     }
+    if (control_title.length > 200 || !isCleanClientAuditText(control_title)) {
+      setMappingError(
+        'Control title must be 1 to 200 valid characters without credentials or webhooks.'
+      );
+      return;
+    }
     if (!RULE_PREFIX_PATTERN.test(rule_prefix)) {
       setMappingError('Rule prefix cannot contain spaces or control characters.');
       return;
@@ -525,6 +630,13 @@ export function FrameworkCoveragePanel({
     if (desk_control_id && !DESK_CONTROL_ID_PATTERN.test(desk_control_id)) {
       setMappingError(
         'Desk control ID must use uppercase letters, numbers, dots, or hyphens (for example AC-2).'
+      );
+      return;
+    }
+    const mappingNotes = mNotes.trim();
+    if (mappingNotes && (mappingNotes.length > 500 || !isCleanClientAuditText(mappingNotes))) {
+      setMappingError(
+        'Notes must be at most 500 valid characters without credentials or webhooks.'
       );
       return;
     }
@@ -1223,6 +1335,7 @@ export function FrameworkCoveragePanel({
               <input
                 id={drillNextDueId}
                 type="date"
+                min={dPerformedDate || undefined}
                 className={INPUT}
                 value={dNextDueDate}
                 onChange={(e) => setDNextDueDate(e.target.value)}
@@ -1232,17 +1345,23 @@ export function FrameworkCoveragePanel({
               <input
                 id={drillExpiryId}
                 type="date"
+                min={dPerformedDate || undefined}
                 className={INPUT}
                 value={dValidThrough}
                 onChange={(e) => setDValidThrough(e.target.value)}
               />
             </Field>
           </div>
-          <Field label="Evidence reference (optional)" htmlFor={drillRefId}>
+          <Field
+            label="Evidence reference (optional)"
+            htmlFor={drillRefId}
+            hint="Short internal reference (letters, numbers, spaces, ., _, /, #, or -). No URLs."
+          >
             <input
               id={drillRefId}
               className={INPUT + ' ph-no-capture'}
               maxLength={96}
+              pattern="[A-Za-z0-9][A-Za-z0-9 ._\/#\-]{0,95}"
               placeholder="e.g. DRILL-2026-Q4"
               value={dRef}
               onChange={(e) => setDRef(e.target.value)}

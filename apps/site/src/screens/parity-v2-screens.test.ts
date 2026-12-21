@@ -27,6 +27,7 @@ import {
   controlStatusLabel,
   controlStatusTone,
   frameworkReadinessPct,
+  validateDrillRecordInput,
 } from './framework-coverage.js';
 import { WorkflowScreen, groupTicketsByDuplicate } from './workflow.js';
 import { ModelsScreen, validateProviderKey } from './models.js';
@@ -884,6 +885,55 @@ describe('Upgraded screens: 14 scanner engines, HNDL-PQC, 7 frameworks, 5 LLMs, 
     );
     expect(memberFwHtml).toContain('Payments Core');
     expect(memberFwHtml).not.toContain('Record drill');
+
+    expect(
+      validateDrillRecordInput({
+        controlId: 'CC6.1',
+        availableControlIds: ['CC6.1', 'CC7.2'],
+        title: 'Q4 Postgres restore drill',
+        performedDate: '2026-12-21',
+        nextDueDate: '2027-03-21',
+        validThrough: '2027-06-21',
+        evidenceRef: 'DRILL-2026-Q4',
+        notes: 'Completed in 18 minutes.',
+      })
+    ).toBeNull();
+    expect(
+      validateDrillRecordInput({
+        controlId: 'CC6.1',
+        availableControlIds: ['CC6.1'],
+        title: 'Drill with past next due',
+        performedDate: '2026-12-21',
+        nextDueDate: '2026-12-20',
+        validThrough: '',
+        evidenceRef: '',
+        notes: '',
+      })
+    ).toContain('Next drill due date');
+    expect(
+      validateDrillRecordInput({
+        controlId: 'CC6.1',
+        availableControlIds: ['CC6.1'],
+        title: 'Drill with invalid ref',
+        performedDate: '2026-12-21',
+        nextDueDate: '',
+        validThrough: '',
+        evidenceRef: 'https://example.invalid/not-allowed!',
+        notes: '',
+      })
+    ).toContain('Evidence reference');
+    expect(
+      validateDrillRecordInput({
+        controlId: 'UNKNOWN-99',
+        availableControlIds: ['CC6.1'],
+        title: 'Drill for undeclared control',
+        performedDate: '2026-12-21',
+        nextDueDate: '',
+        validThrough: '',
+        evidenceRef: '',
+        notes: '',
+      })
+    ).toContain('declared control');
 
     // Work queue renders explicit at_risk (57.6h / 80%) vs due=week (7 days) clock policy banner.
     const workHtml = makeAppWrapper('admin', 'Work', createElement(WorkflowScreen));

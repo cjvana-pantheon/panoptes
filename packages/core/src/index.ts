@@ -42,4 +42,5 @@ export * from './remediation-recipes.js';
 export * from './sarif-export.js';
 export * from './triage-score.js';
 export * from './untrusted.js';
+export * from './vex-import.js';
 export * from './workflow.js';

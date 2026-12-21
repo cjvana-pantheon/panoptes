@@ -33,6 +33,7 @@ import { suppressionRecords } from './suppressions.js';
 import { deploymentRecords } from './deployments.js';
 import { desktopFeedRecords } from './desktop-feeds.js';
 import { remediationBriefRecords } from './remediation-brief.js';
+import { vexRecords } from './vex-import.js';
 
 export { IDENTIFIER_PATTERN } from './enums.js';
 export const COUNTRY_CODE_PATTERN = /^[A-Z]{2}$/;
@@ -809,6 +810,7 @@ export const TABLE_RECORDS = {
   ...deploymentRecords,
   ...desktopFeedRecords,
   ...remediationBriefRecords,
+  ...vexRecords,
 } as const;
 
 export type TableName = keyof typeof TABLE_RECORDS;

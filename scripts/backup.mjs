@@ -148,6 +148,7 @@ export const tables = [
   'mitre_coverage_snapshots',
   'alert_sinks',
   'alert_sink_deliveries',
+  'vex_statements',
 ];
 export const sequences = [
   'audit_log',

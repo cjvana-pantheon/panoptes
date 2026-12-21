@@ -29,6 +29,7 @@ import {
   remediationBriefGetSchema,
   remediationBriefRunSchema,
 } from './remediation-brief-api.js';
+import { FindingVexCard } from './vex-panel.js';
 import { navigate } from '../navigation.js';
 import { Button, Dialog, Field, INPUT, Link, Mark, Text, useApp } from '../ui.js';
 import {
@@ -584,6 +585,7 @@ export function FindingDetail({ id }: { id: string }): ReactNode {
               />
             ) : null}
             <RemediationBriefCard key={item.id} item={item} />
+            <FindingVexCard key={`vex-${item.id}`} findingId={item.id} />
             <Comments item={item} saved={info.reload} />
           </div>
         </Activity>

@@ -717,7 +717,8 @@ export function RundownScreen(): ReactNode {
   const width = useWidth(doc);
   const stacked = width > 0 && width < 560;
   const showWhere = width === 0 || width >= 960;
-  const columns = 5 + (canTriage ? 1 : 0) + (showWhere ? 1 : 0) + (docked ? 0 : 1);
+  const showSelect = canTriage && !stacked;
+  const columns = 5 + (showSelect ? 1 : 0) + (showWhere ? 1 : 0) + (docked ? 0 : 1);
   const heading = useRef<HTMLHeadingElement>(null);
   const rowOf = (key: string) =>
     Array.from(body.current?.querySelectorAll<HTMLElement>('tr[data-key]') ?? []).find(
@@ -1205,7 +1206,7 @@ export function RundownScreen(): ReactNode {
             </caption>
             <thead>
               <tr>
-                {canTriage ? (
+                {showSelect ? (
                   <th scope="col" className="c-select">
                     <input
                       type="checkbox"
@@ -1278,7 +1279,7 @@ export function RundownScreen(): ReactNode {
                         }}
                         onKeyDown={(event) => onRowKey(event, item)}
                       >
-                        {canTriage ? (
+                        {showSelect ? (
                           <td className="c-select">
                             {item.kind === 'finding' ? (
                               <input
