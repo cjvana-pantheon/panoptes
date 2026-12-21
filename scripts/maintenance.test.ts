@@ -20,6 +20,14 @@ const updates = z
           timezone: z.string().optional(),
         }),
         'open-pull-requests-limit': z.int().positive().optional(),
+        cooldown: z
+          .object({
+            'default-days': z.int().nonnegative(),
+            'semver-major-days': z.int().nonnegative().optional(),
+            'semver-minor-days': z.int().nonnegative().optional(),
+            'semver-patch-days': z.int().nonnegative().optional(),
+          })
+          .optional(),
         groups: z
           .record(
             z.string(),
@@ -46,6 +54,15 @@ it('routes all root ecosystem updates through nightly without suppressing majors
   expect(updates.find((u) => u['package-ecosystem'] === 'npm')?.groups).toMatchObject({
     runtime: {},
     development: {},
+  });
+  expect(updates.find((u) => u['package-ecosystem'] === 'npm')?.cooldown).toEqual({
+    'default-days': 5,
+    'semver-major-days': 7,
+    'semver-minor-days': 5,
+    'semver-patch-days': 3,
+  });
+  expect(updates.find((u) => u['package-ecosystem'] === 'github-actions')?.cooldown).toEqual({
+    'default-days': 3,
   });
 });
 
@@ -135,6 +152,7 @@ it('keeps all public GHAS and CI workflows least-privilege and pinned by immutab
     'buttonmash.yml',
     'codeql.yml',
     'dependency-review.yml',
+    'fuzz.yml',
     'nightly.yml',
     'pages.yml',
     'release-ghcr.yml',
@@ -168,6 +186,7 @@ it('keeps all public GHAS and CI workflows least-privilege and pinned by immutab
       expect(source, name).toContain('persist-credentials: false');
     }
     expect(source, name).not.toContain('pull_request_target');
+    expect(source, name).not.toContain('actions/attest-sbom@');
   }
 
   const verifySource = read('.github/workflows/verify.yml');
@@ -193,8 +212,14 @@ it('keeps all public GHAS and CI workflows least-privilege and pinned by immutab
   expect(verifySource).toContain('scripts/scanner-live-compat.mjs');
   expect(verifySource).toContain('scripts/opengrep-rules.test.ts');
   expect(verifySource).toContain('actionlint');
+  expect(verifySource).toContain('helm lint charts/panoptes');
   expect(verifySource).toContain('NOTICE.txt');
   expect(verifySource).toContain("PANOPTES_TEST_HELM: '1'");
+
+  const fuzzSource = read('.github/workflows/fuzz.yml');
+  expect(fuzzSource).toContain('PANOPTES_FUZZ_ITERATIONS');
+  expect(fuzzSource).toContain('src/fuzz.test.ts');
+  expect(fuzzSource).toContain('src/webauthn-fuzz.test.ts');
 
   const buttonmashSource = read('.github/workflows/buttonmash.yml');
   expect(buttonmashSource).toContain('pnpm run test:buttonmash');
@@ -209,6 +234,8 @@ it('keeps all public GHAS and CI workflows least-privilege and pinned by immutab
   );
   expect(nightlySource).toContain('NUCLEI_VERSION=${{ needs.scanner-live-compat.outputs.nuclei }}');
   expect(nightlySource).toContain('actionlint');
+  expect(nightlySource).toContain('helm lint charts/panoptes');
+  expect(nightlySource).toContain("PANOPTES_TEST_HELM: '1'");
   expect(nightlySource).toContain('shellcheck');
   expect(nightlySource).toContain('pnpm run test:buttonmash');
   expect(nightlySource).toContain('scripts/scanner-live-compat.mjs');
@@ -218,7 +245,7 @@ it('keeps all public GHAS and CI workflows least-privilege and pinned by immutab
   expect(nightlySource).toContain('ghcr.io/eventools-io/panoptes/desk');
   expect(nightlySource).toContain('ghcr.io/eventools-io/panoptes/scanner');
   expect(nightlySource).toContain('actions/attest-build-provenance@');
-  expect(nightlySource).toContain('actions/attest-sbom@');
+  expect(nightlySource).toContain('actions/attest@');
 
   const releaseSource = read('.github/workflows/release-ghcr.yml');
   expect(releaseSource).toContain('linux/amd64,linux/arm64');
@@ -228,7 +255,7 @@ it('keeps all public GHAS and CI workflows least-privilege and pinned by immutab
   expect(releaseSource).toContain('ghcr.io/eventools-io/panoptes/scanner');
   expect(releaseSource).toContain('scripts/scanner-live-compat.mjs');
   expect(releaseSource).toContain('actions/attest-build-provenance@');
-  expect(releaseSource).toContain('actions/attest-sbom@');
+  expect(releaseSource).toContain('actions/attest@');
   expect(releaseSource).toContain('panoptes-release.sigstore.json');
   expect(releaseSource).toContain('release-assets/SHA256SUMS.txt');
   expect(releaseSource).toContain('oci://ghcr.io/eventools-io/charts');
