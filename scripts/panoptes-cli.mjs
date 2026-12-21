@@ -106,6 +106,7 @@ export const SUBCOMMAND_SCRIPTS = Object.freeze({
   sarif: 'panoptes-sarif-gate.mjs',
   scan: 'panoptes-scan.mjs',
   dogfood: 'panoptes-dogfood.mjs',
+  'ci-gate': 'panoptes-ci-gate.mjs',
 });
 
 const PORT_RE = /^[1-9][0-9]{0,4}$/;
@@ -191,6 +192,7 @@ export function usageText() {
     '  demo [args...]          Seed synthetic Northwind Ledger demo fixtures (requires PANOPTES_DEMO_SEED=true)',
     '  scan [args...]          Run Panoptes novel deterministic scanners (agent-guard, auth-parity, intent-drift, attack-delta, hndl-pqc)',
     '  sarif [args...]         Run the SARIF 2.1.0 normalizer, secret redactor, and PR severity gate',
+    '  ci-gate [args...]       Inspect remote Panoptes CI policies and run budgeted cloudflare/security-audit-skill PR audits',
     '  dogfood [args...]       Run the surface-first defensive security dogfooding & coverage ledger CLI',
     '',
     'Examples:',
@@ -204,6 +206,8 @@ export function usageText() {
     '  panoptes fix-preview --json findings.json --format json',
     '  panoptes vex import advisory.openvex.json --dry-run',
     '  panoptes vex list --url http://127.0.0.1:58080 --vuln-id CVE-2025-12345',
+    '  panoptes ci-gate policy --repo owner/repo --url https://panoptes.example.com',
+    '  panoptes ci-gate audit --repo owner/repo --branch feat/auth --base-branch main --diff-base origin/main --wait',
   ].join('\n');
 }
 

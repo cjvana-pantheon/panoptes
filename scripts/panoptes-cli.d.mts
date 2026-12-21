@@ -21,7 +21,15 @@ export const MCP_SECRET_STORE_GUIDANCE: ReadonlyArray<{
 export const FORBIDDEN_ENV_SECRET_KEYS: readonly string[];
 export const SUBCOMMAND_SCRIPTS: Readonly<
   Record<
-    'install' | 'autoupdate' | 'backup' | 'restore' | 'demo' | 'sarif' | 'scan' | 'dogfood',
+    | 'install'
+    | 'autoupdate'
+    | 'backup'
+    | 'restore'
+    | 'demo'
+    | 'sarif'
+    | 'scan'
+    | 'dogfood'
+    | 'ci-gate',
     string
   >
 >;

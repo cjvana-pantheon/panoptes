@@ -60,6 +60,50 @@ export interface PrMarkdownDiffScope {
   fastPathEmptyDiff?: boolean;
 }
 
+export interface PrMarkdownLlmAuditFinding {
+  id?: string;
+  verdict?: string;
+  severity: string;
+  confidence?: string;
+  title: string;
+  file_path?: string;
+  path?: string;
+  line?: number | null;
+  category?: string | null;
+  summary?: string | null;
+}
+
+export interface PrMarkdownLlmAudit {
+  status?: string;
+  action?: string;
+  state?: string;
+  verdict?: string;
+  reason?: string | null;
+  run_id?: string | null;
+  block_on?: string | null;
+  spent_micros?: number;
+  budget_micros?: number;
+  monthly_spent_micros?: number;
+  monthly_budget_micros?: number;
+  confirmed_count?: number;
+  primitive_count?: number;
+  refuted_count?: number;
+  unclear_count?: number;
+  findings?: readonly PrMarkdownLlmAuditFinding[];
+  matched_paths?: readonly string[];
+  warning?: string | null;
+}
+
+export interface PrMarkdownAcceptedException {
+  finding_id?: string;
+  rule_id?: string;
+  ruleId?: string;
+  path: string;
+  expires_at: string;
+  reason?: string | null;
+  severity?: string;
+}
+
 export interface PrMarkdownReportInput {
   passed: boolean;
   failOn: string;
@@ -80,6 +124,8 @@ export interface PrMarkdownReportInput {
   findings?: readonly PrMarkdownFinding[];
   sarifOutput?: string | null;
   diffScope?: PrMarkdownDiffScope | null;
+  llmAudit?: PrMarkdownLlmAudit | null;
+  acceptedExceptions?: readonly PrMarkdownAcceptedException[];
 }
 
 export interface FormatPrMarkdownOptions {
@@ -87,6 +133,8 @@ export interface FormatPrMarkdownOptions {
   maxInlineFindings?: number;
   maxCollapsibleFindings?: number;
   attackDeltaMarkdown?: string;
+  llmAudit?: PrMarkdownLlmAudit | null;
+  acceptedExceptions?: readonly PrMarkdownAcceptedException[];
 }
 
 export function redactPrGateSecrets(value: string): string;
