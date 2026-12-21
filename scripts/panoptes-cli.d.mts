@@ -1,3 +1,5 @@
+import type { BatchRemediationPlan } from '@panoptes/core';
+
 export const DEFAULT_PORT: number;
 export const DEFAULT_MCP_PORT: number;
 export const DEFAULT_HEALTH_URL: string;
@@ -7,6 +9,7 @@ export const MCP_PROTOCOL_VERSION: '2025-11-25';
 export const DEFAULT_PUBLIC_URL: string;
 export const SUPPORTED_MCP_FORMATS: readonly ('claude' | 'codex' | 'cursor' | 'json')[];
 export const SUPPORTED_MCP_TOPOLOGIES: readonly ('local' | 'tailscale' | 'kubernetes' | 'ssh')[];
+export const SUPPORTED_FIX_PREVIEW_FORMATS: readonly ('markdown' | 'json')[];
 export const MCP_SECRET_STORE_GUIDANCE: ReadonlyArray<{
   readonly id: string;
   readonly label: string;
@@ -26,6 +29,22 @@ export type RuntimeMode = 'docker' | 'podman' | 'nerdctl' | 'bare-metal';
 export type McpConfigFormat = 'claude' | 'codex' | 'cursor' | 'json';
 export type McpTopology = 'local' | 'tailscale' | 'kubernetes' | 'ssh';
 export type McpTokenSource = 'token-file' | 'PANOPTES_MCP_TOKEN' | 'PANOPTES_TOKEN';
+export type FixPreviewFormat = 'markdown' | 'json';
+
+export interface FixPreviewOptions {
+  sarif?: string;
+  jsonInput?: string;
+  format?: FixPreviewFormat;
+}
+
+export interface FixPreviewReport {
+  command: 'fix-preview';
+  version: string;
+  advisoryOnly: true;
+  inputFormat: 'sarif' | 'json';
+  sourceFile: string;
+  plan: BatchRemediationPlan;
+}
 
 export interface McpTestOptions {
   url?: string;
@@ -232,6 +251,11 @@ export function runStatus(options?: DoctorOptions, deps?: CliDeps): Promise<Stat
 export function formatStatusReport(report: StatusReport): string;
 export function runMcpTest(options?: McpTestOptions, deps?: CliDeps): Promise<McpTestReport>;
 export function formatMcpTestReport(report: McpTestReport): string;
+export function runFixPreview(
+  options?: FixPreviewOptions,
+  deps?: CliDeps
+): Promise<FixPreviewReport>;
+export function formatFixPreviewReport(report: FixPreviewReport): Promise<string>;
 export function renderMcpConfig(options?: {
   port?: number;
   format?: string;

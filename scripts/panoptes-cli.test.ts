@@ -11,6 +11,7 @@ import {
   MCP_PROTOCOL_VERSION,
   MCP_TOKEN_PLACEHOLDER,
   SUBCOMMAND_SCRIPTS,
+  SUPPORTED_FIX_PREVIEW_FORMATS,
   SUPPORTED_MCP_FORMATS,
   SUPPORTED_MCP_TOPOLOGIES,
   checkNodeRuntime,
@@ -20,16 +21,19 @@ import {
   extractSafeBindHostFromEnv,
   extractSafePortFromEnv,
   formatDoctorReport,
+  formatFixPreviewReport,
   formatMcpTestReport,
   formatStatusReport,
   renderMcpConfig,
   runCli,
   runDoctor,
+  runFixPreview,
   runMcpTest,
   runStatus,
   type DoctorReport,
   type ExecFn,
   type ExecResult,
+  type FixPreviewReport,
   type McpTestReport,
   type StatusReport,
 } from './panoptes-cli.mjs';
@@ -237,6 +241,7 @@ describe('panoptes CLI help, version, and entrypoint safety', () => {
         'doctor',
         'status',
         'mcp-config',
+        'fix-preview',
         'install',
         'autoupdate',
         'backup',
@@ -1355,5 +1360,253 @@ describe('panoptes mcp config topologies and secret-store guidance', () => {
       })
     ).toBe(2);
     expect(badTopoErr.text()).toContain('Unsupported --topology');
+  });
+});
+
+describe('panoptes fix-preview (offline deterministic remediation playbook)', () => {
+  it('renders grouped Markdown and JSON remediation playbooks from SARIF 2.1.0 preserving all affected paths', async () => {
+    expect(SUPPORTED_FIX_PREVIEW_FORMATS).toEqual(['markdown', 'json']);
+
+    const dir = makeTempDir('panoptes-fix-preview-');
+    const sarifPath = join(dir, 'northwind-scan.sarif');
+    const sarifDoc = {
+      $schema: 'https://json.schemastore.org/sarif-2.1.0.json',
+      version: '2.1.0',
+      runs: [
+        {
+          tool: {
+            driver: {
+              name: 'Panoptes',
+              version: '1.0.0',
+              rules: [
+                {
+                  id: 'osv:GHSA-35jh-r3h4-6jhm',
+                  shortDescription: { text: 'GHSA-35jh-r3h4-6jhm in lodash@4.17.20' },
+                },
+                {
+                  id: 'pqc:tls_1_2_classical',
+                  shortDescription: { text: 'TLS 1.2 classical-only listener' },
+                },
+                {
+                  id: 'gitleaks:github-pat',
+                  shortDescription: { text: 'Exposed GitHub personal access token' },
+                },
+              ],
+            },
+          },
+          results: [
+            {
+              ruleId: 'osv:GHSA-35jh-r3h4-6jhm',
+              level: 'error',
+              message: { text: 'Command injection in npm lodash@4.17.20' },
+              locations: [
+                {
+                  physicalLocation: {
+                    artifactLocation: { uri: 'apps/api/pnpm-lock.yaml' },
+                    region: { startLine: 1 },
+                  },
+                },
+              ],
+              properties: {
+                severity: 'high',
+                package: 'lodash',
+                package_version: '4.17.20',
+                fixed_version: '4.17.21',
+                ecosystem: 'npm',
+              },
+            },
+            {
+              ruleId: 'osv:GHSA-35jh-r3h4-6jhm',
+              level: 'error',
+              message: { text: 'Command injection in npm lodash@4.17.20' },
+              locations: [
+                {
+                  physicalLocation: {
+                    artifactLocation: { uri: 'services/ledger/package-lock.json' },
+                    region: { startLine: 1 },
+                  },
+                },
+              ],
+              properties: {
+                severity: 'high',
+                package: 'lodash',
+                package_version: '4.17.20',
+                fixed_version: '4.17.21',
+                ecosystem: 'npm',
+              },
+            },
+            {
+              ruleId: 'pqc:tls_1_2_classical',
+              level: 'warning',
+              message: { text: 'Classical TLS 1.2 configured without hybrid PQC KEX' },
+              locations: [
+                {
+                  physicalLocation: {
+                    artifactLocation: { uri: 'deploy/nginx.conf' },
+                    region: { startLine: 27 },
+                  },
+                },
+              ],
+              properties: { severity: 'medium' },
+            },
+            {
+              ruleId: 'gitleaks:github-pat',
+              level: 'error',
+              message: { text: 'Secret detected in deploy script' },
+              locations: [
+                {
+                  physicalLocation: {
+                    artifactLocation: { uri: 'scripts/deploy.env' },
+                    region: { startLine: 4 },
+                  },
+                },
+              ],
+              properties: { severity: 'critical' },
+            },
+          ],
+        },
+      ],
+    };
+    writeFileSync(sarifPath, JSON.stringify(sarifDoc, null, 2), 'utf8');
+
+    // 1. Default Markdown mode
+    const mdOut = captureStream();
+    const mdErr = captureStream();
+    const mdCode = await runCli(['fix-preview', '--sarif', sarifPath], {
+      stdout: mdOut,
+      stderr: mdErr,
+    });
+    expect(mdCode).toBe(0);
+    expect(mdErr.text()).toBe('');
+    const markdown = mdOut.text();
+    expect(markdown).toContain('# Panoptes Deterministic Remediation Playbook');
+    expect(markdown).toContain('Read-only advisory:');
+    expect(markdown).toContain('apps/api/pnpm-lock.yaml');
+    expect(markdown).toContain('services/ledger/package-lock.json');
+    expect(markdown).toContain('pnpm up lodash@4.17.21');
+    expect(markdown).toContain('npm install lodash@4.17.21');
+    expect(markdown).toContain('X25519MLKEM768');
+    expect(markdown).toContain('[SAFE DROP-IN]');
+    expect(markdown).toContain('[REQUIRES MIGRATION TESTING]');
+    expect(markdown).toContain('Manual verification required');
+    for (let i = 0; i < markdown.length; i += 1) {
+      expect(markdown.charCodeAt(i)).toBeLessThanOrEqual(127);
+    }
+
+    // 2. JSON mode via --format json
+    const jsonOut = captureStream();
+    const jsonErr = captureStream();
+    const jsonCode = await runCli(['fix-preview', '--sarif', sarifPath, '--format', 'json'], {
+      stdout: jsonOut,
+      stderr: jsonErr,
+    });
+    expect(jsonCode).toBe(0);
+    expect(jsonErr.text()).toBe('');
+    const report = JSON.parse(jsonOut.text()) as FixPreviewReport;
+    expect(report.command).toBe('fix-preview');
+    expect(report.advisoryOnly).toBe(true);
+    expect(report.inputFormat).toBe('sarif');
+    expect(report.plan.total_findings).toBe(4);
+    expect(report.plan.group_count).toBe(3);
+    expect(report.plan.shared_fix_group_count).toBe(1);
+    expect(report.plan.affected_path_count).toBe(4);
+
+    const depGroup = report.plan.groups.find((g) => g.recipe.category === 'dependency');
+    expect(depGroup?.finding_count).toBe(2);
+    expect(depGroup?.affected_paths).toEqual([
+      'apps/api/pnpm-lock.yaml',
+      'services/ledger/package-lock.json',
+    ]);
+    const secretGroup = report.plan.groups.find((g) => g.recipe.category === 'secrets');
+    expect(secretGroup?.recipe.auto_closable_after_fix).toBe(false);
+
+    // 3. Direct standalone Node.js execution (zero tsx required)
+    const directRes = spawnSync(
+      process.execPath,
+      [CLI_PATH, 'fix-preview', '--sarif', sarifPath, '--format', 'json'],
+      { cwd: REPO_ROOT, encoding: 'utf8', timeout: 20_000 }
+    );
+    expect(directRes.status).toBe(0);
+    expect(directRes.stderr).toBe('');
+    const directParsed = JSON.parse(directRes.stdout) as FixPreviewReport;
+    expect(directParsed.plan.total_findings).toBe(4);
+  });
+
+  it('supports --json <findings.json> input in Markdown and JSON modes and rejects invalid usage with exit 2', async () => {
+    const dir = makeTempDir('panoptes-fix-preview-json-');
+    const jsonPath = join(dir, 'findings.json');
+    writeFileSync(
+      jsonPath,
+      JSON.stringify({
+        findings: [
+          {
+            rule_id: 'attack-delta:pg-rls-disabled',
+            severity: 'high',
+            path: 'db/migrations/0004_ledger.sql',
+            start_line: 12,
+          },
+          {
+            rule_id: 'mcp-launcher-unpinned-package',
+            severity: 'high',
+            path: '.mcp.json',
+            start_line: 6,
+          },
+        ],
+      }),
+      'utf8'
+    );
+
+    const report = await runFixPreview({ jsonInput: jsonPath });
+    expect(report.inputFormat).toBe('json');
+    expect(report.plan.total_findings).toBe(2);
+    expect(report.plan.group_count).toBe(2);
+
+    const formatted = await formatFixPreviewReport(report);
+    expect(formatted).toContain('ENABLE ROW LEVEL SECURITY');
+    expect(formatted).toContain('@example/mcp-docs@1.4.2');
+
+    const cliOut = captureStream();
+    const cliErr = captureStream();
+    const code = await runCli(['fix-preview', '--json', jsonPath, '--format', 'json'], {
+      stdout: cliOut,
+      stderr: cliErr,
+    });
+    expect(code).toBe(0);
+    expect(cliErr.text()).toBe('');
+    const parsed = JSON.parse(cliOut.text()) as FixPreviewReport;
+    expect(parsed.inputFormat).toBe('json');
+    expect(parsed.plan.group_count).toBe(2);
+
+    // Usage errors return exit 2 cleanly without stack traces.
+    const missingErr = captureStream();
+    expect(await runCli(['fix-preview'], { stdout: captureStream(), stderr: missingErr })).toBe(2);
+    expect(missingErr.text()).toContain('--sarif <file> or --json <findings.json>');
+
+    const bothErr = captureStream();
+    expect(
+      await runCli(['fix-preview', '--sarif', jsonPath, '--json', jsonPath], {
+        stdout: captureStream(),
+        stderr: bothErr,
+      })
+    ).toBe(2);
+    expect(bothErr.text()).toContain('not both');
+
+    const badFmtErr = captureStream();
+    expect(
+      await runCli(['fix-preview', '--json', jsonPath, '--format', 'xml'], {
+        stdout: captureStream(),
+        stderr: badFmtErr,
+      })
+    ).toBe(2);
+    expect(badFmtErr.text()).toContain('Unsupported --format');
+
+    const invalidSarifErr = captureStream();
+    expect(
+      await runCli(['fix-preview', '--sarif', jsonPath], {
+        stdout: captureStream(),
+        stderr: invalidSarifErr,
+      })
+    ).toBe(2);
+    expect(invalidSarifErr.text()).toContain('Invalid SARIF input');
   });
 });

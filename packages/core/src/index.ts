@@ -37,6 +37,7 @@ export * from './suppressions.js';
 export * from './deployments.js';
 export * from './desktop-feeds.js';
 export * from './remediation-brief.js';
+export * from './remediation-recipes.js';
 export * from './sarif-export.js';
 export * from './triage-score.js';
 export * from './untrusted.js';

@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { closeSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { isCommand } from './entrypoint.mjs';
 
 const SCRIPTS_DIR = import.meta.dirname;
@@ -19,6 +20,7 @@ export const MCP_PROTOCOL_VERSION = '2025-11-25';
 export const DEFAULT_PUBLIC_URL = 'https://panoptes.example.com';
 export const SUPPORTED_MCP_FORMATS = Object.freeze(['claude', 'codex', 'cursor', 'json']);
 export const SUPPORTED_MCP_TOPOLOGIES = Object.freeze(['local', 'tailscale', 'kubernetes', 'ssh']);
+export const SUPPORTED_FIX_PREVIEW_FORMATS = Object.freeze(['markdown', 'json']);
 
 export const MCP_SECRET_STORE_GUIDANCE = Object.freeze([
   Object.freeze({
@@ -167,6 +169,8 @@ export function usageText() {
     '      Print redacted MCP client snippets, private client port guidance (default 8090), and OS secret-store recipes.',
     '  mcp-config [options]',
     '      Alias for "panoptes mcp config".',
+    '  fix-preview (--sarif <file> | --json <findings.json>) [--format markdown|json]',
+    '      Build a strictly read-only, deterministic remediation playbook and patch preview offline.',
     '',
     'Operator workflows (forwarded directly without shell interpolation):',
     '  install [args...]       Run the interactive or non-interactive installation wizard',
@@ -185,6 +189,8 @@ export function usageText() {
     '  panoptes mcp test --url http://127.0.0.1:8090 --json',
     '  panoptes mcp config --topology tailscale --port 8090 --format claude',
     '  panoptes mcp-config --port 8080 --format claude',
+    '  panoptes fix-preview --sarif panoptes-native.sarif',
+    '  panoptes fix-preview --json findings.json --format json',
   ].join('\n');
 }
 
@@ -2471,6 +2477,179 @@ function parseMcpTestArgs(argv) {
   return options;
 }
 
+const MAX_FIX_PREVIEW_BYTES = 50 * 1024 * 1024;
+let remediationEnginePromise = null;
+
+async function loadRemediationEngine() {
+  if (remediationEnginePromise !== null) return remediationEnginePromise;
+  const enginePath = resolve(REPO_ROOT, 'packages', 'core', 'src', 'remediation-recipes.ts');
+  remediationEnginePromise = import(pathToFileURL(enginePath).href).catch((error) => {
+    remediationEnginePromise = null;
+    throw error;
+  });
+  return remediationEnginePromise;
+}
+
+function readJsonInputFile(filePath, flagLabel) {
+  let fd;
+  try {
+    fd = openSync(filePath, 'r');
+  } catch (error) {
+    const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : 'EIO';
+    throw new CliUsageError(`Unable to open ${flagLabel} "${filePath}" (${code}).`);
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      throw new CliUsageError(`${flagLabel} "${filePath}" must be a regular file.`);
+    }
+    if (st.size > MAX_FIX_PREVIEW_BYTES) {
+      throw new CliUsageError(
+        `${flagLabel} "${filePath}" exceeds the ${MAX_FIX_PREVIEW_BYTES} byte safety limit.`
+      );
+    }
+    const raw = readFileSync(fd, 'utf8');
+    try {
+      return JSON.parse(raw);
+    } catch {
+      throw new CliUsageError(`${flagLabel} "${filePath}" does not contain valid JSON.`);
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export async function runFixPreview(options = {}, deps = {}) {
+  const version = deps.version ?? CLI_VERSION;
+  const sarifPath = typeof options.sarif === 'string' ? options.sarif.trim() : '';
+  const jsonPath = typeof options.jsonInput === 'string' ? options.jsonInput.trim() : '';
+
+  if (sarifPath && jsonPath) {
+    throw new CliUsageError(
+      'Specify either --sarif <file> or --json <findings.json> for "panoptes fix-preview", not both.'
+    );
+  }
+  if (!sarifPath && !jsonPath) {
+    throw new CliUsageError(
+      'Provide --sarif <file> or --json <findings.json> for "panoptes fix-preview".'
+    );
+  }
+
+  const inputFormat = sarifPath ? 'sarif' : 'json';
+  const flagLabel = sarifPath ? '--sarif' : '--json';
+  const rawInputPath = sarifPath || jsonPath;
+  const sourceFile = resolve(deps.cwd ?? process.cwd(), rawInputPath);
+  const parsed = readJsonInputFile(sourceFile, flagLabel);
+  const engine = await loadRemediationEngine();
+
+  let findings;
+  try {
+    findings =
+      inputFormat === 'sarif'
+        ? engine.extractFindingsFromSarif(parsed)
+        : engine.extractFindingsFromJson(parsed);
+  } catch (error) {
+    const detail = error instanceof Error ? scrubBriefDetail(error.message) : 'invalid input';
+    throw new CliUsageError(
+      `Invalid ${inputFormat.toUpperCase()} input in "${rawInputPath}": ${detail}`
+    );
+  }
+
+  const plan = engine.buildBatchRemediationPlan(findings);
+  return {
+    command: 'fix-preview',
+    version,
+    advisoryOnly: true,
+    inputFormat,
+    sourceFile,
+    plan,
+  };
+}
+
+export async function formatFixPreviewReport(report) {
+  const engine = await loadRemediationEngine();
+  return engine.formatRemediationPlanMarkdown(report.plan, {
+    sourceLabel: report.sourceFile,
+  });
+}
+
+function parseFixPreviewArgs(argv) {
+  const options = {
+    help: false,
+    sarif: '',
+    jsonInput: '',
+    format: 'markdown',
+    formatExplicit: false,
+  };
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i];
+    if (!token) continue;
+    const eqIndex = token.indexOf('=');
+    const flag = eqIndex >= 0 ? token.slice(0, eqIndex) : token;
+    const inlineValue = eqIndex >= 0 ? token.slice(eqIndex + 1) : null;
+    const nextValue = () => {
+      if (inlineValue !== null) return inlineValue;
+      i += 1;
+      const val = argv[i];
+      if (val === undefined || val.startsWith('-')) {
+        throw new CliUsageError(`Missing value for ${flag} in "panoptes fix-preview".`);
+      }
+      return val;
+    };
+
+    switch (flag) {
+      case '--help':
+      case '-h':
+        options.help = true;
+        break;
+      case '--sarif':
+        options.sarif = nextValue();
+        break;
+      case '--json': {
+        if (inlineValue !== null) {
+          options.jsonInput = inlineValue;
+          break;
+        }
+        const peek = argv[i + 1];
+        if (peek !== undefined && !peek.startsWith('-')) {
+          i += 1;
+          options.jsonInput = peek;
+          break;
+        }
+        if (options.sarif) {
+          if (options.formatExplicit && options.format !== 'json') {
+            throw new CliUsageError(
+              'Cannot combine --format markdown with shorthand --json output in "panoptes fix-preview".'
+            );
+          }
+          options.format = 'json';
+          options.formatExplicit = true;
+          break;
+        }
+        throw new CliUsageError('Missing value for --json in "panoptes fix-preview".');
+      }
+      case '--format': {
+        const rawFmt = nextValue().trim().toLowerCase();
+        if (!SUPPORTED_FIX_PREVIEW_FORMATS.includes(rawFmt)) {
+          throw new CliUsageError(
+            `Unsupported --format "${rawFmt}" for "panoptes fix-preview". Choose one of: ${SUPPORTED_FIX_PREVIEW_FORMATS.join(', ')}.`
+          );
+        }
+        options.format = rawFmt;
+        options.formatExplicit = true;
+        break;
+      }
+      default:
+        throw new CliUsageError(
+          `Unknown option "${flag}" for "panoptes fix-preview". Run "panoptes --help" for usage.`
+        );
+    }
+  }
+
+  return options;
+}
+
 export async function runCli(argv = process.argv.slice(2), deps = {}) {
   const stdout = deps.stdout ?? process.stdout;
   const stderr = deps.stderr ?? process.stderr;
@@ -2565,6 +2744,21 @@ export async function runCli(argv = process.argv.slice(2), deps = {}) {
         return 0;
       }
       stdout.write(renderMcpConfig(options));
+      return 0;
+    }
+
+    if (command === 'fix-preview') {
+      const options = parseFixPreviewArgs(rest);
+      if (options.help) {
+        stdout.write(usageText() + '\n');
+        return 0;
+      }
+      const report = await runFixPreview(options, deps);
+      if (options.format === 'json') {
+        stdout.write(JSON.stringify(report, null, 2) + '\n');
+      } else {
+        stdout.write(await formatFixPreviewReport(report));
+      }
       return 0;
     }
 

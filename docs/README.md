@@ -56,6 +56,7 @@ For a scheduled or interactive read-only review, follow [Review urgent work](age
 ### Build and automate
 
 - See [GitHub Action and SARIF 2.1.0 PR gate](github-action.md) to run multi-engine scans and gate pull requests in CI.
+- See [Deterministic remediation recipes](remediation-recipes.md) (`panoptes fix-preview`) to generate offline, read-only remediation playbooks, sanitized upgrade commands, shared-fix batches, and before/after patch previews from SARIF 2.1.0 or findings JSON reports without LLM calls.
 - See [Defensive security dogfooding](security-dogfooding.md) (`pnpm dogfood` / `.agents/skills/panoptes-dogfood/SKILL.md`) to map repository and OpenAPI surfaces statically, enforce dual-principal authorization checks in a coverage ledger, and export honest Markdown, SARIF 2.1.0, and PTaaS intake reports.
 - See [self-hosted Actions runners](runners.md) for optional KVM image builds, verification, Dependabot, rotation and recovery. The [development guide](../CONTRIBUTING.md) explains browser test setup and how to repeat a phone check.
 - Read the [agent operating guide](agents.md) and [REST and MCP contracts](api.md). The [operation index](operations.md) summarizes scope and access. The [machine reference](operations.json) describes inputs and outputs.
