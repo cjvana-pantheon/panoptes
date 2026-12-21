@@ -8,8 +8,11 @@
 //   - DELETE /api/v1/account/passkeys/:id
 //   - POST /api/v1/auth/oidc/test
 //   - oidc.config_get / oidc.config_save / oidc.config_clear schemas & validation
+import { OIDC_TRUST_MODES, type OidcTrustMode } from '@panoptes/core';
 import { z } from 'zod';
 import { ApiError, accountSchema, requestTimeoutMs, type Account } from './api.js';
+
+export { OIDC_TRUST_MODES, type OidcTrustMode };
 import { isIpv4Address, isIpv6Address } from './screens/form-validation.js';
 import type {
   PasskeyLoginAssertionPayload,
@@ -64,8 +67,10 @@ export const oidcConfigSummarySchema = z.object({
   issuer: z.string(),
   client_id: z.string(),
   label: z.string(),
+  trust_mode: z.enum(OIDC_TRUST_MODES),
   allowed_domains: z.array(z.string()),
   allowed_emails: z.array(z.string()),
+  allowed_groups: z.array(z.string()),
   admin_groups: z.array(z.string()),
   scopes: z.string(),
   has_client_secret: z.boolean(),
@@ -431,8 +436,10 @@ export interface ValidatedOidcSavePayload {
   readonly client_secret?: string;
   readonly clear_client_secret?: boolean;
   readonly label: string;
+  readonly trust_mode: OidcTrustMode;
   readonly allowed_domains: string[];
   readonly allowed_emails: string[];
+  readonly allowed_groups: string[];
   readonly admin_groups: string[];
   readonly scopes: string;
 }
@@ -446,11 +453,20 @@ export function validateOidcConfigDraft(input: {
   clearClientSecret: boolean;
   vaultConfigured: boolean;
   label: string;
+  trustMode?: OidcTrustMode;
   allowedDomainsText: string;
   allowedEmailsText: string;
+  allowedGroupsText?: string;
   adminGroupsText: string;
   scopes: string;
 }): { ok: true; payload: ValidatedOidcSavePayload } | { ok: false; error: string } {
+  const trustMode: OidcTrustMode = input.trustMode ?? 'allowlist';
+  if (!(OIDC_TRUST_MODES as readonly string[]).includes(trustMode)) {
+    return {
+      ok: false,
+      error: 'Select a valid OIDC trust mode.',
+    };
+  }
   const issuer = input.issuer.trim();
   if (!isValidOidcIssuerUrl(issuer)) {
     return {
@@ -516,6 +532,22 @@ export function validateOidcConfigDraft(input: {
     return { ok: false, error: 'Allowed emails cannot exceed 500 entries.' };
   }
 
+  const rawAllowedGroups = parseCommaSeparatedList(input.allowedGroupsText ?? '');
+  const allowedGroups: string[] = [];
+  const seenAllowedGroups = new Set<string>();
+  for (const item of rawAllowedGroups) {
+    if (item.length < 1 || item.length > 128 || /[\r\n\0]/.test(item)) {
+      return { ok: false, error: 'Allowed groups must be 1 to 128 characters each.' };
+    }
+    if (!seenAllowedGroups.has(item)) {
+      seenAllowedGroups.add(item);
+      allowedGroups.push(item);
+    }
+  }
+  if (allowedGroups.length > 100) {
+    return { ok: false, error: 'Allowed groups cannot exceed 100 entries.' };
+  }
+
   const rawGroups = parseCommaSeparatedList(input.adminGroupsText);
   const groups: string[] = [];
   const seenGroups = new Set<string>();
@@ -550,10 +582,23 @@ export function validateOidcConfigDraft(input: {
     return { ok: false, error: 'Scopes value must be 512 characters or fewer.' };
   }
 
-  if (input.enabled && domains.length === 0 && emails.length === 0) {
+  if (input.enabled && trustMode === 'allowlist' && domains.length === 0 && emails.length === 0) {
     return {
       ok: false,
-      error: 'Configure at least one allowed email domain or allowed email before enabling OIDC.',
+      error:
+        'Configure at least one allowed email domain or allowed email before enabling OIDC in allowlist mode.',
+    };
+  }
+  if (
+    input.enabled &&
+    trustMode === 'idp_groups' &&
+    allowedGroups.length === 0 &&
+    groups.length === 0
+  ) {
+    return {
+      ok: false,
+      error:
+        'Configure at least one allowed group or admin group before enabling OIDC in IdP groups mode.',
     };
   }
 
@@ -593,8 +638,10 @@ export function validateOidcConfigDraft(input: {
       ...(hasSecretDraft ? { client_secret: input.clientSecret } : {}),
       ...(input.clearClientSecret ? { clear_client_secret: true } : {}),
       label,
+      trust_mode: trustMode,
       allowed_domains: domains,
       allowed_emails: emails,
+      allowed_groups: allowedGroups,
       admin_groups: groups,
       scopes,
     },

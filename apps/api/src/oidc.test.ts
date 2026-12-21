@@ -18,6 +18,7 @@ import type { CloudflareAccess } from './cloudflare-access.js';
 import {
   isPrivateOidcIp,
   OIDC_STATE_COOKIE,
+  OIDC_TRUST_MODES,
   readOidcConfig,
   readOidcSecretFile,
   testOidcDiscovery,
@@ -362,6 +363,83 @@ describe('OIDC SSO config and SSRF validation', () => {
         'https://desk.northwind.example'
       )
     ).toThrow(/ALLOWED_DOMAINS/);
+  });
+
+  it('validates PANOPTES_OIDC_TRUST_MODE and PANOPTES_OIDC_ALLOWED_GROUPS fail-closed rules', () => {
+    expect(OIDC_TRUST_MODES).toEqual(['allowlist', 'existing_accounts', 'idp_groups', 'issuer']);
+
+    expect(() =>
+      readOidcConfig(
+        {
+          PANOPTES_OIDC_ISSUER: 'https://id.northwind.example',
+          PANOPTES_OIDC_CLIENT_ID: 'panoptes-demo-client',
+          PANOPTES_OIDC_CLIENT_SECRET_FILE: secretFile,
+          PANOPTES_OIDC_TRUST_MODE: 'wildcard',
+        },
+        'https://desk.northwind.example'
+      )
+    ).toThrow(/PANOPTES_OIDC_TRUST_MODE/);
+
+    expect(() =>
+      readOidcConfig(
+        {
+          PANOPTES_OIDC_ISSUER: 'https://id.northwind.example',
+          PANOPTES_OIDC_CLIENT_ID: 'panoptes-demo-client',
+          PANOPTES_OIDC_CLIENT_SECRET_FILE: secretFile,
+          PANOPTES_OIDC_TRUST_MODE: 'idp_groups',
+        },
+        'https://desk.northwind.example'
+      )
+    ).toThrow(/PANOPTES_OIDC_ALLOWED_GROUPS/);
+
+    expect(() =>
+      readOidcConfig(
+        {
+          PANOPTES_OIDC_ISSUER: 'https://id.northwind.example',
+          PANOPTES_OIDC_CLIENT_ID: 'panoptes-demo-client',
+          PANOPTES_OIDC_CLIENT_SECRET_FILE: secretFile,
+          PANOPTES_OIDC_TRUST_MODE: 'idp_groups',
+          PANOPTES_OIDC_ALLOWED_GROUPS: 'a'.repeat(129),
+        },
+        'https://desk.northwind.example'
+      )
+    ).toThrow(/invalid group name/);
+
+    const existingMode = readOidcConfig(
+      {
+        PANOPTES_OIDC_ISSUER: 'https://id.northwind.example',
+        PANOPTES_OIDC_CLIENT_ID: 'panoptes-demo-client',
+        PANOPTES_OIDC_CLIENT_SECRET_FILE: secretFile,
+        PANOPTES_OIDC_TRUST_MODE: 'existing_accounts',
+      },
+      'https://desk.northwind.example'
+    );
+    expect(existingMode?.summary?.trustMode).toBe('existing_accounts');
+    expect(existingMode?.summary?.allowedDomains).toEqual([]);
+
+    const groupsMode = readOidcConfig(
+      {
+        PANOPTES_OIDC_ISSUER: 'https://id.northwind.example',
+        PANOPTES_OIDC_CLIENT_ID: 'panoptes-demo-client',
+        PANOPTES_OIDC_CLIENT_SECRET_FILE: secretFile,
+        PANOPTES_OIDC_TRUST_MODE: 'idp_groups',
+        PANOPTES_OIDC_ALLOWED_GROUPS: 'panoptes-users',
+      },
+      'https://desk.northwind.example'
+    );
+    expect(groupsMode?.summary?.trustMode).toBe('idp_groups');
+    expect(groupsMode?.summary?.allowedGroups).toEqual(['panoptes-users']);
+
+    const issuerMode = readOidcConfig(
+      {
+        PANOPTES_OIDC_ISSUER: 'https://id.northwind.example',
+        PANOPTES_OIDC_CLIENT_ID: 'panoptes-demo-client',
+        PANOPTES_OIDC_CLIENT_SECRET_FILE: secretFile,
+        PANOPTES_OIDC_TRUST_MODE: 'issuer',
+      },
+      'https://desk.northwind.example'
+    );
+    expect(issuerMode?.summary?.trustMode).toBe('issuer');
   });
 
   it('refuses enabling both Cloudflare Access and OIDC SSO simultaneously', () => {
@@ -963,6 +1041,490 @@ describe('OIDC SSO end-to-end HTTP + PostgreSQL flows', () => {
       ]);
     });
   });
+
+  it('enforces existing_accounts trust mode: allows active Panoptes users of any domain, preserves role, and rejects disabled or unknown users without auto-provisioning', async () => {
+    idp.setKeys([rsaKey1]);
+    await withOidcServer(
+      {
+        PANOPTES_OIDC_TRUST_MODE: 'existing_accounts',
+        PANOPTES_OIDC_ALLOWED_DOMAINS: undefined,
+        PANOPTES_OIDC_ALLOWED_EMAILS: undefined,
+        PANOPTES_OIDC_ADMIN_GROUPS: undefined,
+      },
+      {},
+      async ({ origin, clock, db, startFlow }) => {
+        const nowSec = Math.floor(clock.now.getTime() / 1000);
+        await db`insert into accounts(email, display_name, role)
+          values ('owner@personal-mail.example', 'Desk Admin', 'admin')`;
+        await db`insert into accounts(email, display_name, role)
+          values ('analyst@homelab.example', 'Homelab Analyst', 'member')`;
+        await db`insert into accounts(email, display_name, role, disabled_at)
+          values ('suspended@personal-mail.example', 'Suspended User', 'member', ${clock.now})`;
+
+        // 1. Existing active admin with non-corporate email signs in keeping admin role.
+        const fAdmin = await startFlow();
+        idp.setTokenPlan({
+          key: rsaKey1,
+          claims: {
+            iss: idp.issuer,
+            sub: 'existing-admin-1',
+            aud: 'panoptes-demo-client',
+            iat: nowSec - 5,
+            exp: nowSec + 300,
+            nonce: fAdmin.nonce,
+            email: 'owner@personal-mail.example',
+            email_verified: true,
+            name: 'Desk Admin',
+          },
+        });
+        const cbAdmin = await fetch(
+          `${origin}/auth/oidc/callback?code=ex-1&state=${encodeURIComponent(fAdmin.state)}`,
+          {
+            headers: { cookie: `${OIDC_STATE_COOKIE}=${fAdmin.stateCookie}` },
+            redirect: 'manual',
+          }
+        );
+        expect(cbAdmin.status).toBe(302);
+        const adminSession = extractCookie(cbAdmin.headers.getSetCookie(), 'panoptes_session');
+        expect(adminSession).toBeTruthy();
+        const adminCheck = await fetch(`${origin}/api/v1/session`, {
+          headers: { cookie: `panoptes_session=${adminSession}` },
+        });
+        expect(await adminCheck.json()).toMatchObject({
+          account: { email: 'owner@personal-mail.example', role: 'admin' },
+        });
+
+        // 2. Existing active member preserves member role.
+        const fMember = await startFlow();
+        idp.setTokenPlan({
+          key: rsaKey1,
+          claims: {
+            iss: idp.issuer,
+            sub: 'existing-member-1',
+            aud: 'panoptes-demo-client',
+            iat: nowSec - 5,
+            exp: nowSec + 300,
+            nonce: fMember.nonce,
+            email: 'analyst@homelab.example',
+            email_verified: true,
+          },
+        });
+        const cbMember = await fetch(
+          `${origin}/auth/oidc/callback?code=ex-2&state=${encodeURIComponent(fMember.state)}`,
+          {
+            headers: { cookie: `${OIDC_STATE_COOKIE}=${fMember.stateCookie}` },
+            redirect: 'manual',
+          }
+        );
+        expect(cbMember.status).toBe(302);
+        const memberSession = extractCookie(cbMember.headers.getSetCookie(), 'panoptes_session');
+        const memberCheck = await fetch(`${origin}/api/v1/session`, {
+          headers: { cookie: `panoptes_session=${memberSession}` },
+        });
+        expect(await memberCheck.json()).toMatchObject({
+          account: { email: 'analyst@homelab.example', role: 'member' },
+        });
+
+        // 3. Disabled existing account is refused with 403.
+        const fDisabled = await startFlow();
+        idp.setTokenPlan({
+          key: rsaKey1,
+          claims: {
+            iss: idp.issuer,
+            sub: 'existing-disabled-1',
+            aud: 'panoptes-demo-client',
+            iat: nowSec - 5,
+            exp: nowSec + 300,
+            nonce: fDisabled.nonce,
+            email: 'suspended@personal-mail.example',
+            email_verified: true,
+          },
+        });
+        const cbDisabled = await fetch(
+          `${origin}/auth/oidc/callback?code=ex-3&state=${encodeURIComponent(fDisabled.state)}`,
+          {
+            headers: { cookie: `${OIDC_STATE_COOKIE}=${fDisabled.stateCookie}` },
+            redirect: 'manual',
+          }
+        );
+        expect(cbDisabled.status).toBe(403);
+
+        // 4. Unknown verified email is strictly refused (403) WITHOUT creating a row in accounts!
+        const fUnknown = await startFlow();
+        idp.setTokenPlan({
+          key: rsaKey1,
+          claims: {
+            iss: idp.issuer,
+            sub: 'existing-unknown-1',
+            aud: 'panoptes-demo-client',
+            iat: nowSec - 5,
+            exp: nowSec + 300,
+            nonce: fUnknown.nonce,
+            email: 'stranger@personal-mail.example',
+            email_verified: true,
+            name: 'Unknown Visitor',
+          },
+        });
+        const cbUnknown = await fetch(
+          `${origin}/auth/oidc/callback?code=ex-4&state=${encodeURIComponent(fUnknown.state)}`,
+          {
+            headers: { cookie: `${OIDC_STATE_COOKIE}=${fUnknown.stateCookie}` },
+            redirect: 'manual',
+          }
+        );
+        expect(cbUnknown.status).toBe(403);
+        expect(
+          await db`select id from accounts where email = 'stranger@personal-mail.example'::citext`
+        ).toHaveLength(0);
+
+        // 5. email_verified: false is still strictly rejected (401) even for an existing account!
+        const fUnverified = await startFlow();
+        idp.setTokenPlan({
+          key: rsaKey1,
+          claims: {
+            iss: idp.issuer,
+            sub: 'existing-admin-1',
+            aud: 'panoptes-demo-client',
+            iat: nowSec - 5,
+            exp: nowSec + 300,
+            nonce: fUnverified.nonce,
+            email: 'owner@personal-mail.example',
+            email_verified: false,
+          },
+        });
+        const cbUnverified = await fetch(
+          `${origin}/auth/oidc/callback?code=ex-5&state=${encodeURIComponent(fUnverified.state)}`,
+          {
+            headers: { cookie: `${OIDC_STATE_COOKIE}=${fUnverified.stateCookie}` },
+            redirect: 'manual',
+          }
+        );
+        expect(cbUnverified.status).toBe(401);
+      }
+    );
+
+    // Optional allowlist layering on top of existing_accounts restricts domains when configured.
+    await withOidcServer(
+      {
+        PANOPTES_OIDC_TRUST_MODE: 'existing_accounts',
+        PANOPTES_OIDC_ALLOWED_DOMAINS: 'homelab.example',
+        PANOPTES_OIDC_ALLOWED_EMAILS: undefined,
+        PANOPTES_OIDC_ADMIN_GROUPS: undefined,
+      },
+      {},
+      async ({ origin, clock, db, startFlow }) => {
+        const nowSec = Math.floor(clock.now.getTime() / 1000);
+        await db`insert into accounts(email, display_name, role)
+          values ('owner@personal-mail.example', 'Blocked Domain', 'admin'),
+                 ('analyst@homelab.example', 'Allowed Domain', 'member')`;
+
+        const fBlocked = await startFlow();
+        idp.setTokenPlan({
+          key: rsaKey1,
+          claims: {
+            iss: idp.issuer,
+            sub: 'layer-1',
+            aud: 'panoptes-demo-client',
+            iat: nowSec - 5,
+            exp: nowSec + 300,
+            nonce: fBlocked.nonce,
+            email: 'owner@personal-mail.example',
+            email_verified: true,
+          },
+        });
+        expect(
+          (
+            await fetch(
+              `${origin}/auth/oidc/callback?code=ly-1&state=${encodeURIComponent(fBlocked.state)}`,
+              {
+                headers: { cookie: `${OIDC_STATE_COOKIE}=${fBlocked.stateCookie}` },
+                redirect: 'manual',
+              }
+            )
+          ).status
+        ).toBe(403);
+
+        const fOk = await startFlow();
+        idp.setTokenPlan({
+          key: rsaKey1,
+          claims: {
+            iss: idp.issuer,
+            sub: 'layer-2',
+            aud: 'panoptes-demo-client',
+            iat: nowSec - 5,
+            exp: nowSec + 300,
+            nonce: fOk.nonce,
+            email: 'analyst@homelab.example',
+            email_verified: true,
+          },
+        });
+        expect(
+          (
+            await fetch(
+              `${origin}/auth/oidc/callback?code=ly-2&state=${encodeURIComponent(fOk.state)}`,
+              {
+                headers: { cookie: `${OIDC_STATE_COOKIE}=${fOk.stateCookie}` },
+                redirect: 'manual',
+              }
+            )
+          ).status
+        ).toBe(302);
+      }
+    );
+  });
+
+  it('enforces idp_groups trust mode: auto-provisions allowedGroups as member and adminGroups as admin across any domain, rejecting non-members', async () => {
+    idp.setKeys([rsaKey1]);
+    await withOidcServer(
+      {
+        PANOPTES_OIDC_TRUST_MODE: 'idp_groups',
+        PANOPTES_OIDC_ALLOWED_DOMAINS: undefined,
+        PANOPTES_OIDC_ALLOWED_EMAILS: undefined,
+        PANOPTES_OIDC_ALLOWED_GROUPS: 'panoptes-users',
+        PANOPTES_OIDC_ADMIN_GROUPS: 'panoptes-admins',
+        PANOPTES_OIDC_SCOPES: 'openid email profile groups',
+      },
+      {},
+      async ({ origin, clock, db, startFlow }) => {
+        const nowSec = Math.floor(clock.now.getTime() / 1000);
+
+        // 1. User in allowedGroups auto-provisions as member regardless of email domain.
+        const fMember = await startFlow();
+        idp.setTokenPlan({
+          key: rsaKey1,
+          claims: {
+            iss: idp.issuer,
+            sub: 'grp-member-1',
+            aud: 'panoptes-demo-client',
+            iat: nowSec - 5,
+            exp: nowSec + 300,
+            nonce: fMember.nonce,
+            email: 'dev@personal-mail.example',
+            email_verified: true,
+            name: 'Pat Member',
+            groups: ['developers', 'panoptes-users'],
+          },
+        });
+        const cbMember = await fetch(
+          `${origin}/auth/oidc/callback?code=gp-1&state=${encodeURIComponent(fMember.state)}`,
+          {
+            headers: { cookie: `${OIDC_STATE_COOKIE}=${fMember.stateCookie}` },
+            redirect: 'manual',
+          }
+        );
+        expect(cbMember.status).toBe(302);
+        const memberSess = extractCookie(cbMember.headers.getSetCookie(), 'panoptes_session');
+        expect(
+          await (
+            await fetch(`${origin}/api/v1/session`, {
+              headers: { cookie: `panoptes_session=${memberSess}` },
+            })
+          ).json()
+        ).toMatchObject({
+          account: { email: 'dev@personal-mail.example', role: 'member' },
+        });
+
+        // 2. User in adminGroups auto-provisions as admin regardless of email domain.
+        const fAdmin = await startFlow();
+        idp.setTokenPlan({
+          key: rsaKey1,
+          claims: {
+            iss: idp.issuer,
+            sub: 'grp-admin-1',
+            aud: 'panoptes-demo-client',
+            iat: nowSec - 5,
+            exp: nowSec + 300,
+            nonce: fAdmin.nonce,
+            email: 'lead@personal-mail.example',
+            email_verified: true,
+            name: 'Casey Admin',
+            groups: ['panoptes-admins'],
+          },
+        });
+        const cbAdmin = await fetch(
+          `${origin}/auth/oidc/callback?code=gp-2&state=${encodeURIComponent(fAdmin.state)}`,
+          {
+            headers: { cookie: `${OIDC_STATE_COOKIE}=${fAdmin.stateCookie}` },
+            redirect: 'manual',
+          }
+        );
+        expect(cbAdmin.status).toBe(302);
+        const adminSess = extractCookie(cbAdmin.headers.getSetCookie(), 'panoptes_session');
+        expect(
+          await (
+            await fetch(`${origin}/api/v1/session`, {
+              headers: { cookie: `panoptes_session=${adminSess}` },
+            })
+          ).json()
+        ).toMatchObject({
+          account: { email: 'lead@personal-mail.example', role: 'admin' },
+        });
+
+        // 3. User with neither group is rejected (403) without auto-provisioning.
+        const fDenied = await startFlow();
+        idp.setTokenPlan({
+          key: rsaKey1,
+          claims: {
+            iss: idp.issuer,
+            sub: 'grp-outsider-1',
+            aud: 'panoptes-demo-client',
+            iat: nowSec - 5,
+            exp: nowSec + 300,
+            nonce: fDenied.nonce,
+            email: 'outsider@personal-mail.example',
+            email_verified: true,
+            groups: ['marketing'],
+          },
+        });
+        const cbDenied = await fetch(
+          `${origin}/auth/oidc/callback?code=gp-3&state=${encodeURIComponent(fDenied.state)}`,
+          {
+            headers: { cookie: `${OIDC_STATE_COOKIE}=${fDenied.stateCookie}` },
+            redirect: 'manual',
+          }
+        );
+        expect(cbDenied.status).toBe(403);
+        expect(
+          await db`select id from accounts where email = 'outsider@personal-mail.example'::citext`
+        ).toHaveLength(0);
+
+        // 4. email_verified: false is rejected (401) even with admin group.
+        const fUnverified = await startFlow();
+        idp.setTokenPlan({
+          key: rsaKey1,
+          claims: {
+            iss: idp.issuer,
+            sub: 'grp-unverified-1',
+            aud: 'panoptes-demo-client',
+            iat: nowSec - 5,
+            exp: nowSec + 300,
+            nonce: fUnverified.nonce,
+            email: 'unverified@personal-mail.example',
+            email_verified: false,
+            groups: ['panoptes-admins'],
+          },
+        });
+        expect(
+          (
+            await fetch(
+              `${origin}/auth/oidc/callback?code=gp-4&state=${encodeURIComponent(fUnverified.state)}`,
+              {
+                headers: { cookie: `${OIDC_STATE_COOKIE}=${fUnverified.stateCookie}` },
+                redirect: 'manual',
+              }
+            )
+          ).status
+        ).toBe(401);
+      }
+    );
+  });
+
+  it('enforces issuer trust mode: auto-provisions any email_verified user from issuer and still strictly rejects email_verified=false', async () => {
+    idp.setKeys([rsaKey1]);
+    await withOidcServer(
+      {
+        PANOPTES_OIDC_TRUST_MODE: 'issuer',
+        PANOPTES_OIDC_ALLOWED_DOMAINS: undefined,
+        PANOPTES_OIDC_ALLOWED_EMAILS: undefined,
+        PANOPTES_OIDC_ALLOWED_GROUPS: undefined,
+        PANOPTES_OIDC_ADMIN_GROUPS: 'panoptes-admins',
+      },
+      {},
+      async ({ origin, clock, db, startFlow }) => {
+        const nowSec = Math.floor(clock.now.getTime() / 1000);
+
+        // 1. Any verified user from configured issuer auto-provisions as member.
+        const fMember = await startFlow();
+        idp.setTokenPlan({
+          key: rsaKey1,
+          claims: {
+            iss: idp.issuer,
+            sub: 'iss-user-1',
+            aud: 'panoptes-demo-client',
+            iat: nowSec - 5,
+            exp: nowSec + 300,
+            nonce: fMember.nonce,
+            email: 'anyone@personal-mail.example',
+            email_verified: true,
+            name: 'Riley Operator',
+          },
+        });
+        const cbMember = await fetch(
+          `${origin}/auth/oidc/callback?code=is-1&state=${encodeURIComponent(fMember.state)}`,
+          {
+            headers: { cookie: `${OIDC_STATE_COOKIE}=${fMember.stateCookie}` },
+            redirect: 'manual',
+          }
+        );
+        expect(cbMember.status).toBe(302);
+        const sess = extractCookie(cbMember.headers.getSetCookie(), 'panoptes_session');
+        expect(
+          await (
+            await fetch(`${origin}/api/v1/session`, {
+              headers: { cookie: `panoptes_session=${sess}` },
+            })
+          ).json()
+        ).toMatchObject({
+          account: { email: 'anyone@personal-mail.example', role: 'member' },
+        });
+
+        // 2. Admin group elevates to admin in issuer mode.
+        const fAdmin = await startFlow();
+        idp.setTokenPlan({
+          key: rsaKey1,
+          claims: {
+            iss: idp.issuer,
+            sub: 'iss-admin-1',
+            aud: 'panoptes-demo-client',
+            iat: nowSec - 5,
+            exp: nowSec + 300,
+            nonce: fAdmin.nonce,
+            email: 'chief@homelab.example',
+            email_verified: true,
+            groups: ['panoptes-admins'],
+          },
+        });
+        const cbAdmin = await fetch(
+          `${origin}/auth/oidc/callback?code=is-2&state=${encodeURIComponent(fAdmin.state)}`,
+          {
+            headers: { cookie: `${OIDC_STATE_COOKIE}=${fAdmin.stateCookie}` },
+            redirect: 'manual',
+          }
+        );
+        expect(cbAdmin.status).toBe(302);
+        const [chiefRow] = await db<{ role: string }[]>`
+          select role from accounts where email = 'chief@homelab.example'::citext`;
+        expect(chiefRow?.role).toBe('admin');
+
+        // 3. email_verified: false is STILL strictly rejected (401) in issuer mode!
+        const fUnverified = await startFlow();
+        idp.setTokenPlan({
+          key: rsaKey1,
+          claims: {
+            iss: idp.issuer,
+            sub: 'iss-unverified-1',
+            aud: 'panoptes-demo-client',
+            iat: nowSec - 5,
+            exp: nowSec + 300,
+            nonce: fUnverified.nonce,
+            email: 'unverified@personal-mail.example',
+            email_verified: false,
+          },
+        });
+        const cbUnverified = await fetch(
+          `${origin}/auth/oidc/callback?code=is-3&state=${encodeURIComponent(fUnverified.state)}`,
+          {
+            headers: { cookie: `${OIDC_STATE_COOKIE}=${fUnverified.stateCookie}` },
+            redirect: 'manual',
+          }
+        );
+        expect(cbUnverified.status).toBe(401);
+        expect(
+          await db`select id from accounts where email = 'unverified@personal-mail.example'::citext`
+        ).toHaveLength(0);
+      }
+    );
+  });
 });
 
 describe('Live database-backed OIDC SSO, hot-reload, multi-replica, and discovery test', () => {
@@ -1289,7 +1851,96 @@ describe('Live database-backed OIDC SSO, hot-reload, multi-replica, and discover
         expect(pkceCb.status).toBe(302);
         expect(pkceCb.headers.get('location')).toBe('/');
 
-        // 6. Clearing OIDC config disables it IMMEDIATELY with zero restart.
+        // 6. Live DB hot-reload across trust modes (existing_accounts -> idp_groups -> issuer) with zero restart!
+        const switchToExisting = await fetch(`${origin}/api/v1/capabilities/oidc.config_save`, {
+          method: 'POST',
+          headers: adminHeaders,
+          body: JSON.stringify({
+            enabled: true,
+            issuer: publicIssuer,
+            client_id: 'panoptes-pkce-public',
+            label: 'Existing Mode SSO',
+            trust_mode: 'existing_accounts',
+            allowed_domains: [],
+            allowed_emails: [],
+          }),
+        });
+        expect(switchToExisting.status).toBe(200);
+        const exStart = await fetch(`${origin}/auth/oidc/start`, { redirect: 'manual' });
+        const exUrl = new URL(exStart.headers.get('location')!);
+        liveIdp.recordAuthorize(exUrl);
+        const exCookie = extractCookie(exStart.headers.getSetCookie(), OIDC_STATE_COOKIE)!;
+        liveIdp.setTokenPlan({
+          key: rsaKey,
+          claims: {
+            iss: publicIssuer,
+            sub: 'live-unknown-1',
+            aud: 'panoptes-pkce-public',
+            iat: nowSec - 5,
+            exp: nowSec + 300,
+            nonce: exUrl.searchParams.get('nonce'),
+            email: 'newcomer@personal-mail.example',
+            email_verified: true,
+          },
+        });
+        expect(
+          (
+            await fetch(
+              `${origin}/auth/oidc/callback?code=live-ex-1&state=${encodeURIComponent(exUrl.searchParams.get('state')!)}`,
+              {
+                headers: { cookie: `${OIDC_STATE_COOKIE}=${exCookie}` },
+                redirect: 'manual',
+              }
+            )
+          ).status
+        ).toBe(403);
+
+        // Switch live to idp_groups -> newcomer@personal-mail.example with allowed group now signs in!
+        const switchToGroups = await fetch(`${origin}/api/v1/capabilities/oidc.config_save`, {
+          method: 'POST',
+          headers: adminHeaders,
+          body: JSON.stringify({
+            enabled: true,
+            issuer: publicIssuer,
+            client_id: 'panoptes-pkce-public',
+            label: 'Groups Mode SSO',
+            trust_mode: 'idp_groups',
+            allowed_groups: ['panoptes-users'],
+            scopes: 'openid email profile groups',
+          }),
+        });
+        expect(switchToGroups.status).toBe(200);
+        const gpStart = await fetch(`${origin}/auth/oidc/start`, { redirect: 'manual' });
+        const gpUrl = new URL(gpStart.headers.get('location')!);
+        liveIdp.recordAuthorize(gpUrl);
+        const gpCookie = extractCookie(gpStart.headers.getSetCookie(), OIDC_STATE_COOKIE)!;
+        liveIdp.setTokenPlan({
+          key: rsaKey,
+          claims: {
+            iss: publicIssuer,
+            sub: 'live-unknown-1',
+            aud: 'panoptes-pkce-public',
+            iat: nowSec - 5,
+            exp: nowSec + 300,
+            nonce: gpUrl.searchParams.get('nonce'),
+            email: 'newcomer@personal-mail.example',
+            email_verified: true,
+            groups: ['panoptes-users'],
+          },
+        });
+        expect(
+          (
+            await fetch(
+              `${origin}/auth/oidc/callback?code=live-gp-1&state=${encodeURIComponent(gpUrl.searchParams.get('state')!)}`,
+              {
+                headers: { cookie: `${OIDC_STATE_COOKIE}=${gpCookie}` },
+                redirect: 'manual',
+              }
+            )
+          ).status
+        ).toBe(302);
+
+        // 7. Clearing OIDC config disables it IMMEDIATELY with zero restart.
         const clearRes = await fetch(`${origin}/api/v1/capabilities/oidc.config_clear`, {
           method: 'POST',
           headers: adminHeaders,

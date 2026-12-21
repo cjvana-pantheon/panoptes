@@ -109,14 +109,24 @@ const EXACT_SAFE_REASONS: Readonly<Record<string, string>> = {
     'PANOPTES_OIDC_CLIENT_SECRET_FILE contains an invalid secret value',
   'PANOPTES_OIDC_LABEL must be 1 to 48 printable ASCII characters.':
     'PANOPTES_OIDC_LABEL must be 1 to 48 printable ASCII characters',
+  'Set PANOPTES_OIDC_TRUST_MODE to one of: allowlist, existing_accounts, idp_groups, issuer.':
+    'Set PANOPTES_OIDC_TRUST_MODE to one of: allowlist, existing_accounts, idp_groups, issuer',
   'PANOPTES_OIDC_ALLOWED_DOMAINS contains an invalid domain.':
     'PANOPTES_OIDC_ALLOWED_DOMAINS contains an invalid domain',
   'PANOPTES_OIDC_ALLOWED_EMAILS contains an invalid email address.':
     'PANOPTES_OIDC_ALLOWED_EMAILS contains an invalid email address',
   'Configure PANOPTES_OIDC_ALLOWED_DOMAINS or PANOPTES_OIDC_ALLOWED_EMAILS for OIDC SSO.':
     'Configure PANOPTES_OIDC_ALLOWED_DOMAINS or PANOPTES_OIDC_ALLOWED_EMAILS for OIDC SSO',
+  'Configure PANOPTES_OIDC_ALLOWED_GROUPS or PANOPTES_OIDC_ADMIN_GROUPS when PANOPTES_OIDC_TRUST_MODE=idp_groups.':
+    'Configure PANOPTES_OIDC_ALLOWED_GROUPS or PANOPTES_OIDC_ADMIN_GROUPS when PANOPTES_OIDC_TRUST_MODE=idp_groups',
+  'PANOPTES_OIDC_ALLOWED_GROUPS contains an invalid group name.':
+    'PANOPTES_OIDC_ALLOWED_GROUPS contains an invalid group name',
+  'PANOPTES_OIDC_ALLOWED_GROUPS exceeds the maximum of 100 entries.':
+    'PANOPTES_OIDC_ALLOWED_GROUPS exceeds the maximum of 100 entries',
   'PANOPTES_OIDC_ADMIN_GROUPS contains an invalid group name.':
     'PANOPTES_OIDC_ADMIN_GROUPS contains an invalid group name',
+  'PANOPTES_OIDC_ADMIN_GROUPS exceeds the maximum of 100 entries.':
+    'PANOPTES_OIDC_ADMIN_GROUPS exceeds the maximum of 100 entries',
   'PANOPTES_OIDC_SCOPES must include openid and valid scope tokens.':
     'PANOPTES_OIDC_SCOPES must include openid and valid scope tokens',
   'PANOPTES_TRUSTED_PROXY_SECRET is not supported; use PANOPTES_TRUSTED_PROXY_SECRET_FILE with mode 0400.':

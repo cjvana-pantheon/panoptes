@@ -30951,7 +30951,7 @@
     },
     "/api/v1/capabilities/oidc.config_get": {
       "post": {
-        "description": "Returns effective OpenID Connect SSO configuration, environment-lock status, upstream gateway status, host secret-vault readiness, masked client secret preview, and callback URL. Signed-in administrators only; never exposes plaintext secrets or state cookie keys and is never exposed over MCP.\n\nScope: admin. Read-only operation. Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
+        "description": "Returns effective OpenID Connect SSO configuration including trust mode, allowlists, allowed/admin group mappings, environment-lock status, upstream gateway status, host secret-vault readiness, masked client secret preview, and callback URL. Signed-in administrators only; never exposes plaintext secrets or state cookie keys and is never exposed over MCP.\n\nScope: admin. Read-only operation. Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
         "operationId": "oidc.config_get",
         "requestBody": {
           "content": {
@@ -30974,6 +30974,7 @@
                         "admin_groups": { "items": { "type": "string" }, "type": "array" },
                         "allowed_domains": { "items": { "type": "string" }, "type": "array" },
                         "allowed_emails": { "items": { "type": "string" }, "type": "array" },
+                        "allowed_groups": { "items": { "type": "string" }, "type": "array" },
                         "callback_url": { "type": "string" },
                         "client_id": { "type": "string" },
                         "enabled": { "type": "boolean" },
@@ -30985,6 +30986,10 @@
                         "scopes": { "type": "string" },
                         "secret_masked": { "type": ["string", "null"] },
                         "source": { "enum": ["env", "ui", "none"], "type": "string" },
+                        "trust_mode": {
+                          "enum": ["allowlist", "existing_accounts", "idp_groups", "issuer"],
+                          "type": "string"
+                        },
                         "updated_at": { "type": ["string", "null"] },
                         "vault_configured": { "type": "boolean" }
                       },
@@ -30997,8 +31002,10 @@
                         "issuer",
                         "client_id",
                         "label",
+                        "trust_mode",
                         "allowed_domains",
                         "allowed_emails",
+                        "allowed_groups",
                         "admin_groups",
                         "scopes",
                         "has_client_secret",
@@ -31041,7 +31048,7 @@
     },
     "/api/v1/capabilities/oidc.config_save": {
       "post": {
-        "description": "Validates and saves live database-backed OpenID Connect SSO settings with optional AES-256-GCM encrypted client secret storage under the host vault key file. Refuses when OIDC is managed by environment variables or when an upstream access gateway is active. Signed-in administrators only; never exposed over MCP.\n\nScope: admin. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
+        "description": "Validates and saves live database-backed OpenID Connect SSO settings including trust mode (allowlist, existing_accounts, idp_groups, or issuer), optional allowed/admin groups, and optional AES-256-GCM encrypted client secret storage under the host vault key file. Refuses when OIDC is managed by environment variables or when an upstream access gateway is active. Signed-in administrators only; never exposed over MCP.\n\nScope: admin. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
         "operationId": "oidc.config_save",
         "requestBody": {
           "content": {
@@ -31064,13 +31071,22 @@
                     "maxItems": 500,
                     "type": "array"
                   },
+                  "allowed_groups": {
+                    "items": { "maxLength": 128, "minLength": 1, "type": "string" },
+                    "maxItems": 100,
+                    "type": "array"
+                  },
                   "clear_client_secret": { "type": "boolean" },
                   "client_id": { "maxLength": 256, "minLength": 1, "type": "string" },
                   "client_secret": { "maxLength": 2048, "minLength": 1, "type": "string" },
                   "enabled": { "type": "boolean" },
                   "issuer": { "maxLength": 2048, "minLength": 1, "type": "string" },
                   "label": { "maxLength": 48, "minLength": 1, "type": "string" },
-                  "scopes": { "maxLength": 512, "minLength": 1, "type": "string" }
+                  "scopes": { "maxLength": 512, "minLength": 1, "type": "string" },
+                  "trust_mode": {
+                    "enum": ["allowlist", "existing_accounts", "idp_groups", "issuer"],
+                    "type": "string"
+                  }
                 },
                 "required": ["enabled", "issuer", "client_id"],
                 "type": "object"
@@ -31092,6 +31108,7 @@
                         "admin_groups": { "items": { "type": "string" }, "type": "array" },
                         "allowed_domains": { "items": { "type": "string" }, "type": "array" },
                         "allowed_emails": { "items": { "type": "string" }, "type": "array" },
+                        "allowed_groups": { "items": { "type": "string" }, "type": "array" },
                         "callback_url": { "type": "string" },
                         "client_id": { "type": "string" },
                         "enabled": { "type": "boolean" },
@@ -31103,6 +31120,10 @@
                         "scopes": { "type": "string" },
                         "secret_masked": { "type": ["string", "null"] },
                         "source": { "enum": ["env", "ui", "none"], "type": "string" },
+                        "trust_mode": {
+                          "enum": ["allowlist", "existing_accounts", "idp_groups", "issuer"],
+                          "type": "string"
+                        },
                         "updated_at": { "type": ["string", "null"] },
                         "vault_configured": { "type": "boolean" }
                       },
@@ -31115,8 +31136,10 @@
                         "issuer",
                         "client_id",
                         "label",
+                        "trust_mode",
                         "allowed_domains",
                         "allowed_emails",
+                        "allowed_groups",
                         "admin_groups",
                         "scopes",
                         "has_client_secret",

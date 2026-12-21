@@ -208,8 +208,11 @@ config:
     issuer: ''
     clientId: ''
     label: 'SSO'
+    # Trust mode: allowlist (default), existing_accounts, idp_groups, or issuer.
+    trustMode: 'allowlist'
     allowedDomains: ''
     allowedEmails: ''
+    allowedGroups: ''
     adminGroups: ''
     scopes: ''
     clientSecretExistingSecret: ''

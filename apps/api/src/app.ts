@@ -432,8 +432,10 @@ export function createApp(deps: AppDeps) {
           ...(settings.clientSecret !== undefined ? { clientSecret: settings.clientSecret } : {}),
           stateCookieKey: settings.stateCookieKey,
           label: settings.label,
+          trustMode: settings.trustMode,
           allowedDomains: settings.allowedDomains,
           allowedEmails: settings.allowedEmails,
+          allowedGroups: settings.allowedGroups,
           adminGroups: settings.adminGroups,
           scopes: settings.scopes,
           publicUrl: mcp.publicUrl.origin,
@@ -468,8 +470,10 @@ export function createApp(deps: AppDeps) {
       overrides.PANOPTES_OIDC_LABEL = deps.oidc.label;
       if (deps.oidc.summary) {
         overrides.PANOPTES_OIDC_CLIENT_ID = deps.oidc.summary.clientId;
+        overrides.PANOPTES_OIDC_TRUST_MODE = deps.oidc.summary.trustMode;
         overrides.PANOPTES_OIDC_ALLOWED_DOMAINS = deps.oidc.summary.allowedDomains.join(',');
         overrides.PANOPTES_OIDC_ALLOWED_EMAILS = deps.oidc.summary.allowedEmails.join(',');
+        overrides.PANOPTES_OIDC_ALLOWED_GROUPS = deps.oidc.summary.allowedGroups.join(',');
         overrides.PANOPTES_OIDC_ADMIN_GROUPS = deps.oidc.summary.adminGroups.join(',');
         overrides.PANOPTES_OIDC_SCOPES = deps.oidc.summary.scopes;
         if (deps.oidc.summary.hasClientSecret) {
@@ -539,7 +543,12 @@ export function createApp(deps: AppDeps) {
     );
     if (!current) {
       deleteCookie(c, cookieName, access.cookieOptions(c));
-      return access.denied(c, 'session', 'forbidden', 'account_disabled');
+      return access.denied(
+        c,
+        'session',
+        'forbidden',
+        decision.identity.autoProvision === false ? 'not_allowed' : 'account_disabled'
+      );
     }
     setCookie(c, cookieName, current.value, {
       ...access.cookieOptions(c),

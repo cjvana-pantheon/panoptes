@@ -11,6 +11,7 @@ import {
   validateOidcConfigDraft,
   type OidcConfigSummary,
   type OidcDiscoveryTestResult,
+  type OidcTrustMode,
 } from '../auth-api.js';
 import { errorSentence } from '../errors.js';
 import { formatTime } from '../format.js';
@@ -20,6 +21,43 @@ import { StatusPill, copyTextSafely } from './parity-ui.js';
 import { useAction } from './workflow-ui.js';
 
 const oidcClearResultSchema = z.object({ cleared: z.boolean() });
+
+const OIDC_TRUST_MODE_OPTIONS: readonly {
+  readonly value: OidcTrustMode;
+  readonly label: string;
+  readonly description: string;
+}[] = [
+  {
+    value: 'allowlist',
+    label: 'Allowlist (emails/domains)',
+    description:
+      'Requires the verified email or domain to match the allowlist below. Auto-provisions matching users as members (or administrators via Admin groups).',
+  },
+  {
+    value: 'existing_accounts',
+    label: 'Existing Panoptes accounts',
+    description:
+      'Signs in only users who already have an active account in Team access (/people). Unknown emails are rejected (403) without auto-provisioning.',
+  },
+  {
+    value: 'idp_groups',
+    label: 'IdP groups (allowedGroups / adminGroups)',
+    description:
+      'Authorizes users whose OIDC groups claim matches Allowed groups (member) or Admin groups (admin), regardless of email domain.',
+  },
+  {
+    value: 'issuer',
+    label: 'Issuer-wide (trust IdP app policy)',
+    description:
+      'Authorizes any email_verified user issued a valid ID token by this issuer, regardless of email domain. Enforce access restrictions in your IdP application policy.',
+  },
+];
+
+function trustModeMeta(mode: OidcTrustMode): (typeof OIDC_TRUST_MODE_OPTIONS)[number] {
+  return (
+    OIDC_TRUST_MODE_OPTIONS.find((option) => option.value === mode) ?? OIDC_TRUST_MODE_OPTIONS[0]!
+  );
+}
 
 export function OidcSettingsPanel(): ReactNode {
   const { api, account, analytics } = useApp();
@@ -37,8 +75,10 @@ export function OidcSettingsPanel(): ReactNode {
   const [draftClientSecret, setDraftClientSecret] = useState('');
   const [clearClientSecret, setClearClientSecret] = useState(false);
   const [draftLabel, setDraftLabel] = useState('SSO');
+  const [draftTrustMode, setDraftTrustMode] = useState<OidcTrustMode>('allowlist');
   const [draftDomains, setDraftDomains] = useState('');
   const [draftEmails, setDraftEmails] = useState('');
+  const [draftAllowedGroups, setDraftAllowedGroups] = useState('');
   const [draftAdminGroups, setDraftAdminGroups] = useState('');
   const [draftScopes, setDraftScopes] = useState('openid email profile');
 
@@ -53,6 +93,7 @@ export function OidcSettingsPanel(): ReactNode {
   const clearAction = useAction();
 
   const enabledId = useId();
+  const trustModeId = useId();
   const issuerId = useId();
   const clientIdId = useId();
   const secretId = useId();
@@ -60,6 +101,7 @@ export function OidcSettingsPanel(): ReactNode {
   const labelId = useId();
   const domainsId = useId();
   const emailsId = useId();
+  const allowedGroupsId = useId();
   const adminGroupsId = useId();
   const scopesId = useId();
 
@@ -73,8 +115,10 @@ export function OidcSettingsPanel(): ReactNode {
     setDraftClientSecret('');
     setClearClientSecret(false);
     setDraftLabel(config.label || 'SSO');
+    setDraftTrustMode(config.trust_mode);
     setDraftDomains(config.allowed_domains.join(', '));
     setDraftEmails(config.allowed_emails.join(', '));
+    setDraftAllowedGroups(config.allowed_groups.join(', '));
     setDraftAdminGroups(config.admin_groups.join(', '));
     setDraftScopes(config.scopes || 'openid email profile');
   }, [config]);
@@ -120,6 +164,8 @@ export function OidcSettingsPanel(): ReactNode {
     event.preventDefault();
     if (!config || config.locked_by_env || config.gateway_active || saveAction.busy) return;
     setFormError('');
+    const useAllowlistFields =
+      draftTrustMode === 'allowlist' || draftTrustMode === 'existing_accounts';
     const validated = validateOidcConfigDraft({
       enabled: draftEnabled,
       issuer: draftIssuer,
@@ -128,8 +174,10 @@ export function OidcSettingsPanel(): ReactNode {
       clearClientSecret,
       vaultConfigured: config.vault_configured,
       label: draftLabel,
-      allowedDomainsText: draftDomains,
-      allowedEmailsText: draftEmails,
+      trustMode: draftTrustMode,
+      allowedDomainsText: useAllowlistFields ? draftDomains : '',
+      allowedEmailsText: useAllowlistFields ? draftEmails : '',
+      allowedGroupsText: draftTrustMode === 'idp_groups' ? draftAllowedGroups : '',
       adminGroupsText: draftAdminGroups,
       scopes: draftScopes,
     });
@@ -266,6 +314,13 @@ export function OidcSettingsPanel(): ReactNode {
                   </dd>
                 </div>
                 <div>
+                  <dt className="text-muted">Trust mode</dt>
+                  <dd className="text-ink">
+                    {trustModeMeta(config.trust_mode).label}{' '}
+                    <code className="font-mono text-muted">({config.trust_mode})</code>
+                  </dd>
+                </div>
+                <div>
                   <dt className="text-muted">Allowed email domains</dt>
                   <dd className="font-mono text-ink [overflow-wrap:anywhere]">
                     {config.allowed_domains.length > 0 ? config.allowed_domains.join(', ') : 'None'}
@@ -275,6 +330,14 @@ export function OidcSettingsPanel(): ReactNode {
                   <dt className="text-muted">Allowed emails</dt>
                   <dd className="font-mono text-ink [overflow-wrap:anywhere]">
                     {config.allowed_emails.length > 0 ? config.allowed_emails.join(', ') : 'None'}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-muted">Allowed groups</dt>
+                  <dd className="font-mono text-ink [overflow-wrap:anywhere]">
+                    {config.allowed_groups.length > 0
+                      ? config.allowed_groups.join(', ')
+                      : 'Not set'}
                   </dd>
                 </div>
                 <div>
@@ -346,6 +409,46 @@ export function OidcSettingsPanel(): ReactNode {
                 />
                 <span>Enable OIDC SSO</span>
               </label>
+
+              <Field
+                label="Trust mode"
+                htmlFor={trustModeId}
+                hint={trustModeMeta(draftTrustMode).description}
+              >
+                <select
+                  id={trustModeId}
+                  className={`${INPUT} ph-no-capture`}
+                  value={draftTrustMode}
+                  disabled={saveAction.busy}
+                  onChange={(e) => {
+                    setDraftTrustMode(e.target.value as OidcTrustMode);
+                    if (formError) setFormError('');
+                  }}
+                >
+                  {OIDC_TRUST_MODE_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+
+              {draftTrustMode === 'issuer' ? (
+                <div
+                  role="note"
+                  className="flex flex-wrap items-start gap-2 rounded-[var(--radius-control)] border border-line bg-sunken px-3 py-2 text-xs text-muted"
+                >
+                  <StatusPill tone="warn" dot>
+                    Caution: IdP policy required
+                  </StatusPill>
+                  <span className="min-w-0 flex-1">
+                    Issuer-wide trust auto-provisions any user with{' '}
+                    <code className="font-mono text-ink">email_verified: true</code> from this
+                    issuer. Restrict access via your IdP application policy (for example, Authentik
+                    Application Policy bindings, Keycloak client access, or Okta app assignments).
+                  </span>
+                </div>
+              ) : null}
 
               <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                 <Field
@@ -443,54 +546,100 @@ export function OidcSettingsPanel(): ReactNode {
                   />
                 </Field>
 
-                <Field
-                  label="Allowed email domains"
-                  htmlFor={domainsId}
-                  hint="Comma-separated domains allowed to sign in (for example, example.com)."
-                >
-                  <input
-                    id={domainsId}
-                    type="text"
-                    spellCheck={false}
-                    autoComplete="off"
-                    placeholder="example.com"
-                    className={`${INPUT} ph-no-capture font-mono`}
-                    value={draftDomains}
-                    disabled={saveAction.busy}
-                    aria-invalid={formError.includes('domain') || undefined}
-                    onChange={(e) => {
-                      setDraftDomains(e.target.value);
-                      if (formError) setFormError('');
-                    }}
-                  />
-                </Field>
+                {draftTrustMode === 'allowlist' || draftTrustMode === 'existing_accounts' ? (
+                  <>
+                    <Field
+                      label="Allowed email domains"
+                      htmlFor={domainsId}
+                      hint={
+                        draftTrustMode === 'allowlist'
+                          ? 'Required unless Allowed emails is set. Comma-separated domains allowed to sign in (for example, example.com).'
+                          : 'Optional additional filter. Leave blank to allow any active Panoptes account regardless of email domain.'
+                      }
+                    >
+                      <input
+                        id={domainsId}
+                        type="text"
+                        spellCheck={false}
+                        autoComplete="off"
+                        placeholder="example.com"
+                        className={`${INPUT} ph-no-capture font-mono`}
+                        value={draftDomains}
+                        disabled={saveAction.busy}
+                        aria-invalid={formError.includes('domain') || undefined}
+                        onChange={(e) => {
+                          setDraftDomains(e.target.value);
+                          if (formError) setFormError('');
+                        }}
+                      />
+                    </Field>
 
-                <Field
-                  label="Allowed emails"
-                  htmlFor={emailsId}
-                  hint="Comma-separated exact email addresses allowed to sign in."
-                >
-                  <input
-                    id={emailsId}
-                    type="text"
-                    spellCheck={false}
-                    autoComplete="off"
-                    placeholder="security@example.com"
-                    className={`${INPUT} ph-no-capture font-mono`}
-                    value={draftEmails}
-                    disabled={saveAction.busy}
-                    aria-invalid={formError.includes('Allowed email') || undefined}
-                    onChange={(e) => {
-                      setDraftEmails(e.target.value);
-                      if (formError) setFormError('');
-                    }}
-                  />
-                </Field>
+                    <Field
+                      label="Allowed emails"
+                      htmlFor={emailsId}
+                      hint={
+                        draftTrustMode === 'allowlist'
+                          ? 'Required unless Allowed email domains is set. Comma-separated exact email addresses allowed to sign in.'
+                          : 'Optional exact email filter layered on top of existing Panoptes accounts.'
+                      }
+                    >
+                      <input
+                        id={emailsId}
+                        type="text"
+                        spellCheck={false}
+                        autoComplete="off"
+                        placeholder="security@example.com"
+                        className={`${INPUT} ph-no-capture font-mono`}
+                        value={draftEmails}
+                        disabled={saveAction.busy}
+                        aria-invalid={formError.includes('Allowed email') || undefined}
+                        onChange={(e) => {
+                          setDraftEmails(e.target.value);
+                          if (formError) setFormError('');
+                        }}
+                      />
+                    </Field>
+                  </>
+                ) : null}
+
+                {draftTrustMode === 'idp_groups' ? (
+                  <Field
+                    label="Allowed groups"
+                    htmlFor={allowedGroupsId}
+                    hint="Required unless Admin groups is set. Comma-separated OIDC groups claim values granting member access."
+                  >
+                    <input
+                      id={allowedGroupsId}
+                      type="text"
+                      spellCheck={false}
+                      autoComplete="off"
+                      placeholder="panoptes-users"
+                      className={`${INPUT} ph-no-capture font-mono`}
+                      value={draftAllowedGroups}
+                      disabled={saveAction.busy}
+                      aria-invalid={
+                        formError.includes('Allowed groups') ||
+                        formError.includes('allowed group') ||
+                        undefined
+                      }
+                      onChange={(e) => {
+                        setDraftAllowedGroups(e.target.value);
+                        if (formError) setFormError('');
+                      }}
+                    />
+                  </Field>
+                ) : null}
 
                 <Field
                   label="Admin groups"
                   htmlFor={adminGroupsId}
-                  hint="Optional comma-separated OIDC groups claim values mapped to administrator."
+                  hint={
+                    draftTrustMode === 'idp_groups'
+                      ? 'Required unless Allowed groups is set. Comma-separated OIDC groups claim values granting administrator access.'
+                      : draftTrustMode === 'existing_accounts'
+                        ? 'Optional comma-separated OIDC groups claim values mapped to administrator. Leave blank to preserve each account role in Team access.'
+                        : 'Optional comma-separated OIDC groups claim values mapped to administrator.'
+                  }
                 >
                   <input
                     id={adminGroupsId}
@@ -501,7 +650,11 @@ export function OidcSettingsPanel(): ReactNode {
                     className={`${INPUT} ph-no-capture font-mono`}
                     value={draftAdminGroups}
                     disabled={saveAction.busy}
-                    aria-invalid={formError.includes('Admin groups') || undefined}
+                    aria-invalid={
+                      formError.includes('Admin groups') ||
+                      formError.includes('admin group') ||
+                      undefined
+                    }
                     onChange={(e) => {
                       setDraftAdminGroups(e.target.value);
                       if (formError) setFormError('');
@@ -512,7 +665,11 @@ export function OidcSettingsPanel(): ReactNode {
                 <Field
                   label="Scopes"
                   htmlFor={scopesId}
-                  hint="Space-separated OIDC scopes (must include openid)."
+                  hint={
+                    draftTrustMode === 'idp_groups'
+                      ? 'Space-separated OIDC scopes (must include openid; include groups if required by your IdP, for example openid email profile groups).'
+                      : 'Space-separated OIDC scopes (must include openid).'
+                  }
                 >
                   <input
                     id={scopesId}

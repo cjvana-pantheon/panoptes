@@ -367,8 +367,14 @@
             "issuer": { "type": "string" },
             "clientId": { "type": "string" },
             "label": { "type": "string" },
+            "trustMode": {
+              "type": "string",
+              "description": "OIDC authorization and provisioning policy.",
+              "enum": ["allowlist", "existing_accounts", "idp_groups", "issuer"]
+            },
             "allowedDomains": { "type": "string" },
             "allowedEmails": { "type": "string" },
+            "allowedGroups": { "type": "string" },
             "adminGroups": { "type": "string" },
             "scopes": { "type": "string" },
             "clientSecretExistingSecret": { "type": "string" },

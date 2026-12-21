@@ -118,6 +118,10 @@ spec:
             - name: PANOPTES_OIDC_LABEL
               value: {{ .Values.config.oidc.label | quote }}
             {{- end }}
+            {{- if .Values.config.oidc.trustMode }}
+            - name: PANOPTES_OIDC_TRUST_MODE
+              value: {{ .Values.config.oidc.trustMode | quote }}
+            {{- end }}
             {{- if .Values.config.oidc.allowedDomains }}
             - name: PANOPTES_OIDC_ALLOWED_DOMAINS
               value: {{ .Values.config.oidc.allowedDomains | quote }}
@@ -125,6 +129,10 @@ spec:
             {{- if .Values.config.oidc.allowedEmails }}
             - name: PANOPTES_OIDC_ALLOWED_EMAILS
               value: {{ .Values.config.oidc.allowedEmails | quote }}
+            {{- end }}
+            {{- if .Values.config.oidc.allowedGroups }}
+            - name: PANOPTES_OIDC_ALLOWED_GROUPS
+              value: {{ .Values.config.oidc.allowedGroups | quote }}
             {{- end }}
             {{- if .Values.config.oidc.adminGroups }}
             - name: PANOPTES_OIDC_ADMIN_GROUPS

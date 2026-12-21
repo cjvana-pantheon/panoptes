@@ -187,6 +187,19 @@ Fail-fast values validation run during helm lint, template, install, and upgrade
 {{- if gt (len $modes) 1 -}}
 {{- fail (printf "Enable at most one access mode in values.yaml (found %s). Choose only one of config.access, config.oidc, config.trustedProxy, or config.gatewayJwt." (join ", " $modes)) -}}
 {{- end -}}
+{{- if .Values.config.oidc.enabled -}}
+{{- $trustMode := default "allowlist" .Values.config.oidc.trustMode -}}
+{{- $oidcDomains := trim (default "" .Values.config.oidc.allowedDomains) -}}
+{{- $oidcEmails := trim (default "" .Values.config.oidc.allowedEmails) -}}
+{{- $oidcAllowedGroups := trim (default "" .Values.config.oidc.allowedGroups) -}}
+{{- $oidcAdminGroups := trim (default "" .Values.config.oidc.adminGroups) -}}
+{{- if and (eq $trustMode "allowlist") (not $oidcDomains) (not $oidcEmails) -}}
+{{- fail "config.oidc.enabled=true with trustMode=allowlist requires config.oidc.allowedDomains or config.oidc.allowedEmails (or set config.oidc.trustMode to existing_accounts, idp_groups, or issuer)." -}}
+{{- end -}}
+{{- if and (eq $trustMode "idp_groups") (not $oidcAllowedGroups) (not $oidcAdminGroups) -}}
+{{- fail "config.oidc.enabled=true with trustMode=idp_groups requires config.oidc.allowedGroups or config.oidc.adminGroups." -}}
+{{- end -}}
+{{- end -}}
 {{- if and .Values.api.mcpPort.enabled (eq (len $modes) 0) -}}
 {{- fail "api.mcpPort.enabled requires an active access mode (config.access, config.oidc, config.trustedProxy, or config.gatewayJwt). Without an access mode, REST/MCP clients already use the main API listener and the API refuses to start with PANOPTES_ACCESS_CLIENT_PORT set." -}}
 {{- end -}}

@@ -48,6 +48,24 @@ describe('secret-safe startup and migration diagnostics', () => {
     ).toBe(
       'reason: Enable at most one access gateway mode, not multiple (Cloudflare Access, OIDC SSO)'
     );
+    expect(
+      formatDiagnostic(
+        new Error(
+          'Set PANOPTES_OIDC_TRUST_MODE to one of: allowlist, existing_accounts, idp_groups, issuer.'
+        )
+      )
+    ).toBe(
+      'reason: Set PANOPTES_OIDC_TRUST_MODE to one of: allowlist, existing_accounts, idp_groups, issuer'
+    );
+    expect(
+      formatDiagnostic(
+        new Error(
+          'Configure PANOPTES_OIDC_ALLOWED_GROUPS or PANOPTES_OIDC_ADMIN_GROUPS when PANOPTES_OIDC_TRUST_MODE=idp_groups.'
+        )
+      )
+    ).toBe(
+      'reason: Configure PANOPTES_OIDC_ALLOWED_GROUPS or PANOPTES_OIDC_ADMIN_GROUPS when PANOPTES_OIDC_TRUST_MODE=idp_groups'
+    );
   });
 
   it('combines migration filename with nested PostgreSQL SQLSTATE cause', () => {

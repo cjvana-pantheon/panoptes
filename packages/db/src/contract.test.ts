@@ -2716,6 +2716,117 @@ describe('database contract', () => {
       });
     }));
 
+  it('upgrades to 0077_oidc_trust_modes atomically with trust_mode, allowed_groups, and updated trust policy constraints', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        const step = '0077_oidc_trust_modes.sql';
+        for (const name of await readdir(MIGRATIONS_DIR)) {
+          if (name.endsWith('.sql') && name < '0077_')
+            await writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+        }
+        await migrate(owner, dir);
+
+        const stateKey = 'd'.repeat(64);
+        await owner`
+          insert into oidc_settings
+            (singleton, enabled, issuer, client_id, label, allowed_domains, state_cookie_key)
+          values
+            (true, true, 'https://id.northwind.example', 'panoptes-web', 'Northwind SSO',
+             array['northwind.example'], ${stateKey})`;
+
+        expect(
+          await owner`
+            select column_name from information_schema.columns
+            where table_schema = 'public' and table_name = 'oidc_settings'
+              and column_name in ('trust_mode', 'allowed_groups')`
+        ).toHaveLength(0);
+
+        await writeFile(join(dir, step), await readFile(join(MIGRATIONS_DIR, step)));
+        const bad = join(dir, '0078_rollback_test.sql');
+        await writeFile(bad, 'select 1/0;');
+        await expect(migrate(owner, dir)).rejects.toThrow('Failed to apply 0078_rollback_test.sql');
+        expect(
+          await owner`
+            select column_name from information_schema.columns
+            where table_schema = 'public' and table_name = 'oidc_settings'
+              and column_name in ('trust_mode', 'allowed_groups')`
+        ).toHaveLength(0);
+        await rm(bad);
+
+        expect(await migrate(owner, dir)).toEqual([step]);
+        expect(await migrate(owner, dir)).toEqual([]);
+
+        // Existing pre-0077 row preserves fail-closed allowlist defaults.
+        expect(
+          await owner`
+            select trust_mode, allowed_groups
+            from oidc_settings where singleton = true`
+        ).toEqual([{ trust_mode: 'allowlist', allowed_groups: [] }]);
+
+        // Valid updates across existing_accounts, idp_groups (allowed_groups or admin_groups), and issuer.
+        await owner`
+          update oidc_settings
+          set trust_mode = 'existing_accounts',
+              allowed_domains = '{}',
+              allowed_emails = '{}',
+              allowed_groups = '{}',
+              admin_groups = '{}',
+              enabled = true`;
+        await owner`
+          update oidc_settings
+          set trust_mode = 'idp_groups',
+              allowed_groups = array['panoptes-users'],
+              admin_groups = '{}',
+              enabled = true`;
+        await owner`
+          update oidc_settings
+          set trust_mode = 'idp_groups',
+              allowed_groups = '{}',
+              admin_groups = array['panoptes-admins'],
+              enabled = true`;
+        await owner`
+          update oidc_settings
+          set trust_mode = 'issuer',
+              allowed_domains = '{}',
+              allowed_emails = '{}',
+              allowed_groups = '{}',
+              admin_groups = '{}',
+              enabled = true`;
+
+        // Check constraints reject invalid trust_mode, empty/null allowed_groups entries, and
+        // fail-closed allowlist/idp_groups misconfigurations when enabled.
+        for (const badWrite of [
+          owner`update oidc_settings set trust_mode = 'wildcard'`,
+          owner`update oidc_settings set allowed_groups = array['']`,
+          owner`update oidc_settings set allowed_groups = array[null::text]`,
+          owner`update oidc_settings set trust_mode = 'allowlist', allowed_domains = '{}', allowed_emails = '{}', enabled = true`,
+          owner`update oidc_settings set trust_mode = 'idp_groups', allowed_groups = '{}', admin_groups = '{}', enabled = true`,
+        ]) {
+          await expect(badWrite).rejects.toMatchObject({ code: '23514' });
+        }
+
+        // Disabled rows may still clear lists before choosing a trust mode.
+        await owner`
+          update oidc_settings
+          set enabled = false,
+              trust_mode = 'allowlist',
+              allowed_domains = '{}',
+              allowed_emails = '{}',
+              allowed_groups = '{}',
+              admin_groups = '{}'`;
+
+        // Role grants on oidc_settings remain intact.
+        expect(
+          await owner`
+            select
+              has_table_privilege('panoptes_app', 'public.oidc_settings', 'SELECT') as set_sel,
+              has_table_privilege('panoptes_app', 'public.oidc_settings', 'UPDATE') as set_upd,
+              has_table_privilege('panoptes_app', 'public.oidc_settings', 'TRUNCATE') as set_trunc,
+              has_table_privilege('panoptes_scanner', 'public.oidc_settings', 'SELECT') as sc_set`
+        ).toEqual([{ set_sel: true, set_upd: true, set_trunc: false, sc_set: false }]);
+      });
+    }));
+
   it('removes a failed isolated database and preserves the original callback error', async () => {
     let name = '';
     await expect(

@@ -292,7 +292,11 @@ describe('Panoptes Kubernetes Helm chart', () => {
         localAuthEnabled: z.literal(true),
         publicMcp: z.object({ enabled: z.literal(false) }),
         access: z.object({ enabled: z.literal(false) }),
-        oidc: z.object({ enabled: z.literal(false) }),
+        oidc: z.object({
+          enabled: z.literal(false),
+          trustMode: z.literal('allowlist'),
+          allowedGroups: z.literal(''),
+        }),
         trustedProxy: z.object({ enabled: z.literal(false) }),
         gatewayJwt: z.object({ enabled: z.literal(false) }),
       }),
@@ -380,6 +384,8 @@ describe('Panoptes Kubernetes Helm chart', () => {
     expect(api).toContain('PANOPTES_LOCAL_AUTH_ENABLED');
     expect(api).toContain('PANOPTES_PUBLIC_MCP_ENABLED');
     expect(api).toContain('PANOPTES_OIDC_ISSUER');
+    expect(api).toContain('PANOPTES_OIDC_TRUST_MODE');
+    expect(api).toContain('PANOPTES_OIDC_ALLOWED_GROUPS');
     expect(api).toContain('PANOPTES_TRUSTED_PROXY_PRESET');
     expect(api).toContain('PANOPTES_GATEWAY_JWT_PROVIDER');
     expect(api).toContain('include "panoptes.hasAccessMode"');
@@ -756,6 +762,9 @@ describe('Panoptes Kubernetes Helm chart', () => {
           d.kind === 'Ingress' && String((d.metadata as { name?: string })?.name).endsWith('-mcp')
       )
     ).toBeUndefined();
+    expect(apiContainer.env.find((e) => e.name === 'PANOPTES_OIDC_TRUST_MODE')?.value).toBe(
+      'allowlist'
+    );
     expect(apiContainer.env.find((e) => e.name === 'PANOPTES_OIDC_CLIENT_SECRET_FILE')?.value).toBe(
       '/run/secrets/oidc/oidc-client-secret'
     );
@@ -1001,6 +1010,10 @@ describe('Panoptes Kubernetes Helm chart', () => {
         label: 'invalid trustedProxy preset',
         args: ['--set', 'config.trustedProxy.preset=unknown-proxy'],
       },
+      {
+        label: 'invalid oidc trustMode',
+        args: ['--set', 'config.oidc.trustMode=wildcard'],
+      },
     ];
     for (const tc of schemaInvalidCases) {
       const res = spawnSync('helm', ['template', 'panoptes', chartDir, ...tc.args], {
@@ -1009,6 +1022,120 @@ describe('Panoptes Kubernetes Helm chart', () => {
       });
       expect(res.status, tc.label).not.toBe(0);
     }
+
+    // Fail-fast Helm OIDC trustMode validation and rendering across all 4 trust modes.
+    const oidcAllowlistMissing = spawnSync(
+      'helm',
+      [
+        'template',
+        'panoptes',
+        chartDir,
+        '--set',
+        'config.oidc.enabled=true',
+        '--set',
+        'config.oidc.issuer=https://id.example.com/realms/secops',
+        '--set',
+        'config.oidc.clientId=panoptes-web',
+      ],
+      { encoding: 'utf8', timeout: 20_000 }
+    );
+    expect(oidcAllowlistMissing.status).not.toBe(0);
+    expect(oidcAllowlistMissing.stderr).toContain('trustMode=allowlist requires');
+
+    const oidcIdpGroupsMissing = spawnSync(
+      'helm',
+      [
+        'template',
+        'panoptes',
+        chartDir,
+        '--set',
+        'config.oidc.enabled=true',
+        '--set',
+        'config.oidc.issuer=https://id.example.com/realms/secops',
+        '--set',
+        'config.oidc.clientId=panoptes-web',
+        '--set',
+        'config.oidc.trustMode=idp_groups',
+      ],
+      { encoding: 'utf8', timeout: 20_000 }
+    );
+    expect(oidcIdpGroupsMissing.status).not.toBe(0);
+    expect(oidcIdpGroupsMissing.stderr).toContain('trustMode=idp_groups requires');
+
+    const findApiEnv = (rendered: Array<Record<string, unknown>>) => {
+      const dep = rendered.find(
+        (doc) =>
+          doc.kind === 'Deployment' &&
+          String((doc.metadata as { name?: string })?.name).endsWith('-api')
+      ) as {
+        spec: {
+          template: {
+            spec: { containers: Array<{ env: Array<{ name: string; value?: string }> }> };
+          };
+        };
+      };
+      return dep.spec.template.spec.containers[0]!.env;
+    };
+
+    const existingAccountsEnv = findApiEnv(
+      renderHelm([
+        '--set',
+        'config.oidc.enabled=true',
+        '--set',
+        'config.oidc.issuer=https://id.example.com/realms/secops',
+        '--set',
+        'config.oidc.clientId=panoptes-web',
+        '--set',
+        'config.oidc.trustMode=existing_accounts',
+      ])
+    );
+    expect(existingAccountsEnv.find((e) => e.name === 'PANOPTES_OIDC_TRUST_MODE')?.value).toBe(
+      'existing_accounts'
+    );
+    expect(
+      existingAccountsEnv.find((e) => e.name === 'PANOPTES_OIDC_ALLOWED_DOMAINS')
+    ).toBeUndefined();
+
+    const idpGroupsEnv = findApiEnv(
+      renderHelm([
+        '--set',
+        'config.oidc.enabled=true',
+        '--set',
+        'config.oidc.issuer=https://id.example.com/realms/secops',
+        '--set',
+        'config.oidc.clientId=panoptes-web',
+        '--set',
+        'config.oidc.trustMode=idp_groups',
+        '--set',
+        'config.oidc.allowedGroups=panoptes-users',
+        '--set',
+        'config.oidc.adminGroups=panoptes-admins',
+      ])
+    );
+    expect(idpGroupsEnv.find((e) => e.name === 'PANOPTES_OIDC_TRUST_MODE')?.value).toBe(
+      'idp_groups'
+    );
+    expect(idpGroupsEnv.find((e) => e.name === 'PANOPTES_OIDC_ALLOWED_GROUPS')?.value).toBe(
+      'panoptes-users'
+    );
+    expect(idpGroupsEnv.find((e) => e.name === 'PANOPTES_OIDC_ADMIN_GROUPS')?.value).toBe(
+      'panoptes-admins'
+    );
+
+    const issuerEnv = findApiEnv(
+      renderHelm([
+        '--set',
+        'config.oidc.enabled=true',
+        '--set',
+        'config.oidc.issuer=https://id.example.com/realms/secops',
+        '--set',
+        'config.oidc.clientId=panoptes-web',
+        '--set',
+        'config.oidc.trustMode=issuer',
+      ])
+    );
+    expect(issuerEnv.find((e) => e.name === 'PANOPTES_OIDC_TRUST_MODE')?.value).toBe('issuer');
+    expect(issuerEnv.find((e) => e.name === 'PANOPTES_OIDC_ALLOWED_DOMAINS')).toBeUndefined();
 
     // Valid IPv4 + IPv6 CIDRs and every documented trustedProxy preset pass values.schema.json cleanly.
     const validDualStackDocs = renderHelm([

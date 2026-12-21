@@ -22686,7 +22686,7 @@
     {
       "name": "oidc.config_get",
       "title": "Get OIDC SSO configuration",
-      "description": "Returns effective OpenID Connect SSO configuration, environment-lock status, upstream gateway status, host secret-vault readiness, masked client secret preview, and callback URL. Signed-in administrators only; never exposes plaintext secrets or state cookie keys and is never exposed over MCP.",
+      "description": "Returns effective OpenID Connect SSO configuration including trust mode, allowlists, allowed/admin group mappings, environment-lock status, upstream gateway status, host secret-vault readiness, masked client secret preview, and callback URL. Signed-in administrators only; never exposes plaintext secrets or state cookie keys and is never exposed over MCP.",
       "scope": "admin",
       "write": false,
       "account_only": true,
@@ -22711,8 +22711,13 @@
           "issuer": { "type": "string" },
           "client_id": { "type": "string" },
           "label": { "type": "string" },
+          "trust_mode": {
+            "type": "string",
+            "enum": ["allowlist", "existing_accounts", "idp_groups", "issuer"]
+          },
           "allowed_domains": { "type": "array", "items": { "type": "string" } },
           "allowed_emails": { "type": "array", "items": { "type": "string" } },
+          "allowed_groups": { "type": "array", "items": { "type": "string" } },
           "admin_groups": { "type": "array", "items": { "type": "string" } },
           "scopes": { "type": "string" },
           "has_client_secret": { "type": "boolean" },
@@ -22729,8 +22734,10 @@
           "issuer",
           "client_id",
           "label",
+          "trust_mode",
           "allowed_domains",
           "allowed_emails",
+          "allowed_groups",
           "admin_groups",
           "scopes",
           "has_client_secret",
@@ -22744,7 +22751,7 @@
     {
       "name": "oidc.config_save",
       "title": "Save OIDC SSO configuration",
-      "description": "Validates and saves live database-backed OpenID Connect SSO settings with optional AES-256-GCM encrypted client secret storage under the host vault key file. Refuses when OIDC is managed by environment variables or when an upstream access gateway is active. Signed-in administrators only; never exposed over MCP.",
+      "description": "Validates and saves live database-backed OpenID Connect SSO settings including trust mode (allowlist, existing_accounts, idp_groups, or issuer), optional allowed/admin groups, and optional AES-256-GCM encrypted client secret storage under the host vault key file. Refuses when OIDC is managed by environment variables or when an upstream access gateway is active. Signed-in administrators only; never exposed over MCP.",
       "scope": "admin",
       "write": true,
       "account_only": true,
@@ -22761,6 +22768,10 @@
           "client_secret": { "type": "string", "minLength": 1, "maxLength": 2048 },
           "clear_client_secret": { "type": "boolean" },
           "label": { "type": "string", "minLength": 1, "maxLength": 48 },
+          "trust_mode": {
+            "type": "string",
+            "enum": ["allowlist", "existing_accounts", "idp_groups", "issuer"]
+          },
           "allowed_domains": {
             "maxItems": 200,
             "type": "array",
@@ -22770,6 +22781,11 @@
             "maxItems": 500,
             "type": "array",
             "items": { "type": "string", "minLength": 3, "maxLength": 254 }
+          },
+          "allowed_groups": {
+            "maxItems": 100,
+            "type": "array",
+            "items": { "type": "string", "minLength": 1, "maxLength": 128 }
           },
           "admin_groups": {
             "maxItems": 100,
@@ -22793,8 +22809,13 @@
           "issuer": { "type": "string" },
           "client_id": { "type": "string" },
           "label": { "type": "string" },
+          "trust_mode": {
+            "type": "string",
+            "enum": ["allowlist", "existing_accounts", "idp_groups", "issuer"]
+          },
           "allowed_domains": { "type": "array", "items": { "type": "string" } },
           "allowed_emails": { "type": "array", "items": { "type": "string" } },
+          "allowed_groups": { "type": "array", "items": { "type": "string" } },
           "admin_groups": { "type": "array", "items": { "type": "string" } },
           "scopes": { "type": "string" },
           "has_client_secret": { "type": "boolean" },
@@ -22811,8 +22832,10 @@
           "issuer",
           "client_id",
           "label",
+          "trust_mode",
           "allowed_domains",
           "allowed_emails",
+          "allowed_groups",
           "admin_groups",
           "scopes",
           "has_client_secret",

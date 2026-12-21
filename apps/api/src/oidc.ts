@@ -28,8 +28,10 @@ import {
 import { request as httpsRequest } from 'node:https';
 import { BlockList, isIP, type LookupFunction } from 'node:net';
 import path from 'node:path';
-import type { AccountRole } from '@panoptes/core';
+import { OIDC_TRUST_MODES, type AccountRole, type OidcTrustMode } from '@panoptes/core';
 import { z } from 'zod';
+
+export { OIDC_TRUST_MODES, type OidcTrustMode };
 
 export const OIDC_STATE_COOKIE = 'panoptes_oidc_state';
 export const OIDC_STATE_TTL_SECONDS = 600;
@@ -143,6 +145,8 @@ export interface OidcIdentity {
   subject: string;
   /** Defined only when PANOPTES_OIDC_ADMIN_GROUPS is configured. */
   role: AccountRole | undefined;
+  /** False in existing_accounts trust mode: never auto-provision unknown emails. */
+  autoProvision?: boolean | undefined;
 }
 
 export type OidcDecision =
@@ -151,8 +155,10 @@ export type OidcDecision =
 
 export interface OidcProviderSummary {
   readonly clientId: string;
+  readonly trustMode: OidcTrustMode;
   readonly allowedDomains: readonly string[];
   readonly allowedEmails: readonly string[];
+  readonly allowedGroups: readonly string[];
   readonly adminGroups: readonly string[];
   readonly scopes: string;
   readonly hasClientSecret: boolean;
@@ -182,8 +188,10 @@ export interface OidcConfigInput {
   /** Pre-derived 32-byte AES-256-GCM state cookie key (derived from clientSecret when omitted). */
   readonly stateCookieKey?: Buffer | undefined;
   readonly label?: string | undefined;
+  readonly trustMode?: OidcTrustMode | undefined;
   readonly allowedDomains: readonly string[];
   readonly allowedEmails: readonly string[];
+  readonly allowedGroups?: readonly string[] | undefined;
   readonly adminGroups?: readonly string[] | undefined;
   readonly scopes?: string | undefined;
   readonly publicUrl: string;
@@ -808,11 +816,22 @@ const OIDC_ENV_KEYS = [
   'PANOPTES_OIDC_CLIENT_SECRET_FILE',
   'PANOPTES_OIDC_CLIENT_SECRET',
   'PANOPTES_OIDC_LABEL',
+  'PANOPTES_OIDC_TRUST_MODE',
   'PANOPTES_OIDC_ALLOWED_DOMAINS',
   'PANOPTES_OIDC_ALLOWED_EMAILS',
+  'PANOPTES_OIDC_ALLOWED_GROUPS',
   'PANOPTES_OIDC_ADMIN_GROUPS',
   'PANOPTES_OIDC_SCOPES',
 ] as const;
+
+function parseOidcTrustMode(raw: string | undefined): OidcTrustMode {
+  const trimmed = raw?.trim().toLowerCase();
+  if (!trimmed) return 'allowlist';
+  if ((OIDC_TRUST_MODES as readonly string[]).includes(trimmed)) {
+    return trimmed as OidcTrustMode;
+  }
+  throw new Error(`Set PANOPTES_OIDC_TRUST_MODE to one of: ${OIDC_TRUST_MODES.join(', ')}.`);
+}
 
 export function createOidcServiceFromConfig(
   config: OidcConfigInput,
@@ -840,6 +859,8 @@ export function createOidcServiceFromConfig(
     throw new Error('PANOPTES_OIDC_LABEL must be 1 to 48 printable ASCII characters.');
   }
 
+  const trustMode: OidcTrustMode = parseOidcTrustMode(config.trustMode);
+
   const allowedDomains = new Set<string>();
   for (const rawDomain of config.allowedDomains) {
     const domain = rawDomain.trim().toLowerCase();
@@ -858,19 +879,39 @@ export function createOidcServiceFromConfig(
     allowedEmails.add(parsed.data);
   }
 
-  if (allowedDomains.size === 0 && allowedEmails.size === 0) {
-    throw new Error(
-      'Configure PANOPTES_OIDC_ALLOWED_DOMAINS or PANOPTES_OIDC_ALLOWED_EMAILS for OIDC SSO.'
-    );
+  const allowedGroups = new Set<string>();
+  for (const rawGroup of config.allowedGroups ?? []) {
+    const group = rawGroup.trim();
+    if (group.length === 0 || group.length > 128 || /[\r\n\0]/.test(group)) {
+      throw new Error('PANOPTES_OIDC_ALLOWED_GROUPS contains an invalid group name.');
+    }
+    allowedGroups.add(group);
+  }
+  if (allowedGroups.size > 100) {
+    throw new Error('PANOPTES_OIDC_ALLOWED_GROUPS exceeds the maximum of 100 entries.');
   }
 
   const adminGroups = new Set<string>();
   for (const rawGroup of config.adminGroups ?? []) {
     const group = rawGroup.trim();
-    if (group.length === 0 || group.length > 128) {
+    if (group.length === 0 || group.length > 128 || /[\r\n\0]/.test(group)) {
       throw new Error('PANOPTES_OIDC_ADMIN_GROUPS contains an invalid group name.');
     }
     adminGroups.add(group);
+  }
+  if (adminGroups.size > 100) {
+    throw new Error('PANOPTES_OIDC_ADMIN_GROUPS exceeds the maximum of 100 entries.');
+  }
+
+  if (trustMode === 'allowlist' && allowedDomains.size === 0 && allowedEmails.size === 0) {
+    throw new Error(
+      'Configure PANOPTES_OIDC_ALLOWED_DOMAINS or PANOPTES_OIDC_ALLOWED_EMAILS for OIDC SSO.'
+    );
+  }
+  if (trustMode === 'idp_groups' && allowedGroups.size === 0 && adminGroups.size === 0) {
+    throw new Error(
+      'Configure PANOPTES_OIDC_ALLOWED_GROUPS or PANOPTES_OIDC_ADMIN_GROUPS when PANOPTES_OIDC_TRUST_MODE=idp_groups.'
+    );
   }
 
   const rawScopes = config.scopes?.trim() || DEFAULT_SCOPES;
@@ -1025,8 +1066,10 @@ export function createOidcServiceFromConfig(
     issuer,
     summary: Object.freeze({
       clientId,
+      trustMode,
       allowedDomains: [...allowedDomains],
       allowedEmails: [...allowedEmails],
+      allowedGroups: [...allowedGroups],
       adminGroups: [...adminGroups],
       scopes,
       hasClientSecret: clientSecretSource !== undefined,
@@ -1212,16 +1255,34 @@ export function createOidcServiceFromConfig(
 
       const email = parsedEmail.data;
       const domain = email.split('@')[1]?.toLowerCase() ?? '';
-      if (!allowedEmails.has(email) && !allowedDomains.has(domain)) {
-        return { refused: 'not_allowed', forbidden: true };
+      const groups = Array.isArray(claims.groups)
+        ? claims.groups.filter((item): item is string => typeof item === 'string')
+        : [];
+      const inAdminGroup = adminGroups.size > 0 && groups.some((group) => adminGroups.has(group));
+      const inAllowedGroup =
+        allowedGroups.size > 0 && groups.some((group) => allowedGroups.has(group));
+
+      if (trustMode === 'allowlist') {
+        if (!allowedEmails.has(email) && !allowedDomains.has(domain)) {
+          return { refused: 'not_allowed', forbidden: true };
+        }
+      } else if (trustMode === 'existing_accounts') {
+        if (
+          (allowedEmails.size > 0 || allowedDomains.size > 0) &&
+          !allowedEmails.has(email) &&
+          !allowedDomains.has(domain)
+        ) {
+          return { refused: 'not_allowed', forbidden: true };
+        }
+      } else if (trustMode === 'idp_groups') {
+        if (!inAdminGroup && !inAllowedGroup) {
+          return { refused: 'not_allowed', forbidden: true };
+        }
       }
 
       let role: AccountRole | undefined;
       if (adminGroups.size > 0) {
-        const groups = Array.isArray(claims.groups)
-          ? claims.groups.filter((item): item is string => typeof item === 'string')
-          : [];
-        role = groups.some((group) => adminGroups.has(group)) ? 'admin' : 'member';
+        role = inAdminGroup ? 'admin' : 'member';
       }
 
       return {
@@ -1230,6 +1291,7 @@ export function createOidcServiceFromConfig(
           displayName: sanitizeDisplayName(claims.name, claims.preferred_username, email),
           subject: claims.sub,
           role,
+          autoProvision: trustMode !== 'existing_accounts',
         },
       };
     },
@@ -1375,8 +1437,10 @@ export function readOidcConfig(
       clientId,
       clientSecret: () => readOidcSecretFile(secretFile),
       label: env.PANOPTES_OIDC_LABEL,
+      trustMode: parseOidcTrustMode(env.PANOPTES_OIDC_TRUST_MODE),
       allowedDomains: parseCommaList(env.PANOPTES_OIDC_ALLOWED_DOMAINS),
       allowedEmails: parseCommaList(env.PANOPTES_OIDC_ALLOWED_EMAILS),
+      allowedGroups: parseCommaList(env.PANOPTES_OIDC_ALLOWED_GROUPS),
       adminGroups: parseCommaList(env.PANOPTES_OIDC_ADMIN_GROUPS),
       scopes: env.PANOPTES_OIDC_SCOPES,
       publicUrl,
