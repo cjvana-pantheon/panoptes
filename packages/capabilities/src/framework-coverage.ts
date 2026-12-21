@@ -194,7 +194,22 @@ export const controlsFrameworkCoverage = defineCapability({
       group by control_id`;
     const deskApproved = new Map(deskEvidenceRows.map((row) => [row.control_id, row.approved]));
 
+    const passedDrillRows = await db<
+      { framework: ComplianceFramework; control_id: string; passed: number }[]
+    >`
+      select framework, control_id, count(*)::int as passed
+      from control_drills
+      where framework = any(${[...targetFrameworks]}::text[])
+        and outcome = 'passed'
+        and (expires_at is null or expires_at > ${asOf})
+        ${scope.mode === 'service' ? db`and service_id = ${scope.serviceId}::uuid` : db``}
+      group by framework, control_id`;
+    const passedDrills = new Map(
+      passedDrillRows.map((row) => [`${row.framework}\0${row.control_id}`, row.passed])
+    );
+
     const frameworks = targetFrameworks.map((fw) => {
+      const catalog = loadComplianceCatalog(fw);
       const controlsMap = new Map<
         string,
         {
@@ -204,6 +219,14 @@ export const controlsFrameworkCoverage = defineCapability({
           rules: EffectiveRule[];
         }
       >();
+      for (const spec of catalog.controls) {
+        controlsMap.set(spec.id, {
+          control_id: spec.id,
+          control_title: spec.title,
+          desk_control_id: spec.desk_control_id,
+          rules: [],
+        });
+      }
       for (const rule of merged.values()) {
         if (rule.framework !== fw || !rule.enabled) continue;
         const existing = controlsMap.get(rule.control_id);
@@ -227,7 +250,7 @@ export const controlsFrameworkCoverage = defineCapability({
         .map((control) => {
           let openCount = 0;
           let acceptedCount = 0;
-          let matchedAnyHistory = false;
+          let matchedResolvedHistory = false;
           const bySeverity = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
           for (let i = 0; i < findingGroups.length; i += 1) {
             const group = findingGroups[i];
@@ -238,13 +261,11 @@ export const controlsFrameworkCoverage = defineCapability({
                 matchesRulePrefix(group.rule_id, rule.rule_prefix)
             );
             if (!hit) continue;
-            if (group.status === 'retired') {
-              continue;
-            }
-            matchedAnyHistory = true;
             if (group.status === 'accepted_risk') {
               acceptedCount += group.n;
-            } else if (group.status !== 'fixed' && group.status !== 'false_positive') {
+            } else if (group.status === 'fixed' || group.status === 'false_positive') {
+              matchedResolvedHistory = true;
+            } else {
               openCount += group.n;
               bySeverity[group.severity] += group.n;
               if (!fwOpenMatchedGroups.has(i)) {
@@ -255,10 +276,11 @@ export const controlsFrameworkCoverage = defineCapability({
           }
           const approvedCount =
             control.desk_control_id === null ? 0 : (deskApproved.get(control.desk_control_id) ?? 0);
+          const drillPassCount = passedDrills.get(`${fw}\0${control.control_id}`) ?? 0;
           const status =
             openCount > 0
               ? ('failing' as const)
-              : matchedAnyHistory || approvedCount > 0
+              : matchedResolvedHistory || approvedCount > 0 || drillPassCount > 0
                 ? ('passing' as const)
                 : ('unverified' as const);
           return controlCoverageSchema.parse({

@@ -1126,6 +1126,10 @@ function renderEvidenceBundle(
     not_run_controls: scorecards.reduce((n, f) => n + f.not_run_controls, 0),
     open_findings: scorecards.reduce((n, f) => n + f.open_findings, 0),
     sla_breaches: scorecards.reduce((n, f) => n + f.sla_breaches, 0),
+    sla_at_risk: scorecards.reduce((n, f) => n + f.sla_at_risk, 0),
+    drills_recorded: scorecards.reduce((n, f) => n + f.drills_recorded, 0),
+    expiring_soon_evidence: scorecards.reduce((n, f) => n + f.expiring_soon_evidence, 0),
+    expired_evidence: scorecards.reduce((n, f) => n + f.expired_evidence, 0),
   };
 
   if (format === 'json') {
@@ -1158,6 +1162,9 @@ function renderEvidenceBundle(
         open_findings: fw.open_findings,
         sla_breaches: fw.sla_breaches,
         sla_at_risk: fw.sla_at_risk,
+        drills_recorded: fw.drills_recorded,
+        expiring_soon_evidence: fw.expiring_soon_evidence,
+        expired_evidence: fw.expired_evidence,
         milestones: fw.milestones,
         controls: fw.controls.map((c) => ({
           ...c,
@@ -1231,7 +1238,7 @@ function renderEvidenceBundle(
       )
     );
     return {
-      content: `# ${COMPLIANCE_EVIDENCE_NOTE}\n# ${NOT_AUDIT_ATTESTATION_NOTICE}\n# Scope: ${coverageScope.summary}\n${header}\n${rows.join('\n')}\n`,
+      content: `# ${COMPLIANCE_EVIDENCE_NOTE}\n# ${NOT_AUDIT_ATTESTATION_NOTICE}\n# Scope: ${coverageScope.summary}\n# Clock policy: ${clockPolicy.explanation}\n${header}\n${rows.join('\n')}\n`,
       filename: `panoptes-compliance-${framework}${scopeSlug}-${day}.csv`,
     };
   }
@@ -1252,10 +1259,36 @@ function renderEvidenceBundle(
           props: [
             { name: 'framework_id', value: fw.framework },
             { name: 'scope_mode', value: coverageScope.mode },
+            ...(coverageScope.service_id === null
+              ? []
+              : [{ name: 'service_id', value: coverageScope.service_id }]),
+            ...(coverageScope.service_name === null
+              ? []
+              : [{ name: 'service_name', value: coverageScope.service_name.text }]),
+            ...(coverageScope.repositories.length === 0
+              ? []
+              : [
+                  {
+                    name: 'repositories',
+                    value: coverageScope.repositories.map((r) => r.text).join(','),
+                  },
+                ]),
             { name: 'automated_coverage_pct', value: String(fw.automated_coverage_pct) },
             { name: 'readiness_pct', value: String(fw.readiness_pct) },
             { name: 'open_findings', value: String(fw.open_findings) },
             { name: 'sla_breaches', value: String(fw.sla_breaches) },
+            { name: 'sla_at_risk', value: String(fw.sla_at_risk) },
+            { name: 'drills_recorded', value: String(fw.drills_recorded) },
+            { name: 'expiring_soon_evidence', value: String(fw.expiring_soon_evidence) },
+            { name: 'expired_evidence', value: String(fw.expired_evidence) },
+            {
+              name: 'work_queue_critical_hours',
+              value: String(clockPolicy.work_queue_deadline.critical_hours),
+            },
+            {
+              name: 'framework_sla_critical_hours',
+              value: String(clockPolicy.framework_remediation_sla.critical_hours),
+            },
           ],
           observations: fw.controls.map((c) => ({
             'control-id': c.control_id,
@@ -1265,9 +1298,14 @@ function renderEvidenceBundle(
             'evidence-owner': c.evidence_owner?.text ?? null,
             'last-reviewed-at': c.last_reviewed_at?.toISOString() ?? null,
             'earliest-expiry-at': c.earliest_expiry_at?.toISOString() ?? null,
+            'expiring-soon-count': c.expiring_soon_count,
+            'expired-evidence-count': c.expired_evidence_count,
             'drill-count': c.drill_count,
+            'latest-drill-outcome': c.latest_drill?.outcome ?? null,
             'open-findings': c.open_findings,
+            'accepted-risk-findings': c.accepted_risk_findings,
             'sla-breaches': c.sla_breaches,
+            'sla-at-risk': c.sla_at_risk,
             'desk-approved-evidence': c.desk_approved_evidence,
           })),
         })),

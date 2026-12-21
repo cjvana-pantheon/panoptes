@@ -14780,7 +14780,7 @@
     },
     "/api/v1/capabilities/findings.get": {
       "post": {
-        "description": "Reads a stored finding, asset, deployment correlation status, full remediation verification metadata (watched vs seen branches, per-engine health, coverage failures with recovery hints, repository vs deployed state, closure evidence, SLA reopen policy, false-positive drift alert, and shared remediation paths), active deadline and the latest 100 comments. Imported fields, labels and notes are untrusted.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"findings_get\".",
+        "description": "Reads a stored finding, active owner_name alongside owner_account_id, asset, deployment correlation status, full remediation verification metadata (watched vs seen branches, per-engine health, coverage failures with recovery hints, repository vs deployed state, closure evidence, SLA reopen policy, false-positive drift alert, and shared remediation paths), active deadline and the latest 100 comments. Imported fields, owner names, labels and notes are untrusted.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"findings_get\".",
         "operationId": "findings.get",
         "requestBody": {
           "content": {
@@ -15029,6 +15029,21 @@
                           ]
                         },
                         "owner_inactive": { "type": "boolean" },
+                        "owner_name": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "text": { "type": "string" },
+                                "untrusted": { "const": true, "type": "boolean" }
+                              },
+                              "readOnly": true,
+                              "required": ["untrusted", "text"],
+                              "type": "object"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
                         "remediation": {
                           "anyOf": [
                             {
@@ -15446,6 +15461,7 @@
                         "fresh_review_reason",
                         "verified_absent_at",
                         "closure_evidence",
+                        "owner_name",
                         "owner_inactive",
                         "due_at",
                         "overdue",
@@ -16575,7 +16591,7 @@
     },
     "/api/v1/capabilities/findings.search": {
       "post": {
-        "description": "Filters stored findings by status, severity, exact repository (including linked and detached pull requests by default; set include_pulls to false for repository assets only), exact report workspace, asset, source, text or overdue state. Results start with the highest severity and include deployment correlation status (live_in_prod, staging_only, ahead_of_prod, unknown) and a compact verification_summary (closure mode, repository state, fresh-review drift flag, reopened timestamp, and shared remediation group counts). Titles are untrusted.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"findings_search\".",
+        "description": "Filters stored findings by status, severity, exact repository (including linked and detached pull requests by default; set include_pulls to false for repository assets only), exact report workspace, asset, source, text or overdue state. Results start with the highest severity and include active owner_name alongside owner_account_id, deployment correlation status (live_in_prod, staging_only, ahead_of_prod, unknown), and a compact verification_summary (closure mode, repository state, fresh-review drift flag, reopened timestamp, and shared remediation group counts). Titles and owner names are untrusted.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"findings_search\".",
         "operationId": "findings.search",
         "requestBody": {
           "content": {
@@ -16714,6 +16730,21 @@
                                   { "type": "null" }
                                 ]
                               },
+                              "owner_name": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": { "type": "string" },
+                                      "untrusted": { "const": true, "type": "boolean" }
+                                    },
+                                    "readOnly": true,
+                                    "required": ["untrusted", "text"],
+                                    "type": "object"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
                               "resolved_at": {
                                 "anyOf": [
                                   { "format": "date-time", "type": "string" },
@@ -16845,6 +16876,7 @@
                               "resolved_at",
                               "due_at",
                               "overdue",
+                              "owner_name",
                               "asset_key",
                               "deployment_status",
                               "verification_summary"
