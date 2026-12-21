@@ -2,12 +2,13 @@
 // Dry-run deterministic unit planning, admin budgeted launches, run ledger with spend vs budget,
 // and finding verdict triage (confirmed / primitive / refuted / not_security / unclear) with model provenance.
 import { ArrowClockwise, ArrowSquareOut, Play, ShieldCheck } from '@phosphor-icons/react';
-import { type FormEvent, type ReactNode, useId, useState } from 'react';
+import { type FormEvent, type ReactNode, useEffect, useId, useState } from 'react';
 import { z } from 'zod';
 import { pageOf } from '../api.js';
 import { SEVERITIES, label } from '../enums.js';
 import { formatTime, shortCommit, shortId } from '../format.js';
 import { useLoad } from '../load.js';
+import { useHistoryState } from '../navigation.js';
 import {
   Button,
   DataCell,
@@ -35,6 +36,7 @@ import {
   onSelectableRowKeyDown,
 } from './parity-ui.js';
 import { refreshSpendMeter } from './spend-meter.js';
+import { CiPoliciesPanel } from './ci-policies.js';
 import './parity.css';
 
 const VERDICTS = ['confirmed', 'primitive', 'refuted', 'not_security', 'unclear'] as const;
@@ -128,10 +130,42 @@ function verdictTone(verdict: string): 'stop' | 'warn' | 'go' | 'neutral' {
   return 'neutral';
 }
 
+type DeepAuditView = 'findings' | 'runs' | 'plan' | 'ci-policies';
+
+const deepAuditNavStateSchema = z.object({
+  view: z.enum(['findings', 'runs', 'plan', 'ci-policies']).optional(),
+  repo: z.string().max(100).optional(),
+});
+
+function parseDeepAuditNavState(raw: string): { view?: DeepAuditView; repo?: string } {
+  try {
+    const parsed = deepAuditNavStateSchema.safeParse(JSON.parse(raw));
+    if (!parsed.success) return {};
+    return {
+      ...(parsed.data.view !== undefined ? { view: parsed.data.view } : {}),
+      ...(parsed.data.repo !== undefined ? { repo: parsed.data.repo } : {}),
+    };
+  } catch {
+    return {};
+  }
+}
+
 export function DeepAuditScreen(): ReactNode {
   const { api, account, analytics } = useApp();
   const isAdmin = account.role === 'admin';
-  const [view, setView] = useState<'findings' | 'runs' | 'plan'>('findings');
+  const historyState = useHistoryState();
+  const initialNav = parseDeepAuditNavState(historyState);
+  const [view, setView] = useState<DeepAuditView>(initialNav.view ?? 'findings');
+  const [policyInitialRepo, setPolicyInitialRepo] = useState<string | null>(
+    initialNav.repo ?? null
+  );
+  const [policyRefreshTick, setPolicyRefreshTick] = useState(0);
+
+  useEffect(() => {
+    const nextNav = parseDeepAuditNavState(historyState);
+    if (nextNav.view !== undefined) setView(nextNav.view);
+    if (nextNav.repo !== undefined) setPolicyInitialRepo(nextNav.repo);
+  }, [historyState]);
 
   // Plan & launch inputs
   const [auditMode, setAuditMode] = useState<'unit' | 'diff'>('unit');
@@ -323,13 +357,17 @@ export function DeepAuditScreen(): ReactNode {
           onClick={() => {
             runs.reload();
             findings.reload();
+            if (view === 'ci-policies') setPolicyRefreshTick((tick) => tick + 1);
           }}
           busy={runs.loading || findings.loading}
         >
           <ArrowClockwise size={16} aria-hidden="true" />
           Refresh
         </Button>
-        <Button variant="primary" onClick={() => setView('plan')}>
+        <Button
+          variant={view === 'findings' || view === 'runs' ? 'primary' : 'secondary'}
+          onClick={() => setView('plan')}
+        >
           <ShieldCheck size={16} aria-hidden="true" />
           Plan &amp; launch
         </Button>
@@ -366,6 +404,13 @@ export function DeepAuditScreen(): ReactNode {
         </button>
         <button type="button" aria-pressed={view === 'plan'} onClick={() => setView('plan')}>
           Dry-run planner &amp; launch
+        </button>
+        <button
+          type="button"
+          aria-pressed={view === 'ci-policies'}
+          onClick={() => setView('ci-policies')}
+        >
+          CI &amp; PR policies
         </button>
       </div>
 
@@ -909,6 +954,10 @@ export function DeepAuditScreen(): ReactNode {
             </section>
           ) : null}
         </div>
+      ) : null}
+
+      {view === 'ci-policies' ? (
+        <CiPoliciesPanel initialRepo={policyInitialRepo} refreshTick={policyRefreshTick} />
       ) : null}
     </div>
   );
