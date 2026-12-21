@@ -50,7 +50,7 @@ const WORKLOAD_TEMPLATES = [
 
 function isHelmAvailable(): boolean {
   try {
-    execFileSync('helm', ['version', '--short'], { stdio: 'ignore', timeout: 5_000 });
+    execFileSync('helm', ['version', '--short'], { stdio: 'ignore', timeout: 20_000 });
     return true;
   } catch {
     return false;
@@ -93,8 +93,8 @@ describe('Panoptes Kubernetes Helm chart', () => {
       apiVersion: z.literal('v2'),
       name: z.literal('panoptes'),
       type: z.literal('application'),
-      version: z.literal('1.2.0'),
-      appVersion: z.literal('1.2.0'),
+      version: z.literal('1.3.0'),
+      appVersion: z.literal('1.3.0'),
       kubeVersion: z.string().min(1),
       home: z.literal('https://github.com/eventools-io/panoptes'),
       sources: z.array(z.literal('https://github.com/eventools-io/panoptes')).min(1),

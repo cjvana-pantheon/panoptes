@@ -2,8 +2,8 @@ apiVersion: v2
 name: panoptes
 description: Hardened self-hosted Kubernetes Helm chart for the Panoptes security operations platform
 type: application
-version: 1.2.0
-appVersion: '1.2.0'
+version: 1.3.0
+appVersion: '1.3.0'
 kubeVersion: '>=1.28.0-0'
 home: https://github.com/eventools-io/panoptes
 icon: https://raw.githubusercontent.com/eventools-io/panoptes/main/brand/panoptes-mark.svg

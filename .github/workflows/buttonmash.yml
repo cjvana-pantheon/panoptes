@@ -59,11 +59,13 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          key: playwright-buttonmash-chromium-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
 
       - name: Install Playwright Chromium browser
         if: steps.playwright-cache.outputs.cache-hit != 'true'
-        run: pnpm exec playwright install chromium
+        run: |
+          pnpm exec playwright install chromium
+          node --input-type=module -e "import { createRequire } from 'node:module'; import { execFileSync } from 'node:child_process'; import { dirname, resolve } from 'node:path'; const r = createRequire(import.meta.url); const bm = createRequire(r.resolve('buttonmash/package.json')); const pkgPath = bm.resolve('playwright/package.json'); const pkg = bm(pkgPath); const cli = resolve(dirname(pkgPath), typeof pkg.bin === 'string' ? pkg.bin : pkg.bin.playwright); execFileSync(process.execPath, [cli, 'install', 'chromium'], { stdio: 'inherit' });"
 
       - name: Install Chromium system dependencies
         run: pnpm exec playwright install-deps chromium
