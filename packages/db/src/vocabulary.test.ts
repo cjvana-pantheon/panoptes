@@ -118,6 +118,10 @@ const fields: Record<string, readonly string[]> = {
   'deep_audit_runs.mode': values.DEEP_AUDIT_MODES,
   'deep_audit_runs.state': values.DEEP_AUDIT_RUN_STATES,
   'deep_audit_runs.model_profile': values.MODEL_PROFILES,
+  'deep_audit_runs.trigger_source': values.DEEP_AUDIT_TRIGGER_SOURCES,
+  'ci_gate_policies.fail_on': values.CI_GATE_FAIL_ON_LEVELS,
+  'ci_gate_policies.llm_audit_mode': values.CI_LLM_AUDIT_MODES,
+  'ci_gate_policies.llm_audit_block_on': values.CI_LLM_AUDIT_BLOCK_ON,
   'deep_audit_units.status': values.DEEP_AUDIT_UNIT_STATUSES,
   'deep_audit_findings.verdict': values.DEEP_AUDIT_VERDICTS,
   'deep_audit_findings.severity': values.SEVERITIES,
@@ -203,4 +207,12 @@ it('keeps the PostgreSQL vocabulary in sync with application records', () =>
     for (const view of values.MONITOR_VIEWS) {
       expect(view).toMatch(/^[a-z][a-z0-9_]{0,62}$/);
     }
+    const archCommitConstraint = rows.find(
+      (row) => row.field === 'architecture_snapshots.commit'
+    )?.definition;
+    expect(archCommitConstraint).toContain('^[0-9a-f]{40,64}$');
+    const archHashConstraint = rows.find(
+      (row) => row.field === 'architecture_snapshots.snapshot_hash'
+    )?.definition;
+    expect(archHashConstraint).toContain('^[0-9a-f]{64}$');
   }));

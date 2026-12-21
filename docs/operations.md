@@ -1,6 +1,6 @@
 # Operation reference
 
-Find the scope and tool name for each of the 272 operations in this checkout. Check `GET /api/v1/capabilities` or MCP `tools/list` to see which ones your account or token can discover.
+Find the scope and tool name for each of the 283 operations in this checkout. Check `GET /api/v1/capabilities` or MCP `tools/list` to see which ones your account or token can discover.
 
 See [API access and permissions](api.md) for authentication and requests, [the agent guide](agents.md) for tool use and [the JSON reference](operations.json) for descriptions and schemas.
 
@@ -32,7 +32,7 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 
 ## Browse by area
 
-[Accounts](#accounts) | [Alerts](#alerts) | [Assets](#assets) | [Audit](#audit) | [Cases](#cases) | [Chains](#chains) | [Ciem](#ciem) | [Cloudposture](#cloudposture) | [Compliance](#compliance) | [Controls](#controls) | [Ctem](#ctem) | [Deep audit](#deep-audit) | [Dependabot](#dependabot) | [Desktop feeds](#desktop-feeds) | [Detections](#detections) | [Domains](#domains) | [Dspm](#dspm) | [Events](#events) | [Findings](#findings) | [Governance](#governance) | [Graph](#graph) | [Guardrails](#guardrails) | [Health](#health) | [Hosted](#hosted) | [Hosts](#hosts) | [Hunts](#hunts) | [Identities](#identities) | [Images](#images) | [Intake](#intake) | [Intel](#intel) | [Inventory](#inventory) | [Investigator](#investigator) | [Jobs](#jobs) | [Lists](#lists) | [Mitre](#mitre) | [Models](#models) | [Notifications](#notifications) | [Oidc](#oidc) | [Overview](#overview) | [People](#people) | [Playbooks](#playbooks) | [Posture](#posture) | [Pqc](#pqc) | [Providers](#providers) | [Ptaas](#ptaas) | [Pulls](#pulls) | [Releases](#releases) | [Reports](#reports) | [Repos](#repos) | [Response](#response) | [Retention](#retention) | [Rundown](#rundown) | [Sbom](#sbom) | [Scans](#scans) | [Search](#search) | [Services](#services) | [Sharing](#sharing) | [Sinks](#sinks) | [Sources](#sources) | [Supply](#supply) | [Suppressions](#suppressions) | [Threatmodel](#threatmodel) | [Timeline](#timeline) | [Tokens](#tokens) | [Vex](#vex) | [Views](#views) | [Workflow](#workflow) | [Workspaces](#workspaces)
+[Accounts](#accounts) | [Alerts](#alerts) | [Architecture](#architecture) | [Assets](#assets) | [Audit](#audit) | [Cases](#cases) | [Chains](#chains) | [Ci gate](#ci-gate) | [Ciem](#ciem) | [Cloudposture](#cloudposture) | [Compliance](#compliance) | [Controls](#controls) | [Ctem](#ctem) | [Deep audit](#deep-audit) | [Dependabot](#dependabot) | [Desktop feeds](#desktop-feeds) | [Detections](#detections) | [Domains](#domains) | [Dspm](#dspm) | [Events](#events) | [Findings](#findings) | [Governance](#governance) | [Graph](#graph) | [Guardrails](#guardrails) | [Health](#health) | [Hosted](#hosted) | [Hosts](#hosts) | [Hunts](#hunts) | [Identities](#identities) | [Images](#images) | [Intake](#intake) | [Intel](#intel) | [Inventory](#inventory) | [Investigator](#investigator) | [Jobs](#jobs) | [Lists](#lists) | [Mitre](#mitre) | [Models](#models) | [Notifications](#notifications) | [Oidc](#oidc) | [Overview](#overview) | [People](#people) | [Playbooks](#playbooks) | [Posture](#posture) | [Pqc](#pqc) | [Providers](#providers) | [Ptaas](#ptaas) | [Pulls](#pulls) | [Releases](#releases) | [Reports](#reports) | [Repos](#repos) | [Response](#response) | [Retention](#retention) | [Rundown](#rundown) | [Sbom](#sbom) | [Scans](#scans) | [Search](#search) | [Services](#services) | [Sharing](#sharing) | [Sinks](#sinks) | [Sources](#sources) | [Supply](#supply) | [Suppressions](#suppressions) | [Threatmodel](#threatmodel) | [Timeline](#timeline) | [Tokens](#tokens) | [Vex](#vex) | [Views](#views) | [Workflow](#workflow) | [Workspaces](#workspaces)
 
 ## Accounts
 
@@ -47,6 +47,13 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 | Operation       | Purpose       | Scope  | Writes | Account only | MCP tool        |
 | --------------- | ------------- | ------ | ------ | ------------ | --------------- |
 | `alerts.search` | Search alerts | `read` | No     | No           | `alerts_search` |
+
+## Architecture
+
+| Operation                      | Purpose                             | Scope  | Writes | Account only | MCP tool                       |
+| ------------------------------ | ----------------------------------- | ------ | ------ | ------------ | ------------------------------ |
+| `architecture.changelog`       | Get architecture security changelog | `read` | No     | No           | `architecture_changelog`       |
+| `architecture.snapshot_latest` | Get latest architecture snapshot    | `read` | No     | No           | `architecture_snapshot_latest` |
 
 ## Assets
 
@@ -77,6 +84,16 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 | `chains.get`    | Read a chain                       | `read`   | No     | No           | `chains_get`  |
 | `chains.list`   | List attack paths and combinations | `read`   | No     | No           | `chains_list` |
 | `chains.triage` | Triage a chain                     | `triage` | Yes    | Yes          | None          |
+
+## Ci gate
+
+| Operation               | Purpose                                       | Scope   | Writes | Account only | MCP tool                |
+| ----------------------- | --------------------------------------------- | ------- | ------ | ------------ | ----------------------- |
+| `ci_gate.audit_request` | Request budgeted CI PR security audit         | `run`   | Yes    | No           | `ci_gate_audit_request` |
+| `ci_gate.audit_status`  | Get CI PR security audit status               | `run`   | No     | No           | `ci_gate_audit_status`  |
+| `ci_gate.policy_get`    | Get effective CI gate policy for a repository | `run`   | No     | No           | `ci_gate_policy_get`    |
+| `ci_gate.policy_list`   | List CI gate policies                         | `read`  | No     | No           | `ci_gate_policy_list`   |
+| `ci_gate.policy_set`    | Configure CI gate policy                      | `admin` | Yes    | Yes          | None                    |
 
 ## Ciem
 
@@ -200,6 +217,7 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 | `findings.get`                   | Read one finding                             | `read`   | No     | No           | `findings_get`                   |
 | `findings.group_action`          | Change one filtered group                    | `triage` | Yes    | No           | `findings_group_action`          |
 | `findings.groups`                | Group active report items                    | `read`   | No     | No           | `findings_groups`                |
+| `findings.precedents`            | Match triage precedents                      | `read`   | No     | No           | `findings_precedents`            |
 | `findings.recheck`               | Recheck one finding                          | `admin`  | Yes    | Yes          | None                             |
 | `findings.remediation_brief`     | Draft or read cached remediation brief       | `run`    | Yes    | No           | None                             |
 | `findings.remediation_brief_get` | Read cached remediation brief                | `read`   | No     | No           | `findings_remediation_brief_get` |
@@ -346,6 +364,7 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 | `models.provider_select`    | Select active LLM provider               | `admin` | Yes    | Yes          | None                    |
 | `models.provider_test`      | Verify LLM provider credential readiness | `admin` | Yes    | Yes          | None                    |
 | `models.providers_list`     | List configured LLM providers            | `read`  | No     | No           | `models_providers_list` |
+| `models.scorecard`          | Model accuracy and cost scorecard        | `read`  | No     | No           | `models_scorecard`      |
 | `models.settings_get`       | Read model settings                      | `read`  | No     | No           | `models_settings_get`   |
 | `models.settings_set`       | Change model settings                    | `admin` | Yes    | Yes          | None                    |
 | `models.status_get`         | Read model provider status               | `read`  | No     | No           | `models_status_get`     |
@@ -396,10 +415,11 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 
 ## Posture
 
-| Operation        | Purpose                        | Scope  | Writes | Account only | MCP tool         |
-| ---------------- | ------------------------------ | ------ | ------ | ------------ | ---------------- |
-| `posture.ai`     | Read the AI posture            | `read` | No     | No           | `posture_ai`     |
-| `posture.checks` | List repository posture checks | `read` | No     | No           | `posture_checks` |
+| Operation            | Purpose                                     | Scope  | Writes | Account only | MCP tool             |
+| -------------------- | ------------------------------------------- | ------ | ------ | ------------ | -------------------- |
+| `posture.ai`         | Read the AI posture                         | `read` | No     | No           | `posture_ai`         |
+| `posture.checks`     | List repository posture checks              | `read` | No     | No           | `posture_checks`     |
+| `posture.fix_impact` | Rank highest-impact remediation chokepoints | `read` | No     | No           | `posture_fix_impact` |
 
 ## Pqc
 
@@ -628,6 +648,7 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 | `workflow.due_set`            | Update the deadline policy          | `admin`  | Yes    | No           | `workflow_due_set`            |
 | `workflow.exceptions_accept`  | Accept risk with a formal exception | `admin`  | Yes    | Yes          | None                          |
 | `workflow.exceptions_decide`  | Decide a timed request              | `admin`  | Yes    | Yes          | None                          |
+| `workflow.exceptions_drift`   | Detect compensating-control drift   | `read`   | No     | No           | `workflow_exceptions_drift`   |
 | `workflow.exceptions_list`    | Review risk exception register      | `read`   | No     | No           | `workflow_exceptions_list`    |
 | `workflow.exceptions_renew`   | Renew a risk exception              | `triage` | Yes    | No           | `workflow_exceptions_renew`   |
 | `workflow.exceptions_request` | Request a timed risk exception      | `triage` | Yes    | No           | `workflow_exceptions_request` |

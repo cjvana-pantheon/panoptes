@@ -620,6 +620,185 @@ function formatFindingTableRows(items, includeFixHints) {
   return rows;
 }
 
+function formatMicrosUsd(micros) {
+  const num = typeof micros === 'number' && Number.isFinite(micros) && micros >= 0 ? micros : 0;
+  return `$${(num / 1_000_000).toFixed(2)}`;
+}
+
+function formatLlmAuditStatusPill(llmAudit) {
+  const raw = String(llmAudit?.status ?? llmAudit?.state ?? llmAudit?.action ?? '')
+    .trim()
+    .toLowerCase();
+  if (raw === 'done') return '2-pass verified';
+  if (raw === 'cached') return 'Diff-cached ($0.00)';
+  if (raw === 'skipped') return 'Skipped';
+  if (raw === 'budget_capped') return 'Budget capped';
+  if (raw === 'budget_exhausted') return 'Monthly budget exhausted';
+  if (raw === 'timeout') return 'Timed out (advisory)';
+  if (raw === 'failed') return 'Failed (advisory)';
+  if (raw === 'queued' || raw === 'running' || raw === 'in_progress') return 'In progress';
+  return sanitizePrMarkdownCodeSpan(raw || 'unknown', 40);
+}
+
+function formatLlmAuditSection(llmAudit) {
+  if (!llmAudit || typeof llmAudit !== 'object') return [];
+  const rawStatus = String(llmAudit.status ?? llmAudit.state ?? llmAudit.action ?? '')
+    .trim()
+    .toLowerCase();
+  const statusPill = formatLlmAuditStatusPill(llmAudit);
+  const rawVerdict = String(llmAudit.verdict ?? '')
+    .trim()
+    .toLowerCase();
+  const verdictPart = rawVerdict
+    ? ` (verdict: \`${sanitizePrMarkdownCodeSpan(rawVerdict, 32)}\`)`
+    : '';
+  const runIdPart =
+    typeof llmAudit.run_id === 'string' && llmAudit.run_id.trim()
+      ? ` -- run \`${sanitizePrMarkdownCodeSpan(llmAudit.run_id.trim(), 48)}\``
+      : '';
+
+  const lines = [
+    '',
+    '### Deep Security Audit (`cloudflare/security-audit-skill`)',
+    '',
+    `- **Status:** \`${statusPill}\`${verdictPart}${runIdPart}`,
+  ];
+
+  const hasBudgetInfo =
+    typeof llmAudit.spent_micros === 'number' ||
+    typeof llmAudit.budget_micros === 'number' ||
+    typeof llmAudit.monthly_spent_micros === 'number' ||
+    typeof llmAudit.monthly_budget_micros === 'number';
+  if (hasBudgetInfo) {
+    const spent = formatMicrosUsd(llmAudit.spent_micros);
+    const prCap = formatMicrosUsd(llmAudit.budget_micros);
+    const monthlySpent = formatMicrosUsd(llmAudit.monthly_spent_micros);
+    const monthlyCap = formatMicrosUsd(llmAudit.monthly_budget_micros);
+    lines.push(
+      `- **Spend:** \`${spent} / ${prCap} PR cap | ${monthlySpent} / ${monthlyCap} monthly repo cap\``
+    );
+  }
+
+  if (typeof llmAudit.reason === 'string' && llmAudit.reason.trim()) {
+    lines.push(`- **Detail:** ${sanitizePrMarkdownText(llmAudit.reason, 180)}`);
+  }
+
+  const rawFindings = Array.isArray(llmAudit.findings) ? llmAudit.findings : [];
+  const confirmedFindings = rawFindings
+    .filter(
+      (item) =>
+        item &&
+        typeof item === 'object' &&
+        String(item.verdict ?? '')
+          .trim()
+          .toLowerCase() === 'confirmed'
+    )
+    .sort((a, b) => {
+      const rankA = SEVERITY_RANK[normalizeSeverityKey(a.severity)] ?? 0;
+      const rankB = SEVERITY_RANK[normalizeSeverityKey(b.severity)] ?? 0;
+      if (rankA !== rankB) return rankB - rankA;
+      const pathA = String(a.file_path ?? a.path ?? 'repository');
+      const pathB = String(b.file_path ?? b.path ?? 'repository');
+      if (pathA !== pathB) return pathA.localeCompare(pathB);
+      const lineA = positiveLineNumber(a.line);
+      const lineB = positiveLineNumber(b.line);
+      if (lineA !== lineB) return lineA - lineB;
+      return String(a.title ?? '').localeCompare(String(b.title ?? ''));
+    });
+
+  const confirmedCount =
+    typeof llmAudit.confirmed_count === 'number' && Number.isFinite(llmAudit.confirmed_count)
+      ? Math.max(Math.floor(llmAudit.confirmed_count), confirmedFindings.length)
+      : confirmedFindings.length;
+  const primitiveCount =
+    typeof llmAudit.primitive_count === 'number' && Number.isFinite(llmAudit.primitive_count)
+      ? Math.max(0, Math.floor(llmAudit.primitive_count))
+      : rawFindings.filter(
+          (item) =>
+            String(item?.verdict ?? '')
+              .trim()
+              .toLowerCase() === 'primitive'
+        ).length;
+  const refutedCount =
+    typeof llmAudit.refuted_count === 'number' && Number.isFinite(llmAudit.refuted_count)
+      ? Math.max(0, Math.floor(llmAudit.refuted_count))
+      : rawFindings.filter((item) => {
+          const v = String(item?.verdict ?? '')
+            .trim()
+            .toLowerCase();
+          return v === 'refuted' || v === 'not_security';
+        }).length;
+  const unclearCount =
+    typeof llmAudit.unclear_count === 'number' && Number.isFinite(llmAudit.unclear_count)
+      ? Math.max(0, Math.floor(llmAudit.unclear_count))
+      : rawFindings.filter(
+          (item) =>
+            String(item?.verdict ?? '')
+              .trim()
+              .toLowerCase() === 'unclear'
+        ).length;
+
+  lines.push(
+    `- **Candidates reviewed:** ${confirmedCount} confirmed, ${primitiveCount} primitive, ${refutedCount} refuted, ${unclearCount} unclear`
+  );
+
+  if (typeof llmAudit.warning === 'string' && llmAudit.warning.trim()) {
+    lines.push('', '> [!WARNING]', `> ${sanitizePrMarkdownText(llmAudit.warning, 240)}`);
+  }
+
+  if (confirmedFindings.length > 0) {
+    lines.push(
+      '',
+      '| Severity | Category | Location | Title |',
+      '| -------- | -------- | -------- | ----- |'
+    );
+    for (const item of confirmedFindings) {
+      const safeSev = sanitizePrMarkdownCodeSpan(
+        normalizeSeverityKey(item.severity).toUpperCase(),
+        16
+      );
+      const safeCategory = sanitizePrMarkdownCodeSpan(item.category || 'security', 64);
+      const rawPath = String(item.file_path ?? item.path ?? 'repository');
+      const hasLine =
+        typeof item.line === 'number' && Number.isInteger(item.line) && item.line >= 1;
+      const loc = hasLine ? `${rawPath}:${item.line}` : rawPath;
+      const safeLoc = sanitizePrMarkdownCodeSpan(loc, 120);
+      const safeTitle = sanitizePrMarkdownText(item.title || 'Confirmed finding', 180);
+      lines.push(`| **${safeSev}** | \`${safeCategory}\` | \`${safeLoc}\` | ${safeTitle || '-'} |`);
+    }
+  } else if (rawStatus === 'done' || rawStatus === 'cached' || rawStatus === 'budget_capped') {
+    lines.push('', '_No confirmed deep-audit findings in this diff._');
+  }
+
+  return lines;
+}
+
+function formatAcceptedExceptionsSection(acceptedExceptions) {
+  if (!Array.isArray(acceptedExceptions) || acceptedExceptions.length === 0) return [];
+  const valid = acceptedExceptions.filter((item) => item && typeof item === 'object');
+  if (valid.length === 0) return [];
+
+  const lines = [
+    '',
+    '### Honored Formal Risk Exceptions',
+    '',
+    '<details>',
+    `<summary>Show ${valid.length} finding(s) exempted by active Panoptes Risk Exceptions</summary>`,
+    '',
+    '| Rule | Location | Expires | Reason |',
+    '| ---- | -------- | ------- | ------ |',
+  ];
+  for (const ex of valid) {
+    const safeRule = sanitizePrMarkdownCodeSpan(ex.rule_id || ex.ruleId || 'rule', 96);
+    const safePath = sanitizePrMarkdownCodeSpan(ex.path || 'repository', 120);
+    const safeExpires = sanitizePrMarkdownCodeSpan(ex.expires_at || 'unknown', 40);
+    const safeReason = sanitizePrMarkdownText(ex.reason || 'Approved risk exception', 160);
+    lines.push(`| \`${safeRule}\` | \`${safePath}\` | \`${safeExpires}\` | ${safeReason || '-'} |`);
+  }
+  lines.push('', '</details>');
+  return lines;
+}
+
 /**
  * Formats a crisp, deterministic, zero-secret-leaking PR Markdown report starting with
  * the stable sticky marker `<!-- panoptes-pr-gate -->`.
@@ -635,6 +814,11 @@ export function formatPrMarkdownReport(report, options = {}) {
       ? Math.floor(options.maxCollapsibleFindings)
       : PR_GATE_MAX_COLLAPSIBLE_FINDINGS;
 
+  const llmAudit = report?.llmAudit ?? options?.llmAudit ?? null;
+  const acceptedExceptions = report?.acceptedExceptions ?? options?.acceptedExceptions ?? [];
+  const llmAuditVerdict =
+    typeof llmAudit?.verdict === 'string' ? llmAudit.verdict.trim().toLowerCase() : '';
+
   const engineStatuses = Array.isArray(report?.engineStatuses) ? report.engineStatuses : [];
   const failedEngines = engineStatuses
     .filter((row) => row && row.status === 'failed')
@@ -649,7 +833,7 @@ export function formatPrMarkdownReport(report, options = {}) {
   const partialEngine =
     typeof report?.partialEngine === 'boolean' ? report.partialEngine : partialEngineCount > 0;
   const partialEngineBlocked = Boolean(report?.partialEngineBlocked);
-  const passed = Boolean(report?.passed);
+  const passed = Boolean(report?.passed) && llmAuditVerdict !== 'fail';
   const failOn = sanitizePrMarkdownCodeSpan(report?.failOn ?? 'none', 32);
   const failOnPartialEngine = Boolean(report?.failOnPartialEngine);
 
@@ -831,6 +1015,16 @@ export function formatPrMarkdownReport(report, options = {}) {
 
   if (typeof options.attackDeltaMarkdown === 'string' && options.attackDeltaMarkdown.trim()) {
     lines.push(options.attackDeltaMarkdown.replace(/^\n+/, '\n'));
+  }
+
+  const llmAuditLines = formatLlmAuditSection(llmAudit);
+  if (llmAuditLines.length > 0) {
+    lines.push(...llmAuditLines);
+  }
+
+  const acceptedExceptionLines = formatAcceptedExceptionsSection(acceptedExceptions);
+  if (acceptedExceptionLines.length > 0) {
+    lines.push(...acceptedExceptionLines);
   }
 
   if (findings.length > 0 && includeFixHints) {

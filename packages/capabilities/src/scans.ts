@@ -247,6 +247,14 @@ export function auditDiffReviewJob(payload: {
   base_branch: string;
   pr_number?: number;
   budget_micros: number;
+  diff_hash?: string;
+  deterministic_summary?: readonly {
+    engine: string;
+    rule_id: string;
+    severity: string;
+    path: string;
+    line?: number;
+  }[];
 }) {
   return {
     kind: AUDIT_DIFF_REVIEW,

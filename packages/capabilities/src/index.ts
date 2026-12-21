@@ -31,6 +31,7 @@ import { graphCapabilities } from './graph.js';
 import { imagesCapabilities } from './images.js';
 import { intelCapabilities } from './intel.js';
 import { postureCapabilities } from './posture.js';
+import { chokepointsCapabilities } from './chokepoints.js';
 import { pullsCapabilities } from './pulls.js';
 import { reposCapabilities } from './repos.js';
 import { reposRetirementCapabilities } from './repos-retirement.js';
@@ -51,10 +52,14 @@ import { scannersV2Capabilities } from './scanners-v2.js';
 import { alertSinksCapabilities } from './alert-sinks.js';
 import { oidcConfigCapabilities } from './oidc-config.js';
 import { modelsMultiCapabilities } from './models-multi.js';
+import { modelScorecardCapabilities } from './model-scorecard.js';
 import { complianceV2Capabilities } from './compliance-v2.js';
 import { ctemThreatCapabilities } from './ctem-threat.js';
 import { ptaasCapabilities } from './ptaas.js';
 import { vexCapabilities } from './vex-import.js';
+import { triageMemoryCapabilities } from './triage-memory.js';
+import { ciGateCapabilities } from './ci-gate.js';
+import { architectureCapabilities } from './arch-diff.js';
 import * as accounts from './accounts.js';
 import * as audit from './audit.js';
 import * as cases from './cases.js';
@@ -124,6 +129,7 @@ export * from './images.js';
 export * from './intel.js';
 export * from './inventory.js';
 export * from './posture.js';
+export * from './chokepoints.js';
 export * from './pulls.js';
 export * from './sbom.js';
 export * from './repos.js';
@@ -145,6 +151,7 @@ export * from './scanners-v2.js';
 export * from './alert-sinks.js';
 export * from './oidc-config.js';
 export * from './models-multi.js';
+export * from './model-scorecard.js';
 export * from './clock-policy.js';
 export * from './installation.js';
 export * from './compliance-v2.js';
@@ -152,6 +159,9 @@ export * from './ctem-threat.js';
 export * from './risk-score.js';
 export * from './ptaas.js';
 export * from './vex-import.js';
+export * from './triage-memory.js';
+export * from './ci-gate.js';
+export * from './arch-diff.js';
 export { INVOKE_TIMEOUT_MS, UNKNOWN_CAPABILITY, isAbandonedCall } from './invoke.js';
 export const registry: readonly Capability<unknown, unknown>[] = Object.freeze([
   health.healthGet,
@@ -212,6 +222,7 @@ export const registry: readonly Capability<unknown, unknown>[] = Object.freeze([
   ...reposRetirementCapabilities,
   ...scansCapabilities,
   ...postureCapabilities,
+  ...chokepointsCapabilities,
   ...intelCapabilities,
   ...supplyCapabilities,
   ...imagesCapabilities,
@@ -231,10 +242,14 @@ export const registry: readonly Capability<unknown, unknown>[] = Object.freeze([
   ...alertSinksCapabilities,
   ...oidcConfigCapabilities,
   ...modelsMultiCapabilities,
+  ...modelScorecardCapabilities,
   ...complianceV2Capabilities,
   ...ctemThreatCapabilities,
   ...ptaasCapabilities,
   ...vexCapabilities,
+  ...triageMemoryCapabilities,
+  ...ciGateCapabilities,
+  ...architectureCapabilities,
   inventorySearch,
   sbomExport,
   ...searchCapabilities,

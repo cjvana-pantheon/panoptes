@@ -19,6 +19,7 @@ import {
   DEFAULT_UNIT_MAX_BYTES,
   DEFAULT_UNIT_MAX_FILES,
   MODEL_CAP_MAX_MICROS,
+  SEVERITIES,
   type DeepAuditRunState,
   type DeepAuditVerdict,
   type ModelProfileSettings,
@@ -54,6 +55,7 @@ import {
   parseVerifyOutput,
 } from './schemas.js';
 import {
+  type DeterministicFindingSummary,
   type LoadedAuditSkill,
   MAX_VERIFY_CANDIDATES_BYTES,
   MAX_VERIFY_EXCERPTS_BYTES,
@@ -96,6 +98,14 @@ const unitPayloadSchema = z.object({
   exclude: z.array(z.string().min(1).max(300)).max(50).optional(),
 });
 
+const deterministicSummaryItemSchema = z.object({
+  engine: z.string().min(1).max(40),
+  rule_id: z.string().min(1).max(120),
+  severity: z.enum(SEVERITIES),
+  path: z.string().min(1).max(400),
+  line: z.int().min(1).optional(),
+});
+
 const diffPayloadSchema = z.object({
   run_id: z.guid().optional(),
   repo: repoNameSchema,
@@ -103,6 +113,11 @@ const diffPayloadSchema = z.object({
   base_branch: branchSchema,
   pr_number: z.int().min(1).max(2_147_483_647).optional(),
   budget_micros: z.int().min(0).max(MODEL_CAP_MAX_MICROS).default(DEEP_AUDIT_DEFAULT_BUDGET_MICROS),
+  diff_hash: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
+  deterministic_summary: z.array(deterministicSummaryItemSchema).max(40).optional(),
 });
 
 interface PendingCandidate {
@@ -227,6 +242,9 @@ function verifyReserveMicrosFor(options: {
   contents: ReadonlyMap<string, string>;
   upcomingCodeBytes: number;
 }): number {
+  if (options.provider.name === 'ollama' || options.provider.name === 'llamacpp') {
+    return 0;
+  }
   let reserve = 0;
   for (let offset = 0; offset < options.candidates.length; offset += VERIFY_BATCH_SIZE) {
     const batch = options.candidates.slice(offset, offset + VERIFY_BATCH_SIZE);
@@ -311,13 +329,17 @@ async function ensureRunRow(
     budgetMicros: number;
     skillCommit: string;
     skillVersion: string;
+    diffHash?: string;
     now: Date;
   }
 ): Promise<string> {
   if (input.runId !== undefined) {
     const existing = await db<{ id: string }[]>`
       update deep_audit_runs
-      set state = 'running', skill_commit = ${input.skillCommit}, skill_version = ${input.skillVersion}
+      set state = 'running',
+          skill_commit = ${input.skillCommit},
+          skill_version = ${input.skillVersion},
+          diff_hash = coalesce(diff_hash, ${input.diffHash ?? null})
       where id = ${input.runId}
       returning id`;
     if (existing[0] !== undefined) return existing[0].id;
@@ -325,12 +347,12 @@ async function ensureRunRow(
   const [created] = await db<{ id: string }[]>`
     insert into deep_audit_runs (
       repo, branch, mode, pr_number, budget_micros, state, model_profile,
-      skill_commit, skill_version, created_at
+      skill_commit, skill_version, diff_hash, created_at
     )
     values (
       ${input.repo}, ${input.branch}, ${input.mode}, ${input.prNumber ?? null},
       ${input.budgetMicros}, 'running', 'audit_review',
-      ${input.skillCommit}, ${input.skillVersion}, ${input.now}
+      ${input.skillCommit}, ${input.skillVersion}, ${input.diffHash ?? null}, ${input.now}
     )
     returning id`;
   if (!created) throw new Error('Could not create deep_audit_runs record');
@@ -1165,6 +1187,7 @@ export function auditDiffReview(config: DeepAuditConfig): JobHandler {
         budgetMicros: payload.budget_micros,
         skillCommit: skill.commit,
         skillVersion: skill.skillVersion,
+        ...(payload.diff_hash === undefined ? {} : { diffHash: payload.diff_hash }),
         now: now(),
       });
 
@@ -1292,6 +1315,28 @@ export function auditDiffReview(config: DeepAuditConfig): JobHandler {
         )
         on conflict (run_id, unit_id) do nothing`;
 
+      let deterministicSummary: readonly DeterministicFindingSummary[] =
+        payload.deterministic_summary ?? [];
+      if (deterministicSummary.length === 0) {
+        const [ctxRow] = await ctx.db<{ ci_context: unknown }[]>`
+          select ci_context from deep_audit_runs where id = ${runId}`;
+        if (
+          ctxRow &&
+          typeof ctxRow.ci_context === 'object' &&
+          ctxRow.ci_context !== null &&
+          !Array.isArray(ctxRow.ci_context)
+        ) {
+          const parsedContext = z
+            .object({
+              deterministic_summary: z.array(deterministicSummaryItemSchema).max(40).optional(),
+            })
+            .safeParse(ctxRow.ci_context);
+          if (parsedContext.success && parsedContext.data.deterministic_summary) {
+            deterministicSummary = parsedContext.data.deterministic_summary;
+          }
+        }
+      }
+
       const prompt = renderDiffReviewPrompt(skill, {
         repo: payload.repo,
         branch: payload.branch,
@@ -1307,6 +1352,7 @@ export function auditDiffReview(config: DeepAuditConfig): JobHandler {
         ...(diff.totalReviewableFiles === undefined
           ? {}
           : { totalReviewableFiles: diff.totalReviewableFiles }),
+        ...(deterministicSummary.length === 0 ? {} : { deterministicSummary }),
       });
 
       const diffRequest = {

@@ -54,6 +54,15 @@ export const MAX_VERIFY_EXCERPTS_BYTES = 46_000;
 export const MAX_SYSTEM_PROMPT_BYTES = 34_000;
 export const MAX_INLINE_FILE_BYTES = 48_000;
 export const MAX_DIFF_BYTES = 60_000;
+export const MAX_DETERMINISTIC_CONTEXT_BYTES = 4_096;
+
+export interface DeterministicFindingSummary {
+  readonly engine: string;
+  readonly rule_id: string;
+  readonly severity: string;
+  readonly path: string;
+  readonly line?: number | undefined;
+}
 
 const manifestSchema = z.object({
   repository: z.literal('https://github.com/cloudflare/security-audit-skill'),
@@ -585,6 +594,7 @@ export function renderDiffReviewPrompt(
     riskReasons: readonly string[];
     truncated?: boolean;
     totalReviewableFiles?: number;
+    deterministicSummary?: readonly DeterministicFindingSummary[];
   }
 ): RenderedPrompt {
   const markers = makeNonceMarkers('CHANGE DATA');
@@ -617,6 +627,31 @@ export function renderDiffReviewPrompt(
           `- Note: diff truncated to highest-risk reviewable files (${input.changedFiles.length} of ${input.totalReviewableFiles ?? input.changedFiles.length} reviewable files included).`,
         ]
       : [];
+  const deterministicLines: string[] = [];
+  if (input.deterministicSummary && input.deterministicSummary.length > 0) {
+    const items = input.deterministicSummary.slice(0, 40).map((item) => {
+      const safeEngine = sanitizeSingleLine(redactSourceForAudit(item.engine).text);
+      const safeRule = sanitizeSingleLine(redactSourceForAudit(item.rule_id).text);
+      const safeSeverity = sanitizeSingleLine(
+        redactSourceForAudit(item.severity).text
+      ).toUpperCase();
+      const safePath = sanitizeSingleLine(redactSourceForAudit(item.path).text);
+      const loc = item.line !== undefined ? `${safePath}:${item.line}` : safePath;
+      return `- [${safeSeverity}] ${safeEngine} (${safeRule}) at ${loc}`;
+    });
+    const block = truncateUtf8(
+      [
+        '## Already flagged by deterministic static engines',
+        '',
+        'Already flagged by free static engines - focus your cloudflare/security-audit-skill review on business logic, auth/IDOR, tenant isolation, race conditions, and subtle flaws not covered above:',
+        '',
+        ...items,
+      ].join('\n'),
+      MAX_DETERMINISTIC_CONTEXT_BYTES,
+      '\n[deterministic summary truncated for budget]'
+    );
+    deterministicLines.push('', block);
+  }
   const dataLines = [
     markers.start,
     '',
@@ -632,6 +667,7 @@ export function renderDiffReviewPrompt(
       : [
           `- Matched framework configs: ${defaults.matchedConfigs.map((m) => `${m.framework}: ${m.files.join(', ')}`).join('; ')}`,
         ]),
+    ...deterministicLines,
     '',
     '## Unified diff',
     '',

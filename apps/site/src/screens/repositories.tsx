@@ -6,6 +6,7 @@ import {
   ArrowClockwise,
   DownloadSimple,
   Eye,
+  GitPullRequest,
   Pause,
   Play,
   Plus,
@@ -998,16 +999,14 @@ export function RepositoriesScreen(): ReactNode {
                 <th scope="col" className={TH}>
                   Updated
                 </th>
-                {isAdmin ? (
-                  <th scope="col" className={TH}>
-                    Actions
-                  </th>
-                ) : null}
+                <th scope="col" className={TH}>
+                  Actions
+                </th>
               </tr>
             </thead>
             <tbody className="ph-no-capture">
               <TableState
-                columns={isAdmin ? 5 : 4}
+                columns={5}
                 loading={repos.loading && repos.data === null}
                 error={
                   repos.error ? (
@@ -1111,43 +1110,55 @@ export function RepositoriesScreen(): ReactNode {
                     <DataCell label="Updated" className={TD + ' whitespace-nowrap text-xs'}>
                       {formatTime(repo.updated_at)}
                     </DataCell>
-                    {isAdmin ? (
-                      <DataCell label="Actions" className={TD}>
-                        <div className="flex flex-wrap gap-1.5">
-                          <Button
-                            busy={action.busy}
-                            onClick={() => togglePause(repo.name, repo.enabled)}
-                          >
-                            {repo.enabled ? (
-                              <>
-                                <Pause size={14} aria-hidden="true" />
-                                Pause
-                              </>
-                            ) : (
-                              <>
-                                <Play size={14} aria-hidden="true" />
-                                Resume
-                              </>
-                            )}
-                          </Button>
-                          <Button
-                            onClick={() => setRetireDialog({ open: true, repo: repo.name })}
-                            aria-label={'Retire findings for ' + repo.name}
-                          >
-                            <Archive size={14} aria-hidden="true" />
-                            Retire findings
-                          </Button>
-                          <Button
-                            variant="danger"
-                            onClick={() => openRemoveDialog(repo.name)}
-                            aria-label={'Remove ' + repo.name}
-                          >
-                            <Trash size={14} aria-hidden="true" />
-                            Remove
-                          </Button>
-                        </div>
-                      </DataCell>
-                    ) : null}
+                    <DataCell label="Actions" className={TD}>
+                      <div className="flex flex-wrap gap-1.5">
+                        <Link
+                          to="/deep-audit"
+                          state={{ view: 'ci-policies', repo: repo.name }}
+                          title={'Configure CI gate for ' + repo.name}
+                          className="press inline-flex min-h-8 items-center justify-center gap-1.5 whitespace-nowrap rounded-[var(--radius-control)] border border-line-strong bg-surface px-3 py-1 text-sm font-medium text-ink transition-colors hover:bg-sunken max-sm:min-h-11"
+                        >
+                          <GitPullRequest size={14} aria-hidden="true" />
+                          CI gate
+                          <span className="sr-only"> for {repo.name}</span>
+                        </Link>
+                        {isAdmin ? (
+                          <>
+                            <Button
+                              busy={action.busy}
+                              onClick={() => togglePause(repo.name, repo.enabled)}
+                            >
+                              {repo.enabled ? (
+                                <>
+                                  <Pause size={14} aria-hidden="true" />
+                                  Pause
+                                </>
+                              ) : (
+                                <>
+                                  <Play size={14} aria-hidden="true" />
+                                  Resume
+                                </>
+                              )}
+                            </Button>
+                            <Button
+                              onClick={() => setRetireDialog({ open: true, repo: repo.name })}
+                              aria-label={'Retire findings for ' + repo.name}
+                            >
+                              <Archive size={14} aria-hidden="true" />
+                              Retire findings
+                            </Button>
+                            <Button
+                              variant="danger"
+                              onClick={() => openRemoveDialog(repo.name)}
+                              aria-label={'Remove ' + repo.name}
+                            >
+                              <Trash size={14} aria-hidden="true" />
+                              Remove
+                            </Button>
+                          </>
+                        ) : null}
+                      </div>
+                    </DataCell>
                   </tr>
                 );
               })}

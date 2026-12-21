@@ -8,8 +8,10 @@ import {
   buildRepoImportIndex,
   extractGoImports,
   extractJsTsImports,
+  extractPnpmPackageName,
   extractPythonImports,
   extractRustImports,
+  extractVulnerableSymbols,
   normalizeNpmSpecifier,
   normalizePypiImportName,
   resolveReachabilityEcosystem,
@@ -589,6 +591,377 @@ writeFileSync(outPath, JSON.stringify({
       expect(byRule.get('trivy_config:AVD-DS-0002')?.evidence.reachability).toBeUndefined();
     } finally {
       await rm(base, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('function-level symbol reachability and transitive lockfile chains', () => {
+  it('extracts vulnerable symbols from advisory patterns while rejecting generic stopwords and prose', () => {
+    expect(extractVulnerableSymbols('Command injection in lodash.template()', 'lodash')).toEqual([
+      'template',
+    ]);
+    expect(extractVulnerableSymbols('Arbitrary code execution via _.template()', 'lodash')).toEqual(
+      ['template']
+    );
+    expect(
+      extractVulnerableSymbols(
+        'Signature bypass in `verify()` allows forged tokens',
+        'jsonwebtoken'
+      )
+    ).toEqual(['verify']);
+    expect(extractVulnerableSymbols('Arbitrary file overwrite via tar.extract', 'tar')).toEqual([
+      'extract',
+    ]);
+    expect(extractVulnerableSymbols('Unsafe deserialization in yaml.load', 'PyYAML')).toEqual([
+      'load',
+    ]);
+    expect(extractVulnerableSymbols('Prototype pollution in qs.parse', 'qs')).toEqual(['parse']);
+    expect(extractVulnerableSymbols('ReDoS in marked.parse', 'marked')).toEqual(['parse']);
+    expect(
+      extractVulnerableSymbols('Prototype pollution in zipObjectDeep in lodash', 'lodash')
+    ).toEqual(['zipObjectDeep']);
+    expect(
+      extractVulnerableSymbols('Memory corruption in ParseFrame in acme-codec', 'acme-codec')
+    ).toEqual(['ParseFrame']);
+    expect(
+      extractVulnerableSymbols('Denial of service via unsafe_load in PyYAML', 'PyYAML')
+    ).toEqual(['unsafe_load']);
+    expect(
+      extractVulnerableSymbols('Panic in serde_json::from_str on deep recursion', 'serde-json')
+    ).toEqual(['from_str']);
+
+    // Generic stopwords and plain English advisory summaries produce zero bogus matches.
+    expect(
+      extractVulnerableSymbols(
+        'Bug in get() set() run() new() init() type() data() error() for lodash',
+        'lodash'
+      )
+    ).toEqual([]);
+    expect(extractVulnerableSymbols('Prototype pollution in lodash', 'lodash')).toEqual([]);
+    expect(extractVulnerableSymbols('Arbitrary Code Execution in marked', 'marked')).toEqual([]);
+  });
+
+  it('distinguishes symbol_invoked_in_prod vs package_imported_symbol_unused vs symbol_unknown across languages', async () => {
+    const base = await mkdtemp(path.join(tmpdir(), 'panoptes-reach-sym-'));
+    try {
+      await writeFixtureFiles(base, {
+        'package.json': JSON.stringify({
+          name: 'northwind-symbols',
+          dependencies: {
+            lodash: '4.17.20',
+            jsonwebtoken: '9.0.0',
+            tar: '6.1.0',
+            qs: '6.10.0',
+          },
+        }),
+        'src/render.ts': [
+          "import _ from 'lodash';",
+          'export const safe = _.merge({}, { a: 1 });',
+        ].join('\n'),
+        'src/auth.ts': [
+          "import { verify } from 'jsonwebtoken';",
+          'export const check = (t: string, k: string) => verify(t, k);',
+        ].join('\n'),
+        'src/archive.ts': [
+          "const tar = require('tar');",
+          'export const unpack = (f: string) => tar.extract({ file: f });',
+        ].join('\n'),
+        'src/query.ts': [
+          "import * as qs from 'qs';",
+          'export const out = qs.stringify({ ok: 1 });',
+        ].join('\n'),
+        // Test file invoking _.template() must NOT mark prod symbol_invoked_in_prod!
+        'src/render.test.ts': [
+          "import _ from 'lodash';",
+          "export const t = _.template('<%= x %>');",
+        ].join('\n'),
+
+        'pyproject.toml': '[project]\nname = "northwind-py"\ndependencies = ["PyYAML>=6.0"]\n',
+        'service/loader.py': [
+          'from yaml import safe_load',
+          'import yaml as y',
+          'def read_cfg(raw):',
+          '    return y.load(raw)',
+        ].join('\n'),
+
+        'Cargo.toml':
+          '[package]\nname = "northwind-rs"\nversion = "0.1.0"\n[dependencies]\nserde-json = "1.0"\n',
+        'src/lib.rs': [
+          'use serde_json::from_str;',
+          'pub fn decode(s: &str) { let _ = from_str::<String>(s); }',
+        ].join('\n'),
+      });
+
+      const index = await buildRepoImportIndex(base);
+
+      // lodash imported in prod (only _.merge), vulnerable symbol template() NOT matched in prod.
+      const lodashUnused = analyzePackageReachability(index, {
+        packageName: 'lodash',
+        ecosystem: 'npm',
+        advisoryText: 'Command injection in lodash.template()',
+      });
+      expect(findingReachabilitySchema.parse(lodashUnused)).toEqual(lodashUnused);
+      expect(lodashUnused.status).toBe('direct_prod_imported');
+      expect(lodashUnused.symbol_reachability).toBe('package_imported_symbol_unused');
+      expect(lodashUnused.vulnerable_symbols).toEqual(['template']);
+      expect(lodashUnused.invoked_symbols).toEqual([]);
+      expect(lodashUnused.rationale).toContain('Package lodash imported in prod');
+      expect(lodashUnused.rationale).toContain('template()');
+      expect(lodashUnused.rationale).toContain('verify dynamic usage before dismissing');
+
+      // jsonwebtoken `import { verify }` matched statically -> symbol_invoked_in_prod.
+      const jwtInvoked = analyzePackageReachability(index, {
+        packageName: 'jsonwebtoken',
+        ecosystem: 'npm',
+        advisoryText: 'Auth bypass in `verify()` allows forged JWTs',
+      });
+      expect(jwtInvoked.symbol_reachability).toBe('symbol_invoked_in_prod');
+      expect(jwtInvoked.vulnerable_symbols).toEqual(['verify']);
+      expect(jwtInvoked.invoked_symbols).toEqual(['verify']);
+
+      // tar CJS `tar.extract(...)` matched statically -> symbol_invoked_in_prod.
+      const tarInvoked = analyzePackageReachability(index, {
+        packageName: 'tar',
+        ecosystem: 'npm',
+        advisoryText: 'Arbitrary file write via tar.extract',
+      });
+      expect(tarInvoked.symbol_reachability).toBe('symbol_invoked_in_prod');
+      expect(tarInvoked.invoked_symbols).toEqual(['extract']);
+
+      // qs imports stringify only, advisory mentions qs.parse -> package_imported_symbol_unused.
+      const qsUnused = analyzePackageReachability(index, {
+        packageName: 'qs',
+        ecosystem: 'npm',
+        advisoryText: 'Prototype pollution in qs.parse',
+      });
+      expect(qsUnused.symbol_reachability).toBe('package_imported_symbol_unused');
+      expect(qsUnused.vulnerable_symbols).toEqual(['parse']);
+      expect(qsUnused.invoked_symbols).toEqual([]);
+
+      // Advisory with no extractable symbol -> symbol_unknown.
+      const genericAdvisory = analyzePackageReachability(index, {
+        packageName: 'lodash',
+        ecosystem: 'npm',
+        advisoryText: 'Prototype pollution in lodash',
+      });
+      expect(genericAdvisory.symbol_reachability).toBe('symbol_unknown');
+      expect(genericAdvisory.vulnerable_symbols).toBeUndefined();
+
+      // Python `y.load(raw)` matched for PyYAML `yaml.load` -> symbol_invoked_in_prod.
+      const pyyamlInvoked = analyzePackageReachability(index, {
+        packageName: 'PyYAML',
+        ecosystem: 'PyPI',
+        advisoryText: 'Arbitrary code execution in yaml.load',
+      });
+      expect(pyyamlInvoked.symbol_reachability).toBe('symbol_invoked_in_prod');
+      expect(pyyamlInvoked.invoked_symbols).toEqual(['load']);
+
+      // Rust `use serde_json::from_str` matched -> symbol_invoked_in_prod.
+      const rustInvoked = analyzePackageReachability(index, {
+        packageName: 'serde-json',
+        ecosystem: 'crates.io',
+        advisoryText: 'Recursion overflow in serde_json::from_str',
+      });
+      expect(rustInvoked.symbol_reachability).toBe('symbol_invoked_in_prod');
+      expect(rustInvoked.invoked_symbols).toEqual(['from_str']);
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  });
+
+  it('traces shortest transitive lockfile chains across pnpm-lock.yaml (v6 & v9), package-lock.json (v2/v3), and Cargo.lock with via_direct_prod_import', async () => {
+    expect(extractPnpmPackageName('multer@1.4.5')).toBe('multer');
+    expect(extractPnpmPackageName('/@scope/pkg@2.0.0(react@18.2.0)')).toBe('@scope/pkg');
+
+    // 1. pnpm-lock.yaml v9 (`importers` + `snapshots`)
+    const pnpmV9Dir = await mkdtemp(path.join(tmpdir(), 'panoptes-reach-pnpm9-'));
+    try {
+      await writeFixtureFiles(pnpmV9Dir, {
+        'package.json': JSON.stringify({
+          name: 'northwind-upload',
+          dependencies: { multer: '1.4.5', 'unused-web': '1.0.0' },
+        }),
+        'pnpm-lock.yaml': [
+          "lockfileVersion: '9.0'",
+          'importers:',
+          '  .:',
+          '    dependencies:',
+          '      multer:',
+          '        specifier: ^1.4.5',
+          '        version: 1.4.5',
+          '      unused-web:',
+          '        specifier: ^1.0.0',
+          '        version: 1.0.0',
+          'snapshots:',
+          '  multer@1.4.5:',
+          '    dependencies:',
+          '      busboy: 1.6.0',
+          '  busboy@1.6.0:',
+          '    dependencies:',
+          '      dicer: 0.3.1',
+          '  dicer@0.3.1: {}',
+          '  unused-web@1.0.0:',
+          '    dependencies:',
+          '      cold-leaf: 2.0.0',
+          '  cold-leaf@2.0.0: {}',
+        ].join('\n'),
+        'src/upload.ts': [
+          '// upload middleware',
+          "import multer from 'multer';",
+          'export const handler = multer();',
+        ].join('\n'),
+      });
+
+      const idx = await buildRepoImportIndex(pnpmV9Dir);
+      expect(idx.lockfilesParsed).toBe(1);
+
+      const dicer = analyzePackageReachability(idx, { packageName: 'dicer', ecosystem: 'npm' });
+      expect(findingReachabilitySchema.parse(dicer)).toEqual(dicer);
+      expect(dicer.status).toBe('transitive_or_unknown');
+      expect(dicer.transitive_chain).toEqual(['multer', 'busboy', 'dicer']);
+      expect(dicer.via_direct_prod_import).toBe(true);
+      expect(dicer.rationale).toBe(
+        'Transitive via prod-imported direct dependency: multer -> busboy -> dicer (imported at src/upload.ts:2).'
+      );
+
+      // Transitive under an unimported direct dep -> via_direct_prod_import = false.
+      const coldLeaf = analyzePackageReachability(idx, {
+        packageName: 'cold-leaf',
+        ecosystem: 'npm',
+      });
+      expect(coldLeaf.transitive_chain).toEqual(['unused-web', 'cold-leaf']);
+      expect(coldLeaf.via_direct_prod_import).toBe(false);
+    } finally {
+      await rm(pnpmV9Dir, { recursive: true, force: true });
+    }
+
+    // 2. pnpm-lock.yaml v6 (`packages` with leading slash)
+    const pnpmV6Dir = await mkdtemp(path.join(tmpdir(), 'panoptes-reach-pnpm6-'));
+    try {
+      await writeFixtureFiles(pnpmV6Dir, {
+        'package.json': JSON.stringify({ dependencies: { '@northwind/gateway': '1.0.0' } }),
+        'pnpm-lock.yaml': [
+          "lockfileVersion: '6.0'",
+          'dependencies:',
+          '  "@northwind/gateway":',
+          '    specifier: 1.0.0',
+          '    version: 1.0.0',
+          'packages:',
+          '  /@northwind/gateway@1.0.0:',
+          '    dependencies:',
+          '      proxy-core: 2.1.0',
+          '  /proxy-core@2.1.0:',
+          '    dependencies:',
+          '      vuln-leaf: 0.4.2',
+          '  /vuln-leaf@0.4.2: {}',
+        ].join('\n'),
+        'src/gateway.ts': "import { start } from '@northwind/gateway';\nstart();\n",
+      });
+      const idx = await buildRepoImportIndex(pnpmV6Dir);
+      const leaf = analyzePackageReachability(idx, { packageName: 'vuln-leaf', ecosystem: 'npm' });
+      expect(leaf.transitive_chain).toEqual(['@northwind/gateway', 'proxy-core', 'vuln-leaf']);
+      expect(leaf.via_direct_prod_import).toBe(true);
+    } finally {
+      await rm(pnpmV6Dir, { recursive: true, force: true });
+    }
+
+    // 3. package-lock.json (v3) + max depth 6 enforcement
+    const npmLockDir = await mkdtemp(path.join(tmpdir(), 'panoptes-reach-npmlock-'));
+    try {
+      await writeFixtureFiles(npmLockDir, {
+        'package.json': JSON.stringify({
+          name: 'northwind-lock',
+          dependencies: { multer: '1.4.5', d0: '1.0.0' },
+        }),
+        'package-lock.json': JSON.stringify({
+          name: 'northwind-lock',
+          lockfileVersion: 3,
+          packages: {
+            '': { dependencies: { multer: '^1.4.5', d0: '^1.0.0' } },
+            'node_modules/multer': { version: '1.4.5', dependencies: { busboy: '^1.6.0' } },
+            'node_modules/busboy': { version: '1.6.0', dependencies: { dicer: '0.3.1' } },
+            'node_modules/dicer': { version: '0.3.1' },
+            // 7-hop chain (exceeds max depth 6) must NOT return a chain.
+            'node_modules/d0': { dependencies: { d1: '1.0.0' } },
+            'node_modules/d1': { dependencies: { d2: '1.0.0' } },
+            'node_modules/d2': { dependencies: { d3: '1.0.0' } },
+            'node_modules/d3': { dependencies: { d4: '1.0.0' } },
+            'node_modules/d4': { dependencies: { d5: '1.0.0' } },
+            'node_modules/d5': { dependencies: { d6: '1.0.0' } },
+            'node_modules/d6': { dependencies: { d7: '1.0.0' } },
+            'node_modules/d7': { version: '1.0.0' },
+          },
+        }),
+        'src/files.ts': "import multer from 'multer';\nimport 'd0';\nexport const m = multer;\n",
+      });
+      const idx = await buildRepoImportIndex(npmLockDir);
+      const dicer = analyzePackageReachability(idx, { packageName: 'dicer', ecosystem: 'npm' });
+      expect(dicer.transitive_chain).toEqual(['multer', 'busboy', 'dicer']);
+      expect(dicer.via_direct_prod_import).toBe(true);
+
+      const d6 = analyzePackageReachability(idx, { packageName: 'd6', ecosystem: 'npm' });
+      expect(d6.transitive_chain).toEqual(['d0', 'd1', 'd2', 'd3', 'd4', 'd5', 'd6']);
+      expect(d6.via_direct_prod_import).toBe(true);
+
+      const d7 = analyzePackageReachability(idx, { packageName: 'd7', ecosystem: 'npm' });
+      expect(d7.transitive_chain).toBeUndefined();
+      expect(d7.via_direct_prod_import).toBeUndefined();
+    } finally {
+      await rm(npmLockDir, { recursive: true, force: true });
+    }
+
+    // 4. Cargo.lock transitive chain with hyphen/underscore crate normalization
+    const cargoDir = await mkdtemp(path.join(tmpdir(), 'panoptes-reach-cargo-'));
+    try {
+      await writeFixtureFiles(cargoDir, {
+        'Cargo.toml': [
+          '[package]',
+          'name = "northwind-edge"',
+          'version = "0.1.0"',
+          '[dependencies]',
+          'acme-http = "1.0"',
+        ].join('\n'),
+        'Cargo.lock': [
+          'version = 3',
+          '',
+          '[[package]]',
+          'name = "northwind-edge"',
+          'version = "0.1.0"',
+          'dependencies = ["acme-http"]',
+          '',
+          '[[package]]',
+          'name = "acme-http"',
+          'version = "1.0.0"',
+          'source = "registry+https://github.com/rust-lang/crates.io-index"',
+          'dependencies = ["hyper-core 0.9.0"]',
+          '',
+          '[[package]]',
+          'name = "hyper-core"',
+          'version = "0.9.0"',
+          'source = "registry+https://github.com/rust-lang/crates.io-index"',
+          'dependencies = ["h2-frame 0.3.2 (registry+https://github.com/rust-lang/crates.io-index)"]',
+          '',
+          '[[package]]',
+          'name = "h2-frame"',
+          'version = "0.3.2"',
+          'source = "registry+https://github.com/rust-lang/crates.io-index"',
+        ].join('\n'),
+        'src/main.rs': 'use acme_http::Server;\nfn main() { let _ = Server::bind; }\n',
+      });
+      const idx = await buildRepoImportIndex(cargoDir);
+      const h2 = analyzePackageReachability(idx, {
+        packageName: 'h2-frame',
+        ecosystem: 'crates.io',
+      });
+      expect(findingReachabilitySchema.parse(h2)).toEqual(h2);
+      expect(h2.status).toBe('transitive_or_unknown');
+      expect(h2.transitive_chain).toEqual(['acme-http', 'hyper-core', 'h2-frame']);
+      expect(h2.via_direct_prod_import).toBe(true);
+      expect(h2.rationale).toBe(
+        'Transitive via prod-imported direct dependency: acme-http -> hyper-core -> h2-frame (imported at src/main.rs:1).'
+      );
+    } finally {
+      await rm(cargoDir, { recursive: true, force: true });
     }
   });
 });

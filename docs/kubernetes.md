@@ -16,11 +16,11 @@ You can deploy using either of two paths:
 Verify the signed GHCR container digests before deploying:
 
 ```sh
-gh attestation verify oci://ghcr.io/eventools-io/panoptes/desk:v1.3.0 --owner eventools-io
-gh attestation verify oci://ghcr.io/eventools-io/panoptes/scanner:v1.3.0 --owner eventools-io
+gh attestation verify oci://ghcr.io/eventools-io/panoptes/desk:v1.4.0 --owner eventools-io
+gh attestation verify oci://ghcr.io/eventools-io/panoptes/scanner:v1.4.0 --owner eventools-io
 ```
 
-Both paths below work identically with either the OCI registry chart (`oci://ghcr.io/eventools-io/charts/panoptes --version 1.3.0`) or a local checkout (`./charts/panoptes`).
+Both paths below work identically with either the OCI registry chart (`oci://ghcr.io/eventools-io/charts/panoptes --version 1.4.0`) or a local checkout (`./charts/panoptes`).
 
 ## Path A: Fastest single-cluster install (built-in PostgreSQL 17)
 
@@ -36,7 +36,7 @@ kubectl -n panoptes create secret generic panoptes-postgresql \
   --from-literal=PANOPTES_APP_DB_PASSWORD="$(openssl rand -hex 24)"
 
 helm upgrade --install panoptes oci://ghcr.io/eventools-io/charts/panoptes \
-  --version 1.3.0 \
+  --version 1.4.0 \
   --namespace panoptes \
   --set postgresql.enabled=true \
   --set config.publicUrl=http://127.0.0.1:58080 \
@@ -180,7 +180,7 @@ Deploy Panoptes with Helm. In external-database mode, `job-migrate.yaml` creates
 
 ```sh
 helm upgrade --install panoptes oci://ghcr.io/eventools-io/charts/panoptes \
-  --version 1.3.0 \
+  --version 1.4.0 \
   --namespace panoptes \
   --values values-prod.yaml \
   --wait

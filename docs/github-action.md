@@ -63,6 +63,9 @@ jobs:
 | `attack-delta-path`          | `''`                                                                             | Optional workspace-relative path to a Pre-Merge Attack-Path Delta JSON report (see [Attack-Path Delta Scanner](attack-path-delta-scanner.md)).                                                  |
 | `fail-on-new-attack-paths`   | `'false'`                                                                        | Fail the gate when the attack-delta report introduces new attack paths or barrier-zero shortened paths (`true` or `false`).                                                                     |
 | `fail-on-toxic-combinations` | `'false'`                                                                        | Fail the gate when the attack-delta report introduces new multi-layer toxic combinations (`true` or `false`).                                                                                   |
+| `policy`                     | `'local'`                                                                        | Policy source: `'local'` (uses workflow inputs) or `'remote'` (pulls repository engines, thresholds, active unexpired Risk Exceptions, reachability gating, and VEX IDs from Panoptes).         |
+| `llm-audit`                  | `'policy'`                                                                       | Budgeted `cloudflare/security-audit-skill` PR diff audit mode: `'policy'` (obeys remote Panoptes policy), `'off'` (disabled), or `'true'` (requests audit under desk policy and spend caps).    |
+| `llm-audit-timeout-seconds`  | `'300'`                                                                          | Maximum seconds (`10` to `900`) to wait for an asynchronous Panoptes Deep Security Audit before failing open as advisory so deterministic gate results are preserved.                           |
 
 ## Action outputs
 
@@ -77,6 +80,12 @@ jobs:
 - `new-attack-paths`: count of newly introduced attack paths from the attack-delta report.
 - `new-toxic-combinations`: count of newly introduced multi-layer toxic combinations from the attack-delta report.
 - `changed-files-scanned`: count of changed files scanned when `diff-base` is configured (`0` when `diff-base` is empty or the diff is empty).
+- `policy-source`: effective policy source applied (`local` or `remote`).
+- `llm-audit-status`: Deep Security Audit lifecycle status (`done`, `cached`, `skipped`, `budget_capped`, `budget_exhausted`, `timeout`, or `failed`).
+- `llm-audit-verdict`: Deep Security Audit verdict (`pass`, `fail`, `advisory`, `budget_capped`, `pending`, `failed`, or `not_run`).
+- `llm-audit-confirmed-count`: count of two-pass verified `confirmed` Deep Security Audit findings.
+- `llm-audit-spent-usd`: USD spent by this Deep Security Audit run (formatted to 2 decimal places, for example `0.00` on diff-hash cache hits or local models).
+- `llm-audit-run-id`: Panoptes Deep Security Audit run ID when an audit executed or hit cache (empty when skipped).
 
 ## Optional PR diff scoping and sticky PR comments
 
@@ -110,6 +119,45 @@ jobs:
 
 - Sticky comment upsert (`scripts/panoptes-pr-comment.mjs`) runs only on same-repository `pull_request` events, redacts secrets before sending, and **fails open** with a workflow warning if `pull-requests: write` is absent or the GitHub API returns an error so comment permissions never mask the actual security gate exit code.
 - Degraded or partial engine runs are labeled explicitly (`DEGRADED COVERAGE`) and never masquerade as a clean `PASS`.
+
+## Remote CI policy and budgeted Cloudflare `security-audit-skill` PR audits
+
+Set `policy: 'remote'` with `panoptes-url` and a scoped `run` token (`secrets.PANOPTES_RUN_TOKEN`) to manage deterministic engines, severity thresholds, active Risk Exceptions, reachability gating, VEX `not_affected` rules, and budgeted two-pass `cloudflare/security-audit-skill` PR diff audits centrally from your self-hosted Panoptes desk:
+
+```yaml
+jobs:
+  panoptes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      security-events: write
+      pull-requests: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Run Panoptes Security Gate (remote policy + budgeted deep audit)
+        uses: eventools-io/panoptes@v1
+        with:
+          policy: remote
+          llm-audit: policy
+          llm-audit-timeout-seconds: '300'
+          diff-base: ${{ github.event.pull_request.base.sha }}
+          panoptes-url: https://panoptes.example.com
+          panoptes-token: ${{ secrets.PANOPTES_RUN_TOKEN }}
+```
+
+Key security and cost controls:
+
+- **Zero LLM API keys in target repositories:** Only `PANOPTES_RUN_TOKEN` is stored in GitHub Actions Secrets. All model provider keys and local inference endpoints live exclusively on your self-hosted Panoptes desk.
+- **3-tier spend caps and `$0.00` diff caching:** Every PR audit is bounded atomically by (1) the per-PR cap, (2) the monthly repository cap, and (3) the desk-wide monthly cap. Identical `(repo, diff_hash, skill_version)` requests return cached verified results at `$0.00`.
+- **`$0` local `llama.cpp` / Ollama mode:** When your Panoptes desk uses a local `llama.cpp` (`llama-server`) or Ollama provider, PR diff audits run completely free of external API spend (`$0.00`) while preserving two-pass verification and spend-meter transparency.
+- **Confirmed-only blocking and fail-open timeouts:** Only two-pass verified `confirmed` findings matching the repository's `llm_audit_block_on` policy (`confirmed_critical` or `confirmed_high_critical`) can fail a PR. `primitive`, `refuted`, `unclear`, `budget_capped`, and timed-out audits never fail merges and never corrupt deterministic gate results.
+- **Honored Risk Exceptions, reachability, and VEX:** When `policy: 'remote'` is active, unexpired Panoptes Risk Exceptions (`rule_id` + `path`) are transparently listed in a collapsible PR comment section with their exact expiry date instead of blocking; `fail_on_reachable_only` downgrades non-KEV `dev_or_test_only` SCA findings while keeping `direct_prod_imported` and non-SCA findings blocking; VEX `not_affected` IDs add advisory provenance and only downgrade blocking when `honor_vex_not_affected` is explicitly enabled on the desk.
 
 ## Optional receipt upload to a self-hosted Panoptes desk
 

@@ -43,6 +43,9 @@ export type DeepAuditVerdict = (typeof DEEP_AUDIT_VERDICTS)[number];
 export const DEEP_AUDIT_CONFIDENCES = ['high', 'medium', 'low'] as const;
 export type DeepAuditConfidence = (typeof DEEP_AUDIT_CONFIDENCES)[number];
 
+export const DEEP_AUDIT_TRIGGER_SOURCES = ['manual', 'schedule', 'ci_gate'] as const;
+export type DeepAuditTriggerSource = (typeof DEEP_AUDIT_TRIGGER_SOURCES)[number];
+
 /** Default per-run budget: 5 dollars (within the 100-dollar monthly ceiling). */
 export const DEEP_AUDIT_DEFAULT_BUDGET_MICROS = 5_000_000;
 /** Planning estimate per strong-model review session before calibration: 0.35 dollars. */
@@ -70,12 +73,26 @@ const runRow = z.object({
   model_profile: z.enum(MODEL_PROFILES),
   skill_commit: z.string().regex(/^[0-9a-f]{40}$/),
   skill_version: z.string().regex(/^[0-9a-f]{12}$/),
+  diff_hash: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .nullable(),
+  trigger_source: z.enum(DEEP_AUDIT_TRIGGER_SOURCES),
+  ci_context: z.record(z.string(), z.unknown()),
   created_at: z.date(),
   finished_at: z.date().nullable(),
 });
-export const deepAuditRunSchema = runRow;
+export const deepAuditRunSchema = runRow.extend({
+  ci_context: untrustedTextSchema,
+});
 export type DeepAuditRun = z.output<typeof deepAuditRunSchema>;
-export const deepAuditRunFromRow = (input: unknown): DeepAuditRun => runRow.parse(input);
+export function deepAuditRunFromRow(this: void, input: unknown): DeepAuditRun {
+  const row = runRow.parse(input);
+  return {
+    ...row,
+    ci_context: untrustedJson(row.ci_context),
+  };
+}
 
 const unitRow = z.object({
   id: z.guid(),
@@ -139,7 +156,7 @@ export const deepAuditRecords = {
     row: runRow,
     schema: deepAuditRunSchema,
     fromRow: deepAuditRunFromRow,
-    untrusted: [],
+    untrusted: ['ci_context'],
   },
   deep_audit_units: {
     row: unitRow,

@@ -19,6 +19,12 @@ export interface ReachabilityPillDisplay {
   readonly dot: boolean;
 }
 
+export interface SymbolReachabilityDisplay {
+  readonly label: string;
+  readonly tone: Tone;
+  readonly dot: boolean;
+}
+
 /** Resolves reachability metadata from either an explicit capability field or raw/untrusted evidence. */
 export function resolveFindingReachability(
   reachability: FindingReachability | null | undefined,
@@ -112,6 +118,36 @@ export function formatImportSiteCitation(site: FindingReachabilityImportSite): s
   return `${site.path}:${String(site.line)}`;
 }
 
+/** Maps function-level symbol reachability to a calm, honest status pill (never `go` on an open CVE). */
+export function symbolReachabilityDisplay(
+  reachability: FindingReachability | null | undefined
+): SymbolReachabilityDisplay | null {
+  if (reachability === null || reachability === undefined) return null;
+  switch (reachability.symbol_reachability) {
+    case 'symbol_invoked_in_prod':
+      return {
+        label: 'Vulnerable symbol invoked',
+        tone: 'stop',
+        dot: true,
+      };
+    case 'package_imported_symbol_unused':
+      return {
+        label: 'Symbol not matched statically',
+        tone: 'warn',
+        dot: false,
+      };
+    case 'symbol_unknown':
+    case undefined:
+      return null;
+  }
+}
+
+/** Formats a lockfile transitive dependency chain as a plain ASCII breadcrumb (`a -> b -> c`). */
+export function formatTransitiveChain(chain: readonly string[] | null | undefined): string | null {
+  if (chain === null || chain === undefined || chain.length === 0) return null;
+  return chain.join(' -> ');
+}
+
 /** Compact inline badge rendered in Findings list rows and Finding Detail header. */
 export function ReachabilityBadge({
   reachability,
@@ -136,6 +172,10 @@ export function ReachabilityCard({
   reachability: FindingReachability;
 }): ReactNode {
   const headingId = useId();
+  const symbolPill = symbolReachabilityDisplay(reachability);
+  const chainText = formatTransitiveChain(reachability.transitive_chain);
+  const vulnerableSymbols = reachability.vulnerable_symbols ?? [];
+  const invokedSymbols = reachability.invoked_symbols ?? [];
   return (
     <section
       aria-labelledby={headingId}
@@ -147,6 +187,11 @@ export function ReachabilityCard({
             Package reachability
           </h2>
           <ReachabilityBadge reachability={reachability} />
+          {symbolPill ? (
+            <StatusPill tone={symbolPill.tone} dot={symbolPill.dot}>
+              {symbolPill.label}
+            </StatusPill>
+          ) : null}
           <StatusPill tone="neutral">
             {reachabilityConfidenceLabel(reachability.confidence)}
           </StatusPill>
@@ -176,6 +221,90 @@ export function ReachabilityCard({
           </dd>
         </div>
       </dl>
+
+      {symbolPill || vulnerableSymbols.length > 0 ? (
+        <div className={column + ' border-t border-line pt-3'}>
+          <div className={bar + ' justify-between'}>
+            <h3 className="font-medium">Symbol reachability</h3>
+            {symbolPill ? (
+              <StatusPill tone={symbolPill.tone} dot={symbolPill.dot}>
+                {symbolPill.label}
+              </StatusPill>
+            ) : (
+              <StatusPill tone="neutral">Symbol unknown</StatusPill>
+            )}
+          </div>
+          {vulnerableSymbols.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
+              <span>Advisory symbols:</span>
+              {vulnerableSymbols.map((sym) => (
+                <code
+                  key={sym}
+                  className="rounded bg-sunken px-1.5 py-0.5 font-mono text-ink [overflow-wrap:anywhere]"
+                >
+                  {sym}()
+                </code>
+              ))}
+            </div>
+          ) : null}
+          {invokedSymbols.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
+              <span>Matched in prod source:</span>
+              {invokedSymbols.map((sym) => (
+                <code
+                  key={sym}
+                  className="rounded bg-sunken px-1.5 py-0.5 font-mono text-danger [overflow-wrap:anywhere]"
+                >
+                  {sym}()
+                </code>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {chainText !== null && reachability.transitive_chain ? (
+        <div className={column + ' border-t border-line pt-3'}>
+          <div className={bar + ' justify-between'}>
+            <h3 className="font-medium">Transitive dependency chain</h3>
+            {reachability.via_direct_prod_import === true ? (
+              <StatusPill tone="stop" dot>
+                Root imported in prod
+              </StatusPill>
+            ) : reachability.via_direct_prod_import === false ? (
+              <StatusPill tone="neutral">Root not imported in prod</StatusPill>
+            ) : null}
+          </div>
+          <div className="path-chips" aria-label={`Transitive dependency chain: ${chainText}`}>
+            {reachability.transitive_chain.map((node, index) => (
+              <span
+                key={`${node}:${String(index)}`}
+                className="inline-flex min-w-0 items-center gap-1"
+              >
+                {index > 0 ? (
+                  <span className="path-arrow" aria-hidden="true">
+                    -&gt;
+                  </span>
+                ) : null}
+                <span
+                  className="path-chip"
+                  data-kind={
+                    index === 0
+                      ? reachability.via_direct_prod_import === true
+                        ? 'entry'
+                        : 'package'
+                      : index === reachability.transitive_chain!.length - 1
+                        ? 'secret'
+                        : 'package'
+                  }
+                >
+                  <code className="path-chip-text">{node}</code>
+                </span>
+              </span>
+            ))}
+          </div>
+        </div>
+      ) : null}
 
       {reachability.import_sites.length > 0 ? (
         <div className={column + ' border-t border-line pt-3'}>
@@ -207,8 +336,8 @@ export function ReachabilityCard({
       ) : null}
 
       <p className={hint}>
-        Deterministic static import analysis only. Findings remain open for human triage regardless
-        of reachability status.
+        Deterministic static import, symbol, and lockfile analysis only. Findings remain open for
+        human triage regardless of reachability status.
       </p>
     </section>
   );

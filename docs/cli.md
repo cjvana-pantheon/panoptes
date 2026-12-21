@@ -34,6 +34,7 @@ When installed via the package `bin` entry (`"panoptes": "./scripts/panoptes-cli
 | `panoptes restore [args...]`                                                                                                                                                                                | Forwards arguments verbatim to `scripts/restore.mjs` ([recovery](./recovery.md)).                                                                                                                                                |
 | `panoptes demo [args...]`                                                                                                                                                                                   | Forwards arguments verbatim to `scripts/demo-seed.mjs` (requires `PANOPTES_DEMO_SEED=true`).                                                                                                                                     |
 | `panoptes sarif [args...]`                                                                                                                                                                                  | Forwards arguments verbatim to `scripts/panoptes-sarif-gate.mjs` ([GitHub Action](./github-action.md)).                                                                                                                          |
+| `panoptes ci-gate (policy \| audit) [args...]`                                                                                                                                                              | Inspects remote Panoptes CI policies and monthly LLM budgets (`ci_gate.policy_get`), or triggers and polls budgeted `cloudflare/security-audit-skill` PR diff audits (`ci_gate.audit_request` / `ci_gate.audit_status`).         |
 | `panoptes dogfood [args...]`                                                                                                                                                                                | Forwards arguments verbatim to `scripts/panoptes-dogfood.mjs` ([defensive security dogfooding](./security-dogfooding.md)).                                                                                                       |
 | `panoptes --version` / `panoptes --help`                                                                                                                                                                    | Prints the CLI version or usage summary and exits `0`.                                                                                                                                                                           |
 
@@ -143,6 +144,45 @@ pnpm panoptes fix-preview --json findings.json --format markdown
 
 - **Exit code `0`:** Input parsed and advisory remediation playbook printed to stdout.
 - **Exit code `2`:** Invalid CLI flag, missing or unreadable input file, malformed JSON, or invalid SARIF structure.
+
+## Remote CI policy and budgeted PR audit (`panoptes ci-gate`)
+
+Inspect a repository's resolved remote CI gate policy, active unexpired Risk Exceptions, VEX `not_affected` advisories, and monthly LLM budget status, or trigger and wait on a budgeted `cloudflare/security-audit-skill` PR diff audit directly from the CLI. Target repositories never store LLM provider API keys: every request authenticates strictly with a scoped Panoptes bearer token (read only from `--token-file <path>`, `PANOPTES_TOKEN`, or `PANOPTES_MCP_TOKEN`; raw `--token` CLI arguments are rejected with exit `2`) over HTTPS (loopback `http://127.0.0.1` and `http://localhost` are permitted for local tests only).
+
+```sh
+# Print the resolved remote CI gate policy and monthly budget status for a repository:
+PANOPTES_TOKEN="<run-token>" pnpm panoptes ci-gate policy \
+  --repo owner/repo \
+  --url https://panoptes.example.com
+
+# Machine-readable JSON policy snapshot:
+pnpm panoptes ci-gate policy \
+  --repo owner/repo \
+  --url https://panoptes.example.com \
+  --token-file ~/.config/panoptes/run.token \
+  --json
+
+# Trigger and wait for a budgeted cloudflare/security-audit-skill PR diff audit:
+PANOPTES_TOKEN="<run-token>" pnpm panoptes ci-gate audit \
+  --repo owner/repo \
+  --branch feat/auth-refresh \
+  --base-branch main \
+  --diff-base origin/main \
+  --pr 42 \
+  --wait \
+  --url https://panoptes.example.com
+```
+
+| Subcommand and flags                                                                                  | Purpose                                                                                                                                                                                                     |
+| ----------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ci-gate policy --repo <owner/repo> [--url <url>] [--token-file <path>] [--json]`                     | Calls `ci_gate.policy_get` and prints effective deterministic engines, severity threshold, Risk Exception / VEX policy, trigger mode, 3-tier spend caps, and `$0` local `llama.cpp`/Ollama status.          |
+| `ci-gate audit --repo <owner/repo> --branch <head> --base-branch <base> [--diff-base <ref>] [--wait]` | Computes canonical changed files and SHA-256 diff hash locally (when `--diff-base` is provided), calls `ci_gate.audit_request`, and polls `ci_gate.audit_status` with bounded backoff when `--wait` is set. |
+| `--pr <number>`, `--label <name>`, `--is-fork`, `--has-risk-signal`, `--force-mode policy\|request`   | Supplies PR context to the desk's trigger policy (desk `off` mode and fork protection always remain authoritative).                                                                                         |
+| `--timeout-seconds <n>`                                                                               | Maximum wait duration when `--wait` is set (default `300`). Timeouts fail open as `advisory` (`exit 0`) with a clear warning.                                                                               |
+
+- **Exit code `0`:** Policy fetched, or audit passed, skipped, cached (`$0.00`), advisory, budget-capped, or timed out fail-open.
+- **Exit code `1`:** Audit returned a blocking `verdict: "fail"` (two-pass verified `confirmed` finding meeting `llm_audit_block_on`), or remote HTTP/network failure.
+- **Exit code `2`:** Invalid CLI flag, non-HTTPS remote URL, invalid git `--diff-base` ref, missing token, or forbidden `--token` argument.
 
 ## Inbound VEX validation and ingestion (`panoptes vex`)
 

@@ -21,10 +21,21 @@ export type ReachabilityEcosystem = (typeof REACHABILITY_ECOSYSTEMS)[number];
 export const REACHABILITY_IMPORT_SCOPES = ['prod', 'test_or_fixture'] as const;
 export type ReachabilityImportScope = (typeof REACHABILITY_IMPORT_SCOPES)[number];
 
+export const REACHABILITY_SYMBOL_STATUSES = [
+  'symbol_invoked_in_prod',
+  'package_imported_symbol_unused',
+  'symbol_unknown',
+] as const;
+export type ReachabilitySymbolStatus = (typeof REACHABILITY_SYMBOL_STATUSES)[number];
+
 export const REACHABILITY_MAX_IMPORT_SITES = 5;
 export const REACHABILITY_PACKAGE_MAX = 200;
 export const REACHABILITY_PATH_MAX = 1_000;
 export const REACHABILITY_RATIONALE_MAX = 300;
+export const REACHABILITY_MAX_SYMBOLS = 8;
+export const REACHABILITY_SYMBOL_MAX = 120;
+export const REACHABILITY_MAX_TRANSITIVE_CHAIN = 8;
+export const REACHABILITY_CHAIN_NODE_MAX = 160;
 
 /** Canonical composite risk-score deltas for static package reachability statuses. */
 export const REACHABILITY_RISK_DELTAS: Readonly<Record<ReachabilityStatus, number>> = Object.freeze(
@@ -54,6 +65,20 @@ export const findingReachabilitySchema = z.object({
   test_import_count: z.int().nonnegative(),
   import_sites: z.array(findingReachabilityImportSiteSchema).max(REACHABILITY_MAX_IMPORT_SITES),
   rationale: z.string().min(1).max(REACHABILITY_RATIONALE_MAX),
+  symbol_reachability: z.enum(REACHABILITY_SYMBOL_STATUSES).optional(),
+  vulnerable_symbols: z
+    .array(z.string().min(1).max(REACHABILITY_SYMBOL_MAX))
+    .max(REACHABILITY_MAX_SYMBOLS)
+    .optional(),
+  invoked_symbols: z
+    .array(z.string().min(1).max(REACHABILITY_SYMBOL_MAX))
+    .max(REACHABILITY_MAX_SYMBOLS)
+    .optional(),
+  transitive_chain: z
+    .array(z.string().min(1).max(REACHABILITY_CHAIN_NODE_MAX))
+    .max(REACHABILITY_MAX_TRANSITIVE_CHAIN)
+    .optional(),
+  via_direct_prod_import: z.boolean().optional(),
 });
 export type FindingReachability = z.output<typeof findingReachabilitySchema>;
 

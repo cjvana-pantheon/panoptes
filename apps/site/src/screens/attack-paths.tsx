@@ -59,6 +59,7 @@ import {
   buildChainVisualGraph,
   buildNeighborhoodVisualGraph,
 } from './attack-paths-graph.js';
+import { ChokepointsPanel } from './chokepoints-panel.js';
 import './parity.css';
 import './parity-v2.css';
 
@@ -524,6 +525,8 @@ export function AttackPathsScreen(): ReactNode {
           { term: 'Mode', value: mode === 'chains' ? 'Attack paths' : 'Graph explorer' },
         ]}
       />
+
+      <ChokepointsPanel />
 
       <div className="parity-segments" role="group" aria-label="Attack paths mode">
         <button type="button" aria-pressed={mode === 'chains'} onClick={() => setMode('chains')}>
