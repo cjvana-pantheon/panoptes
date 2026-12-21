@@ -57,6 +57,7 @@ import { ctemThreatCapabilities } from './ctem-threat.js';
 import { ptaasCapabilities } from './ptaas.js';
 import { vexCapabilities } from './vex-import.js';
 import { triageMemoryCapabilities } from './triage-memory.js';
+import { ciGateCapabilities } from './ci-gate.js';
 import * as accounts from './accounts.js';
 import * as audit from './audit.js';
 import * as cases from './cases.js';
@@ -156,6 +157,7 @@ export * from './risk-score.js';
 export * from './ptaas.js';
 export * from './vex-import.js';
 export * from './triage-memory.js';
+export * from './ci-gate.js';
 export { INVOKE_TIMEOUT_MS, UNKNOWN_CAPABILITY, isAbandonedCall } from './invoke.js';
 export const registry: readonly Capability<unknown, unknown>[] = Object.freeze([
   health.healthGet,
@@ -241,6 +243,7 @@ export const registry: readonly Capability<unknown, unknown>[] = Object.freeze([
   ...ptaasCapabilities,
   ...vexCapabilities,
   ...triageMemoryCapabilities,
+  ...ciGateCapabilities,
   inventorySearch,
   sbomExport,
   ...searchCapabilities,

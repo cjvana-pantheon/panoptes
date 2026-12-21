@@ -14,6 +14,7 @@ export * from './parity-v2.js';
 export * from './investigator.js';
 export * from './case-prompt.js';
 export * from './case-transcript.js';
+export * from './ci-gate-policy.js';
 export * from './codex-allowance.js';
 export * from './controls.js';
 export * from './deep-audit.js';

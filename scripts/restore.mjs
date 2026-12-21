@@ -37,6 +37,7 @@ function start({ steps, ledger }) {
     delete from public.inbox_runtime;
     delete from public.desktop_release_feeds;
     delete from public.compliance_sla_rules;
+    delete from public.ci_gate_policies;
     ${triggered.map((t) => `alter table public.${t} disable trigger user;`).join('\n')}
     create temporary table recovery_data(kind text not null,payload text not null) on commit drop;
     copy recovery_data from stdin;

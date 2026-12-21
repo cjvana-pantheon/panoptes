@@ -3124,6 +3124,148 @@ describe('database contract', () => {
       });
     }));
 
+  it('upgrades to 0080_ci_audit_policies atomically with defaults, constraints, indexes, and least-privilege grants', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        const step = '0080_ci_audit_policies.sql';
+        for (const name of await readdir(MIGRATIONS_DIR)) {
+          if (name.endsWith('.sql') && name < '0080_')
+            await writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+        }
+        await migrate(owner, dir);
+
+        const [admin] = await owner<{ id: string }[]>`
+          insert into accounts (role, email, display_name)
+          values ('admin', 'ci-policy-admin@example.test', 'CI Policy Admin')
+          returning id`;
+        const [preRun] = await owner<{ id: string }[]>`
+          insert into deep_audit_runs (
+            repo, branch, mode, budget_micros, state, skill_commit, skill_version
+          )
+          values (
+            'acme/app', 'staging', 'unit', 1000000, 'done',
+            ${DEEP_AUDIT_SKILL_COMMIT}, ${DEEP_AUDIT_SKILL_VERSION}
+          )
+          returning id`;
+        expect(await owner`select to_regclass('ci_gate_policies') as tbl`).toEqual([{ tbl: null }]);
+
+        // Atomic rollback test: a broken migration after 0080 rolls back 0080 completely.
+        await writeFile(join(dir, step), await readFile(join(MIGRATIONS_DIR, step)));
+        const bad = join(dir, '0081_rollback_test.sql');
+        await writeFile(bad, 'select 1/0;');
+        await expect(migrate(owner, dir)).rejects.toThrow('Failed to apply 0081_rollback_test.sql');
+        expect(await owner`select to_regclass('ci_gate_policies') as tbl`).toEqual([{ tbl: null }]);
+        expect(
+          await owner`
+            select column_name from information_schema.columns
+            where table_schema = 'public' and table_name = 'deep_audit_runs'
+              and column_name in ('diff_hash', 'trigger_source', 'ci_context')`
+        ).toHaveLength(0);
+        await rm(bad);
+
+        expect(await migrate(owner, dir)).toEqual([step]);
+        expect(await migrate(owner, dir)).toEqual([]);
+
+        // Existing pre-0080 deep_audit_runs row keeps safe defaults.
+        expect(
+          await owner`
+            select diff_hash, trigger_source, ci_context
+            from deep_audit_runs
+            where id = ${preRun!.id}`
+        ).toEqual([{ diff_hash: null, trigger_source: 'manual', ci_context: {} }]);
+
+        // Desk-wide default policy row '*' is seeded with safe defaults.
+        const [defaultRow] = await owner`
+          select repo, enabled, fail_on, llm_audit_mode, llm_audit_trigger_label,
+                 llm_audit_per_pr_budget_micros, llm_audit_monthly_budget_micros,
+                 llm_audit_block_on, llm_audit_allow_forks
+          from ci_gate_policies
+          where repo = '*'`;
+        expect(defaultRow).toEqual({
+          repo: '*',
+          enabled: true,
+          fail_on: 'high',
+          llm_audit_mode: 'off',
+          llm_audit_trigger_label: 'panoptes-audit',
+          llm_audit_per_pr_budget_micros: 500_000,
+          llm_audit_monthly_budget_micros: 15_000_000,
+          llm_audit_block_on: 'advisory',
+          llm_audit_allow_forks: false,
+        });
+
+        // Valid per-repo policy insert succeeds; duplicate repo is rejected.
+        await owner`
+          insert into ci_gate_policies (repo, llm_audit_mode, updated_by_account_id)
+          values ('acme/app', 'risk_triggered', ${admin!.id})`;
+        await expect(
+          owner`insert into ci_gate_policies (repo) values ('acme/app')`
+        ).rejects.toMatchObject({ code: '23505' });
+
+        // Check constraints reject invalid repo names, non-array jsonb, out-of-range budgets,
+        // blank labels, invalid enums, invalid diff_hash, and non-object ci_context.
+        for (const badWrite of [
+          owner`insert into ci_gate_policies (repo) values ('../escape')`,
+          owner`insert into ci_gate_policies (repo) values ('bad repo with spaces')`,
+          owner`insert into ci_gate_policies (repo, engines) values ('acme/e1', '{}'::jsonb)`,
+          owner`insert into ci_gate_policies (repo, fail_on) values ('acme/e2', 'info')`,
+          owner`insert into ci_gate_policies (repo, llm_audit_mode) values ('acme/e3', 'always')`,
+          owner`insert into ci_gate_policies (repo, llm_audit_trigger_label) values ('acme/e4', '   ')`,
+          owner`insert into ci_gate_policies (repo, llm_audit_sensitive_paths) values ('acme/e5', '{}'::jsonb)`,
+          owner`insert into ci_gate_policies (repo, llm_audit_per_pr_budget_micros) values ('acme/e6', 25000001)`,
+          owner`insert into ci_gate_policies (repo, llm_audit_per_pr_budget_micros) values ('acme/e7', -1)`,
+          owner`insert into ci_gate_policies (repo, llm_audit_monthly_budget_micros) values ('acme/e8', 100000001)`,
+          owner`insert into ci_gate_policies (repo, llm_audit_block_on) values ('acme/e9', 'all')`,
+          owner`insert into ci_gate_policies (repo, llm_audit_release_branches) values ('acme/e10', '"main"'::jsonb)`,
+          owner`update deep_audit_runs set diff_hash = 'not-a-sha256' where id = ${preRun!.id}`,
+          owner`update deep_audit_runs set trigger_source = 'webhook' where id = ${preRun!.id}`,
+          owner`update deep_audit_runs set ci_context = '[]'::jsonb where id = ${preRun!.id}`,
+        ]) {
+          await expect(badWrite).rejects.toMatchObject({ code: '23514' });
+        }
+
+        // Partial indexes exist on deep_audit_runs.
+        const indexes = await owner<{ indexname: string }[]>`
+          select indexname from pg_indexes
+          where tablename = 'deep_audit_runs'
+            and indexname in ('deep_audit_runs_ci_cache', 'deep_audit_runs_ci_month')
+          order by indexname`;
+        expect(indexes.map((r) => r.indexname)).toEqual([
+          'deep_audit_runs_ci_cache',
+          'deep_audit_runs_ci_month',
+        ]);
+
+        // Least-privilege grants: panoptes_app has SELECT/INSERT/UPDATE (no DELETE/TRUNCATE);
+        // panoptes_scanner has SELECT only (no INSERT/UPDATE/DELETE/TRUNCATE).
+        expect(
+          await owner`
+            select
+              has_table_privilege('panoptes_app', 'public.ci_gate_policies', 'SELECT') as app_sel,
+              has_table_privilege('panoptes_app', 'public.ci_gate_policies', 'INSERT') as app_ins,
+              has_table_privilege('panoptes_app', 'public.ci_gate_policies', 'UPDATE') as app_upd,
+              has_table_privilege('panoptes_app', 'public.ci_gate_policies', 'DELETE') as app_del,
+              has_table_privilege('panoptes_app', 'public.ci_gate_policies', 'TRUNCATE') as app_trunc,
+              has_table_privilege('panoptes_scanner', 'public.ci_gate_policies', 'SELECT') as sc_sel,
+              has_table_privilege('panoptes_scanner', 'public.ci_gate_policies', 'INSERT') as sc_ins,
+              has_table_privilege('panoptes_scanner', 'public.ci_gate_policies', 'UPDATE') as sc_upd,
+              has_table_privilege('panoptes_scanner', 'public.ci_gate_policies', 'DELETE') as sc_del,
+              has_table_privilege('panoptes_scanner', 'public.ci_gate_policies', 'TRUNCATE') as sc_trunc`
+        ).toEqual([
+          {
+            app_sel: true,
+            app_ins: true,
+            app_upd: true,
+            app_del: false,
+            app_trunc: false,
+            sc_sel: true,
+            sc_ins: false,
+            sc_upd: false,
+            sc_del: false,
+            sc_trunc: false,
+          },
+        ]);
+      });
+    }));
+
   it('removes a failed isolated database and preserves the original callback error', async () => {
     let name = '';
     await expect(

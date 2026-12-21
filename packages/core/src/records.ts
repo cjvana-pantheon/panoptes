@@ -34,6 +34,7 @@ import { deploymentRecords } from './deployments.js';
 import { desktopFeedRecords } from './desktop-feeds.js';
 import { remediationBriefRecords } from './remediation-brief.js';
 import { vexRecords } from './vex-import.js';
+import { ciGatePolicyRecords } from './ci-gate-policy.js';
 
 export { IDENTIFIER_PATTERN } from './enums.js';
 export const COUNTRY_CODE_PATTERN = /^[A-Z]{2}$/;
@@ -811,6 +812,7 @@ export const TABLE_RECORDS = {
   ...desktopFeedRecords,
   ...remediationBriefRecords,
   ...vexRecords,
+  ...ciGatePolicyRecords,
 } as const;
 
 export type TableName = keyof typeof TABLE_RECORDS;

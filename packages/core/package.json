@@ -31,7 +31,8 @@
     "./reachability": "./src/reachability.ts",
     "./triage-memory": "./src/triage-memory.ts",
     "./vex-import": "./src/vex-import.ts",
-    "./chokepoints": "./src/chokepoints.ts"
+    "./chokepoints": "./src/chokepoints.ts",
+    "./ci-gate-policy": "./src/ci-gate-policy.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

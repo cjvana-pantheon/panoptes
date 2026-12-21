@@ -151,10 +151,40 @@ export type EnqueuedScan = z.infer<typeof enqueuedSchema>;
  * scanner's schedule and for capabilities that admitted an administrator first.
  */
 export async function enqueueScanJob(call: QueueCall, input: unknown): Promise<EnqueuedScan> {
-  if (call.actor.kind !== 'system' && !actorAllows(call.actor, 'admin'))
+  const isAdminOrSystem = call.actor.kind === 'system' || actorAllows(call.actor, 'admin');
+  const requestedKind =
+    typeof input === 'object' && input !== null && !Array.isArray(input)
+      ? (input as Record<string, unknown>).kind
+      : undefined;
+  if (
+    !isAdminOrSystem &&
+    !(actorAllows(call.actor, 'run') && requestedKind === AUDIT_DIFF_REVIEW)
+  ) {
     throw new PanoptesError('forbidden', 'Only an administrator or the scanner can queue a scan.');
+  }
   const job = parse(enqueueSchema, input);
   const { db, now } = call;
+  if (!isAdminOrSystem) {
+    const rawRunId = typeof job.payload?.run_id === 'string' ? job.payload.run_id : null;
+    if (rawRunId === null || !z.guid().safeParse(rawRunId).success) {
+      throw new PanoptesError(
+        'forbidden',
+        'Only a policy-admitted CI gate audit run may be queued with run scope.'
+      );
+    }
+    const [ciRun] = await db<{ id: string }[]>`
+      select id
+      from deep_audit_runs
+      where id = ${rawRunId}::uuid
+        and trigger_source = 'ci_gate'
+        and state = 'queued'`;
+    if (!ciRun) {
+      throw new PanoptesError(
+        'forbidden',
+        'Only a policy-admitted CI gate audit run may be queued with run scope.'
+      );
+    }
+  }
   // The conflict target repeats the predicate of the partial unique index on dedupe_key. A job
   // that holds the key is left as it is. xmax is 0 only for a row this statement inserted.
   const rows = await db`

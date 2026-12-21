@@ -60,6 +60,10 @@
       "description": "Chains capability operations (3 REST operations, 2 exposed over MCP)."
     },
     {
+      "name": "ci_gate",
+      "description": "Ci gate capability operations (5 REST operations, 4 exposed over MCP)."
+    },
+    {
       "name": "ciem",
       "description": "Ciem capability operations (2 REST operations, 2 exposed over MCP)."
     },
@@ -4227,6 +4231,1263 @@
           "name": "chains.triage",
           "roles": ["admin", "member"],
           "scope": "triage",
+          "service_token_allowed": false,
+          "write": true
+        }
+      }
+    },
+    "/api/v1/capabilities/ci_gate.audit_request": {
+      "post": {
+        "description": "Evaluates the repository CI gate policy, enforces fork-PR safety, checks the diff-hash cache at zero cost, enforces 3-tier spend caps (per-PR, repo monthly, and desk monthly), deduplicates in-flight runs, and queues a budgeted cloudflare/security-audit-skill PR diff review job on the Panoptes scanner. No LLM API keys are needed in CI and no model call runs during this request.\n\nScope: run. Write operation (audited on success). Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"ci_gate_audit_request\".",
+        "operationId": "ci_gate.audit_request",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "base_branch": { "type": "string" },
+                  "base_sha": { "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$", "type": "string" },
+                  "branch": { "type": "string" },
+                  "changed_files": {
+                    "default": [],
+                    "items": { "maxLength": 500, "minLength": 1, "type": "string" },
+                    "maxItems": 2000,
+                    "type": "array"
+                  },
+                  "deterministic_summary": {
+                    "default": [],
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "engine": { "maxLength": 40, "minLength": 1, "type": "string" },
+                        "line": { "maximum": 10000000, "minimum": 1, "type": "integer" },
+                        "path": { "maxLength": 400, "minLength": 1, "type": "string" },
+                        "rule_id": { "maxLength": 120, "minLength": 1, "type": "string" },
+                        "severity": {
+                          "enum": ["info", "low", "medium", "high", "critical"],
+                          "type": "string"
+                        }
+                      },
+                      "required": ["engine", "rule_id", "severity", "path"],
+                      "type": "object"
+                    },
+                    "maxItems": 40,
+                    "type": "array"
+                  },
+                  "diff_hash": { "pattern": "^[0-9a-f]{64}$", "type": "string" },
+                  "force_mode": {
+                    "default": "policy",
+                    "enum": ["policy", "request"],
+                    "type": "string"
+                  },
+                  "has_risk_signal": { "default": false, "type": "boolean" },
+                  "head_sha": { "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$", "type": "string" },
+                  "is_fork": { "default": false, "type": "boolean" },
+                  "pr_labels": {
+                    "default": [],
+                    "items": { "maxLength": 100, "minLength": 1, "type": "string" },
+                    "maxItems": 50,
+                    "type": "array"
+                  },
+                  "pr_number": { "maximum": 2147483647, "minimum": 1, "type": "integer" },
+                  "repo": { "type": "string" }
+                },
+                "required": ["repo", "branch", "base_branch"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "result": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "action": {
+                          "enum": [
+                            "skipped",
+                            "cached",
+                            "budget_exhausted",
+                            "in_progress",
+                            "queued"
+                          ],
+                          "type": "string"
+                        },
+                        "budget_micros": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "confirmed_count": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "findings": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "category": { "type": ["string", "null"] },
+                              "confidence": { "enum": ["high", "medium", "low"], "type": "string" },
+                              "file_path": { "type": "string" },
+                              "id": {
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                "type": "string"
+                              },
+                              "line": {
+                                "anyOf": [
+                                  {
+                                    "maximum": 9007199254740991,
+                                    "minimum": -9007199254740991,
+                                    "type": "integer"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "severity": {
+                                "enum": ["info", "low", "medium", "high", "critical"],
+                                "type": "string"
+                              },
+                              "summary": { "type": ["string", "null"] },
+                              "title": { "type": "string" },
+                              "verdict": {
+                                "enum": [
+                                  "confirmed",
+                                  "primitive",
+                                  "refuted",
+                                  "not_security",
+                                  "unclear"
+                                ],
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "verdict",
+                              "severity",
+                              "confidence",
+                              "title",
+                              "file_path",
+                              "line",
+                              "category",
+                              "summary"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "matched_paths": { "items": { "type": "string" }, "type": "array" },
+                        "monthly_budget_micros": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "monthly_spent_micros": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "reason": { "type": "string" },
+                        "run_id": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "spent_micros": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "verdict": {
+                          "enum": [
+                            "not_run",
+                            "pass",
+                            "fail",
+                            "advisory",
+                            "budget_capped",
+                            "pending",
+                            "failed"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "action",
+                        "reason",
+                        "matched_paths",
+                        "run_id",
+                        "verdict",
+                        "spent_micros",
+                        "budget_micros",
+                        "monthly_spent_micros",
+                        "monthly_budget_micros",
+                        "confirmed_count",
+                        "findings"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["result"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful capability execution wrapped in a result envelope."
+          },
+          "400": { "$ref": "#/components/responses/InvalidInput" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        },
+        "security": [{ "BearerAuth": [] }, { "SessionCookie": [] }],
+        "summary": "Request budgeted CI PR security audit",
+        "tags": ["ci_gate"],
+        "x-panoptes-capability": {
+          "account_only": false,
+          "mcp": true,
+          "mcp_name": "ci_gate_audit_request",
+          "name": "ci_gate.audit_request",
+          "roles": ["admin", "member"],
+          "scope": "run",
+          "service_token_allowed": true,
+          "write": true
+        }
+      }
+    },
+    "/api/v1/capabilities/ci_gate.audit_status": {
+      "post": {
+        "description": "Polls the status, spend, findings, and confirmed-only blocking verdict of a budgeted deep security audit run. Callable with a run-scoped CI token or signed-in session.\n\nScope: run. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"ci_gate_audit_status\".",
+        "operationId": "ci_gate.audit_status",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "run_id": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                    "type": "string"
+                  }
+                },
+                "required": ["run_id"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "result": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "block_on": {
+                          "enum": ["advisory", "confirmed_critical", "confirmed_high_critical"],
+                          "type": "string"
+                        },
+                        "branch": { "type": "string" },
+                        "budget_micros": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "confirmed_count": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "created_at": { "format": "date-time", "type": "string" },
+                        "diff_hash": { "type": ["string", "null"] },
+                        "findings": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "category": { "type": ["string", "null"] },
+                              "confidence": { "enum": ["high", "medium", "low"], "type": "string" },
+                              "file_path": { "type": "string" },
+                              "id": {
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                "type": "string"
+                              },
+                              "line": {
+                                "anyOf": [
+                                  {
+                                    "maximum": 9007199254740991,
+                                    "minimum": -9007199254740991,
+                                    "type": "integer"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "severity": {
+                                "enum": ["info", "low", "medium", "high", "critical"],
+                                "type": "string"
+                              },
+                              "summary": { "type": ["string", "null"] },
+                              "title": { "type": "string" },
+                              "verdict": {
+                                "enum": [
+                                  "confirmed",
+                                  "primitive",
+                                  "refuted",
+                                  "not_security",
+                                  "unclear"
+                                ],
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "verdict",
+                              "severity",
+                              "confidence",
+                              "title",
+                              "file_path",
+                              "line",
+                              "category",
+                              "summary"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "finished_at": {
+                          "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }]
+                        },
+                        "monthly_budget_micros": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "monthly_spent_micros": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "pr_number": {
+                          "anyOf": [
+                            { "maximum": 9007199254740991, "minimum": 1, "type": "integer" },
+                            { "type": "null" }
+                          ]
+                        },
+                        "primitive_count": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "refuted_count": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "repo": { "type": "string" },
+                        "run_id": {
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                          "type": "string"
+                        },
+                        "skill_commit": { "type": "string" },
+                        "skill_version": { "type": "string" },
+                        "spent_micros": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "state": {
+                          "enum": ["queued", "running", "done", "budget_capped", "failed"],
+                          "type": "string"
+                        },
+                        "trigger_source": {
+                          "enum": ["manual", "schedule", "ci_gate"],
+                          "type": "string"
+                        },
+                        "unclear_count": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "verdict": {
+                          "enum": [
+                            "pass",
+                            "fail",
+                            "advisory",
+                            "budget_capped",
+                            "pending",
+                            "failed"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "run_id",
+                        "repo",
+                        "branch",
+                        "pr_number",
+                        "state",
+                        "trigger_source",
+                        "diff_hash",
+                        "skill_version",
+                        "skill_commit",
+                        "budget_micros",
+                        "spent_micros",
+                        "monthly_spent_micros",
+                        "monthly_budget_micros",
+                        "block_on",
+                        "verdict",
+                        "confirmed_count",
+                        "primitive_count",
+                        "refuted_count",
+                        "unclear_count",
+                        "findings",
+                        "created_at",
+                        "finished_at"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["result"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful capability execution wrapped in a result envelope."
+          },
+          "400": { "$ref": "#/components/responses/InvalidInput" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        },
+        "security": [{ "BearerAuth": [] }, { "SessionCookie": [] }],
+        "summary": "Get CI PR security audit status",
+        "tags": ["ci_gate"],
+        "x-panoptes-capability": {
+          "account_only": false,
+          "mcp": true,
+          "mcp_name": "ci_gate_audit_status",
+          "name": "ci_gate.audit_status",
+          "roles": ["admin", "member"],
+          "scope": "run",
+          "service_token_allowed": true,
+          "write": false
+        }
+      }
+    },
+    "/api/v1/capabilities/ci_gate.policy_get": {
+      "post": {
+        "description": "Returns the effective remote CI gate policy for a repository (inheriting from the desk-wide default `*` when no repository override exists), monthly CI audit usage, active unexpired approved Risk Exceptions for that repository, active VEX not_affected advisory identifiers, and model readiness. Callable with a run-scoped CI token or signed-in session.\n\nScope: run. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"ci_gate_policy_get\".",
+        "operationId": "ci_gate.policy_get",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": { "repo": { "type": "string" } },
+                "required": ["repo"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "result": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "active_exceptions": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "expires_at": { "format": "date-time", "type": "string" },
+                              "finding_id": {
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                "type": "string"
+                              },
+                              "path": { "type": ["string", "null"] },
+                              "reason": { "type": "string" },
+                              "rule_id": { "type": "string" }
+                            },
+                            "required": ["finding_id", "rule_id", "path", "expires_at", "reason"],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "active_provider": { "type": ["string", "null"] },
+                        "inherited_from_default": { "type": "boolean" },
+                        "model_ready": { "type": "boolean" },
+                        "policy": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "ci_runs_this_month": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "created_at": { "format": "date-time", "type": "string" },
+                            "enabled": { "type": "boolean" },
+                            "engines": { "items": { "type": "string" }, "type": "array" },
+                            "fail_on": {
+                              "enum": ["critical", "high", "medium", "low", "none"],
+                              "type": "string"
+                            },
+                            "fail_on_new_attack_paths": { "type": "boolean" },
+                            "fail_on_partial_engine": { "type": "boolean" },
+                            "fail_on_reachable_only": { "type": "boolean" },
+                            "fail_on_toxic_combinations": { "type": "boolean" },
+                            "honor_risk_exceptions": { "type": "boolean" },
+                            "honor_vex_not_affected": { "type": "boolean" },
+                            "id": {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            "include_fix_hints": { "type": "boolean" },
+                            "llm_audit_allow_forks": { "type": "boolean" },
+                            "llm_audit_block_on": {
+                              "enum": ["advisory", "confirmed_critical", "confirmed_high_critical"],
+                              "type": "string"
+                            },
+                            "llm_audit_mode": {
+                              "enum": [
+                                "off",
+                                "manual_label",
+                                "risk_triggered",
+                                "every_pr",
+                                "release_branch_only"
+                              ],
+                              "type": "string"
+                            },
+                            "llm_audit_monthly_budget_micros": {
+                              "maximum": 100000000,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "llm_audit_per_pr_budget_micros": {
+                              "maximum": 25000000,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "llm_audit_release_branches": {
+                              "items": { "type": "string" },
+                              "type": "array"
+                            },
+                            "llm_audit_sensitive_paths": {
+                              "items": { "type": "string" },
+                              "type": "array"
+                            },
+                            "llm_audit_trigger_label": {
+                              "maxLength": 80,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "monthly_remaining_micros": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "monthly_spent_micros": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "post_pr_comment": { "type": "boolean" },
+                            "repo": {
+                              "anyOf": [{ "const": "*", "type": "string" }, { "type": "string" }]
+                            },
+                            "updated_at": { "format": "date-time", "type": "string" },
+                            "updated_by_account_id": {
+                              "anyOf": [
+                                {
+                                  "format": "uuid",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                  "type": "string"
+                                },
+                                { "type": "null" }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "repo",
+                            "enabled",
+                            "engines",
+                            "fail_on",
+                            "fail_on_partial_engine",
+                            "fail_on_new_attack_paths",
+                            "fail_on_toxic_combinations",
+                            "fail_on_reachable_only",
+                            "honor_risk_exceptions",
+                            "honor_vex_not_affected",
+                            "post_pr_comment",
+                            "include_fix_hints",
+                            "llm_audit_mode",
+                            "llm_audit_trigger_label",
+                            "llm_audit_sensitive_paths",
+                            "llm_audit_per_pr_budget_micros",
+                            "llm_audit_monthly_budget_micros",
+                            "llm_audit_block_on",
+                            "llm_audit_allow_forks",
+                            "llm_audit_release_branches",
+                            "updated_by_account_id",
+                            "created_at",
+                            "updated_at",
+                            "monthly_spent_micros",
+                            "monthly_remaining_micros",
+                            "ci_runs_this_month"
+                          ],
+                          "type": "object"
+                        },
+                        "repo": { "type": "string" },
+                        "skill_commit": { "type": "string" },
+                        "skill_version": { "type": "string" },
+                        "vex_not_affected_ids": { "items": { "type": "string" }, "type": "array" }
+                      },
+                      "required": [
+                        "repo",
+                        "inherited_from_default",
+                        "policy",
+                        "active_exceptions",
+                        "vex_not_affected_ids",
+                        "model_ready",
+                        "active_provider",
+                        "skill_version",
+                        "skill_commit"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["result"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful capability execution wrapped in a result envelope."
+          },
+          "400": { "$ref": "#/components/responses/InvalidInput" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        },
+        "security": [{ "BearerAuth": [] }, { "SessionCookie": [] }],
+        "summary": "Get effective CI gate policy for a repository",
+        "tags": ["ci_gate"],
+        "x-panoptes-capability": {
+          "account_only": false,
+          "mcp": true,
+          "mcp_name": "ci_gate_policy_get",
+          "name": "ci_gate.policy_get",
+          "roles": ["admin", "member"],
+          "scope": "run",
+          "service_token_allowed": true,
+          "write": false
+        }
+      }
+    },
+    "/api/v1/capabilities/ci_gate.policy_list": {
+      "post": {
+        "description": "Lists the desk-wide default CI gate policy (`*`) and all per-repository policy overrides together with monthly CI LLM audit spend, active model provider readiness, desk monthly cap, and vendored cloudflare/security-audit-skill provenance.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"ci_gate_policy_list\".",
+        "operationId": "ci_gate.policy_list",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": { "additionalProperties": false, "properties": {}, "type": "object" }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "result": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "active_provider": { "type": ["string", "null"] },
+                        "default_policy": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "ci_runs_this_month": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "created_at": { "format": "date-time", "type": "string" },
+                            "enabled": { "type": "boolean" },
+                            "engines": { "items": { "type": "string" }, "type": "array" },
+                            "fail_on": {
+                              "enum": ["critical", "high", "medium", "low", "none"],
+                              "type": "string"
+                            },
+                            "fail_on_new_attack_paths": { "type": "boolean" },
+                            "fail_on_partial_engine": { "type": "boolean" },
+                            "fail_on_reachable_only": { "type": "boolean" },
+                            "fail_on_toxic_combinations": { "type": "boolean" },
+                            "honor_risk_exceptions": { "type": "boolean" },
+                            "honor_vex_not_affected": { "type": "boolean" },
+                            "id": {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            "include_fix_hints": { "type": "boolean" },
+                            "llm_audit_allow_forks": { "type": "boolean" },
+                            "llm_audit_block_on": {
+                              "enum": ["advisory", "confirmed_critical", "confirmed_high_critical"],
+                              "type": "string"
+                            },
+                            "llm_audit_mode": {
+                              "enum": [
+                                "off",
+                                "manual_label",
+                                "risk_triggered",
+                                "every_pr",
+                                "release_branch_only"
+                              ],
+                              "type": "string"
+                            },
+                            "llm_audit_monthly_budget_micros": {
+                              "maximum": 100000000,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "llm_audit_per_pr_budget_micros": {
+                              "maximum": 25000000,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "llm_audit_release_branches": {
+                              "items": { "type": "string" },
+                              "type": "array"
+                            },
+                            "llm_audit_sensitive_paths": {
+                              "items": { "type": "string" },
+                              "type": "array"
+                            },
+                            "llm_audit_trigger_label": {
+                              "maxLength": 80,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "monthly_remaining_micros": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "monthly_spent_micros": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "post_pr_comment": { "type": "boolean" },
+                            "repo": {
+                              "anyOf": [{ "const": "*", "type": "string" }, { "type": "string" }]
+                            },
+                            "updated_at": { "format": "date-time", "type": "string" },
+                            "updated_by_account_id": {
+                              "anyOf": [
+                                {
+                                  "format": "uuid",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                  "type": "string"
+                                },
+                                { "type": "null" }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "repo",
+                            "enabled",
+                            "engines",
+                            "fail_on",
+                            "fail_on_partial_engine",
+                            "fail_on_new_attack_paths",
+                            "fail_on_toxic_combinations",
+                            "fail_on_reachable_only",
+                            "honor_risk_exceptions",
+                            "honor_vex_not_affected",
+                            "post_pr_comment",
+                            "include_fix_hints",
+                            "llm_audit_mode",
+                            "llm_audit_trigger_label",
+                            "llm_audit_sensitive_paths",
+                            "llm_audit_per_pr_budget_micros",
+                            "llm_audit_monthly_budget_micros",
+                            "llm_audit_block_on",
+                            "llm_audit_allow_forks",
+                            "llm_audit_release_branches",
+                            "updated_by_account_id",
+                            "created_at",
+                            "updated_at",
+                            "monthly_spent_micros",
+                            "monthly_remaining_micros",
+                            "ci_runs_this_month"
+                          ],
+                          "type": "object"
+                        },
+                        "desk_monthly_cap_micros": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "model_ready": { "type": "boolean" },
+                        "policies": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "ci_runs_this_month": {
+                                "maximum": 9007199254740991,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "created_at": { "format": "date-time", "type": "string" },
+                              "enabled": { "type": "boolean" },
+                              "engines": { "items": { "type": "string" }, "type": "array" },
+                              "fail_on": {
+                                "enum": ["critical", "high", "medium", "low", "none"],
+                                "type": "string"
+                              },
+                              "fail_on_new_attack_paths": { "type": "boolean" },
+                              "fail_on_partial_engine": { "type": "boolean" },
+                              "fail_on_reachable_only": { "type": "boolean" },
+                              "fail_on_toxic_combinations": { "type": "boolean" },
+                              "honor_risk_exceptions": { "type": "boolean" },
+                              "honor_vex_not_affected": { "type": "boolean" },
+                              "id": {
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                "type": "string"
+                              },
+                              "include_fix_hints": { "type": "boolean" },
+                              "llm_audit_allow_forks": { "type": "boolean" },
+                              "llm_audit_block_on": {
+                                "enum": [
+                                  "advisory",
+                                  "confirmed_critical",
+                                  "confirmed_high_critical"
+                                ],
+                                "type": "string"
+                              },
+                              "llm_audit_mode": {
+                                "enum": [
+                                  "off",
+                                  "manual_label",
+                                  "risk_triggered",
+                                  "every_pr",
+                                  "release_branch_only"
+                                ],
+                                "type": "string"
+                              },
+                              "llm_audit_monthly_budget_micros": {
+                                "maximum": 100000000,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "llm_audit_per_pr_budget_micros": {
+                                "maximum": 25000000,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "llm_audit_release_branches": {
+                                "items": { "type": "string" },
+                                "type": "array"
+                              },
+                              "llm_audit_sensitive_paths": {
+                                "items": { "type": "string" },
+                                "type": "array"
+                              },
+                              "llm_audit_trigger_label": {
+                                "maxLength": 80,
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              "monthly_remaining_micros": {
+                                "maximum": 9007199254740991,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "monthly_spent_micros": {
+                                "maximum": 9007199254740991,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "post_pr_comment": { "type": "boolean" },
+                              "repo": {
+                                "anyOf": [{ "const": "*", "type": "string" }, { "type": "string" }]
+                              },
+                              "updated_at": { "format": "date-time", "type": "string" },
+                              "updated_by_account_id": {
+                                "anyOf": [
+                                  {
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                    "type": "string"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "repo",
+                              "enabled",
+                              "engines",
+                              "fail_on",
+                              "fail_on_partial_engine",
+                              "fail_on_new_attack_paths",
+                              "fail_on_toxic_combinations",
+                              "fail_on_reachable_only",
+                              "honor_risk_exceptions",
+                              "honor_vex_not_affected",
+                              "post_pr_comment",
+                              "include_fix_hints",
+                              "llm_audit_mode",
+                              "llm_audit_trigger_label",
+                              "llm_audit_sensitive_paths",
+                              "llm_audit_per_pr_budget_micros",
+                              "llm_audit_monthly_budget_micros",
+                              "llm_audit_block_on",
+                              "llm_audit_allow_forks",
+                              "llm_audit_release_branches",
+                              "updated_by_account_id",
+                              "created_at",
+                              "updated_at",
+                              "monthly_spent_micros",
+                              "monthly_remaining_micros",
+                              "ci_runs_this_month"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "skill_commit": { "type": "string" },
+                        "skill_version": { "type": "string" }
+                      },
+                      "required": [
+                        "default_policy",
+                        "policies",
+                        "model_ready",
+                        "active_provider",
+                        "desk_monthly_cap_micros",
+                        "skill_version",
+                        "skill_commit"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["result"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful capability execution wrapped in a result envelope."
+          },
+          "400": { "$ref": "#/components/responses/InvalidInput" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        },
+        "security": [{ "BearerAuth": [] }, { "SessionCookie": [] }],
+        "summary": "List CI gate policies",
+        "tags": ["ci_gate"],
+        "x-panoptes-capability": {
+          "account_only": false,
+          "mcp": true,
+          "mcp_name": "ci_gate_policy_list",
+          "name": "ci_gate.policy_list",
+          "roles": ["admin", "member"],
+          "scope": "read",
+          "service_token_allowed": true,
+          "write": false
+        }
+      }
+    },
+    "/api/v1/capabilities/ci_gate.policy_set": {
+      "post": {
+        "description": "Creates or updates the desk-wide default (`*`) or a repository-specific remote CI gate policy, including deterministic engine selection, risk exception and VEX handling, and budgeted cloudflare/security-audit-skill PR audit trigger, budget caps, fork safety, and confirmed-only blocking mode. Signed-in administrators only.\n\nScope: admin. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
+        "operationId": "ci_gate.policy_set",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "enabled": { "type": "boolean" },
+                  "engines": {
+                    "items": {
+                      "enum": [
+                        "opengrep",
+                        "gitleaks",
+                        "kingfisher",
+                        "trivy",
+                        "osv-scanner",
+                        "zizmor",
+                        "actionlint",
+                        "pqc",
+                        "agent-guard",
+                        "auth-parity",
+                        "intent-drift",
+                        "attack-delta",
+                        "hndl-pqc"
+                      ],
+                      "type": "string"
+                    },
+                    "maxItems": 30,
+                    "type": "array"
+                  },
+                  "fail_on": {
+                    "enum": ["critical", "high", "medium", "low", "none"],
+                    "type": "string"
+                  },
+                  "fail_on_new_attack_paths": { "type": "boolean" },
+                  "fail_on_partial_engine": { "type": "boolean" },
+                  "fail_on_reachable_only": { "type": "boolean" },
+                  "fail_on_toxic_combinations": { "type": "boolean" },
+                  "honor_risk_exceptions": { "type": "boolean" },
+                  "honor_vex_not_affected": { "type": "boolean" },
+                  "include_fix_hints": { "type": "boolean" },
+                  "llm_audit_allow_forks": { "type": "boolean" },
+                  "llm_audit_block_on": {
+                    "enum": ["advisory", "confirmed_critical", "confirmed_high_critical"],
+                    "type": "string"
+                  },
+                  "llm_audit_mode": {
+                    "enum": [
+                      "off",
+                      "manual_label",
+                      "risk_triggered",
+                      "every_pr",
+                      "release_branch_only"
+                    ],
+                    "type": "string"
+                  },
+                  "llm_audit_monthly_budget_micros": {
+                    "maximum": 100000000,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "llm_audit_per_pr_budget_micros": {
+                    "maximum": 25000000,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "llm_audit_release_branches": {
+                    "items": { "maxLength": 100, "minLength": 1, "type": "string" },
+                    "maxItems": 50,
+                    "type": "array"
+                  },
+                  "llm_audit_sensitive_paths": {
+                    "items": { "maxLength": 120, "minLength": 1, "type": "string" },
+                    "maxItems": 50,
+                    "type": "array"
+                  },
+                  "llm_audit_trigger_label": { "maxLength": 80, "minLength": 1, "type": "string" },
+                  "post_pr_comment": { "type": "boolean" },
+                  "repo": { "anyOf": [{ "const": "*", "type": "string" }, { "type": "string" }] }
+                },
+                "required": ["repo"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "result": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "ci_runs_this_month": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "created_at": { "format": "date-time", "type": "string" },
+                        "enabled": { "type": "boolean" },
+                        "engines": { "items": { "type": "string" }, "type": "array" },
+                        "fail_on": {
+                          "enum": ["critical", "high", "medium", "low", "none"],
+                          "type": "string"
+                        },
+                        "fail_on_new_attack_paths": { "type": "boolean" },
+                        "fail_on_partial_engine": { "type": "boolean" },
+                        "fail_on_reachable_only": { "type": "boolean" },
+                        "fail_on_toxic_combinations": { "type": "boolean" },
+                        "honor_risk_exceptions": { "type": "boolean" },
+                        "honor_vex_not_affected": { "type": "boolean" },
+                        "id": {
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                          "type": "string"
+                        },
+                        "include_fix_hints": { "type": "boolean" },
+                        "llm_audit_allow_forks": { "type": "boolean" },
+                        "llm_audit_block_on": {
+                          "enum": ["advisory", "confirmed_critical", "confirmed_high_critical"],
+                          "type": "string"
+                        },
+                        "llm_audit_mode": {
+                          "enum": [
+                            "off",
+                            "manual_label",
+                            "risk_triggered",
+                            "every_pr",
+                            "release_branch_only"
+                          ],
+                          "type": "string"
+                        },
+                        "llm_audit_monthly_budget_micros": {
+                          "maximum": 100000000,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "llm_audit_per_pr_budget_micros": {
+                          "maximum": 25000000,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "llm_audit_release_branches": {
+                          "items": { "type": "string" },
+                          "type": "array"
+                        },
+                        "llm_audit_sensitive_paths": {
+                          "items": { "type": "string" },
+                          "type": "array"
+                        },
+                        "llm_audit_trigger_label": {
+                          "maxLength": 80,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "monthly_remaining_micros": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "monthly_spent_micros": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "post_pr_comment": { "type": "boolean" },
+                        "repo": {
+                          "anyOf": [{ "const": "*", "type": "string" }, { "type": "string" }]
+                        },
+                        "updated_at": { "format": "date-time", "type": "string" },
+                        "updated_by_account_id": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "repo",
+                        "enabled",
+                        "engines",
+                        "fail_on",
+                        "fail_on_partial_engine",
+                        "fail_on_new_attack_paths",
+                        "fail_on_toxic_combinations",
+                        "fail_on_reachable_only",
+                        "honor_risk_exceptions",
+                        "honor_vex_not_affected",
+                        "post_pr_comment",
+                        "include_fix_hints",
+                        "llm_audit_mode",
+                        "llm_audit_trigger_label",
+                        "llm_audit_sensitive_paths",
+                        "llm_audit_per_pr_budget_micros",
+                        "llm_audit_monthly_budget_micros",
+                        "llm_audit_block_on",
+                        "llm_audit_allow_forks",
+                        "llm_audit_release_branches",
+                        "updated_by_account_id",
+                        "created_at",
+                        "updated_at",
+                        "monthly_spent_micros",
+                        "monthly_remaining_micros",
+                        "ci_runs_this_month"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["result"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful capability execution wrapped in a result envelope."
+          },
+          "400": { "$ref": "#/components/responses/InvalidInput" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        },
+        "security": [{ "SessionCookie": [] }],
+        "summary": "Configure CI gate policy",
+        "tags": ["ci_gate"],
+        "x-panoptes-capability": {
+          "account_only": true,
+          "mcp": false,
+          "mcp_name": null,
+          "name": "ci_gate.policy_set",
+          "roles": ["admin"],
+          "scope": "admin",
           "service_token_allowed": false,
           "write": true
         }
@@ -10651,6 +11912,16 @@
                               "minimum": 0,
                               "type": "integer"
                             },
+                            "ci_context": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "text": { "type": "string" },
+                                "untrusted": { "const": true, "type": "boolean" }
+                              },
+                              "readOnly": true,
+                              "required": ["untrusted", "text"],
+                              "type": "object"
+                            },
                             "commit": {
                               "anyOf": [
                                 { "pattern": "^[0-9a-f]{40,64}$", "type": "string" },
@@ -10658,6 +11929,12 @@
                               ]
                             },
                             "created_at": { "format": "date-time", "type": "string" },
+                            "diff_hash": {
+                              "anyOf": [
+                                { "pattern": "^[0-9a-f]{64}$", "type": "string" },
+                                { "type": "null" }
+                              ]
+                            },
                             "finished_at": {
                               "anyOf": [
                                 { "format": "date-time", "type": "string" },
@@ -10698,6 +11975,10 @@
                               "enum": ["queued", "running", "done", "budget_capped", "failed"],
                               "type": "string"
                             },
+                            "trigger_source": {
+                              "enum": ["manual", "schedule", "ci_gate"],
+                              "type": "string"
+                            },
                             "units_planned": {
                               "maximum": 9007199254740991,
                               "minimum": 0,
@@ -10724,6 +12005,9 @@
                             "model_profile",
                             "skill_commit",
                             "skill_version",
+                            "diff_hash",
+                            "trigger_source",
+                            "ci_context",
                             "created_at",
                             "finished_at"
                           ],
@@ -11060,6 +12344,16 @@
                                 "minimum": 0,
                                 "type": "integer"
                               },
+                              "ci_context": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "text": { "type": "string" },
+                                  "untrusted": { "const": true, "type": "boolean" }
+                                },
+                                "readOnly": true,
+                                "required": ["untrusted", "text"],
+                                "type": "object"
+                              },
                               "commit": {
                                 "anyOf": [
                                   { "pattern": "^[0-9a-f]{40,64}$", "type": "string" },
@@ -11067,6 +12361,12 @@
                                 ]
                               },
                               "created_at": { "format": "date-time", "type": "string" },
+                              "diff_hash": {
+                                "anyOf": [
+                                  { "pattern": "^[0-9a-f]{64}$", "type": "string" },
+                                  { "type": "null" }
+                                ]
+                              },
                               "findings_confirmed": {
                                 "maximum": 9007199254740991,
                                 "minimum": 0,
@@ -11132,6 +12432,10 @@
                                 "enum": ["queued", "running", "done", "budget_capped", "failed"],
                                 "type": "string"
                               },
+                              "trigger_source": {
+                                "enum": ["manual", "schedule", "ci_gate"],
+                                "type": "string"
+                              },
                               "units_failed": {
                                 "maximum": 9007199254740991,
                                 "minimum": 0,
@@ -11173,6 +12477,9 @@
                               "model_profile",
                               "skill_commit",
                               "skill_version",
+                              "diff_hash",
+                              "trigger_source",
+                              "ci_context",
                               "created_at",
                               "finished_at",
                               "units_unchanged",
@@ -61502,7 +62809,7 @@
           "methods": ["initialize", "tools/list", "tools/call"],
           "protocol_version": "2025-11-25",
           "stateless": true,
-          "tool_count": 177,
+          "tool_count": 181,
           "transport": "streamable-http"
         }
       }
