@@ -151,6 +151,8 @@ export const tables = [
   'vex_statements',
   'ci_gate_policies',
   'architecture_snapshots',
+  'license_policies',
+  'license_ignore_rules',
 ];
 export const sequences = [
   'audit_log',

@@ -60,6 +60,7 @@ import { vexCapabilities } from './vex-import.js';
 import { triageMemoryCapabilities } from './triage-memory.js';
 import { ciGateCapabilities } from './ci-gate.js';
 import { architectureCapabilities } from './arch-diff.js';
+import { licensePolicyCapabilities } from './license-policies.js';
 import * as accounts from './accounts.js';
 import * as audit from './audit.js';
 import * as cases from './cases.js';
@@ -132,6 +133,7 @@ export * from './posture.js';
 export * from './chokepoints.js';
 export * from './pulls.js';
 export * from './sbom.js';
+export * from './license-policies.js';
 export * from './repos.js';
 export * from './repo-scope.js';
 export * from './repos-retirement.js';
@@ -162,6 +164,7 @@ export * from './vex-import.js';
 export * from './triage-memory.js';
 export * from './ci-gate.js';
 export * from './arch-diff.js';
+export * from './license-policies.js';
 export { INVOKE_TIMEOUT_MS, UNKNOWN_CAPABILITY, isAbandonedCall } from './invoke.js';
 export const registry: readonly Capability<unknown, unknown>[] = Object.freeze([
   health.healthGet,
@@ -251,6 +254,7 @@ export const registry: readonly Capability<unknown, unknown>[] = Object.freeze([
   ...triageMemoryCapabilities,
   ...ciGateCapabilities,
   ...architectureCapabilities,
+  ...licensePolicyCapabilities,
   inventorySearch,
   sbomExport,
   ...searchCapabilities,

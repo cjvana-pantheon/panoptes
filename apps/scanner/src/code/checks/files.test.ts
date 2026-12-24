@@ -313,6 +313,26 @@ describe('licence checks (package-lock.json, no registry call)', () => {
     });
   });
 
+  it('reads a licence as the registry check does', async () => {
+    const found = await check({
+      'package-lock.json': lock({
+        'node_modules/both': {
+          version: '1.0.0',
+          license: '(MIT OR Apache-2.0) AND GPL-3.0-only',
+        },
+        'node_modules/busl': { version: '1.0.0', license: 'BUSL-1.1' },
+        'node_modules/named': { version: '1.0.0', license: 'GPLv3' },
+        'node_modules/odd': { version: '1.0.0', license: 'Some License' },
+      }),
+    });
+    expect(found.map((f) => `${f.check} ${f.severity ?? ''} ${f.title}`).sort()).toEqual([
+      'licence-copyleft medium both ships under a copyleft licence',
+      'licence-copyleft medium busl ships under a licence that restricts its use',
+      'licence-copyleft medium named ships under a copyleft licence',
+      'licence-unknown low odd names a licence the platform does not recognise',
+    ]);
+  });
+
   it('finds nothing for permissive, dual-licensed or development-only packages', async () => {
     const found = await check({
       'package-lock.json': lock({

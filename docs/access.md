@@ -51,6 +51,7 @@ The sidebar lists seven areas. Each area opens on its first page and shows its o
 | Code      | Release checks         | `/releases`       | Everyone signed in |
 | Code      | Pull requests          | `/pulls`          | Everyone signed in |
 | Code      | Advisories & supply    | `/advisories`     | Everyone signed in |
+| Code      | Licenses               | `/licenses`       | Everyone signed in |
 | Code      | Deep audit             | `/deep-audit`     | Everyone signed in |
 | Code      | Pentests & retests     | `/pentests`       | Everyone signed in |
 | Detection | Alerts                 | `/alerts`         | Everyone signed in |

@@ -85,7 +85,14 @@ const VOLATILE_DRIFT_KEYS: ReadonlySet<string> = new Set([
   'suppression_action',
   'suppression_reason',
   'mark_without_reason',
+  // How a license policy read the licence, not what was found.
+  'licence_tier',
+  'policy_action',
+  'policy_source',
 ]);
+
+/** `evidence.suppressed_by` of a finding a license policy or ignore rule accepts for now. */
+export const LICENSE_POLICY_MARK = 'license_policy';
 
 function canonicalizeDriftValue(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonicalizeDriftValue);
@@ -195,16 +202,22 @@ export async function fileFinding(
   const [asset] = await db`select id from assets where key=${item.asset_key}
   ${activeOnly ? db`and retired_at is null` : db``} for share`;
   if (!asset) throw new PanoptesError('not_found', 'asset unavailable');
-  // Serialize duplicate reports for a stable created flag. Only a new
-  // observation of a fixed finding returns it to the active queue.
+  // Serialize duplicate reports for a stable created flag. Only a new observation of a fixed
+  // finding, or of one a license policy accepted, returns it to the active queue.
   await db`select pg_advisory_xact_lock(hashtextextended(${key},1))`;
   const [rawPrior] = await db`select id,status,severity,false_positive_severity,fingerprint,
       first_seen_at,last_seen_at,seen_on,location,evidence,fresh_review_required,fresh_review_reason,
-      (last_seen_at>${at} or (status='fixed' and resolved_at>=${at})) as stale
+      (last_seen_at>${at} or (resolved_at>=${at} and (status='fixed' or
+        (status='accepted_risk'
+          and evidence->>'suppressed_by' is not distinct from ${LICENSE_POLICY_MARK}::text)))) as stale
     from findings where fingerprint=${key} for no key update`;
   const prior = rawPrior === undefined ? undefined : priorFilingRowSchema.parse(rawPrior);
   if (prior?.stale === true) return { filed: filedRow.parse({ ...prior, created: false }) };
 
+  // Filed again, so the policy or the rule that accepted it no longer does.
+  const waiverEnded =
+    prior?.status === 'accepted_risk' && prior.evidence?.suppressed_by === LICENSE_POLICY_MARK;
+  const reopens = prior?.status === 'fixed' || waiverEnded;
   let freshReviewRequired = prior?.fresh_review_required ?? false;
   let freshReviewReason: string | null = prior?.fresh_review_reason ?? null;
   if (prior?.status === 'false_positive') {
@@ -213,7 +226,7 @@ export async function fileFinding(
       freshReviewRequired = true;
       freshReviewReason = driftReason;
     }
-  } else if (prior?.status === 'fixed') {
+  } else if (reopens) {
     freshReviewRequired = false;
     freshReviewReason = null;
   }
@@ -230,19 +243,22 @@ export async function fileFinding(
     location=coalesce(excluded.location,f.location),evidence=coalesce(excluded.evidence,f.evidence),
     description=coalesce(excluded.description,f.description),remediation=coalesce(excluded.remediation,f.remediation),
     seen_on=f.seen_on||excluded.seen_on,last_seen_at=greatest(f.last_seen_at,excluded.last_seen_at),
-    status=case when f.status='fixed' then 'open' else f.status end,
-    resolved_at=case when f.status<>'fixed' then f.resolved_at end,
-    reopened_at=case when f.status='fixed' then ${at} else f.reopened_at end,
-    verified_absent_at=case when f.status='fixed' then null else f.verified_absent_at end,
-    closure_evidence=case when f.status='fixed' then null else f.closure_evidence end,
+    status=case when ${reopens} then 'open' else f.status end,
+    resolved_at=case when ${reopens} then null else f.resolved_at end,
+    reopened_at=case when ${reopens} then ${at}::timestamptz else f.reopened_at end,
+    suppressed_reason=case when ${waiverEnded} then null else f.suppressed_reason end,
+    verified_absent_at=case when ${reopens} then null else f.verified_absent_at end,
+    closure_evidence=case when ${reopens} then null else f.closure_evidence end,
     fresh_review_required=${freshReviewRequired},
     fresh_review_reason=${freshReviewReason}
   returning f.id,f.fingerprint,f.status,f.first_seen_at,f.last_seen_at`;
   const filed = filedRow.parse({ ...row, created: !prior });
-  if (prior?.status === 'fixed' && filed.status === 'open') {
+  if (prior !== undefined && reopens && filed.status === 'open') {
     const branchLabel = item.ref ? ` on branch ${item.ref}` : '';
     const reopenNote =
-      `Reopened on regression${branchLabel}: previously closed as fixed and observed again. ` +
+      (waiverEnded
+        ? `Reopened${branchLabel}: the license policy and the ignore rules no longer allow this licence. `
+        : `Reopened on regression${branchLabel}: previously closed as fixed and observed again. `) +
       `SLA deadline continues measuring from first_seen_at (${prior.first_seen_at.toISOString()}); ` +
       `reopened_at recorded at ${at.toISOString()}.`;
     await addComment(db, filed.id, { kind: 'system' }, reopenNote, at);
@@ -782,6 +798,28 @@ export async function setStatus(
   if (changed.length !== ids.length)
     throw new PanoptesError('not_found', 'one or more findings were removed');
   await addNotes(db, ids, actor, status + ' - ' + reason, at);
+}
+
+/**
+ * Accepts a finding that is still there because an administrator's license policy or ignore rule
+ * allows its licence. It stays accepted only while they do: the scanner files it again when they
+ * stop, and `fileFinding` reopens it. Returns whether an active finding was accepted.
+ */
+export async function acceptByLicensePolicy(
+  db: TransactionSql,
+  id: string,
+  reason: string,
+  at: Date
+): Promise<boolean> {
+  const accepted = await db`
+    update findings set status = 'accepted_risk', resolved_at = ${at}, suppressed_reason = ${reason},
+      evidence = coalesce(evidence, '{}'::jsonb)
+        || jsonb_build_object('suppressed_by', ${LICENSE_POLICY_MARK}::text)
+    where id = ${id}::uuid and status in ('open', 'triaged', 'awaiting_promotion')
+    returning id`;
+  if (accepted.length === 0) return false;
+  await addNotes(db, [id], { kind: 'system' }, `accepted_risk - ${reason}`, at);
+  return true;
 }
 export async function addNotes(
   db: TransactionSql,

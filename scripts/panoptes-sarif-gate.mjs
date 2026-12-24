@@ -15,6 +15,7 @@ import {
 import { dirname, posix, resolve } from 'node:path';
 import { isCommand } from './entrypoint.mjs';
 import {
+  describeLicenseGate,
   filterFindingsByChangedFiles,
   formatPrMarkdownReport,
   resolveDeterministicFixHint,
@@ -1091,6 +1092,7 @@ export function buildSarifDocument(findings, metadata = {}) {
         engine: item.engine,
         severity: item.severity,
         'security-severity': score,
+        ...(item.licenseAction ? { licenseAction: item.licenseAction } : {}),
       },
     };
   });
@@ -1123,6 +1125,131 @@ export function buildSarifDocument(findings, metadata = {}) {
         results,
       },
     ],
+  };
+}
+
+const LICENSE_STATUSES = ['evaluated', 'incomplete', 'not_run'];
+const LICENSE_CONTEXTS = [
+  'saas_internal',
+  'distributed_customer',
+  'open_source_library',
+  'internal_only',
+];
+const LICENSE_POLICY_SOURCES = ['service', 'repo', 'org', 'built_in'];
+const LICENSE_TIER_WORDS = {
+  permissive: 'permissive',
+  weak_copyleft: 'weak copyleft',
+  strong_copyleft: 'strong copyleft',
+  network_copyleft: 'network copyleft',
+  prohibited: 'use-restricted',
+  unknown: 'not recognized',
+};
+
+/**
+ * Reads the license report the scanner image writes. Anything that is not a whole report of a
+ * known shape comes back as `not_run`: this script has no classifier to fall back on.
+ */
+export function parseLicenseReport(rawText, rootDir = '') {
+  const count = (value) => (Number.isInteger(value) && value >= 0 ? value : null);
+  const gap = (reason) => ({
+    status: 'not_run',
+    reason,
+    policySource: 'built_in',
+    distributionContext: 'distributed_customer',
+    packages: 0,
+    withoutLicense: 0,
+    ecosystemsWithoutLicenses: [],
+    warnCount: 0,
+    warningsCut: false,
+    ignoredCount: 0,
+    findings: [],
+  });
+  if (typeof rawText !== 'string') return gap('missing_report');
+  let report;
+  try {
+    report = JSON.parse(rawText);
+  } catch {
+    return gap('invalid_report');
+  }
+  if (
+    !isObject(report) ||
+    report.version !== 1 ||
+    !LICENSE_STATUSES.includes(report.status) ||
+    !LICENSE_CONTEXTS.includes(report.distribution_context) ||
+    !LICENSE_POLICY_SOURCES.includes(report.policy_source) ||
+    !isObject(report.counts) ||
+    !Array.isArray(report.findings) ||
+    !Array.isArray(report.ecosystems_without_licenses) ||
+    [
+      report.packages,
+      report.without_license,
+      report.counts.deny,
+      report.counts.warn,
+      report.counts.ignored,
+    ].some((value) => count(value) === null)
+  ) {
+    return gap('invalid_report');
+  }
+  const policy = `The ${report.policy_source === 'built_in' ? 'built-in' : report.policy_source} license policy (${report.distribution_context})`;
+  const findings = [];
+  for (const item of report.findings) {
+    if (
+      !isObject(item) ||
+      (item.action !== 'deny' && item.action !== 'warn') ||
+      typeof item.license !== 'string' ||
+      typeof item.package !== 'string'
+    ) {
+      return gap('invalid_report');
+    }
+    const denied = item.action === 'deny';
+    const path = normalizeRelativePath(item.path, rootDir);
+    const pkg = `${item.package}@${item.version || 'unknown'}`;
+    const tier = Object.hasOwn(LICENSE_TIER_WORDS, item.tier)
+      ? LICENSE_TIER_WORDS[item.tier]
+      : LICENSE_TIER_WORDS.unknown;
+    findings.push({
+      engine: 'osv-scanner',
+      ruleId: formatRuleId('osv', `license_${item.license}`),
+      severity: denied ? 'medium' : 'low',
+      path,
+      startLine: 1,
+      endLine: 1,
+      title: boundText(
+        `${denied ? 'Denied' : 'Unreviewed'} license ${item.license} on ${pkg}`,
+        240
+      ),
+      message: boundText(
+        `${policy} ${denied ? 'denies' : 'asks for a review of'} ${item.license} (${tier}) on ${item.ecosystem ?? 'unknown'} package ${pkg}.`
+      ),
+      remediation: denied
+        ? 'Replace the dependency with one under an allowed license, or ask an administrator for a scoped license ignore rule.'
+        : 'Read the license of the dependency, then allow it in the license policy or replace the dependency.',
+      dedupKey: `osv-lic:${path}:${item.ecosystem}:${pkg}:${item.license}`,
+      licenseAction: item.action,
+    });
+  }
+  const listed = (action) => findings.filter((item) => item.licenseAction === action).length;
+  const warningsCut = report.findings_truncated === true;
+  if (
+    listed('deny') !== report.counts.deny ||
+    (warningsCut ? listed('warn') >= report.counts.warn : listed('warn') !== report.counts.warn)
+  ) {
+    return gap('invalid_report');
+  }
+  return {
+    status: report.status,
+    reason: typeof report.reason === 'string' ? sanitizePlainInline(report.reason, 40) : null,
+    policySource: report.policy_source,
+    distributionContext: report.distribution_context,
+    packages: report.packages,
+    withoutLicense: report.without_license,
+    ecosystemsWithoutLicenses: report.ecosystems_without_licenses
+      .slice(0, 20)
+      .map((ecosystem) => sanitizePlainInline(ecosystem, 40)),
+    warnCount: report.counts.warn,
+    warningsCut,
+    ignoredCount: report.counts.ignored,
+    findings,
   };
 }
 
@@ -1178,6 +1305,8 @@ export function formatSummaryTable(gate, engineStatuses = [], attackDelta = null
       `Coverage   : ${gate.partialEngineBlocked ? 'BLOCKED' : 'WARNING'} partial engine coverage (${parts.join('; ')})`
     );
   }
+  const licenseLine = describeLicenseGate(gate.licenseGate);
+  if (licenseLine) lines.push(`Licenses   : ${licenseLine}`);
   lines.push(
     '',
     'Severity | Count',
@@ -1323,6 +1452,8 @@ export function formatMarkdownSummary(
     `- **Findings:** ${gate.totalCount} total (${gate.blockingCount} blocking)`,
     `- **SARIF 2.1.0 report:** \`${safeSarifPath}\``,
   ];
+  const licenseLine = describeLicenseGate(gate.licenseGate);
+  if (licenseLine) lines.push(`- **License gate:** ${sanitizeMarkdownText(licenseLine, 320)}`);
 
   if (diffScope && typeof diffScope === 'object') {
     const refPart = diffScope.ref
@@ -1485,6 +1616,7 @@ export function formatPrCommentMarkdown(
       findings: displayFindings,
       sarifOutput: sarifPath,
       diffScope: options?.diffScope ?? null,
+      licenseGate: gate.licenseGate ?? null,
     },
     {
       includeFixHints: options?.includeFixHints !== false,
@@ -1957,6 +2089,8 @@ export function usageText() {
     '  --attack-delta <file>        Optional Pre-Merge Attack-Path Delta JSON report',
     '  --fail-on-new-attack-paths   Fail when the attack-delta report adds new attack paths',
     '  --fail-on-toxic-combinations Fail when the attack-delta report adds new toxic combinations',
+    '  --license-report <file>      License report the scanner image writes from OSV-Scanner output',
+    '  --fail-on-license-violation  Fail on a license the policy denies, and when no whole license report was read',
     '  --include-fix-hints          Include deterministic zero-LLM suggested fix hints in Markdown summaries and PR comments (default: on)',
     '  --no-include-fix-hints       Omit suggested fix hints in Markdown summaries and PR comments',
     '  --format <fmt>               Stdout format: table | pr-markdown (default: table)',
@@ -1992,6 +2126,8 @@ export function parseCliArgs(argv) {
     attackDelta: '',
     failOnNewAttackPaths: false,
     failOnToxicCombinations: false,
+    licenseReport: '',
+    failOnLicenseViolation: false,
     includeFixHints: true,
     format: 'table',
     summaryMarkdown: '',
@@ -2093,6 +2229,12 @@ export function parseCliArgs(argv) {
         break;
       case '--fail-on-toxic-combinations':
         options.failOnToxicCombinations = true;
+        break;
+      case '--license-report':
+        options.licenseReport = next();
+        break;
+      case '--fail-on-license-violation':
+        options.failOnLicenseViolation = true;
         break;
       case '--summary-markdown':
         options.summaryMarkdown = next();
@@ -2245,6 +2387,25 @@ export async function runSarifGate(options, env = process.env) {
     const normalized = normalizeEngineFindings(engine, parsed, { rootDir: options.rootDir });
     rawFindings.push(...normalized);
     perEngineCounts.set(engine, (perEngineCounts.get(engine) ?? 0) + normalized.length);
+  }
+
+  const licenseReport =
+    options.failOnLicenseViolation || options.licenseReport
+      ? parseLicenseReport(
+          options.licenseReport && existsSync(options.licenseReport)
+            ? readFileSync(options.licenseReport, 'utf8')
+            : undefined,
+          options.rootDir
+        )
+      : null;
+  if (licenseReport) {
+    rawFindings.push(...licenseReport.findings);
+    if (licenseReport.findings.length > 0) {
+      perEngineCounts.set(
+        'osv-scanner',
+        (perEngineCounts.get('osv-scanner') ?? 0) + licenseReport.findings.length
+      );
+    }
   }
 
   let attackDeltaSummary = null;
@@ -2406,9 +2567,40 @@ export async function runSarifGate(options, env = process.env) {
   for (const item of deduped) {
     allCounts[item.severity] = (allCounts[item.severity] ?? 0) + 1;
   }
-  const combinedPassed = severityGate.passed && attackDeltaGate.passed && !partialEngineBlocked;
+  const deniedLicenses = dedupedStatic.filter((item) => item.licenseAction === 'deny');
+  const licensesToReview = dedupedStatic.filter((item) => item.licenseAction === 'warn').length;
+  const licenseGate = licenseReport
+    ? {
+        enabled: Boolean(options.failOnLicenseViolation),
+        status: licenseReport.status,
+        reason: licenseReport.reason,
+        passed: licenseReport.status === 'evaluated' && deniedLicenses.length === 0,
+        denyCount: deniedLicenses.length,
+        warnCount:
+          licenseReport.warningsCut && licensesToReview > 0
+            ? licenseReport.warnCount
+            : licensesToReview,
+        warnListed: licensesToReview,
+        ignoredCount: licenseReport.ignoredCount,
+        packages: licenseReport.packages,
+        withoutLicense: licenseReport.withoutLicense,
+        ecosystemsWithoutLicenses: licenseReport.ecosystemsWithoutLicenses,
+        policySource: licenseReport.policySource,
+        distributionContext: licenseReport.distributionContext,
+      }
+    : { enabled: false, status: 'not_run', reason: null, passed: true, denyCount: 0, warnCount: 0 };
+  const licenseBlocked = licenseGate.enabled && !licenseGate.passed;
+  const severityBlocked = new Set(staticGate.blockingFindings);
+  const licenseOnlyBlockers = licenseBlocked
+    ? deniedLicenses.filter((item) => !severityBlocked.has(item))
+    : [];
+  const licenseGap = licenseBlocked && licenseGate.status !== 'evaluated' ? 1 : 0;
+  const combinedPassed =
+    severityGate.passed && attackDeltaGate.passed && !partialEngineBlocked && !licenseBlocked;
   const combinedBlockingCount =
     staticGate.blockingCount +
+    licenseOnlyBlockers.length +
+    licenseGap +
     Math.max(attackDeltaSeverityGate.blockingCount, attackDeltaGate.blockingCount) +
     (partialEngineBlocked ? partialEngineCount : 0);
   const gate = {
@@ -2423,7 +2615,8 @@ export async function runSarifGate(options, env = process.env) {
     totalCount: deduped.length,
     blockingCount: combinedBlockingCount,
     counts: allCounts,
-    blockingFindings: severityGate.blockingFindings,
+    blockingFindings: [...severityGate.blockingFindings, ...licenseOnlyBlockers],
+    licenseGate,
     duplicatesRemoved: Math.max(staticDupes, duplicatesRemoved),
     attackDeltaPassed: attackDeltaGate.passed,
     attackDeltaBlockingReasons: attackDeltaGate.blockingReasons,
@@ -2506,6 +2699,7 @@ export async function runSarifGate(options, env = process.env) {
       netRiskDelta: attackDeltaState.netRiskDelta,
       blockingReasons: attackDeltaState.blockingReasons,
     },
+    licenseGate,
     receiptId,
   };
 
@@ -2541,6 +2735,7 @@ export async function runSarifGate(options, env = process.env) {
         : {}),
       engineStatuses: summary.engineStatuses,
       attackDelta: summary.attackDelta,
+      licenseGate: summary.licenseGate,
       receiptUploaded: receiptId !== null,
     };
     writeFileSync(options.summaryJson, `${JSON.stringify(diskSummary, null, 2)}\n`, 'utf8');

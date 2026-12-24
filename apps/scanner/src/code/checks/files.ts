@@ -37,6 +37,7 @@ import {
   isTestOrFixturePath,
 } from '../classification.js';
 import type { CheckFinding } from './platform.js';
+import { type LicenceJudge, builtInLicenceJudge } from '../../supply/licence.js';
 
 export const FILE_CHECK_IDS = [
   'docker-root-user',
@@ -57,6 +58,8 @@ export type FileCheckId = (typeof FILE_CHECK_IDS)[number];
 export interface FileCheckInput {
   paths: readonly string[];
   read: (path: string) => Promise<string | undefined>;
+  /** The repository's license policy; the built-in one when none is given. */
+  licences?: LicenceJudge;
 }
 
 const PIPED_TO_SHELL = /\b(curl|wget)\b[^|\n]*\|\s*(sudo\s+(-\S+\s+)*)?(ba|z|da|k)?sh\b/;
@@ -529,32 +532,12 @@ function checkSupabaseAuth(file: string, text: string): CheckFinding[] {
   ];
 }
 
-/** SPDX ids (and their -only, -or-later variants) whose terms reach the code that ships them. */
-const COPYLEFT = /^(A?GPL|LGPL|SSPL|EUPL|OSL|CPAL|MPL|EPL|CDDL)-/i;
-
-/**
- * Whether an SPDX expression binds the user to copyleft terms: every OR alternative holds a
- * copyleft id (an AND joins them, so one is enough within an alternative).
- */
-export function isCopyleft(expression: string): boolean {
-  const alternatives = expression.replace(/[()]/g, ' ').split(/\s+OR\s+/i);
-  return alternatives.every((alternative) =>
-    alternative.split(/\s+(?:AND|WITH)\s+/i).some((id) => COPYLEFT.test(id.trim()))
-  );
-}
-
-/** Whether a licence field names no licence the platform can read. */
-export function unknownLicence(value: unknown): boolean {
-  if (typeof value !== 'string' || value.trim() === '') return true;
-  return /^(UNLICENSED|UNKNOWN|NOASSERTION|SEE LICEN[CS]E IN\b)/i.test(value.trim());
-}
-
 /**
  * Licences of the packages a package-lock.json (lockfile 2 or 3) records as shipped (not dev or
- * devOptional): copyleft, or no licence the platform can read. pnpm, Cargo and uv lockfiles record
- * no licence, so their packages are not judged here.
+ * devOptional) that the license policy does not allow. pnpm, Cargo and uv lockfiles record no
+ * licence, so their packages are not judged here.
  */
-function checkLicences(file: string, text: string): CheckFinding[] {
+function checkLicences(file: string, text: string, licences: LicenceJudge): CheckFinding[] {
   let lock: Record<string, unknown>;
   try {
     lock = record(JSON.parse(text)) ?? {};
@@ -591,25 +574,24 @@ function checkLicences(file: string, text: string): CheckFinding[] {
         : key.slice(key.lastIndexOf('node_modules/') + 'node_modules/'.length);
     const version = typeof entry.version === 'string' ? entry.version : '';
     if (name === '' || version === '' || seen.has(name)) continue;
-    const licence = entry.license;
-    const unknown = unknownLicence(licence);
-    const copyleft = !unknown && typeof licence === 'string' && isCopyleft(licence);
-    if (!unknown && !copyleft) continue;
+    const licence = typeof entry.license === 'string' ? entry.license : null;
+    const problem = licences.judge({ name, version, ecosystem: 'npm', path: file }, licence);
+    if (problem === null) continue;
     seen.add(name);
     const safeName = cutText(name, 200);
     const line = keyLines.get(key) ?? 1;
     found.push({
-      check: copyleft ? 'licence-copyleft' : 'licence-unknown',
-      title: copyleft
-        ? `${safeName} ships under a copyleft licence`
-        : `${safeName} ships with no licence the platform can read`,
+      check: problem.kind === 'unknown' ? 'licence-unknown' : 'licence-copyleft',
+      severity: problem.severity,
+      title: `${safeName} ${problem.ships}`,
       path: file,
       line,
       anchor: `licence:npm:${safeName}`,
       evidence: {
         package: safeName,
         version: cutText(version, 100),
-        licence: typeof licence === 'string' ? cutText(licence, 200) : 'none',
+        licence: licence === null ? 'none' : cutText(licence, 200),
+        ...problem.evidence,
       },
     });
   }
@@ -634,7 +616,7 @@ export async function checkFiles(input: FileCheckInput): Promise<CheckFinding[]>
     if (compose) found.push(...checkCompose(file, text));
     if (netlify) found.push(...(await checkNetlify(file, text, input.paths, input.read)));
     if (supabase) found.push(...checkSupabaseAuth(file, text));
-    if (npmLock) found.push(...checkLicences(file, text));
+    if (npmLock) found.push(...checkLicences(file, text, input.licences ?? builtInLicenceJudge()));
   }
   return found;
 }

@@ -15,6 +15,7 @@
 // Every answer is outside data: validated here, cut to its column's length, and stored and read
 // back as untrusted. No request carries a credential, and no answer is ever executed.
 
+import { isUnversionedFamily, leafName, licenseLeaves, parseLicense } from '@panoptes/core';
 import { z } from 'zod';
 import { FeedTooLarge, type Fetch, readJsonWithin } from '../intel/feeds.js';
 
@@ -191,6 +192,18 @@ export function kept(value: unknown, max: number): string | null {
   return text;
 }
 
+/** registry_versions.licence holds this many characters. */
+const LICENCE_MAX = 500;
+const LICENCE_CUT = ' [cut]';
+
+/** A licence field. A cut one says so, since what is left may read as a whole, permissive one. */
+function keptLicence(value: unknown): string | null {
+  if (typeof value !== 'string' || value.trim().length <= LICENCE_MAX)
+    return kept(value, LICENCE_MAX);
+  const head = kept(value, LICENCE_MAX - LICENCE_CUT.length);
+  return head === null ? null : head + LICENCE_CUT;
+}
+
 function dateOf(value: unknown): Date | null {
   if (typeof value !== 'string') return null;
   const at = new Date(value);
@@ -224,9 +237,9 @@ function npmInstallScript(version: NpmVersion): boolean {
 }
 
 function npmLicence(value: unknown): string | null {
-  if (typeof value === 'string') return kept(value, 500);
+  if (typeof value === 'string') return keptLicence(value);
   const typed = z.object({ type: z.string() }).safeParse(value);
-  return typed.success ? kept(typed.data.type, 500) : null;
+  return typed.success ? keptLicence(typed.data.type) : null;
 }
 
 function npmRepository(value: unknown): string | null {
@@ -400,7 +413,7 @@ async function crateVersion(
     yanked,
     yankReason: yanked ? kept(doc.yank_message, 2_000) : null,
     removed: null,
-    licence: kept(doc.license, 500),
+    licence: keptLicence(doc.license),
     publisher: kept(doc.published_by?.login, 200),
     installScript: null,
     repository: kept(doc.repository, 1_000),
@@ -475,21 +488,38 @@ const pypiReleaseSchema = z.object({
   urls: z.array(z.object({ upload_time_iso_8601: z.unknown().optional() })).optional(),
 });
 
-const LICENSE_CLASSIFIER = 'License :: OSI Approved :: ';
+const LICENSE_CLASSIFIER = 'License :: ';
+/** Classifiers that say who approved a licence without naming it. */
+const APPROVALS = new Set(['OSI Approved', 'DFSG approved']);
 
+/**
+ * The licences a release declares, joined as if all of them bind, since nothing says they are a
+ * choice. A license_expression is the whole answer (PEP 639). Before it, the license field and the
+ * classifiers each held what the publisher put there, and the field is often the licence's text. A
+ * classifier for a licence the field names adds nothing: the field may say it is one of a choice.
+ */
 function pypiLicence(info: z.infer<typeof pypiReleaseSchema>['info']): string | null {
-  const expression = kept(info.license_expression, 500);
+  const expression = keptLicence(info.license_expression);
   if (expression !== null) return expression;
-  const license = kept(info.license, 500);
-  if (license !== null && license.length <= 100 && !license.includes(String.fromCharCode(10))) {
-    return license;
-  }
+  const field = kept(info.license, 500);
+  const names: string[] = [];
+  const named = new Set<string>();
+  const isNamed = (licence: string): boolean =>
+    named.has(licence) ||
+    (isUnversionedFamily(licence) && [...named].some((other) => other.startsWith(`${licence}-`)));
+  const declare = (name: string): void => {
+    const licences = licenseLeaves(parseLicense(name)).map((leaf) => leafName(leaf).toLowerCase());
+    if (licences.every(isNamed)) return;
+    names.push(name);
+    for (const licence of licences) named.add(licence);
+  };
+  if (field !== null && field.length <= 100 && !field.includes('\n')) declare(field);
   for (const classifier of info.classifiers ?? []) {
-    if (typeof classifier === 'string' && classifier.startsWith(LICENSE_CLASSIFIER)) {
-      return kept(classifier.slice(LICENSE_CLASSIFIER.length), 500);
-    }
+    if (typeof classifier !== 'string' || !classifier.startsWith(LICENSE_CLASSIFIER)) continue;
+    const name = classifier.split(' :: ').at(-1)!.trim();
+    if (name !== '' && !APPROVALS.has(name)) declare(name);
   }
-  return null;
+  return keptLicence(names.length > 1 ? names.map((name) => `(${name})`).join(' AND ') : names[0]);
 }
 
 function pypiRepository(info: z.infer<typeof pypiReleaseSchema>['info']): string | null {

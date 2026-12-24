@@ -38,6 +38,7 @@ export interface RemoteCiPolicyConfig {
   fail_on_reachable_only: boolean;
   honor_risk_exceptions: boolean;
   honor_vex_not_affected: boolean;
+  fail_on_license_violation?: boolean;
   post_pr_comment: boolean;
   include_fix_hints: boolean;
   llm_audit_mode: CiLlmAuditMode;
@@ -61,17 +62,50 @@ export interface RemoteActiveRiskException {
   reason: string;
 }
 
+export type LicenseAction = 'allow' | 'warn' | 'deny';
+
+/** The desk's license policy, as the scanner image reads it. */
+export interface RemoteLicensePolicy {
+  license_policy: {
+    source: 'service' | 'repo' | 'org' | 'built_in';
+    policy_id: string | null;
+    distribution_context: string;
+    tier_actions: Record<string, LicenseAction>;
+    allow_licenses: string[];
+    deny_licenses: string[];
+    first_party_packages: string[];
+  };
+  license_ignore_rules: Array<{
+    id: string;
+    repo_pattern: string | null;
+    package_pattern: string | null;
+    ecosystem: string | null;
+    license_pattern: string | null;
+    path_pattern: string | null;
+    target_stage: 'all' | 'code' | 'runtime';
+    expires_at: string;
+  }>;
+}
+
 export interface RemoteCiPolicyResult {
   repo: string;
   inherited_from_default: boolean;
   policy: RemoteCiPolicyConfig;
   active_exceptions: RemoteActiveRiskException[];
   vex_not_affected_ids: string[];
+  /** Null when the desk returned no license policy, or one this script can't carry. */
+  license: RemoteLicensePolicy | null;
+  /** What makes the desk's license policy unusable; the license gate then has not run. */
+  license_problem: string | null;
   model_ready: boolean;
   active_provider: string | null;
   skill_version: string;
   skill_commit: string;
+  /** Set when a disabled policy was reduced to the license gate the workflow asked for. */
+  license_gate_only?: true;
 }
+
+export function licenseGateOnly(result: RemoteCiPolicyResult): RemoteCiPolicyResult;
 
 export interface AdjustableFinding {
   engine?: string;

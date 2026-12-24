@@ -158,6 +158,9 @@ const Pulls = lazy(async () => ({
 const Advisories = lazy(async () => ({
   default: (await import('./screens/advisories.js')).AdvisoriesScreen,
 }));
+const Licenses = lazy(async () => ({
+  default: (await import('./screens/licenses.js')).LicensesScreen,
+}));
 const DeepAudit = lazy(async () => ({
   default: (await import('./screens/deep-audit.js')).DeepAuditScreen,
 }));
@@ -261,6 +264,8 @@ function Screen({ route }: { route: Route }): ReactNode {
       return <Pulls />;
     case 'advisories':
       return <Advisories />;
+    case 'licenses':
+      return <Licenses />;
     case 'deep-audit':
       return <DeepAudit />;
     case 'ai-posture':

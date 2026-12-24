@@ -447,6 +447,30 @@ describe('applyRemotePolicyAdjustments (Risk Exceptions, reachability, VEX)', ()
     expect(result.blockingCount).toBe(0);
     expect(result.passed).toBe(true);
   });
+
+  it('blocks medium license violation findings when fail_on_license_violation is true even under fail_on high', () => {
+    const licenseFinding = {
+      engine: 'osv-scanner',
+      ruleId: 'osv:license_AGPL-3.0-only',
+      severity: 'medium',
+      path: 'go.mod',
+      startLine: 1,
+      title: 'Restricted AGPL-3.0-only license detected',
+    };
+    const off = applyRemotePolicyAdjustments({
+      findings: [licenseFinding],
+      policy: { fail_on: 'high', fail_on_license_violation: false },
+    });
+    expect(off.passed).toBe(true);
+    expect(off.blockingCount).toBe(0);
+
+    const on = applyRemotePolicyAdjustments({
+      findings: [licenseFinding],
+      policy: { fail_on: 'high', fail_on_license_violation: true },
+    });
+    expect(on.passed).toBe(false);
+    expect(on.blockingCount).toBe(1);
+  });
 });
 
 describe('computeGitDiffHash determinism and ref injection protection', () => {
@@ -1391,5 +1415,20 @@ describe('panoptes ci-gate CLI dispatch and standalone commands', () => {
         attackDelta: { verdict: 'pass', newPathCount: 0, newToxicCombinationCount: 0 },
       })
     ).toBe(false);
+  });
+
+  it('leaves a license the policy only wants reviewed to the severity threshold', () => {
+    const finding = (licenseAction: string) => ({
+      engine: 'osv-scanner',
+      ruleId: 'osv:license_non-standard',
+      severity: 'low',
+      path: 'package-lock.json',
+      properties: { licenseAction },
+    });
+    const result = applyRemotePolicyAdjustments({
+      findings: [finding('warn'), finding('deny')],
+      policy: { fail_on: 'high', fail_on_license_violation: true },
+    });
+    expect(result.blockingFindings.map((item) => item.properties?.licenseAction)).toEqual(['deny']);
   });
 });

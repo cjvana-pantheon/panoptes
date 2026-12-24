@@ -28,6 +28,7 @@ const map = {
     releases: 'Release checks',
     pulls: 'Pull requests',
     advisories: 'Advisories & supply',
+    licenses: 'Licenses',
     'deep-audit': 'Deep audit',
     pentests: 'Pentests & retests',
   },

@@ -29,6 +29,7 @@ export const usagePages = [
   'intake',
   'pulls',
   'advisories',
+  'licenses',
   'deep-audit',
   'pentests',
   'providers',

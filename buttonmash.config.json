@@ -29,6 +29,7 @@
     "/releases",
     "/pulls",
     "/advisories",
+    "/licenses",
     "/deep-audit",
     "/pentests",
     "/alerts",

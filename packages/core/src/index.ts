@@ -9,6 +9,7 @@ export * from './governance.js';
 export * from './graph.js';
 export * from './inbox.js';
 export * from './intake.js';
+export * from './licenses.js';
 export * from './models.js';
 export * from './search.js';
 export * from './parity.js';

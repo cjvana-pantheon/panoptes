@@ -185,6 +185,15 @@ const fields: Record<string, readonly string[]> = {
   'vex_statements.format': values.VEX_FORMATS,
   'vex_statements.status': values.VEX_STATUSES,
   'vex_statements.justification': values.VEX_JUSTIFICATIONS,
+  'license_policies.scope_kind': values.LICENSE_POLICY_SCOPES,
+  'license_policies.distribution_context': values.DISTRIBUTION_CONTEXTS,
+  'license_policies.permissive_action': values.LICENSE_POLICY_ACTIONS,
+  'license_policies.weak_copyleft_action': values.LICENSE_POLICY_ACTIONS,
+  'license_policies.strong_copyleft_action': values.LICENSE_POLICY_ACTIONS,
+  'license_policies.network_copyleft_action': values.LICENSE_POLICY_ACTIONS,
+  'license_policies.prohibited_action': values.LICENSE_POLICY_ACTIONS,
+  'license_policies.unknown_action': values.LICENSE_POLICY_ACTIONS,
+  'license_ignore_rules.target_stage': values.LICENSE_TARGET_STAGES,
 };
 
 it('keeps the PostgreSQL vocabulary in sync with application records', () =>

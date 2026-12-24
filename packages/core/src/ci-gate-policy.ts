@@ -110,6 +110,7 @@ export interface CiGatePolicyConfig {
   readonly fail_on_reachable_only: boolean;
   readonly honor_risk_exceptions: boolean;
   readonly honor_vex_not_affected: boolean;
+  readonly fail_on_license_violation: boolean;
   readonly post_pr_comment: boolean;
   readonly include_fix_hints: boolean;
   readonly llm_audit_mode: CiLlmAuditMode;
@@ -132,6 +133,7 @@ export const DEFAULT_CI_GATE_POLICY: CiGatePolicyConfig = Object.freeze({
   fail_on_reachable_only: false,
   honor_risk_exceptions: true,
   honor_vex_not_affected: false,
+  fail_on_license_violation: false,
   post_pr_comment: true,
   include_fix_hints: true,
   llm_audit_mode: 'off',
@@ -158,6 +160,7 @@ const ciGatePolicyRow = z.object({
   fail_on_reachable_only: z.boolean(),
   honor_risk_exceptions: z.boolean(),
   honor_vex_not_affected: z.boolean(),
+  fail_on_license_violation: z.boolean(),
   post_pr_comment: z.boolean(),
   include_fix_hints: z.boolean(),
   llm_audit_mode: z.enum(CI_LLM_AUDIT_MODES),

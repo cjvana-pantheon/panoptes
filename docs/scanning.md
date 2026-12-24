@@ -112,7 +112,7 @@ Use the repository name your CI reports use. The scanner then files under the sa
 After a successful read of a branch, three things are true.
 
 - `inventory.search` lists what the branch holds: by repository and branch, by exact package name to see where a package is used, or by a search string.
-- `sbom.export` returns the branch as one CycloneDX 1.7 document. When the supply-chain engine has cached package registry metadata, `sbom.export` includes those licences on each matching component.
+- `sbom.export` returns the branch as one CycloneDX 1.7 document. When the supply-chain engine has cached package registry metadata, `sbom.export` includes those licences on each matching component. See [Set a license policy](#set-a-license-policy) for what the scanner does with them.
 - The scanner has filed one CycloneDX receipt per workspace folder through [report intake](report-intake.md), as the system, with the channel `scanner` and the commit it read. A workspace is the folder that holds the lockfile, manifest or container file. Workflow files count toward the root.
 
 These receipts are ordinary inventory receipts. [Workspaces](workspaces.md) lists each workspace and its components, and the component index counts the scanner as one more stream beside any pipeline that uploads the same workspace. A smaller scanner bill never hides what a pipeline reported, because each channel is read on its own. A [release check](releases.md) reads the scanner's receipts only when its policy names the channel `scanner` as one of its streams.
@@ -139,6 +139,46 @@ When a workspace disappears from a branch and every file the inventory saw could
 
 A file the inventory sees and cannot read becomes one medium finding per repository and branch, `inventory:not_parsed`. It lists the paths. The scanner closes it after a read that sees none. It carries the source `posture`, like the findings below.
 
+## Set a license policy
+
+A license policy says which licenses may ship. `licenses.policy_upsert` stores one for the organization (`scope_kind: org`, target `*`), a repository or a service id. The policy of a service named in the call wins, then the repository's, then the organization's. With none stored, the built-in policy applies: the defaults for `distributed_customer`, which restrict the most. Only a signed-in administrator can store one, in **Code** > **Licenses** or through the REST API. Everyone signed in can read the policies and the rules there, and check one license or a stored SBOM against them.
+
+A license is read as an SPDX expression, a common name (`GPLv3+`, `Apache License, Version 2.0`, `Expat`) or a license URL, and falls in one of six tiers. The policy gives each tier an action: `allow`, `warn` (ask for a review) or `deny`. `distribution_context` sets the defaults:
+
+| Tier               | Examples                                | `saas_internal` | `distributed_customer` | `open_source_library` | `internal_only` |
+| ------------------ | --------------------------------------- | --------------- | ---------------------- | --------------------- | --------------- |
+| `permissive`       | MIT, Apache-2.0, BSD                    | allow           | allow                  | allow                 | allow           |
+| `weak_copyleft`    | LGPL, MPL, EPL                          | allow           | warn                   | warn                  | allow           |
+| `strong_copyleft`  | GPL, EUPL, OSL                          | allow           | deny                   | deny                  | allow           |
+| `network_copyleft` | AGPL, RPL, CPAL                         | deny            | deny                   | deny                  | warn            |
+| `prohibited`       | SSPL, BUSL, Elastic, Commons Clause     | deny            | deny                   | deny                  | deny            |
+| `unknown`          | no license, or one it doesn't recognize | warn            | warn                   | warn                  | warn            |
+
+- Every license a package declares counts, and the strictest decides. For `A OR B` the less strict one decides. A slash or a comma between licenses does not say which is meant, so both count. PyPI classifiers don't either, so every license they name counts.
+- Text is never read as permissive unless all of it is a known permissive name. Text that names a restricted license, such as `AGPLv3-or-commercial` or `Licensed under the GPLv3`, is read as that license. A `LicenseRef` in an SPDX document counts as the restricted license its name, or the title of its text, says it is.
+- `deny_licenses` covers every form of a license (`GPL-3.0-only` also denies `GPL-3.0+` and `GPLv3`), text that names it included, and takes globs such as `GPL-*`. `allow_licenses` takes exact licenses. An entry with no `WITH` clause does not allow the same license with one.
+- `first_party_packages` lists name globs of your own packages, which may then be `UNLICENSED` or name no license.
+- A new policy starts from the one that judged its target until then: the built-in one for the organization, and the organization's (or the built-in one) for a repository or a service. An update starts from the stored one. A field you leave out keeps that value, and a list you send replaces it. A repository's policy does not follow later changes to the organization's. A service policy starts from the organization's, not from the repository's, and replaces the repository's for that service, so check that it is not looser.
+- Entries and patterns hold printable ASCII only, because the GitHub Action carries nothing else. In a deny list or a pattern, `?` stands for any other character.
+
+`licenses.ignore_upsert` waives one finding you have decided on, by package, ecosystem, license, path or repository. A `license_pattern` waives only the license it names, so `GPL-*` does not hide `SSPL-1.0` in the same package. A path pattern applies only when every known copy of the package is under it. Every rule ends, in 90 days unless you say otherwise and at most 365 days ahead.
+
+The scanner uses the policy and the rules in three places: `supply:licence_*` findings from the registries, `panoptes:licence-*` findings from `package-lock.json`, and pull request scans. When the policy or a rule now allows the license of an open finding, the next scan sets it to accepted risk and names the policy or the rule. The package is still there, so the finding is not fixed. It opens again when the rule ends or the policy changes, and is fixed once no watched branch holds the package.
+
+`licenses.ignore_list` shows how often each rule matched. `zero_match_warning` means the daily registry check read every package the rule could match, in every enabled repository the rule covers, and matched none. That check reads npm, crates.io and PyPI, so a rule for another ecosystem, or for none, never gets the warning. Neither does one that covers a repository or a package the check could not read. SBOM evaluations and CI runs are not counted, so look at those before you revoke a rule that is there for them.
+
+`licenses.evaluate_sbom` judges a stored SBOM snapshot, or a list of components you send, by the same policy. `passed` is true only when `status` is `evaluated` and nothing is denied. It is `not_run` or `incomplete`, and `status_reason` says why, for:
+
+- an empty, unsupported (SPDX 3 among them) or partial document
+- a list with no license data at all
+- a list where no component of one ecosystem has a license, as when the SBOM tool doesn't read them there
+- a list where more components lack a license than have one
+- a `repo` the desk neither watches nor has a policy for
+
+Other components without a license get the policy's `unknown` action. An ignore rule for a package or an ecosystem, and `first_party_packages`, stand in for a license you have settled by hand.
+
+The [GitHub Action](github-action.md#license-gate) can block a pull request by the same policy.
+
 ## Read the repository settings checks
 
 `posture.checks` lists the checks and what each last said: failed, passed, not run or unknown. A failed check is a finding on the repository with the source `posture`. It gets a ticket and a deadline from the severity policy like any finding, and a [routing rule](workflow.md) can match it by source, rule or repository. It has no workspace or service, because it is about the repository as a whole.
@@ -156,7 +196,7 @@ In the site, **Findings** lists a scanner finding under its repository with the 
 Each additional engine is off until its setting is `true` and runs strictly on read-only HTTP calls with response byte caps and timeouts:
 
 - **Advisory intel** (`PANOPTES_SCANNER_INTEL_ENABLED=true`): runs `intel.refresh` every six hours (CISA KEV with GitHub mirror fallback, FIRST EPSS, endoflife.date runtime cycles, and optional public exploit lists from Exploit Database, Metasploit and nuclei-templates) and queues `intel.match` after each `inventory.sync` or feed refresh. Findings are refined for non-shipping or dev-only dependencies (never lowering KEV below high or malicious packages at all), marked `awaiting_promotion` when cleared on staging but still present on main, and closed when cleared across all watched branches. Read stored advisories and matches through `intel.search` and `intel.get`.
-- **Supply chain** (`PANOPTES_SCANNER_SUPPLY_ENABLED=true`): runs `supply.check` daily per enabled repository against npm, crates.io (rate-limited to one request per second) and PyPI, plus GitHub release notes for outdated direct dependencies. Flags deprecations, yanks, removed versions, npm security placeholders, newly published versions, added install scripts, publisher changes, copyleft or unknown licences on shipped packages, and release notes mentioning security fixes without an advisory. Read cached registry results through `supply.list`.
+- **Supply chain** (`PANOPTES_SCANNER_SUPPLY_ENABLED=true`): runs `supply.check` daily per enabled repository against npm, crates.io (rate-limited to one request per second) and PyPI, plus GitHub release notes for outdated direct dependencies. Flags deprecations, yanks, removed versions, npm security placeholders, newly published versions, added install scripts, publisher changes, licences the [license policy](#set-a-license-policy) does not allow on shipped packages, and release notes mentioning security fixes without an advisory. Read cached registry results through `supply.list`.
 - **Container images** (`PANOPTES_SCANNER_IMAGES_ENABLED=true`): runs `images.scan` daily per enabled repository against the allow-listed public registries (`docker.io`, `ghcr.io`, `quay.io`, `cgr.dev`) anonymously, never sending the GitHub token and refusing private, loopback or link-local addresses inside DNS resolution. Layers are streamed in memory (never unpacked to disk) to read only `os-release`, dpkg status and apk installed databases, then matched against OSV. Fixable advisories are filed on `container_image` child assets linked to the repository asset (`parent_id`). Read image statuses through `images.list`.
 - **Address intelligence** (`PANOPTES_SCANNER_ADDRESSES_ENABLED=true`): runs `addresses.refresh` daily to refresh iptoasn.com ranges, Tor exit nodes, abuse.ch Feodo Tracker and Spamhaus DROP v4/v6, keeping prior data when a source fails, and enriches stored events whose IP address has not yet been truncated.
 

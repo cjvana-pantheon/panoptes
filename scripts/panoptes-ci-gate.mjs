@@ -506,6 +506,7 @@ function normalizeRemotePolicy(rawPolicy) {
     fail_on_reachable_only: Boolean(rawPolicy.fail_on_reachable_only),
     honor_risk_exceptions: rawPolicy.honor_risk_exceptions !== false,
     honor_vex_not_affected: rawPolicy.honor_vex_not_affected === true,
+    fail_on_license_violation: rawPolicy.fail_on_license_violation === true,
     post_pr_comment: rawPolicy.post_pr_comment !== false,
     include_fix_hints: rawPolicy.include_fix_hints !== false,
     llm_audit_mode,
@@ -580,9 +581,101 @@ function normalizeVexIds(rawIds) {
   return out;
 }
 
+const LICENSE_ACTIONS = Object.freeze(['allow', 'warn', 'deny']);
+const LICENSE_TIERS = Object.freeze([
+  'permissive',
+  'weak_copyleft',
+  'strong_copyleft',
+  'network_copyleft',
+  'prohibited',
+  'unknown',
+]);
+const LICENSE_CONTEXTS = Object.freeze([
+  'saas_internal',
+  'distributed_customer',
+  'open_source_library',
+  'internal_only',
+]);
+const LICENSE_POLICY_SOURCES = Object.freeze(['service', 'repo', 'org', 'built_in']);
+const LICENSE_STAGES = Object.freeze(['all', 'code', 'runtime']);
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The text when it is printable ASCII and within the bound, else null: a changed glob or license
+ * id would match something else. */
+function exactAscii(value, maxLen) {
+  const carried = reconstructPrintableAscii(value, maxLen);
+  return carried !== '' && carried === value ? carried : null;
+}
+
+class LicensePolicyError extends Error {}
+
+/**
+ * Carries the desk's license policy to the scanner image, which judges by it. Null when the desk
+ * sent none. An allow or ignore entry this script can't carry exactly is left out, which only
+ * makes the gate stricter; a deny entry or an action it can't carry is a LicensePolicyError.
+ */
+function normalizeLicensePolicy(rawPolicy, rawRules, nowMs) {
+  if (rawPolicy === undefined || rawPolicy === null) return null;
+  const refuse = (what) => {
+    throw new LicensePolicyError(`unusable ${what}`);
+  };
+  if (!isObject(rawPolicy) || !isObject(rawPolicy.tier_actions)) return refuse('shape');
+  const from = (value, allowlist, what) =>
+    reconstructFromAllowlist(value, allowlist, '') || refuse(what);
+  const list = (value, what) => (Array.isArray(value) ? value : refuse(what));
+  const tierActions = {};
+  for (const tier of LICENSE_TIERS) {
+    tierActions[tier] = from(rawPolicy.tier_actions[tier], LICENSE_ACTIONS, `${tier} action`);
+  }
+  const policyId = String(rawPolicy.policy_id ?? '');
+  const rules = [];
+  for (const rule of Array.isArray(rawRules) ? rawRules : []) {
+    if (!isObject(rule) || !UUID_RE.test(String(rule.id))) continue;
+    const patterns = {};
+    let exact = true;
+    for (const key of [
+      'repo_pattern',
+      'package_pattern',
+      'ecosystem',
+      'license_pattern',
+      'path_pattern',
+    ]) {
+      patterns[key] = rule[key] === null ? null : exactAscii(rule[key], 300);
+      if (rule[key] !== null && patterns[key] === null) exact = false;
+    }
+    const expiresMs = Date.parse(String(rule.expires_at));
+    const stage = reconstructFromAllowlist(rule.target_stage, LICENSE_STAGES, '');
+    if (!exact || stage === '' || !Number.isFinite(expiresMs) || expiresMs <= nowMs) continue;
+    rules.push({
+      id: reconstructPrintableAscii(rule.id, 36),
+      ...patterns,
+      target_stage: stage,
+      expires_at: new Date(expiresMs).toISOString(),
+    });
+  }
+  return {
+    license_policy: {
+      source: from(rawPolicy.source, LICENSE_POLICY_SOURCES, 'source'),
+      policy_id: UUID_RE.test(policyId) ? reconstructPrintableAscii(policyId, 36) : null,
+      distribution_context: from(rawPolicy.distribution_context, LICENSE_CONTEXTS, 'context'),
+      tier_actions: tierActions,
+      allow_licenses: list(rawPolicy.allow_licenses, 'allow list')
+        .map((entry) => exactAscii(entry, 200))
+        .filter((entry) => entry !== null),
+      deny_licenses: list(rawPolicy.deny_licenses, 'deny list').map(
+        (entry) => exactAscii(entry, 200) ?? refuse('deny list entry')
+      ),
+      first_party_packages: list(rawPolicy.first_party_packages, 'first-party list')
+        .map((entry) => exactAscii(entry, 200))
+        .filter((entry) => entry !== null),
+    },
+    license_ignore_rules: rules,
+  };
+}
+
 /**
  * Fetches and validates the repository's effective CI policy, active unexpired Risk Exceptions,
- * and VEX not_affected IDs from Panoptes (`ci_gate.policy_get`).
+ * VEX not_affected IDs and the license policy from Panoptes (`ci_gate.policy_get`).
  */
 export async function fetchRemoteCiPolicy({ url, token, repo, requestTimeoutMs }, deps = {}) {
   const validRepo = validateRepoSlug(repo, 'repo');
@@ -601,6 +694,14 @@ export async function fetchRemoteCiPolicy({ url, token, repo, requestTimeoutMs }
   const policy = normalizeRemotePolicy(data.policy);
   const active_exceptions = normalizeActiveExceptions(data.active_exceptions, nowMs);
   const vex_not_affected_ids = normalizeVexIds(data.vex_not_affected_ids);
+  let license = null;
+  let license_problem = null;
+  try {
+    license = normalizeLicensePolicy(data.license_policy, data.license_ignore_rules, nowMs);
+  } catch (error) {
+    if (!(error instanceof LicensePolicyError)) throw error;
+    license_problem = error.message;
+  }
   const safeRepo =
     typeof data.repo === 'string' && data.repo.trim()
       ? reconstructPrintableAscii(data.repo.trim(), 100) || validRepo
@@ -612,6 +713,8 @@ export async function fetchRemoteCiPolicy({ url, token, repo, requestTimeoutMs }
     policy,
     active_exceptions,
     vex_not_affected_ids,
+    license,
+    license_problem,
     model_ready: Boolean(data.model_ready),
     active_provider:
       typeof data.active_provider === 'string' && data.active_provider.trim()
@@ -621,6 +724,29 @@ export async function fetchRemoteCiPolicy({ url, token, repo, requestTimeoutMs }
       typeof data.skill_version === 'string' ? scrubSecretText(data.skill_version, '', 64) : '',
     skill_commit:
       typeof data.skill_commit === 'string' ? scrubSecretText(data.skill_commit, '', 64) : '',
+  };
+}
+
+/**
+ * What is left of a desk's disabled CI policy when the workflow itself asked for the license gate:
+ * that gate alone. Disabling the policy ends the desk's own gates, not the workflow's.
+ */
+export function licenseGateOnly(result) {
+  return {
+    ...result,
+    license_gate_only: true,
+    policy: {
+      ...result.policy,
+      enabled: true,
+      engines: ['osv-scanner'],
+      fail_on: 'none',
+      fail_on_partial_engine: false,
+      fail_on_new_attack_paths: false,
+      fail_on_toxic_combinations: false,
+      fail_on_license_violation: true,
+      post_pr_comment: false,
+      llm_audit_mode: 'off',
+    },
   };
 }
 
@@ -792,6 +918,7 @@ export function applyRemotePolicyAdjustments({
   const honorExceptions = policy?.honor_risk_exceptions !== false;
   const failOnReachableOnly = policy?.fail_on_reachable_only === true;
   const honorVexNotAffected = policy?.honor_vex_not_affected === true;
+  const failOnLicenseViolation = policy?.fail_on_license_violation === true;
 
   const rawFailOn = String(policy?.fail_on ?? 'high')
     .trim()
@@ -886,8 +1013,17 @@ export function applyRemotePolicyAdjustments({
     adjustedFindings.push(finding);
   }
 
+  // The policy only asks for a review of a `warn` license. A finding with no recorded action came
+  // from a scanner's own allowlist, so it is a violation.
+  const isDeniedLicense = (item) =>
+    String(item.ruleId ?? item.rule_id ?? '')
+      .toLowerCase()
+      .startsWith('osv:license_') && item.properties?.licenseAction !== 'warn';
   const blockingFindings = adjustedFindings.filter(
-    (item) => !item.nonBlocking && (SEVERITY_RANK[item.severity] ?? 0) >= minRank
+    (item) =>
+      !item.nonBlocking &&
+      ((SEVERITY_RANK[item.severity] ?? 0) >= minRank ||
+        (failOnLicenseViolation && isDeniedLicense(item)))
   );
 
   return {
@@ -1462,6 +1598,7 @@ export function readGithubEventMetadata(eventPath) {
   }
 }
 
+/** The findings of a SARIF report; none when no report is named, null when it can't be read. */
 function readFindingsFromSarif(sarifPath) {
   if (typeof sarifPath !== 'string' || !sarifPath.trim()) return [];
   const fileRes = readBoundedRegularFile(
@@ -1469,10 +1606,10 @@ function readFindingsFromSarif(sarifPath) {
     MAX_LOCAL_JSON_FILE_BYTES,
     'SARIF report'
   );
-  if (!fileRes.ok) return [];
+  if (!fileRes.ok) return null;
   try {
     const doc = JSON.parse(fileRes.text);
-    if (!isObject(doc) || !Array.isArray(doc.runs)) return [];
+    if (!isObject(doc) || !Array.isArray(doc.runs)) return null;
     const findings = [];
     for (const run of doc.runs) {
       if (!isObject(run)) continue;
@@ -1542,9 +1679,23 @@ function readFindingsFromSarif(sarifPath) {
     }
     return findings;
   } catch {
-    return [];
+    return null;
   }
 }
+
+/** Stands in for the findings of a SARIF report nobody could read, which are not zero findings. */
+const UNREADABLE_SARIF_FINDING = Object.freeze({
+  engine: 'panoptes',
+  ruleId: 'panoptes:sarif-unreadable',
+  severity: 'critical',
+  path: 'repository',
+  startLine: 1,
+  title: 'The SARIF report could not be read',
+  message:
+    'The SARIF report of this run is missing, over 32 MiB or malformed, so its findings are not known.',
+  remediation: 'Read the job log for the engine that failed, or scan less at once.',
+  properties: {},
+});
 
 function resolveBearerToken(tokenFile, env) {
   if (tokenFile && tokenFile.trim()) {
@@ -1591,6 +1742,12 @@ export function formatPolicyReport(result) {
     `Engines:              ${p.engines.join(', ')}`,
     `Fail on severity:     ${p.fail_on}`,
     `Fail partial engine:  ${p.fail_on_partial_engine ? 'yes' : 'no'}`,
+    `Fail license policy:  ${p.fail_on_license_violation ? 'yes' : 'no'}`,
+    `License policy:       ${
+      result.license
+        ? `${result.license.license_policy.source} (${result.license.license_policy.distribution_context}, ${result.license.license_ignore_rules.length} ignore rules)`
+        : (result.license_problem ?? 'not provided by this desk')
+    }`,
     `Reachable-only SCA:   ${p.fail_on_reachable_only ? 'yes' : 'no'}`,
     `Honor Risk Exc.:      ${p.honor_risk_exceptions ? 'yes' : 'no'} (${result.active_exceptions.length} active unexpired)`,
     `Honor VEX not_aff.:   ${p.honor_vex_not_affected ? 'yes' : 'no'} (${result.vex_not_affected_ids.length} advisory IDs)`,
@@ -1692,6 +1849,8 @@ function parsePolicyArgs(argv) {
     tokenFile: '',
     json: false,
     out: '',
+    licensePolicyOut: '',
+    workflowLicenseGate: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const raw = argv[i];
@@ -1708,6 +1867,12 @@ function parsePolicyArgs(argv) {
       case '--help':
       case '-h':
         opts.help = true;
+        break;
+      case '--license-policy-out':
+        opts.licensePolicyOut = next();
+        break;
+      case '--workflow-license-gate':
+        opts.workflowLicenseGate = next() === 'true';
         break;
       case '--repo':
         opts.repo = next();
@@ -1983,7 +2148,7 @@ async function runActionFinalize(opts, deps = {}) {
     : { ok: false, text: '' };
   const remotePolicyBundle = remotePolicyRead.ok ? JSON.parse(remotePolicyRead.text) : null;
 
-  const rawFindings = readFindingsFromSarif(opts.sarif);
+  const rawFindings = readFindingsFromSarif(opts.sarif) ?? [UNREADABLE_SARIF_FINDING];
   const policyObj = isObject(remotePolicyBundle?.policy)
     ? remotePolicyBundle.policy
     : {
@@ -1992,16 +2157,44 @@ async function runActionFinalize(opts, deps = {}) {
         honor_risk_exceptions: false,
         honor_vex_not_affected: false,
       };
+  const summaryLicenseGate = isObject(summary.licenseGate) ? summary.licenseGate : null;
+  const licenseGateOn =
+    policyObj.fail_on_license_violation === true || summaryLicenseGate?.enabled === true;
 
   const adjusted = applyRemotePolicyAdjustments({
     findings: rawFindings,
-    policy: policyObj,
+    policy: { ...policyObj, fail_on_license_violation: licenseGateOn },
     activeExceptions: remotePolicyBundle?.active_exceptions ?? [],
     vexNotAffectedIds: remotePolicyBundle?.vex_not_affected_ids ?? [],
     now: typeof deps.now === 'function' ? deps.now() : deps.now,
   });
 
-  // Combine adjusted severity blockers with attack-delta and partial-engine blockers
+  let licenseGate = { ...(summaryLicenseGate ?? {}), enabled: licenseGateOn };
+  if (licenseGateOn) {
+    const denied = adjusted.findings.filter((item) => item.properties?.licenseAction === 'deny');
+    const left = denied.filter((item) => !item.nonBlocking);
+    // The verdict comes from the SARIF report, which reads as no findings when it can't be read.
+    const lost = denied.length < nonNegInt(summaryLicenseGate?.denyCount, 0);
+    const evaluated = summaryLicenseGate?.status === 'evaluated' && !lost;
+    licenseGate = {
+      ...licenseGate,
+      status: evaluated
+        ? 'evaluated'
+        : lost
+          ? 'incomplete'
+          : reconstructFromAllowlist(summaryLicenseGate?.status, ['incomplete'], 'not_run'),
+      reason: evaluated
+        ? null
+        : lost
+          ? 'findings_lost'
+          : (summaryLicenseGate?.reason ?? 'missing_report'),
+      passed: evaluated && left.length === 0,
+      denyCount: left.length,
+    };
+  }
+  const licenseGap = licenseGateOn && licenseGate.status !== 'evaluated';
+
+  // Combine adjusted severity blockers with attack-delta, partial-engine and license blockers
   const partialEngineBlocked = Boolean(summary.partialEngineBlocked);
   const partialEngineCount = nonNegInt(summary.partialEngineCount, 0);
   const attackDeltaPassed = summary.attackDelta ? summary.attackDelta.passed !== false : true;
@@ -2016,8 +2209,10 @@ async function runActionFinalize(opts, deps = {}) {
   const deterministicBlockingCount =
     adjusted.blockingCount +
     attackDeltaBlockingCount +
-    (partialEngineBlocked ? partialEngineCount : 0);
-  const deterministicPassed = adjusted.passed && attackDeltaPassed && !partialEngineBlocked;
+    (partialEngineBlocked ? partialEngineCount : 0) +
+    (licenseGap ? 1 : 0);
+  const deterministicPassed =
+    adjusted.passed && attackDeltaPassed && !partialEngineBlocked && !licenseGap;
 
   let attackDeltaMarkdown = '';
   const attackDeltaRead = opts.attackDelta
@@ -2215,6 +2410,7 @@ async function runActionFinalize(opts, deps = {}) {
       findings: adjusted.findings,
       sarifOutput: summary.sarifOutput || opts.sarif,
       diffScope,
+      licenseGate,
       ...(llmAuditInvoked ? { llmAudit: llmAuditResult } : {}),
       ...(adjusted.acceptedExceptions.length > 0
         ? { acceptedExceptions: adjusted.acceptedExceptions }
@@ -2250,6 +2446,7 @@ async function runActionFinalize(opts, deps = {}) {
     vexAnnotatedCount: adjusted.vexAnnotatedCount,
     vexDowngradedCount: adjusted.vexDowngradedCount,
     reachabilityDowngradedCount: adjusted.reachabilityDowngradedCount,
+    licenseGate,
     llmAudit: {
       status: llmAuditResult.status,
       verdict: llmAuditResult.verdict,
@@ -2299,10 +2496,23 @@ export async function runCiGateCli(argv = process.argv.slice(2), deps = {}) {
       }
       const { token } = resolveBearerToken(opts.tokenFile, env);
       activeToken = token;
-      const result = await fetchRemoteCiPolicy({ url, token, repo: opts.repo }, deps);
+      const fetched = await fetchRemoteCiPolicy({ url, token, repo: opts.repo }, deps);
+      const result =
+        opts.workflowLicenseGate && !fetched.policy.enabled ? licenseGateOnly(fetched) : fetched;
       if (opts.out) {
         mkdirSync(dirname(resolve(opts.out)), { recursive: true });
         writeFileSync(opts.out, `${JSON.stringify(result, null, 2)}\n`, 'utf8');
+      }
+      if (opts.licensePolicyOut && (result.license || result.license_problem)) {
+        // The scanner image takes a file that holds no policy as one it can't judge by, so the
+        // license gate has not run. A run without that gate goes on.
+        const content = result.license ?? { problem: result.license_problem };
+        writeFileSync(opts.licensePolicyOut, `${JSON.stringify(content)}\n`, 'utf8');
+      }
+      if (subcommand === 'action-policy' && result.license_problem) {
+        stdout.write(
+          `::warning::The Panoptes desk returned a license policy with an ${result.license_problem}. The license gate can't judge by it.\n`
+        );
       }
       if (subcommand === 'policy') {
         if (opts.json) {

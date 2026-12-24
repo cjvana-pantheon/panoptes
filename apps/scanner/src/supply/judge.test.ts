@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { type Cached, type Locked, judgeVersion } from './judge.js';
+import { builtInLicenceJudge } from './licence.js';
 
 const NOW = new Date('2026-12-11T12:00:00.000Z');
 const DAY = 86_400_000;
@@ -35,7 +36,10 @@ const facts = (extra: Partial<Cached> = {}): Cached => ({
 });
 
 const rules = (l: Locked, c: Cached, isNew = false) =>
-  judgeVersion(l, c, { now: NOW, newDays: 7, isNew }).map((s) => [s.rule, s.severity]);
+  judgeVersion(l, c, { now: NOW, newDays: 7, isNew, licences: builtInLicenceJudge() }).map((s) => [
+    s.rule,
+    s.severity,
+  ]);
 
 describe('judgeVersion', () => {
   it('files nothing for a healthy, permissively licensed, old version', () => {
@@ -47,6 +51,7 @@ describe('judgeVersion', () => {
       now: NOW,
       newDays: 7,
       isNew: false,
+      licences: builtInLicenceJudge(),
     });
     expect(signals.map((s) => [s.rule, s.severity])).toEqual([['supply:deprecated', 'low']]);
     expect(signals[0]?.description).toContain('use lib2 instead');
@@ -116,6 +121,58 @@ describe('judgeVersion', () => {
         facts({ licence: 'GNU General Public License v3 (GPLv3)' })
       )
     ).toEqual([['supply:licence_copyleft', 'medium']]);
+    expect(rules(locked(), facts({ licence: 'GPL-3.0-only AND LicenseRef-custom' }))).toEqual([
+      ['supply:licence_copyleft', 'medium'],
+    ]);
+    expect(rules(locked(), facts({ licence: 'AGPL-3.0-only AND Elastic-2.0' }))).toEqual([
+      ['supply:licence_copyleft', 'medium'],
+    ]);
+    expect(rules(locked(), facts({ licence: 'Apache-2.0 WITH Commons-Clause' }))).toEqual([
+      ['supply:licence_copyleft', 'medium'],
+    ]);
+  });
+
+  it('files a licence under every name registries write it with', () => {
+    for (const licence of [
+      'GPLv2',
+      'GPLv3',
+      'GPLv3+',
+      'AGPLv3',
+      'GPL-2',
+      'GPL-3',
+      'AGPL-3',
+      'LGPL-3',
+      'GPL-3.0/MIT',
+      'GPL-2.0-with-classpath-exception',
+      'MPL-1.0',
+      'EUPL-1.0',
+      'BUSL-1.1',
+    ]) {
+      expect(rules(locked({ ecosystem: 'pypi' }), facts({ licence })), licence).toEqual([
+        ['supply:licence_copyleft', 'medium'],
+      ]);
+    }
+    expect(rules(locked(), facts({ licence: 'Some License' }))).toEqual([
+      ['supply:licence_unknown', 'low'],
+    ]);
+    expect(rules(locked(), facts({ licence: 'Apache License, Version 2.0' }))).toEqual([]);
+  });
+
+  it('says what is wrong with a licence in the words that fit it', () => {
+    const titleOf = (licence: string | null) =>
+      judgeVersion(locked(), facts({ licence }), {
+        now: NOW,
+        newDays: 7,
+        isNew: false,
+        licences: builtInLicenceJudge(),
+      })[0]?.title;
+    expect(titleOf('BUSL-1.1')).toBe('lib 1.0.0 ships under a licence that restricts its use');
+    expect(titleOf('AGPL-3.0-only')).toBe('lib 1.0.0 ships under a network copyleft licence');
+    expect(titleOf('MPL-2.0')).toBe('lib 1.0.0 ships under a copyleft licence');
+    expect(titleOf('Some License')).toBe(
+      'lib 1.0.0 names a licence the platform does not recognise'
+    );
+    expect(titleOf(null)).toBe('lib 1.0.0 ships with no licence the platform can read');
   });
 
   it('files nothing from a read that did not run', () => {

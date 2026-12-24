@@ -717,4 +717,61 @@ describe('ci_gate capabilities', () => {
         'not_found'
       );
     }));
+
+  it('hands a CI run the license policy and only the ignore rules in force for its repository', () =>
+    withRuntimeTestDb(async (db) => {
+      const { admin, runToken } = await setupActors(db);
+      const policyGet = async () =>
+        ciGatePolicyGet.output.parse(
+          await invoke(ctxFor(db, runToken, NOW), 'ci_gate.policy_get', { repo: 'acme/app' })
+        );
+      expect(await policyGet()).toMatchObject({
+        license_policy: {
+          source: 'built_in',
+          distribution_context: 'distributed_customer',
+          tier_actions: { strong_copyleft: 'deny', weak_copyleft: 'warn', unknown: 'warn' },
+        },
+        license_ignore_rules: [],
+      });
+
+      await invoke(ctxFor(db, admin, NOW), 'licenses.policy_upsert', {
+        scope_kind: 'repo',
+        scope_target: 'Acme/App',
+        distribution_context: 'saas_internal',
+        unknown_action: 'deny',
+        deny_licenses: ['MPL-2.0'],
+        first_party_packages: ['@acme/*'],
+      });
+      for (const rule of [
+        { package_pattern: 'everywhere' },
+        { package_pattern: 'here', repo_pattern: 'acme/*' },
+        { package_pattern: 'elsewhere', repo_pattern: 'other/*' },
+        { package_pattern: 'image-only', target_stage: 'runtime' },
+        { package_pattern: 'ended', expires_at: new Date(NOW.getTime() + 1_000).toISOString() },
+      ]) {
+        await invoke(ctxFor(db, admin, NOW), 'licenses.ignore_upsert', {
+          ...rule,
+          rationale: 'Internal review note',
+        });
+      }
+      const later = new Date(NOW.getTime() + 60_000);
+      const bundle = (await invoke(ctxFor(db, runToken, later), 'ci_gate.policy_get', {
+        repo: 'acme/app',
+      })) as {
+        license_policy: unknown;
+        license_ignore_rules: { package_pattern: string }[];
+      };
+      expect(bundle.license_policy).toMatchObject({
+        source: 'repo',
+        distribution_context: 'saas_internal',
+        tier_actions: { strong_copyleft: 'allow', unknown: 'deny' },
+        deny_licenses: ['MPL-2.0'],
+        first_party_packages: ['@acme/*'],
+      });
+      expect(bundle.license_ignore_rules.map((rule) => rule.package_pattern).sort()).toEqual([
+        'everywhere',
+        'here',
+      ]);
+      expect(JSON.stringify(bundle.license_ignore_rules)).not.toContain('Internal review note');
+    }));
 });

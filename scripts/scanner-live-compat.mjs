@@ -345,7 +345,16 @@ async function main() {
         `osv-scanner scan source --help exited ${help.code}: ${help.stderr}`
       );
       const helpText = `${help.stdout}\n${help.stderr}`;
-      for (const requiredFlag of ['--format', '--offline', '-r']) {
+      // The last four are what the license gate of action.yml passes.
+      for (const requiredFlag of [
+        '--format',
+        '--offline',
+        '-r',
+        '--licenses',
+        '--all-packages',
+        '--no-ignore',
+        '--config',
+      ]) {
         assert.ok(
           helpText.includes(requiredFlag),
           `osv-scanner binary no longer documents required flag ${requiredFlag}`

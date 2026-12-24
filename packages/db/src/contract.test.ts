@@ -3433,6 +3433,101 @@ describe('database contract', () => {
       });
     }));
 
+  it('upgrades to 0083 atomically with license_policies, license_ignore_rules, and least-privilege grants', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        const step = '0083_license_policies.sql';
+        for (const name of await readdir(MIGRATIONS_DIR)) {
+          if (name.endsWith('.sql') && name < '0083_')
+            await writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+        }
+        await migrate(owner, dir);
+
+        await writeFile(join(dir, step), await readFile(join(MIGRATIONS_DIR, step)));
+        const bad = join(dir, '0084_rollback_test.sql');
+        await writeFile(bad, 'select 1/0;');
+        await expect(migrate(owner, dir)).rejects.toThrow('Failed to apply 0084_rollback_test.sql');
+        await rm(bad);
+
+        expect(await migrate(owner, dir)).toEqual([step]);
+        expect(await migrate(owner, dir)).toEqual([]);
+
+        const insertPolicy = (target: string) => owner<{ id: string }[]>`
+          insert into license_policies (
+            scope_kind, scope_target, distribution_context, permissive_action,
+            weak_copyleft_action, strong_copyleft_action, network_copyleft_action,
+            prohibited_action, unknown_action)
+          values ('repo', ${target}, 'distributed_customer', 'allow', 'warn', 'deny', 'deny',
+                  'deny', 'warn')
+          returning id`;
+        const [policy] = await insertPolicy('demo/api-service');
+        expect(policy?.id).toBeTruthy();
+        // A policy says what it does: no column falls back to an action nobody chose.
+        await expect(
+          owner`
+            insert into license_policies (scope_kind, scope_target)
+            values ('repo', 'demo/other')`
+        ).rejects.toMatchObject({ code: '23502' });
+
+        // Rejects empty match criteria on license_ignore_rules.
+        await expect(
+          owner`
+            insert into license_ignore_rules (rationale, expires_at)
+            values ('missing scope criteria', now() + interval '30 days')`
+        ).rejects.toMatchObject({ code: '23514' });
+
+        await owner`
+          insert into license_ignore_rules
+            (policy_id, package_pattern, license_pattern, rationale, expires_at)
+          values (${policy!.id}, 'k6*', 'AGPL-*', 'Internal load testing only',
+                  now() + interval '30 days')`;
+
+        // A rule has an end, and one repository has one policy however its name is written.
+        for (const expiry of [null, '-1 days', '400 days']) {
+          await expect(
+            owner`
+              insert into license_ignore_rules (package_pattern, rationale, expires_at)
+              values ('k6*', 'Never reviewed again', now() + ${expiry}::interval)`
+          ).rejects.toMatchObject({ code: expiry === null ? '23502' : '23514' });
+        }
+        await expect(insertPolicy('Demo/Api-Service')).rejects.toMatchObject({ code: '23505' });
+
+        expect(
+          await owner`
+            select
+              has_table_privilege('panoptes_app', 'public.license_policies', 'SELECT') as app_pol_sel,
+              has_table_privilege('panoptes_app', 'public.license_policies', 'INSERT') as app_pol_ins,
+              has_table_privilege('panoptes_app', 'public.license_policies', 'UPDATE') as app_pol_upd,
+              has_table_privilege('panoptes_app', 'public.license_policies', 'DELETE') as app_pol_del,
+              has_table_privilege('panoptes_scanner', 'public.license_policies', 'SELECT') as sc_pol_sel,
+              has_table_privilege('panoptes_scanner', 'public.license_policies', 'INSERT') as sc_pol_ins,
+              has_table_privilege('panoptes_app', 'public.license_ignore_rules', 'DELETE') as app_ign_del,
+              has_table_privilege('panoptes_scanner', 'public.license_ignore_rules', 'SELECT') as sc_ign_sel,
+              has_column_privilege('panoptes_scanner', 'public.license_ignore_rules', 'hit_count', 'UPDATE') as sc_ign_hit_upd,
+              has_column_privilege('panoptes_scanner', 'public.license_ignore_rules', 'last_evaluated_at', 'UPDATE') as sc_ign_eval_upd,
+              has_column_privilege('panoptes_scanner', 'public.license_ignore_rules', 'evaluated_on', 'UPDATE') as sc_ign_on_upd,
+              has_column_privilege('panoptes_scanner', 'public.license_ignore_rules', 'expires_at', 'UPDATE') as sc_ign_exp_upd,
+              has_column_privilege('panoptes_scanner', 'public.license_ignore_rules', 'rationale', 'UPDATE') as sc_ign_rat_upd`
+        ).toEqual([
+          {
+            app_pol_sel: true,
+            app_pol_ins: true,
+            app_pol_upd: true,
+            app_pol_del: false,
+            sc_pol_sel: true,
+            sc_pol_ins: false,
+            app_ign_del: false,
+            sc_ign_sel: true,
+            sc_ign_hit_upd: true,
+            sc_ign_eval_upd: true,
+            sc_ign_on_upd: true,
+            sc_ign_exp_upd: false,
+            sc_ign_rat_upd: false,
+          },
+        ]);
+      });
+    }));
+
   it('removes a failed isolated database and preserves the original callback error', async () => {
     let name = '';
     await expect(
