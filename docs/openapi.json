@@ -189,7 +189,7 @@
     },
     {
       "name": "models",
-      "description": "Models capability operations (13 REST operations, 6 exposed over MCP)."
+      "description": "Models capability operations (14 REST operations, 6 exposed over MCP)."
     },
     {
       "name": "notifications",
@@ -21770,6 +21770,7 @@
                             {
                               "enum": [
                                 "switched_off",
+                                "zdr_not_enforced",
                                 "key_missing",
                                 "profile_held",
                                 "budget_exceeded",
@@ -29722,6 +29723,7 @@
                             {
                               "enum": [
                                 "switched_off",
+                                "zdr_not_enforced",
                                 "key_missing",
                                 "profile_held",
                                 "budget_exceeded"
@@ -31182,6 +31184,7 @@
                             {
                               "enum": [
                                 "switched_off",
+                                "zdr_not_enforced",
                                 "key_missing",
                                 "profile_held",
                                 "budget_exceeded"
@@ -31324,6 +31327,7 @@
                             {
                               "enum": [
                                 "switched_off",
+                                "zdr_not_enforced",
                                 "key_missing",
                                 "profile_held",
                                 "budget_exceeded"
@@ -33735,7 +33739,7 @@
                         "cleared": { "type": "boolean" },
                         "key_present": { "type": "boolean" },
                         "key_source": {
-                          "enum": ["secret_file", "ui_encrypted", "none"],
+                          "enum": ["secret_file", "ui_encrypted", "oidc_broker", "none"],
                           "type": "string"
                         },
                         "provider": {
@@ -33745,7 +33749,8 @@
                             "openai",
                             "gemini",
                             "ollama",
-                            "llamacpp"
+                            "llamacpp",
+                            "litellm"
                           ],
                           "type": "string"
                         }
@@ -33822,7 +33827,7 @@
                         "key_masked": { "type": "string" },
                         "key_present": { "type": "boolean" },
                         "key_source": {
-                          "enum": ["secret_file", "ui_encrypted", "none"],
+                          "enum": ["secret_file", "ui_encrypted", "oidc_broker", "none"],
                           "type": "string"
                         },
                         "key_updated_at": { "format": "date-time", "type": "string" },
@@ -33833,7 +33838,8 @@
                             "openai",
                             "gemini",
                             "ollama",
-                            "llamacpp"
+                            "llamacpp",
+                            "litellm"
                           ],
                           "type": "string"
                         }
@@ -33881,7 +33887,7 @@
     },
     "/api/v1/capabilities/models.provider_key_clear": {
       "post": {
-        "description": "Deletes the encrypted UI-managed credential for the named LLM provider from model_provider_secrets without modifying mounted host secret files. Signed-in administrators only; never exposed over MCP.\n\nScope: admin. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
+        "description": "Deletes the encrypted UI-managed credential for the named LLM provider from model_provider_secrets without modifying mounted host secret files. A gateway keeps its address, attestation, default model and metadata. Signed-in administrators only; never exposed over MCP.\n\nScope: admin. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
         "operationId": "models.provider_key_clear",
         "requestBody": {
           "content": {
@@ -33890,7 +33896,15 @@
                 "additionalProperties": false,
                 "properties": {
                   "provider": {
-                    "enum": ["openrouter", "anthropic", "openai", "gemini", "ollama", "llamacpp"],
+                    "enum": [
+                      "openrouter",
+                      "anthropic",
+                      "openai",
+                      "gemini",
+                      "ollama",
+                      "llamacpp",
+                      "litellm"
+                    ],
                     "type": "string"
                   }
                 },
@@ -33914,7 +33928,7 @@
                         "cleared": { "type": "boolean" },
                         "key_present": { "type": "boolean" },
                         "key_source": {
-                          "enum": ["secret_file", "ui_encrypted", "none"],
+                          "enum": ["secret_file", "ui_encrypted", "oidc_broker", "none"],
                           "type": "string"
                         },
                         "provider": {
@@ -33924,7 +33938,8 @@
                             "openai",
                             "gemini",
                             "ollama",
-                            "llamacpp"
+                            "llamacpp",
+                            "litellm"
                           ],
                           "type": "string"
                         }
@@ -33965,7 +33980,7 @@
     },
     "/api/v1/capabilities/models.provider_key_set": {
       "post": {
-        "description": "Validates and encrypts an API key for any supported LLM provider with AES-256-GCM under the server-side host master key file and stores optional ZDR, default model, and local loopback endpoint configuration. Signed-in administrators only; never exposed over MCP.\n\nScope: admin. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
+        "description": "Validates and encrypts an API key for any supported LLM provider with AES-256-GCM under the server-side host master key file and stores optional ZDR attestation, default model, gateway metadata, and local/gateway endpoint configuration. A field left out keeps its stored value, and null removes it. A gateway needs no key here when one is mounted or brokered for the worker. A gateway key or attestation names its address in endpoint_url or expected_endpoint_url, and the request fails with a conflict when calls go elsewhere. Changing the gateway address needs the attestation, and any stored key, in the same request. Signed-in administrators only; never exposed over MCP.\n\nScope: admin. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
         "operationId": "models.provider_key_set",
         "requestBody": {
           "content": {
@@ -33973,13 +33988,10 @@
               "schema": {
                 "additionalProperties": false,
                 "properties": {
-                  "api_key": { "maxLength": 256, "minLength": 8, "type": "string" },
+                  "api_key": { "maxLength": 512, "minLength": 8, "type": "string" },
                   "default_model": {
                     "anyOf": [
-                      {
-                        "pattern": "^[a-z0-9][a-z0-9-]{0,62}[/][a-z0-9][a-z0-9._-]{0,126}$",
-                        "type": "string"
-                      },
+                      { "maxLength": 190, "minLength": 1, "type": "string" },
                       { "type": "null" }
                     ]
                   },
@@ -33989,11 +34001,55 @@
                       { "type": "null" }
                     ]
                   },
+                  "expected_endpoint_url": { "maxLength": 500, "minLength": 8, "type": "string" },
+                  "metadata": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "reasoning_effort": {
+                        "anyOf": [
+                          {
+                            "enum": ["none", "default", "low", "medium", "high"],
+                            "type": "string"
+                          },
+                          { "type": "null" }
+                        ]
+                      },
+                      "send_session_id": { "type": ["boolean", "null"] },
+                      "tags": {
+                        "anyOf": [
+                          {
+                            "items": {
+                              "pattern": "^[a-z0-9][a-z0-9:._-]{0,63}$",
+                              "type": "string"
+                            },
+                            "maxItems": 8,
+                            "type": "array"
+                          },
+                          { "type": "null" }
+                        ]
+                      },
+                      "wire_protocol": {
+                        "anyOf": [
+                          { "enum": ["openai", "anthropic"], "type": "string" },
+                          { "type": "null" }
+                        ]
+                      }
+                    },
+                    "type": "object"
+                  },
                   "provider": {
-                    "enum": ["openrouter", "anthropic", "openai", "gemini", "ollama", "llamacpp"],
+                    "enum": [
+                      "openrouter",
+                      "anthropic",
+                      "openai",
+                      "gemini",
+                      "ollama",
+                      "llamacpp",
+                      "litellm"
+                    ],
                     "type": "string"
                   },
-                  "zdr_enforced": { "default": true, "type": "boolean" }
+                  "zdr_enforced": { "type": "boolean" }
                 },
                 "required": ["provider"],
                 "type": "object"
@@ -34032,8 +34088,36 @@
                         "key_masked": { "type": "string" },
                         "key_present": { "type": "boolean" },
                         "key_source": {
-                          "enum": ["secret_file", "ui_encrypted", "none"],
+                          "enum": ["secret_file", "ui_encrypted", "oidc_broker", "none"],
                           "type": "string"
+                        },
+                        "metadata": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "reasoning_effort": {
+                                  "enum": ["none", "default", "low", "medium", "high"],
+                                  "type": "string"
+                                },
+                                "send_session_id": { "type": "boolean" },
+                                "tags": {
+                                  "items": {
+                                    "pattern": "^[a-z0-9][a-z0-9:._-]{0,63}$",
+                                    "type": "string"
+                                  },
+                                  "maxItems": 8,
+                                  "type": "array"
+                                },
+                                "wire_protocol": {
+                                  "enum": ["openai", "anthropic"],
+                                  "type": "string"
+                                }
+                              },
+                              "type": "object"
+                            },
+                            { "type": "null" }
+                          ]
                         },
                         "provider": {
                           "enum": [
@@ -34042,7 +34126,8 @@
                             "openai",
                             "gemini",
                             "ollama",
-                            "llamacpp"
+                            "llamacpp",
+                            "litellm"
                           ],
                           "type": "string"
                         },
@@ -34058,6 +34143,7 @@
                         "endpoint_url",
                         "zdr_enforced",
                         "default_model",
+                        "metadata",
                         "updated_at"
                       ],
                       "type": "object"
@@ -34093,9 +34179,222 @@
         }
       }
     },
+    "/api/v1/capabilities/models.provider_models_list": {
+      "post": {
+        "description": "Queries the configured LiteLLM AI gateway over DNS-pinned SSRF-validated transport (/model/info with fallback to /v1/models) outside any database transaction and returns discovered model identifiers, context limits, and pricing metadata. When only the worker has the gateway key, or the gateway is out of reach from here, it returns the list the worker last read; models.provider_test asks for a new one. ask_worker is true when there is no such list yet and the worker may be able to read one. Signed-in administrators only; never exposed over MCP.\n\nScope: admin. Read-only operation. Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
+        "operationId": "models.provider_models_list",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "provider": { "const": "litellm", "default": "litellm", "type": "string" }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "result": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "ask_worker": { "type": "boolean" },
+                        "checked_at": { "format": "date-time", "type": "string" },
+                        "checked_by": { "enum": ["api", "worker"], "type": "string" },
+                        "detail": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "key_file_unreadable",
+                                "address_not_allowed",
+                                "address_private",
+                                "address_unresolved",
+                                "saved_key_elsewhere",
+                                "broker_settings_invalid",
+                                "broker_identity_unavailable",
+                                "broker_refused",
+                                "broker_unreachable",
+                                "broker_bad_answer",
+                                "broker_expiry_unusable",
+                                "broker_waiting"
+                              ],
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "error": { "type": ["string", "null"] },
+                        "models": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "canonical_id": { "type": "string" },
+                              "id": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "text": { "type": "string" },
+                                  "untrusted": { "const": true, "type": "boolean" }
+                                },
+                                "readOnly": true,
+                                "required": ["untrusted", "text"],
+                                "type": "object"
+                              },
+                              "input_cost_micros_per_million": {
+                                "anyOf": [
+                                  {
+                                    "maximum": 9007199254740991,
+                                    "minimum": -9007199254740991,
+                                    "type": "integer"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "max_input_tokens": {
+                                "anyOf": [
+                                  {
+                                    "maximum": 9007199254740991,
+                                    "minimum": -9007199254740991,
+                                    "type": "integer"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "max_output_tokens": {
+                                "anyOf": [
+                                  {
+                                    "maximum": 9007199254740991,
+                                    "minimum": -9007199254740991,
+                                    "type": "integer"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "mode": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": { "type": "string" },
+                                      "untrusted": { "const": true, "type": "boolean" }
+                                    },
+                                    "readOnly": true,
+                                    "required": ["untrusted", "text"],
+                                    "type": "object"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "output_cost_micros_per_million": {
+                                "anyOf": [
+                                  {
+                                    "maximum": 9007199254740991,
+                                    "minimum": -9007199254740991,
+                                    "type": "integer"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "provider": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": { "type": "string" },
+                                      "untrusted": { "const": true, "type": "boolean" }
+                                    },
+                                    "readOnly": true,
+                                    "required": ["untrusted", "text"],
+                                    "type": "object"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "supports_reasoning": { "type": ["boolean", "null"] }
+                            },
+                            "required": [
+                              "id",
+                              "canonical_id",
+                              "mode",
+                              "provider",
+                              "max_input_tokens",
+                              "max_output_tokens",
+                              "input_cost_micros_per_million",
+                              "output_cost_micros_per_million",
+                              "supports_reasoning"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "ok": { "type": "boolean" },
+                        "provider": { "const": "litellm", "type": "string" },
+                        "skipped": { "maximum": 9007199254740991, "minimum": 0, "type": "integer" },
+                        "source": {
+                          "anyOf": [
+                            { "enum": ["model_info", "v1_models"], "type": "string" },
+                            { "type": "null" }
+                          ]
+                        },
+                        "truncated": { "type": "boolean" }
+                      },
+                      "required": [
+                        "provider",
+                        "ok",
+                        "source",
+                        "error",
+                        "detail",
+                        "ask_worker",
+                        "models",
+                        "truncated",
+                        "skipped",
+                        "checked_by",
+                        "checked_at"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["result"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful capability execution wrapped in a result envelope."
+          },
+          "400": { "$ref": "#/components/responses/InvalidInput" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        },
+        "security": [{ "SessionCookie": [] }],
+        "summary": "Discover models from LiteLLM gateway",
+        "tags": ["models"],
+        "x-panoptes-capability": {
+          "account_only": true,
+          "mcp": false,
+          "mcp_name": null,
+          "name": "models.provider_models_list",
+          "roles": ["admin"],
+          "scope": "admin",
+          "service_token_allowed": false,
+          "write": false
+        }
+      }
+    },
     "/api/v1/capabilities/models.provider_select": {
       "post": {
-        "description": "Switches the installation active LLM provider among OpenRouter, Anthropic, OpenAI, Google Gemini, local Ollama, and local llama.cpp using optimistic revision checking. Signed-in administrators only; never exposed over MCP.\n\nScope: admin. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
+        "description": "Switches the installation active LLM provider among OpenRouter, Anthropic, OpenAI, Google Gemini, local Ollama, local llama.cpp, and LiteLLM AI gateway using optimistic revision checking. Signed-in administrators only; never exposed over MCP.\n\nScope: admin. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
         "operationId": "models.provider_select",
         "requestBody": {
           "content": {
@@ -34104,7 +34403,15 @@
                 "additionalProperties": false,
                 "properties": {
                   "provider": {
-                    "enum": ["openrouter", "anthropic", "openai", "gemini", "ollama", "llamacpp"],
+                    "enum": [
+                      "openrouter",
+                      "anthropic",
+                      "openai",
+                      "gemini",
+                      "ollama",
+                      "llamacpp",
+                      "litellm"
+                    ],
                     "type": "string"
                   },
                   "revision": { "maximum": 2147483647, "minimum": 1, "type": "integer" }
@@ -34133,7 +34440,8 @@
                             "openai",
                             "gemini",
                             "ollama",
-                            "llamacpp"
+                            "llamacpp",
+                            "litellm"
                           ],
                           "type": "string"
                         },
@@ -34181,7 +34489,7 @@
     },
     "/api/v1/capabilities/models.provider_test": {
       "post": {
-        "description": "Verifies that the selected LLM provider credential decrypts cleanly (or is mounted as a valid host file), validates local endpoint SSRF rules, records status metadata, and schedules an immediate worker health probe when active. Signed-in administrators only; never exposed over MCP.\n\nScope: admin. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
+        "description": "Verifies that the selected LLM provider credential decrypts cleanly (or is mounted as a valid host file), validates local endpoint SSRF rules, records status metadata, and schedules an immediate worker health probe when active. For a gateway it always asks the worker for a check, which also lists the models. It answers not_tested when the gateway key is mounted or brokered for the worker, because this process can not read it, and names in detail a key that may not go to the gateway address. Signed-in administrators only; never exposed over MCP.\n\nScope: admin. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
         "operationId": "models.provider_test",
         "requestBody": {
           "content": {
@@ -34190,7 +34498,15 @@
                 "additionalProperties": false,
                 "properties": {
                   "provider": {
-                    "enum": ["openrouter", "anthropic", "openai", "gemini", "ollama", "llamacpp"],
+                    "enum": [
+                      "openrouter",
+                      "anthropic",
+                      "openai",
+                      "gemini",
+                      "ollama",
+                      "llamacpp",
+                      "litellm"
+                    ],
                     "type": "string"
                   }
                 },
@@ -34212,12 +34528,40 @@
                       "additionalProperties": false,
                       "properties": {
                         "check": {
-                          "enum": ["ok", "key_missing", "invalid_setting", "decrypt_failed"],
+                          "enum": [
+                            "ok",
+                            "key_missing",
+                            "invalid_setting",
+                            "decrypt_failed",
+                            "not_tested"
+                          ],
                           "type": "string"
                         },
                         "checked_at": { "format": "date-time", "type": "string" },
+                        "detail": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "key_file_unreadable",
+                                "address_not_allowed",
+                                "address_private",
+                                "address_unresolved",
+                                "saved_key_elsewhere",
+                                "broker_settings_invalid",
+                                "broker_identity_unavailable",
+                                "broker_refused",
+                                "broker_unreachable",
+                                "broker_bad_answer",
+                                "broker_expiry_unusable",
+                                "broker_waiting"
+                              ],
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
                         "key_source": {
-                          "enum": ["secret_file", "ui_encrypted", "none"],
+                          "enum": ["secret_file", "ui_encrypted", "oidc_broker", "none"],
                           "type": "string"
                         },
                         "provider": {
@@ -34227,7 +34571,8 @@
                             "openai",
                             "gemini",
                             "ollama",
-                            "llamacpp"
+                            "llamacpp",
+                            "litellm"
                           ],
                           "type": "string"
                         },
@@ -34240,6 +34585,7 @@
                         "key_source",
                         "zdr_enforced",
                         "check",
+                        "detail",
                         "checked_at"
                       ],
                       "type": "object"
@@ -34277,7 +34623,7 @@
     },
     "/api/v1/capabilities/models.providers_list": {
       "post": {
-        "description": "Returns the active LLM provider and safe masked credential metadata, ZDR posture, endpoint configuration, and last health check for all six supported providers. Plaintext API keys are never returned.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"models_providers_list\".",
+        "description": "Returns the active LLM provider and safe masked credential metadata, ZDR posture, endpoint configuration, and last health check for all seven supported providers. Plaintext API keys are never returned.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"models_providers_list\".",
         "operationId": "models.providers_list",
         "requestBody": {
           "content": {
@@ -34304,7 +34650,8 @@
                             "openai",
                             "gemini",
                             "ollama",
-                            "llamacpp"
+                            "llamacpp",
+                            "litellm"
                           ],
                           "type": "string"
                         },
@@ -34315,6 +34662,22 @@
                             "additionalProperties": false,
                             "properties": {
                               "active": { "type": "boolean" },
+                              "bound_endpoint_url": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": { "type": "string" },
+                                      "untrusted": { "const": true, "type": "boolean" }
+                                    },
+                                    "readOnly": true,
+                                    "required": ["untrusted", "text"],
+                                    "type": "object"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "check_requested_at": { "type": ["string", "null"] },
                               "default_model": { "type": ["string", "null"] },
                               "display_name": { "type": "string" },
                               "endpoint_url": {
@@ -34332,10 +34695,94 @@
                                   { "type": "null" }
                                 ]
                               },
+                              "environment": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "allow_insecure_private_http": { "type": "boolean" },
+                                      "allow_private_network": { "type": "boolean" },
+                                      "allow_remote_https": { "type": "boolean" },
+                                      "allowed_hosts": {
+                                        "items": { "type": "string" },
+                                        "type": "array"
+                                      },
+                                      "broker": {
+                                        "enum": ["off", "ready", "invalid"],
+                                        "type": "string"
+                                      },
+                                      "default_model": { "type": ["string", "null"] },
+                                      "default_model_invalid": { "type": "boolean" },
+                                      "endpoint_problem": {
+                                        "anyOf": [
+                                          {
+                                            "enum": [
+                                              "not_an_address",
+                                              "blocked_address",
+                                              "host_not_listed",
+                                              "private_network",
+                                              "plain_http",
+                                              "plain_http_private"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          { "type": "null" }
+                                        ]
+                                      },
+                                      "endpoint_url": {
+                                        "anyOf": [
+                                          {
+                                            "additionalProperties": false,
+                                            "properties": {
+                                              "text": { "type": "string" },
+                                              "untrusted": { "const": true, "type": "boolean" }
+                                            },
+                                            "readOnly": true,
+                                            "required": ["untrusted", "text"],
+                                            "type": "object"
+                                          },
+                                          { "type": "null" }
+                                        ]
+                                      },
+                                      "reasoning_effort": {
+                                        "anyOf": [
+                                          {
+                                            "enum": ["none", "default", "low", "medium", "high"],
+                                            "type": "string"
+                                          },
+                                          { "type": "null" }
+                                        ]
+                                      },
+                                      "wire_protocol": {
+                                        "anyOf": [
+                                          { "enum": ["openai", "anthropic"], "type": "string" },
+                                          { "type": "null" }
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "endpoint_url",
+                                      "endpoint_problem",
+                                      "default_model",
+                                      "default_model_invalid",
+                                      "wire_protocol",
+                                      "reasoning_effort",
+                                      "allowed_hosts",
+                                      "allow_private_network",
+                                      "allow_insecure_private_http",
+                                      "allow_remote_https",
+                                      "broker"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "external_key": { "type": "boolean" },
                               "key_masked": { "type": ["string", "null"] },
                               "key_present": { "type": "boolean" },
                               "key_source": {
-                                "enum": ["secret_file", "ui_encrypted", "none"],
+                                "enum": ["secret_file", "ui_encrypted", "oidc_broker", "none"],
                                 "type": "string"
                               },
                               "key_updated_at": {
@@ -34345,7 +34792,57 @@
                                 ]
                               },
                               "last_check": { "type": ["string", "null"] },
+                              "last_check_detail": {
+                                "anyOf": [
+                                  {
+                                    "enum": [
+                                      "key_file_unreadable",
+                                      "address_not_allowed",
+                                      "address_private",
+                                      "address_unresolved",
+                                      "saved_key_elsewhere",
+                                      "broker_settings_invalid",
+                                      "broker_identity_unavailable",
+                                      "broker_refused",
+                                      "broker_unreachable",
+                                      "broker_bad_answer",
+                                      "broker_expiry_unusable",
+                                      "broker_waiting"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
                               "last_checked_at": { "type": ["string", "null"] },
+                              "metadata": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "reasoning_effort": {
+                                        "enum": ["none", "default", "low", "medium", "high"],
+                                        "type": "string"
+                                      },
+                                      "send_session_id": { "type": "boolean" },
+                                      "tags": {
+                                        "items": {
+                                          "pattern": "^[a-z0-9][a-z0-9:._-]{0,63}$",
+                                          "type": "string"
+                                        },
+                                        "maxItems": 8,
+                                        "type": "array"
+                                      },
+                                      "wire_protocol": {
+                                        "enum": ["openai", "anthropic"],
+                                        "type": "string"
+                                      }
+                                    },
+                                    "type": "object"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
                               "provider": {
                                 "enum": [
                                   "openrouter",
@@ -34353,7 +34850,8 @@
                                   "openai",
                                   "gemini",
                                   "ollama",
-                                  "llamacpp"
+                                  "llamacpp",
+                                  "litellm"
                                 ],
                                 "type": "string"
                               },
@@ -34371,9 +34869,15 @@
                               "key_updated_at",
                               "endpoint_url",
                               "zdr_enforced",
+                              "bound_endpoint_url",
                               "default_model",
+                              "metadata",
+                              "environment",
+                              "external_key",
                               "last_check",
-                              "last_checked_at"
+                              "last_checked_at",
+                              "last_check_detail",
+                              "check_requested_at"
                             ],
                             "type": "object"
                           },
@@ -34540,7 +35044,8 @@
                                   "openai",
                                   "gemini",
                                   "ollama",
-                                  "llamacpp"
+                                  "llamacpp",
+                                  "litellm"
                                 ],
                                 "type": "string"
                               },
@@ -34709,7 +35214,7 @@
                                 },
                                 "models": {
                                   "items": {
-                                    "pattern": "^[a-z0-9][a-z0-9-]{0,62}[/][a-z0-9][a-z0-9._-]{0,126}$",
+                                    "pattern": "^[a-z0-9][a-z0-9_-]{0,62}[/][a-z0-9][a-z0-9._-]{0,126}$",
                                     "type": "string"
                                   },
                                   "maxItems": 8,
@@ -34752,7 +35257,7 @@
                                 },
                                 "models": {
                                   "items": {
-                                    "pattern": "^[a-z0-9][a-z0-9-]{0,62}[/][a-z0-9][a-z0-9._-]{0,126}$",
+                                    "pattern": "^[a-z0-9][a-z0-9_-]{0,62}[/][a-z0-9][a-z0-9._-]{0,126}$",
                                     "type": "string"
                                   },
                                   "maxItems": 8,
@@ -34795,7 +35300,7 @@
                                 },
                                 "models": {
                                   "items": {
-                                    "pattern": "^[a-z0-9][a-z0-9-]{0,62}[/][a-z0-9][a-z0-9._-]{0,126}$",
+                                    "pattern": "^[a-z0-9][a-z0-9_-]{0,62}[/][a-z0-9][a-z0-9._-]{0,126}$",
                                     "type": "string"
                                   },
                                   "maxItems": 8,
@@ -34838,7 +35343,7 @@
                                 },
                                 "models": {
                                   "items": {
-                                    "pattern": "^[a-z0-9][a-z0-9-]{0,62}[/][a-z0-9][a-z0-9._-]{0,126}$",
+                                    "pattern": "^[a-z0-9][a-z0-9_-]{0,62}[/][a-z0-9][a-z0-9._-]{0,126}$",
                                     "type": "string"
                                   },
                                   "maxItems": 8,
@@ -34881,7 +35386,7 @@
                                 },
                                 "models": {
                                   "items": {
-                                    "pattern": "^[a-z0-9][a-z0-9-]{0,62}[/][a-z0-9][a-z0-9._-]{0,126}$",
+                                    "pattern": "^[a-z0-9][a-z0-9_-]{0,62}[/][a-z0-9][a-z0-9._-]{0,126}$",
                                     "type": "string"
                                   },
                                   "maxItems": 8,
@@ -34996,7 +35501,7 @@
                           },
                           "models": {
                             "items": {
-                              "pattern": "^[a-z0-9][a-z0-9-]{0,62}[/][a-z0-9][a-z0-9._-]{0,126}$",
+                              "pattern": "^[a-z0-9][a-z0-9_-]{0,62}[/][a-z0-9][a-z0-9._-]{0,126}$",
                               "type": "string"
                             },
                             "maxItems": 8,
@@ -35036,7 +35541,7 @@
                           },
                           "models": {
                             "items": {
-                              "pattern": "^[a-z0-9][a-z0-9-]{0,62}[/][a-z0-9][a-z0-9._-]{0,126}$",
+                              "pattern": "^[a-z0-9][a-z0-9_-]{0,62}[/][a-z0-9][a-z0-9._-]{0,126}$",
                               "type": "string"
                             },
                             "maxItems": 8,
@@ -35076,7 +35581,7 @@
                           },
                           "models": {
                             "items": {
-                              "pattern": "^[a-z0-9][a-z0-9-]{0,62}[/][a-z0-9][a-z0-9._-]{0,126}$",
+                              "pattern": "^[a-z0-9][a-z0-9_-]{0,62}[/][a-z0-9][a-z0-9._-]{0,126}$",
                               "type": "string"
                             },
                             "maxItems": 8,
@@ -35116,7 +35621,7 @@
                           },
                           "models": {
                             "items": {
-                              "pattern": "^[a-z0-9][a-z0-9-]{0,62}[/][a-z0-9][a-z0-9._-]{0,126}$",
+                              "pattern": "^[a-z0-9][a-z0-9_-]{0,62}[/][a-z0-9][a-z0-9._-]{0,126}$",
                               "type": "string"
                             },
                             "maxItems": 8,
@@ -35156,7 +35661,7 @@
                           },
                           "models": {
                             "items": {
-                              "pattern": "^[a-z0-9][a-z0-9-]{0,62}[/][a-z0-9][a-z0-9._-]{0,126}$",
+                              "pattern": "^[a-z0-9][a-z0-9_-]{0,62}[/][a-z0-9][a-z0-9._-]{0,126}$",
                               "type": "string"
                             },
                             "maxItems": 8,
@@ -35269,7 +35774,7 @@
                                 },
                                 "models": {
                                   "items": {
-                                    "pattern": "^[a-z0-9][a-z0-9-]{0,62}[/][a-z0-9][a-z0-9._-]{0,126}$",
+                                    "pattern": "^[a-z0-9][a-z0-9_-]{0,62}[/][a-z0-9][a-z0-9._-]{0,126}$",
                                     "type": "string"
                                   },
                                   "maxItems": 8,
@@ -35312,7 +35817,7 @@
                                 },
                                 "models": {
                                   "items": {
-                                    "pattern": "^[a-z0-9][a-z0-9-]{0,62}[/][a-z0-9][a-z0-9._-]{0,126}$",
+                                    "pattern": "^[a-z0-9][a-z0-9_-]{0,62}[/][a-z0-9][a-z0-9._-]{0,126}$",
                                     "type": "string"
                                   },
                                   "maxItems": 8,
@@ -35355,7 +35860,7 @@
                                 },
                                 "models": {
                                   "items": {
-                                    "pattern": "^[a-z0-9][a-z0-9-]{0,62}[/][a-z0-9][a-z0-9._-]{0,126}$",
+                                    "pattern": "^[a-z0-9][a-z0-9_-]{0,62}[/][a-z0-9][a-z0-9._-]{0,126}$",
                                     "type": "string"
                                   },
                                   "maxItems": 8,
@@ -35398,7 +35903,7 @@
                                 },
                                 "models": {
                                   "items": {
-                                    "pattern": "^[a-z0-9][a-z0-9-]{0,62}[/][a-z0-9][a-z0-9._-]{0,126}$",
+                                    "pattern": "^[a-z0-9][a-z0-9_-]{0,62}[/][a-z0-9][a-z0-9._-]{0,126}$",
                                     "type": "string"
                                   },
                                   "maxItems": 8,
@@ -35441,7 +35946,7 @@
                                 },
                                 "models": {
                                   "items": {
-                                    "pattern": "^[a-z0-9][a-z0-9-]{0,62}[/][a-z0-9][a-z0-9._-]{0,126}$",
+                                    "pattern": "^[a-z0-9][a-z0-9_-]{0,62}[/][a-z0-9][a-z0-9._-]{0,126}$",
                                     "type": "string"
                                   },
                                   "maxItems": 8,
@@ -35606,7 +36111,7 @@
                           "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }]
                         },
                         "key_source": {
-                          "enum": ["secret_file", "ui_encrypted", "none"],
+                          "enum": ["secret_file", "ui_encrypted", "oidc_broker", "none"],
                           "type": "string"
                         },
                         "key_updated_at": {
@@ -35816,7 +36321,8 @@
                                   "openai",
                                   "gemini",
                                   "ollama",
-                                  "llamacpp"
+                                  "llamacpp",
+                                  "litellm"
                                 ],
                                 "type": "string"
                               },
@@ -51217,6 +51723,7 @@
                             {
                               "enum": [
                                 "switched_off",
+                                "zdr_not_enforced",
                                 "key_missing",
                                 "profile_held",
                                 "budget_exceeded",
@@ -52282,6 +52789,7 @@
                             {
                               "enum": [
                                 "switched_off",
+                                "zdr_not_enforced",
                                 "key_missing",
                                 "profile_held",
                                 "budget_exceeded",
@@ -53347,6 +53855,7 @@
                                   {
                                     "enum": [
                                       "switched_off",
+                                      "zdr_not_enforced",
                                       "key_missing",
                                       "profile_held",
                                       "budget_exceeded",
@@ -61867,7 +62376,7 @@
     },
     "/api/v1/capabilities/workflow.due_get": {
       "post": {
-        "description": "Returns current days to resolution, the independent review policy, and clock_policy explaining how work queue deadlines (including the 7-day due=week window) relate to compliance framework remediation SLAs (including the escalate_at_pct / critical_at_risk_after_hours threshold). Informational work has no default deadline.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"workflow_due_get\".",
+        "description": "Returns current days to resolution, the independent review policy, and clock_policy explaining how work queue deadlines (including the 7-day due=week window) relate to compliance framework remediation SLAs (including the escalate_at_pct / critical_at_risk_after_hours threshold). Informational work has no default deadline. Independent review needs active_administrators to be at least 2.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"workflow_due_get\".",
         "operationId": "workflow.due_get",
         "requestBody": {
           "content": {
@@ -61887,6 +62396,11 @@
                     "result": {
                       "additionalProperties": false,
                       "properties": {
+                        "active_administrators": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
                         "clock_policy": {
                           "additionalProperties": false,
                           "properties": {
@@ -62081,7 +62595,8 @@
                         "medium",
                         "high",
                         "critical",
-                        "clock_policy"
+                        "clock_policy",
+                        "active_administrators"
                       ],
                       "type": "object"
                     }

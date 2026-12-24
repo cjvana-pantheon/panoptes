@@ -27,6 +27,7 @@ import {
   untrustedTextSchema,
 } from '@panoptes/core';
 import type { Sql, TransactionSql } from '@panoptes/db';
+import type { Environment } from '@panoptes/models';
 import { z } from 'zod';
 import { frameworksDirectory } from './compliance-v2.js';
 import {
@@ -43,7 +44,7 @@ import {
 } from './define.js';
 import { platformRules } from './detect/registry.js';
 import { fileFinding } from './findings.js';
-import { runModelCallTracked } from './models.js';
+import { isProviderZdrEnforced, runModelCallTracked } from './models.js';
 
 // ---------------------------------------------------------------------------
 // 1. MITRE ATT&CK Detection Coverage Matrix
@@ -410,9 +411,10 @@ const RISKY_TOOL_NAME = /(?:exec|shell|bash|cmd|eval|sql_raw|drop|delete_all|adm
 
 export async function evaluateLlmMcpGuardrails(
   db: TransactionSql,
-  now: Date
+  now: Date,
+  env: Environment = process.env
 ): Promise<LlmMcpAuditScorecard> {
-  const [settingsRows, providerRows, repoRows, aiFindingRows, tokenRows, dspmCredRows] =
+  const [settingsRows, storedProviders, repoRows, aiFindingRows, tokenRows, dspmCredRows] =
     await Promise.all([
       db<
         {
@@ -448,6 +450,11 @@ export async function evaluateLlmMcpGuardrails(
         from data_classifications
         where data_class = 'credentials' and exposure = 'public'`,
     ]);
+
+  const gatewayAttested = await isProviderZdrEnforced(db, 'litellm', { env });
+  const providerRows = storedProviders.map((row) =>
+    row.provider === 'litellm' ? { ...row, zdr_enforced: gatewayAttested } : row
+  );
 
   const settings = settingsRows[0];
   const aiEnabled = settings?.enabled === true;
@@ -756,7 +763,7 @@ export const guardrailsLlmMcpAudit = defineCapability({
   }),
   async handler(ctx, input) {
     const now = ctx.now();
-    const scorecard = await evaluateLlmMcpGuardrails(ctx.db, now);
+    const scorecard = await evaluateLlmMcpGuardrails(ctx.db, now, ctx.env);
     let findingsRecorded = 0;
 
     let targetAssetKey: string | null = input.asset_key ?? null;
@@ -889,7 +896,8 @@ async function buildDeterministicThreatModel(
   db: TransactionSql,
   scopeKind: ThreatModelScope,
   scopeKey: string,
-  now: Date
+  now: Date,
+  env?: Environment
 ): Promise<DeterministicThreatModelData> {
   const repoFilter = scopeKind === 'repo' ? scopeKey : null;
 
@@ -950,7 +958,7 @@ async function buildDeterministicThreatModel(
         ${repoFilter === null ? db`` : db`and repo_id in (select id from repos where name = ${repoFilter})`}
       group by pqc_status`,
     computeMitreCoverage(db),
-    evaluateLlmMcpGuardrails(db, now),
+    evaluateLlmMcpGuardrails(db, now, env),
   ]);
 
   const activeAssets = assetCountRows[0]?.n ?? 0;
@@ -1365,7 +1373,8 @@ export const threatModelGenerate = defineCapability({
       ctx.db,
       input.scope_kind,
       input.scope_key,
-      now
+      now,
+      ctx.env
     );
     const createdBy = ctx.actor.kind === 'account' ? ctx.actor.id : null;
     const [saved] = await ctx.db`
@@ -1468,6 +1477,7 @@ export async function enrichThreatModelWithLlm(options: {
   provider?: ModelProvider;
   scope_kind?: ThreatModelScope;
   scope_key?: string;
+  env?: Environment;
 }): Promise<{
   snapshot: ReturnType<typeof threatModelSnapshotFromRow>;
   enriched: boolean;
@@ -1477,7 +1487,7 @@ export async function enrichThreatModelWithLlm(options: {
   const scopeKey = options.scope_key ?? 'default';
   const now = options.now();
   const built = await options.db.begin((tx) =>
-    buildDeterministicThreatModel(tx, scopeKind, scopeKey, now)
+    buildDeterministicThreatModel(tx, scopeKind, scopeKey, now, options.env)
   );
 
   let generator: 'deterministic' | 'deterministic_plus_llm' = 'deterministic';

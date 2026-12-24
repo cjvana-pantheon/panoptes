@@ -160,7 +160,7 @@ export const PORTAL_GUIDES = [
     section: 'AI drafting',
     group: 'API, MCP, and AI agents',
     summary:
-      'Optional 6-provider multi-LLM configuration (OpenRouter, Anthropic, OpenAI, Gemini, Ollama, llama.cpp) with AES-256-GCM vault, ZDR guards, and hard spend caps.',
+      'Optional 7-provider multi-LLM configuration (OpenRouter, Anthropic, OpenAI, Gemini, Ollama, llama.cpp, LiteLLM) with AES-256-GCM vault, ZDR guards, and hard spend caps.',
   },
   {
     source: 'docs/investigations.md',
@@ -546,7 +546,7 @@ export const PORTAL_GUIDES = [
     section: 'Engineering',
     group: 'Engineering handbooks',
     summary:
-      'Deterministic-first AI invariants across 6 providers (including Ollama and llama.cpp), AES-256-GCM secret box, ZDR pinning, transactional spend caps, and untrusted framing.',
+      'Deterministic-first AI invariants across 7 providers (including Ollama, llama.cpp and LiteLLM gateways), AES-256-GCM secret box, ZDR pinning, transactional spend caps, and untrusted framing.',
   },
   {
     source: 'docs/agents/database-and-migrations.md',

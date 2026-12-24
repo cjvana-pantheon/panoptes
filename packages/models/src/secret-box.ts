@@ -25,6 +25,13 @@ export const OLLAMA_NO_AUTH_SENTINEL = 'local-no-auth' as const;
 export const OLLAMA_KEY_SHAPE = /^(?:local-no-auth|[!-~]{8,256})$/;
 export const LLAMACPP_NO_AUTH_SENTINEL = 'local-no-auth' as const;
 export const LLAMACPP_KEY_SHAPE = /^(?:local-no-auth|[!-~]{8,256})$/;
+export const LITELLM_EXTERNAL_AUTH_SENTINEL = 'external-auth' as const;
+export const LITELLM_KEY_SHAPE = /^[!-~]{8,512}$/;
+/**
+ * A gateway key from a mounted file, a broker or a local helper. These are never stored, so they
+ * can be longer than a vault entry, as a JWT is.
+ */
+export const LITELLM_BEARER_SHAPE = /^[!-~]{8,4096}$/;
 
 export const PROVIDER_KEY_SHAPES: Readonly<Record<ModelProviderName, RegExp>> = Object.freeze({
   openrouter: OPENROUTER_KEY_SHAPE,
@@ -33,6 +40,7 @@ export const PROVIDER_KEY_SHAPES: Readonly<Record<ModelProviderName, RegExp>> = 
   gemini: GEMINI_KEY_SHAPE,
   ollama: OLLAMA_KEY_SHAPE,
   llamacpp: LLAMACPP_KEY_SHAPE,
+  litellm: LITELLM_KEY_SHAPE,
 });
 
 const HEX_KEY = /^[0-9a-fA-F]{64}$/;
@@ -74,6 +82,11 @@ export function isValidProviderKey(provider: ModelProviderName, value: string): 
   return PROVIDER_KEY_SHAPES[provider].test(value);
 }
 
+/** Whether `value` can be sent to a gateway as a bearer key without ever being stored. */
+export function isValidGatewayBearer(value: string): boolean {
+  return LITELLM_BEARER_SHAPE.test(value);
+}
+
 /** Whether `value` matches the accepted OpenRouter API key shape. */
 export function isValidOpenRouterKey(value: string): boolean {
   return OPENROUTER_KEY_SHAPE.test(value);
@@ -107,6 +120,12 @@ export function maskProviderKey(provider: ModelProviderName, apiKey: string): st
       return apiKey === LLAMACPP_NO_AUTH_SENTINEL
         ? 'local-no-auth'
         : `llamacpp-...${apiKey.slice(-4)}`;
+    case 'litellm':
+      return apiKey === LITELLM_EXTERNAL_AUTH_SENTINEL
+        ? LITELLM_EXTERNAL_AUTH_SENTINEL
+        : apiKey.startsWith('sk-')
+          ? `sk-...${apiKey.slice(-4)}`
+          : `litellm-...${apiKey.slice(-4)}`;
   }
 }
 

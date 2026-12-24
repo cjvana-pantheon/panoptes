@@ -65,6 +65,7 @@ describe('Wave 2 enterprise parity contracts', () => {
       'gemini',
       'ollama',
       'llamacpp',
+      'litellm',
     ]);
     expect(COMPLIANCE_FRAMEWORKS).toEqual([
       'soc2',

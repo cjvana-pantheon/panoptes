@@ -7,6 +7,7 @@ import { withRuntimeTestDb } from '@panoptes/db';
 import {
   MODEL_KEY_ENCRYPTION_KEY_ENV,
   anthropicProvider,
+  liteLlmProvider,
   llamaCppProvider,
   ollamaProvider,
 } from '@panoptes/models';
@@ -15,10 +16,13 @@ import { z } from 'zod';
 import { type Actor, exposedOverMcp } from './define.js';
 import { invokeWith } from './invoke.js';
 import {
+  invokeLiteLlmModelsDiscovery,
   loadActiveModelProvider,
+  modelsGatewayCapabilities,
   modelsMultiCapabilities,
   modelsProviderKeyClear,
   modelsProviderKeySet,
+  modelsProviderModelsList,
   modelsProviderSelect,
   modelsProviderTest,
   modelsProvidersList,
@@ -38,6 +42,7 @@ import {
 const FAKE_ANTHROPIC_KEY = ['sk', 'ant', 'api03', 'A1B2C3D4E5F6G7H8I9J0K1L2M3N4'].join('-');
 const FAKE_OPENAI_KEY = ['sk', 'proj', 'Z9Y8X7W6V5U4T3S2R1Q0P9O8N7M6'].join('-');
 const FAKE_GEMINI_KEY = 'AIza' + 'SyD1234567890abcdefghijklmnopqrstuvwx';
+const FAKE_LITELLM_KEY = ['sk', 'litellm', 'gw', '1122334455667788'].join('-');
 
 let tempDir: string;
 let masterKeyFile: string;
@@ -205,6 +210,75 @@ describe('multi-LLM key vault, provider selection, readiness test, and ledger ex
         check: 'ok',
         key_source: 'ui_encrypted',
       });
+
+      // LiteLLM enforces SSRF/allowlist, defaults zdr_enforced to false until attested, and stores gateway metadata.
+      expect(exposedOverMcp(modelsProviderModelsList)).toBe(false);
+      await expectCode(
+        invokeWith(
+          modelsMultiCapabilities,
+          { ...ctxFor(db, admin), env },
+          'models.provider_key_set',
+          {
+            provider: 'litellm',
+            api_key: FAKE_LITELLM_KEY,
+            endpoint_url: 'https://unlisted.example.com',
+          }
+        ),
+        'invalid_input'
+      );
+      const savedLiteLlm = (await invokeWith(
+        modelsMultiCapabilities,
+        {
+          ...ctxFor(db, admin),
+          env: { ...env, PANOPTES_LITELLM_ALLOWED_HOSTS: 'ai-gateway.example.com' },
+        },
+        'models.provider_key_set',
+        {
+          provider: 'litellm',
+          api_key: FAKE_LITELLM_KEY,
+          endpoint_url: 'https://ai-gateway.example.com/proxy/v1',
+          default_model: 'litellm/review-standard',
+          metadata: {
+            wire_protocol: 'openai',
+            reasoning_effort: 'none',
+            tags: ['workload:app'],
+            send_session_id: true,
+          },
+        }
+      )) as {
+        key_masked: string;
+        endpoint_url: { untrusted: true; text: string };
+        zdr_enforced: boolean;
+        metadata: Record<string, unknown> | null;
+      };
+      expect(savedLiteLlm.key_masked).toBe('sk-...7788');
+      expect(savedLiteLlm.endpoint_url).toEqual({
+        untrusted: true,
+        text: 'https://ai-gateway.example.com/proxy',
+      });
+      expect(savedLiteLlm.zdr_enforced).toBe(false);
+      expect(savedLiteLlm.metadata).toEqual({
+        wire_protocol: 'openai',
+        reasoning_effort: 'none',
+        tags: ['workload:app'],
+        send_session_id: true,
+      });
+      const testedLiteLlm = (await invokeWith(
+        modelsMultiCapabilities,
+        {
+          ...ctxFor(db, admin),
+          env: { ...env, PANOPTES_LITELLM_ALLOWED_HOSTS: 'ai-gateway.example.com' },
+        },
+        'models.provider_test',
+        { provider: 'litellm' }
+      )) as { ready: boolean; check: string; key_source: string; zdr_enforced: boolean };
+      expect(testedLiteLlm).toMatchObject({
+        ready: true,
+        check: 'ok',
+        key_source: 'ui_encrypted',
+        zdr_enforced: false,
+      });
+      expect(modelsGatewayCapabilities).toHaveLength(1);
 
       // Decrypt verification via helper.
       expect(await resolveModelProviderSecret(db, 'anthropic', { env })).toBe(FAKE_ANTHROPIC_KEY);
@@ -392,6 +466,72 @@ describe('multi-LLM key vault, provider selection, readiness test, and ledger ex
       });
       expect(r2b.outcome.ok).toBe(true);
 
+      // 2c. LiteLLM is blocked by default when unattested (zdr_enforced defaults to false),
+      //     then settles with reported x-litellm-response-cost once attested.
+      const litellm = liteLlmProvider({
+        env: {},
+        endpointUrl: 'http://127.0.0.1:4000',
+        defaultModel: 'litellm/review-standard',
+        resolveKey: () => Promise.resolve(FAKE_LITELLM_KEY),
+        fetch: () =>
+          Promise.resolve(
+            new Response(
+              JSON.stringify({
+                id: 'chatcmpl-gw-1',
+                model: 'vertex_ai/claude-sonnet-5-5',
+                choices: [{ finish_reason: 'stop', message: { content: '{"ok":true}' } }],
+                usage: { prompt_tokens: 150, completion_tokens: 30 },
+              }),
+              {
+                status: 200,
+                headers: {
+                  'content-type': 'application/json',
+                  'x-litellm-model-group': 'review-standard',
+                  'x-litellm-response-cost': '0.0045',
+                  'x-litellm-call-id': 'call-ledger-gw-1',
+                },
+              }
+            )
+          ),
+      });
+      const r2cBlocked = await runMultiModelCallTracked({
+        db,
+        provider: litellm,
+        request: {
+          profile: 'investigation',
+          purpose: 'case:multi-2c-blocked',
+          messages: [{ role: 'user', content: ['Check unattested LiteLLM gate'] }],
+          output: { name: 'check', schema: outputSchema },
+          maxOutputTokens: 200,
+        },
+        actor: SYSTEM,
+        now: () => NOW,
+      });
+      expect(r2cBlocked.outcome.ok).toBe(false);
+      expect(r2cBlocked.reserved).toBe(false);
+
+      const gwIv = Buffer.alloc(12, 7);
+      const gwCt = Buffer.alloc(32, 8);
+      const gwTag = Buffer.alloc(16, 9);
+      await db`
+        insert into model_provider_secrets
+          (provider, key_version, iv, ciphertext, auth_tag, key_masked, key_fingerprint, endpoint_url, zdr_enforced, default_model)
+        values ('litellm', 1, ${gwIv}, ${gwCt}, ${gwTag}, 'sk-...7788', ${'d'.repeat(64)}, 'http://127.0.0.1:4000', true, 'litellm/review-standard')`;
+      const r2c = await runMultiModelCallTracked({
+        db,
+        provider: litellm,
+        request: {
+          profile: 'investigation',
+          purpose: 'case:multi-2c',
+          messages: [{ role: 'user', content: ['Check attested LiteLLM call'] }],
+          output: { name: 'check', schema: outputSchema },
+          maxOutputTokens: 200,
+        },
+        actor: SYSTEM,
+        now: () => NOW,
+      });
+      expect(r2c.outcome.ok).toBe(true);
+
       const rows = await db<
         {
           provider: string;
@@ -408,6 +548,13 @@ describe('multi-LLM key vault, provider selection, readiness test, and ledger ex
           cost_micros: 3000,
           tokens_in: 500,
           tokens_out: 100,
+        },
+        {
+          provider: 'litellm',
+          state: 'settled',
+          cost_micros: 4500,
+          tokens_in: 150,
+          tokens_out: 30,
         },
         {
           provider: 'llamacpp',
@@ -451,9 +598,136 @@ describe('multi-LLM key vault, provider selection, readiness test, and ledger ex
       });
       expect(r3.outcome).toEqual({
         ok: false,
-        refusal: { kind: 'disabled', reason: 'switched_off' },
+        refusal: { kind: 'disabled', reason: 'zdr_not_enforced' },
         charge: { sent: false },
       });
       expect(sent).toBe(0);
+    }));
+
+  it('supports OIDC-only LiteLLM ZDR attestation without static keys, preserves metadata on partial updates, and discovers outside DB tx', () =>
+    withRuntimeTestDb(async (db) => {
+      const adminId = await insertAccount(db, { role: 'admin' });
+      const admin: Actor = { kind: 'account', id: adminId, scopes: ['read', 'triage', 'admin'] };
+
+      // 1. Pure OIDC environment (no PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE, no static API key):
+      //    Admin can attest ZDR and persist endpoint/metadata using the external-auth sentinel.
+      const oidcEnv = {
+        PANOPTES_LITELLM_ALLOWED_HOSTS: 'ai-gateway.example.com',
+        PANOPTES_LITELLM_OIDC_BROKER_URL: 'https://broker.example.com/v1/token',
+        PANOPTES_LITELLM_OIDC_ALLOWED_HOSTS: 'broker.example.com',
+        PANOPTES_LITELLM_OIDC_SOURCE: 'k8s_sa_token_file',
+      };
+      const savedOidc = (await invokeWith(
+        modelsMultiCapabilities,
+        { ...ctxFor(db, admin), env: oidcEnv },
+        'models.provider_key_set',
+        {
+          provider: 'litellm',
+          endpoint_url: 'https://ai-gateway.example.com/v1',
+          zdr_enforced: true,
+          default_model: 'litellm/review-standard',
+          metadata: {
+            wire_protocol: 'openai',
+            reasoning_effort: 'none',
+            tags: ['team:security'],
+            send_session_id: true,
+          },
+        }
+      )) as {
+        key_source: string;
+        key_masked: string;
+        zdr_enforced: boolean;
+        default_model: string | null;
+      };
+      expect(savedOidc).toMatchObject({
+        key_source: 'none',
+        key_masked: 'external-auth',
+        zdr_enforced: true,
+        default_model: 'litellm/review-standard',
+      });
+
+      // resolveModelProviderSecret returns null for the external-auth sentinel so OIDC runs.
+      expect(await resolveModelProviderSecret(db, 'litellm', { env: oidcEnv })).toBeNull();
+
+      // 2. Partial update preserves default_model and existing metadata tags/send_session_id.
+      const updated = (await invokeWith(
+        modelsMultiCapabilities,
+        { ...ctxFor(db, admin), env: oidcEnv },
+        'models.provider_key_set',
+        {
+          provider: 'litellm',
+          endpoint_url: 'https://ai-gateway.example.com/v1',
+          metadata: { wire_protocol: 'anthropic' },
+        }
+      )) as {
+        default_model: string | null;
+        zdr_enforced: boolean;
+        metadata: Record<string, unknown> | null;
+      };
+      expect(updated.default_model).toBe('litellm/review-standard');
+      expect(updated.zdr_enforced).toBe(true);
+      expect(updated.metadata).toEqual({
+        wire_protocol: 'anthropic',
+        reasoning_effort: 'none',
+        tags: ['team:security'],
+        send_session_id: true,
+      });
+
+      // 3. Direct invokeWith on models.provider_models_list refuses inside-tx HTTP, while
+      //    invokeLiteLlmModelsDiscovery verifies active admin and probes outside any DB tx.
+      await expectCode(
+        invokeWith(
+          modelsGatewayCapabilities,
+          { ...ctxFor(db, admin), env: oidcEnv },
+          'models.provider_models_list',
+          {}
+        ),
+        'conflict'
+      );
+
+      const discovered = await invokeLiteLlmModelsDiscovery(
+        {
+          db,
+          actor: admin,
+          now: () => NOW,
+          env: { ...oidcEnv, PANOPTES_LITELLM_KEY_FILE: join(tempDir, 'gw-key') },
+          fetch: () =>
+            Promise.resolve(
+              Response.json({
+                data: [{ model_name: 'review-standard', model_info: { mode: 'chat' } }],
+              })
+            ),
+        },
+        {}
+      );
+      // Key file not created yet -> returns key_missing cleanly (after closing short DB tx).
+      expect(discovered.ok).toBe(false);
+      expect(discovered.error).toBe('key_missing');
+
+      await writeFile(join(tempDir, 'gw-key'), FAKE_LITELLM_KEY, { mode: 0o600 });
+      const discoveredOk = await invokeLiteLlmModelsDiscovery(
+        {
+          db,
+          actor: admin,
+          now: () => NOW,
+          env: { ...oidcEnv, PANOPTES_LITELLM_KEY_FILE: join(tempDir, 'gw-key') },
+          fetch: () =>
+            Promise.resolve(
+              Response.json({
+                data: [{ model_name: 'review-standard', model_info: { mode: 'chat' } }],
+              })
+            ),
+        },
+        {}
+      );
+      expect(discoveredOk.ok).toBe(true);
+      expect(discoveredOk.models).toHaveLength(1);
+
+      // Suspended admin is rejected by invokeLiteLlmModelsDiscovery.
+      await db`update accounts set disabled_at = now() where id = ${adminId}`;
+      await expectCode(
+        invokeLiteLlmModelsDiscovery({ db, actor: admin, now: () => NOW, env: oidcEnv }, {}),
+        'forbidden'
+      );
     }));
 });

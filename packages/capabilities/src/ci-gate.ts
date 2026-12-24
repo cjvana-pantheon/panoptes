@@ -30,6 +30,7 @@ import {
   modelSettingsFromRow,
 } from '@panoptes/core';
 import type { Sql, TransactionSql } from '@panoptes/db';
+import type { Environment } from '@panoptes/models';
 import { z } from 'zod';
 import { writeAudit } from './audit.js';
 import { type HandlerCtx, defineCapability, storedTextSchema } from './define.js';
@@ -195,7 +196,10 @@ function buildPolicyView(
   });
 }
 
-async function readDeskModelSummary(db: Db): Promise<{
+async function readDeskModelSummary(
+  db: Db,
+  env: Environment | undefined
+): Promise<{
   model_ready: boolean;
   active_provider: string | null;
   desk_monthly_cap_micros: number;
@@ -213,7 +217,7 @@ async function readDeskModelSummary(db: Db): Promise<{
     };
   }
   const settings = modelSettingsFromRow(raw);
-  const zdrEnforced = await isProviderZdrEnforced(db, settings.active_provider);
+  const zdrEnforced = await isProviderZdrEnforced(db, settings.active_provider, { env });
   return {
     model_ready: settings.enabled && zdrEnforced,
     active_provider: settings.active_provider,
@@ -418,7 +422,7 @@ export const ciGatePolicyList = defineCapability({
     const [rawRows, usage, modelSummary] = await Promise.all([
       ctx.db`select * from ci_gate_policies order by repo collate "C" asc`,
       readAllMonthlyUsage(ctx.db, now),
-      readDeskModelSummary(ctx.db),
+      readDeskModelSummary(ctx.db, ctx.env),
     ]);
 
     let defaultRow: CiGatePolicyRow | null = null;
@@ -473,7 +477,7 @@ export const ciGatePolicyGet = defineCapability({
     const [resolved, usage, modelSummary, vexRows] = await Promise.all([
       resolvePolicyForRepo(ctx.db, input.repo, now),
       readRepoMonthlyUsage(ctx.db, input.repo, now),
-      readDeskModelSummary(ctx.db),
+      readDeskModelSummary(ctx.db, ctx.env),
       ctx.db<{ vuln_id: string }[]>`
         select distinct upper(vuln_id) as vuln_id
         from vex_statements
@@ -842,7 +846,7 @@ export const ciGateAuditRequest = defineCapability({
     }
 
     // 4. Check model_settings.enabled (and active provider ZDR enforcement).
-    const modelSummary = await readDeskModelSummary(ctx.db);
+    const modelSummary = await readDeskModelSummary(ctx.db, ctx.env);
     if (!modelSummary.enabled || !modelSummary.zdr_enforced) {
       return skipped('model_disabled', trigger.matched_paths);
     }

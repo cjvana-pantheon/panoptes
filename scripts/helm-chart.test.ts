@@ -326,6 +326,13 @@ describe('Panoptes Kubernetes Helm chart', () => {
             existingSecret: z.literal(''),
             key: z.string().min(1),
           }),
+          litellm: z.object({
+            baseUrl: z.literal(''),
+            allowedHosts: z.literal(''),
+            wireProtocol: z.literal(''),
+            existingSecret: z.literal(''),
+            key: z.string().min(1),
+          }),
         }),
       }),
       httpRoute: z.object({
@@ -707,6 +714,102 @@ describe('Panoptes Kubernetes Helm chart', () => {
     };
     const pinnedBlocks = pinnedCidrPolicy.spec.egress[0]?.to.map((entry) => entry.ipBlock) ?? [];
     expect(pinnedBlocks).toEqual([{ cidr: '203.0.113.20/32' }]);
+
+    // Verify the gateway settings reach all three Deployments, the key and the broker identity only
+    // the two that call it, and that the Scanner can have an identity of its own.
+    const gatewayArgs = (...more: string[]) =>
+      renderHelm(
+        [
+          'database.existingSecret=panoptes-db-secret',
+          'secrets.modelProviders.litellm.baseUrl=https://gateway.example.com',
+          'secrets.modelProviders.litellm.allowedHosts=gateway.example.com',
+          ...more,
+        ].flatMap((pair) => ['--set', pair])
+      );
+    const podOf = (rendered: Record<string, unknown>[], component: string) =>
+      z
+        .object({
+          spec: z.object({
+            template: z.object({
+              spec: z.object({
+                serviceAccountName: z.string(),
+                containers: z.array(
+                  z.object({
+                    env: z.array(z.object({ name: z.string(), value: z.string().optional() })),
+                    volumeMounts: z.array(z.object({ name: z.string() })),
+                  })
+                ),
+                volumes: z.array(z.looseObject({ name: z.string() })),
+              }),
+            }),
+          }),
+        })
+        .parse(
+          rendered.find(
+            (doc) =>
+              doc.kind === 'Deployment' &&
+              String((doc.metadata as { name?: string })?.name).endsWith('-' + component)
+          )
+        ).spec.template.spec;
+    const gatewayEnv = (rendered: Record<string, unknown>[], component: string) =>
+      Object.fromEntries(
+        podOf(rendered, component)
+          .containers[0]!.env.filter(({ name }) => name.startsWith('PANOPTES_LITELLM_'))
+          .map(({ name, value }) => [name, value])
+      );
+    const keyed = gatewayArgs('secrets.modelProviders.litellm.existingSecret=gateway-key');
+    expect(gatewayEnv(keyed, 'api')).toEqual({
+      PANOPTES_LITELLM_BASE_URL: 'https://gateway.example.com',
+      PANOPTES_LITELLM_ALLOWED_HOSTS: 'gateway.example.com',
+    });
+    for (const component of ['worker', 'scanner']) {
+      expect(gatewayEnv(keyed, component)).toEqual({
+        ...gatewayEnv(keyed, 'api'),
+        PANOPTES_LITELLM_KEY_FILE: '/run/secrets/model-provider-litellm/litellm.key',
+      });
+    }
+    const brokered = gatewayArgs(
+      'secrets.modelProviders.litellm.oidc.brokerUrl=https://broker.example.com/token',
+      'secrets.modelProviders.litellm.oidc.allowedHosts=broker.example.com',
+      'secrets.modelProviders.litellm.oidc.source=k8s_sa_token_file',
+      'scanner.serviceAccountName=panoptes-scanner'
+    );
+    expect(gatewayEnv(brokered, 'worker')).toEqual(gatewayEnv(brokered, 'api'));
+    expect(podOf(brokered, 'scanner').serviceAccountName).toBe('panoptes-scanner');
+    const identity = (component: string) =>
+      podOf(brokered, component).volumes.find(({ name }) => name === 'gateway-identity');
+    expect(identity('api')).toBeUndefined();
+    expect(identity('worker')).toEqual({
+      name: 'gateway-identity',
+      projected: {
+        defaultMode: 288,
+        sources: [
+          {
+            serviceAccountToken: {
+              audience: 'https://broker.example.com/token',
+              expirationSeconds: 3600,
+              path: 'token',
+            },
+          },
+        ],
+      },
+    });
+    const google = gatewayArgs(
+      'secrets.modelProviders.litellm.oidc.brokerUrl=https://broker.example.com/token',
+      'secrets.modelProviders.litellm.oidc.source=gcp_metadata'
+    );
+    const identityPolicies = (rendered: Record<string, unknown>[]) =>
+      rendered.filter((doc) =>
+        String((doc.metadata as { name?: string })?.name).endsWith('-gateway-identity-egress')
+      );
+    expect(identityPolicies(brokered)).toEqual([]);
+    expect(JSON.stringify(identityPolicies(google))).toContain('169.254.169.254/32');
+    expect(() =>
+      renderHelm([
+        ...['--set', 'database.existingSecret=panoptes-db-secret'],
+        ...['--set', 'secrets.modelProviders.litellm.baseUrl=https://gateway.example.com'],
+      ])
+    ).toThrow('requires allowedHosts');
 
     // Verify API probes, rendered image tags matching Chart.appVersion, OIDC secret mode 0440 (288), and MCP port.
     const apiDeploy = docs.find(

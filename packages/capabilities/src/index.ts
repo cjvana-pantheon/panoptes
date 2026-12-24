@@ -51,7 +51,7 @@ import { remediationBriefCapabilities } from './remediation-brief.js';
 import { scannersV2Capabilities } from './scanners-v2.js';
 import { alertSinksCapabilities } from './alert-sinks.js';
 import { oidcConfigCapabilities } from './oidc-config.js';
-import { modelsMultiCapabilities } from './models-multi.js';
+import { modelsGatewayCapabilities, modelsMultiCapabilities } from './models-multi.js';
 import { modelScorecardCapabilities } from './model-scorecard.js';
 import { complianceV2Capabilities } from './compliance-v2.js';
 import { ctemThreatCapabilities } from './ctem-threat.js';
@@ -242,6 +242,7 @@ export const registry: readonly Capability<unknown, unknown>[] = Object.freeze([
   ...alertSinksCapabilities,
   ...oidcConfigCapabilities,
   ...modelsMultiCapabilities,
+  ...modelsGatewayCapabilities,
   ...modelScorecardCapabilities,
   ...complianceV2Capabilities,
   ...ctemThreatCapabilities,

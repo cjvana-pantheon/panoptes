@@ -287,7 +287,8 @@ export function EventVolume({ input, ...controls }: Controls & { input: Record<s
   const { api } = useApp();
   const data = useLoad(() => api.call('events.volume', input, volume), JSON.stringify(input));
   return (
-    <>
+    // Always one element, so the search form below keeps its place when there is nothing to chart.
+    <div className="flex min-w-0 flex-col gap-4 empty:hidden">
       {data.error ? (
         <div className="volume-error" role="alert">
           Event totals are unavailable.<Button onClick={data.reload}>Retry totals</Button>
@@ -305,6 +306,6 @@ export function EventVolume({ input, ...controls }: Controls & { input: Record<s
           Restore previous dates
         </Button>
       ) : null}
-    </>
+    </div>
   );
 }

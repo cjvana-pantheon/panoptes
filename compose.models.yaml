@@ -6,6 +6,8 @@
 # Direct provider file paths (Anthropic, OpenAI, Gemini, Ollama, llama.cpp) are forwarded when
 # mounted via a host overlay such as compose.local.yaml. Keys never become environment values, and
 # the API service never receives provider key files.
+# A LiteLLM gateway does not need this overlay: its settings are in compose.yaml, and
+# compose.litellm.yaml mounts its key file.
 #
 # Optional local llama.cpp (llama-server) guidance:
 #   1. Run llama-server on the host or private network, for example:

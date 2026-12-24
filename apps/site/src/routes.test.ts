@@ -194,6 +194,7 @@ describe('page directory', () => {
     expect(names('ollama')).toEqual(['investigations', 'models']);
     expect(names('llamacpp')).toEqual(['investigations', 'models']);
     expect(names('llama-server')).toEqual(['investigations', 'models']);
+    expect(names('litellm')).toEqual(['investigations', 'models']);
     expect(names('anthropic')).toEqual(['investigations', 'models']);
     expect(names('claude')).toEqual(['investigations', 'models']);
     expect(names('openai')).toEqual(['investigations', 'models']);

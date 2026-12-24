@@ -6,6 +6,7 @@ import {
   MODEL_CALL_TIMEOUT_MAX_MS,
   MODEL_MICROS_MAX,
   MODEL_OUTPUT_TOKENS_MAX,
+  MODEL_REQUESTED_MAX,
   type ModelCharge,
   type ModelOutcome,
   type ModelProfileSettings,
@@ -109,18 +110,19 @@ export function neverConnected(error: unknown): boolean {
 }
 
 /**
- * Strips an outer Markdown code fence (` ``` ` or ` ```json `) around a JSON payload
- * while leaving non-fenced text untouched.
+ * Strips leading `<think>...</think>` reasoning blocks and an outer Markdown code fence
+ * (` ``` ` or ` ```json `) around a JSON payload while leaving non-fenced text untouched.
  */
 export function unwrapJsonFence(content: string): string {
-  const trimmed = content.trim();
-  if (!trimmed.startsWith('```') || !trimmed.endsWith('```')) return content;
+  const withoutThink = content.replace(/^\s*<think>[\s\S]*?<\/think>\s*/i, '');
+  const trimmed = withoutThink.trim();
+  if (!trimmed.startsWith('```') || !trimmed.endsWith('```')) return withoutThink;
   const firstNewline = trimmed.indexOf('\n');
-  if (firstNewline === -1) return content;
+  if (firstNewline === -1) return withoutThink;
   const header = trimmed.slice(3, firstNewline).replace(/\r$/, '').trim();
-  if (header !== '' && header.toLowerCase() !== 'json') return content;
+  if (header !== '' && header.toLowerCase() !== 'json') return withoutThink;
   const closingStart = trimmed.length - 3;
-  if (closingStart <= firstNewline + 1) return content;
+  if (closingStart <= firstNewline + 1) return withoutThink;
   return trimmed.slice(firstNewline + 1, closingStart).trim();
 }
 
@@ -265,7 +267,10 @@ export function resolveVendorModel(
     const parsed = modelIdSchema.safeParse(candidate);
     if (parsed.success && acceptedPrefixes.some((prefix) => parsed.data.startsWith(prefix + '/'))) {
       const slash = parsed.data.indexOf('/');
-      const requestedModels = [parsed.data, ...matched.filter((id) => id !== parsed.data)];
+      const requestedModels = [parsed.data, ...matched.filter((id) => id !== parsed.data)].slice(
+        0,
+        MODEL_REQUESTED_MAX
+      );
       return {
         canonicalModel: parsed.data,
         wireModel: parsed.data.slice(slash + 1),

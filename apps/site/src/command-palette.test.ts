@@ -148,6 +148,7 @@ describe('Command palette fuzzy and substring route filtering', () => {
       'ollama',
       'llamacpp',
       'llama-server',
+      'litellm',
       'drafts',
       'provider',
     ]) {

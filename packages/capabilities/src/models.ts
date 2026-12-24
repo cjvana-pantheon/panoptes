@@ -18,6 +18,7 @@ import {
   MODEL_CALL_STATES,
   MODEL_CAP_MAX_MICROS,
   MODEL_KEY_CHECKS,
+  MODEL_KEY_DETAILS,
   MODEL_KEY_RESETS,
   MODEL_KEY_SOURCES,
   MODEL_MICROS_MAX,
@@ -38,6 +39,7 @@ import {
   type ModelRouter,
   type ModelSettingsRow,
   type ModelUsage,
+  defaultProviderZdrEnforced,
   effectiveModelProfiles,
   modelCallBoundMicros,
   modelCallFromRow,
@@ -50,11 +52,14 @@ import {
 } from '@panoptes/core';
 import type { Sql, TransactionSql } from '@panoptes/db';
 import {
+  type Environment,
+  LITELLM_EXTERNAL_AUTH_SENTINEL,
   OPENROUTER_KEY_SHAPE,
   hasModelKeyEncryptionKey,
   openModelProviderSecret,
   readModelKeyEncryptionKey,
   readOpenRouterKey,
+  resolveLiteLlmEndpoint,
   sealModelProviderSecret,
   servedModelMatchesRequested,
 } from '@panoptes/models';
@@ -127,25 +132,137 @@ async function heldProfiles(db: Db, releases: ModelHoldReleases): Promise<ModelP
   return MODEL_PROFILES.filter((name) => active.has(name));
 }
 
+const storedGatewayModelSchema = z.object({
+  id: z.string(),
+  canonical_id: z.string(),
+  mode: z.string().nullable(),
+  provider: z.string().nullable(),
+  max_input_tokens: z.int().nullable(),
+  max_output_tokens: z.int().nullable(),
+  input_cost_micros_per_million: z.int().nullable(),
+  output_cost_micros_per_million: z.int().nullable(),
+  supports_reasoning: z.boolean().nullable(),
+});
+const storedDiscoverySchema = z.object({
+  source: z.enum(['model_info', 'v1_models']),
+  models: z.array(storedGatewayModelSchema),
+  truncated: z.boolean(),
+  skipped: z.int().min(0),
+  /** The gateway the list came from. It says nothing about another one. */
+  endpoint_url: z.string().nullable(),
+  checked_at: z.string(),
+});
+
+const providerStatusSchema = z.object({
+  check: z.string().nullable().catch(null).default(null),
+  checked_at: z.string().nullable().catch(null).default(null),
+  key_source: z.enum(MODEL_KEY_SOURCES).nullable().catch(null).default(null),
+  detail: z.enum(MODEL_KEY_DETAILS).nullable().catch(null).default(null),
+  over_limit: z.boolean().catch(false).default(false),
+  requested_at: z.string().nullable().catch(null).default(null),
+  discovery: storedDiscoverySchema.nullable().catch(null).default(null),
+});
+export type ProviderStatus = z.output<typeof providerStatusSchema>;
+
+/** What the worker last reported about a provider, from `model_settings.provider_status`. */
+export function providerStatusOf(
+  row: Pick<ModelSettingsRow, 'provider_status'>,
+  provider: ModelProviderName
+): ProviderStatus {
+  const stored = providerStatusSchema.safeParse(row.provider_status[provider] ?? {});
+  return stored.success ? stored.data : providerStatusSchema.parse({});
+}
+
+/** Merges fields into one provider's status and leaves the rest of it as it was. */
+export async function mergeProviderStatus(
+  db: Db,
+  provider: ModelProviderName,
+  fields: Partial<ProviderStatus>
+): Promise<void> {
+  await db`
+    update model_settings
+    set provider_status = jsonb_set(
+      provider_status,
+      ${[provider]},
+      coalesce(provider_status -> ${provider}, '{}'::jsonb) || ${db.json(fields)}::jsonb,
+      true
+    )`;
+}
+
 // The provider's own count of the key's usage, as of the last successful key check. Until the
 // next successful check an old reading keeps refusing, also into a new day or month.
-function overProviderCap(row: ModelSettingsRow): boolean {
+export function overProviderCap(row: ModelSettingsRow): boolean {
   const reached = (usage: number | null, limit: number) => usage !== null && usage >= limit;
   return (
+    providerStatusOf(row, row.active_provider).over_limit ||
     reached(row.key_usage_month_micros, row.monthly_cap_micros) ||
     reached(row.key_usage_day_micros, row.daily_cap_micros)
   );
 }
 
-/** Whether Zero-Data-Retention policy allows calling `provider` (defaults to true when unconfigured). */
-export async function isProviderZdrEnforced(db: Db, provider: ModelProviderName): Promise<boolean> {
-  const [row] = await db<{ zdr_enforced: boolean }[]>`
-    select zdr_enforced from model_provider_secrets where provider = ${provider}`;
-  return row?.zdr_enforced ?? true;
+/** Where a gateway's calls go: an address a provider already resolved, or the settings for one. */
+export interface GatewayTarget {
+  readonly endpointUrl?: string | null | undefined;
+  readonly env?: Environment | undefined;
+}
+
+/**
+ * Whether calls go to the gateway address that a stored row was saved for. The stored key and the
+ * retention attestation are about that address, so neither counts for another one.
+ */
+export function gatewayRowInForce(
+  row: { readonly endpoint_url: string | null; readonly bound_endpoint_url: string | null },
+  target: GatewayTarget = {}
+): boolean {
+  const savedFor = row.bound_endpoint_url ?? row.endpoint_url;
+  const inForce =
+    target.endpointUrl ?? resolveLiteLlmEndpoint(row.endpoint_url, target.env ?? process.env);
+  return savedFor !== null && savedFor === inForce;
+}
+
+/**
+ * Whether Zero-Data-Retention policy allows calling `provider`. For a gateway this is an
+ * administrator's attestation about one address, so it counts only while calls go there.
+ */
+export async function isProviderZdrEnforced(
+  db: Db,
+  provider: ModelProviderName,
+  target: GatewayTarget = {}
+): Promise<boolean> {
+  const [row] = await db<
+    { zdr_enforced: boolean; endpoint_url: string | null; bound_endpoint_url: string | null }[]
+  >`
+    select zdr_enforced, endpoint_url, bound_endpoint_url
+    from model_provider_secrets where provider = ${provider}`;
+  if (!row) return defaultProviderZdrEnforced(provider);
+  return row.zdr_enforced && (provider !== 'litellm' || gatewayRowInForce(row, target));
+}
+
+/** Which saved key and address a check is about. It is read before the check starts. */
+export interface CheckedKey {
+  readonly fingerprint: string | null;
+  readonly endpointUrl: string | null;
+  readonly boundEndpointUrl: string | null;
+}
+
+/** The saved key and address of a provider, without the key. */
+export async function savedKeyOf(db: Db, provider: ModelProviderName): Promise<CheckedKey> {
+  const [row] = await db<
+    { key_fingerprint: string; endpoint_url: string | null; bound_endpoint_url: string | null }[]
+  >`
+    select key_fingerprint, endpoint_url, bound_endpoint_url
+    from model_provider_secrets where provider = ${provider}`;
+  return {
+    fingerprint: row?.key_fingerprint ?? null,
+    endpointUrl: row?.endpoint_url ?? null,
+    boundEndpointUrl: row?.bound_endpoint_url ?? null,
+  };
 }
 
 export interface ModelReservationInput {
   provider?: ModelProviderName;
+  /** See ModelProvider.endpointUrl. */
+  endpointUrl?: string | null | undefined;
   profile: ModelProfile;
   /** What the call is for, such as `job:<id>`. An identifier. */
   purpose: string;
@@ -210,8 +327,8 @@ async function reserveModelCallTracked(
     if (!settings.enabled)
       return { ok: false, refusal: { kind: 'disabled', reason: 'switched_off' }, id: null };
     const effectiveProvider = input.provider ?? settings.active_provider;
-    if (!(await isProviderZdrEnforced(tx, effectiveProvider)))
-      return { ok: false, refusal: { kind: 'disabled', reason: 'switched_off' }, id: null };
+    if (!(await isProviderZdrEnforced(tx, effectiveProvider, { endpointUrl: input.endpointUrl })))
+      return { ok: false, refusal: { kind: 'disabled', reason: 'zdr_not_enforced' }, id: null };
     if ((await heldProfiles(tx, releases)).includes(input.profile))
       return { ok: false, refusal: { kind: 'disabled', reason: 'profile_held' }, id: null };
     const refuse = async (window: 'day' | 'month' | 'provider'): Promise<TrackedReservation> => {
@@ -386,7 +503,7 @@ export interface TrackedModelOutcome<T> {
 }
 
 export type ModelUnavailableReason =
-  'switched_off' | 'key_missing' | 'profile_held' | 'budget_exceeded';
+  'switched_off' | 'zdr_not_enforced' | 'key_missing' | 'profile_held' | 'budget_exceeded';
 
 export interface ModelAvailability {
   readonly enabled: boolean;
@@ -403,20 +520,30 @@ export interface ModelAvailability {
 /**
  * Read-only preflight check for whether a call on `profile` with at least `minOutputTokens`
  * can proceed right now. Used before claiming work or queueing model-backed searches.
+ *
+ * `keyPresentOverride` as a function runs only while calls are allowed at all, because looking
+ * for a gateway key can make a broker issue one.
  */
 export async function readModelAvailability(
   db: Db,
   profileName: ModelProfile,
   now: Date,
   minOutputTokens = 0,
-  keyPresentOverride?: boolean,
-  minRequestBytes = 0
+  keyPresentOverride?: boolean | (() => Promise<boolean>),
+  minRequestBytes = 0,
+  target: GatewayTarget = {}
 ): Promise<ModelAvailability> {
   const { row, profiles, releases } = await readSettings(db);
   const profile = profiles[profileName];
   const isFreeLocal = row.active_provider === 'ollama' || row.active_provider === 'llamacpp';
-  const zdrEnforced = await isProviderZdrEnforced(db, row.active_provider);
-  const keyPresent = keyPresentOverride ?? (row.key_present || row.file_key_present);
+  const zdrEnforced = await isProviderZdrEnforced(db, row.active_provider, target);
+  const reportedPresent = row.key_present || row.file_key_present;
+  const keyPresent =
+    typeof keyPresentOverride !== 'function'
+      ? (keyPresentOverride ?? reportedPresent)
+      : row.enabled && zdrEnforced
+        ? await keyPresentOverride()
+        : reportedPresent;
   const held = await heldProfiles(db, releases);
   const profileHeld = held.includes(profileName);
   const providerOverCap = isFreeLocal ? false : overProviderCap(row);
@@ -445,9 +572,10 @@ export async function readModelAvailability(
       row.daily_cap_micros < needed ||
       remainingDayMicros < needed ||
       remainingMonthMicros < needed);
-  const reason: ModelUnavailableReason | null =
-    !row.enabled || !zdrEnforced
-      ? 'switched_off'
+  const reason: ModelUnavailableReason | null = !row.enabled
+    ? 'switched_off'
+    : !zdrEnforced
+      ? 'zdr_not_enforced'
       : !keyPresent
         ? 'key_missing'
         : profileHeld
@@ -489,8 +617,8 @@ export async function runModelCallTracked<T>(
   });
   const settings = await readSettings(db);
   if (!settings.row.enabled) return unsent({ kind: 'disabled', reason: 'switched_off' });
-  if (!(await isProviderZdrEnforced(db, provider.name))) {
-    return unsent({ kind: 'disabled', reason: 'switched_off' });
+  if (!(await isProviderZdrEnforced(db, provider.name, provider))) {
+    return unsent({ kind: 'disabled', reason: 'zdr_not_enforced' });
   }
   const profile = settings.profiles[request.profile];
   const prepared = provider.prepare(request, profile);
@@ -521,6 +649,7 @@ export async function runModelCallTracked<T>(
   const { call } = prepared;
   const reservation = await reserveModelCallTracked(db, {
     provider: provider.name,
+    endpointUrl: provider.endpointUrl,
     profile: call.profile,
     purpose: call.purpose,
     router: call.router,
@@ -645,16 +774,41 @@ export async function recordModelKeyPresence(
 
 /**
  * Stores what the provider said about the key. A failed check keeps the last limit and usage. A
- * change of outcome leaves one audit entry.
+ * change of outcome leaves one audit entry. A check of a provider that is not the active one
+ * changes only that provider's status.
+ *
+ * `basis` is what the check started from. A result about a key or address that was replaced
+ * meanwhile is dropped, and a request that arrived meanwhile stays open. Returns whether the
+ * result was stored.
  */
 export async function recordModelKeyCheck(
   db: Sql,
   now: Date,
-  status: ModelKeyStatus
-): Promise<void> {
-  await db.begin(async (tx) => {
+  status: ModelKeyStatus,
+  provider?: ModelProviderName,
+  basis?: { readonly saved: CheckedKey; readonly requestedAt: string | null }
+): Promise<boolean> {
+  return db.begin(async (tx): Promise<boolean> => {
+    // Every writer of a provider row takes this lock first, so the row read below is current.
     const { row: before } = await readSettings(tx, true);
     const check = status.ok ? 'ok' : status.error;
+    const checked = provider ?? before.active_provider;
+    if (basis !== undefined) {
+      const saved = await savedKeyOf(tx, checked);
+      const same = (Object.keys(saved) as (keyof CheckedKey)[]).every(
+        (field) => saved[field] === basis.saved[field]
+      );
+      if (!same) return false;
+    }
+    const { requested_at: requestedAt } = providerStatusOf(before, checked);
+    await mergeProviderStatus(tx, checked, {
+      check,
+      checked_at: now.toISOString(),
+      requested_at: basis === undefined || basis.requestedAt === requestedAt ? null : requestedAt,
+      detail: status.detail ?? null,
+      ...(status.ok ? { over_limit: status.overLimit === true } : {}),
+    });
+    if (checked !== before.active_provider) return true;
     const [raw] = status.ok
       ? await tx`update model_settings set key_check=${check},key_checked_at=${now},
           key_limit_micros=${status.limitMicros},key_limit_reset=${status.limitReset},
@@ -667,10 +821,11 @@ export async function recordModelKeyCheck(
       over_cap: overProviderCap(after),
       limited: after.key_limit_micros !== null,
     };
-    if (before.key_check === check && overProviderCap(before) === summary.over_cap) return;
+    if (before.key_check === check && overProviderCap(before) === summary.over_cap) return true;
     await tx`insert into audit_log (at,actor_kind,capability,outcome,target_kind,target_id,args)
       values (${now},'system','models.key_check',${status.ok ? 'ok' : 'error'},
         'model_settings',${after.active_provider},${tx.json(summary)})`;
+    return true;
   });
 }
 
@@ -980,7 +1135,8 @@ export async function resolveOpenRouterKey(
   try {
     const [row] = await db`
       select provider, key_version, iv, ciphertext, auth_tag, key_masked, key_fingerprint,
-             updated_at, updated_by, endpoint_url, zdr_enforced, default_model, metadata
+             updated_at, updated_by, endpoint_url, zdr_enforced, default_model, metadata,
+             bound_endpoint_url
       from model_provider_secrets
       where provider = 'openrouter'`;
     if (!row) return null;
@@ -1203,11 +1359,14 @@ export const modelsStatusGet = defineCapability({
   }),
   async handler(ctx) {
     const env = ctx.env ?? process.env;
-    const [{ row, releases }, secretRows, fileKey, uiKeyAvailable] = await Promise.all([
-      readSettings(ctx.db),
+    const { row, releases } = await readSettings(ctx.db);
+    const gatewayActive = row.active_provider === 'litellm';
+    const [secretRows, fileKey, uiKeyAvailable] = await Promise.all([
       ctx.db<{ key_masked: string; updated_at: Date }[]>`
-        select key_masked, updated_at from model_provider_secrets where provider = 'openrouter'`,
-      readOpenRouterKey(env),
+        select key_masked, updated_at from model_provider_secrets
+        where provider = ${gatewayActive ? 'litellm' : 'openrouter'}
+          and key_masked <> ${LITELLM_EXTERNAL_AUTH_SENTINEL}`,
+      gatewayActive ? null : readOpenRouterKey(env),
       hasModelKeyEncryptionKey(env),
     ]);
     const secretRow = secretRows[0];
@@ -1218,7 +1377,7 @@ export const modelsStatusGet = defineCapability({
       : secretRow !== undefined
         ? 'ui_encrypted'
         : row.key_present
-          ? 'secret_file'
+          ? ((gatewayActive ? providerStatusOf(row, 'litellm').key_source : null) ?? 'secret_file')
           : 'none';
     return {
       as_of: ctx.now(),

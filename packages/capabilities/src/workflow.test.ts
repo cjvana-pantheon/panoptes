@@ -300,7 +300,9 @@ it('requires human review, enforces independent approval, rejects stale requests
     const policy = defaults.parse(await call('workflow.due_get'));
     const enabled = { ...policy, require_review: true };
     await expectCode(call('workflow.due_set', enabled), 'invalid_input');
+    expect(await call('workflow.due_get')).toMatchObject({ active_administrators: 1 });
     await insertAccount(db);
+    expect(await call('workflow.due_get')).toMatchObject({ active_administrators: 2 });
     await call('workflow.due_set', enabled);
     const ask = { finding_id: finding, reason: 'Awaiting maintenance', days: 2 };
     await expectCode(call('workflow.exceptions_request', { ...ask, days: 91 }), 'invalid_input');

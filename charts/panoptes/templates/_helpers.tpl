@@ -236,6 +236,18 @@ Fail-fast values validation run during helm lint, template, install, and upgrade
 {{- fail "api.autoscaling.enabled requires at least one of targetCPUUtilizationPercentage or targetMemoryUtilizationPercentage." -}}
 {{- end -}}
 {{- end -}}
+{{- $gateway := .Values.secrets.modelProviders.litellm -}}
+{{- if and $gateway.baseUrl (not $gateway.allowedHosts) (not $gateway.allowRemoteHttps) (not $gateway.allowPrivateNetwork) -}}
+{{- fail "secrets.modelProviders.litellm.baseUrl requires allowedHosts with the gateway host name (or allowRemoteHttps). Without it every gateway call is refused." -}}
+{{- end -}}
+{{- if and $gateway.oidc.brokerUrl (not $gateway.oidc.source) -}}
+{{- fail "secrets.modelProviders.litellm.oidc.brokerUrl requires oidc.source (k8s_sa_token_file or gcp_metadata)." -}}
+{{- end -}}
+{{- $workerIdentity := .Values.worker.serviceAccountName | default (include "panoptes.serviceAccountName" .) -}}
+{{- $scannerIdentity := .Values.scanner.serviceAccountName | default (include "panoptes.serviceAccountName" .) -}}
+{{- if and $gateway.oidc.brokerUrl (not $gateway.existingSecret) .Values.scanner.enabled .Values.scanner.engines.deepAudit (eq $workerIdentity $scannerIdentity) -}}
+{{- fail "Deep audit with secrets.modelProviders.litellm.oidc needs a service account of its own: set scanner.serviceAccountName. A broker can revoke the previous key of an identity, so the Worker and Scanner would take each other's keys away." -}}
+{{- end -}}
 {{- if and .Values.httpRoute.enabled (eq (len .Values.httpRoute.parentRefs) 0) -}}
 {{- fail "httpRoute.enabled requires at least one Gateway reference in httpRoute.parentRefs." -}}
 {{- end -}}
@@ -249,6 +261,98 @@ Fail-fast values validation run during helm lint, template, install, and upgrade
 {{- fail "ingress.mcp.enabled with an active access gateway or separated OIDC client port requires config.publicMcp.enabled=true (otherwise the API rejects /mcp on the public listener with 403)." -}}
 {{- end -}}
 {{- end -}}
+{{- end }}
+
+{{/*
+LiteLLM gateway settings without a secret. The API checks and attests the address that the Worker
+and Scanner call, so all three Deployments render the same list.
+*/}}
+{{- define "panoptes.litellmEnv" -}}
+{{- $gateway := .Values.secrets.modelProviders.litellm -}}
+{{- $broker := $gateway.oidc -}}
+{{- if $gateway.baseUrl }}
+- name: PANOPTES_LITELLM_BASE_URL
+  value: {{ $gateway.baseUrl | quote }}
+{{- end }}
+{{- if $gateway.allowedHosts }}
+- name: PANOPTES_LITELLM_ALLOWED_HOSTS
+  value: {{ $gateway.allowedHosts | quote }}
+{{- end }}
+{{- if $gateway.model }}
+- name: PANOPTES_LITELLM_MODEL
+  value: {{ $gateway.model | quote }}
+{{- end }}
+{{- if $gateway.wireProtocol }}
+- name: PANOPTES_LITELLM_WIRE_PROTOCOL
+  value: {{ $gateway.wireProtocol | quote }}
+{{- end }}
+{{- if $gateway.reasoningEffort }}
+- name: PANOPTES_LITELLM_REASONING_EFFORT
+  value: {{ $gateway.reasoningEffort | quote }}
+{{- end }}
+{{- if $gateway.tags }}
+- name: PANOPTES_LITELLM_TAGS
+  value: {{ $gateway.tags | quote }}
+{{- end }}
+{{- if $gateway.sendSessionId }}
+- name: PANOPTES_LITELLM_SEND_SESSION_ID
+  value: "true"
+{{- end }}
+{{- if $gateway.allowPrivateNetwork }}
+- name: PANOPTES_LITELLM_ALLOW_PRIVATE_NETWORK
+  value: "true"
+{{- end }}
+{{- if $gateway.allowInsecurePrivateHttp }}
+- name: PANOPTES_LITELLM_ALLOW_INSECURE_PRIVATE_HTTP
+  value: "true"
+{{- end }}
+{{- if $gateway.allowRemoteHttps }}
+- name: PANOPTES_LITELLM_ALLOW_REMOTE_HTTPS
+  value: "true"
+{{- end }}
+{{- if $gateway.allowZeroCost }}
+- name: PANOPTES_LITELLM_ALLOW_ZERO_COST
+  value: "true"
+{{- end }}
+{{- if $broker.brokerUrl }}
+- name: PANOPTES_LITELLM_OIDC_BROKER_URL
+  value: {{ $broker.brokerUrl | quote }}
+- name: PANOPTES_LITELLM_OIDC_SOURCE
+  value: {{ $broker.source | quote }}
+- name: PANOPTES_LITELLM_OIDC_AUDIENCE
+  value: {{ default $broker.brokerUrl $broker.audience | quote }}
+{{- if $broker.allowedHosts }}
+- name: PANOPTES_LITELLM_OIDC_ALLOWED_HOSTS
+  value: {{ $broker.allowedHosts | quote }}
+{{- end }}
+{{- if eq $broker.source "k8s_sa_token_file" }}
+- name: PANOPTES_LITELLM_OIDC_TOKEN_FILE
+  value: {{ default "/var/run/secrets/panoptes-gateway/token" $broker.tokenFile | quote }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/*
+Whether the Worker and Scanner mount their own service account token for the gateway's broker. The
+token names the broker as its audience, so the cluster's API does not accept it.
+*/}}
+{{- define "panoptes.litellmMountsIdentity" -}}
+{{- $broker := .Values.secrets.modelProviders.litellm.oidc -}}
+{{- if and $broker.brokerUrl (eq $broker.source "k8s_sa_token_file") (not $broker.tokenFile) -}}
+true
+{{- end -}}
+{{- end }}
+
+{{- define "panoptes.litellmIdentityVolume" -}}
+{{- $broker := .Values.secrets.modelProviders.litellm.oidc -}}
+- name: gateway-identity
+  projected:
+    defaultMode: 288
+    sources:
+      - serviceAccountToken:
+          audience: {{ default $broker.brokerUrl $broker.audience | quote }}
+          expirationSeconds: {{ $broker.tokenExpirationSeconds }}
+          path: token
 {{- end }}
 
 {{/*

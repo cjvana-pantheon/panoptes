@@ -38,7 +38,7 @@ When a newer immutable digest exists on GHCR, `scripts/autoupdate.mjs` executes 
 
 `scripts/autoupdate.mjs` writes image pins exclusively to `compose.autoupdate.override.yaml` and refuses to overwrite or delete any host-local configuration file:
 
-- `compose.local.yaml`, `compose.access.yaml`, `compose.db-loopback.yaml`, `compose.models.yaml`, `compose.scanner.yaml`
+- `compose.local.yaml`, `compose.access.yaml`, `compose.db-loopback.yaml`, `compose.models.yaml`, `compose.litellm.yaml`, `compose.scanner.yaml`
 - `.env`, `scanner.env`, `worker.env`
 - `monitor-config.json`, `model-key-encryption.private`, `scanner-github-token.private`
 

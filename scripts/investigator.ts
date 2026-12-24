@@ -1,14 +1,16 @@
 // Run from a trusted checkout on the operator's workstation. Only this process holds the
 // service credential. Supports OpenRouter, Anthropic, OpenAI, Google Gemini, local Ollama,
-// local llama.cpp (llama-server), and optional ChatGPT Codex CLI. Codex uses its own sign-in and an empty working directory;
-// API and local model providers run through @panoptes/models with the same redacted evidence
-// snapshot, bounded schema validation, zero tool execution, and 24-hour draft limits.
+// local llama.cpp (llama-server), LiteLLM AI gateways, and optional ChatGPT Codex CLI. Codex uses
+// its own sign-in and an empty working directory; API, local, and gateway model providers run
+// through @panoptes/models with the same redacted evidence snapshot, bounded schema validation,
+// zero tool execution, and 24-hour draft limits.
 import { canStart, launchPairedCodex, localQuota } from './codex-client.js';
+import { KeyHelperError, readKeyFromHelper } from './key-helper.js';
 import { devicePath, limitsSchema, pairComputer, type PairingOrigins } from './pair-computer.js';
 import { constants } from 'node:fs';
 import { mkdtemp, open, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import path from 'node:path';
+import path, { isAbsolute } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isCommand } from './entrypoint.mjs';
 import {
@@ -24,6 +26,7 @@ import {
   CaseTranscript,
   DraftReplyError,
   modelIdSchema,
+  normalizeGatewayModelId,
   parseCaseBrief,
   type Brief,
   type CaseEvidence,
@@ -36,8 +39,11 @@ import {
   MODEL_PROVIDER_METADATA,
   PROVIDER_KEY_FILE_ENV,
   createModelProvider,
+  isValidGatewayBearer,
   isValidProviderKey,
+  liteLlmEndpointPolicyFromEnv,
   readProviderKeyFile,
+  validateLiteLlmEndpointUrl,
   validateLlamaCppEndpointUrl,
   validateOllamaEndpointUrl,
 } from '@panoptes/models';
@@ -56,6 +62,8 @@ export interface InvestigatorConfig {
   readonly model?: string;
   readonly ollamaUrl?: string;
   readonly llamacppUrl?: string;
+  readonly litellmUrl?: string;
+  readonly apiKeyHelper?: string;
 }
 
 export class CliArgumentError extends Error {}
@@ -67,6 +75,7 @@ const LOCAL_API_KEY_ENV: Readonly<Record<ModelProviderName, string>> = Object.fr
   gemini: 'GEMINI_API_KEY',
   ollama: 'OLLAMA_API_KEY',
   llamacpp: 'LLAMACPP_API_KEY',
+  litellm: 'LITELLM_API_KEY',
 });
 
 const PROVIDER_MODEL_PREFIXES: Readonly<Record<ModelProviderName, readonly string[]>> =
@@ -77,6 +86,7 @@ const PROVIDER_MODEL_PREFIXES: Readonly<Record<ModelProviderName, readonly strin
     gemini: ['google', 'gemini'],
     ollama: ['ollama'],
     llamacpp: ['llamacpp'],
+    litellm: [],
   });
 
 const PROVIDER_CANONICAL_PREFIX: Readonly<Record<ModelProviderName, string>> = Object.freeze({
@@ -86,6 +96,7 @@ const PROVIDER_CANONICAL_PREFIX: Readonly<Record<ModelProviderName, string>> = O
   gemini: 'google',
   ollama: 'ollama',
   llamacpp: 'llamacpp',
+  litellm: 'litellm',
 });
 
 const sample: CaseEvidence = {
@@ -105,7 +116,14 @@ function isModelProvider(provider: InvestigatorProvider): provider is ModelProvi
 
 export function resolveInvestigatorModel(provider: ModelProviderName, rawModel?: string): string {
   const trimmed = rawModel?.trim();
-  if (!trimmed) return MODEL_PROVIDER_METADATA[provider].defaultModel;
+  if (!trimmed) {
+    if (provider === 'litellm') {
+      throw new CliArgumentError(
+        'Name a model of your gateway with --model or PANOPTES_LITELLM_MODEL, such as --model review-standard.'
+      );
+    }
+    return MODEL_PROVIDER_METADATA[provider].defaultModel;
+  }
   const lower = trimmed.toLowerCase();
   if (provider === 'openrouter') {
     const parsed = modelIdSchema.safeParse(lower);
@@ -115,6 +133,15 @@ export function resolveInvestigatorModel(provider: ModelProviderName, rawModel?:
       );
     }
     return parsed.data;
+  }
+  if (provider === 'litellm') {
+    const id = normalizeGatewayModelId(trimmed);
+    if (id === null) {
+      throw new CliArgumentError(
+        'Invalid LiteLLM model id. Use a gateway alias or vendor/model id such as litellm/review-standard or vertex_ai/gemini-4-neon.'
+      );
+    }
+    return id;
   }
   const candidate = lower.includes('/') ? lower : `${PROVIDER_CANONICAL_PREFIX[provider]}/${lower}`;
   const parsed = modelIdSchema.safeParse(candidate);
@@ -127,6 +154,15 @@ export function resolveInvestigatorModel(provider: ModelProviderName, rawModel?:
   return parsed.data;
 }
 
+function gatewayUrlAdvice(raw: string): string {
+  const host = URL.parse(raw.trim())?.hostname;
+  return [
+    'This LiteLLM gateway URL is not allowed.',
+    ...(host ? [`Set PANOPTES_LITELLM_ALLOWED_HOSTS=${host} and use https://.`] : []),
+    'A gateway on a private network also needs PANOPTES_LITELLM_ALLOW_PRIVATE_NETWORK=true.',
+  ].join(' ');
+}
+
 export function parseInvestigatorArgs(
   argv: readonly string[],
   env: Readonly<NodeJS.ProcessEnv> = {}
@@ -137,6 +173,8 @@ export function parseInvestigatorArgs(
   let modelFlag: string | undefined;
   let ollamaUrlFlag: string | undefined;
   let llamacppUrlFlag: string | undefined;
+  let litellmUrlFlag: string | undefined;
+  let apiKeyHelperFlag: string | undefined;
 
   const takeValue = (flag: string, index: number, inline: string | undefined): [string, number] => {
     if (inline !== undefined) {
@@ -184,14 +222,25 @@ export function parseInvestigatorArgs(
       [llamacppUrlFlag, i] = takeValue(flag, i, inline);
       continue;
     }
+    if (flag === '--litellm-url') {
+      if (litellmUrlFlag !== undefined) throw new CliArgumentError('Duplicate --litellm-url flag.');
+      [litellmUrlFlag, i] = takeValue(flag, i, inline);
+      continue;
+    }
+    if (flag === '--api-key-helper') {
+      if (apiKeyHelperFlag !== undefined)
+        throw new CliArgumentError('Duplicate --api-key-helper flag.');
+      [apiKeyHelperFlag, i] = takeValue(flag, i, inline);
+      continue;
+    }
     throw new CliArgumentError(
-      'Choose --connect, --check, --smoke (synthetic), --once, or --watch (optional: --provider, --model, --ollama-url, --llamacpp-url).'
+      'Choose --connect, --check, --smoke (synthetic), --once, or --watch (optional: --provider, --model, --ollama-url, --llamacpp-url, --litellm-url, --api-key-helper).'
     );
   }
 
   if (mode === undefined) {
     throw new CliArgumentError(
-      'Choose --connect, --check, --smoke (synthetic), --once, or --watch (optional: --provider, --model, --ollama-url, --llamacpp-url).'
+      'Choose --connect, --check, --smoke (synthetic), --once, or --watch (optional: --provider, --model, --ollama-url, --llamacpp-url, --litellm-url, --api-key-helper).'
     );
   }
 
@@ -204,7 +253,7 @@ export function parseInvestigatorArgs(
   const normalizedProvider = rawProvider.trim().toLowerCase();
   if (!(INVESTIGATOR_PROVIDERS as readonly string[]).includes(normalizedProvider)) {
     throw new CliArgumentError(
-      'Unsupported provider. Choose openrouter, anthropic, openai, gemini, ollama, llamacpp, or codex.'
+      'Unsupported provider. Choose openrouter, anthropic, openai, gemini, ollama, llamacpp, litellm, or codex.'
     );
   }
   const provider = normalizedProvider as InvestigatorProvider;
@@ -214,6 +263,12 @@ export function parseInvestigatorArgs(
   }
   if (llamacppUrlFlag !== undefined && provider !== 'llamacpp') {
     throw new CliArgumentError('--llamacpp-url is only supported with --provider llamacpp.');
+  }
+  if (litellmUrlFlag !== undefined && provider !== 'litellm') {
+    throw new CliArgumentError('--litellm-url is only supported with --provider litellm.');
+  }
+  if (apiKeyHelperFlag !== undefined && provider !== 'litellm') {
+    throw new CliArgumentError('--api-key-helper is only supported with --provider litellm.');
   }
   if (modelFlag !== undefined && provider === 'codex') {
     throw new CliArgumentError('--model is not supported with --provider codex.');
@@ -226,7 +281,9 @@ export function parseInvestigatorArgs(
       (env.PANOPTES_INVESTIGATOR_MODEL !== undefined &&
       env.PANOPTES_INVESTIGATOR_MODEL.trim() !== ''
         ? env.PANOPTES_INVESTIGATOR_MODEL
-        : undefined);
+        : provider === 'litellm'
+          ? env.PANOPTES_LITELLM_MODEL
+          : undefined);
     model = resolveInvestigatorModel(provider, rawModel);
   }
 
@@ -274,35 +331,72 @@ export function parseInvestigatorArgs(
     }
   }
 
+  let litellmUrl: string | undefined;
+  let apiKeyHelper: string | undefined;
+  if (provider === 'litellm') {
+    const rawUrl =
+      litellmUrlFlag ??
+      (env.PANOPTES_LITELLM_BASE_URL !== undefined && env.PANOPTES_LITELLM_BASE_URL.trim() !== ''
+        ? env.PANOPTES_LITELLM_BASE_URL
+        : undefined);
+    if (rawUrl !== undefined) {
+      const validated = validateLiteLlmEndpointUrl(rawUrl, liteLlmEndpointPolicyFromEnv(env));
+      if (validated === null) throw new CliArgumentError(gatewayUrlAdvice(rawUrl));
+      litellmUrl = validated;
+    }
+    const rawHelper =
+      apiKeyHelperFlag ??
+      (env.PANOPTES_LITELLM_KEY_HELPER !== undefined &&
+      env.PANOPTES_LITELLM_KEY_HELPER.trim() !== ''
+        ? env.PANOPTES_LITELLM_KEY_HELPER
+        : undefined);
+    if (rawHelper !== undefined) {
+      const trimmedHelper = rawHelper.trim();
+      if (!isAbsolute(trimmedHelper) || trimmedHelper.includes('\0')) {
+        throw new CliArgumentError('--api-key-helper must be an absolute executable file path.');
+      }
+      apiKeyHelper = trimmedHelper;
+    }
+  }
+
   return {
     mode,
     provider,
     ...(model !== undefined ? { model } : {}),
     ...(ollamaUrl !== undefined ? { ollamaUrl } : {}),
     ...(llamacppUrl !== undefined ? { llamacppUrl } : {}),
+    ...(litellmUrl !== undefined ? { litellmUrl } : {}),
+    ...(apiKeyHelper !== undefined ? { apiKeyHelper } : {}),
   };
 }
 
 /**
  * Resolves a provider credential for the local workstation runner without persisting or logging it.
- * Mounted/configured `PANOPTES_*_KEY_FILE` paths always take precedence; when unset, falls back
- * to standard local workstation environment variables (`OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`,
- * `OPENAI_API_KEY`, `GEMINI_API_KEY`, optional `OLLAMA_API_KEY`, or optional `LLAMACPP_API_KEY`).
+ * Mounted/configured `PANOPTES_*_KEY_FILE` paths always take precedence; when unset, an optional
+ * LiteLLM `--api-key-helper` program comes next, then standard local workstation environment
+ * variables. A LiteLLM broker is asked by the adapter itself. Throws KeyHelperError when a helper
+ * was named and gave no key.
  */
 export async function resolveLocalProviderKey(
   provider: ModelProviderName,
-  env: Readonly<NodeJS.ProcessEnv>
+  env: Readonly<NodeJS.ProcessEnv>,
+  apiKeyHelper?: string,
+  signal?: AbortSignal
 ): Promise<string | null> {
-  const fileEnv = PROVIDER_KEY_FILE_ENV[provider];
-  const filePath = env[fileEnv];
+  const filePath = env[PROVIDER_KEY_FILE_ENV[provider]];
   if (filePath !== undefined && filePath.trim() !== '') {
     return readProviderKeyFile(provider, env);
+  }
+  if (provider === 'litellm') {
+    const helper = apiKeyHelper ?? env.PANOPTES_LITELLM_KEY_HELPER?.trim();
+    if (helper) return readKeyFromHelper(helper, env, { signal });
+    const raw = env.LITELLM_API_KEY?.trim();
+    return raw && isValidGatewayBearer(raw) ? raw : null;
   }
   const raw =
     env[LOCAL_API_KEY_ENV[provider]]?.trim() ??
     (provider === 'llamacpp' ? env.PANOPTES_LLAMACPP_API_KEY?.trim() : undefined);
-  if (!raw) return null;
-  return isValidProviderKey(provider, raw) ? raw : null;
+  return raw && isValidProviderKey(provider, raw) ? raw : null;
 }
 
 export function serviceOrigin(value: string): string {
@@ -368,14 +462,21 @@ function buildLocalModelAdapter(
   model: string,
   endpointUrl: string | undefined,
   env: Readonly<NodeJS.ProcessEnv>,
-  fetcher?: typeof fetch
+  fetcher: typeof fetch | undefined,
+  apiKeyHelper: string | undefined,
+  signal: AbortSignal
 ) {
   return createModelProvider(provider, {
-    env,
+    // The operator chose this address, so a key file or broker may be used with it.
+    env:
+      provider === 'litellm' && endpointUrl !== undefined
+        ? { ...env, PANOPTES_LITELLM_BASE_URL: endpointUrl }
+        : env,
     ...(fetcher ? { fetch: fetcher } : {}),
-    resolveKey: () => resolveLocalProviderKey(provider, env),
+    resolveKey: () => resolveLocalProviderKey(provider, env, apiKeyHelper, signal),
     defaultModel: model,
-    ...((provider === 'ollama' || provider === 'llamacpp') && endpointUrl !== undefined
+    ...((provider === 'ollama' || provider === 'llamacpp' || provider === 'litellm') &&
+    endpointUrl !== undefined
       ? { endpointUrl }
       : {}),
   });
@@ -387,9 +488,18 @@ export async function checkLocalModelProvider(
   ollamaUrl: string | undefined,
   signal: AbortSignal,
   env: Readonly<NodeJS.ProcessEnv> = process.env,
-  fetcher?: typeof fetch
+  fetcher?: typeof fetch,
+  apiKeyHelper?: string
 ): Promise<{ ok: true } | { ok: false; error: string }> {
-  const adapter = buildLocalModelAdapter(provider, model, ollamaUrl, env, fetcher);
+  const adapter = buildLocalModelAdapter(
+    provider,
+    model,
+    ollamaUrl,
+    env,
+    fetcher,
+    apiKeyHelper,
+    signal
+  );
   const status = await adapter.keyStatus(signal);
   if (!status.ok) return { ok: false, error: status.error };
   return { ok: true };
@@ -403,10 +513,19 @@ export async function generateWithModelProvider(
   purpose: string,
   signal: AbortSignal,
   env: Readonly<NodeJS.ProcessEnv> = process.env,
-  fetcher?: typeof fetch
+  fetcher?: typeof fetch,
+  apiKeyHelper?: string
 ): Promise<DraftResult> {
   if (signal.aborted) throw new RunnerError('interrupted');
-  const adapter = buildLocalModelAdapter(provider, model, ollamaUrl, env, fetcher);
+  const adapter = buildLocalModelAdapter(
+    provider,
+    model,
+    ollamaUrl,
+    env,
+    fetcher,
+    apiKeyHelper,
+    signal
+  );
   const profile: ModelProfileSettings = {
     ...DEFAULT_MODEL_PROFILES.investigation,
     router: 'pinned',
@@ -606,14 +725,32 @@ async function login(dir: string, signal: AbortSignal) {
 async function ensureModelProviderReady(
   provider: ModelProviderName,
   model: string,
-  ollamaUrl: string | undefined,
-  signal: AbortSignal
+  endpointUrl: string | undefined,
+  signal: AbortSignal,
+  apiKeyHelper?: string
 ) {
-  const check = await checkLocalModelProvider(provider, model, ollamaUrl, signal, process.env);
+  if (provider === 'litellm') {
+    try {
+      await resolveLocalProviderKey(provider, process.env, apiKeyHelper, signal);
+    } catch (error) {
+      if (!(error instanceof KeyHelperError)) throw error;
+      console.error(error.message);
+      throw new RunnerError(signal.aborted ? 'interrupted' : 'unavailable');
+    }
+  }
+  const check = await checkLocalModelProvider(
+    provider,
+    model,
+    endpointUrl,
+    signal,
+    process.env,
+    undefined,
+    apiKeyHelper
+  );
   if (!check.ok) {
     if (check.error === 'key_missing') {
       console.error(
-        `Missing credentials for ${provider}. Set ${PROVIDER_KEY_FILE_ENV[provider]} or ${LOCAL_API_KEY_ENV[provider]}.`
+        `Missing credentials for ${provider}. Set ${PROVIDER_KEY_FILE_ENV[provider]} or ${LOCAL_API_KEY_ENV[provider]}${provider === 'litellm' ? ', or pass --api-key-helper' : ''}.`
       );
     }
     throw new RunnerError(check.error === 'timeout' ? 'timeout' : 'unavailable');
@@ -627,14 +764,19 @@ async function one(
   target?: PairingOrigins
 ) {
   const { mode, provider } = config;
-  const endpointUrl = provider === 'llamacpp' ? config.llamacppUrl : config.ollamaUrl;
+  const endpointUrl =
+    provider === 'litellm'
+      ? config.litellmUrl
+      : provider === 'llamacpp'
+        ? config.llamacppUrl
+        : config.ollamaUrl;
   const model = isModelProvider(provider)
     ? resolveInvestigatorModel(provider, config.model)
     : undefined;
 
   if (mode === '--check' || mode === '--smoke') {
     if (isModelProvider(provider) && model !== undefined) {
-      await ensureModelProviderReady(provider, model, endpointUrl, signal);
+      await ensureModelProviderReady(provider, model, endpointUrl, signal, config.apiKeyHelper);
       if (mode === '--check') {
         console.log(`Provider ${provider} verified (${model}). No draft requested.`);
         return;
@@ -646,7 +788,9 @@ async function one(
         sample,
         'smoke:local',
         signal,
-        process.env
+        process.env,
+        undefined,
+        config.apiKeyHelper
       );
       console.log(`Provider ${provider} synthetic brief validated.`, {
         model,
@@ -699,7 +843,7 @@ async function one(
   }
   try {
     if (isModelProvider(provider) && model !== undefined) {
-      await ensureModelProviderReady(provider, model, endpointUrl, signal);
+      await ensureModelProviderReady(provider, model, endpointUrl, signal, config.apiKeyHelper);
     } else {
       await checkAuth(dir, signal);
     }
@@ -756,7 +900,9 @@ async function one(
             assignment.evidence,
             'case:' + assignment.id,
             signal,
-            process.env
+            process.env,
+            undefined,
+            config.apiKeyHelper
           )
         : await generate(dir, assignment.evidence, signal);
   } catch (e) {
@@ -807,6 +953,11 @@ async function main() {
       return;
     }
   }
+  if (provider === 'litellm' && target) {
+    console.log(
+      'Drafts on this computer send redacted case evidence to your gateway. The zero data retention setting in Models & budget covers server calls only, so check that this gateway keeps no prompts.'
+    );
+  }
   if (mode === '--connect' && target) {
     const dir = await mkdtemp(path.join(tmpdir(), 'signin-'));
     try {
@@ -822,8 +973,19 @@ async function main() {
       }
       if (isModelProvider(provider)) {
         const model = resolveInvestigatorModel(provider, config.model);
-        const endpointUrl = provider === 'llamacpp' ? config.llamacppUrl : config.ollamaUrl;
-        await ensureModelProviderReady(provider, model, endpointUrl, stop.signal);
+        const endpointUrl =
+          provider === 'litellm'
+            ? config.litellmUrl
+            : provider === 'llamacpp'
+              ? config.llamacppUrl
+              : config.ollamaUrl;
+        await ensureModelProviderReady(
+          provider,
+          model,
+          endpointUrl,
+          stop.signal,
+          config.apiKeyHelper
+        );
         console.log(
           `Provider ${provider} (${model}) connected. Leave this terminal open to process drafts. Use Ctrl+C to stop.`
         );

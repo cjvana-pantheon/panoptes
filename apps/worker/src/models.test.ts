@@ -461,4 +461,47 @@ it('routes modelsCycleWith and investigatorCycleWith through active Anthropic an
       llamaFetcher
     );
     expect(llamaInvResult).toEqual({ ran: false, reason: 'idle' });
+
+    // Switch active provider to LiteLLM: probes /key/info and refuses unattested investigator runs.
+    // gateway.test.ts covers the attested ones.
+    const gwKeyFile = join(folder, 'litellm.key');
+    await writeFile(gwKeyFile, 'sk-litellm-worker-test-12345678\n', { mode: 0o400 });
+    await db`update model_settings set active_provider = 'litellm', key_checked_at = null`;
+    const gwSeen: string[] = [];
+    const gwFetcher: typeof fetch = (input) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      gwSeen.push(url);
+      return Promise.resolve(
+        Response.json({ info: { spend: 2.5, max_budget: 50, budget_duration: '30d' } })
+      );
+    };
+    const gwEnv = {
+      PANOPTES_LITELLM_BASE_URL: 'http://127.0.0.1:4000',
+      PANOPTES_LITELLM_KEY_FILE: gwKeyFile,
+    };
+    await modelsCycleWith(db, later(MODEL_KEY_CHECK_INTERVAL_MS * 2), gwEnv, undefined, gwFetcher);
+    expect(gwSeen).toEqual(['http://127.0.0.1:4000/key/info']);
+    const [afterGw] = await db<
+      {
+        key_check: string | null;
+        key_limit_micros: number | null;
+        key_usage_month_micros: number | null;
+        provider_status: Record<string, unknown>;
+      }[]
+    >`select key_check, key_limit_micros, key_usage_month_micros, provider_status from model_settings`;
+    expect(afterGw?.key_check).toBe('ok');
+    expect(afterGw?.key_limit_micros).toBe(50_000_000);
+    expect(afterGw?.key_usage_month_micros).toBe(2_500_000);
+    expect(afterGw?.provider_status).toMatchObject({
+      litellm: { check: 'ok', checked_at: later(MODEL_KEY_CHECK_INTERVAL_MS * 2).toISOString() },
+    });
+    const gwBlockedInv = await investigatorCycleWith(
+      db,
+      later(MODEL_KEY_CHECK_INTERVAL_MS * 2),
+      gwEnv,
+      undefined,
+      gwFetcher
+    );
+    expect(gwBlockedInv).toEqual({ ran: false, reason: 'zdr_not_enforced' });
   }));

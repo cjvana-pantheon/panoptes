@@ -46,6 +46,14 @@ export function blockerDisplay(blocker: InvestigatorBlocker | null): BlockerDisp
         tone: 'neutral',
         detail: 'Server model use is switched off in Models & budget.',
       };
+    case 'zdr_not_enforced':
+      return {
+        label: 'Blocked: ZDR not confirmed',
+        shortLabel: 'ZDR not confirmed',
+        tone: 'warn',
+        detail:
+          'An administrator has not confirmed zero data retention for the active provider and address in Models & budget.',
+      };
     case 'key_missing':
       return {
         label: 'Blocked: Missing key',

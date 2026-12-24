@@ -369,6 +369,7 @@ const PROVIDER_LABELS: Record<string, string> = {
   gemini: 'Google Gemini',
   ollama: 'Ollama (local)',
   llamacpp: 'llama.cpp (local)',
+  litellm: 'LiteLLM (AI Gateway)',
 };
 
 export function providerDisplayName(provider: string | null | undefined): string {

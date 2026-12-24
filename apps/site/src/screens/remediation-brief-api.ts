@@ -11,6 +11,7 @@ const time = z.iso.datetime();
 
 export const REMEDIATION_BRIEF_REFUSAL_REASONS = [
   'switched_off',
+  'zdr_not_enforced',
   'key_missing',
   'profile_held',
   'budget_exceeded',
@@ -282,8 +283,10 @@ export function refusalBannerCopy(
   switch (reason) {
     case 'switched_off':
       return 'AI model use is disabled in Settings -> Models & budget.';
+    case 'zdr_not_enforced':
+      return 'Zero data retention is not confirmed for the active provider in Settings -> Models & budget.';
     case 'key_missing':
-      return 'No OpenRouter API key is configured on the server.';
+      return 'The API service has no key for the active model provider.';
     case 'profile_held':
       return 'The investigation model profile is held pending review in Settings -> Models & budget.';
     case 'budget_exceeded':

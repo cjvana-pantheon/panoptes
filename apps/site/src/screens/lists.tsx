@@ -122,6 +122,7 @@ export function ListsScreen() {
                 value={name}
                 id="list-name"
                 maxLength={60}
+                pattern="[a-z][a-z0-9_]*"
                 autoComplete="off"
                 required
                 readOnly={saving}

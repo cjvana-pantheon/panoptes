@@ -32,11 +32,15 @@ import {
   COMPLIANCE_FRAMEWORKS,
   CONTROL_DRILL_KINDS,
   CONTROL_DRILL_OUTCOMES,
+  GATEWAY_ADDRESS_PROBLEMS,
+  MODEL_KEY_DETAILS,
   MODEL_KEY_SOURCES,
   MODEL_PROVIDERS,
   SEVERITIES,
   type ComplianceFramework,
+  type GatewayHostKind,
   type ModelProviderName,
+  isInternalHostName,
 } from '@panoptes/core';
 import { INTAKE_FORMATS } from '@panoptes/core/intake';
 import { z } from 'zod';
@@ -1049,9 +1053,39 @@ export const modelsProviderSummarySchema = z.object({
   key_updated_at: z.string().nullable(),
   endpoint_url: safeOutsideNullable,
   zdr_enforced: z.boolean(),
+  bound_endpoint_url: safeOutsideNullable.default(null),
   default_model: z.string().nullable(),
+  metadata: z
+    .object({
+      wire_protocol: z.enum(['openai', 'anthropic']).optional(),
+      reasoning_effort: z.enum(['none', 'default', 'low', 'medium', 'high']).optional(),
+      tags: z.array(z.string()).optional(),
+      send_session_id: z.boolean().optional(),
+    })
+    .nullable()
+    .optional()
+    .default(null),
+  environment: z
+    .object({
+      endpoint_url: safeOutsideNullable,
+      endpoint_problem: z.enum(GATEWAY_ADDRESS_PROBLEMS).nullable().default(null),
+      default_model: z.string().nullable(),
+      default_model_invalid: z.boolean().default(false),
+      wire_protocol: z.enum(['openai', 'anthropic']).nullable(),
+      reasoning_effort: z.enum(['none', 'default', 'low', 'medium', 'high']).nullable(),
+      allowed_hosts: z.array(z.string()),
+      allow_private_network: z.boolean(),
+      allow_insecure_private_http: z.boolean(),
+      allow_remote_https: z.boolean(),
+      broker: z.enum(['off', 'ready', 'invalid']),
+    })
+    .nullable()
+    .default(null),
+  external_key: z.boolean().default(false),
   last_check: z.string().nullable(),
   last_checked_at: z.string().nullable(),
+  last_check_detail: z.enum(MODEL_KEY_DETAILS).nullable().default(null),
+  check_requested_at: z.string().nullable().default(null),
 });
 export type ModelsProviderSummary = z.output<typeof modelsProviderSummarySchema>;
 
@@ -1095,7 +1129,34 @@ export const modelsProviderTestResultSchema = z.object({
   ready: z.boolean(),
   key_source: z.enum(MODEL_KEY_SOURCES),
   zdr_enforced: z.boolean(),
-  check: z.enum(['ok', 'key_missing', 'invalid_setting', 'decrypt_failed']),
+  check: z.enum(['ok', 'key_missing', 'invalid_setting', 'decrypt_failed', 'not_tested']),
+  detail: z.enum(MODEL_KEY_DETAILS).nullable().default(null),
+  checked_at: z.string(),
+});
+
+export const modelsProviderModelsListSchema = z.object({
+  provider: z.literal('litellm'),
+  ok: z.boolean(),
+  source: z.enum(['model_info', 'v1_models']).nullable(),
+  error: z.string().nullable(),
+  detail: z.enum(MODEL_KEY_DETAILS).nullable().default(null),
+  ask_worker: z.boolean().default(false),
+  models: z.array(
+    z.object({
+      id: safeOutside,
+      canonical_id: z.string(),
+      mode: safeOutsideNullable,
+      provider: safeOutsideNullable,
+      max_input_tokens: z.int().nullable(),
+      max_output_tokens: z.int().nullable(),
+      input_cost_micros_per_million: z.int().nullable(),
+      output_cost_micros_per_million: z.int().nullable(),
+      supports_reasoning: z.boolean().nullable(),
+    })
+  ),
+  truncated: z.boolean(),
+  skipped: z.int(),
+  checked_by: z.enum(['api', 'worker']),
   checked_at: z.string(),
 });
 
@@ -1220,6 +1281,23 @@ export const LLM_PROVIDER_META: Record<ModelProviderName, LlmProviderMeta> = {
     endpointHint:
       'Default http://127.0.0.1:8080 (loopback or private LAN only; HTTPS required elsewhere).',
   },
+  litellm: {
+    id: 'litellm',
+    name: 'LiteLLM (AI Gateway)',
+    keyLabel: 'LiteLLM virtual key',
+    keyPlaceholder: 'sk-...',
+    keyPattern: /^[!-~]{8,512}$/,
+    keyHint:
+      'Enter a LiteLLM virtual key of 8 to 512 printable ASCII characters without spaces. A longer token goes in a key file on the server.',
+    zdrNote:
+      'ZDR cannot be forced over the wire on a proxy; attest gateway store_prompts_in_spend_logs=false and ZDR upstreams before enabling.',
+    envFile: 'PANOPTES_LITELLM_KEY_FILE',
+    requiresKey: true,
+    supportsCustomEndpoint: true,
+    endpointLabel: 'LiteLLM gateway URL',
+    endpointHint:
+      'HTTPS URL, with a path such as /proxy/v1 if the gateway has one. Leave it empty to use the address from the server environment.',
+  },
 };
 
 function validateLocalModelEndpoint(
@@ -1300,6 +1378,90 @@ export function validateLlamaCppEndpoint(
   raw: string
 ): { ok: true; url: string } | { ok: false; error: string } {
   return validateLocalModelEndpoint(raw, 'http://127.0.0.1:8080', 'llama.cpp');
+}
+
+/** What kind of host an address names, judged by its spelling as the server first does. */
+export function gatewayHostKind(host: string): GatewayHostKind {
+  if (
+    host === '' ||
+    host === 'metadata.google.internal' ||
+    /^0\./.test(host) ||
+    /^169\.254\./.test(host) ||
+    /^fe80:/i.test(host) ||
+    /^fd00:ec2:/i.test(host) ||
+    /^::ffff:169\.254\./i.test(host)
+  ) {
+    return 'blocked';
+  }
+  if (host === '127.0.0.1' || host === 'localhost' || host === '::1') return 'loopback';
+  if (/^\d+(?:\.\d+){3}$/.test(host)) {
+    return /^(?:10\.|192\.168\.|172\.(?:1[6-9]|2[0-9]|3[0-1])\.)/.test(host) ? 'private' : 'public';
+  }
+  if (host.includes(':')) return /^f[cd][0-9a-f]{2}:/i.test(host) ? 'private' : 'public';
+  return isInternalHostName(host) ? 'private' : 'public';
+}
+
+/** Validates a LiteLLM AI gateway URL (supporting clean subpaths) before submitting to the server. */
+export function validateLiteLlmEndpoint(
+  raw: string
+): { ok: true; url: string } | { ok: false; error: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: false, error: 'Enter a LiteLLM gateway URL such as https://gateway.example.com.' };
+  }
+  if (
+    trimmed.length > 500 ||
+    trimmed.includes('\0') ||
+    trimmed.includes('#') ||
+    trimmed.includes('\\') ||
+    /(?:^|\/)\.\.(?:\/|$)/.test(trimmed) ||
+    /%2f|%5c|%00/i.test(trimmed)
+  ) {
+    return {
+      ok: false,
+      error: 'Enter a clean gateway URL under 500 characters without fragments or path traversal.',
+    };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, error: 'Enter a valid gateway URL such as https://gateway.example.com.' };
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { ok: false, error: 'Use https:// for remote gateways or http:// on local loopback.' };
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, error: 'Do not place credentials inside the gateway URL.' };
+  }
+  if (parsed.search !== '' || parsed.hash !== '') {
+    return { ok: false, error: 'Do not include query strings or fragments in the gateway URL.' };
+  }
+  if (
+    parsed.pathname !== '/' &&
+    (parsed.pathname.includes('//') || !/^\/[A-Za-z0-9._/-]{0,160}$/.test(parsed.pathname))
+  ) {
+    return { ok: false, error: 'Gateway subpath may contain only clean ASCII path segments.' };
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const kind = gatewayHostKind(host);
+  if (kind === 'blocked') {
+    return {
+      ok: false,
+      error: 'Link-local, unspecified, and cloud metadata addresses are blocked.',
+    };
+  }
+  if (parsed.protocol === 'http:' && kind === 'public') {
+    return {
+      ok: false,
+      error:
+        'Use https:// for public LiteLLM gateways (http:// is allowed only on loopback or private hosts when enabled on the server).',
+    };
+  }
+  let cleanPath = parsed.pathname.replace(/\/+$/, '');
+  if (cleanPath === '/v1') cleanPath = '';
+  else if (cleanPath.endsWith('/v1')) cleanPath = cleanPath.slice(0, -3);
+  return { ok: true, url: `${parsed.origin}${cleanPath}` };
 }
 
 /** Computes a lowercase hex SHA-256 digest via SubtleCrypto (with safe deterministic fallback). */

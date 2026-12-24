@@ -88,6 +88,7 @@ export type ModelCallOutcome = (typeof MODEL_CALL_OUTCOMES)[number];
 
 export const INVESTIGATOR_BLOCKERS = [
   'switched_off',
+  'zdr_not_enforced',
   'key_missing',
   'profile_held',
   'budget_exceeded',

@@ -254,18 +254,24 @@ test('policy validation, stale revision, independent approval and read-only memb
   await input(page, 'Critical days').fill('0');
   await click(page, 'Save policy');
   await expect(page.locator('input:invalid')).toHaveCount(1);
-  for (const [level, days] of [
+  const deadlines = [
     ['Critical', 2],
     ['High', 5],
     ['Medium', 10],
     ['Low', 15],
-  ] as const)
-    await input(page, level + ' days').fill(String(days));
+  ] as const;
   const toggle = input(page, 'Require a different administrator to approve a request');
+  await expect(toggle).toBeDisabled();
+  await expect(toggle).toHaveAccessibleDescription(/until a second administrator is active/);
+  await desk.owner`insert into accounts(role,email,display_name) values('admin','second@example.test','Second')`;
+  await page.reload();
+  await click(page, 'Deadlines');
+  for (const [level, days] of deadlines) await input(page, level + ' days').fill(String(days));
   await toggle.check();
+  await desk.owner`update accounts set disabled_at=now() where email='second@example.test'`;
   await click(page, 'Save policy');
   await expect(page.getByRole('alert')).toContainText('not valid');
-  await desk.owner`insert into accounts(role,email,display_name) values('admin','second@example.test','Second')`;
+  await desk.owner`update accounts set disabled_at=null where email='second@example.test'`;
   await click(page, 'Save policy');
   await expect(page.getByText('Deadline policy saved.')).toBeVisible();
   // The confirmation precedes the readback. Make the other edit after it finishes.
@@ -521,7 +527,7 @@ test('label the applied finding page, keep search drafts separate and fit long c
   const group = list.getByRole('button', { name: /23 active/ });
   const count = page.locator('.finding-result');
   await expect(group).toContainText('23 overdue');
-  await expect(count).toContainText('1 group on this page');
+  await expect(count).toContainText('Showing 1-1 of 1 group (23 findings)');
   const query = input(page, 'Title or rule');
   const area = await query.boundingBox();
   if (!area) throw new Error('No search field.');
@@ -529,7 +535,7 @@ test('label the applied finding page, keep search drafts separate and fit long c
   await expect(query).toBeFocused();
   await query.fill('not a match');
   await expect(page.getByText(/Choose Search to apply/)).toBeVisible();
-  await expect(count).toContainText('1 group on this page');
+  await expect(count).toContainText('Showing 1-1 of 1 group (23 findings)');
   await query.press('Enter');
   await expect(page.getByText(/No findings match/)).toBeVisible();
   await expect(count).toHaveCount(0);
@@ -557,6 +563,6 @@ test('label the applied finding page, keep search drafts separate and fit long c
   await expect(count).toContainText('20 findings on this page');
   await expect(page.getByText('Change 23 matching findings')).toBeVisible();
   await click(page, 'Back to groups');
-  await expect(count).toContainText('1 group on this page');
+  await expect(count).toContainText('Showing 1-1 of 1 group (23 findings)');
   await expect(group).toBeFocused();
 });

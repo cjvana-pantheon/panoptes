@@ -432,8 +432,8 @@ export function PlanPanel({
       ) : (
         <p className="text-muted">
           Optional direct sign-in for ChatGPT Codex plans. You can also configure OpenRouter,
-          Anthropic, OpenAI, Google Gemini, local Ollama, or local llama.cpp in Model providers or
-          pair a local runner. Sign in only on a trusted installation.
+          Anthropic, OpenAI, Google Gemini, local Ollama, local llama.cpp, or a LiteLLM AI gateway
+          in Model providers or pair a local runner. Sign in only on a trusted installation.
           {paired
             ? ' Your computer stays paired until sign-in succeeds.'
             : ' This desk keeps its own Codex profile.'}{' '}

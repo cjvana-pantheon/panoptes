@@ -1,6 +1,6 @@
 # Operation reference
 
-Find the scope and tool name for each of the 283 operations in this checkout. Check `GET /api/v1/capabilities` or MCP `tools/list` to see which ones your account or token can discover.
+Find the scope and tool name for each of the 284 operations in this checkout. Check `GET /api/v1/capabilities` or MCP `tools/list` to see which ones your account or token can discover.
 
 See [API access and permissions](api.md) for authentication and requests, [the agent guide](agents.md) for tool use and [the JSON reference](operations.json) for descriptions and schemas.
 
@@ -355,21 +355,22 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 
 ## Models
 
-| Operation                   | Purpose                                  | Scope   | Writes | Account only | MCP tool                |
-| --------------------------- | ---------------------------------------- | ------- | ------ | ------------ | ----------------------- |
-| `models.key_clear`          | Remove UI OpenRouter API key             | `admin` | Yes    | Yes          | None                    |
-| `models.key_set`            | Save OpenRouter API key                  | `admin` | Yes    | Yes          | None                    |
-| `models.provider_key_clear` | Remove encrypted LLM provider credential | `admin` | Yes    | Yes          | None                    |
-| `models.provider_key_set`   | Save encrypted LLM provider credential   | `admin` | Yes    | Yes          | None                    |
-| `models.provider_select`    | Select active LLM provider               | `admin` | Yes    | Yes          | None                    |
-| `models.provider_test`      | Verify LLM provider credential readiness | `admin` | Yes    | Yes          | None                    |
-| `models.providers_list`     | List configured LLM providers            | `read`  | No     | No           | `models_providers_list` |
-| `models.scorecard`          | Model accuracy and cost scorecard        | `read`  | No     | No           | `models_scorecard`      |
-| `models.settings_get`       | Read model settings                      | `read`  | No     | No           | `models_settings_get`   |
-| `models.settings_set`       | Change model settings                    | `admin` | Yes    | Yes          | None                    |
-| `models.status_get`         | Read model provider status               | `read`  | No     | No           | `models_status_get`     |
-| `models.usage_list`         | List model calls                         | `read`  | No     | No           | `models_usage_list`     |
-| `models.usage_summary`      | Summarize model spend                    | `read`  | No     | No           | `models_usage_summary`  |
+| Operation                     | Purpose                                  | Scope   | Writes | Account only | MCP tool                |
+| ----------------------------- | ---------------------------------------- | ------- | ------ | ------------ | ----------------------- |
+| `models.key_clear`            | Remove UI OpenRouter API key             | `admin` | Yes    | Yes          | None                    |
+| `models.key_set`              | Save OpenRouter API key                  | `admin` | Yes    | Yes          | None                    |
+| `models.provider_key_clear`   | Remove encrypted LLM provider credential | `admin` | Yes    | Yes          | None                    |
+| `models.provider_key_set`     | Save encrypted LLM provider credential   | `admin` | Yes    | Yes          | None                    |
+| `models.provider_models_list` | Discover models from LiteLLM gateway     | `admin` | No     | Yes          | None                    |
+| `models.provider_select`      | Select active LLM provider               | `admin` | Yes    | Yes          | None                    |
+| `models.provider_test`        | Verify LLM provider credential readiness | `admin` | Yes    | Yes          | None                    |
+| `models.providers_list`       | List configured LLM providers            | `read`  | No     | No           | `models_providers_list` |
+| `models.scorecard`            | Model accuracy and cost scorecard        | `read`  | No     | No           | `models_scorecard`      |
+| `models.settings_get`         | Read model settings                      | `read`  | No     | No           | `models_settings_get`   |
+| `models.settings_set`         | Change model settings                    | `admin` | Yes    | Yes          | None                    |
+| `models.status_get`           | Read model provider status               | `read`  | No     | No           | `models_status_get`     |
+| `models.usage_list`           | List model calls                         | `read`  | No     | No           | `models_usage_list`     |
+| `models.usage_summary`        | Summarize model spend                    | `read`  | No     | No           | `models_usage_summary`  |
 
 ## Notifications
 

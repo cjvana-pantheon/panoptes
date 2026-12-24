@@ -19,6 +19,8 @@ import { join, resolve } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
 import { parseEnv } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
+import { z } from 'zod';
 import { readConfig as readApiConfig } from '../apps/api/src/server.js';
 import { configuredFeeds } from '../apps/worker/src/providers/settings.js';
 import {
@@ -26,6 +28,7 @@ import {
   bootstrapLocalAdmin,
   createPrompter,
   detectRuntime,
+  isPrivateGatewayUrl,
   parseWizardArgs,
   proxyConfigFilename,
   renderAdminBootstrapCommand,
@@ -45,6 +48,7 @@ import {
   SUPPORTED_OIDC_PRESETS,
   validateAllowedHosts,
   validateEgressCidrs,
+  validateGatewayUrl,
   validateHttpsOriginOrPath,
   validateNucleiHosts,
   validateProviderKey,
@@ -1803,6 +1807,161 @@ describe('interactive TTY flows: masked secrets, AI providers, and Cloud/SCM/Net
     const savedKey = readFileWithMode(join(keyedDir, 'secrets', 'llamacpp.key'));
     expect(savedKey.content.trim()).toBe(syntheticLlamaKey);
     if (POSIX) expect(savedKey.mode).toBe(0o400);
+  });
+});
+
+describe('LiteLLM gateway setup', () => {
+  const install = async (args: string[], answers?: string[]) => {
+    const dir = makeTempDir('panoptes-gateway-');
+    stageComposeFiles(dir);
+    const out = captureOutput();
+    const result = await runWizard(
+      parseWizardArgs([
+        ...(answers ? [] : ['--non-interactive', '--yes', '--mode', 'docker']),
+        ...['--dry-run', '--dir', dir, ...args],
+      ]),
+      {
+        ...(answers ? { input: scriptedInput(['1', '1', dir, ...answers]) } : {}),
+        output: out.stream,
+        env: { NO_COLOR: '1' },
+        platform: 'linux',
+        homeDir: makeTempDir('panoptes-home-'),
+        exec: dockerComposeConfigExec(dir),
+      }
+    );
+    const read = (name: string) => readFileSync(join(dir, name), 'utf8');
+    return {
+      dir,
+      result,
+      text: out.text(),
+      env: parseEnv(read('.env')),
+      overlay: read('compose.local.yaml'),
+    };
+  };
+  const gateway = (url: string, ...more: string[]) => [
+    ...['--ai-provider', 'litellm', '--litellm-url', url, ...more],
+  ];
+
+  it('writes the address where every service reads it, path included', async () => {
+    const { env, overlay, result, text } = await install(
+      gateway('https://gateway.example.com/proxy/v1/')
+    );
+    expect(env).toMatchObject({
+      PANOPTES_LITELLM_BASE_URL: 'https://gateway.example.com/proxy/v1',
+      PANOPTES_LITELLM_ALLOWED_HOSTS: 'gateway.example.com',
+    });
+    expect(env.PANOPTES_LITELLM_ALLOW_PRIVATE_NETWORK).toBeUndefined();
+    // A value in one service's overlay would hide the shared one from .env.
+    expect(overlay).not.toContain('PANOPTES_LITELLM_');
+    expect(result).toMatchObject({ hasAiKeyFile: false, zdr: false });
+    expect(text).toContain('litellm (https://gateway.example.com/proxy/v1; no key file');
+    expect(text).toContain('ZDR not attested');
+    expect(text).not.toContain('ZDR=on');
+  });
+
+  it('says so when neither an address nor a key was given', async () => {
+    const { text, env } = await install(['--ai-provider', 'litellm']);
+    expect(text).toContain('no address yet, set PANOPTES_LITELLM_BASE_URL in .env');
+    expect(text).not.toContain('key file 0400;');
+    expect(env.PANOPTES_LITELLM_BASE_URL).toBe('');
+  });
+
+  it('mounts a key file into the worker and the scanner, never the API', async () => {
+    const source = join(makeTempDir('panoptes-gateway-key-'), 'key');
+    const token = 'eyJ' + 'a'.repeat(1_200);
+    writeFileSync(source, token + '\n', { mode: 0o600 });
+    const { overlay, dir, text } = await install(
+      gateway('https://gateway.example.com', '--ai-key-file', source, '--scanner')
+    );
+    const services = z
+      .object({
+        services: z.record(
+          z.string(),
+          z.object({
+            environment: z.record(z.string(), z.string()).default({}),
+            secrets: z.array(z.object({ source: z.string() })).default([]),
+          })
+        ),
+      })
+      .parse(parse(overlay)).services;
+    for (const name of ['worker', 'scanner']) {
+      expect(services[name]?.environment.PANOPTES_LITELLM_KEY_FILE, name).toBe(
+        '/run/secrets/litellm_key'
+      );
+      expect(services[name]?.secrets.map((secret) => secret.source)).toContain('litellm_key');
+    }
+    expect(JSON.stringify(services.api)).not.toContain('litellm');
+    expect(readFileSync(join(dir, 'secrets', 'litellm.key'), 'utf8').trim()).toBe(token);
+    expect(text).not.toContain(token);
+  });
+
+  it('allows a private host it was told about and asks before plain HTTP', async () => {
+    for (const url of [
+      'https://litellm.ai.svc.cluster.local',
+      'https://litellm.internal',
+      'https://10.1.2.3:4000',
+      'https://litellm',
+    ]) {
+      expect(isPrivateGatewayUrl(url), url).toBe(true);
+    }
+    for (const url of ['https://gateway.example.com', 'http://127.0.0.1:4000']) {
+      expect(isPrivateGatewayUrl(url), url).toBe(false);
+    }
+    const lan = await install(gateway('https://litellm.internal/v1'));
+    expect(lan.env.PANOPTES_LITELLM_ALLOW_PRIVATE_NETWORK).toBe('true');
+    const vpn = await install(gateway('https://gateway.example.com', '--litellm-private-network'));
+    expect(vpn.env.PANOPTES_LITELLM_ALLOW_PRIVATE_NETWORK).toBe('true');
+
+    await expect(install(gateway('http://10.1.2.3:4000'))).rejects.toThrow(
+      '--litellm-insecure-http'
+    );
+    const plain = await install(gateway('http://10.1.2.3:4000', '--litellm-insecure-http'));
+    expect(plain.env.PANOPTES_LITELLM_ALLOW_INSECURE_PRIVATE_HTTP).toBe('true');
+  });
+
+  it('refuses an address that is not a clean gateway URL', () => {
+    for (const url of [
+      'http://gateway.example.com',
+      'ftp://gateway.example.com',
+      'https://user:pass@gateway.example.com',
+      'https://gateway.example.com/v1?key=1',
+      'https://gateway.example.com/v1#x',
+      'https://gateway.example.com/a/../b',
+      'https://gateway.example.com/a//b',
+      'https://gateway.example.com/' + 'a'.repeat(200) + '!',
+      'gateway.example.com',
+    ]) {
+      expect(() => validateGatewayUrl(url), url).toThrow();
+    }
+  });
+
+  it('discloses what leaves the host and asks for the caps', async () => {
+    const key = 'sk-interactive-gateway-key';
+    const { env, result, text } = await install(
+      [],
+      [
+        ...['8080', '8081', '55432'],
+        // Standard desk on localhost, then the gateway, no other provider, and no schedules.
+        ...['1', '1'],
+        ...['8', 'https://gateway.example.com/proxy/v1', 'y', key, '3', '30'],
+        ...['0'],
+        ...['4', 'n', 'n'],
+      ]
+    );
+    expect(text).toContain('leaves\n  this host to your gateway');
+    expect(text).toContain('Preferred daily spend cap');
+    expect(text).not.toContain(key);
+    expect(result).toMatchObject({
+      aiProvider: 'litellm',
+      hasAiKeyFile: true,
+      dailyCapUsd: 3,
+      monthlyCapUsd: 30,
+      zdr: false,
+    });
+    expect(env).toMatchObject({
+      PANOPTES_LITELLM_BASE_URL: 'https://gateway.example.com/proxy/v1',
+      PANOPTES_LITELLM_ALLOW_PRIVATE_NETWORK: 'true',
+    });
   });
 });
 

@@ -80,6 +80,23 @@ export type ModelKeyCheck = (typeof MODEL_KEY_CHECKS)[number];
 
 export const MODEL_KEY_RESETS = ['daily', 'weekly', 'monthly'] as const;
 
+/** Why a gateway credential is missing or limited, beside the key check itself. */
+export const MODEL_KEY_DETAILS = [
+  'key_file_unreadable',
+  'address_not_allowed',
+  'address_private',
+  'address_unresolved',
+  'saved_key_elsewhere',
+  'broker_settings_invalid',
+  'broker_identity_unavailable',
+  'broker_refused',
+  'broker_unreachable',
+  'broker_bad_answer',
+  'broker_expiry_unusable',
+  'broker_waiting',
+] as const;
+export type ModelKeyDetail = (typeof MODEL_KEY_DETAILS)[number];
+
 export const MODEL_PROVIDERS = [
   'openrouter',
   'anthropic',
@@ -87,11 +104,45 @@ export const MODEL_PROVIDERS = [
   'gemini',
   'ollama',
   'llamacpp',
+  'litellm',
 ] as const;
 export type ModelProviderName = (typeof MODEL_PROVIDERS)[number];
 export type LlmProviderKind = ModelProviderName;
 
-export const MODEL_KEY_SOURCES = ['secret_file', 'ui_encrypted', 'none'] as const;
+export const LITELLM_WIRE_PROTOCOLS = ['openai', 'anthropic'] as const;
+export type LiteLlmWireProtocol = (typeof LITELLM_WIRE_PROTOCOLS)[number];
+
+export const LITELLM_REASONING_EFFORTS = ['none', 'default', 'low', 'medium', 'high'] as const;
+export type LiteLlmReasoningEffort = (typeof LITELLM_REASONING_EFFORTS)[number];
+
+export const LITELLM_TAG_PATTERN = /^[a-z0-9][a-z0-9:._-]{0,63}$/;
+
+export const liteLlmProviderMetadataSchema = z.strictObject({
+  wire_protocol: z.enum(LITELLM_WIRE_PROTOCOLS).optional(),
+  reasoning_effort: z.enum(LITELLM_REASONING_EFFORTS).optional(),
+  tags: z.array(z.string().regex(LITELLM_TAG_PATTERN)).max(8).optional(),
+  send_session_id: z.boolean().optional(),
+});
+export type LiteLlmProviderMetadata = z.output<typeof liteLlmProviderMetadataSchema>;
+
+/** A change to stored gateway settings. Null removes the stored value, so the environment applies. */
+export const liteLlmProviderMetadataPatchSchema = z.strictObject({
+  wire_protocol: z.enum(LITELLM_WIRE_PROTOCOLS).nullable().optional(),
+  reasoning_effort: z.enum(LITELLM_REASONING_EFFORTS).nullable().optional(),
+  tags: z.array(z.string().regex(LITELLM_TAG_PATTERN)).max(8).nullable().optional(),
+  send_session_id: z.boolean().nullable().optional(),
+});
+
+/**
+ * Default ZDR posture for a provider when no explicit admin attestation row is stored.
+ * LiteLLM gateways cannot enforce ZDR over the wire, so they default to false until an
+ * administrator attests gateway prompt-storage and upstream retention settings.
+ */
+export function defaultProviderZdrEnforced(provider: ModelProviderName): boolean {
+  return provider !== 'litellm';
+}
+
+export const MODEL_KEY_SOURCES = ['secret_file', 'ui_encrypted', 'oidc_broker', 'none'] as const;
 export type ModelKeySource = (typeof MODEL_KEY_SOURCES)[number];
 
 export const MICROS_PER_DOLLAR = 1_000_000;
@@ -111,12 +162,32 @@ export const MODEL_CALL_TIMEOUT_MAX_MS = 600_000;
 /** A reservation that is still open after this long belongs to a process that stopped. */
 export const MODEL_RESERVATION_TTL_MS = 900_000;
 export const MODEL_KEY_CHECK_INTERVAL_MS = 900_000;
+/** The most model ids one ledger row can name. The database refuses more. */
+export const MODEL_REQUESTED_MAX = 8;
 
-/** An exact model id such as `vendor/model-1.5`. Patterns, aliases, variants and routers are refused. */
+/** An exact model id such as `vendor/model-1.5` or `vertex_ai/gemini-4-neon`. Patterns and routers are refused. */
 export const modelIdSchema = z
   .string()
-  .regex(/^[a-z0-9][a-z0-9-]{0,62}[/][a-z0-9][a-z0-9._-]{0,126}$/)
+  .regex(/^[a-z0-9][a-z0-9_-]{0,62}[/][a-z0-9][a-z0-9._-]{0,126}$/)
   .refine((id) => !id.startsWith('openrouter/'), 'a router is not a model');
+
+/**
+ * A model name on an AI gateway: `litellm/<alias>` for a flat alias, or the gateway's own name
+ * verbatim, such as `vertex_ai/deepseek-ai/deepseek-r1`. Gateways compare names exactly, so the
+ * case is kept. Wildcard routes and the OpenRouter routers are not models.
+ */
+export const gatewayModelIdSchema = z
+  .string()
+  .max(190)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._:@+-]*(?:[/][A-Za-z0-9][A-Za-z0-9._:@+-]*){1,5}$/)
+  .refine((id) => !/^openrouter[/]auto(?:-code)?$/i.test(id), 'a router is not a model');
+
+/** A gateway model id from what a person typed or a gateway listed, or null when it is not one. */
+export function normalizeGatewayModelId(raw: string): string | null {
+  const name = raw.trim().replace(/^litellm[/]/i, 'litellm/');
+  const parsed = gatewayModelIdSchema.safeParse(name.includes('/') ? name : `litellm/${name}`);
+  return parsed.success ? parsed.data : null;
+}
 
 const price = z.int().min(1).max(MODEL_PRICE_MAX_MICROS);
 export const modelProfileSettingsSchema = z.strictObject({
@@ -125,7 +196,7 @@ export const modelProfileSettingsSchema = z.strictObject({
   models: z
     .array(modelIdSchema)
     .min(1)
-    .max(8)
+    .max(MODEL_REQUESTED_MAX)
     .refine((ids) => new Set(ids).size === ids.length, 'model ids must be distinct'),
   /** The routing policy under Auto. Pinned requests ignore it. */
   cost_tier: z.enum(MODEL_COST_TIERS),
@@ -341,7 +412,10 @@ export interface ModelResult<T = unknown> extends ModelUsage {
 }
 
 export type ModelRefusal =
-  | { readonly kind: 'disabled'; readonly reason: 'switched_off' | 'profile_held' }
+  | {
+      readonly kind: 'disabled';
+      readonly reason: 'switched_off' | 'zdr_not_enforced' | 'profile_held';
+    }
   | { readonly kind: 'budget_exceeded'; readonly window: 'day' | 'month' | 'provider' }
   | { readonly kind: 'per_call_cap'; readonly boundMicros: number; readonly capMicros: number }
   | { readonly kind: 'key_missing' }
@@ -392,10 +466,18 @@ export type ModelKeyStatus =
       /** The key's own limit, or null when the key has none. */
       readonly limitMicros: number | null;
       readonly limitReset: (typeof MODEL_KEY_RESETS)[number] | null;
-      readonly usageMonthMicros: number;
-      readonly usageDayMicros: number;
+      /** What the provider counted for this UTC month and day, or null when it reports neither. */
+      readonly usageMonthMicros: number | null;
+      readonly usageDayMicros: number | null;
+      /** The provider says the key has spent its own limit, whatever window that limit covers. */
+      readonly overLimit?: boolean;
+      readonly detail?: ModelKeyDetail;
     }
-  | { readonly ok: false; readonly error: Exclude<ModelKeyCheck, 'ok'> };
+  | {
+      readonly ok: false;
+      readonly error: Exclude<ModelKeyCheck, 'ok'>;
+      readonly detail?: ModelKeyDetail;
+    };
 
 /**
  * A provider with an installation credential. `prepare` sends nothing: it redacts every message,
@@ -403,8 +485,15 @@ export type ModelKeyStatus =
  */
 export interface ModelProvider {
   readonly name: ModelProviderName;
+  /** For a gateway, the resolved address its calls go to. Its retention attestation is per address. */
+  readonly endpointUrl?: string | null;
   /** Whether the credential is readable and well formed right now. Never returns the credential. */
   keyPresent(): Promise<boolean>;
+  /**
+   * For a gateway, where the credential in use comes from. With `exchange` false a broker is not
+   * asked, so the answer is `none` until a call or a check has made it give a key.
+   */
+  keySource?(options?: { readonly exchange?: boolean }): Promise<ModelKeySource>;
   prepare<T>(request: ModelRequest<T>, profile: ModelProfileSettings): ModelPreparation<T>;
   keyStatus(signal?: AbortSignal): Promise<ModelKeyStatus>;
 }
@@ -477,6 +566,7 @@ const modelProviderSecretRow = z.object({
   zdr_enforced: z.boolean(),
   default_model: z.string().nullable(),
   metadata: z.record(z.string(), z.unknown()),
+  bound_endpoint_url: z.string().nullable(),
 });
 export type ModelProviderSecretRow = z.output<typeof modelProviderSecretRow>;
 export const modelProviderSecretFromRow = (input: unknown): ModelProviderSecretRow =>

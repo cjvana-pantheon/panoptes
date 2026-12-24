@@ -171,6 +171,41 @@ secrets:
       baseUrl: ''
       existingSecret: ''
       key: llamacpp.key
+    # LiteLLM AI gateway. The API, Worker and Scanner get every setting except the key, which only
+    # the Worker and Scanner mount. See docs/kubernetes.md for the network rules it needs.
+    litellm:
+      baseUrl: ''
+      # Comma-separated host names the gateway may be reached at.
+      allowedHosts: ''
+      # Default model name, as the gateway spells it. An administrator can also choose one in the UI.
+      model: ''
+      # openai (default) or anthropic.
+      wireProtocol: ''
+      # none (default), default, low, medium or high.
+      reasoningEffort: ''
+      tags: ''
+      sendSessionId: false
+      # Set for a gateway whose name resolves to a private or cluster address.
+      allowPrivateNetwork: false
+      allowInsecurePrivateHttp: false
+      allowRemoteHttps: false
+      # Accept a reported cost of zero. Only for a gateway whose models are free.
+      allowZeroCost: false
+      existingSecret: ''
+      key: litellm.key
+      # Exchange the pod's identity for a short-lived key instead of mounting one. A broker may
+      # revoke the previous key of an identity, so deep audit needs a service account for the
+      # Scanner alone (scanner.serviceAccountName).
+      oidc:
+        brokerUrl: ''
+        # k8s_sa_token_file or gcp_metadata.
+        source: ''
+        # Defaults to brokerUrl.
+        audience: ''
+        allowedHosts: ''
+        # Empty mounts a token of the pod's own service account for the audience above.
+        tokenFile: ''
+        tokenExpirationSeconds: 3600
   # Optional read-only posture and infrastructure scanner credential Secret mounts.
   scannerAwsCredsExistingSecret: ''
   scannerAwsCredsKey: aws-creds.json
@@ -302,6 +337,8 @@ api:
 
 worker:
   replicaCount: 1
+  # Optional existing service account for the Worker alone (defaults to the release's).
+  serviceAccountName: ''
   terminationGracePeriodSeconds: 20
   tmpSizeLimit: 32Mi
   resources:
@@ -332,6 +369,8 @@ worker:
 scanner:
   enabled: true
   replicaCount: 1
+  # Optional existing service account for the Scanner alone (defaults to the release's).
+  serviceAccountName: ''
   terminationGracePeriodSeconds: 20
   image:
     repository: ghcr.io/eventools-io/panoptes/scanner

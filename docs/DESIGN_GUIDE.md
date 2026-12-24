@@ -393,7 +393,7 @@ Label every AI investigation summary and plain-language search plan explicitly a
 
 ### Vault, holds, and graceful fallback
 
-In **Settings -> Models & budget**, show key source (`Mounted secret file`, `UI encrypted vault: sk-or-v1-...demo`, or `Not configured`), never echo plaintext keys, display exact profile-hold warnings (`unexpected_model` or `cost_over_bound`) with explicit administrator-only release confirmation, and ensure plain-language search degrades immediately to deterministic keyword search with a calm banner whenever AI is off, held, or over cap.
+In **Settings -> Models & budget**, show key source (`Mounted secret file`, `Configured via UI: sk-or-v1-...demo`, `Key from the OIDC broker`, `No key reported yet` or `Not configured`), never echo plaintext keys, display profile-hold warnings (`unexpected_model` or `cost_over_bound`) with administrator-only release confirmation, and ensure plain-language search degrades to keyword search with a calm banner whenever AI is off, held, or over cap.
 
 ## Trace packages across workspaces.
 

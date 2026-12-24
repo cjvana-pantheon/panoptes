@@ -102,6 +102,9 @@ OPT_AI_PROVIDER=""
 OPT_AI_KEY_FILE=""
 OPT_OLLAMA_URL=""
 OPT_LLAMACPP_URL=""
+OPT_LITELLM_URL=""
+OPT_LITELLM_PRIVATE_NETWORK=""
+OPT_LITELLM_INSECURE_HTTP=""
 OPT_DAILY_CAP=""
 OPT_MONTHLY_CAP=""
 OPT_ZDR=""
@@ -200,10 +203,13 @@ Options:
   --gateway-jwt-aws-signer <arn> AWS ALB ARN signer pin for aws-alb
   --gateway-jwt-emails <e>   Comma-separated approved emails for gateway-jwt
   --gateway-jwt-domains <d>  Comma-separated approved domains for gateway-jwt
-  --ai-provider <name>       none | openrouter | anthropic | openai | gemini | ollama | llamacpp
+  --ai-provider <name>       none | openrouter | anthropic | openai | gemini | ollama | llamacpp | litellm
   --ai-key-file <path>       Host file containing LLM provider API key
   --ollama-url <url>         Local Ollama endpoint URL
   --llamacpp-url <url>       Local llama.cpp (llama-server) endpoint URL
+  --litellm-url <url>        LiteLLM AI gateway base URL (a path is fine)
+  --litellm-private-network  The gateway name resolves to a private address
+  --litellm-insecure-http    Allow plain HTTP to a gateway on a private network
   --daily-cap <usd>          Daily AI spend cap preference (0-100)
   --monthly-cap <usd>        Monthly AI spend cap preference (0-100)
   --zdr / --no-zdr           Zero Data Retention routing preference
@@ -880,6 +886,20 @@ parse_args() {
       --llamacpp-url=*)
         OPT_LLAMACPP_URL="${1#*=}"
         ;;
+      --litellm-url)
+        shift
+        [ "$#" -gt 0 ] || { log_err "Missing value for --litellm-url."; exit 2; }
+        OPT_LITELLM_URL="$1"
+        ;;
+      --litellm-url=*)
+        OPT_LITELLM_URL="${1#*=}"
+        ;;
+      --litellm-private-network)
+        OPT_LITELLM_PRIVATE_NETWORK="yes"
+        ;;
+      --litellm-insecure-http)
+        OPT_LITELLM_INSECURE_HTTP="yes"
+        ;;
       --daily-cap)
         shift
         [ "$#" -gt 0 ] || { log_err "Missing value for --daily-cap."; exit 2; }
@@ -1157,6 +1177,7 @@ stage_runtime_bundle() {
     docker-compose.yml \
     compose.db-loopback.yaml \
     compose.models.yaml \
+    compose.litellm.yaml \
     compose.scanner.yaml \
     compose.access.yaml \
     scripts/entrypoint.mjs \
@@ -1502,6 +1523,9 @@ run_node_wizard_on_host() {
   [ -n "$OPT_AI_KEY_FILE" ] && set -- "$@" --ai-key-file "$OPT_AI_KEY_FILE"
   [ -n "$OPT_OLLAMA_URL" ] && set -- "$@" --ollama-url "$OPT_OLLAMA_URL"
   [ -n "$OPT_LLAMACPP_URL" ] && set -- "$@" --llamacpp-url "$OPT_LLAMACPP_URL"
+  [ -n "$OPT_LITELLM_URL" ] && set -- "$@" --litellm-url "$OPT_LITELLM_URL"
+  [ "$OPT_LITELLM_PRIVATE_NETWORK" = "yes" ] && set -- "$@" --litellm-private-network
+  [ "$OPT_LITELLM_INSECURE_HTTP" = "yes" ] && set -- "$@" --litellm-insecure-http
   [ -n "$OPT_DAILY_CAP" ] && set -- "$@" --daily-cap "$OPT_DAILY_CAP"
   [ -n "$OPT_MONTHLY_CAP" ] && set -- "$@" --monthly-cap "$OPT_MONTHLY_CAP"
   [ "$OPT_ZDR" = "yes" ] && set -- "$@" --zdr
@@ -1604,6 +1628,9 @@ run_container_node_wizard() {
   [ -n "$CTR_AI_KEY_ARG" ] && set -- "$@" --ai-key-file "$CTR_AI_KEY_ARG"
   [ -n "$OPT_OLLAMA_URL" ] && set -- "$@" --ollama-url "$OPT_OLLAMA_URL"
   [ -n "$OPT_LLAMACPP_URL" ] && set -- "$@" --llamacpp-url "$OPT_LLAMACPP_URL"
+  [ -n "$OPT_LITELLM_URL" ] && set -- "$@" --litellm-url "$OPT_LITELLM_URL"
+  [ "$OPT_LITELLM_PRIVATE_NETWORK" = "yes" ] && set -- "$@" --litellm-private-network
+  [ "$OPT_LITELLM_INSECURE_HTTP" = "yes" ] && set -- "$@" --litellm-insecure-http
   [ -n "$OPT_DAILY_CAP" ] && set -- "$@" --daily-cap "$OPT_DAILY_CAP"
   [ -n "$OPT_MONTHLY_CAP" ] && set -- "$@" --monthly-cap "$OPT_MONTHLY_CAP"
   [ "$OPT_ZDR" = "yes" ] && set -- "$@" --zdr

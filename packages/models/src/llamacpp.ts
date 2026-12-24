@@ -102,9 +102,9 @@ const llamaCppChatSchema = z.object({
         .object({
           cached_tokens: z.unknown().optional(),
         })
-        .optional(),
+        .nullish(),
     })
-    .optional(),
+    .nullish(),
   timings: z
     .object({
       cache_n: z.unknown().optional(),

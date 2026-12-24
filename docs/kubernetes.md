@@ -126,6 +126,7 @@ Optional mounted secret files (all mounted read-only with mode `0440` for Kubern
 
 - `secrets.modelKeyEncryptionExistingSecret`: 32-byte encryption key file (`PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE`) for the AES-256-GCM model provider vault.
 - `secrets.scannerGithubTokenExistingSecret`: read-only GitHub token file (`PANOPTES_SCANNER_GITHUB_TOKEN_FILE`) for private repository scanning.
+- `secrets.modelProviders.<provider>.existingSecret`: one LLM provider key file for the worker (and for the scanner with OpenRouter and [LiteLLM](#litellm-ai-gateway)).
 - `secrets.workerProvidersExistingSecret`: optional `envFrom` Secret supplying read-only cloud/SCM provider credentials and webhook URLs to the worker.
 
 ### 2. Configure values and install
@@ -212,6 +213,75 @@ The chart enables default-deny ingress and egress `NetworkPolicy` resources by d
 - **Pinning OIDC egress CIDRs and IPv4-only CNIs:** Set `networkPolicy.externalHttpsEgressCidrs: ['203.0.113.20/32']` to restrict outbound TCP `443` strictly to your IdP or API peer IPs instead of broad `0.0.0.0/0` / `::/0` rules, and set `networkPolicy.enableIpv6Egress: false` on IPv4-only CNIs -- zero manual template edits required.
 - **Schema validation (`values.schema.json`):** The chart ships a Draft-07 JSON Schema ([charts/panoptes/values.schema.json](../charts/panoptes/values.schema.json)) enforced automatically by `helm lint`, `helm template`, `helm install`, and `helm upgrade`. It validates TCP port ranges (`1..65535`), replica counts, `config.oidc.trustMode` values (`allowlist`, `existing_accounts`, `idp_groups`, `issuer`), `config.trustedProxy.preset` values (`pangolin`, `cloudflare`, `authelia`, `authentik`, `oauth2-proxy`, `tailscale`, `custom`, `generic`, `none`), and IPv4/IPv6 CIDR syntax in `networkPolicy.externalHttpsEgressCidrs` and `networkPolicy.databaseCidrs` while explicitly rejecting IPv4-mapped IPv6 ranges such as `::ffff:0:0/96` so CNIs never hit Go `net.ParseCIDR` errors.
 - **Temporary isolation check:** When diagnosing connectivity issues on a new CNI, you can temporarily test with `--set networkPolicy.enabled=false` to confirm whether a NetworkPolicy peer selector is blocking traffic, then re-enable `networkPolicy.enabled=true` with the matching selector.
+
+## LiteLLM AI gateway
+
+The [model guide](models.md#litellm--openai-compatible-ai-gateway-setup) explains what a LiteLLM gateway needs. In the chart its settings are under `secrets.modelProviders.litellm`. The API, worker and scanner get all of them. Only the worker and scanner get the key or an identity token.
+
+A gateway on the public internet, with its key in a Secret:
+
+```yaml
+secrets:
+  modelProviders:
+    litellm:
+      baseUrl: 'https://gateway.example.com'
+      allowedHosts: 'gateway.example.com'
+      model: 'review-standard'
+      existingSecret: panoptes-gateway-key # one key under "litellm.key"
+
+networkPolicy:
+  allowExternalHttpsEgress:
+    worker: true
+    scanner: true # only for deep audits
+```
+
+Leave `existingSecret` empty when an administrator pastes the key in the UI, and set `secrets.modelKeyEncryptionExistingSecret` instead. Add `allowExternalHttpsEgress.api: true` if the API should list the gateway's models with that key. Without it **Discover models** asks the worker for the list, which takes about a minute.
+
+`allowExternalHttpsEgress` opens TCP 443 to public addresses only. A gateway in the cluster or on a private network needs its own rule and the private network setting:
+
+```yaml
+secrets:
+  modelProviders:
+    litellm:
+      baseUrl: 'https://litellm.ai.svc.cluster.local:4000'
+      allowedHosts: 'litellm.ai.svc.cluster.local'
+      allowPrivateNetwork: true
+      # allowInsecurePrivateHttp: true # for an http:// address
+
+networkPolicy:
+  extraEgress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ai
+      ports:
+        - protocol: TCP
+          port: 4000
+```
+
+To use an [OIDC broker](models.md#get-keys-from-an-oidc-broker) instead of a key, leave `existingSecret` empty and set `oidc`. The broker needs a network rule as well.
+
+```yaml
+secrets:
+  modelProviders:
+    litellm:
+      baseUrl: 'https://gateway.example.com'
+      allowedHosts: 'gateway.example.com'
+      oidc:
+        brokerUrl: 'https://broker.example.com/token'
+        allowedHosts: 'broker.example.com'
+        source: k8s_sa_token_file
+        audience: panoptes-gateway
+
+scanner:
+  serviceAccountName: panoptes-scanner # an existing service account
+```
+
+- `k8s_sa_token_file` mounts a token of the pod's service account that is valid for `audience` only. `serviceAccount.automountServiceAccountToken` stays `false`. The broker has to trust the cluster's issuer.
+- `gcp_metadata` uses the pod's Google identity through Workload Identity on GKE. Annotate the service account in `serviceAccount.annotations`. The chart then adds a network policy that lets the worker and scanner reach the metadata server.
+- The worker and scanner share the release's service account unless you set `worker.serviceAccountName` or `scanner.serviceAccountName`. With a broker and deep audit on, the chart refuses to render while both use the same account, because a broker can revoke the previous key of an identity on each exchange. It does not create the extra account. For the same reason, keep `worker.replicaCount` and `scanner.replicaCount` at 1 with a broker.
+
+After the install, an administrator attests data retention and chooses the model in **Settings -> Models & budget**.
 
 ## Production add-ons (Gateway API, HPA, ServiceMonitor, GitOps)
 

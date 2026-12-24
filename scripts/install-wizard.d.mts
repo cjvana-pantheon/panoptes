@@ -25,7 +25,7 @@ export type K8sDbMode = 'bundled' | 'cnpg' | 'external';
 export type OidcPresetChoice =
   'authentik' | 'authelia' | 'keycloak' | 'okta' | 'google' | 'entra' | 'generic';
 export type AiProviderChoice =
-  'none' | 'openrouter' | 'anthropic' | 'openai' | 'gemini' | 'ollama' | 'llamacpp';
+  'none' | 'openrouter' | 'anthropic' | 'openai' | 'gemini' | 'ollama' | 'llamacpp' | 'litellm';
 export type AccessMode =
   | 'localhost'
   | 'tailscale'
@@ -213,6 +213,9 @@ export interface WizardOptions {
   aiKeyFile: string;
   ollamaUrl: string;
   llamacppUrl: string;
+  litellmUrl: string;
+  litellmPrivateNetwork: boolean;
+  litellmInsecureHttp: boolean;
   dailyCapUsd: number;
   monthlyCapUsd: number;
   zdr: boolean;
@@ -284,6 +287,8 @@ export interface WizardResult {
   nucleiPassive?: boolean;
   nucleiHosts?: string[];
   aiProvider?: AiProviderChoice;
+  hasAiKeyFile?: boolean;
+  litellmUrl?: string;
   dailyCapUsd?: number;
   monthlyCapUsd?: number;
   zdr?: boolean;
@@ -312,6 +317,8 @@ export function generateUrlSafePassword(bytes?: number): string;
 export function generateVaultKeyHex(): string;
 export function validatePort(raw: string | number, label: string): number;
 export function validatePublicUrl(raw: string, label?: string): string;
+export function validateGatewayUrl(raw: string, label?: string): string;
+export function isPrivateGatewayUrl(url: string): boolean;
 export function validateHttpsOrigin(raw: string, label: string): string;
 export function validateHttpsOriginOrPath(raw: string, label: string): string;
 export function validateNucleiHosts(raw: string): string[];

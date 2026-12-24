@@ -69,16 +69,16 @@ for (const [network, prefix] of [
 const PRIVATE_LAN_V6 = new BlockList();
 PRIVATE_LAN_V6.addSubnet('fc00::', 7, 'ipv6');
 
-function bareHost(url: URL): string {
+export function bareHost(url: URL): string {
   const lower = url.hostname.toLowerCase().replace(/\.$/, '');
   return lower.startsWith('[') && lower.endsWith(']') ? lower.slice(1, -1) : lower;
 }
 
-function isLoopbackHost(host: string): boolean {
+export function isLoopbackHost(host: string): boolean {
   return host === 'localhost' || host === '127.0.0.1' || host === '::1';
 }
 
-function isLoopbackIp(ip: string): boolean {
+export function isLoopbackIp(ip: string): boolean {
   const clean = ip.trim().replace(/^\[|\]$/g, '');
   if (clean === '' || clean.includes('%')) return false;
   const family = isIP(clean);
@@ -87,7 +87,7 @@ function isLoopbackIp(ip: string): boolean {
   return false;
 }
 
-function isAlwaysBlockedIp(ip: string): boolean {
+export function isAlwaysBlockedIp(ip: string): boolean {
   const clean = ip.trim().replace(/^\[|\]$/g, '');
   if (clean === '' || clean.includes('%')) return true;
   const family = isIP(clean);
@@ -99,7 +99,7 @@ function isAlwaysBlockedIp(ip: string): boolean {
   return true;
 }
 
-function isPrivateLanIp(ip: string): boolean {
+export function isPrivateLanIp(ip: string): boolean {
   const clean = ip.trim().replace(/^\[|\]$/g, '');
   const family = isIP(clean);
   if (family === 4) return PRIVATE_LAN_V4.check(clean, 'ipv4');
@@ -369,7 +369,7 @@ export function pinnedLocalRequest(
           {
             ...baseOpts,
             protocol: 'https:',
-            servername: host,
+            ...(isIP(host) === 0 ? { servername: host } : {}),
             rejectUnauthorized: true,
           },
           onResponse

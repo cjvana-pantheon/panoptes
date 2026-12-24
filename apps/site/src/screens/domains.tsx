@@ -261,6 +261,7 @@ export function DomainsScreen(): ReactNode {
                       id={domainId}
                       className={INPUT + ' ph-no-capture'}
                       placeholder="app.example.com"
+                      autoComplete="url"
                       value={newDomain}
                       aria-invalid={domainError !== ''}
                       onChange={(e) => {

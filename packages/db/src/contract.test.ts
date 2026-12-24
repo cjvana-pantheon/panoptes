@@ -3357,6 +3357,82 @@ describe('database contract', () => {
       });
     }));
 
+  it('upgrades to 0082 atomically allowing litellm across model_provider_secrets, model_settings, and model_calls', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        const step = '0082_litellm_provider.sql';
+        for (const name of await readdir(MIGRATIONS_DIR)) {
+          if (name.endsWith('.sql') && name < '0082_')
+            await writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+        }
+        await migrate(owner, dir);
+
+        const iv = Buffer.alloc(12, 4);
+        const ct = Buffer.alloc(32, 5);
+        const tag = Buffer.alloc(16, 6);
+        const fp = 'e'.repeat(64);
+
+        await expect(
+          owner`insert into model_provider_secrets
+            (provider, key_version, iv, ciphertext, auth_tag, key_masked, key_fingerprint, endpoint_url, zdr_enforced, default_model)
+            values ('litellm', 1, ${iv}, ${ct}, ${tag}, 'sk-...1234', ${fp}, 'https://gateway.example.com', false, 'litellm/review-standard')`
+        ).rejects.toMatchObject({ code: '23514' });
+        await expect(
+          owner`update model_settings set active_provider = 'litellm'`
+        ).rejects.toMatchObject({ code: '23514' });
+        await expect(
+          owner`insert into model_calls
+            (provider, profile, purpose, router, requested_models, state, reserved_micros, actor_kind, reserved_at)
+            values ('litellm', 'triage', 'job:pre82', 'pinned', array['litellm/review-standard'], 'reserved', 1000, 'system', now())`
+        ).rejects.toMatchObject({ code: '23514' });
+
+        await writeFile(join(dir, step), await readFile(join(MIGRATIONS_DIR, step)));
+        const bad = join(dir, '0083_rollback_test.sql');
+        await writeFile(bad, 'select 1/0;');
+        await expect(migrate(owner, dir)).rejects.toThrow('Failed to apply 0083_rollback_test.sql');
+        await expect(
+          owner`update model_settings set active_provider = 'litellm'`
+        ).rejects.toMatchObject({ code: '23514' });
+
+        await rm(bad);
+        expect(await migrate(owner, dir)).toEqual([step]);
+        expect(await migrate(owner, dir)).toEqual([]);
+
+        await owner`insert into model_provider_secrets
+          (provider, key_version, iv, ciphertext, auth_tag, key_masked, key_fingerprint, endpoint_url, zdr_enforced, default_model, metadata)
+          values ('litellm', 1, ${iv}, ${ct}, ${tag}, 'sk-...1234', ${fp}, 'https://gateway.example.com', false, 'litellm/review-standard', '{"wire_protocol":"openai","reasoning_effort":"none"}'::jsonb)`;
+        await owner`update model_settings set active_provider = 'litellm'`;
+        await owner`insert into model_calls
+          (provider, profile, purpose, router, requested_models, state, reserved_micros, actor_kind, reserved_at)
+          values ('litellm', 'triage', 'job:post82', 'pinned', array['litellm/review-standard'], 'reserved', 1000, 'system', now())`;
+        await expect(
+          owner`update model_settings set active_provider = 'unknown_provider'`
+        ).rejects.toMatchObject({ code: '23514' });
+
+        // The address an attestation was given for: absent on older rows, and always a clean URL.
+        expect(await owner`select bound_endpoint_url from model_provider_secrets`).toEqual([
+          { bound_endpoint_url: null },
+        ]);
+        await owner`update model_provider_secrets
+          set bound_endpoint_url = 'https://gateway.example.com/proxy'`;
+        for (const bad of ['gateway.example.com', 'https://a b', 'https://' + 'a'.repeat(500)]) {
+          await expect(
+            owner`update model_provider_secrets set bound_endpoint_url = ${bad}`
+          ).rejects.toMatchObject({ code: '23514' });
+        }
+
+        const [person] = await owner<{ id: string }[]>`
+          insert into accounts (email, display_name, role)
+          values ('search@example.test', 'Example', 'member') returning id`;
+        const fallback = (reason: string) => owner`
+          insert into security_searches
+            (account_id, question, state, mode, fallback_reason, plan, created_at, finished_at)
+          values (${person!.id}, 'open findings', 'done', 'fallback', ${reason}, '{}', now(), now())`;
+        await fallback('zdr_not_enforced');
+        await expect(fallback('unknown_reason')).rejects.toMatchObject({ code: '23514' });
+      });
+    }));
+
   it('removes a failed isolated database and preserves the original callback error', async () => {
     let name = '';
     await expect(

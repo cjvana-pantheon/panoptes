@@ -22,7 +22,7 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
     spec:
-      serviceAccountName: {{ include "panoptes.serviceAccountName" . }}
+      serviceAccountName: {{ .Values.worker.serviceAccountName | default (include "panoptes.serviceAccountName" .) }}
       automountServiceAccountToken: {{ .Values.serviceAccount.automountServiceAccountToken }}
       hostNetwork: false
       hostPID: false
@@ -106,6 +106,13 @@ spec:
             - name: PANOPTES_LLAMACPP_KEY_FILE
               value: /run/secrets/model-provider-llamacpp/{{ .Values.secrets.modelProviders.llamacpp.key }}
             {{- end }}
+            {{- with (include "panoptes.litellmEnv" . | trim) }}
+            {{- . | nindent 12 }}
+            {{- end }}
+            {{- if .Values.secrets.modelProviders.litellm.existingSecret }}
+            - name: PANOPTES_LITELLM_KEY_FILE
+              value: /run/secrets/model-provider-litellm/{{ .Values.secrets.modelProviders.litellm.key }}
+            {{- end }}
             {{- with .Values.worker.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -173,6 +180,16 @@ spec:
               mountPath: /run/secrets/model-provider-llamacpp
               readOnly: true
             {{- end }}
+            {{- if .Values.secrets.modelProviders.litellm.existingSecret }}
+            - name: model-provider-litellm
+              mountPath: /run/secrets/model-provider-litellm
+              readOnly: true
+            {{- end }}
+            {{- if eq (include "panoptes.litellmMountsIdentity" .) "true" }}
+            - name: gateway-identity
+              mountPath: /var/run/secrets/panoptes-gateway
+              readOnly: true
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir:
@@ -219,6 +236,15 @@ spec:
           secret:
             secretName: {{ .Values.secrets.modelProviders.llamacpp.existingSecret }}
             defaultMode: 288
+        {{- end }}
+        {{- if .Values.secrets.modelProviders.litellm.existingSecret }}
+        - name: model-provider-litellm
+          secret:
+            secretName: {{ .Values.secrets.modelProviders.litellm.existingSecret }}
+            defaultMode: 288
+        {{- end }}
+        {{- if eq (include "panoptes.litellmMountsIdentity" .) "true" }}
+        {{- include "panoptes.litellmIdentityVolume" . | nindent 8 }}
         {{- end }}
       {{- with .Values.worker.nodeSelector }}
       nodeSelector:

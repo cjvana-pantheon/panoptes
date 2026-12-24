@@ -13,7 +13,7 @@ import { pendingComputer, forgetComputer } from '../connection.js';
 import { clientOrigin, privateConnectionUnavailable } from '../client-origin.js';
 
 export type PersonalDraftProviderId =
-  'openrouter' | 'anthropic' | 'openai' | 'gemini' | 'ollama' | 'llamacpp' | 'codex';
+  'openrouter' | 'anthropic' | 'openai' | 'gemini' | 'ollama' | 'llamacpp' | 'litellm' | 'codex';
 
 export interface PersonalDraftProviderOption {
   readonly id: PersonalDraftProviderId;
@@ -62,6 +62,13 @@ export const PERSONAL_DRAFT_PROVIDERS: readonly PersonalDraftProviderOption[] = 
       'Connects to local llama-server at http://127.0.0.1:8080 (or --llamacpp-url) with optional LLAMACPP_API_KEY.',
   },
   {
+    id: 'litellm',
+    label: 'LiteLLM (AI Gateway)',
+    modelPlaceholder: 'litellm/review-standard',
+    setupHint:
+      'Replace gateway.example.com in the command with your gateway. Set LITELLM_API_KEY or PANOPTES_LITELLM_KEY_FILE on your workstation, or pass --api-key-helper with an absolute path.',
+  },
+  {
     id: 'codex',
     label: 'ChatGPT Codex CLI',
     modelPlaceholder: '',
@@ -70,10 +77,18 @@ export const PERSONAL_DRAFT_PROVIDERS: readonly PersonalDraftProviderOption[] = 
 ] as const;
 
 const SAFE_MODEL_FLAG_RE = /^[a-z0-9][a-z0-9._/-]{0,127}$/i;
+const SAFE_GATEWAY_MODEL_FLAG_RE = /^[a-z0-9][a-z0-9._/:@+-]{0,189}$/i;
 
-export function isValidDraftModelInput(value: string): boolean {
+function modelFlagPattern(provider: PersonalDraftProviderId): RegExp {
+  return provider === 'litellm' ? SAFE_GATEWAY_MODEL_FLAG_RE : SAFE_MODEL_FLAG_RE;
+}
+
+export function isValidDraftModelInput(
+  value: string,
+  provider: PersonalDraftProviderId = 'openrouter'
+): boolean {
   const trimmed = value.trim();
-  return trimmed === '' || SAFE_MODEL_FLAG_RE.test(trimmed);
+  return trimmed === '' || modelFlagPattern(provider).test(trimmed);
 }
 
 export function buildInvestigatorCommand(
@@ -84,10 +99,15 @@ export function buildInvestigatorCommand(
 ): string {
   const trimmedModel = model.trim();
   const modelFlag =
-    provider !== 'codex' && trimmedModel !== '' && SAFE_MODEL_FLAG_RE.test(trimmedModel)
+    provider !== 'codex' && trimmedModel !== '' && modelFlagPattern(provider).test(trimmedModel)
       ? ` --model ${trimmedModel}`
       : '';
-  return `${connectionSettings} pnpm investigator ${mode} --provider ${provider}${modelFlag}`;
+  const gateway = provider === 'litellm';
+  const settings = gateway
+    ? `${connectionSettings} PANOPTES_LITELLM_ALLOWED_HOSTS=gateway.example.com`
+    : connectionSettings;
+  const urlFlag = gateway ? ' --litellm-url https://gateway.example.com' : '';
+  return `${settings} pnpm investigator ${mode} --provider ${provider}${urlFlag}${modelFlag}`;
 }
 
 type Usage = z.infer<typeof limitsSchema>;
@@ -701,7 +721,7 @@ function UsageForm({
   const selectedProviderMeta =
     PERSONAL_DRAFT_PROVIDERS.find((option) => option.id === draftProvider) ??
     PERSONAL_DRAFT_PROVIDERS[0]!;
-  const modelValid = isValidDraftModelInput(draftModel);
+  const modelValid = isValidDraftModelInput(draftModel, draftProvider);
   const numberOk = (s: string, min: number, max: number) =>
     /^\d{1,3}$/.test(s) && Number(s) >= min && Number(s) <= max;
   const valid = numberOk(attempts, 1, 100) && numberOk(reserve, 0, 95);
@@ -1011,12 +1031,16 @@ function UsageForm({
                 </Field>
                 {draftProvider !== 'codex' ? (
                   <Field
-                    label="Model (optional)"
+                    label={draftProvider === 'litellm' ? 'Model' : 'Model (optional)'}
                     htmlFor="personal-draft-model"
                     hint={
-                      modelValid
-                        ? 'Leave blank for the provider default.'
-                        : 'Use letters, digits, /, ., _, or - only.'
+                      !modelValid
+                        ? draftProvider === 'litellm'
+                          ? 'Use letters, digits and / . _ - : @ + only.'
+                          : 'Use letters, digits, /, ., _, or - only.'
+                        : draftProvider === 'litellm'
+                          ? 'Enter a model name of your gateway. It has no default.'
+                          : 'Leave blank for the provider default.'
                     }
                   >
                     <input

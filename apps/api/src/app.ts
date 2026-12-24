@@ -6,6 +6,7 @@ import {
   loadRuntimeOidcSettings,
   permitsOperation,
   invoke,
+  invokeLiteLlmModelsDiscovery,
   invokeRemediationBrief,
   isAbandonedCall,
   registry,
@@ -1273,6 +1274,19 @@ export function createApp(deps: AppDeps) {
           signal: c.req.raw.signal,
           ...(deps.env !== undefined && { env: deps.env }),
           ...(deps.modelProvider !== undefined && { provider: deps.modelProvider }),
+        },
+        args
+      );
+      return c.json({ result });
+    }
+    if (capabilityName === 'models.provider_models_list') {
+      const result = await invokeLiteLlmModelsDiscovery(
+        {
+          db,
+          actor,
+          now,
+          signal: c.req.raw.signal,
+          ...(deps.env !== undefined && { env: deps.env }),
         },
         args
       );

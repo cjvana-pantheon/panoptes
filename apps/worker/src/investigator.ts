@@ -1,5 +1,5 @@
 // Server-side case investigator cycle. Runs at most one eligible queued open case per tick
-// through the active configured LLM provider (OpenRouter, Anthropic, OpenAI, Gemini, Ollama, or llama.cpp)
+// through the active configured LLM provider (OpenRouter, Anthropic, OpenAI, Gemini, Ollama, llama.cpp, or LiteLLM)
 // when model use is on, credentials are present, the investigation profile is not held, ZDR
 // policy is satisfied, and budget permits. Silent when disabled or unconfigured.
 import {
@@ -21,7 +21,7 @@ export async function investigatorCycleWith(
     ...(fetcher ? { fetch: fetcher } : {}),
   });
   if (!active.zdrEnforced) {
-    return { ran: false, reason: 'switched_off' };
+    return { ran: false, reason: 'zdr_not_enforced' };
   }
   const clock = typeof now === 'function' ? now : () => now;
   return runServerInvestigationCycle({

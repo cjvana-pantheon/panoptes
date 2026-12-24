@@ -38,22 +38,27 @@ function account(actor: Actor): string {
   return id;
 }
 const policy = workflowPolicySchema.omit({ singleton: true });
-const policyWithClocks = policy.extend({ clock_policy: clockPolicySchema });
+const policyWithClocks = policy.extend({
+  clock_policy: clockPolicySchema,
+  active_administrators: z.int().min(0),
+});
 const readPolicy = defineCapability({
   name: 'workflow.due_get',
   title: 'Read deadlines',
   scope: 'read',
   write: false,
   description:
-    'Returns current days to resolution, the independent review policy, and clock_policy explaining how work queue deadlines (including the 7-day due=week window) relate to compliance framework remediation SLAs (including the escalate_at_pct / critical_at_risk_after_hours threshold). Informational work has no default deadline.',
+    'Returns current days to resolution, the independent review policy, and clock_policy explaining how work queue deadlines (including the 7-day due=week window) relate to compliance framework remediation SLAs (including the escalate_at_pct / critical_at_risk_after_hours threshold). Informational work has no default deadline. Independent review needs active_administrators to be at least 2.',
   input: z.strictObject({}),
   output: policyWithClocks,
   async handler({ db }) {
-    const [[row], clock_policy] = await Promise.all([
+    const [[row], clock_policy, [admins]] = await Promise.all([
       db`select * from workflow_policy`,
       loadClockPolicy(db, null),
+      db`select count(*)::int as active_administrators from accounts
+         where disabled_at is null and role='admin'`,
     ]);
-    return policyWithClocks.parse({ ...policy.parse(row), clock_policy });
+    return policyWithClocks.parse({ ...policy.parse(row), clock_policy, ...admins });
   },
 });
 const setPolicy = defineCapability({

@@ -4,6 +4,7 @@ export * from './corpus.js';
 export * from './enums.js';
 export * from './errors.js';
 export * from './fingerprint.js';
+export * from './gateway-address.js';
 export * from './governance.js';
 export * from './graph.js';
 export * from './inbox.js';

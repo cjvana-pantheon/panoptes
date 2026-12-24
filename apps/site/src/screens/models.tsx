@@ -1,9 +1,10 @@
 // Models & budget settings (models.settings_get/settings_set, models.status_get,
 // models.provider_select, models.key_set/key_clear, models.usage_summary/usage_list,
 // investigator.status).
-// Supports all 6 LLM providers (OpenRouter, Anthropic, OpenAI, Google Gemini, Ollama local,
-// llama.cpp local), AES-256-GCM encrypted key vault (.ph-no-capture), custom local endpoints, ZDR
-// toggle, $100/month hard cap, per-profile Auto vs Pinned routing, hold releases, and spend ledger.
+// Supports all 7 LLM providers (OpenRouter, Anthropic, OpenAI, Google Gemini, Ollama local,
+// llama.cpp local, LiteLLM AI gateway), AES-256-GCM encrypted key vault (.ph-no-capture), custom
+// local/gateway endpoints, ZDR attestation, $100/month hard cap, per-profile routing, hold
+// releases, and spend ledger.
 import {
   ArrowClockwise,
   Check,
@@ -12,7 +13,12 @@ import {
   ShieldWarning,
   Trash,
 } from '@phosphor-icons/react';
-import { MODEL_PROVIDERS, type ModelProviderName } from '@panoptes/core';
+import {
+  MODEL_KEY_SOURCES,
+  MODEL_PROVIDERS,
+  type ModelProviderName,
+  defaultProviderZdrEnforced,
+} from '@panoptes/core';
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react';
 import { z } from 'zod';
 import { errorCodeOf, pageOf } from '../api.js';
@@ -51,12 +57,24 @@ import {
   isCapabilityNotWired,
   modelsProviderKeyClearResultSchema,
   modelsProviderKeySetResultSchema,
+  modelsProviderModelsListSchema,
   modelsProviderSelectResultSchema,
   modelsProviderTestResultSchema,
   modelsProvidersListSchema,
   validateLlamaCppEndpoint,
   validateOllamaEndpoint,
 } from './parity-v2-api.js';
+import { GatewayActions, GatewayFields, OutcomeLine } from './gateway-fields.js';
+import {
+  EMPTY_GATEWAY_DRAFT,
+  type GatewayDraft,
+  type GatewayModels,
+  discoveryOutcome,
+  gatewayDraftOf,
+  gatewayRevision,
+  gatewaySaveInput,
+  gatewayTestOutcome,
+} from './gateway-form.js';
 import { ModelScorecardCard } from './model-scorecard-card.js';
 import { refreshSpendMeter } from './spend-meter.js';
 import './parity.css';
@@ -77,7 +95,7 @@ type ProfileConfig = z.infer<typeof profileSchema>;
 
 const providerStatusEntrySchema = z.object({
   key_present: z.boolean().optional(),
-  key_source: z.enum(['secret_file', 'ui_encrypted', 'none']).optional(),
+  key_source: z.enum(MODEL_KEY_SOURCES).optional(),
   key_masked: z.string().nullable().optional(),
   key_updated_at: z.string().nullable().optional(),
   endpoint_url: z.string().nullable().optional(),
@@ -108,7 +126,7 @@ const statusSchema = z.object({
   enabled: z.boolean(),
   active_provider: z.enum(MODEL_PROVIDERS).optional().default('openrouter'),
   key_present: z.boolean(),
-  key_source: z.enum(['secret_file', 'ui_encrypted', 'none']),
+  key_source: z.enum(MODEL_KEY_SOURCES),
   key_masked: z.string().nullable(),
   key_updated_at: z.string().nullable(),
   ui_key_available: z.boolean(),
@@ -126,7 +144,7 @@ const statusSchema = z.object({
 
 const keySetSchema = z.object({
   provider: z.enum(MODEL_PROVIDERS),
-  key_source: z.enum(['secret_file', 'ui_encrypted', 'none']),
+  key_source: z.enum(MODEL_KEY_SOURCES),
   key_present: z.boolean(),
   key_masked: z.string().nullable().optional().default('configured'),
   key_fingerprint: z.string().optional(),
@@ -136,7 +154,7 @@ const keySetSchema = z.object({
 const keyClearSchema = z.object({
   provider: z.enum(MODEL_PROVIDERS),
   cleared: z.boolean(),
-  key_source: z.enum(['secret_file', 'ui_encrypted', 'none']),
+  key_source: z.enum(MODEL_KEY_SOURCES),
   key_present: z.boolean(),
 });
 
@@ -341,14 +359,17 @@ export function ModelsScreen(): ReactNode {
   const [draftKey, setDraftKey] = useState('');
   const [draftEndpoint, setDraftEndpoint] = useState('http://127.0.0.1:11434');
   const [draftZdr, setDraftZdr] = useState(true);
+  const [gatewayDraft, setGatewayDraft] = useState<GatewayDraft>(EMPTY_GATEWAY_DRAFT);
+  const [discovered, setDiscovered] = useState<GatewayModels | null>(null);
   const [keyValidationError, setKeyValidationError] = useState('');
   const [removeKeyOpen, setRemoveKeyOpen] = useState(false);
   const [testOutcome, setTestOutcome] = useState<{
     provider: ModelProviderName;
-    ready: boolean;
+    result: 'passed' | 'failed' | 'waiting';
     message: string;
   } | null>(null);
   const hydratedProviderRef = useRef(false);
+  const savedGatewayRef = useRef('');
 
   const keyInputId = useId();
   const endpointInputId = useId();
@@ -358,6 +379,7 @@ export function ModelsScreen(): ReactNode {
   const filterStateId = useId();
   const keyAction = useAction();
   const testKeyAction = useAction();
+  const discoverModelsAction = useAction();
   const removeKeyAction = useAction();
   const providerSwitchAction = useAction();
   const saveAction = useAction();
@@ -412,8 +434,18 @@ export function ModelsScreen(): ReactNode {
     if (endpoint) setDraftEndpoint(endpoint);
     else if (LLM_PROVIDER_META[targetProvider].defaultEndpoint) {
       setDraftEndpoint(LLM_PROVIDER_META[targetProvider].defaultEndpoint);
+    } else {
+      setDraftEndpoint('');
     }
-    setDraftZdr(row?.zdr_enforced ?? entry?.zdr_enforced ?? true);
+    setDraftZdr(
+      row?.zdr_enforced ?? entry?.zdr_enforced ?? defaultProviderZdrEnforced(targetProvider)
+    );
+    // A refresh after a check must not throw away what the administrator is typing.
+    const saved = gatewayRevision(row);
+    if (targetProvider === 'litellm' && saved !== savedGatewayRef.current) {
+      savedGatewayRef.current = saved;
+      setGatewayDraft(gatewayDraftOf(row));
+    }
   }, [bundle.data, selectedProvider]);
 
   const cursor = cursors.at(-1);
@@ -471,6 +503,19 @@ export function ModelsScreen(): ReactNode {
         ? (status?.key_updated_at ?? null)
         : (providerEntry?.key_updated_at ?? null);
   const usingSecretFile = selectedKeySource === 'secret_file';
+  const isGateway = selectedProvider === 'litellm';
+  // The worker checks a gateway on request, also while another provider is active.
+  const shownCheck = isGateway
+    ? (liveProviderRow?.last_check ?? null)
+    : selectedProvider === activeProvider
+      ? (status?.key_check ?? null)
+      : null;
+  const shownCheckedAt = isGateway
+    ? (liveProviderRow?.last_checked_at ?? null)
+    : selectedProvider === activeProvider
+      ? (status?.key_checked_at ?? null)
+      : null;
+  const keepsWorkingWithoutStoredKey = usingSecretFile || selectedKeySource === 'oidc_broker';
 
   // spent_micros already includes in-flight open_micros reservations.
   const monthUsed = usage ? usage.month.spent_micros : 0;
@@ -494,16 +539,53 @@ export function ModelsScreen(): ReactNode {
     setDraftKey('');
     setKeyValidationError('');
     setTestOutcome(null);
+    setDiscovered(null);
     keyAction.reset();
     testKeyAction.reset();
+    discoverModelsAction.reset();
     const row = providerRows.get(next);
     const entry = status?.providers?.[next];
     const endpoint = row?.endpoint_url?.text ?? entry?.endpoint_url ?? null;
     if (endpoint) setDraftEndpoint(endpoint);
     else if (LLM_PROVIDER_META[next].defaultEndpoint) {
       setDraftEndpoint(LLM_PROVIDER_META[next].defaultEndpoint);
+    } else {
+      setDraftEndpoint('');
     }
-    setDraftZdr(row?.zdr_enforced ?? entry?.zdr_enforced ?? true);
+    setDraftZdr(row?.zdr_enforced ?? entry?.zdr_enforced ?? defaultProviderZdrEnforced(next));
+    if (next === 'litellm') setGatewayDraft(gatewayDraftOf(row));
+  }
+
+  function askWorkerToCheckGateway() {
+    return api.call(
+      PARITY_V2_CAPABILITIES.modelsProviderTest,
+      { provider: 'litellm' },
+      modelsProviderTestResultSchema
+    );
+  }
+
+  function discoverGatewayModels(): void {
+    keyAction.reset();
+    setKeyValidationError('');
+    setTestOutcome(null);
+    setDiscovered(null);
+    discoverModelsAction.run(async () => {
+      const found = await api.call(
+        'models.provider_models_list',
+        { provider: 'litellm' },
+        modelsProviderModelsListSchema
+      );
+      const outcome = discoveryOutcome(found);
+      if (outcome === null) {
+        setDiscovered(found);
+        return;
+      }
+      if (found.ask_worker) {
+        await askWorkerToCheckGateway();
+        bundle.reload();
+      }
+      setTestOutcome({ provider: 'litellm', ...outcome });
+    });
   }
 
   function testProviderConnection(): void {
@@ -521,12 +603,17 @@ export function ModelsScreen(): ReactNode {
         { provider: selectedProvider },
         modelsProviderTestResultSchema
       );
-      const message = res.ready
-        ? `${providerMeta.name} check passed (${label(res.key_source)}, ZDR ${res.zdr_enforced ? 'enforced' : 'off'}).`
-        : `${providerMeta.name} check returned ${label(res.check)}.`;
-      setTestOutcome({ provider: selectedProvider, ready: res.ready, message });
+      const outcome = isGateway
+        ? gatewayTestOutcome(res)
+        : {
+            result: res.ready ? ('passed' as const) : ('failed' as const),
+            message: res.ready
+              ? `${providerMeta.name} check passed (${label(res.key_source)}, ZDR ${res.zdr_enforced ? 'enforced' : 'off'}).`
+              : `${providerMeta.name} check returned ${label(res.check)}.`,
+          };
+      setTestOutcome({ provider: selectedProvider, ...outcome });
       bundle.reload();
-      return message;
+      return outcome.message;
     });
   }
 
@@ -545,9 +632,43 @@ export function ModelsScreen(): ReactNode {
     });
   }
 
+  function saveGateway(): void {
+    keyAction.reset();
+    if (draftKey.trim() !== '') {
+      const typed = validateProviderKey('litellm', draftKey);
+      if (!typed.ok) {
+        setKeyValidationError(typed.error);
+        return;
+      }
+    }
+    const save = gatewaySaveInput(gatewayDraft, draftKey.trim(), liveProviderRow);
+    if (!save.ok) {
+      setKeyValidationError(save.error);
+      return;
+    }
+    keyAction.run(async () => {
+      const saved = await api.call(
+        PARITY_V2_CAPABILITIES.modelsProviderKeySet,
+        save.input,
+        modelsProviderKeySetResultSchema
+      );
+      setDraftKey('');
+      setTestOutcome(null);
+      bundle.reload();
+      refreshSpendMeter();
+      return saved.key_present
+        ? 'Gateway settings saved.'
+        : 'Gateway settings saved. No key is known yet: the worker reports a mounted or brokered key when it finds one.';
+    });
+  }
+
   function saveKey(event: FormEvent): void {
     event.preventDefault();
     setKeyValidationError('');
+    if (isGateway) {
+      saveGateway();
+      return;
+    }
     const keyResult = validateProviderKey(selectedProvider, draftKey);
     if (!keyResult.ok) {
       setKeyValidationError(keyResult.error);
@@ -632,8 +753,8 @@ export function ModelsScreen(): ReactNode {
       refreshSpendMeter();
       keyAction.announce(
         cleared.key_present
-          ? `UI ${providerMeta.name} API key removed. Mounted secret file remains active.`
-          : `${providerMeta.name} API key removed.`
+          ? `UI ${providerMeta.name} API key removed. ${cleared.key_source === 'oidc_broker' ? 'The brokered key' : 'Mounted secret file'} remains active.`
+          : `${providerMeta.name} API key removed.${isGateway ? ' The gateway settings were kept.' : ''}`
       );
     });
   }
@@ -796,6 +917,14 @@ export function ModelsScreen(): ReactNode {
               <StatusPill tone={selectedProviderTone === 'stop' ? 'stop' : 'go'} dot>
                 Mounted secret file
               </StatusPill>
+            ) : selectedKeySource === 'oidc_broker' ? (
+              <StatusPill tone={selectedProviderTone === 'stop' ? 'stop' : 'go'} dot>
+                Key from the OIDC broker
+              </StatusPill>
+            ) : isGateway && liveProviderRow?.bound_endpoint_url ? (
+              <StatusPill tone="warn" dot>
+                No key reported yet
+              </StatusPill>
             ) : selectedProvider === 'ollama' || selectedProvider === 'llamacpp' ? (
               <StatusPill tone={selectedProviderTone} dot>
                 Local endpoint ready
@@ -898,15 +1027,13 @@ export function ModelsScreen(): ReactNode {
             ) : null}
             <span className="inline-flex items-center gap-1.5">
               <span>Provider check:</span>
-              {status.key_check &&
-              status.key_check !== 'ok' &&
-              selectedProvider === activeProvider ? (
-                <StatusPill tone={providerKeyTone} dot>
-                  {label(status.key_check)}
+              {shownCheck && shownCheck !== 'ok' ? (
+                <StatusPill tone={isGateway ? 'stop' : providerKeyTone} dot>
+                  {label(shownCheck)}
                 </StatusPill>
               ) : (
                 <span>
-                  {status.key_check === 'ok' && selectedProvider === activeProvider
+                  {shownCheck === 'ok'
                     ? 'OK'
                     : selectedKeyPresent
                       ? 'Pending next worker check'
@@ -914,22 +1041,29 @@ export function ModelsScreen(): ReactNode {
                 </span>
               )}
             </span>
-            {status.key_checked_at && selectedProvider === activeProvider ? (
-              <span>Checked: {formatTime(status.key_checked_at)}</span>
-            ) : null}
-            {status.key_limit_micros !== null && selectedProvider === 'openrouter' ? (
+            {shownCheckedAt ? <span>Checked: {formatTime(shownCheckedAt)}</span> : null}
+            {status.key_limit_micros !== null &&
+            selectedProvider === activeProvider &&
+            (selectedProvider === 'openrouter' || selectedProvider === 'litellm') ? (
               <span>
-                OpenRouter key limit: {formatCapMicros(status.key_limit_micros)}
+                {providerMeta.name} key limit: {formatCapMicros(status.key_limit_micros)}
                 {status.key_limit_reset ? ` (${label(status.key_limit_reset)})` : ''}
               </span>
             ) : null}
-            {status.key_usage_month_micros !== null && selectedProvider === 'openrouter' ? (
-              <span>OpenRouter month usage: {formatMicros(status.key_usage_month_micros)}</span>
+            {status.key_usage_month_micros !== null &&
+            selectedProvider === activeProvider &&
+            (selectedProvider === 'openrouter' || selectedProvider === 'litellm') ? (
+              <span>
+                {providerMeta.name} month usage: {formatMicros(status.key_usage_month_micros)}
+              </span>
             ) : null}
             {status.key_usage_day_micros !== null &&
             status.key_usage_day_micros !== undefined &&
-            selectedProvider === 'openrouter' ? (
-              <span>OpenRouter day usage: {formatMicros(status.key_usage_day_micros)}</span>
+            selectedProvider === activeProvider &&
+            (selectedProvider === 'openrouter' || selectedProvider === 'litellm') ? (
+              <span>
+                {providerMeta.name} day usage: {formatMicros(status.key_usage_day_micros)}
+              </span>
             ) : null}
             {selectedKeySource === 'secret_file' && selectedKeyMasked ? (
               <span>Stored UI fallback: {selectedKeyMasked}</span>
@@ -957,7 +1091,18 @@ export function ModelsScreen(): ReactNode {
                   configured via PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE on the host.
                 </p>
               ) : null}
-              {providerMeta.supportsCustomEndpoint ? (
+              {isGateway ? (
+                <GatewayFields
+                  row={liveProviderRow}
+                  draft={gatewayDraft}
+                  discovered={discovered}
+                  disabled={keyAction.busy}
+                  onChange={(next) => {
+                    setGatewayDraft(next);
+                    if (keyValidationError) setKeyValidationError('');
+                  }}
+                />
+              ) : providerMeta.supportsCustomEndpoint ? (
                 <div className="parity-field-wide">
                   <Field
                     label={providerMeta.endpointLabel ?? 'Local endpoint URL'}
@@ -973,7 +1118,7 @@ export function ModelsScreen(): ReactNode {
                       type="url"
                       autoComplete="off"
                       spellCheck={false}
-                      placeholder={providerMeta.defaultEndpoint ?? 'http://127.0.0.1:8080'}
+                      placeholder={providerMeta.defaultEndpoint ?? ''}
                       disabled={!status.ui_key_available || keyAction.busy}
                       value={draftEndpoint}
                       onChange={(e) => {
@@ -997,6 +1142,9 @@ export function ModelsScreen(): ReactNode {
                           : providerMeta.keyLabel
                     }
                     htmlFor={keyInputId}
+                    {...(isGateway
+                      ? { hint: 'Leave it empty when the worker has a key file or an OIDC broker.' }
+                      : {})}
                   >
                     <input
                       id={keyInputId}
@@ -1015,19 +1163,28 @@ export function ModelsScreen(): ReactNode {
                   </Field>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    type="submit"
-                    variant="secondary"
-                    busy={keyAction.busy}
-                    busyLabel="Saving key..."
-                    disabled={
-                      !status.ui_key_available ||
-                      (providerMeta.requiresKey && draftKey.trim().length === 0)
-                    }
-                  >
-                    <Check size={16} aria-hidden="true" />
-                    Save key
-                  </Button>
+                  {isGateway ? (
+                    <GatewayActions
+                      saving={keyAction.busy}
+                      discovering={discoverModelsAction.busy}
+                      canDiscover={providersList !== null}
+                      onDiscover={discoverGatewayModels}
+                    />
+                  ) : (
+                    <Button
+                      type="submit"
+                      variant="secondary"
+                      busy={keyAction.busy}
+                      busyLabel="Saving..."
+                      disabled={
+                        !status.ui_key_available ||
+                        (providerMeta.requiresKey && draftKey.trim().length === 0)
+                      }
+                    >
+                      <Check size={16} aria-hidden="true" />
+                      Save key
+                    </Button>
+                  )}
                   {providersList !== null ? (
                     <Button
                       type="button"
@@ -1041,7 +1198,7 @@ export function ModelsScreen(): ReactNode {
                       Test connection
                     </Button>
                   ) : null}
-                  {selectedKeyMasked !== null || selectedKeySource === 'ui_encrypted' ? (
+                  {selectedKeyMasked !== null ? (
                     <Button
                       type="button"
                       variant="danger"
@@ -1057,27 +1214,25 @@ export function ModelsScreen(): ReactNode {
                   ) : null}
                 </div>
               </div>
-              <label className="inline-flex min-h-9 cursor-pointer items-center gap-2 text-sm">
-                <input
-                  type="checkbox"
-                  disabled={!status.ui_key_available || keyAction.busy}
-                  checked={draftZdr}
-                  onChange={(e) => setDraftZdr(e.target.checked)}
-                />
-                <span>Enforce zero data retention (ZDR) for {providerMeta.name} requests</span>
-              </label>
+              {isGateway ? null : (
+                <label className="inline-flex min-h-9 cursor-pointer items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    disabled={!status.ui_key_available || keyAction.busy}
+                    checked={draftZdr}
+                    onChange={(e) => setDraftZdr(e.target.checked)}
+                  />
+                  <span>Enforce zero data retention (ZDR) for {providerMeta.name} requests</span>
+                </label>
+              )}
+              {discoverModelsAction.feedback}
               {keyValidationError ? (
                 <p role="alert" className="text-sm text-danger">
                   {keyValidationError}
                 </p>
               ) : null}
               {testOutcome && testOutcome.provider === selectedProvider ? (
-                <p
-                  role={testOutcome.ready ? 'status' : 'alert'}
-                  className={testOutcome.ready ? 'text-sm text-success' : 'text-sm text-danger'}
-                >
-                  {testOutcome.message}
-                </p>
+                <OutcomeLine outcome={testOutcome} />
               ) : null}
               {keyAction.feedback}
               {testOutcome === null ? testKeyAction.feedback : null}
@@ -1500,14 +1655,15 @@ export function ModelsScreen(): ReactNode {
         onClose={closeRemoveDialog}
       >
         <p className="text-sm text-muted">
-          {usingSecretFile ? (
+          {keepsWorkingWithoutStoredKey ? (
             <>
               Remove the stored UI fallback key{' '}
               {selectedKeyMasked ? (
                 <code className="ph-no-capture text-ink">{selectedKeyMasked}</code>
               ) : null}
-              ? The mounted host secret file remains active and server AI calls will continue using
-              it.
+              ? {usingSecretFile ? 'The mounted host secret file' : 'The brokered key'} remains
+              active and server AI calls will continue using it.
+              {isGateway ? ' The gateway address, attestation and settings stay.' : null}
             </>
           ) : (
             <>
@@ -1517,6 +1673,7 @@ export function ModelsScreen(): ReactNode {
               ) : null}
               ? Server AI calls using {providerMeta.name} will stop immediately until a new key is
               saved. This cannot be undone.
+              {isGateway ? ' The gateway address, attestation and settings stay.' : null}
             </>
           )}
         </p>

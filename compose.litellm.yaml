@@ -1,0 +1,17 @@
+# Optional. Use together with compose.yaml or docker-compose.yml when the key of a LiteLLM gateway is
+# a file on this host. A key saved in Settings -> Models & budget, or an OIDC broker, needs no
+# overlay. The gateway address and every other PANOPTES_LITELLM_ setting come from .env. See
+# docs/models.md.
+#
+# PANOPTES_LITELLM_KEY_FILE is the absolute host path. The file is mounted read-only into the worker
+# alone, and the worker is told its path inside the container.
+services:
+  worker:
+    environment:
+      PANOPTES_LITELLM_KEY_FILE: /run/secrets/litellm_key
+    secrets:
+      - source: litellm_key
+        target: /run/secrets/litellm_key
+secrets:
+  litellm_key:
+    file: ${PANOPTES_LITELLM_KEY_FILE:?Set the host path of the LiteLLM gateway key file}

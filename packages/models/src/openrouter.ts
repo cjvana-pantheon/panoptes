@@ -174,14 +174,14 @@ const count = z.int().min(0).max(2_147_483_647);
 const usageSchema = z.object({
   prompt_tokens: z.unknown().optional(),
   completion_tokens: z.unknown().optional(),
-  prompt_tokens_details: z.object({ cached_tokens: z.unknown().optional() }).optional(),
+  prompt_tokens_details: z.object({ cached_tokens: z.unknown().optional() }).nullish(),
   cost: z.unknown().optional(),
 });
 const chatSchema = z.object({
   id: z.unknown().optional(),
   model: z.unknown().optional(),
   error: z.unknown().optional(),
-  usage: usageSchema.optional(),
+  usage: usageSchema.nullish(),
   choices: z
     .array(
       z.object({
@@ -244,10 +244,9 @@ function interpret<T>(raw: unknown, response: Response, request: ModelRequest<T>
     };
   const usage = usageOf(parsed.data, response);
   // Without a usage object nothing says what a failed generation cost.
-  const charge: ModelCharge =
-    parsed.data.usage === undefined
-      ? { sent: true, charge: 'unknown' }
-      : { sent: true, charge: 'reported', usage };
+  const charge: ModelCharge = !parsed.data.usage
+    ? { sent: true, charge: 'unknown' }
+    : { sent: true, charge: 'reported', usage };
   const finishReason = finishOf(choice?.finish_reason);
   if (choice === undefined || choice.error !== undefined || finishReason === 'error')
     return { ok: false, refusal: providerError('generation_error', 200), charge };

@@ -70,7 +70,8 @@ describe('remediation brief client helpers', () => {
   it('provides clear refusal banner copy for disabled, budget, and key-missing states', () => {
     expect(refusalBannerCopy('switched_off', null)).toContain('disabled');
     expect(refusalBannerCopy('budget_exceeded', null)).toContain('spend cap');
-    expect(refusalBannerCopy('key_missing', null)).toContain('OpenRouter');
+    expect(refusalBannerCopy('key_missing', null)).toContain('active model provider');
+    expect(refusalBannerCopy('zdr_not_enforced', null)).toContain('Zero data retention');
     expect(refusalBannerCopy('provider_error', 'Custom server refusal')).toBe(
       'Custom server refusal'
     );
