@@ -71,7 +71,7 @@ import {
   withContext,
 } from './licenses-model.js';
 import { KpiStrip, StatusPill, loadAllRepos } from './parity-ui.js';
-import { ack, bar, check, column, hint, rows, useAction } from './workflow-ui.js';
+import { Lines, Problem, ack, bar, check, column, hint, rows, useAction } from './workflow-ui.js';
 import './parity.css';
 
 const REPO = z.object({ name: z.string() });
@@ -367,45 +367,6 @@ function Policies({
         )}
       </Dialog>
     </section>
-  );
-}
-
-function Problem({ id, text }: { id: string; text: string | undefined }): ReactNode {
-  return text === undefined ? null : (
-    <p id={id} role="alert" className="text-xs text-danger [overflow-wrap:anywhere]">
-      {text}
-    </p>
-  );
-}
-
-function Lines({
-  title,
-  help,
-  value,
-  problem,
-  set,
-}: {
-  title: string;
-  help: string;
-  value: string;
-  problem: string | undefined;
-  set: (value: string) => void;
-}): ReactNode {
-  const id = useId();
-  return (
-    <Field label={title} htmlFor={id} hint={help}>
-      <textarea
-        id={id}
-        rows={3}
-        className={INPUT + ' ph-no-capture py-2 font-mono'}
-        value={value}
-        spellCheck={false}
-        aria-invalid={problem !== undefined}
-        aria-describedby={problem === undefined ? undefined : `${id}-error`}
-        onChange={(e) => set(e.target.value)}
-      />
-      <Problem id={`${id}-error`} text={problem} />
-    </Field>
   );
 }
 

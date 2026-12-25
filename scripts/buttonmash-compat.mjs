@@ -104,6 +104,13 @@ export function patchButtonmashCli(source) {
       '  if (form.isAuthForm && !cfg.explore.forms.submitAuthForms) return "auth/login form";',
       '  if (form.isAuthForm && !cfg.explore.forms.submitAuthForms) return "auth/login form";\n  if (cfg.explore.forms.skipFileUploads && form.fields.some((f) => f.kind === "file")) return "file upload form";',
     ],
+    // 3c. Its generator knows `pattern`, `min` and `max`, but not a format only the page checks,
+    //     such as a CVE ID. On the last try, a text field that was refused gets the example in
+    //     its own placeholder. A form that refuses its own example is still a finding.
+    [
+      '  const v = valueForField(ctx.runId, field, attempt);\n  try {\n',
+      '  const v = valueForField(ctx.runId, field, attempt);\n  try {\n    if (field.placeholder && attempt > 0 && attempt === cfg.explore.forms.maxRetries && ["text", "textarea"].includes(field.kind) && await loc.evaluate((el) => el.getAttribute("aria-invalid") === "true" || el.validity?.valid === false, void 0, { timeout: t })) {\n      v.value = field.placeholder;\n      v.canary = void 0;\n    }\n',
+    ],
     // 4. Verify inert plain-text echoes (e.g. /search query, saved finding comments) directly
     //    in the live DOM so real attribute/script/HTML sinks always remain findings.
     [

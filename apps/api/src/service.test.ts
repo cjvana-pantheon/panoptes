@@ -761,3 +761,67 @@ it('bounds compressed and expanded log payloads and handles bad batches as non-r
     expect((await sendBytes(gzipSync(JSON.stringify(logs(baseRecord))), 'gzip')).status).toBe(200);
     expect(await desk.db`select * from events`).toHaveLength(1);
   }));
+
+it('takes a full package list in one ingest call, and keeps the small limit everywhere else', () =>
+  serve(async (desk) => {
+    const admin = await user(desk);
+    const minted = mintToken();
+    const [token] = await desk.db<{ id: string }[]>`
+      insert into api_tokens (owner_account_id, name, token_hash, prefix, scopes, expires_at)
+      values (${admin.id}, 'Host agent', ${minted.hash}, ${minted.prefix}, array['run'],
+              ${new Date(desk.clock.now.getTime() + 60_000)}) returning id`;
+    const headers = { authorization: 'Bearer ' + minted.token };
+    const [account] = await desk.db<{ id: string }[]>`
+      insert into cloud_accounts (provider, account_key, display_name)
+      values ('gcp', 'acme-cloud', 'Acme Cloud') returning id`;
+    const software = Array.from({ length: 5000 }, (_, index) => ({
+      purl: `pkg:deb/debian/library-${index}@1.0.${index}?arch=amd64&distro=debian-12`,
+      ecosystem: 'deb',
+      package_name: `library-${index}`,
+      version: `1.0.${index}`,
+      license_expression: 'Apache-2.0 OR MIT',
+      source_kind: 'os_package',
+      source_layer: 'os_package',
+      location_path: `/var/lib/dpkg/info/library-${index}/${'nested/'.repeat(10)}list`,
+      vulnerabilities: [{ id: `CVE-2026-${90_000 + index}`, severity: 'high' }],
+    }));
+    const input = {
+      account_key: 'acme-cloud',
+      resources: [
+        {
+          resource_kind: 'vm_instance',
+          resource_uid: 'app-01',
+          name: 'app-01',
+          cloud_project: 'acme-prod',
+          software,
+        },
+      ],
+    };
+    expect(JSON.stringify(input).length).toBeGreaterThan(1_500_000);
+    expect((await desk.post('inventory.fleet_ingest', headers, input)).status).toBe(403);
+    await desk.db`update cloud_accounts set ingest_token_ids = ${[token!.id]}::uuid[]`;
+    const response = await desk.post('inventory.fleet_ingest', headers, input);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      result: { cloud_account_id: account!.id, mappings_upserted: 5000 },
+    });
+    const MIB = 1024 * 1024;
+    const padded = async (operation: string, body: unknown, bytes: number) => {
+      const answer = await fetch(`${desk.origin}${ops}/${operation}`, {
+        method: 'POST',
+        headers: { ...json, ...headers },
+        body: JSON.stringify(body) + ' '.repeat(bytes),
+        signal: AbortSignal.timeout(10_000),
+      });
+      await answer.body?.cancel();
+      return answer.status;
+    };
+    const none = { account_key: 'acme-cloud' };
+    expect(await padded('inventory.fleet_ingest', none, 7 * MIB)).toBe(200);
+    expect(await padded('inventory.fleet_ingest', none, 8 * MIB)).toBe(400);
+    const rescan = { trigger_source: 'manual', resource_group: 'edge' };
+    expect(await padded('inventory.rescan_request', rescan, MIB / 2)).toBe(200);
+    expect(await padded('inventory.rescan_request', rescan, MIB)).toBe(400);
+    expect(await padded('constructor', {}, MIB / 2)).toBe(404);
+    expect(await padded('constructor', {}, MIB)).toBe(400);
+  }));

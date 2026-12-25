@@ -34,6 +34,7 @@ import {
   pageLimitSchema,
   pageSchema,
 } from './define.js';
+import { isLive } from './fleet-shared.js';
 import {
   GRAPH_EDGE_KINDS,
   GRAPH_NODE_KINDS,
@@ -329,7 +330,7 @@ export const ctemRecompute = defineCapability({
         }[]
       >`
         select asset_id, name, exposure, crown_jewel
-        from cloud_resources`,
+        from cloud_resources cr where ${isLive(db)}`,
       db<{ repository: string }[]>`
         select distinct sw.repository
         from service_workspaces sw
@@ -769,8 +770,8 @@ export const ctemCrownJewelsSummary = defineCapability({
     const [cloudRows, dspmRows, markRows, serviceRows, statsRows, topRows] = await Promise.all([
       db<{ name: string; provider: string; resource_kind: string; exposure: string }[]>`
         select name, provider, resource_kind, exposure
-        from cloud_resources
-        where crown_jewel = true
+        from cloud_resources cr
+        where crown_jewel = true and ${isLive(db)}
         order by last_seen_at desc limit 50`,
       db<{ resource_key: string; data_class: string; exposure: string }[]>`
         select resource_key, data_class, exposure

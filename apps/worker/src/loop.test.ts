@@ -170,6 +170,7 @@ describe('activity queue execution', () => {
   it('separates service retries, stops cleanly and minimizes old event addresses through the bounded operation', () =>
     withRuntimeTestDb(async (db) => {
       expect(Object.keys(operations).sort()).toEqual([
+        'cve_reviews',
         'expire',
         'inbox',
         'investigator',
@@ -178,6 +179,7 @@ describe('activity queue execution', () => {
         'playbooks',
         'providers',
         'reports',
+        'rescans',
         'schedule',
         'sessions',
         'workflow',

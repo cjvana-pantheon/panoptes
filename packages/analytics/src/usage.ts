@@ -30,6 +30,8 @@ export const usagePages = [
   'pulls',
   'advisories',
   'licenses',
+  'exploitability',
+  'fleet',
   'deep-audit',
   'pentests',
   'providers',

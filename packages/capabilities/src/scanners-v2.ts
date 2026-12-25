@@ -53,6 +53,7 @@ import {
   storedTextSchema,
 } from './define.js';
 import { domainNameSchema } from './domains.js';
+import { isLive } from './fleet-shared.js';
 import { branchSchema, isWatchableBranch, repoNameSchema } from './repos.js';
 import {
   CLOUD_POSTURE_SCAN,
@@ -742,8 +743,9 @@ export const cloudPostureSummaryGet = defineCapability({
       select count(*)::int as total,
              count(*) filter (where exposure = 'public')::int as pub,
              count(*) filter (where crown_jewel)::int as cj
-      from cloud_resources
-      where ${input.provider === undefined ? db`true` : db`provider = ${input.provider}`}`;
+      from cloud_resources cr
+      where ${isLive(db)}
+        and ${input.provider === undefined ? db`true` : db`provider = ${input.provider}`}`;
 
     const checkRows = await db<{ status: string; total: number }[]>`
       select pc.status, count(*)::int as total
@@ -922,6 +924,7 @@ export const cloudPostureAccountUpsert = defineCapability({
     const scopeConfig = validateCloudScopeConfig(input.provider, input.scope_config);
     const now = ctx.now();
     const actorId = ctx.actor.kind === 'account' ? ctx.actor.id : null;
+    // A listing may have created the account. It leaves the name alone once `created_by` is set.
     const [row] = await ctx.db`
       insert into cloud_accounts
         (provider, account_key, display_name, environment, scope_config, enabled, created_by, created_at, updated_at)
@@ -933,6 +936,7 @@ export const cloudPostureAccountUpsert = defineCapability({
         environment = excluded.environment,
         scope_config = excluded.scope_config,
         enabled = excluded.enabled,
+        created_by = coalesce(cloud_accounts.created_by, excluded.created_by),
         updated_at = excluded.updated_at
       returning *`;
     return cloudAccountFromRow(row);

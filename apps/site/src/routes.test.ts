@@ -69,6 +69,7 @@ describe('page directory', () => {
       'Domains & hosts',
       'Images',
       'Cloud & K8s posture',
+      'Fleet inventory',
       'Attack paths',
       'Identities',
     ]);
@@ -78,6 +79,7 @@ describe('page directory', () => {
       'Release checks',
       'Pull requests',
       'Advisories & supply',
+      'Exploitability',
       'Licenses',
       'Deep audit',
       'Pentests & retests',
@@ -208,6 +210,8 @@ describe('page directory', () => {
     expect(names('ciem')).toEqual(['access-data']);
     expect(names('cloudflare audit')).toEqual(['deep-audit']);
     expect(names('copyleft')).toEqual(['licenses']);
+    expect(names('patch status')).toEqual(['fleet']);
+    expect(names('lower severity')).toEqual(['exploitability']);
     expect(names('plain language')).toEqual(['search']);
     expect(names('cspm')).toEqual(['cloud-posture']);
     expect(names('kspm')).toEqual(['cloud-posture']);

@@ -44,6 +44,7 @@ The sidebar lists seven areas. Each area opens on its first page and shows its o
 | Inventory | Domains & hosts        | `/domains`        | Everyone signed in |
 | Inventory | Images                 | `/images`         | Everyone signed in |
 | Inventory | Cloud & K8s posture    | `/cloud-posture`  | Everyone signed in |
+| Inventory | Fleet inventory        | `/fleet`          | Everyone signed in |
 | Inventory | Attack paths           | `/attack-paths`   | Everyone signed in |
 | Inventory | Identities             | `/identities`     | Everyone signed in |
 | Code      | Findings               | `/findings`       | Everyone signed in |
@@ -51,6 +52,7 @@ The sidebar lists seven areas. Each area opens on its first page and shows its o
 | Code      | Release checks         | `/releases`       | Everyone signed in |
 | Code      | Pull requests          | `/pulls`          | Everyone signed in |
 | Code      | Advisories & supply    | `/advisories`     | Everyone signed in |
+| Code      | Exploitability         | `/exploitability` | Everyone signed in |
 | Code      | Licenses               | `/licenses`       | Everyone signed in |
 | Code      | Deep audit             | `/deep-audit`     | Everyone signed in |
 | Code      | Pentests & retests     | `/pentests`       | Everyone signed in |

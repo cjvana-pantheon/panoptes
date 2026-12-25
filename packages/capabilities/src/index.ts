@@ -61,6 +61,10 @@ import { triageMemoryCapabilities } from './triage-memory.js';
 import { ciGateCapabilities } from './ci-gate.js';
 import { architectureCapabilities } from './arch-diff.js';
 import { licensePolicyCapabilities } from './license-policies.js';
+import { inventoryClassificationRulePreview } from './classification-preview.js';
+import { fleetInventoryCapabilities } from './fleet-inventory.js';
+import { exploitabilityCapabilities } from './exploitability.js';
+import { advisoryCapabilities } from './advisories.js';
 import * as accounts from './accounts.js';
 import * as audit from './audit.js';
 import * as cases from './cases.js';
@@ -165,6 +169,26 @@ export * from './triage-memory.js';
 export * from './ci-gate.js';
 export * from './arch-diff.js';
 export * from './license-policies.js';
+export * from './fleet-inventory.js';
+export * from './fleet-admin.js';
+export * from './classification-preview.js';
+export * from './fleet-ingest.js';
+export {
+  RETIRED,
+  RETIRED_AT,
+  type Classifier,
+  cloudAccountLock,
+  inventorySettings,
+  loadClassifier,
+} from './fleet-shared.js';
+export * from './exploitability.js';
+export {
+  claimDueReview,
+  failReview,
+  noteEvidenceChanges,
+  noteInventoryChanges,
+} from './exploitability-state.js';
+export * from './advisories.js';
 export { INVOKE_TIMEOUT_MS, UNKNOWN_CAPABILITY, isAbandonedCall } from './invoke.js';
 export const registry: readonly Capability<unknown, unknown>[] = Object.freeze([
   health.healthGet,
@@ -255,6 +279,10 @@ export const registry: readonly Capability<unknown, unknown>[] = Object.freeze([
   ...ciGateCapabilities,
   ...architectureCapabilities,
   ...licensePolicyCapabilities,
+  ...fleetInventoryCapabilities,
+  inventoryClassificationRulePreview,
+  ...exploitabilityCapabilities,
+  ...advisoryCapabilities,
   inventorySearch,
   sbomExport,
   ...searchCapabilities,

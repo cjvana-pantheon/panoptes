@@ -27,6 +27,8 @@ export const omitted = [
   'model_provider_secrets',
   'alert_sink_secrets',
   'security_searches',
+  'cve_review_marks',
+  'cve_review_resources',
   'schema_migrations',
 ];
 
@@ -153,6 +155,23 @@ export const tables = [
   'architecture_snapshots',
   'license_policies',
   'license_ignore_rules',
+  'software_catalog',
+  'software_cves',
+  'cloud_resource_metadata',
+  'cloud_resource_software',
+  'workload_bindings',
+  'inventory_settings',
+  'resource_classification_rules',
+  'rollout_profiles',
+  'rescan_requests',
+  'cve_exploitability_ratings',
+  'cve_exploitability_rating_exposures',
+  'cve_exploitation_reports',
+  'cve_exposed_service_reports',
+  'cve_exploitability_analyses',
+  'cve_review_state',
+  'public_advisory_drafts',
+  'advisory_settings',
 ];
 export const sequences = [
   'audit_log',

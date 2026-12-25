@@ -4,6 +4,7 @@ import type {
   CloudExposure,
   CloudPostureProvider,
   CloudResourceKind,
+  CollectionSection,
   EventInput,
   PostureCheckStatus,
   Severity,
@@ -17,6 +18,8 @@ export interface CloudResourceSnapshot {
   readonly region: string | null;
   readonly exposure: CloudExposure;
   readonly crownJewel?: boolean;
+  /** What the resource belongs to, such as its cluster. A label or rule wins over it. */
+  readonly resourceGroup?: string;
   readonly tags?: Readonly<Record<string, string>>;
   readonly postureAttrs: Readonly<Record<string, unknown>>;
 }
@@ -30,12 +33,29 @@ export interface CloudPostureCheckSnapshot {
   readonly evidence: Readonly<Record<string, unknown>>;
 }
 
+export interface SnapshotSection extends CollectionSection {
+  /** What a complete section lists in full. Empty for one that only adds detail to others. */
+  readonly kinds: readonly CloudResourceKind[];
+}
+
+export interface LabelSet {
+  readonly values: Readonly<Record<string, string>>;
+  /** False when some may be missing, so the ones stored earlier still count. */
+  readonly complete: boolean;
+}
+
 export interface CloudAccountSnapshot {
   readonly provider: CloudPostureProvider;
   readonly accountKey: string;
   readonly displayName: string;
   readonly resources: readonly CloudResourceSnapshot[];
   readonly checks: readonly CloudPostureCheckSnapshot[];
+  /** How each part of the listing went. Without it, nothing is ever taken to be gone. */
+  readonly sections?: Readonly<Record<string, SnapshotSection>>;
+  /** Labels and tags on the account itself, used where a resource has none. A tag wins. */
+  readonly accountLabels?: { readonly labels: LabelSet; readonly tags: LabelSet };
+  /** How long a rate limited section asked to be left alone. */
+  readonly retryAfterMs?: number;
 }
 
 export interface ProviderCollectionResult {

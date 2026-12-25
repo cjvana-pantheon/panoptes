@@ -268,9 +268,13 @@ describe('CTEM, MITRE ATT&CK, Defensive STRIDE & OWASP LLM/MCP (Real Postgres)',
         returning id`;
       await app`
         insert into cloud_resources
-          (cloud_account_id, provider, resource_kind, resource_uid, name, exposure, crown_jewel)
+          (cloud_account_id, provider, resource_kind, resource_uid, name, exposure, crown_jewel,
+           posture_attrs)
         values
-          (${cloudAcct!.id}, 'aws', 'database_instance', 'rds:prod-ledger', 'prod-ledger-db', 'private', true)`;
+          (${cloudAcct!.id}, 'aws', 'database_instance', 'rds:prod-ledger', 'prod-ledger-db',
+           'private', true, '{}'),
+          (${cloudAcct!.id}, 'aws', 'database_instance', 'rds:old-ledger', 'old-ledger-db',
+           'public', true, '{"panoptes_retired": true}')`;
 
       const oldTime = new Date(NOW.getTime() - 120 * 3_600_000);
       const highRiskFinding = (await invoke(ctxFor(app, SYSTEM, oldTime), 'findings.file', {
@@ -481,6 +485,28 @@ describe('CTEM, MITRE ATT&CK, Defensive STRIDE & OWASP LLM/MCP (Real Postgres)',
         await call(app, readToken, 'threatmodel.list', { scope_kind: 'repo', limit: 10 })
       );
       expect(listed.items).toHaveLength(1);
+
+      // A cloud resource changes the evidence, unless a complete listing no longer returned it.
+      const evidence = async () =>
+        threatModelGenerate.output.parse(
+          await call(app, runToken, 'threatmodel.generate', {
+            scope_kind: 'repo',
+            scope_key: 'acme/ai-assistant',
+          })
+        ).snapshot.evidence_hash;
+      await app`
+        with account as (
+          insert into cloud_accounts (provider, account_key, display_name)
+          values ('aws', 'aws_assistant', 'Acme Cloud') returning id
+        )
+        insert into cloud_resources
+          (cloud_account_id, provider, resource_kind, resource_uid, name, exposure, posture_attrs)
+        select id, 'aws', 'storage_bucket', 'gone', 'gone', 'public', '{"panoptes_retired": true}'
+        from account`;
+      expect(await evidence()).toBe(tm.snapshot.evidence_hash);
+      await app`update cloud_resources set posture_attrs = '{}'`;
+      expect(await evidence()).not.toBe(tm.snapshot.evidence_hash);
+      await app`update cloud_resources set posture_attrs = '{"panoptes_retired": true}'`;
 
       // Optional LLM enrichment falls back cleanly to deterministic when no provider is configured.
       const fallback = await enrichThreatModelWithLlm({

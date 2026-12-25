@@ -293,6 +293,15 @@ export const PORTAL_GUIDES = [
       'Preview and import a fictional CI report, verify the receipt, and trace it to a service.',
   },
   {
+    source: 'docs/exploitability.md',
+    output: 'docs/exploitability.html',
+    title: 'Vulnerability reviews and advisories',
+    section: 'Intake and triage',
+    group: 'Triage, intake, and incidents',
+    summary:
+      'Review a CVE or GHSA against the stored inventory, record exploitability ratings, and approve the wording of a public advisory.',
+  },
+  {
     source: 'docs/report-intake.md',
     output: 'docs/report-intake.html',
     title: 'Import CI reports',

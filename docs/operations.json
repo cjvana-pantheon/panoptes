@@ -141,6 +141,673 @@
       }
     },
     {
+      "name": "advisories.settings_get",
+      "title": "Read the advisory draft settings",
+      "description": "Returns the ticket prefixes, internal host patterns, allowed text and section headings that advisory drafts are checked against and built with.",
+      "scope": "triage",
+      "write": false,
+      "account_only": false,
+      "roles": ["admin", "member"],
+      "mcp": false,
+      "mcp_name": null,
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "ticket_prefixes": { "type": "array", "items": { "type": "string" } },
+          "host_patterns": { "type": "array", "items": { "type": "string" } },
+          "allowed_text": { "type": "array", "items": { "type": "string" } },
+          "headings": {
+            "type": "object",
+            "properties": {
+              "what_is_it": { "type": "string" },
+              "are_systems_affected": { "type": "string" },
+              "what_we_did": { "type": "string" },
+              "what_to_do": { "type": "string" }
+            },
+            "required": ["what_is_it", "are_systems_affected", "what_we_did", "what_to_do"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["ticket_prefixes", "host_patterns", "allowed_text", "headings"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "advisories.settings_set",
+      "title": "Change the advisory draft settings",
+      "description": "Replaces the lists given and leaves the rest. ticket_prefixes catches those tickets in any letter case. host_patterns are globs for internal host names. allowed_text is exact text the checks skip, such as a public contact address, and never skips the secret check. A draft is checked again with these settings when it is approved. Signed-in administrators only, never exposed over MCP.",
+      "scope": "admin",
+      "write": true,
+      "account_only": true,
+      "roles": ["admin"],
+      "mcp": false,
+      "mcp_name": null,
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "ticket_prefixes": { "maxItems": 50, "type": "array", "items": { "type": "string" } },
+          "host_patterns": {
+            "maxItems": 50,
+            "type": "array",
+            "items": { "type": "string", "pattern": "^[A-Za-z0-9_.*?-]{3,120}$" }
+          },
+          "allowed_text": {
+            "maxItems": 100,
+            "type": "array",
+            "items": { "type": "string", "minLength": 4, "maxLength": 200 }
+          },
+          "headings": {
+            "type": "object",
+            "properties": {
+              "what_is_it": { "type": "string", "minLength": 3, "maxLength": 120 },
+              "are_systems_affected": { "type": "string", "minLength": 3, "maxLength": 120 },
+              "what_we_did": { "type": "string", "minLength": 3, "maxLength": 120 },
+              "what_to_do": { "type": "string", "minLength": 3, "maxLength": 120 }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "ticket_prefixes": { "type": "array", "items": { "type": "string" } },
+          "host_patterns": { "type": "array", "items": { "type": "string" } },
+          "allowed_text": { "type": "array", "items": { "type": "string" } },
+          "headings": {
+            "type": "object",
+            "properties": {
+              "what_is_it": { "type": "string" },
+              "are_systems_affected": { "type": "string" },
+              "what_we_did": { "type": "string" },
+              "what_to_do": { "type": "string" }
+            },
+            "required": ["what_is_it", "are_systems_affected", "what_we_did", "what_to_do"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["ticket_prefixes", "host_patterns", "allowed_text", "headings"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "advisories.tracker_approve",
+      "title": "Approve the wording of a vulnerability advisory",
+      "description": "Records that an administrator approved one exact text, named by the content_hash of the draft they read. Refused when the draft changed since, or when the text fails the checks under the current settings. Publishes nothing. Signed-in administrators only, never exposed over MCP.",
+      "scope": "admin",
+      "write": true,
+      "account_only": true,
+      "roles": ["admin"],
+      "mcp": false,
+      "mcp_name": null,
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+          },
+          "content_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+        },
+        "required": ["id", "content_hash"],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+          },
+          "slug": { "type": "string" },
+          "published_date": { "type": "string" },
+          "cve_ids": { "type": "array", "items": { "type": "string" } },
+          "advisory_ids": {
+            "type": "array",
+            "items": {
+              "readOnly": true,
+              "type": "object",
+              "properties": {
+                "untrusted": { "type": "boolean", "const": true },
+                "text": { "type": "string" }
+              },
+              "required": ["untrusted", "text"],
+              "additionalProperties": false
+            }
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "under_review",
+              "action_required",
+              "fix_rolling_out",
+              "patched",
+              "mitigated",
+              "not_affected"
+            ]
+          },
+          "title": {
+            "readOnly": true,
+            "type": "object",
+            "properties": {
+              "untrusted": { "type": "boolean", "const": true },
+              "text": { "type": "string" }
+            },
+            "required": ["untrusted", "text"],
+            "additionalProperties": false
+          },
+          "affects": {
+            "readOnly": true,
+            "type": "object",
+            "properties": {
+              "untrusted": { "type": "boolean", "const": true },
+              "text": { "type": "string" }
+            },
+            "required": ["untrusted", "text"],
+            "additionalProperties": false
+          },
+          "customer_action": {
+            "readOnly": true,
+            "type": "object",
+            "properties": {
+              "untrusted": { "type": "boolean", "const": true },
+              "text": { "type": "string" }
+            },
+            "required": ["untrusted", "text"],
+            "additionalProperties": false
+          },
+          "description": {
+            "readOnly": true,
+            "type": "object",
+            "properties": {
+              "untrusted": { "type": "boolean", "const": true },
+              "text": { "type": "string" }
+            },
+            "required": ["untrusted", "text"],
+            "additionalProperties": false
+          },
+          "markdown_body": {
+            "readOnly": true,
+            "type": "object",
+            "properties": {
+              "untrusted": { "type": "boolean", "const": true },
+              "text": { "type": "string" }
+            },
+            "required": ["untrusted", "text"],
+            "additionalProperties": false
+          },
+          "content_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "redaction_passed": { "type": "boolean" },
+          "redaction_warnings": { "type": "array", "items": { "type": "string" } },
+          "approval_state": { "type": "string", "enum": ["draft", "approved"] },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              { "type": "null" }
+            ]
+          },
+          "approved_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              { "type": "null" }
+            ]
+          },
+          "approved_at": {
+            "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+          },
+          "created_at": { "type": "string", "format": "date-time" },
+          "updated_at": { "type": "string", "format": "date-time" }
+        },
+        "required": [
+          "id",
+          "slug",
+          "published_date",
+          "cve_ids",
+          "advisory_ids",
+          "status",
+          "title",
+          "affects",
+          "customer_action",
+          "description",
+          "markdown_body",
+          "content_hash",
+          "redaction_passed",
+          "redaction_warnings",
+          "approval_state",
+          "created_by",
+          "approved_by",
+          "approved_at",
+          "created_at",
+          "updated_at"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "advisories.tracker_draft",
+      "title": "Draft a private vulnerability advisory",
+      "description": "Builds the Markdown of a vulnerability advisory, checks it and stores it as a private draft. Saving the same slug replaces the draft and clears its approval. redaction_warnings says what failed and on which line: a missing identifier, title or heading, a link that is not public, a ticket, internal host, private address, email address, cloud path, secret or HTML. The checks match patterns and miss names of people, customers and projects. Nothing is published.",
+      "scope": "triage",
+      "write": true,
+      "account_only": false,
+      "roles": ["admin", "member"],
+      "mcp": false,
+      "mcp_name": null,
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "slug": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{2,120}$" },
+          "published_date": {
+            "type": "string",
+            "format": "date",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+          },
+          "status": {
+            "default": "under_review",
+            "type": "string",
+            "enum": [
+              "under_review",
+              "action_required",
+              "fix_rolling_out",
+              "patched",
+              "mitigated",
+              "not_affected"
+            ]
+          },
+          "cve_ids": {
+            "default": [],
+            "maxItems": 25,
+            "type": "array",
+            "items": { "type": "string", "pattern": "^CVE-\\d{4}-\\d{4,19}$" }
+          },
+          "advisory_ids": {
+            "default": [],
+            "maxItems": 25,
+            "type": "array",
+            "items": { "type": "string", "minLength": 1, "maxLength": 80 }
+          },
+          "title": { "type": "string", "minLength": 3, "maxLength": 240 },
+          "affects": { "type": "string", "minLength": 1, "maxLength": 400 },
+          "customer_action": {
+            "default": "None",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 400
+          },
+          "description": { "type": "string", "minLength": 3, "maxLength": 1000 },
+          "what_is_it": { "type": "string", "minLength": 3, "maxLength": 8000 },
+          "are_systems_affected": { "type": "string", "minLength": 3, "maxLength": 8000 },
+          "what_we_did": { "type": "string", "minLength": 3, "maxLength": 8000 },
+          "what_to_do": { "type": "string", "minLength": 3, "maxLength": 8000 },
+          "references": {
+            "default": [],
+            "maxItems": 20,
+            "type": "array",
+            "items": { "type": "string", "minLength": 1, "maxLength": 400 }
+          }
+        },
+        "required": [
+          "slug",
+          "published_date",
+          "title",
+          "affects",
+          "description",
+          "what_is_it",
+          "are_systems_affected",
+          "what_we_did",
+          "what_to_do"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+          },
+          "slug": { "type": "string" },
+          "published_date": { "type": "string" },
+          "cve_ids": { "type": "array", "items": { "type": "string" } },
+          "advisory_ids": {
+            "type": "array",
+            "items": {
+              "readOnly": true,
+              "type": "object",
+              "properties": {
+                "untrusted": { "type": "boolean", "const": true },
+                "text": { "type": "string" }
+              },
+              "required": ["untrusted", "text"],
+              "additionalProperties": false
+            }
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "under_review",
+              "action_required",
+              "fix_rolling_out",
+              "patched",
+              "mitigated",
+              "not_affected"
+            ]
+          },
+          "title": {
+            "readOnly": true,
+            "type": "object",
+            "properties": {
+              "untrusted": { "type": "boolean", "const": true },
+              "text": { "type": "string" }
+            },
+            "required": ["untrusted", "text"],
+            "additionalProperties": false
+          },
+          "affects": {
+            "readOnly": true,
+            "type": "object",
+            "properties": {
+              "untrusted": { "type": "boolean", "const": true },
+              "text": { "type": "string" }
+            },
+            "required": ["untrusted", "text"],
+            "additionalProperties": false
+          },
+          "customer_action": {
+            "readOnly": true,
+            "type": "object",
+            "properties": {
+              "untrusted": { "type": "boolean", "const": true },
+              "text": { "type": "string" }
+            },
+            "required": ["untrusted", "text"],
+            "additionalProperties": false
+          },
+          "description": {
+            "readOnly": true,
+            "type": "object",
+            "properties": {
+              "untrusted": { "type": "boolean", "const": true },
+              "text": { "type": "string" }
+            },
+            "required": ["untrusted", "text"],
+            "additionalProperties": false
+          },
+          "markdown_body": {
+            "readOnly": true,
+            "type": "object",
+            "properties": {
+              "untrusted": { "type": "boolean", "const": true },
+              "text": { "type": "string" }
+            },
+            "required": ["untrusted", "text"],
+            "additionalProperties": false
+          },
+          "content_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "redaction_passed": { "type": "boolean" },
+          "redaction_warnings": { "type": "array", "items": { "type": "string" } },
+          "approval_state": { "type": "string", "enum": ["draft", "approved"] },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              { "type": "null" }
+            ]
+          },
+          "approved_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              { "type": "null" }
+            ]
+          },
+          "approved_at": {
+            "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+          },
+          "created_at": { "type": "string", "format": "date-time" },
+          "updated_at": { "type": "string", "format": "date-time" }
+        },
+        "required": [
+          "id",
+          "slug",
+          "published_date",
+          "cve_ids",
+          "advisory_ids",
+          "status",
+          "title",
+          "affects",
+          "customer_action",
+          "description",
+          "markdown_body",
+          "content_hash",
+          "redaction_passed",
+          "redaction_warnings",
+          "approval_state",
+          "created_by",
+          "approved_by",
+          "approved_at",
+          "created_at",
+          "updated_at"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "advisories.tracker_list",
+      "title": "List vulnerability advisory drafts",
+      "description": "Lists private advisory drafts and approved wording, most recently changed first, with the result of the text checks and the content_hash an approval has to name.",
+      "scope": "read",
+      "write": false,
+      "account_only": false,
+      "roles": ["admin", "member"],
+      "mcp": true,
+      "mcp_name": "advisories_tracker_list",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "approval_state": { "type": "string", "enum": ["draft", "approved"] },
+          "status": {
+            "type": "string",
+            "enum": [
+              "under_review",
+              "action_required",
+              "fix_rolling_out",
+              "patched",
+              "mitigated",
+              "not_affected"
+            ]
+          },
+          "limit": { "default": 50, "type": "integer", "minimum": 1, "maximum": 200 },
+          "cursor": { "type": "string", "maxLength": 512 }
+        },
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "as_of": { "type": "string", "format": "date-time" },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                },
+                "slug": { "type": "string" },
+                "published_date": { "type": "string" },
+                "cve_ids": { "type": "array", "items": { "type": "string" } },
+                "advisory_ids": {
+                  "type": "array",
+                  "items": {
+                    "readOnly": true,
+                    "type": "object",
+                    "properties": {
+                      "untrusted": { "type": "boolean", "const": true },
+                      "text": { "type": "string" }
+                    },
+                    "required": ["untrusted", "text"],
+                    "additionalProperties": false
+                  }
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "under_review",
+                    "action_required",
+                    "fix_rolling_out",
+                    "patched",
+                    "mitigated",
+                    "not_affected"
+                  ]
+                },
+                "title": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                },
+                "affects": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                },
+                "customer_action": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                },
+                "description": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                },
+                "markdown_body": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                },
+                "content_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+                "redaction_passed": { "type": "boolean" },
+                "redaction_warnings": { "type": "array", "items": { "type": "string" } },
+                "approval_state": { "type": "string", "enum": ["draft", "approved"] },
+                "created_by": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "approved_by": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "approved_at": {
+                  "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+                },
+                "created_at": { "type": "string", "format": "date-time" },
+                "updated_at": { "type": "string", "format": "date-time" }
+              },
+              "required": [
+                "id",
+                "slug",
+                "published_date",
+                "cve_ids",
+                "advisory_ids",
+                "status",
+                "title",
+                "affects",
+                "customer_action",
+                "description",
+                "markdown_body",
+                "content_hash",
+                "redaction_passed",
+                "redaction_warnings",
+                "approval_state",
+                "created_by",
+                "approved_by",
+                "approved_at",
+                "created_at",
+                "updated_at"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "next_cursor": { "type": ["string", "null"] }
+        },
+        "required": ["as_of", "items", "next_cursor"],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "alerts.search",
       "title": "Search alerts",
       "description": "Lists alerts, most recent events first, filtered by rule title or key, state, severity, the identity (actor kind and id) or network they are about, case, and a time range their events fall in. Each alert holds its detection, subject, events, summary and evidence.",
@@ -6867,7 +7534,7 @@
           "environment": {
             "default": "production",
             "type": "string",
-            "enum": ["production", "staging", "development", "shared"]
+            "enum": ["production", "staging", "development", "shared", "sandbox"]
           },
           "scope_config": {
             "default": {},
@@ -6906,7 +7573,7 @@
           },
           "environment": {
             "type": "string",
-            "enum": ["production", "staging", "development", "shared"]
+            "enum": ["production", "staging", "development", "shared", "sandbox"]
           },
           "scope_config": {
             "readOnly": true,
@@ -6917,6 +7584,84 @@
             },
             "required": ["untrusted", "text"],
             "additionalProperties": false
+          },
+          "ingest_token_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+            }
+          },
+          "exclude_path_globs": { "type": "array", "items": { "type": "string" } },
+          "collection_sections": {
+            "type": "object",
+            "propertyNames": { "type": "string", "pattern": "^[a-z_]{1,40}$" },
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "status": { "type": "string", "enum": ["ok", "partial", "error", "disabled"] },
+                "error": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "invalid_setting",
+                        "not_permitted",
+                        "plan_required",
+                        "rate_limited",
+                        "not_found",
+                        "http_error",
+                        "unreachable",
+                        "too_large",
+                        "malformed",
+                        "window_full"
+                      ]
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "items": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+              },
+              "required": ["status", "error", "items"],
+              "additionalProperties": false
+            }
+          },
+          "collected_labels": {
+            "readOnly": true,
+            "type": "object",
+            "properties": {
+              "untrusted": { "type": "boolean", "const": true },
+              "text": { "type": "string" }
+            },
+            "required": ["untrusted", "text"],
+            "additionalProperties": false
+          },
+          "resources_snapshot_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              { "type": "null" }
+            ]
+          },
+          "resources_snapshot_at": {
+            "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+          },
+          "bindings_snapshot_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              { "type": "null" }
+            ]
+          },
+          "bindings_snapshot_at": {
+            "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
           },
           "enabled": { "type": "boolean" },
           "last_scanned_at": {
@@ -6943,6 +7688,14 @@
           "display_name",
           "environment",
           "scope_config",
+          "ingest_token_ids",
+          "exclude_path_globs",
+          "collection_sections",
+          "collected_labels",
+          "resources_snapshot_id",
+          "resources_snapshot_at",
+          "bindings_snapshot_id",
+          "bindings_snapshot_at",
           "enabled",
           "last_scanned_at",
           "last_status",
@@ -6973,7 +7726,7 @@
           },
           "environment": {
             "type": "string",
-            "enum": ["production", "staging", "development", "shared"]
+            "enum": ["production", "staging", "development", "shared", "sandbox"]
           },
           "enabled": { "type": "boolean" },
           "limit": { "type": "number", "minimum": 1 },
@@ -7012,7 +7765,7 @@
                 },
                 "environment": {
                   "type": "string",
-                  "enum": ["production", "staging", "development", "shared"]
+                  "enum": ["production", "staging", "development", "shared", "sandbox"]
                 },
                 "scope_config": {
                   "readOnly": true,
@@ -7023,6 +7776,87 @@
                   },
                   "required": ["untrusted", "text"],
                   "additionalProperties": false
+                },
+                "ingest_token_ids": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                  }
+                },
+                "exclude_path_globs": { "type": "array", "items": { "type": "string" } },
+                "collection_sections": {
+                  "type": "object",
+                  "propertyNames": { "type": "string", "pattern": "^[a-z_]{1,40}$" },
+                  "additionalProperties": {
+                    "type": "object",
+                    "properties": {
+                      "status": {
+                        "type": "string",
+                        "enum": ["ok", "partial", "error", "disabled"]
+                      },
+                      "error": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "enum": [
+                              "invalid_setting",
+                              "not_permitted",
+                              "plan_required",
+                              "rate_limited",
+                              "not_found",
+                              "http_error",
+                              "unreachable",
+                              "too_large",
+                              "malformed",
+                              "window_full"
+                            ]
+                          },
+                          { "type": "null" }
+                        ]
+                      },
+                      "items": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+                    },
+                    "required": ["status", "error", "items"],
+                    "additionalProperties": false
+                  }
+                },
+                "collected_labels": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                },
+                "resources_snapshot_id": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "resources_snapshot_at": {
+                  "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+                },
+                "bindings_snapshot_id": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "bindings_snapshot_at": {
+                  "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
                 },
                 "enabled": { "type": "boolean" },
                 "last_scanned_at": {
@@ -7049,6 +7883,14 @@
                 "display_name",
                 "environment",
                 "scope_config",
+                "ingest_token_ids",
+                "exclude_path_globs",
+                "collection_sections",
+                "collected_labels",
+                "resources_snapshot_id",
+                "resources_snapshot_at",
+                "bindings_snapshot_id",
+                "bindings_snapshot_at",
                 "enabled",
                 "last_scanned_at",
                 "last_status",
@@ -7255,7 +8097,10 @@
               "k8s_workload",
               "k8s_rbac",
               "host_os",
-              "docker_daemon"
+              "docker_daemon",
+              "gke_node_pool",
+              "artifact_repository",
+              "cloud_run_service"
             ]
           },
           "exposure": {
@@ -7316,7 +8161,10 @@
                     "k8s_workload",
                     "k8s_rbac",
                     "host_os",
-                    "docker_daemon"
+                    "docker_daemon",
+                    "gke_node_pool",
+                    "artifact_repository",
+                    "cloud_run_service"
                   ]
                 },
                 "resource_uid": {
@@ -14247,6 +15095,1250 @@
           }
         },
         "required": ["items"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "exploitability.analyses_list",
+      "title": "List stored exploitability analyses",
+      "description": "Lists stored exploitability analyses, newest first, by CVE or GHSA id, rating, or review flags. Only current ones unless include_superseded is set. An analysis is as old as its analyzed_at. review_due says when a rating it used has expired, the OS build report it relied on is too old, the CVE was listed or reported as exploited since, or something else it read changed and is not reviewed yet. Such a row is listed with its raw severity and needs_deep_review true until the CVE is reviewed again. A null severity means none is stored. An empty list means no review is stored, not that nothing is affected. affected_resource_uids holds at most 500, and affected_resource_count counts them all.",
+      "scope": "read",
+      "write": false,
+      "account_only": false,
+      "roles": ["admin", "member"],
+      "mcp": true,
+      "mcp_name": "exploitability_analyses_list",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "cve_id": {
+            "type": "string",
+            "pattern": "^(?:CVE-[0-9]{4}-[0-9]{4,19}|GHSA(?:-[23456789cfghjmpqrvwx]{4}){3})$"
+          },
+          "rating": {
+            "type": "string",
+            "enum": ["p0_exploitable", "p1_unknown", "p2_not_exploitable", "p3_informational"]
+          },
+          "needs_deep_review": { "type": "boolean" },
+          "escalation_review_needed": { "type": "boolean" },
+          "include_superseded": { "default": false, "type": "boolean" },
+          "limit": { "default": 50, "type": "integer", "minimum": 1, "maximum": 200 },
+          "cursor": { "type": "string", "maxLength": 512 }
+        },
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "as_of": { "type": "string", "format": "date-time" },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                },
+                "cve_id": { "type": "string" },
+                "resource_group": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                },
+                "package_name": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                },
+                "raw_severity": {
+                  "anyOf": [
+                    { "type": "string", "enum": ["info", "low", "medium", "high", "critical"] },
+                    { "type": "null" }
+                  ]
+                },
+                "effective_severity": {
+                  "anyOf": [
+                    { "type": "string", "enum": ["info", "low", "medium", "high", "critical"] },
+                    { "type": "null" }
+                  ]
+                },
+                "escalation_review_needed": { "type": "boolean" },
+                "rating": {
+                  "type": "string",
+                  "enum": ["p0_exploitable", "p1_unknown", "p2_not_exploitable", "p3_informational"]
+                },
+                "source": {
+                  "type": "string",
+                  "enum": ["deterministic_rule", "human_reviewed_cache"]
+                },
+                "confidence": { "type": "string", "enum": ["high", "medium", "low"] },
+                "kev_state": { "type": "string", "enum": ["listed", "not_listed", "unknown"] },
+                "exposure": {
+                  "type": "string",
+                  "enum": ["public", "authenticated", "private", "unknown"]
+                },
+                "epss_probability": {
+                  "anyOf": [{ "type": "number", "minimum": 0, "maximum": 1 }, { "type": "null" }]
+                },
+                "risk_score": {
+                  "anyOf": [{ "type": "number", "minimum": 1, "maximum": 5 }, { "type": "null" }]
+                },
+                "risk_band": {
+                  "anyOf": [
+                    { "type": "string", "enum": ["critical", "high", "medium", "low"] },
+                    { "type": "null" }
+                  ]
+                },
+                "urgent_sla": { "type": "boolean" },
+                "trust_level": {
+                  "anyOf": [
+                    { "type": "string", "enum": ["tl1", "tl2", "tl3", "tl4", "tl5"] },
+                    { "type": "null" }
+                  ]
+                },
+                "trust_level_assumed": { "type": "boolean" },
+                "has_fix": { "type": "boolean" },
+                "shadow_proposed_rating": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "p0_exploitable",
+                        "p1_unknown",
+                        "p2_not_exploitable",
+                        "p3_informational"
+                      ]
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "affected_resource_count": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "resources_by_rating": {
+                  "type": "object",
+                  "propertyNames": { "type": "string" },
+                  "additionalProperties": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "affected_resource_uids": {
+                  "type": "array",
+                  "items": {
+                    "readOnly": true,
+                    "type": "object",
+                    "properties": {
+                      "untrusted": { "type": "boolean", "const": true },
+                      "text": { "type": "string" }
+                    },
+                    "required": ["untrusted", "text"],
+                    "additionalProperties": false
+                  }
+                },
+                "evidence": {
+                  "type": "array",
+                  "items": {
+                    "readOnly": true,
+                    "type": "object",
+                    "properties": {
+                      "untrusted": { "type": "boolean", "const": true },
+                      "text": { "type": "string" }
+                    },
+                    "required": ["untrusted", "text"],
+                    "additionalProperties": false
+                  }
+                },
+                "unknown_gaps": { "type": "array", "items": { "type": "string" } },
+                "needs_deep_review": { "type": "boolean" },
+                "inputs": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                },
+                "actor_kind": { "type": "string", "enum": ["account", "token", "system"] },
+                "actor_id": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "analyzed_at": { "type": "string", "format": "date-time" },
+                "superseded_at": {
+                  "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+                },
+                "review_due": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": ["rating_expired", "build_proof_expired", "kev_listed", "changed_since"]
+                  }
+                }
+              },
+              "required": [
+                "id",
+                "cve_id",
+                "resource_group",
+                "package_name",
+                "raw_severity",
+                "effective_severity",
+                "escalation_review_needed",
+                "rating",
+                "source",
+                "confidence",
+                "kev_state",
+                "exposure",
+                "epss_probability",
+                "risk_score",
+                "risk_band",
+                "urgent_sla",
+                "trust_level",
+                "trust_level_assumed",
+                "has_fix",
+                "shadow_proposed_rating",
+                "affected_resource_count",
+                "resources_by_rating",
+                "affected_resource_uids",
+                "evidence",
+                "unknown_gaps",
+                "needs_deep_review",
+                "inputs",
+                "actor_kind",
+                "actor_id",
+                "analyzed_at",
+                "superseded_at",
+                "review_due"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "next_cursor": { "type": ["string", "null"] }
+        },
+        "required": ["as_of", "items", "next_cursor"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "exploitability.cve_review_run",
+      "title": "Review one vulnerability against the stored inventory",
+      "description": "Rates every affected resource from stored claims, KEV, EPSS and recorded ratings, then stores one current analysis per resource group (or project and owner) and package, whose fields are the worst over its resources. The worker runs the same review once something it read has changed, unless cve_reviews_enabled is off in inventory.settings_set. A severity is only lowered on a build with the fix reported by the running host, or on a recorded rating. kev true marks the CVE as exploited in this and every later review, and false changes nothing. Only a signed-in administrator can take that back, with withdraw_kev_report. affects_exposed_service also counts until a later review gives another value. The other flags and environment_mitigation are unverified notes that hold until the next call. Excluded and sandbox resources and excluded paths are counted in left_out. No outcome means not affected: no_match only says that no inventory source claims it now, and ever_claimed false that none has ever named it.",
+      "scope": "run",
+      "write": true,
+      "account_only": false,
+      "roles": ["admin", "member"],
+      "mcp": false,
+      "mcp_name": null,
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "cve_id": {
+            "type": "string",
+            "pattern": "^(?:CVE-[0-9]{4}-[0-9]{4,19}|GHSA(?:-[23456789cfghjmpqrvwx]{4}){3})$"
+          },
+          "kev": { "default": false, "type": "boolean" },
+          "affects_exposed_service": { "type": "boolean" },
+          "scope_changed": { "default": false, "type": "boolean" },
+          "container_hardened": { "default": false, "type": "boolean" },
+          "environment_mitigation": {
+            "default": null,
+            "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 300 }, { "type": "null" }]
+          },
+          "include_sandbox": { "default": false, "type": "boolean" },
+          "withdraw_kev_report": { "default": false, "type": "boolean" }
+        },
+        "required": ["cve_id"],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "cve_id": {
+            "type": "string",
+            "pattern": "^(?:CVE-[0-9]{4}-[0-9]{4,19}|GHSA(?:-[23456789cfghjmpqrvwx]{4}){3})$"
+          },
+          "vulnerability_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^(?:CVE-[0-9]{4}-[0-9]{4,19}|GHSA(?:-[23456789cfghjmpqrvwx]{4}){3})$"
+            }
+          },
+          "analyzed_at": { "type": "string", "format": "date-time" },
+          "outcome": {
+            "type": "string",
+            "enum": ["reviewed", "not_reviewed", "no_match", "no_data"]
+          },
+          "ever_claimed": { "type": "boolean" },
+          "kev_state": { "type": "string", "enum": ["listed", "not_listed", "unknown"] },
+          "epss_probability": {
+            "anyOf": [{ "type": "number", "minimum": 0, "maximum": 1 }, { "type": "null" }]
+          },
+          "coverage": {
+            "type": "object",
+            "properties": {
+              "status": { "type": "string", "enum": ["complete", "partial", "no_data"] },
+              "resources_total": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "resources_with_software": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "unknown_build_resources": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "stale_resources": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "unchecked_resources": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "unlisted_accounts": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "excluded_resources": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "sandbox_resources": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "unclassified_resources": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "status",
+              "resources_total",
+              "resources_with_software",
+              "unknown_build_resources",
+              "stale_resources",
+              "unchecked_resources",
+              "unlisted_accounts",
+              "excluded_resources",
+              "sandbox_resources",
+              "unclassified_resources"
+            ],
+            "additionalProperties": false
+          },
+          "groups_analyzed": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "total_affected_resources": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "resources_without_severity": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "left_out": {
+            "type": "object",
+            "properties": {
+              "excluded_resources": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "excluded_path_resources": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "sandbox_resources": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+            },
+            "required": ["excluded_resources", "excluded_path_resources", "sandbox_resources"],
+            "additionalProperties": false
+          },
+          "p0_groups": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "deep_review_needed_groups": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "analyses": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                },
+                "cve_id": { "type": "string" },
+                "resource_group": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                },
+                "package_name": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                },
+                "raw_severity": {
+                  "anyOf": [
+                    { "type": "string", "enum": ["info", "low", "medium", "high", "critical"] },
+                    { "type": "null" }
+                  ]
+                },
+                "effective_severity": {
+                  "anyOf": [
+                    { "type": "string", "enum": ["info", "low", "medium", "high", "critical"] },
+                    { "type": "null" }
+                  ]
+                },
+                "escalation_review_needed": { "type": "boolean" },
+                "rating": {
+                  "type": "string",
+                  "enum": ["p0_exploitable", "p1_unknown", "p2_not_exploitable", "p3_informational"]
+                },
+                "source": {
+                  "type": "string",
+                  "enum": ["deterministic_rule", "human_reviewed_cache"]
+                },
+                "confidence": { "type": "string", "enum": ["high", "medium", "low"] },
+                "kev_state": { "type": "string", "enum": ["listed", "not_listed", "unknown"] },
+                "exposure": {
+                  "type": "string",
+                  "enum": ["public", "authenticated", "private", "unknown"]
+                },
+                "epss_probability": {
+                  "anyOf": [{ "type": "number", "minimum": 0, "maximum": 1 }, { "type": "null" }]
+                },
+                "risk_score": {
+                  "anyOf": [{ "type": "number", "minimum": 1, "maximum": 5 }, { "type": "null" }]
+                },
+                "risk_band": {
+                  "anyOf": [
+                    { "type": "string", "enum": ["critical", "high", "medium", "low"] },
+                    { "type": "null" }
+                  ]
+                },
+                "urgent_sla": { "type": "boolean" },
+                "trust_level": {
+                  "anyOf": [
+                    { "type": "string", "enum": ["tl1", "tl2", "tl3", "tl4", "tl5"] },
+                    { "type": "null" }
+                  ]
+                },
+                "trust_level_assumed": { "type": "boolean" },
+                "has_fix": { "type": "boolean" },
+                "shadow_proposed_rating": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "p0_exploitable",
+                        "p1_unknown",
+                        "p2_not_exploitable",
+                        "p3_informational"
+                      ]
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "affected_resource_count": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "resources_by_rating": {
+                  "type": "object",
+                  "propertyNames": { "type": "string" },
+                  "additionalProperties": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "affected_resource_uids": {
+                  "type": "array",
+                  "items": {
+                    "readOnly": true,
+                    "type": "object",
+                    "properties": {
+                      "untrusted": { "type": "boolean", "const": true },
+                      "text": { "type": "string" }
+                    },
+                    "required": ["untrusted", "text"],
+                    "additionalProperties": false
+                  }
+                },
+                "evidence": {
+                  "type": "array",
+                  "items": {
+                    "readOnly": true,
+                    "type": "object",
+                    "properties": {
+                      "untrusted": { "type": "boolean", "const": true },
+                      "text": { "type": "string" }
+                    },
+                    "required": ["untrusted", "text"],
+                    "additionalProperties": false
+                  }
+                },
+                "unknown_gaps": { "type": "array", "items": { "type": "string" } },
+                "needs_deep_review": { "type": "boolean" },
+                "inputs": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                },
+                "actor_kind": { "type": "string", "enum": ["account", "token", "system"] },
+                "actor_id": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "analyzed_at": { "type": "string", "format": "date-time" },
+                "superseded_at": {
+                  "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+                }
+              },
+              "required": [
+                "id",
+                "cve_id",
+                "resource_group",
+                "package_name",
+                "raw_severity",
+                "effective_severity",
+                "escalation_review_needed",
+                "rating",
+                "source",
+                "confidence",
+                "kev_state",
+                "exposure",
+                "epss_probability",
+                "risk_score",
+                "risk_band",
+                "urgent_sla",
+                "trust_level",
+                "trust_level_assumed",
+                "has_fix",
+                "shadow_proposed_rating",
+                "affected_resource_count",
+                "resources_by_rating",
+                "affected_resource_uids",
+                "evidence",
+                "unknown_gaps",
+                "needs_deep_review",
+                "inputs",
+                "actor_kind",
+                "actor_id",
+                "analyzed_at",
+                "superseded_at"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "analyses_truncated": { "type": "boolean" }
+        },
+        "required": [
+          "cve_id",
+          "vulnerability_ids",
+          "analyzed_at",
+          "outcome",
+          "ever_claimed",
+          "kev_state",
+          "epss_probability",
+          "coverage",
+          "groups_analyzed",
+          "total_affected_resources",
+          "resources_without_severity",
+          "left_out",
+          "p0_groups",
+          "deep_review_needed_groups",
+          "analyses",
+          "analyses_truncated"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "exploitability.rating_list",
+      "title": "List exploitability ratings",
+      "description": "Lists recorded exploitability ratings, newest first, leaving out expired and revoked ones unless asked. baseline_exposure and baseline_kev are what the server saw when a rating was saved: a P2 or P3 rating stops applying to a resource whose state is worse. With a cve_id, known_exploited says whether it is listed or was reported as exploited, under any of its ids. It is null without one.",
+      "scope": "read",
+      "write": false,
+      "account_only": false,
+      "roles": ["admin", "member"],
+      "mcp": true,
+      "mcp_name": "exploitability_rating_list",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "cve_id": {
+            "type": "string",
+            "pattern": "^(?:CVE-[0-9]{4}-[0-9]{4,19}|GHSA(?:-[23456789cfghjmpqrvwx]{4}){3})$"
+          },
+          "include_expired": { "default": false, "type": "boolean" },
+          "include_revoked": { "default": false, "type": "boolean" },
+          "limit": { "default": 50, "type": "integer", "minimum": 1, "maximum": 200 },
+          "cursor": { "type": "string", "maxLength": 512 }
+        },
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "as_of": { "type": "string", "format": "date-time" },
+          "known_exploited": { "type": ["boolean", "null"] },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                },
+                "cve_id": { "type": "string" },
+                "package_pattern": { "type": ["string", "null"] },
+                "path_pattern": { "type": ["string", "null"] },
+                "resource_pattern": {
+                  "anyOf": [
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "untrusted": { "type": "boolean", "const": true },
+                        "text": { "type": "string" }
+                      },
+                      "required": ["untrusted", "text"],
+                      "additionalProperties": false
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "exclude_resources": { "type": "array", "items": { "type": "string" } },
+                "rating": {
+                  "type": "string",
+                  "enum": ["p0_exploitable", "p1_unknown", "p2_not_exploitable", "p3_informational"]
+                },
+                "lower_only_target_severity": {
+                  "anyOf": [
+                    { "type": "string", "enum": ["info", "low", "medium", "high", "critical"] },
+                    { "type": "null" }
+                  ]
+                },
+                "rationale": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                },
+                "reviewed_by": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "review_by": { "type": "string", "format": "date-time" },
+                "shadow_only": { "type": "boolean" },
+                "acknowledges_kev": { "type": "boolean" },
+                "baseline_exposure": {
+                  "anyOf": [
+                    { "type": "string", "enum": ["public", "authenticated", "private", "unknown"] },
+                    { "type": "null" }
+                  ]
+                },
+                "baseline_kev": {
+                  "anyOf": [
+                    { "type": "string", "enum": ["listed", "not_listed", "unknown"] },
+                    { "type": "null" }
+                  ]
+                },
+                "revoked_at": {
+                  "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+                },
+                "revoked_by": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "revocation_reason": {
+                  "anyOf": [
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "untrusted": { "type": "boolean", "const": true },
+                        "text": { "type": "string" }
+                      },
+                      "required": ["untrusted", "text"],
+                      "additionalProperties": false
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "created_at": { "type": "string", "format": "date-time" },
+                "updated_at": { "type": "string", "format": "date-time" }
+              },
+              "required": [
+                "id",
+                "cve_id",
+                "package_pattern",
+                "path_pattern",
+                "resource_pattern",
+                "exclude_resources",
+                "rating",
+                "lower_only_target_severity",
+                "rationale",
+                "reviewed_by",
+                "review_by",
+                "shadow_only",
+                "acknowledges_kev",
+                "baseline_exposure",
+                "baseline_kev",
+                "revoked_at",
+                "revoked_by",
+                "revocation_reason",
+                "created_at",
+                "updated_at"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "next_cursor": { "type": ["string", "null"] }
+        },
+        "required": ["as_of", "known_exploited", "items", "next_cursor"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "exploitability.rating_revoke",
+      "title": "Revoke an exploitability rating",
+      "description": "Revokes one live rating with a reason and keeps the row for the record. A CVE that has been reviewed is reviewed again without it. Signed-in administrators only, never exposed over MCP.",
+      "scope": "admin",
+      "write": true,
+      "account_only": true,
+      "roles": ["admin"],
+      "mcp": false,
+      "mcp_name": null,
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+          },
+          "reason": { "type": "string", "minLength": 1, "maxLength": 500 }
+        },
+        "required": ["id", "reason"],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+          },
+          "cve_id": { "type": "string" },
+          "package_pattern": { "type": ["string", "null"] },
+          "path_pattern": { "type": ["string", "null"] },
+          "resource_pattern": {
+            "anyOf": [
+              {
+                "readOnly": true,
+                "type": "object",
+                "properties": {
+                  "untrusted": { "type": "boolean", "const": true },
+                  "text": { "type": "string" }
+                },
+                "required": ["untrusted", "text"],
+                "additionalProperties": false
+              },
+              { "type": "null" }
+            ]
+          },
+          "exclude_resources": { "type": "array", "items": { "type": "string" } },
+          "rating": {
+            "type": "string",
+            "enum": ["p0_exploitable", "p1_unknown", "p2_not_exploitable", "p3_informational"]
+          },
+          "lower_only_target_severity": {
+            "anyOf": [
+              { "type": "string", "enum": ["info", "low", "medium", "high", "critical"] },
+              { "type": "null" }
+            ]
+          },
+          "rationale": {
+            "readOnly": true,
+            "type": "object",
+            "properties": {
+              "untrusted": { "type": "boolean", "const": true },
+              "text": { "type": "string" }
+            },
+            "required": ["untrusted", "text"],
+            "additionalProperties": false
+          },
+          "reviewed_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              { "type": "null" }
+            ]
+          },
+          "review_by": { "type": "string", "format": "date-time" },
+          "shadow_only": { "type": "boolean" },
+          "acknowledges_kev": { "type": "boolean" },
+          "baseline_exposure": {
+            "anyOf": [
+              { "type": "string", "enum": ["public", "authenticated", "private", "unknown"] },
+              { "type": "null" }
+            ]
+          },
+          "baseline_kev": {
+            "anyOf": [
+              { "type": "string", "enum": ["listed", "not_listed", "unknown"] },
+              { "type": "null" }
+            ]
+          },
+          "revoked_at": {
+            "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+          },
+          "revoked_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              { "type": "null" }
+            ]
+          },
+          "revocation_reason": {
+            "anyOf": [
+              {
+                "readOnly": true,
+                "type": "object",
+                "properties": {
+                  "untrusted": { "type": "boolean", "const": true },
+                  "text": { "type": "string" }
+                },
+                "required": ["untrusted", "text"],
+                "additionalProperties": false
+              },
+              { "type": "null" }
+            ]
+          },
+          "created_at": { "type": "string", "format": "date-time" },
+          "updated_at": { "type": "string", "format": "date-time" },
+          "groups_reviewed_again": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+        },
+        "required": [
+          "id",
+          "cve_id",
+          "package_pattern",
+          "path_pattern",
+          "resource_pattern",
+          "exclude_resources",
+          "rating",
+          "lower_only_target_severity",
+          "rationale",
+          "reviewed_by",
+          "review_by",
+          "shadow_only",
+          "acknowledges_kev",
+          "baseline_exposure",
+          "baseline_kev",
+          "revoked_at",
+          "revoked_by",
+          "revocation_reason",
+          "created_at",
+          "updated_at",
+          "groups_reviewed_again"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "exploitability.rating_upsert",
+      "title": "Record a reviewed exploitability rating",
+      "description": "Saves an administrator rating (P0 to P3) for a CVE or GHSA id, scoped by package, path and resource patterns. A resource pattern or exclusion matches the resource uid, name, group, the project::name an analysis shows, or owner:project::team. A host or group name that matches one resource or group is saved as its uid or project::group, and a P2 or P3 is refused when it matches several. Saving the same scope again replaces the earlier rating. Only P2 and P3 lower a severity, and only under the id they were saved for. They cover host packages unless a path_pattern is given, need acknowledges_kev for a CVE listed or reported as exploited, and stop applying when exposure or KEV state gets worse than the server saw when they were saved. The answer says what the rating covers now. A CVE that has been reviewed is reviewed again. shadow_only records what a rating would say without applying it. Signed-in administrators only, never exposed over MCP.",
+      "scope": "admin",
+      "write": true,
+      "account_only": true,
+      "roles": ["admin"],
+      "mcp": false,
+      "mcp_name": null,
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "cve_id": {
+            "type": "string",
+            "pattern": "^(?:CVE-[0-9]{4}-[0-9]{4,19}|GHSA(?:-[23456789cfghjmpqrvwx]{4}){3})$"
+          },
+          "package_pattern": {
+            "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 200 }, { "type": "null" }]
+          },
+          "path_pattern": {
+            "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 300 }, { "type": "null" }]
+          },
+          "resource_pattern": {
+            "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 400 }, { "type": "null" }]
+          },
+          "exclude_resources": {
+            "default": [],
+            "maxItems": 50,
+            "type": "array",
+            "items": { "type": "string", "minLength": 1, "maxLength": 400 }
+          },
+          "rating": {
+            "type": "string",
+            "enum": ["p0_exploitable", "p1_unknown", "p2_not_exploitable", "p3_informational"]
+          },
+          "lower_only_target_severity": {
+            "anyOf": [
+              { "type": "string", "enum": ["info", "low", "medium", "high", "critical"] },
+              { "type": "null" }
+            ]
+          },
+          "rationale": { "type": "string", "minLength": 3, "maxLength": 2000 },
+          "review_by": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+          },
+          "shadow_only": { "default": false, "type": "boolean" },
+          "acknowledges_kev": { "default": false, "type": "boolean" }
+        },
+        "required": ["cve_id", "rating", "rationale", "review_by"],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+          },
+          "cve_id": { "type": "string" },
+          "package_pattern": { "type": ["string", "null"] },
+          "path_pattern": { "type": ["string", "null"] },
+          "resource_pattern": {
+            "anyOf": [
+              {
+                "readOnly": true,
+                "type": "object",
+                "properties": {
+                  "untrusted": { "type": "boolean", "const": true },
+                  "text": { "type": "string" }
+                },
+                "required": ["untrusted", "text"],
+                "additionalProperties": false
+              },
+              { "type": "null" }
+            ]
+          },
+          "exclude_resources": { "type": "array", "items": { "type": "string" } },
+          "rating": {
+            "type": "string",
+            "enum": ["p0_exploitable", "p1_unknown", "p2_not_exploitable", "p3_informational"]
+          },
+          "lower_only_target_severity": {
+            "anyOf": [
+              { "type": "string", "enum": ["info", "low", "medium", "high", "critical"] },
+              { "type": "null" }
+            ]
+          },
+          "rationale": {
+            "readOnly": true,
+            "type": "object",
+            "properties": {
+              "untrusted": { "type": "boolean", "const": true },
+              "text": { "type": "string" }
+            },
+            "required": ["untrusted", "text"],
+            "additionalProperties": false
+          },
+          "reviewed_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              { "type": "null" }
+            ]
+          },
+          "review_by": { "type": "string", "format": "date-time" },
+          "shadow_only": { "type": "boolean" },
+          "acknowledges_kev": { "type": "boolean" },
+          "baseline_exposure": {
+            "anyOf": [
+              { "type": "string", "enum": ["public", "authenticated", "private", "unknown"] },
+              { "type": "null" }
+            ]
+          },
+          "baseline_kev": {
+            "anyOf": [
+              { "type": "string", "enum": ["listed", "not_listed", "unknown"] },
+              { "type": "null" }
+            ]
+          },
+          "revoked_at": {
+            "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+          },
+          "revoked_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              { "type": "null" }
+            ]
+          },
+          "revocation_reason": {
+            "anyOf": [
+              {
+                "readOnly": true,
+                "type": "object",
+                "properties": {
+                  "untrusted": { "type": "boolean", "const": true },
+                  "text": { "type": "string" }
+                },
+                "required": ["untrusted", "text"],
+                "additionalProperties": false
+              },
+              { "type": "null" }
+            ]
+          },
+          "created_at": { "type": "string", "format": "date-time" },
+          "updated_at": { "type": "string", "format": "date-time" },
+          "covered_resources": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "resources_needing_path_pattern": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "unmatched_exclusions": { "type": "array", "items": { "type": "string" } },
+          "replaced_rating_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+            }
+          },
+          "groups_reviewed_again": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+        },
+        "required": [
+          "id",
+          "cve_id",
+          "package_pattern",
+          "path_pattern",
+          "resource_pattern",
+          "exclude_resources",
+          "rating",
+          "lower_only_target_severity",
+          "rationale",
+          "reviewed_by",
+          "review_by",
+          "shadow_only",
+          "acknowledges_kev",
+          "baseline_exposure",
+          "baseline_kev",
+          "revoked_at",
+          "revoked_by",
+          "revocation_reason",
+          "created_at",
+          "updated_at",
+          "covered_resources",
+          "resources_needing_path_pattern",
+          "unmatched_exclusions",
+          "replaced_rating_ids",
+          "groups_reviewed_again"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "exploitability.review_status",
+      "title": "Show what the worker still has to review",
+      "description": "Shows whether scheduled vulnerability reviews are on, how many vulnerabilities wait for one, since when, how many keep failing, and how the last reviews ended. Lists up to 100 that are waiting, longest first, or with show not_reviewed those whose last review had no stored severity to rate or left every affected resource out. changes_to_read counts inventory changes the worker has not looked at yet, so waiting can be too low while it is above zero.",
+      "scope": "read",
+      "write": false,
+      "account_only": false,
+      "roles": ["admin", "member"],
+      "mcp": false,
+      "mcp_name": null,
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "show": {
+            "default": "waiting",
+            "type": "string",
+            "enum": ["waiting", "failing", "not_reviewed"]
+          }
+        },
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "as_of": { "type": "string", "format": "date-time" },
+          "enabled": { "type": "boolean" },
+          "changes_to_read": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "waiting": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "waiting_since": {
+            "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+          },
+          "failing": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "lowered": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "last_reviewed_at": {
+            "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+          },
+          "outcomes": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "enum": ["reviewed", "not_reviewed", "no_match", "no_data"]
+            },
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "required": ["reviewed", "not_reviewed", "no_match", "no_data"]
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "cve_id": {
+                  "type": "string",
+                  "pattern": "^(?:CVE-[0-9]{4}-[0-9]{4,19}|GHSA(?:-[23456789cfghjmpqrvwx]{4}){3})$"
+                },
+                "waiting_since": {
+                  "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+                },
+                "next_review_at": {
+                  "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+                },
+                "attempts": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+                "last_error": { "type": ["string", "null"] },
+                "outcome": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": ["reviewed", "not_reviewed", "no_match", "no_data"]
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "lowered": { "type": "boolean" },
+                "reviewed_at": {
+                  "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+                }
+              },
+              "required": [
+                "cve_id",
+                "waiting_since",
+                "next_review_at",
+                "attempts",
+                "last_error",
+                "outcome",
+                "lowered",
+                "reviewed_at"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "as_of",
+          "enabled",
+          "changes_to_read",
+          "waiting",
+          "waiting_since",
+          "failing",
+          "lowered",
+          "last_reviewed_at",
+          "outcomes",
+          "items"
+        ],
         "additionalProperties": false
       }
     },
@@ -22098,6 +24190,2148 @@
       }
     },
     {
+      "name": "inventory.classification_rule_preview",
+      "title": "Preview what a classification rule matches",
+      "description": "Lists the stored resources that the given patterns match, without saving anything. decided_resources are those the rule would decide at that priority. The others match an enabled rule that is tried first, and decided_by_earlier_rule names those rules. Give name to leave the stored rule with that name out. newly_excluded_resources are in lookups now and would leave them if the rule sets excluded. Retired resources are not counted. Labels and names are as they were last collected or sent, so a resource nobody reported is not here.",
+      "scope": "read",
+      "write": false,
+      "account_only": false,
+      "roles": ["admin", "member"],
+      "mcp": false,
+      "mcp_name": null,
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 120,
+            "pattern": "^[A-Za-z0-9._:/@+#~=-]{1,300}$"
+          },
+          "priority": { "default": 100, "type": "integer", "minimum": 1, "maximum": 10000 },
+          "match_project": {
+            "default": null,
+            "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 200 }, { "type": "null" }]
+          },
+          "match_name": {
+            "default": null,
+            "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 300 }, { "type": "null" }]
+          },
+          "match_uid": {
+            "default": null,
+            "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 400 }, { "type": "null" }]
+          },
+          "match_label_key": {
+            "default": null,
+            "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 128 }, { "type": "null" }]
+          },
+          "match_label_value": {
+            "default": null,
+            "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 256 }, { "type": "null" }]
+          }
+        },
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "as_of": { "type": "string", "format": "date-time" },
+          "checked_resources": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "matched_resources": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "decided_resources": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "newly_excluded_resources": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "decided_by_earlier_rule": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": { "type": "string" },
+                "resources": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+              },
+              "required": ["name", "resources"],
+              "additionalProperties": false
+            }
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "cloud_resource_id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                },
+                "resource_kind": {
+                  "type": "string",
+                  "enum": [
+                    "vm_instance",
+                    "storage_bucket",
+                    "iam_role",
+                    "iam_user",
+                    "iam_policy",
+                    "security_group",
+                    "database_instance",
+                    "k8s_cluster",
+                    "k8s_namespace",
+                    "k8s_workload",
+                    "k8s_rbac",
+                    "host_os",
+                    "docker_daemon",
+                    "gke_node_pool",
+                    "artifact_repository",
+                    "cloud_run_service"
+                  ]
+                },
+                "name": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                },
+                "cloud_project": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                }
+              },
+              "required": ["cloud_resource_id", "resource_kind", "name", "cloud_project"],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "as_of",
+          "checked_resources",
+          "matched_resources",
+          "decided_resources",
+          "newly_excluded_resources",
+          "decided_by_earlier_rule",
+          "items"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "inventory.classification_rule_upsert",
+      "title": "Create or change a resource classification rule",
+      "description": "Saves the rule with this name. Every pattern it sets has to match: project, name, uid, or one label key with a value pattern (* and ? are wildcards, case is ignored). The first enabled match by priority decides, and labels fill in what it leaves unset. Only a rule can mark a resource excluded or sandbox. A field left out keeps its value, null clears it, and enabled false turns the rule off. Collected resources change on the next collection, ingested ones when they are next sent. Requires an active administrator session.",
+      "scope": "admin",
+      "write": true,
+      "account_only": true,
+      "roles": ["admin"],
+      "mcp": false,
+      "mcp_name": null,
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 120,
+            "pattern": "^[A-Za-z0-9._:/@+#~=-]{1,300}$"
+          },
+          "priority": { "type": "integer", "minimum": 1, "maximum": 10000 },
+          "enabled": { "type": "boolean" },
+          "match_project": {
+            "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 200 }, { "type": "null" }]
+          },
+          "match_name": {
+            "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 300 }, { "type": "null" }]
+          },
+          "match_uid": {
+            "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 400 }, { "type": "null" }]
+          },
+          "match_label_key": {
+            "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 128 }, { "type": "null" }]
+          },
+          "match_label_value": {
+            "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 256 }, { "type": "null" }]
+          },
+          "trust_level": {
+            "anyOf": [
+              { "type": "string", "enum": ["tl1", "tl2", "tl3", "tl4", "tl5"] },
+              { "type": "null" }
+            ]
+          },
+          "owner_team": {
+            "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 120 }, { "type": "null" }]
+          },
+          "environment": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["production", "staging", "development", "shared", "sandbox"]
+              },
+              { "type": "null" }
+            ]
+          },
+          "resource_group": {
+            "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 200 }, { "type": "null" }]
+          },
+          "excluded": { "type": "boolean" },
+          "note": {
+            "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 500 }, { "type": "null" }]
+          }
+        },
+        "required": ["name"],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+          },
+          "name": { "type": "string" },
+          "priority": { "type": "integer", "minimum": 1, "maximum": 10000 },
+          "enabled": { "type": "boolean" },
+          "match_project": { "type": ["string", "null"] },
+          "match_name": { "type": ["string", "null"] },
+          "match_uid": { "type": ["string", "null"] },
+          "match_label_key": { "type": ["string", "null"] },
+          "match_label_value": { "type": ["string", "null"] },
+          "trust_level": {
+            "anyOf": [
+              { "type": "string", "enum": ["tl1", "tl2", "tl3", "tl4", "tl5"] },
+              { "type": "null" }
+            ]
+          },
+          "owner_team": { "type": ["string", "null"] },
+          "environment": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["production", "staging", "development", "shared", "sandbox"]
+              },
+              { "type": "null" }
+            ]
+          },
+          "resource_group": { "type": ["string", "null"] },
+          "excluded": { "type": "boolean" },
+          "note": {
+            "anyOf": [
+              {
+                "readOnly": true,
+                "type": "object",
+                "properties": {
+                  "untrusted": { "type": "boolean", "const": true },
+                  "text": { "type": "string" }
+                },
+                "required": ["untrusted", "text"],
+                "additionalProperties": false
+              },
+              { "type": "null" }
+            ]
+          },
+          "updated_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              { "type": "null" }
+            ]
+          },
+          "created_at": { "type": "string", "format": "date-time" },
+          "updated_at": { "type": "string", "format": "date-time" }
+        },
+        "required": [
+          "id",
+          "name",
+          "priority",
+          "enabled",
+          "match_project",
+          "match_name",
+          "match_uid",
+          "match_label_key",
+          "match_label_value",
+          "trust_level",
+          "owner_team",
+          "environment",
+          "resource_group",
+          "excluded",
+          "note",
+          "updated_by",
+          "created_at",
+          "updated_at"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "inventory.classification_rules_list",
+      "title": "List resource classification rules",
+      "description": "Lists the rules that give cloud resources a trust level, owner, environment or resource group, or leave them out of lookups, in the order they are tried. The first enabled match decides.",
+      "scope": "read",
+      "write": false,
+      "account_only": false,
+      "roles": ["admin", "member"],
+      "mcp": false,
+      "mcp_name": null,
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                },
+                "name": { "type": "string" },
+                "priority": { "type": "integer", "minimum": 1, "maximum": 10000 },
+                "enabled": { "type": "boolean" },
+                "match_project": { "type": ["string", "null"] },
+                "match_name": { "type": ["string", "null"] },
+                "match_uid": { "type": ["string", "null"] },
+                "match_label_key": { "type": ["string", "null"] },
+                "match_label_value": { "type": ["string", "null"] },
+                "trust_level": {
+                  "anyOf": [
+                    { "type": "string", "enum": ["tl1", "tl2", "tl3", "tl4", "tl5"] },
+                    { "type": "null" }
+                  ]
+                },
+                "owner_team": { "type": ["string", "null"] },
+                "environment": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": ["production", "staging", "development", "shared", "sandbox"]
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "resource_group": { "type": ["string", "null"] },
+                "excluded": { "type": "boolean" },
+                "note": {
+                  "anyOf": [
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "untrusted": { "type": "boolean", "const": true },
+                        "text": { "type": "string" }
+                      },
+                      "required": ["untrusted", "text"],
+                      "additionalProperties": false
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "updated_by": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "created_at": { "type": "string", "format": "date-time" },
+                "updated_at": { "type": "string", "format": "date-time" }
+              },
+              "required": [
+                "id",
+                "name",
+                "priority",
+                "enabled",
+                "match_project",
+                "match_name",
+                "match_uid",
+                "match_label_key",
+                "match_label_value",
+                "trust_level",
+                "owner_team",
+                "environment",
+                "resource_group",
+                "excluded",
+                "note",
+                "updated_by",
+                "created_at",
+                "updated_at"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["items"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "inventory.cve_blast_radius",
+      "title": "Query fleet blast radius for a CVE, package, or OS build",
+      "description": "Lists the resources in the stored inventory that have a package claimed to be affected by a CVE, a package by name, or an older OS build, with one row per resource, package and path. cve_id also finds claims under the other ids stored advisories give the same vulnerability, and vulnerability_ids names every id searched. Totals count every affected resource once, whatever the page size. An empty result means no host was affected at its last check, and only when coverage.status is complete. fixed_os_builds takes the fixed build of each OS milestone and lists hosts on an older build of the same family and milestone. max_os_build_id is the same for a single build. With a CVE or package, builds clear only packages of the OS itself, never a copy in an image, library or runtime. unknown_build_resources counts the matching hosts that build data can neither list nor clear. hidden_resources counts affected resources left out because they are sandbox, excluded, or only match on an excluded path. include_sandbox and include_excluded_paths, which also covers excluded resources, bring them back. total_affected_bindings leaves out bindings marked current and those on another image. bindings_by_status counts all of them on that image, because a current binding can still sit on a host with an unpatched OS. unlinked_bindings have no live host, so they are in neither.",
+      "scope": "read",
+      "write": false,
+      "account_only": false,
+      "roles": ["admin", "member"],
+      "mcp": true,
+      "mcp_name": "inventory_cve_blast_radius",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "cve_id": {
+            "type": "string",
+            "pattern": "^(?:CVE-[0-9]{4}-[0-9]{4,19}|GHSA(?:-[23456789cfghjmpqrvwx]{4}){3})$"
+          },
+          "package_name": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "max_os_build_id": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "fixed_os_builds": {
+            "minItems": 1,
+            "maxItems": 32,
+            "type": "array",
+            "items": { "type": "string", "minLength": 1, "maxLength": 120 }
+          },
+          "include_sandbox": { "default": false, "type": "boolean" },
+          "include_excluded_paths": { "default": false, "type": "boolean" },
+          "limit": { "default": 200, "type": "integer", "minimum": 1, "maximum": 500 },
+          "cursor": { "type": "string", "maxLength": 512 }
+        },
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "as_of": { "type": "string", "format": "date-time" },
+          "vulnerability_ids": { "type": "array", "items": { "type": "string" } },
+          "total_affected_resources": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "hidden_resources": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "total_affected_bindings": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "bindings_by_status": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "enum": ["current", "pending_converge", "converge_failed", "outdated", "unknown"]
+            },
+            "additionalProperties": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+          },
+          "unlinked_bindings": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "by_trust_level": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "enum": ["tl1", "tl2", "tl3", "tl4", "tl5", "unclassified"]
+            },
+            "additionalProperties": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+          },
+          "by_owner_team": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "owner_team": {
+                  "anyOf": [
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "untrusted": { "type": "boolean", "const": true },
+                        "text": { "type": "string" }
+                      },
+                      "required": ["untrusted", "text"],
+                      "additionalProperties": false
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "resources": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+              },
+              "required": ["owner_team", "resources"],
+              "additionalProperties": false
+            }
+          },
+          "owner_teams_total": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "unknown_build_resources": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "coverage": {
+            "type": "object",
+            "properties": {
+              "status": { "type": "string", "enum": ["complete", "partial", "no_data"] },
+              "resources_total": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "resources_with_software": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "unknown_build_resources": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "stale_resources": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "unchecked_resources": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "unlisted_accounts": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "excluded_resources": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "sandbox_resources": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "unclassified_resources": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "status",
+              "resources_total",
+              "resources_with_software",
+              "unknown_build_resources",
+              "stale_resources",
+              "unchecked_resources",
+              "unlisted_accounts",
+              "excluded_resources",
+              "sandbox_resources",
+              "unclassified_resources"
+            ],
+            "additionalProperties": false
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "cloud_resource_id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                },
+                "resource_kind": {
+                  "type": "string",
+                  "enum": [
+                    "vm_instance",
+                    "storage_bucket",
+                    "iam_role",
+                    "iam_user",
+                    "iam_policy",
+                    "security_group",
+                    "database_instance",
+                    "k8s_cluster",
+                    "k8s_namespace",
+                    "k8s_workload",
+                    "k8s_rbac",
+                    "host_os",
+                    "docker_daemon",
+                    "gke_node_pool",
+                    "artifact_repository",
+                    "cloud_run_service"
+                  ]
+                },
+                "resource_uid": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                },
+                "resource_name": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                },
+                "cloud_project": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                },
+                "trust_level": {
+                  "anyOf": [
+                    { "type": "string", "enum": ["tl1", "tl2", "tl3", "tl4", "tl5"] },
+                    { "type": "null" }
+                  ]
+                },
+                "owner_team": {
+                  "anyOf": [
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "untrusted": { "type": "boolean", "const": true },
+                        "text": { "type": "string" }
+                      },
+                      "required": ["untrusted", "text"],
+                      "additionalProperties": false
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "resource_group": {
+                  "anyOf": [
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "untrusted": { "type": "boolean", "const": true },
+                        "text": { "type": "string" }
+                      },
+                      "required": ["untrusted", "text"],
+                      "additionalProperties": false
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "environment": {
+                  "type": "string",
+                  "enum": ["production", "staging", "development", "shared", "sandbox"]
+                },
+                "exposure": {
+                  "type": "string",
+                  "enum": ["public", "authenticated", "private", "unknown"]
+                },
+                "os_build_id": {
+                  "anyOf": [
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "untrusted": { "type": "boolean", "const": true },
+                        "text": { "type": "string" }
+                      },
+                      "required": ["untrusted", "text"],
+                      "additionalProperties": false
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "package_name": {
+                  "anyOf": [
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "untrusted": { "type": "boolean", "const": true },
+                        "text": { "type": "string" }
+                      },
+                      "required": ["untrusted", "text"],
+                      "additionalProperties": false
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "package_version": {
+                  "anyOf": [
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "untrusted": { "type": "boolean", "const": true },
+                        "text": { "type": "string" }
+                      },
+                      "required": ["untrusted", "text"],
+                      "additionalProperties": false
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "source_layer": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "os_package",
+                        "image_layer",
+                        "runtime_unpacked",
+                        "library",
+                        "kernel",
+                        "userdata"
+                      ]
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "location_path": {
+                  "anyOf": [
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "untrusted": { "type": "boolean", "const": true },
+                        "text": { "type": "string" }
+                      },
+                      "required": ["untrusted", "text"],
+                      "additionalProperties": false
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "affected_bindings_count": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "cloud_resource_id",
+                "resource_kind",
+                "resource_uid",
+                "resource_name",
+                "cloud_project",
+                "trust_level",
+                "owner_team",
+                "resource_group",
+                "environment",
+                "exposure",
+                "os_build_id",
+                "package_name",
+                "package_version",
+                "source_layer",
+                "location_path",
+                "affected_bindings_count"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "next_cursor": { "type": ["string", "null"] }
+        },
+        "required": [
+          "as_of",
+          "vulnerability_ids",
+          "total_affected_resources",
+          "hidden_resources",
+          "total_affected_bindings",
+          "bindings_by_status",
+          "unlinked_bindings",
+          "by_trust_level",
+          "by_owner_team",
+          "owner_teams_total",
+          "unknown_build_resources",
+          "coverage",
+          "items",
+          "next_cursor"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "inventory.fleet_ingest",
+      "title": "Ingest cloud compute patch and software catalog snapshot",
+      "description": "Stores hosts, their OS build and packages, and workload bindings for one registered cloud account. A token can write only an account an administrator listed it on, and can never create one. Fields left out keep their value and null clears them. On a resource a collector also lists, only the OS, kernel, patch status, images, packages and an otherwise unset trust level are taken. No caller can mark a resource sandbox or excluded. A software list replaces the stored list, unless software_snapshot says it is one part: then packages are retired only when the call with finalize matches expected_count, the number of distinct purl and path pairs. bindings_snapshot does the same for bindings, and resources_snapshot for resources: its final call retires resources only this operation knows that are not in it, and shows that an account no collector lists was listed in full. A vulnerabilities list says what is known to affect that package on that host, and an empty one that a check found nothing. Without it the package counts as not checked. A claim is withdrawn once no host in the account makes it. A report about a time before the one already stored changes no resource fields. os_build_source agent means the running host reported the build, and only that can prove a host is patched.",
+      "scope": "run",
+      "write": true,
+      "account_only": false,
+      "roles": ["admin", "member"],
+      "mcp": false,
+      "mcp_name": null,
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "provider": {
+            "default": "gcp",
+            "type": "string",
+            "enum": ["aws", "gcp", "azure", "kubernetes", "ssh_host"]
+          },
+          "account_key": { "type": "string", "pattern": "^[A-Za-z0-9._:/@+#~=-]{1,300}$" },
+          "resources": {
+            "default": [],
+            "maxItems": 200,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "resource_kind": {
+                  "type": "string",
+                  "enum": [
+                    "vm_instance",
+                    "storage_bucket",
+                    "iam_role",
+                    "iam_user",
+                    "iam_policy",
+                    "security_group",
+                    "database_instance",
+                    "k8s_cluster",
+                    "k8s_namespace",
+                    "k8s_workload",
+                    "k8s_rbac",
+                    "host_os",
+                    "docker_daemon",
+                    "gke_node_pool",
+                    "artifact_repository",
+                    "cloud_run_service"
+                  ]
+                },
+                "resource_uid": { "type": "string", "minLength": 1, "maxLength": 400 },
+                "name": { "type": "string", "minLength": 1, "maxLength": 300 },
+                "region": {
+                  "anyOf": [
+                    { "type": "string", "minLength": 1, "maxLength": 80 },
+                    { "type": "null" }
+                  ]
+                },
+                "exposure": {
+                  "type": "string",
+                  "enum": ["public", "authenticated", "private", "unknown"]
+                },
+                "crown_jewel": { "type": "boolean" },
+                "cloud_project": { "type": "string", "minLength": 1, "maxLength": 128 },
+                "trust_level": {
+                  "anyOf": [
+                    { "type": "string", "enum": ["tl1", "tl2", "tl3", "tl4", "tl5"] },
+                    { "type": "null" }
+                  ]
+                },
+                "owner_team": {
+                  "anyOf": [
+                    { "type": "string", "minLength": 1, "maxLength": 120 },
+                    { "type": "null" }
+                  ]
+                },
+                "resource_group": {
+                  "anyOf": [
+                    { "type": "string", "minLength": 1, "maxLength": 200 },
+                    { "type": "null" }
+                  ]
+                },
+                "environment": {
+                  "type": "string",
+                  "enum": ["production", "staging", "development", "shared"]
+                },
+                "os_name": {
+                  "anyOf": [
+                    { "type": "string", "minLength": 1, "maxLength": 160 },
+                    { "type": "null" }
+                  ]
+                },
+                "os_build_id": {
+                  "anyOf": [
+                    { "type": "string", "minLength": 1, "maxLength": 120 },
+                    { "type": "null" }
+                  ]
+                },
+                "os_build_source": {
+                  "anyOf": [
+                    { "type": "string", "enum": ["agent", "image", "label"] },
+                    { "type": "null" }
+                  ]
+                },
+                "kernel_version": {
+                  "anyOf": [
+                    { "type": "string", "minLength": 1, "maxLength": 120 },
+                    { "type": "null" }
+                  ]
+                },
+                "patch_status": {
+                  "type": "string",
+                  "enum": ["current", "pending_patch", "outdated", "end_of_life", "unknown"]
+                },
+                "has_runtime_userdata": { "type": "boolean" },
+                "active_image_refs": {
+                  "maxItems": 50,
+                  "type": "array",
+                  "items": { "type": "string", "minLength": 1, "maxLength": 512 }
+                },
+                "software": {
+                  "maxItems": 5000,
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "purl": { "type": "string", "minLength": 1, "maxLength": 400 },
+                      "ecosystem": { "type": "string", "minLength": 1, "maxLength": 64 },
+                      "package_name": { "type": "string", "minLength": 1, "maxLength": 200 },
+                      "version": { "type": "string", "minLength": 0, "maxLength": 120 },
+                      "license_expression": {
+                        "anyOf": [
+                          { "type": "string", "minLength": 1, "maxLength": 512 },
+                          { "type": "null" }
+                        ]
+                      },
+                      "source_kind": {
+                        "type": "string",
+                        "enum": [
+                          "os_package",
+                          "library",
+                          "kernel",
+                          "container_image",
+                          "runtime_unpacked",
+                          "managed_service"
+                        ]
+                      },
+                      "source_layer": {
+                        "default": "library",
+                        "type": "string",
+                        "enum": [
+                          "os_package",
+                          "image_layer",
+                          "runtime_unpacked",
+                          "library",
+                          "kernel",
+                          "userdata"
+                        ]
+                      },
+                      "location_path": {
+                        "default": "",
+                        "type": "string",
+                        "minLength": 0,
+                        "maxLength": 500
+                      },
+                      "image_digest": {
+                        "anyOf": [
+                          { "type": "string", "minLength": 1, "maxLength": 160 },
+                          { "type": "null" }
+                        ]
+                      },
+                      "latest_fixed_version": {
+                        "anyOf": [
+                          { "type": "string", "minLength": 1, "maxLength": 120 },
+                          { "type": "null" }
+                        ]
+                      },
+                      "vulnerabilities": {
+                        "maxItems": 2000,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "pattern": "^(?:CVE-[0-9]{4}-[0-9]{4,19}|GHSA(?:-[23456789cfghjmpqrvwx]{4}){3})$"
+                            },
+                            "severity": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "enum": ["info", "low", "medium", "high", "critical"]
+                                },
+                                { "type": "null" }
+                              ]
+                            },
+                            "fixed_version": {
+                              "anyOf": [
+                                { "type": "string", "minLength": 1, "maxLength": 120 },
+                                { "type": "null" }
+                              ]
+                            },
+                            "fixed_os_builds": {
+                              "maxItems": 32,
+                              "type": "array",
+                              "items": { "type": "string", "minLength": 1, "maxLength": 120 }
+                            }
+                          },
+                          "required": ["id"],
+                          "additionalProperties": false
+                        }
+                      }
+                    },
+                    "required": ["purl", "ecosystem", "package_name", "version"],
+                    "additionalProperties": false
+                  }
+                },
+                "software_snapshot": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                    },
+                    "taken_at": {
+                      "type": "string",
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                    },
+                    "finalize": { "default": false, "type": "boolean" },
+                    "expected_count": { "type": "integer", "minimum": 0, "maximum": 20000 }
+                  },
+                  "required": ["id", "taken_at"],
+                  "additionalProperties": false
+                }
+              },
+              "required": ["resource_kind", "resource_uid", "name", "cloud_project"],
+              "additionalProperties": false
+            }
+          },
+          "resources_snapshot": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              "taken_at": {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+              },
+              "finalize": { "default": false, "type": "boolean" },
+              "expected_count": { "type": "integer", "minimum": 0, "maximum": 1000000 }
+            },
+            "required": ["id", "taken_at"],
+            "additionalProperties": false
+          },
+          "bindings": {
+            "default": [],
+            "maxItems": 5000,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "binding_key": { "type": "string", "minLength": 1, "maxLength": 200 },
+                "tenant_id": { "type": "string", "minLength": 1, "maxLength": 120 },
+                "environment_name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                "plan_tier": {
+                  "anyOf": [
+                    { "type": "string", "minLength": 1, "maxLength": 64 },
+                    { "type": "null" }
+                  ]
+                },
+                "resource_uid": {
+                  "anyOf": [
+                    { "type": "string", "minLength": 1, "maxLength": 400 },
+                    { "type": "null" }
+                  ]
+                },
+                "runtime_name": { "type": "string", "minLength": 1, "maxLength": 80 },
+                "runtime_version": { "type": "string", "minLength": 1, "maxLength": 120 },
+                "image_digest": {
+                  "anyOf": [
+                    { "type": "string", "minLength": 1, "maxLength": 160 },
+                    { "type": "null" }
+                  ]
+                },
+                "patch_status": {
+                  "default": "unknown",
+                  "type": "string",
+                  "enum": ["current", "pending_converge", "converge_failed", "outdated", "unknown"]
+                },
+                "last_converged_at": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                    },
+                    { "type": "null" }
+                  ]
+                }
+              },
+              "required": [
+                "binding_key",
+                "tenant_id",
+                "environment_name",
+                "runtime_name",
+                "runtime_version"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "bindings_snapshot": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              "taken_at": {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+              },
+              "finalize": { "default": false, "type": "boolean" },
+              "expected_count": { "type": "integer", "minimum": 0, "maximum": 10000000 }
+            },
+            "required": ["id", "taken_at"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["account_key"],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "cloud_account_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+          },
+          "resources_upserted": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "collector_managed_resources": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "outdated_resources": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "resources_snapshot": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "enum": ["complete", "in_progress", "count_mismatch", "superseded"]
+                  },
+                  "stored_count": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+                },
+                "required": ["status", "stored_count"],
+                "additionalProperties": false
+              },
+              { "type": "null" }
+            ]
+          },
+          "software_catalog_upserted": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "catalog_conflicts": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "mappings_upserted": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "software_snapshots": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "type": "string",
+                  "enum": ["complete", "in_progress", "count_mismatch", "superseded"]
+                },
+                "stored_count": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+                "resource_uid": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                }
+              },
+              "required": ["status", "stored_count", "resource_uid"],
+              "additionalProperties": false
+            }
+          },
+          "bindings_upserted": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "unresolved_resources": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "unresolved_resource_uids": {
+            "maxItems": 50,
+            "type": "array",
+            "items": {
+              "readOnly": true,
+              "type": "object",
+              "properties": {
+                "untrusted": { "type": "boolean", "const": true },
+                "text": { "type": "string" }
+              },
+              "required": ["untrusted", "text"],
+              "additionalProperties": false
+            }
+          },
+          "bindings_snapshot": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "enum": ["complete", "in_progress", "count_mismatch", "superseded"]
+                  },
+                  "stored_count": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+                },
+                "required": ["status", "stored_count"],
+                "additionalProperties": false
+              },
+              { "type": "null" }
+            ]
+          },
+          "ingested_at": { "type": "string", "format": "date-time" }
+        },
+        "required": [
+          "cloud_account_id",
+          "resources_upserted",
+          "collector_managed_resources",
+          "outdated_resources",
+          "resources_snapshot",
+          "software_catalog_upserted",
+          "catalog_conflicts",
+          "mappings_upserted",
+          "software_snapshots",
+          "bindings_upserted",
+          "unresolved_resources",
+          "unresolved_resource_uids",
+          "bindings_snapshot",
+          "ingested_at"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "inventory.fleet_patch_status",
+      "title": "Summarize cloud compute and binding patch status",
+      "description": "Counts live compute resources (VMs, hosts, container daemons, Kubernetes workloads and Cloud Run services) and workload bindings by patch status. Set resource_kind to count another kind, such as databases or node pools. tenant_id narrows resources to those the tenant has a binding on. The status comes from inventory.fleet_ingest only: a resource nobody reported on is unknown, never current, and so is one last reported current over three days ago. stale_status_resources counts every status that old. coverage says how much of the fleet the package lists cover.",
+      "scope": "read",
+      "write": false,
+      "account_only": false,
+      "roles": ["admin", "member"],
+      "mcp": true,
+      "mcp_name": "inventory_fleet_patch_status",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "cloud_project": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "trust_level": { "type": "string", "enum": ["tl1", "tl2", "tl3", "tl4", "tl5"] },
+          "owner_team": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "environment": {
+            "type": "string",
+            "enum": ["production", "staging", "development", "shared", "sandbox"]
+          },
+          "tenant_id": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "resource_kind": {
+            "type": "string",
+            "enum": [
+              "vm_instance",
+              "storage_bucket",
+              "iam_role",
+              "iam_user",
+              "iam_policy",
+              "security_group",
+              "database_instance",
+              "k8s_cluster",
+              "k8s_namespace",
+              "k8s_workload",
+              "k8s_rbac",
+              "host_os",
+              "docker_daemon",
+              "gke_node_pool",
+              "artifact_repository",
+              "cloud_run_service"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "as_of": { "type": "string", "format": "date-time" },
+          "resources_by_status": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "enum": ["current", "pending_patch", "outdated", "end_of_life", "unknown"]
+            },
+            "additionalProperties": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+          },
+          "resources_by_kind": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "enum": [
+                "vm_instance",
+                "storage_bucket",
+                "iam_role",
+                "iam_user",
+                "iam_policy",
+                "security_group",
+                "database_instance",
+                "k8s_cluster",
+                "k8s_namespace",
+                "k8s_workload",
+                "k8s_rbac",
+                "host_os",
+                "docker_daemon",
+                "gke_node_pool",
+                "artifact_repository",
+                "cloud_run_service"
+              ]
+            },
+            "additionalProperties": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+          },
+          "bindings_by_status": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "enum": ["current", "pending_converge", "converge_failed", "outdated", "unknown"]
+            },
+            "additionalProperties": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+          },
+          "stale_status_resources": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "runtime_userdata_resources": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "total_resources": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "total_bindings": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "unlinked_bindings": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "coverage": {
+            "type": "object",
+            "properties": {
+              "status": { "type": "string", "enum": ["complete", "partial", "no_data"] },
+              "resources_total": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "resources_with_software": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "unknown_build_resources": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "stale_resources": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "unchecked_resources": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "unlisted_accounts": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "excluded_resources": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "sandbox_resources": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "unclassified_resources": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "status",
+              "resources_total",
+              "resources_with_software",
+              "unknown_build_resources",
+              "stale_resources",
+              "unchecked_resources",
+              "unlisted_accounts",
+              "excluded_resources",
+              "sandbox_resources",
+              "unclassified_resources"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "as_of",
+          "resources_by_status",
+          "resources_by_kind",
+          "bindings_by_status",
+          "stale_status_resources",
+          "runtime_userdata_resources",
+          "total_resources",
+          "total_bindings",
+          "unlinked_bindings",
+          "coverage"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "inventory.ingest_access_set",
+      "title": "Set who may write a cloud account inventory",
+      "description": "Sets the API tokens allowed to call inventory.fleet_ingest for one registered cloud account, and the path globs whose packages are left out of its lookups. Leaving a list out keeps it as it is. A package path that no longer matches a glob counts again at once. A new glob applies to each host from its next package list. Requires an active administrator session.",
+      "scope": "admin",
+      "write": true,
+      "account_only": true,
+      "roles": ["admin"],
+      "mcp": false,
+      "mcp_name": null,
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "provider": {
+            "default": "gcp",
+            "type": "string",
+            "enum": ["aws", "gcp", "azure", "kubernetes", "ssh_host"]
+          },
+          "account_key": { "type": "string", "pattern": "^[A-Za-z0-9._:/@+#~=-]{1,300}$" },
+          "ingest_token_ids": {
+            "maxItems": 50,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+            }
+          },
+          "exclude_path_globs": {
+            "maxItems": 100,
+            "type": "array",
+            "items": { "type": "string", "minLength": 1, "maxLength": 300 }
+          }
+        },
+        "required": ["account_key"],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+          },
+          "provider": {
+            "type": "string",
+            "enum": ["aws", "gcp", "azure", "kubernetes", "ssh_host"]
+          },
+          "account_key": { "type": "string" },
+          "display_name": {
+            "readOnly": true,
+            "type": "object",
+            "properties": {
+              "untrusted": { "type": "boolean", "const": true },
+              "text": { "type": "string" }
+            },
+            "required": ["untrusted", "text"],
+            "additionalProperties": false
+          },
+          "environment": {
+            "type": "string",
+            "enum": ["production", "staging", "development", "shared", "sandbox"]
+          },
+          "scope_config": {
+            "readOnly": true,
+            "type": "object",
+            "properties": {
+              "untrusted": { "type": "boolean", "const": true },
+              "text": { "type": "string" }
+            },
+            "required": ["untrusted", "text"],
+            "additionalProperties": false
+          },
+          "ingest_token_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+            }
+          },
+          "exclude_path_globs": { "type": "array", "items": { "type": "string" } },
+          "collection_sections": {
+            "type": "object",
+            "propertyNames": { "type": "string", "pattern": "^[a-z_]{1,40}$" },
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "status": { "type": "string", "enum": ["ok", "partial", "error", "disabled"] },
+                "error": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "invalid_setting",
+                        "not_permitted",
+                        "plan_required",
+                        "rate_limited",
+                        "not_found",
+                        "http_error",
+                        "unreachable",
+                        "too_large",
+                        "malformed",
+                        "window_full"
+                      ]
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "items": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+              },
+              "required": ["status", "error", "items"],
+              "additionalProperties": false
+            }
+          },
+          "collected_labels": {
+            "readOnly": true,
+            "type": "object",
+            "properties": {
+              "untrusted": { "type": "boolean", "const": true },
+              "text": { "type": "string" }
+            },
+            "required": ["untrusted", "text"],
+            "additionalProperties": false
+          },
+          "resources_snapshot_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              { "type": "null" }
+            ]
+          },
+          "resources_snapshot_at": {
+            "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+          },
+          "bindings_snapshot_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              { "type": "null" }
+            ]
+          },
+          "bindings_snapshot_at": {
+            "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+          },
+          "enabled": { "type": "boolean" },
+          "last_scanned_at": {
+            "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+          },
+          "last_status": { "type": "string", "enum": ["ok", "partial", "error", "not_run"] },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              { "type": "null" }
+            ]
+          },
+          "created_at": { "type": "string", "format": "date-time" },
+          "updated_at": { "type": "string", "format": "date-time" }
+        },
+        "required": [
+          "id",
+          "provider",
+          "account_key",
+          "display_name",
+          "environment",
+          "scope_config",
+          "ingest_token_ids",
+          "exclude_path_globs",
+          "collection_sections",
+          "collected_labels",
+          "resources_snapshot_id",
+          "resources_snapshot_at",
+          "bindings_snapshot_id",
+          "bindings_snapshot_at",
+          "enabled",
+          "last_scanned_at",
+          "last_status",
+          "created_by",
+          "created_at",
+          "updated_at"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "inventory.maintenance_window_simulate",
+      "title": "Simulate maintenance window duration against rollout profiles",
+      "description": "Calculates what percentage of services, TL1/TL2 critical groups, and open patchable CVEs can be patched across candidate maintenance window lengths (in minutes). It works only from the rollout profiles an administrator typed in, including their CVE counts. A group fits whole or not at all, a group that needs no window always fits, and dependencies are not modeled. A percentage is null when there is nothing to measure.",
+      "scope": "read",
+      "write": false,
+      "account_only": false,
+      "roles": ["admin", "member"],
+      "mcp": true,
+      "mcp_name": "inventory_maintenance_window_simulate",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "window_minutes": {
+            "default": [60, 120, 240, 360],
+            "minItems": 1,
+            "maxItems": 12,
+            "type": "array",
+            "items": { "type": "integer", "minimum": 15, "maximum": 10080 }
+          },
+          "owner_team": { "type": "string", "minLength": 1, "maxLength": 120 }
+        },
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "as_of": { "type": "string", "format": "date-time" },
+          "scenarios": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "window_minutes": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                "services_fit": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+                "total_services": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+                "service_coverage_pct": { "type": ["number", "null"] },
+                "critical_tier_fit": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "total_critical_tier": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "critical_tier_coverage_pct": { "type": ["number", "null"] },
+                "patchable_cves_cleared": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "total_patchable_cves": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "cve_coverage_pct": { "type": ["number", "null"] },
+                "unpatched_groups": { "type": "array", "items": { "type": "string" } }
+              },
+              "required": [
+                "window_minutes",
+                "services_fit",
+                "total_services",
+                "service_coverage_pct",
+                "critical_tier_fit",
+                "total_critical_tier",
+                "critical_tier_coverage_pct",
+                "patchable_cves_cleared",
+                "total_patchable_cves",
+                "cve_coverage_pct",
+                "unpatched_groups"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["as_of", "scenarios"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "inventory.rescan_list",
+      "title": "List rescan requests",
+      "description": "Lists rescan requests, newest first. running means a listing of one of its projects began. completed means every project was listed after the request, and a reason beside it names what could not be read and which target_resource_uids are not in the inventory. failed always has a reason. The newest 5,000 that ended are kept.",
+      "scope": "read",
+      "write": false,
+      "account_only": false,
+      "roles": ["admin", "member"],
+      "mcp": true,
+      "mcp_name": "inventory_rescan_list",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "status": { "type": "string", "enum": ["queued", "running", "completed", "failed"] },
+          "limit": { "default": 50, "type": "integer", "minimum": 1, "maximum": 200 }
+        },
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "as_of": { "type": "string", "format": "date-time" },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                },
+                "trigger_source": {
+                  "type": "string",
+                  "enum": [
+                    "github_deployment",
+                    "gcp_api_event",
+                    "registry_push",
+                    "cve_drop",
+                    "manual"
+                  ]
+                },
+                "resource_group": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                },
+                "cloud_project": {
+                  "anyOf": [
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "untrusted": { "type": "boolean", "const": true },
+                        "text": { "type": "string" }
+                      },
+                      "required": ["untrusted", "text"],
+                      "additionalProperties": false
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "target_resource_uids": {
+                  "type": "array",
+                  "items": {
+                    "readOnly": true,
+                    "type": "object",
+                    "properties": {
+                      "untrusted": { "type": "boolean", "const": true },
+                      "text": { "type": "string" }
+                    },
+                    "required": ["untrusted", "text"],
+                    "additionalProperties": false
+                  }
+                },
+                "event_ref": {
+                  "anyOf": [
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "untrusted": { "type": "boolean", "const": true },
+                        "text": { "type": "string" }
+                      },
+                      "required": ["untrusted", "text"],
+                      "additionalProperties": false
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "status": {
+                  "type": "string",
+                  "enum": ["queued", "running", "completed", "failed"]
+                },
+                "requested_by_kind": { "type": "string", "enum": ["account", "token", "system"] },
+                "requested_by_id": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "requested_at": { "type": "string", "format": "date-time" },
+                "sources": { "type": "array", "items": { "type": "string" } },
+                "started_at": {
+                  "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+                },
+                "completed_at": {
+                  "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+                },
+                "reason": {
+                  "anyOf": [
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "untrusted": { "type": "boolean", "const": true },
+                        "text": { "type": "string" }
+                      },
+                      "required": ["untrusted", "text"],
+                      "additionalProperties": false
+                    },
+                    { "type": "null" }
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "trigger_source",
+                "resource_group",
+                "cloud_project",
+                "target_resource_uids",
+                "event_ref",
+                "status",
+                "requested_by_kind",
+                "requested_by_id",
+                "requested_at",
+                "sources",
+                "started_at",
+                "completed_at",
+                "reason"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["as_of", "items"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "inventory.rescan_request",
+      "title": "Ask for a rescan of a cloud project",
+      "description": "Asks the worker to list a Google Cloud project out of turn after a deployment, cloud API event, registry push, new CVE, or operator decision. cloud_project picks the project. Without it, the stored resources named by target_resource_uids do, or else those in resource_group. The whole project is listed, and packages and CVE claims still come only from inventory.fleet_ingest. A request fails with a reason when nothing stored matches or no Google Cloud collector is configured for the project. A project is listed on request at most every 5 minutes, and never while the provider asks to wait. Sending the same request again while it is queued returns the first one, unless a listing has begun since. At most 1,000 wait: a new one ends the oldest as failed. Requests stay queued while rescans_enabled is off in inventory.settings_set.",
+      "scope": "run",
+      "write": true,
+      "account_only": false,
+      "roles": ["admin", "member"],
+      "mcp": false,
+      "mcp_name": null,
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "trigger_source": {
+            "type": "string",
+            "enum": ["github_deployment", "gcp_api_event", "registry_push", "cve_drop", "manual"]
+          },
+          "resource_group": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "cloud_project": {
+            "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 128 }, { "type": "null" }]
+          },
+          "target_resource_uids": {
+            "default": [],
+            "maxItems": 200,
+            "type": "array",
+            "items": { "type": "string", "minLength": 1, "maxLength": 400 }
+          },
+          "event_ref": {
+            "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 240 }, { "type": "null" }]
+          }
+        },
+        "required": ["trigger_source", "resource_group"],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+          },
+          "trigger_source": {
+            "type": "string",
+            "enum": ["github_deployment", "gcp_api_event", "registry_push", "cve_drop", "manual"]
+          },
+          "resource_group": {
+            "readOnly": true,
+            "type": "object",
+            "properties": {
+              "untrusted": { "type": "boolean", "const": true },
+              "text": { "type": "string" }
+            },
+            "required": ["untrusted", "text"],
+            "additionalProperties": false
+          },
+          "cloud_project": {
+            "anyOf": [
+              {
+                "readOnly": true,
+                "type": "object",
+                "properties": {
+                  "untrusted": { "type": "boolean", "const": true },
+                  "text": { "type": "string" }
+                },
+                "required": ["untrusted", "text"],
+                "additionalProperties": false
+              },
+              { "type": "null" }
+            ]
+          },
+          "target_resource_uids": {
+            "type": "array",
+            "items": {
+              "readOnly": true,
+              "type": "object",
+              "properties": {
+                "untrusted": { "type": "boolean", "const": true },
+                "text": { "type": "string" }
+              },
+              "required": ["untrusted", "text"],
+              "additionalProperties": false
+            }
+          },
+          "event_ref": {
+            "anyOf": [
+              {
+                "readOnly": true,
+                "type": "object",
+                "properties": {
+                  "untrusted": { "type": "boolean", "const": true },
+                  "text": { "type": "string" }
+                },
+                "required": ["untrusted", "text"],
+                "additionalProperties": false
+              },
+              { "type": "null" }
+            ]
+          },
+          "status": { "type": "string", "enum": ["queued", "running", "completed", "failed"] },
+          "requested_by_kind": { "type": "string", "enum": ["account", "token", "system"] },
+          "requested_by_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              { "type": "null" }
+            ]
+          },
+          "requested_at": { "type": "string", "format": "date-time" },
+          "sources": { "type": "array", "items": { "type": "string" } },
+          "started_at": {
+            "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+          },
+          "completed_at": {
+            "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "readOnly": true,
+                "type": "object",
+                "properties": {
+                  "untrusted": { "type": "boolean", "const": true },
+                  "text": { "type": "string" }
+                },
+                "required": ["untrusted", "text"],
+                "additionalProperties": false
+              },
+              { "type": "null" }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "trigger_source",
+          "resource_group",
+          "cloud_project",
+          "target_resource_uids",
+          "event_ref",
+          "status",
+          "requested_by_kind",
+          "requested_by_id",
+          "requested_at",
+          "sources",
+          "started_at",
+          "completed_at",
+          "reason"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "inventory.rollout_profile_upsert",
+      "title": "Upsert service rollout profile for maintenance-window modeling",
+      "description": "Records update mechanism, batch parallelism, unit duration, dependencies, and open patchable CVE count for a resource group so maintenance window impact can be modeled. Signed-in administrators only; never exposed over MCP.",
+      "scope": "admin",
+      "write": true,
+      "account_only": true,
+      "roles": ["admin"],
+      "mcp": false,
+      "mcp_name": null,
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "group_key": { "type": "string", "minLength": 1, "maxLength": 160 },
+          "owner_team": {
+            "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 120 }, { "type": "null" }]
+          },
+          "trust_level": {
+            "default": "tl3",
+            "type": "string",
+            "enum": ["tl1", "tl2", "tl3", "tl4", "tl5"]
+          },
+          "update_mechanism": {
+            "type": "string",
+            "enum": [
+              "gke_auto_upgrade",
+              "gke_manual_pool",
+              "cos_inplace_reboot",
+              "runtime_converge",
+              "k8s_rolling_deploy",
+              "cloud_run_revision",
+              "managed_db_maintenance",
+              "vm_replace"
+            ]
+          },
+          "requires_maintenance_window": { "default": false, "type": "boolean" },
+          "impact_scope": {
+            "default": "none",
+            "type": "string",
+            "enum": ["none", "non_site_serving", "site_serving_degraded", "site_serving_downtime"]
+          },
+          "unit_count": { "default": 1, "type": "integer", "minimum": 1, "maximum": 100000 },
+          "parallelism_limit": { "default": 1, "type": "integer", "minimum": 1, "maximum": 10000 },
+          "unit_duration_minutes": {
+            "default": 10,
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
+          },
+          "prep_overhead_minutes": {
+            "default": 0,
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000
+          },
+          "customer_notice_lead_days": {
+            "default": 0,
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 365
+          },
+          "upstream_dependencies": {
+            "default": [],
+            "maxItems": 32,
+            "type": "array",
+            "items": { "type": "string", "minLength": 1, "maxLength": 160 }
+          },
+          "open_patchable_cves": {
+            "default": 0,
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000
+          },
+          "active": { "default": true, "type": "boolean" }
+        },
+        "required": ["group_key", "update_mechanism"],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+          },
+          "group_key": { "type": "string" },
+          "owner_team": { "type": ["string", "null"] },
+          "trust_level": { "type": "string", "enum": ["tl1", "tl2", "tl3", "tl4", "tl5"] },
+          "update_mechanism": {
+            "type": "string",
+            "enum": [
+              "gke_auto_upgrade",
+              "gke_manual_pool",
+              "cos_inplace_reboot",
+              "runtime_converge",
+              "k8s_rolling_deploy",
+              "cloud_run_revision",
+              "managed_db_maintenance",
+              "vm_replace"
+            ]
+          },
+          "requires_maintenance_window": { "type": "boolean" },
+          "impact_scope": {
+            "type": "string",
+            "enum": ["none", "non_site_serving", "site_serving_degraded", "site_serving_downtime"]
+          },
+          "unit_count": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "parallelism_limit": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "unit_duration_minutes": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "prep_overhead_minutes": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "customer_notice_lead_days": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "upstream_dependencies": { "type": "array", "items": { "type": "string" } },
+          "open_patchable_cves": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "active": { "type": "boolean" },
+          "updated_at": { "type": "string", "format": "date-time" }
+        },
+        "required": [
+          "id",
+          "group_key",
+          "owner_team",
+          "trust_level",
+          "update_mechanism",
+          "requires_maintenance_window",
+          "impact_scope",
+          "unit_count",
+          "parallelism_limit",
+          "unit_duration_minutes",
+          "prep_overhead_minutes",
+          "customer_notice_lead_days",
+          "upstream_dependencies",
+          "open_patchable_cves",
+          "active",
+          "updated_at"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "inventory.search",
       "title": "Search the inventory",
       "description": "Lists the packages, overrides, patches, action pins, container images and runtime versions the watched branches hold, as each branch was last synced, by package name. Filters by repository, branch, ecosystem, kind, an exact package name, or a search string found in the package name, ignoring letter case. Each item names its repository, branch, commit and the file it was read from.",
@@ -22231,6 +26465,146 @@
           "next_cursor": { "type": ["string", "null"] }
         },
         "required": ["items", "next_cursor"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "inventory.settings_get",
+      "title": "Read fleet inventory settings",
+      "description": "Returns the label and tag keys read for trust level, owner, environment and resource group, what each environment value means, the trust level to score an unclassified resource at, and whether the worker runs scheduled vulnerability reviews and answers rescan requests.",
+      "scope": "read",
+      "write": false,
+      "account_only": false,
+      "roles": ["admin", "member"],
+      "mcp": false,
+      "mcp_name": null,
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "default_trust_level": { "type": "string", "enum": ["tl1", "tl2", "tl3", "tl4", "tl5"] },
+          "trust_level_keys": { "readOnly": true, "type": "array", "items": { "type": "string" } },
+          "owner_keys": { "readOnly": true, "type": "array", "items": { "type": "string" } },
+          "environment_keys": { "readOnly": true, "type": "array", "items": { "type": "string" } },
+          "resource_group_keys": {
+            "readOnly": true,
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "environment_values": {
+            "readOnly": true,
+            "type": "object",
+            "propertyNames": { "type": "string" },
+            "additionalProperties": {
+              "type": "string",
+              "enum": ["production", "staging", "development", "shared"]
+            }
+          },
+          "cve_reviews_enabled": { "type": "boolean" },
+          "rescans_enabled": { "type": "boolean" }
+        },
+        "required": [
+          "default_trust_level",
+          "trust_level_keys",
+          "owner_keys",
+          "environment_keys",
+          "resource_group_keys",
+          "environment_values",
+          "cve_reviews_enabled",
+          "rescans_enabled"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "inventory.settings_set",
+      "title": "Change fleet inventory settings",
+      "description": "Sets the label and tag keys read for trust level, owner, environment and resource group, what each environment value means, and the trust level to score an unclassified resource at. cve_reviews_enabled and rescans_enabled turn the worker steps that review vulnerabilities and answer rescan requests on or off. A setting left out keeps its value. No label value can mean sandbox: only a classification rule can hide a resource. Collected resources change on the next collection, ingested ones when they are next sent. Requires an active administrator session.",
+      "scope": "admin",
+      "write": true,
+      "account_only": true,
+      "roles": ["admin"],
+      "mcp": false,
+      "mcp_name": null,
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "default_trust_level": { "type": "string", "enum": ["tl1", "tl2", "tl3", "tl4", "tl5"] },
+          "trust_level_keys": {
+            "maxItems": 20,
+            "type": "array",
+            "items": { "type": "string", "minLength": 1, "maxLength": 128 }
+          },
+          "owner_keys": {
+            "maxItems": 20,
+            "type": "array",
+            "items": { "type": "string", "minLength": 1, "maxLength": 128 }
+          },
+          "environment_keys": {
+            "maxItems": 20,
+            "type": "array",
+            "items": { "type": "string", "minLength": 1, "maxLength": 128 }
+          },
+          "resource_group_keys": {
+            "maxItems": 20,
+            "type": "array",
+            "items": { "type": "string", "minLength": 1, "maxLength": 128 }
+          },
+          "environment_values": {
+            "type": "object",
+            "propertyNames": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "additionalProperties": {
+              "type": "string",
+              "enum": ["production", "staging", "development", "shared"]
+            }
+          },
+          "cve_reviews_enabled": { "type": "boolean" },
+          "rescans_enabled": { "type": "boolean" }
+        },
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "default_trust_level": { "type": "string", "enum": ["tl1", "tl2", "tl3", "tl4", "tl5"] },
+          "trust_level_keys": { "readOnly": true, "type": "array", "items": { "type": "string" } },
+          "owner_keys": { "readOnly": true, "type": "array", "items": { "type": "string" } },
+          "environment_keys": { "readOnly": true, "type": "array", "items": { "type": "string" } },
+          "resource_group_keys": {
+            "readOnly": true,
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "environment_values": {
+            "readOnly": true,
+            "type": "object",
+            "propertyNames": { "type": "string" },
+            "additionalProperties": {
+              "type": "string",
+              "enum": ["production", "staging", "development", "shared"]
+            }
+          },
+          "cve_reviews_enabled": { "type": "boolean" },
+          "rescans_enabled": { "type": "boolean" }
+        },
+        "required": [
+          "default_trust_level",
+          "trust_level_keys",
+          "owner_keys",
+          "environment_keys",
+          "resource_group_keys",
+          "environment_values",
+          "cve_reviews_enabled",
+          "rescans_enabled"
+        ],
         "additionalProperties": false
       }
     },

@@ -39,6 +39,7 @@ export const areas: Area[] = [
       { name: 'domains', title: 'Domains & hosts' },
       { name: 'images', title: 'Images' },
       { name: 'cloud-posture', title: 'Cloud & K8s posture' },
+      { name: 'fleet', title: 'Fleet inventory' },
       { name: 'attack-paths', title: 'Attack paths' },
       { name: 'identities', title: 'Identities' },
     ],
@@ -53,6 +54,7 @@ export const areas: Area[] = [
       { name: 'releases', title: 'Release checks' },
       { name: 'pulls', title: 'Pull requests' },
       { name: 'advisories', title: 'Advisories & supply' },
+      { name: 'exploitability', title: 'Exploitability' },
       { name: 'licenses', title: 'Licenses' },
       { name: 'deep-audit', title: 'Deep audit' },
       { name: 'pentests', title: 'Pentests & retests' },
@@ -139,6 +141,8 @@ const aliases: Record<string, string> = {
   domains: 'hosts subdomains tls headers csp surface external',
   images: 'containers docker digests oci layers',
   'cloud-posture': 'cspm cwpp kspm cloud aws gcp azure kubernetes k8s cis host posture resources',
+  fleet:
+    'fleet inventory vm hosts os build patch status affected blast radius classification trust level rescan ingest',
   'attack-paths':
     'chains graph explorer targets toxic combinations ctem blast radius crown jewel attack-delta pr diff',
   findings:
@@ -147,6 +151,8 @@ const aliases: Record<string, string> = {
   releases: 'deployments policy baseline',
   pulls: 'pr pull requests diff review attack-delta',
   advisories: 'cve kev epss intel supply chain registry sbom export',
+  exploitability:
+    'cve review rating p0 p1 p2 p3 kev lower severity rationale advisory draft approval redaction',
   licenses: 'open source license policy spdx copyleft gpl agpl waiver ignore rules compliance',
   'deep-audit': 'cloudflare audit skill budgeted llm code review',
   pentests:

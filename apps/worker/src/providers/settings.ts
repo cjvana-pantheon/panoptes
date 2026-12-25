@@ -67,6 +67,8 @@ const LABEL = /^[A-Za-z][A-Za-z0-9._-]{0,47}$/;
 const TOKEN_VALUE = /^[!-~]{1,4096}$/;
 export const MAX_TARGETS = 60;
 const MAX_PER_PROVIDER = 10;
+const MAX_GCP_PROJECTS = 500;
+const GCP_INVENTORY_MINUTES = { least: 15, most: 1440, usual: '60' };
 
 export function digest(value: string): string {
   return createHash('sha256').update(value).digest('hex');
@@ -106,10 +108,11 @@ function targets(
 }
 
 function scopesFor(access: Access, names: string, maxItems = MAX_PER_PROVIDER): Feed[] {
+  const maxLength = Math.max(2048, maxItems * 100);
   const { provider } = access;
   const credential = 'credential' in access ? access.credential : undefined;
   const invalid = () => [placeholder(provider, true)];
-  if (provider === 'stripe' || names.length > 2048) return invalid();
+  if (provider === 'stripe' || names.length > maxLength) return invalid();
   const pattern = RESOURCE[provider];
   if (!pattern) return invalid();
   const entries = names.split(',');
@@ -218,12 +221,29 @@ function gcpTargets(env: Environment): Feed[] {
   const token = env.PANOPTES_PROVIDER_GCP_TOKEN;
   if (!anyDefined([projects, saFile, token])) return [];
   if (!projects) return [placeholder('gcp', true)];
+  const inventoryMinutes =
+    env.PANOPTES_PROVIDER_GCP_INVENTORY_MINUTES || GCP_INVENTORY_MINUTES.usual;
+  if (
+    !/^[0-9]{1,4}$/.test(inventoryMinutes) ||
+    Number(inventoryMinutes) < GCP_INVENTORY_MINUTES.least ||
+    Number(inventoryMinutes) > GCP_INVENTORY_MINUTES.most
+  ) {
+    return [placeholder('gcp', true)];
+  }
   if (saFile) {
     if (!isAbsoluteFilePath(saFile)) return [placeholder('gcp', true)];
-    return scopesFor({ provider: 'gcp', credential: 'sa-file', options: { saFile } }, projects);
+    return scopesFor(
+      { provider: 'gcp', credential: 'sa-file', options: { saFile, inventoryMinutes } },
+      projects,
+      MAX_GCP_PROJECTS
+    );
   }
   if (!token || !TOKEN_VALUE.test(token)) return [placeholder('gcp', true)];
-  return scopesFor({ provider: 'gcp', credential: token }, projects);
+  return scopesFor(
+    { provider: 'gcp', credential: token, options: { inventoryMinutes } },
+    projects,
+    MAX_GCP_PROJECTS
+  );
 }
 
 function azureTargets(env: Environment): Feed[] {
@@ -426,7 +446,12 @@ export function configuredFeeds(env: Environment): Feed[] {
     ...sentryTargets(env),
     ...datadogTargets(env),
   ];
-  if (feeds.filter((f) => f.configured).length > MAX_TARGETS) {
+  // GCP projects are polled from a share of their own, so a long list takes no more of this limit
+  // than a full list of any other provider.
+  const configured = feeds.filter((f) => f.configured);
+  const projects = configured.filter((f) => f.provider === 'gcp').length;
+  const counted = configured.length - Math.max(0, projects - MAX_PER_PROVIDER);
+  if (counted > MAX_TARGETS) {
     return [...new Set(feeds.map((f) => f.provider))].map((p) =>
       placeholder(
         p,

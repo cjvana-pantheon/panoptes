@@ -27,8 +27,9 @@ For a scheduled or interactive read-only review, follow [Review urgent work](age
 
 1. Preview [CI reports](report-intake.md) and inbound OpenVEX v0.2.0 / CycloneDX 1.4-1.6 VEX statements (`panoptes vex import`, [Operator CLI](cli.md)) and check the source coordinates before import.
 2. Review affected packages and static reachability in [Workspaces](workspaces.md) and [scanning](scanning.md). Use [Services](services.md) to check team ownership.
-3. Assign [work, dual-clock deadlines, and time-boxed formal risk exceptions](workflow.md) (1-90d / critical `<= 30d` with compensating controls, early revocation, renewal chains, and automatic expiry). Make a [handoff](sharing.md) when another team owns the change.
-4. Check the [release decision](releases.md) for the exact commit. Review the evidence if the check is incomplete.
+3. [Review one vulnerability against the stored inventory](exploitability.md), record exploitability ratings, and prepare the wording of a public advisory. Changed vulnerabilities are reviewed on a schedule.
+4. Assign [work, dual-clock deadlines, and time-boxed formal risk exceptions](workflow.md) (1-90d / critical `<= 30d` with compensating controls, early revocation, renewal chains, and automatic expiry). Make a [handoff](sharing.md) when another team owns the change.
+5. Check the [release decision](releases.md) for the exact commit. Review the evidence if the check is incomplete.
 
 ### Handle incidents
 

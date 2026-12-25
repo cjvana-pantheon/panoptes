@@ -14,6 +14,7 @@ const ORIGINS: Partial<Record<RemoteFeed['provider'], string>> = {
   vercel: 'https://api.vercel.com',
 };
 const MAX_BYTES = 4 * 1024 * 1024;
+const MAX_ERROR_BYTES = 64 * 1024;
 const MAX_REQUESTS = 12;
 const TIMEOUT_MS = 8_000;
 const MINUTE = 60_000;
@@ -21,7 +22,9 @@ const MINUTE = 60_000;
 export class ReadError extends Error {
   constructor(
     readonly kind: ProviderError,
-    readonly retryMs = 0
+    readonly retryMs = 0,
+    /** The HTTP status, where `kind` covers several. */
+    readonly status?: number
   ) {
     super(kind);
   }
@@ -81,7 +84,7 @@ export function responseError(response: Response, now: Date): ReadError {
   if (status === 401 || status === 403) return new ReadError('not_permitted');
   if (status === 402) return new ReadError('plan_required');
   if (status === 404) return new ReadError('not_found');
-  return new ReadError('http_error');
+  return new ReadError('http_error', 0, status);
 }
 
 /**
@@ -191,6 +194,8 @@ export function createProviderHttpClient(options: {
   readonly signal?: AbortSignal;
   readonly maxRequests?: number;
   readonly timeoutMs?: number;
+  /** Reads the body of a 403, which is otherwise dropped, to tell one cause from another. */
+  readonly explain?: (body: string) => ReadError | null;
 }): ProviderHttpClient {
   const allowed = new Set(options.allowedOrigins);
   const timeout = AbortSignal.timeout(options.timeoutMs ?? TIMEOUT_MS);
@@ -228,8 +233,13 @@ export function createProviderHttpClient(options: {
       throw new ReadError('unreachable');
     }
     if (response.status !== 200) {
+      const failure = responseError(response, options.now);
+      if (options.explain && response.status === 403 && failure.kind === 'not_permitted') {
+        const body = await readBoundedText(response, MAX_ERROR_BYTES).catch(() => null);
+        throw (body === null ? null : options.explain(body)) ?? failure;
+      }
       await response.body?.cancel().catch(() => undefined);
-      throw responseError(response, options.now);
+      throw failure;
     }
     return response;
   }

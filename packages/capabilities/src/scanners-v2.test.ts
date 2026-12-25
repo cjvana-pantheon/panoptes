@@ -322,14 +322,22 @@ describe('scanners-v2 capability contracts', () => {
       )) as { items: { check_id: string }[] };
       expect(checks.items.map((c) => c.check_id)).toEqual(['cspm_aws_s3_public']);
 
+      await app`
+        insert into cloud_resources
+          (cloud_account_id, provider, resource_kind, resource_uid, name, exposure, crown_jewel,
+           posture_attrs)
+        values (${account.id}, 'aws', 'storage_bucket', 'arn:aws:s3:::acme-gone', 'acme-gone',
+                'public', true, '{"panoptes_retired": true}')`;
       const summary = (await call('cloudposture.summary_get', { provider: 'aws' }, readToken)) as {
         accounts_total: number;
+        resources_total: number;
         resources_public: number;
         resources_crown_jewel: number;
         pass_rate_pct: number;
       };
       expect(summary).toMatchObject({
         accounts_total: 1,
+        resources_total: 1,
         resources_public: 1,
         resources_crown_jewel: 1,
         pass_rate_pct: 50,

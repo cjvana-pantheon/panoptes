@@ -1,4 +1,7 @@
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 import { describe, expect, it } from 'vitest';
+import { patchButtonmashCli } from './buttonmash-compat.mjs';
 import { formatButtonmashSummary, verifyButtonmashResult } from './buttonmash-result.mjs';
 
 function makePassingReport() {
@@ -128,5 +131,43 @@ describe('verifyButtonmashResult', () => {
       ],
     };
     expect(() => verifyButtonmashResult(withFakeAudit, 0)).toThrow(/Unverified audit record/);
+  });
+});
+
+describe('patchButtonmashCli', () => {
+  const cli = patchButtonmashCli(
+    readFileSync(new URL('../node_modules/buttonmash/dist/cli.js', import.meta.url), 'utf8')
+  );
+  const source = /^async function fillField\(.*?^}$/ms.exec(cli)?.[0];
+
+  async function filled(field: { kind: string; placeholder: string }, refused: boolean) {
+    const values: string[] = [];
+    const canaries: string[] = [];
+    const fillField = vm.runInNewContext(`(${source ?? ''})`, {
+      locate: () => ({
+        evaluate: () => Promise.resolve(refused),
+        fill: (value: string) => Promise.resolve(void values.push(value)),
+      }),
+      valueForField: () => ({ value: 'Seed 1', canary: 'cnry00000000zz' }),
+      addCanary: (_state: unknown, canary: string) => canaries.push(canary),
+    }) as (ctx: unknown, field: unknown, attempt: number) => Promise<boolean>;
+    const cfg = { budget: { interactionTimeoutMs: 1 }, explore: { forms: { maxRetries: 2 } } };
+    for (const attempt of [0, 1, 2]) expect(await fillField({ cfg }, field, attempt)).toBe(true);
+    return { values, canaries: canaries.length };
+  }
+
+  it('gives a refused text field its own example, on the last try only', async () => {
+    const field = { kind: 'text', placeholder: 'CVE-2026-90001' };
+    expect(await filled(field, true)).toEqual({
+      values: ['Seed 1', 'Seed 1', 'CVE-2026-90001'],
+      canaries: 2,
+    });
+  });
+
+  it('keeps generated values for a field that was accepted, has no example or is not text', async () => {
+    const generated = { values: ['Seed 1', 'Seed 1', 'Seed 1'], canaries: 3 };
+    expect(await filled({ kind: 'text', placeholder: 'SEC' }, false)).toEqual(generated);
+    expect(await filled({ kind: 'text', placeholder: '' }, true)).toEqual(generated);
+    expect(await filled({ kind: 'number', placeholder: '5' }, true)).toEqual(generated);
   });
 });

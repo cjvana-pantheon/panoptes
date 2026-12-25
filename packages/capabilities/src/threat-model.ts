@@ -44,6 +44,7 @@ import {
 } from './define.js';
 import { platformRules } from './detect/registry.js';
 import { fileFinding } from './findings.js';
+import { isLive } from './fleet-shared.js';
 import { isProviderZdrEnforced, runModelCallTracked } from './models.js';
 
 // ---------------------------------------------------------------------------
@@ -944,7 +945,7 @@ async function buildDeterministicThreatModel(
       group by data_class, exposure`,
     db<{ exposure: string; crown_jewel: boolean; n: number }[]>`
       select exposure, crown_jewel, count(*)::int as n
-      from cloud_resources
+      from cloud_resources cr where ${isLive(db)}
       group by exposure, crown_jewel`,
     db<{ engine: string; n: number }[]>`
       select engine, count(*)::int as n

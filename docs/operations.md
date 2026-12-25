@@ -1,6 +1,6 @@
 # Operation reference
 
-Find the scope and tool name for each of the 290 operations in this checkout. Check `GET /api/v1/capabilities` or MCP `tools/list` to see which ones your account or token can discover.
+Find the scope and tool name for each of the 314 operations in this checkout. Check `GET /api/v1/capabilities` or MCP `tools/list` to see which ones your account or token can discover.
 
 See [API access and permissions](api.md) for authentication and requests, [the agent guide](agents.md) for tool use and [the JSON reference](operations.json) for descriptions and schemas.
 
@@ -32,7 +32,7 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 
 ## Browse by area
 
-[Accounts](#accounts) | [Alerts](#alerts) | [Architecture](#architecture) | [Assets](#assets) | [Audit](#audit) | [Cases](#cases) | [Chains](#chains) | [Ci gate](#ci-gate) | [Ciem](#ciem) | [Cloudposture](#cloudposture) | [Compliance](#compliance) | [Controls](#controls) | [Ctem](#ctem) | [Deep audit](#deep-audit) | [Dependabot](#dependabot) | [Desktop feeds](#desktop-feeds) | [Detections](#detections) | [Domains](#domains) | [Dspm](#dspm) | [Events](#events) | [Findings](#findings) | [Governance](#governance) | [Graph](#graph) | [Guardrails](#guardrails) | [Health](#health) | [Hosted](#hosted) | [Hosts](#hosts) | [Hunts](#hunts) | [Identities](#identities) | [Images](#images) | [Intake](#intake) | [Intel](#intel) | [Inventory](#inventory) | [Investigator](#investigator) | [Jobs](#jobs) | [Licenses](#licenses) | [Lists](#lists) | [Mitre](#mitre) | [Models](#models) | [Notifications](#notifications) | [Oidc](#oidc) | [Overview](#overview) | [People](#people) | [Playbooks](#playbooks) | [Posture](#posture) | [Pqc](#pqc) | [Providers](#providers) | [Ptaas](#ptaas) | [Pulls](#pulls) | [Releases](#releases) | [Reports](#reports) | [Repos](#repos) | [Response](#response) | [Retention](#retention) | [Rundown](#rundown) | [Sbom](#sbom) | [Scans](#scans) | [Search](#search) | [Services](#services) | [Sharing](#sharing) | [Sinks](#sinks) | [Sources](#sources) | [Supply](#supply) | [Suppressions](#suppressions) | [Threatmodel](#threatmodel) | [Timeline](#timeline) | [Tokens](#tokens) | [Vex](#vex) | [Views](#views) | [Workflow](#workflow) | [Workspaces](#workspaces)
+[Accounts](#accounts) | [Advisories](#advisories) | [Alerts](#alerts) | [Architecture](#architecture) | [Assets](#assets) | [Audit](#audit) | [Cases](#cases) | [Chains](#chains) | [Ci gate](#ci-gate) | [Ciem](#ciem) | [Cloudposture](#cloudposture) | [Compliance](#compliance) | [Controls](#controls) | [Ctem](#ctem) | [Deep audit](#deep-audit) | [Dependabot](#dependabot) | [Desktop feeds](#desktop-feeds) | [Detections](#detections) | [Domains](#domains) | [Dspm](#dspm) | [Events](#events) | [Exploitability](#exploitability) | [Findings](#findings) | [Governance](#governance) | [Graph](#graph) | [Guardrails](#guardrails) | [Health](#health) | [Hosted](#hosted) | [Hosts](#hosts) | [Hunts](#hunts) | [Identities](#identities) | [Images](#images) | [Intake](#intake) | [Intel](#intel) | [Inventory](#inventory) | [Investigator](#investigator) | [Jobs](#jobs) | [Licenses](#licenses) | [Lists](#lists) | [Mitre](#mitre) | [Models](#models) | [Notifications](#notifications) | [Oidc](#oidc) | [Overview](#overview) | [People](#people) | [Playbooks](#playbooks) | [Posture](#posture) | [Pqc](#pqc) | [Providers](#providers) | [Ptaas](#ptaas) | [Pulls](#pulls) | [Releases](#releases) | [Reports](#reports) | [Repos](#repos) | [Response](#response) | [Retention](#retention) | [Rundown](#rundown) | [Sbom](#sbom) | [Scans](#scans) | [Search](#search) | [Services](#services) | [Sharing](#sharing) | [Sinks](#sinks) | [Sources](#sources) | [Supply](#supply) | [Suppressions](#suppressions) | [Threatmodel](#threatmodel) | [Timeline](#timeline) | [Tokens](#tokens) | [Vex](#vex) | [Views](#views) | [Workflow](#workflow) | [Workspaces](#workspaces)
 
 ## Accounts
 
@@ -41,6 +41,16 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 | `accounts.create`             | Create an account       | `admin` | Yes    | Yes          | None     |
 | `accounts.create_signin_link` | Create a sign-in link   | `admin` | Yes    | Yes          | None     |
 | `accounts.reset_credentials`  | Reset local credentials | `admin` | Yes    | Yes          | None     |
+
+## Advisories
+
+| Operation                    | Purpose                                         | Scope    | Writes | Account only | MCP tool                  |
+| ---------------------------- | ----------------------------------------------- | -------- | ------ | ------------ | ------------------------- |
+| `advisories.settings_get`    | Read the advisory draft settings                | `triage` | No     | No           | None                      |
+| `advisories.settings_set`    | Change the advisory draft settings              | `admin`  | Yes    | Yes          | None                      |
+| `advisories.tracker_approve` | Approve the wording of a vulnerability advisory | `admin`  | Yes    | Yes          | None                      |
+| `advisories.tracker_draft`   | Draft a private vulnerability advisory          | `triage` | Yes    | No           | None                      |
+| `advisories.tracker_list`    | List vulnerability advisory drafts              | `read`   | No     | No           | `advisories_tracker_list` |
 
 ## Alerts
 
@@ -206,6 +216,17 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 | `events.search` | Search activity events    | `read` | No     | No           | `events_search` |
 | `events.volume` | Event outcomes over time  | `read` | No     | No           | `events_volume` |
 
+## Exploitability
+
+| Operation                       | Purpose                                               | Scope   | Writes | Account only | MCP tool                       |
+| ------------------------------- | ----------------------------------------------------- | ------- | ------ | ------------ | ------------------------------ |
+| `exploitability.analyses_list`  | List stored exploitability analyses                   | `read`  | No     | No           | `exploitability_analyses_list` |
+| `exploitability.cve_review_run` | Review one vulnerability against the stored inventory | `run`   | Yes    | No           | None                           |
+| `exploitability.rating_list`    | List exploitability ratings                           | `read`  | No     | No           | `exploitability_rating_list`   |
+| `exploitability.rating_revoke`  | Revoke an exploitability rating                       | `admin` | Yes    | Yes          | None                           |
+| `exploitability.rating_upsert`  | Record a reviewed exploitability rating               | `admin` | Yes    | Yes          | None                           |
+| `exploitability.review_status`  | Show what the worker still has to review              | `read`  | No     | No           | None                           |
+
 ## Findings
 
 | Operation                        | Purpose                                      | Scope    | Writes | Account only | MCP tool                         |
@@ -312,9 +333,22 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 
 ## Inventory
 
-| Operation          | Purpose              | Scope  | Writes | Account only | MCP tool           |
-| ------------------ | -------------------- | ------ | ------ | ------------ | ------------------ |
-| `inventory.search` | Search the inventory | `read` | No     | No           | `inventory_search` |
+| Operation                               | Purpose                                                        | Scope   | Writes | Account only | MCP tool                                |
+| --------------------------------------- | -------------------------------------------------------------- | ------- | ------ | ------------ | --------------------------------------- |
+| `inventory.classification_rule_preview` | Preview what a classification rule matches                     | `read`  | No     | No           | None                                    |
+| `inventory.classification_rule_upsert`  | Create or change a resource classification rule                | `admin` | Yes    | Yes          | None                                    |
+| `inventory.classification_rules_list`   | List resource classification rules                             | `read`  | No     | No           | None                                    |
+| `inventory.cve_blast_radius`            | Query fleet blast radius for a CVE, package, or OS build       | `read`  | No     | No           | `inventory_cve_blast_radius`            |
+| `inventory.fleet_ingest`                | Ingest cloud compute patch and software catalog snapshot       | `run`   | Yes    | No           | None                                    |
+| `inventory.fleet_patch_status`          | Summarize cloud compute and binding patch status               | `read`  | No     | No           | `inventory_fleet_patch_status`          |
+| `inventory.ingest_access_set`           | Set who may write a cloud account inventory                    | `admin` | Yes    | Yes          | None                                    |
+| `inventory.maintenance_window_simulate` | Simulate maintenance window duration against rollout profiles  | `read`  | No     | No           | `inventory_maintenance_window_simulate` |
+| `inventory.rescan_list`                 | List rescan requests                                           | `read`  | No     | No           | `inventory_rescan_list`                 |
+| `inventory.rescan_request`              | Ask for a rescan of a cloud project                            | `run`   | Yes    | No           | None                                    |
+| `inventory.rollout_profile_upsert`      | Upsert service rollout profile for maintenance-window modeling | `admin` | Yes    | Yes          | None                                    |
+| `inventory.search`                      | Search the inventory                                           | `read`  | No     | No           | `inventory_search`                      |
+| `inventory.settings_get`                | Read fleet inventory settings                                  | `read`  | No     | No           | None                                    |
+| `inventory.settings_set`                | Change fleet inventory settings                                | `admin` | Yes    | Yes          | None                                    |
 
 ## Investigator
 

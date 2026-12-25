@@ -70,7 +70,7 @@ curl -fsS -X POST "$MCP_URL" \
 ## Operating over REST and CLI
 
 - **Capability discovery:** `GET /api/v1/capabilities` with bearer auth returns the exact capabilities, scopes, `write` flags, `mcp` availability, and JSON input schemas permitted for that token.
-- **Invocation:** `POST /api/v1/capabilities/<name>` with `Content-Type: application/json` and the raw input object (no wrapper; `1 MiB` max body, `redirect: 'error'`). Success returns `{ "result": ... }`.
+- **Invocation:** `POST /api/v1/capabilities/<name>` with `Content-Type: application/json` and the raw input object (no wrapper; `1 MiB` max body except `3 MiB` for `vex.import` and `8 MiB` for `inventory.fleet_ingest`, `redirect: 'error'`). Success returns `{ "result": ... }`.
 - **Cursor pagination:** Pass `next_cursor` back unchanged as `cursor` with identical filters until `next_cursor` is `null`. If you stop early, explicitly report that results are partial (for example, "Checked first 200 of 620 events; 420 remain unreviewed").
 - **CLI entry points:**
   - `pnpm report` (`scripts/import-report.ts`) -- Always preview before apply; pass the returned `digest` on apply; never use the reserved `scanner` channel.
