@@ -530,7 +530,7 @@ interface CatalogRow {
 type CatalogFields = Omit<CatalogRow, 'id' | 'purl' | 'last_seen_at'>;
 
 /** The package URL without its qualifiers, split into the package and its version. */
-function readPurl(purl: string): { path: string; version: string } {
+export function readPurl(purl: string): { path: string; version: string } {
   let text = purl.split(/[?#]/, 1)[0]!;
   try {
     text = decodeURIComponent(text);

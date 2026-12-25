@@ -80,6 +80,7 @@ describe('page directory', () => {
       'Pull requests',
       'Advisories & supply',
       'Exploitability',
+      'Jira ticketing',
       'Licenses',
       'Deep audit',
       'Pentests & retests',
@@ -212,6 +213,7 @@ describe('page directory', () => {
     expect(names('copyleft')).toEqual(['licenses']);
     expect(names('patch status')).toEqual(['fleet']);
     expect(names('lower severity')).toEqual(['exploitability']);
+    expect(names('field mapping')).toEqual(['ticketing']);
     expect(names('plain language')).toEqual(['search']);
     expect(names('cspm')).toEqual(['cloud-posture']);
     expect(names('kspm')).toEqual(['cloud-posture']);

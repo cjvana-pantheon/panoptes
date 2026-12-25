@@ -32,6 +32,7 @@
     "/advisories",
     "/licenses",
     "/exploitability",
+    "/ticketing",
     "/deep-audit",
     "/pentests",
     "/alerts",

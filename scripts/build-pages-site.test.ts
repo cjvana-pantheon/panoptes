@@ -305,10 +305,11 @@ describe('Panoptes GitHub Pages documentation portal builder', () => {
       expect(mcpGuideHtml).toContain('Panoptes MCP server and AI client setup');
       expect(mcpGuideHtml).toContain('PANOPTES_PUBLIC_MCP_ENABLED');
       expect(mcpGuideHtml).toContain('MCP-Protocol-Version: 2025-11-25');
-      expect(mcpGuideHtml).toContain('143 read-only tools');
+      expect(mcpGuideHtml).toContain('149 read-only tools');
       expect(mcpGuideHtml).toContain('licenses_evaluate_sbom');
       expect(mcpGuideHtml).toContain('inventory_cve_blast_radius');
       expect(mcpGuideHtml).toContain('exploitability_analyses_list');
+      expect(mcpGuideHtml).toContain('ticketing_plan_preview');
       expect(mcpGuideHtml).toContain('findings_precedents');
       expect(mcpGuideHtml).toContain('models_scorecard');
       expect(mcpGuideHtml).toContain('workflow_exceptions_list');

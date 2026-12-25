@@ -313,6 +313,10 @@
       "description": "Threatmodel capability operations (3 REST operations, 3 exposed over MCP)."
     },
     {
+      "name": "ticketing",
+      "description": "Ticketing capability operations (10 REST operations, 6 exposed over MCP)."
+    },
+    {
       "name": "timeline",
       "description": "Timeline capability operations (3 REST operations, 0 exposed over MCP)."
     },
@@ -66399,6 +66403,3761 @@
         }
       }
     },
+    "/api/v1/capabilities/ticketing.items_list": {
+      "post": {
+        "description": "Lists the findings tied to tickets, newest first, with the state and reason that decide whether a ticket may close. Only resolved and resource_retired count as done. withdrawn_claim is not a fix: the same version is still installed. A finding with superseded_at set came back after its ticket was closed and is on a newer one.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"ticketing_items_list\".",
+        "operationId": "ticketing.items_list",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "cursor": { "maxLength": 512, "type": "string" },
+                  "limit": { "minimum": 1, "type": "number" },
+                  "link_id": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                    "type": "string"
+                  },
+                  "policy_id": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                    "type": "string"
+                  },
+                  "state": {
+                    "enum": [
+                      "open",
+                      "resolved",
+                      "withdrawn_claim",
+                      "resource_retired",
+                      "filtered_by_policy",
+                      "moved"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "result": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "as_of": { "format": "date-time", "type": "string" },
+                        "items": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "affected_at": { "format": "date-time", "type": "string" },
+                              "claimed_as": { "items": { "type": "string" }, "type": "array" },
+                              "cloud_resource_id": {
+                                "anyOf": [
+                                  {
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                    "type": "string"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "created_at": { "format": "date-time", "type": "string" },
+                              "effective_severity": {
+                                "anyOf": [
+                                  {
+                                    "enum": ["info", "low", "medium", "high", "critical"],
+                                    "type": "string"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "first_detected": {
+                                "format": "date",
+                                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$",
+                                "type": "string"
+                              },
+                              "fixed_os_builds": {
+                                "items": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "text": { "type": "string" },
+                                    "untrusted": { "const": true, "type": "boolean" }
+                                  },
+                                  "readOnly": true,
+                                  "required": ["untrusted", "text"],
+                                  "type": "object"
+                                },
+                                "type": "array"
+                              },
+                              "fixed_versions": {
+                                "items": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "text": { "type": "string" },
+                                    "untrusted": { "const": true, "type": "boolean" }
+                                  },
+                                  "readOnly": true,
+                                  "required": ["untrusted", "text"],
+                                  "type": "object"
+                                },
+                                "type": "array"
+                              },
+                              "id": {
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                "type": "string"
+                              },
+                              "installed_versions": {
+                                "items": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "text": { "type": "string" },
+                                    "untrusted": { "const": true, "type": "boolean" }
+                                  },
+                                  "readOnly": true,
+                                  "required": ["untrusted", "text"],
+                                  "type": "object"
+                                },
+                                "type": "array"
+                              },
+                              "kev_state": {
+                                "enum": ["listed", "not_listed", "unknown"],
+                                "type": "string"
+                              },
+                              "link_id": {
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                "type": "string"
+                              },
+                              "listed_at": {
+                                "anyOf": [
+                                  { "format": "date-time", "type": "string" },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "location_path": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "text": { "type": "string" },
+                                  "untrusted": { "const": true, "type": "boolean" }
+                                },
+                                "readOnly": true,
+                                "required": ["untrusted", "text"],
+                                "type": "object"
+                              },
+                              "original_severity": {
+                                "enum": ["info", "low", "medium", "high", "critical"],
+                                "type": "string"
+                              },
+                              "owner_team": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": { "type": "string" },
+                                      "untrusted": { "const": true, "type": "boolean" }
+                                    },
+                                    "readOnly": true,
+                                    "required": ["untrusted", "text"],
+                                    "type": "object"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "package_name": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "text": { "type": "string" },
+                                  "untrusted": { "const": true, "type": "boolean" }
+                                },
+                                "readOnly": true,
+                                "required": ["untrusted", "text"],
+                                "type": "object"
+                              },
+                              "policy_id": {
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                "type": "string"
+                              },
+                              "resource_name": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "text": { "type": "string" },
+                                  "untrusted": { "const": true, "type": "boolean" }
+                                },
+                                "readOnly": true,
+                                "required": ["untrusted", "text"],
+                                "type": "object"
+                              },
+                              "resource_uid": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "text": { "type": "string" },
+                                  "untrusted": { "const": true, "type": "boolean" }
+                                },
+                                "readOnly": true,
+                                "required": ["untrusted", "text"],
+                                "type": "object"
+                              },
+                              "software_ids": {
+                                "items": {
+                                  "format": "uuid",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              },
+                              "source_layer": {
+                                "enum": [
+                                  "os_package",
+                                  "image_layer",
+                                  "runtime_unpacked",
+                                  "library",
+                                  "kernel",
+                                  "userdata"
+                                ],
+                                "type": "string"
+                              },
+                              "state": {
+                                "enum": [
+                                  "open",
+                                  "resolved",
+                                  "withdrawn_claim",
+                                  "resource_retired",
+                                  "filtered_by_policy",
+                                  "moved"
+                                ],
+                                "type": "string"
+                              },
+                              "state_changed_at": { "format": "date-time", "type": "string" },
+                              "state_reason": { "type": "string" },
+                              "superseded_at": {
+                                "anyOf": [
+                                  { "format": "date-time", "type": "string" },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "updated_at": { "format": "date-time", "type": "string" },
+                              "vuln_id": { "type": "string" }
+                            },
+                            "required": [
+                              "id",
+                              "policy_id",
+                              "link_id",
+                              "vuln_id",
+                              "claimed_as",
+                              "cloud_resource_id",
+                              "resource_uid",
+                              "resource_name",
+                              "owner_team",
+                              "software_ids",
+                              "package_name",
+                              "installed_versions",
+                              "fixed_versions",
+                              "fixed_os_builds",
+                              "source_layer",
+                              "location_path",
+                              "original_severity",
+                              "effective_severity",
+                              "kev_state",
+                              "first_detected",
+                              "affected_at",
+                              "state",
+                              "state_reason",
+                              "state_changed_at",
+                              "listed_at",
+                              "superseded_at",
+                              "created_at",
+                              "updated_at"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "next_cursor": { "type": ["string", "null"] }
+                      },
+                      "required": ["as_of", "items", "next_cursor"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["result"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful capability execution wrapped in a result envelope."
+          },
+          "400": { "$ref": "#/components/responses/InvalidInput" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        },
+        "security": [{ "BearerAuth": [] }, { "SessionCookie": [] }],
+        "summary": "List the findings on tracked Jira tickets",
+        "tags": ["ticketing"],
+        "x-panoptes-capability": {
+          "account_only": false,
+          "mcp": true,
+          "mcp_name": "ticketing_items_list",
+          "name": "ticketing.items_list",
+          "roles": ["admin", "member"],
+          "scope": "read",
+          "service_token_allowed": true,
+          "write": false
+        }
+      }
+    },
+    "/api/v1/capabilities/ticketing.link_exception_set": {
+      "post": {
+        "description": "While a ticket is under an exception its severity is left alone and new findings go to another ticket. It still closes once every finding on it is fixed. until ends the exception by itself, and null keeps it until it is ended here. Signed-in administrators only, never over MCP.\n\nScope: admin. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
+        "operationId": "ticketing.link_exception_set",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "excepted": { "type": "boolean" },
+                  "link_id": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                    "type": "string"
+                  },
+                  "note": {
+                    "anyOf": [
+                      { "maxLength": 1000, "minLength": 1, "type": "string" },
+                      { "type": "null" }
+                    ],
+                    "default": null
+                  },
+                  "until": {
+                    "anyOf": [
+                      {
+                        "format": "date-time",
+                        "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$",
+                        "type": "string"
+                      },
+                      { "type": "null" }
+                    ],
+                    "default": null
+                  }
+                },
+                "required": ["link_id", "excepted"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "result": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "attachment_hash": { "type": ["string", "null"] },
+                        "closed_at": {
+                          "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }]
+                        },
+                        "content_hash": { "type": ["string", "null"] },
+                        "created_at": { "format": "date-time", "type": "string" },
+                        "excepted_at": {
+                          "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }]
+                        },
+                        "exception_note": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "text": { "type": "string" },
+                                "untrusted": { "const": true, "type": "boolean" }
+                              },
+                              "readOnly": true,
+                              "required": ["untrusted", "text"],
+                              "type": "object"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "exception_until": {
+                          "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }]
+                        },
+                        "external_issue_id": { "type": ["string", "null"] },
+                        "external_issue_key": { "type": ["string", "null"] },
+                        "group_key": { "type": "string" },
+                        "group_label": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "text": { "type": "string" },
+                            "untrusted": { "const": true, "type": "boolean" }
+                          },
+                          "readOnly": true,
+                          "required": ["untrusted", "text"],
+                          "type": "object"
+                        },
+                        "id": {
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                          "type": "string"
+                        },
+                        "kev_flagged": { "type": "boolean" },
+                        "last_error": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "text": { "type": "string" },
+                                "untrusted": { "const": true, "type": "boolean" }
+                              },
+                              "readOnly": true,
+                              "required": ["untrusted", "text"],
+                              "type": "object"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "last_synced_at": {
+                          "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }]
+                        },
+                        "manual_override_fields": {
+                          "items": { "type": "string" },
+                          "type": "array"
+                        },
+                        "marker": { "type": "string" },
+                        "original_severity": {
+                          "enum": ["info", "low", "medium", "high", "critical"],
+                          "type": "string"
+                        },
+                        "part_index": {
+                          "maximum": 9007199254740991,
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        "pending_action": {
+                          "anyOf": [
+                            { "enum": ["close", "reopen"], "type": "string" },
+                            { "type": "null" }
+                          ]
+                        },
+                        "pending_after": {
+                          "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }]
+                        },
+                        "policy_id": {
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                          "type": "string"
+                        },
+                        "project_key": { "type": "string" },
+                        "site_url": { "type": "string" },
+                        "state": {
+                          "enum": [
+                            "creating",
+                            "create_unknown",
+                            "create_failed",
+                            "open",
+                            "closed_by_automation",
+                            "closed_manual",
+                            "missing"
+                          ],
+                          "type": "string"
+                        },
+                        "synced_severity": {
+                          "anyOf": [
+                            {
+                              "enum": ["info", "low", "medium", "high", "critical"],
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "updated_at": { "format": "date-time", "type": "string" }
+                      },
+                      "required": [
+                        "id",
+                        "policy_id",
+                        "group_key",
+                        "group_label",
+                        "part_index",
+                        "marker",
+                        "site_url",
+                        "project_key",
+                        "external_issue_key",
+                        "external_issue_id",
+                        "state",
+                        "original_severity",
+                        "synced_severity",
+                        "kev_flagged",
+                        "manual_override_fields",
+                        "content_hash",
+                        "attachment_hash",
+                        "pending_action",
+                        "pending_after",
+                        "excepted_at",
+                        "exception_until",
+                        "exception_note",
+                        "last_error",
+                        "closed_at",
+                        "last_synced_at",
+                        "created_at",
+                        "updated_at"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["result"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful capability execution wrapped in a result envelope."
+          },
+          "400": { "$ref": "#/components/responses/InvalidInput" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        },
+        "security": [{ "SessionCookie": [] }],
+        "summary": "Put a Jira ticket under a risk exception, or end it",
+        "tags": ["ticketing"],
+        "x-panoptes-capability": {
+          "account_only": true,
+          "mcp": false,
+          "mcp_name": null,
+          "name": "ticketing.link_exception_set",
+          "roles": ["admin"],
+          "scope": "admin",
+          "service_token_allowed": false,
+          "write": true
+        }
+      }
+    },
+    "/api/v1/capabilities/ticketing.link_resolve": {
+      "post": {
+        "description": "For a ticket in state create_unknown or missing, or on another Jira site than the sink points at now. Give issue_key when Jira has the ticket: the next live run checks that it carries this ticket's marker label and tracks it from then on. Give null when Jira has no such ticket, and the next live run creates it if its findings are still affected. Look for the marker label in Jira first, because a wrong null makes a duplicate. Signed-in administrators only, never over MCP.\n\nScope: admin. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
+        "operationId": "ticketing.link_resolve",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "issue_key": {
+                    "anyOf": [
+                      { "pattern": "^[A-Z][A-Z0-9_]{1,15}-[0-9]{1,10}$", "type": "string" },
+                      { "type": "null" }
+                    ]
+                  },
+                  "link_id": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                    "type": "string"
+                  }
+                },
+                "required": ["link_id", "issue_key"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "result": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "attachment_hash": { "type": ["string", "null"] },
+                        "closed_at": {
+                          "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }]
+                        },
+                        "content_hash": { "type": ["string", "null"] },
+                        "created_at": { "format": "date-time", "type": "string" },
+                        "excepted_at": {
+                          "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }]
+                        },
+                        "exception_note": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "text": { "type": "string" },
+                                "untrusted": { "const": true, "type": "boolean" }
+                              },
+                              "readOnly": true,
+                              "required": ["untrusted", "text"],
+                              "type": "object"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "exception_until": {
+                          "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }]
+                        },
+                        "external_issue_id": { "type": ["string", "null"] },
+                        "external_issue_key": { "type": ["string", "null"] },
+                        "group_key": { "type": "string" },
+                        "group_label": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "text": { "type": "string" },
+                            "untrusted": { "const": true, "type": "boolean" }
+                          },
+                          "readOnly": true,
+                          "required": ["untrusted", "text"],
+                          "type": "object"
+                        },
+                        "id": {
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                          "type": "string"
+                        },
+                        "kev_flagged": { "type": "boolean" },
+                        "last_error": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "text": { "type": "string" },
+                                "untrusted": { "const": true, "type": "boolean" }
+                              },
+                              "readOnly": true,
+                              "required": ["untrusted", "text"],
+                              "type": "object"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "last_synced_at": {
+                          "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }]
+                        },
+                        "manual_override_fields": {
+                          "items": { "type": "string" },
+                          "type": "array"
+                        },
+                        "marker": { "type": "string" },
+                        "original_severity": {
+                          "enum": ["info", "low", "medium", "high", "critical"],
+                          "type": "string"
+                        },
+                        "part_index": {
+                          "maximum": 9007199254740991,
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        "pending_action": {
+                          "anyOf": [
+                            { "enum": ["close", "reopen"], "type": "string" },
+                            { "type": "null" }
+                          ]
+                        },
+                        "pending_after": {
+                          "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }]
+                        },
+                        "policy_id": {
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                          "type": "string"
+                        },
+                        "project_key": { "type": "string" },
+                        "site_url": { "type": "string" },
+                        "state": {
+                          "enum": [
+                            "creating",
+                            "create_unknown",
+                            "create_failed",
+                            "open",
+                            "closed_by_automation",
+                            "closed_manual",
+                            "missing"
+                          ],
+                          "type": "string"
+                        },
+                        "synced_severity": {
+                          "anyOf": [
+                            {
+                              "enum": ["info", "low", "medium", "high", "critical"],
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "updated_at": { "format": "date-time", "type": "string" }
+                      },
+                      "required": [
+                        "id",
+                        "policy_id",
+                        "group_key",
+                        "group_label",
+                        "part_index",
+                        "marker",
+                        "site_url",
+                        "project_key",
+                        "external_issue_key",
+                        "external_issue_id",
+                        "state",
+                        "original_severity",
+                        "synced_severity",
+                        "kev_flagged",
+                        "manual_override_fields",
+                        "content_hash",
+                        "attachment_hash",
+                        "pending_action",
+                        "pending_after",
+                        "excepted_at",
+                        "exception_until",
+                        "exception_note",
+                        "last_error",
+                        "closed_at",
+                        "last_synced_at",
+                        "created_at",
+                        "updated_at"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["result"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful capability execution wrapped in a result envelope."
+          },
+          "400": { "$ref": "#/components/responses/InvalidInput" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        },
+        "security": [{ "SessionCookie": [] }],
+        "summary": "Settle a ticket whose create was never confirmed, or that went missing",
+        "tags": ["ticketing"],
+        "x-panoptes-capability": {
+          "account_only": true,
+          "mcp": false,
+          "mcp_name": null,
+          "name": "ticketing.link_resolve",
+          "roles": ["admin"],
+          "scope": "admin",
+          "service_token_allowed": false,
+          "write": true
+        }
+      }
+    },
+    "/api/v1/capabilities/ticketing.links_list": {
+      "post": {
+        "description": "Lists tracked tickets, newest first, with their Jira key, state and the severity Jira last showed. create_unknown means a create was sent and never confirmed, so Jira may already have the ticket. missing means Jira no longer shows it to the sink account. closed_manual means a person closed it, and nothing reopens it. A ticket whose site_url is not sink_site_url is on another Jira site than the sink of its policy points at now, and is left alone.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"ticketing_links_list\".",
+        "operationId": "ticketing.links_list",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "cursor": { "maxLength": 512, "type": "string" },
+                  "limit": { "minimum": 1, "type": "number" },
+                  "policy_id": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                    "type": "string"
+                  },
+                  "state": {
+                    "enum": [
+                      "creating",
+                      "create_unknown",
+                      "create_failed",
+                      "open",
+                      "closed_by_automation",
+                      "closed_manual",
+                      "missing"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "result": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "as_of": { "format": "date-time", "type": "string" },
+                        "items": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "attachment_hash": { "type": ["string", "null"] },
+                              "closed_at": {
+                                "anyOf": [
+                                  { "format": "date-time", "type": "string" },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "content_hash": { "type": ["string", "null"] },
+                              "created_at": { "format": "date-time", "type": "string" },
+                              "excepted_at": {
+                                "anyOf": [
+                                  { "format": "date-time", "type": "string" },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "exception_note": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": { "type": "string" },
+                                      "untrusted": { "const": true, "type": "boolean" }
+                                    },
+                                    "readOnly": true,
+                                    "required": ["untrusted", "text"],
+                                    "type": "object"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "exception_until": {
+                                "anyOf": [
+                                  { "format": "date-time", "type": "string" },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "external_issue_id": { "type": ["string", "null"] },
+                              "external_issue_key": { "type": ["string", "null"] },
+                              "group_key": { "type": "string" },
+                              "group_label": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "text": { "type": "string" },
+                                  "untrusted": { "const": true, "type": "boolean" }
+                                },
+                                "readOnly": true,
+                                "required": ["untrusted", "text"],
+                                "type": "object"
+                              },
+                              "id": {
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                "type": "string"
+                              },
+                              "kev_flagged": { "type": "boolean" },
+                              "last_error": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": { "type": "string" },
+                                      "untrusted": { "const": true, "type": "boolean" }
+                                    },
+                                    "readOnly": true,
+                                    "required": ["untrusted", "text"],
+                                    "type": "object"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "last_synced_at": {
+                                "anyOf": [
+                                  { "format": "date-time", "type": "string" },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "manual_override_fields": {
+                                "items": { "type": "string" },
+                                "type": "array"
+                              },
+                              "marker": { "type": "string" },
+                              "original_severity": {
+                                "enum": ["info", "low", "medium", "high", "critical"],
+                                "type": "string"
+                              },
+                              "part_index": {
+                                "maximum": 9007199254740991,
+                                "minimum": 1,
+                                "type": "integer"
+                              },
+                              "pending_action": {
+                                "anyOf": [
+                                  { "enum": ["close", "reopen"], "type": "string" },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "pending_after": {
+                                "anyOf": [
+                                  { "format": "date-time", "type": "string" },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "policy_id": {
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                "type": "string"
+                              },
+                              "project_key": { "type": "string" },
+                              "sink_site_url": { "type": ["string", "null"] },
+                              "site_url": { "type": "string" },
+                              "state": {
+                                "enum": [
+                                  "creating",
+                                  "create_unknown",
+                                  "create_failed",
+                                  "open",
+                                  "closed_by_automation",
+                                  "closed_manual",
+                                  "missing"
+                                ],
+                                "type": "string"
+                              },
+                              "synced_severity": {
+                                "anyOf": [
+                                  {
+                                    "enum": ["info", "low", "medium", "high", "critical"],
+                                    "type": "string"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "updated_at": { "format": "date-time", "type": "string" }
+                            },
+                            "required": [
+                              "id",
+                              "policy_id",
+                              "group_key",
+                              "group_label",
+                              "part_index",
+                              "marker",
+                              "site_url",
+                              "project_key",
+                              "external_issue_key",
+                              "external_issue_id",
+                              "state",
+                              "original_severity",
+                              "synced_severity",
+                              "kev_flagged",
+                              "manual_override_fields",
+                              "content_hash",
+                              "attachment_hash",
+                              "pending_action",
+                              "pending_after",
+                              "excepted_at",
+                              "exception_until",
+                              "exception_note",
+                              "last_error",
+                              "closed_at",
+                              "last_synced_at",
+                              "created_at",
+                              "updated_at",
+                              "sink_site_url"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "next_cursor": { "type": ["string", "null"] }
+                      },
+                      "required": ["as_of", "items", "next_cursor"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["result"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful capability execution wrapped in a result envelope."
+          },
+          "400": { "$ref": "#/components/responses/InvalidInput" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        },
+        "security": [{ "BearerAuth": [] }, { "SessionCookie": [] }],
+        "summary": "List the Jira tickets ticketing policies track",
+        "tags": ["ticketing"],
+        "x-panoptes-capability": {
+          "account_only": false,
+          "mcp": true,
+          "mcp_name": "ticketing_links_list",
+          "name": "ticketing.links_list",
+          "roles": ["admin", "member"],
+          "scope": "read",
+          "service_token_allowed": true,
+          "write": false
+        }
+      }
+    },
+    "/api/v1/capabilities/ticketing.plan_preview": {
+      "post": {
+        "description": "Plans one policy against the stored inventory and returns the Jira writes a live run would make, without calling Jira or storing anything. actions holds the first ones and actions_total counts them all. skipped_counts says why findings get no ticket. A coverage_status other than complete means some hosts are missing, old or not checked, so an empty plan does not mean nothing is affected. The worker stores the same plan on its schedule (ticketing.runs_list), and on a large inventory that is the one to read.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"ticketing_plan_preview\".",
+        "operationId": "ticketing.plan_preview",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "limit": { "minimum": 1, "type": "number" },
+                  "policy_id": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                    "type": "string"
+                  }
+                },
+                "required": ["policy_id"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "result": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "actions": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "action": {
+                                "enum": [
+                                  "create",
+                                  "adopt",
+                                  "set_severity",
+                                  "set_kev",
+                                  "update_description",
+                                  "comment",
+                                  "attach",
+                                  "close",
+                                  "reopen",
+                                  "attention"
+                                ],
+                                "type": "string"
+                              },
+                              "detail": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "text": { "type": "string" },
+                                  "untrusted": { "const": true, "type": "boolean" }
+                                },
+                                "readOnly": true,
+                                "required": ["untrusted", "text"],
+                                "type": "object"
+                              },
+                              "group_label": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "text": { "type": "string" },
+                                  "untrusted": { "const": true, "type": "boolean" }
+                                },
+                                "readOnly": true,
+                                "required": ["untrusted", "text"],
+                                "type": "object"
+                              },
+                              "issue_key": { "type": ["string", "null"] },
+                              "note": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": { "type": "string" },
+                                      "untrusted": { "const": true, "type": "boolean" }
+                                    },
+                                    "readOnly": true,
+                                    "required": ["untrusted", "text"],
+                                    "type": "object"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "outcome": {
+                                "enum": [
+                                  "planned",
+                                  "done",
+                                  "deferred",
+                                  "blocked",
+                                  "failed",
+                                  "unknown"
+                                ],
+                                "type": "string"
+                              },
+                              "part_index": {
+                                "maximum": 9007199254740991,
+                                "minimum": 1,
+                                "type": "integer"
+                              },
+                              "position": {
+                                "maximum": 9007199254740991,
+                                "minimum": 1,
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "position",
+                              "action",
+                              "outcome",
+                              "group_label",
+                              "part_index",
+                              "issue_key",
+                              "note",
+                              "detail"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "actions_total": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "as_of": { "format": "date-time", "type": "string" },
+                        "config_hash": { "type": "string" },
+                        "coverage_status": {
+                          "enum": ["complete", "partial", "no_data"],
+                          "type": "string"
+                        },
+                        "finding_count": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "mode": { "enum": ["preview", "live"], "type": "string" },
+                        "new_tickets": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "plan_hash": { "type": "string" },
+                        "policy_id": {
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                          "type": "string"
+                        },
+                        "skipped_counts": {
+                          "additionalProperties": {
+                            "maximum": 9007199254740991,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "propertyNames": { "type": "string" },
+                          "type": "object"
+                        },
+                        "tracked_count": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "as_of",
+                        "policy_id",
+                        "mode",
+                        "config_hash",
+                        "plan_hash",
+                        "coverage_status",
+                        "finding_count",
+                        "tracked_count",
+                        "skipped_counts",
+                        "new_tickets",
+                        "actions_total",
+                        "actions"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["result"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful capability execution wrapped in a result envelope."
+          },
+          "400": { "$ref": "#/components/responses/InvalidInput" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        },
+        "security": [{ "BearerAuth": [] }, { "SessionCookie": [] }],
+        "summary": "Preview what a ticketing policy would do now",
+        "tags": ["ticketing"],
+        "x-panoptes-capability": {
+          "account_only": false,
+          "mcp": true,
+          "mcp_name": "ticketing_plan_preview",
+          "name": "ticketing.plan_preview",
+          "roles": ["admin", "member"],
+          "scope": "read",
+          "service_token_allowed": true,
+          "write": false
+        }
+      }
+    },
+    "/api/v1/capabilities/ticketing.policy_list": {
+      "post": {
+        "description": "Lists Jira ticketing policies with their mode, gates, grouping, field mapping and last run. A disabled policy does nothing. In preview mode the worker stores what it would do and only reads the Jira field list. In live mode it writes to Jira.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"ticketing_policy_list\".",
+        "operationId": "ticketing.policy_list",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": { "include_disabled": { "default": true, "type": "boolean" } },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "result": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "as_of": { "format": "date-time", "type": "string" },
+                        "items": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "alert_sink_id": {
+                                "anyOf": [
+                                  {
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                    "type": "string"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "allow_lower_only_writeback": { "type": "boolean" },
+                              "approved_at": {
+                                "anyOf": [
+                                  { "format": "date-time", "type": "string" },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "approved_by": {
+                                "anyOf": [
+                                  {
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                    "type": "string"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "approved_config_hash": { "type": ["string", "null"] },
+                              "auto_close_resolved": { "type": "boolean" },
+                              "bypass_fix_gate_for_kev": { "type": "boolean" },
+                              "close_transitions": {
+                                "items": { "type": "string" },
+                                "type": "array"
+                              },
+                              "created_at": { "format": "date-time", "type": "string" },
+                              "created_by": {
+                                "anyOf": [
+                                  {
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                    "type": "string"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "enabled": { "type": "boolean" },
+                              "exclude_path_globs": {
+                                "items": { "type": "string" },
+                                "type": "array"
+                              },
+                              "exclude_sandbox": { "type": "boolean" },
+                              "field_mapping": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "criticality_field_id": {
+                                    "pattern": "^customfield_[0-9]{1,8}$",
+                                    "type": "string"
+                                  },
+                                  "kev_field_id": {
+                                    "pattern": "^customfield_[0-9]{1,8}$",
+                                    "type": "string"
+                                  },
+                                  "kev_options": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "no": {
+                                        "anyOf": [
+                                          {
+                                            "additionalProperties": false,
+                                            "properties": {
+                                              "id": {
+                                                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                                                "type": "string"
+                                              }
+                                            },
+                                            "required": ["id"],
+                                            "type": "object"
+                                          },
+                                          {
+                                            "additionalProperties": false,
+                                            "properties": {
+                                              "value": {
+                                                "maxLength": 255,
+                                                "minLength": 1,
+                                                "type": "string"
+                                              }
+                                            },
+                                            "required": ["value"],
+                                            "type": "object"
+                                          }
+                                        ]
+                                      },
+                                      "yes": {
+                                        "anyOf": [
+                                          {
+                                            "additionalProperties": false,
+                                            "properties": {
+                                              "id": {
+                                                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                                                "type": "string"
+                                              }
+                                            },
+                                            "required": ["id"],
+                                            "type": "object"
+                                          },
+                                          {
+                                            "additionalProperties": false,
+                                            "properties": {
+                                              "value": {
+                                                "maxLength": 255,
+                                                "minLength": 1,
+                                                "type": "string"
+                                              }
+                                            },
+                                            "required": ["value"],
+                                            "type": "object"
+                                          }
+                                        ]
+                                      }
+                                    },
+                                    "required": ["yes", "no"],
+                                    "type": "object"
+                                  },
+                                  "public_facing_field_id": {
+                                    "pattern": "^customfield_[0-9]{1,8}$",
+                                    "type": "string"
+                                  },
+                                  "public_facing_options": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "no": {
+                                        "anyOf": [
+                                          {
+                                            "additionalProperties": false,
+                                            "properties": {
+                                              "id": {
+                                                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                                                "type": "string"
+                                              }
+                                            },
+                                            "required": ["id"],
+                                            "type": "object"
+                                          },
+                                          {
+                                            "additionalProperties": false,
+                                            "properties": {
+                                              "value": {
+                                                "maxLength": 255,
+                                                "minLength": 1,
+                                                "type": "string"
+                                              }
+                                            },
+                                            "required": ["value"],
+                                            "type": "object"
+                                          }
+                                        ]
+                                      },
+                                      "yes": {
+                                        "anyOf": [
+                                          {
+                                            "additionalProperties": false,
+                                            "properties": {
+                                              "id": {
+                                                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                                                "type": "string"
+                                              }
+                                            },
+                                            "required": ["id"],
+                                            "type": "object"
+                                          },
+                                          {
+                                            "additionalProperties": false,
+                                            "properties": {
+                                              "value": {
+                                                "maxLength": 255,
+                                                "minLength": 1,
+                                                "type": "string"
+                                              }
+                                            },
+                                            "required": ["value"],
+                                            "type": "object"
+                                          }
+                                        ]
+                                      }
+                                    },
+                                    "required": ["yes", "no"],
+                                    "type": "object"
+                                  },
+                                  "severity_field_id": {
+                                    "pattern": "^customfield_[0-9]{1,8}$",
+                                    "type": "string"
+                                  },
+                                  "severity_options": {
+                                    "additionalProperties": {
+                                      "anyOf": [
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "id": {
+                                              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                                              "type": "string"
+                                            }
+                                          },
+                                          "required": ["id"],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "value": {
+                                              "maxLength": 255,
+                                              "minLength": 1,
+                                              "type": "string"
+                                            }
+                                          },
+                                          "required": ["value"],
+                                          "type": "object"
+                                        }
+                                      ]
+                                    },
+                                    "propertyNames": {
+                                      "enum": ["info", "low", "medium", "high", "critical"],
+                                      "type": "string"
+                                    },
+                                    "required": ["info", "low", "medium", "high", "critical"],
+                                    "type": "object"
+                                  },
+                                  "squad_field_id": {
+                                    "pattern": "^customfield_[0-9]{1,8}$",
+                                    "type": "string"
+                                  },
+                                  "squad_options": {
+                                    "additionalProperties": {
+                                      "anyOf": [
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "id": {
+                                              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                                              "type": "string"
+                                            }
+                                          },
+                                          "required": ["id"],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "value": {
+                                              "maxLength": 255,
+                                              "minLength": 1,
+                                              "type": "string"
+                                            }
+                                          },
+                                          "required": ["value"],
+                                          "type": "object"
+                                        }
+                                      ]
+                                    },
+                                    "propertyNames": {
+                                      "maxLength": 120,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "type": "object"
+                                  },
+                                  "trust_level_field_id": {
+                                    "pattern": "^customfield_[0-9]{1,8}$",
+                                    "type": "string"
+                                  },
+                                  "trust_level_options": {
+                                    "additionalProperties": {
+                                      "anyOf": [
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "id": {
+                                              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                                              "type": "string"
+                                            }
+                                          },
+                                          "required": ["id"],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "value": {
+                                              "maxLength": 255,
+                                              "minLength": 1,
+                                              "type": "string"
+                                            }
+                                          },
+                                          "required": ["value"],
+                                          "type": "object"
+                                        }
+                                      ]
+                                    },
+                                    "propertyNames": {
+                                      "enum": ["tl1", "tl2", "tl3", "tl4", "tl5"],
+                                      "type": "string"
+                                    },
+                                    "required": ["tl1", "tl2", "tl3", "tl4", "tl5"],
+                                    "type": "object"
+                                  },
+                                  "urgent_sla_field_id": {
+                                    "pattern": "^customfield_[0-9]{1,8}$",
+                                    "type": "string"
+                                  },
+                                  "urgent_sla_options": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "no": {
+                                        "anyOf": [
+                                          {
+                                            "additionalProperties": false,
+                                            "properties": {
+                                              "id": {
+                                                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                                                "type": "string"
+                                              }
+                                            },
+                                            "required": ["id"],
+                                            "type": "object"
+                                          },
+                                          {
+                                            "additionalProperties": false,
+                                            "properties": {
+                                              "value": {
+                                                "maxLength": 255,
+                                                "minLength": 1,
+                                                "type": "string"
+                                              }
+                                            },
+                                            "required": ["value"],
+                                            "type": "object"
+                                          }
+                                        ]
+                                      },
+                                      "yes": {
+                                        "anyOf": [
+                                          {
+                                            "additionalProperties": false,
+                                            "properties": {
+                                              "id": {
+                                                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                                                "type": "string"
+                                              }
+                                            },
+                                            "required": ["id"],
+                                            "type": "object"
+                                          },
+                                          {
+                                            "additionalProperties": false,
+                                            "properties": {
+                                              "value": {
+                                                "maxLength": 255,
+                                                "minLength": 1,
+                                                "type": "string"
+                                              }
+                                            },
+                                            "required": ["value"],
+                                            "type": "object"
+                                          }
+                                        ]
+                                      }
+                                    },
+                                    "required": ["yes", "no"],
+                                    "type": "object"
+                                  }
+                                },
+                                "type": "object"
+                              },
+                              "grouping_mode": {
+                                "enum": [
+                                  "per_resource_severity_date",
+                                  "per_owner_remediation_unit",
+                                  "per_finding"
+                                ],
+                                "type": "string"
+                              },
+                              "honor_vex_not_affected": { "type": "boolean" },
+                              "id": {
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                "type": "string"
+                              },
+                              "issue_type": { "type": "string" },
+                              "jira_accounts": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "text": { "type": "string" },
+                                  "untrusted": { "const": true, "type": "boolean" }
+                                },
+                                "readOnly": true,
+                                "required": ["untrusted", "text"],
+                                "type": "object"
+                              },
+                              "kev_bypasses_min_severity": { "type": "boolean" },
+                              "labels": { "items": { "type": "string" }, "type": "array" },
+                              "last_run_at": {
+                                "anyOf": [
+                                  { "format": "date-time", "type": "string" },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "last_run_status": {
+                                "anyOf": [
+                                  { "enum": ["ok", "partial", "error"], "type": "string" },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "lease_expires_at": {
+                                "anyOf": [
+                                  { "format": "date-time", "type": "string" },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "lease_id": {
+                                "anyOf": [
+                                  {
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                    "type": "string"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "max_creates_per_run": {
+                                "maximum": 200,
+                                "minimum": 1,
+                                "type": "integer"
+                              },
+                              "max_description_chars": {
+                                "maximum": 32000,
+                                "minimum": 4000,
+                                "type": "integer"
+                              },
+                              "min_severity": {
+                                "enum": ["info", "low", "medium", "high", "critical"],
+                                "type": "string"
+                              },
+                              "mode": { "enum": ["preview", "live"], "type": "string" },
+                              "name": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "text": { "type": "string" },
+                                  "untrusted": { "const": true, "type": "boolean" }
+                                },
+                                "readOnly": true,
+                                "required": ["untrusted", "text"],
+                                "type": "object"
+                              },
+                              "next_run_at": {
+                                "anyOf": [
+                                  { "format": "date-time", "type": "string" },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "project_key": { "type": "string" },
+                              "reopen_transitions": {
+                                "items": { "type": "string" },
+                                "type": "array"
+                              },
+                              "reopen_window_days": {
+                                "maximum": 90,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "require_fix_available": { "type": "boolean" },
+                              "skip_p2_not_exploitable": { "type": "boolean" },
+                              "sync_interval_minutes": {
+                                "maximum": 1440,
+                                "minimum": 15,
+                                "type": "integer"
+                              },
+                              "updated_at": { "format": "date-time", "type": "string" }
+                            },
+                            "required": [
+                              "id",
+                              "name",
+                              "alert_sink_id",
+                              "project_key",
+                              "issue_type",
+                              "mode",
+                              "grouping_mode",
+                              "min_severity",
+                              "kev_bypasses_min_severity",
+                              "require_fix_available",
+                              "bypass_fix_gate_for_kev",
+                              "exclude_sandbox",
+                              "skip_p2_not_exploitable",
+                              "honor_vex_not_affected",
+                              "allow_lower_only_writeback",
+                              "auto_close_resolved",
+                              "reopen_window_days",
+                              "close_transitions",
+                              "reopen_transitions",
+                              "max_creates_per_run",
+                              "sync_interval_minutes",
+                              "max_description_chars",
+                              "exclude_path_globs",
+                              "field_mapping",
+                              "labels",
+                              "enabled",
+                              "approved_config_hash",
+                              "approved_by",
+                              "approved_at",
+                              "lease_id",
+                              "lease_expires_at",
+                              "next_run_at",
+                              "last_run_at",
+                              "last_run_status",
+                              "jira_accounts",
+                              "created_by",
+                              "created_at",
+                              "updated_at"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "required": ["as_of", "items"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["result"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful capability execution wrapped in a result envelope."
+          },
+          "400": { "$ref": "#/components/responses/InvalidInput" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        },
+        "security": [{ "BearerAuth": [] }, { "SessionCookie": [] }],
+        "summary": "List Jira ticketing policies",
+        "tags": ["ticketing"],
+        "x-panoptes-capability": {
+          "account_only": false,
+          "mcp": true,
+          "mcp_name": "ticketing_policy_list",
+          "name": "ticketing.policy_list",
+          "roles": ["admin", "member"],
+          "scope": "read",
+          "service_token_allowed": true,
+          "write": false
+        }
+      }
+    },
+    "/api/v1/capabilities/ticketing.policy_mode_set": {
+      "post": {
+        "description": "Live mode lets the worker create, update, close and reopen Jira tickets. It needs the id of a preview run with the current settings and the current plan, in which Jira had every mapped field and option. One Jira project can have one live policy, and none while another policy still has open tickets there, because two could open two tickets for one finding. Preview mode stops all writes to Jira at once. Signed-in administrators only, never over MCP.\n\nScope: admin. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
+        "operationId": "ticketing.policy_mode_set",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "mode": { "enum": ["preview", "live"], "type": "string" },
+                  "policy_id": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                    "type": "string"
+                  },
+                  "preview_run_id": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                    "type": "string"
+                  }
+                },
+                "required": ["policy_id", "mode"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "result": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "alert_sink_id": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "allow_lower_only_writeback": { "type": "boolean" },
+                        "approved_at": {
+                          "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }]
+                        },
+                        "approved_by": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "approved_config_hash": { "type": ["string", "null"] },
+                        "auto_close_resolved": { "type": "boolean" },
+                        "bypass_fix_gate_for_kev": { "type": "boolean" },
+                        "close_transitions": { "items": { "type": "string" }, "type": "array" },
+                        "created_at": { "format": "date-time", "type": "string" },
+                        "created_by": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "enabled": { "type": "boolean" },
+                        "exclude_path_globs": { "items": { "type": "string" }, "type": "array" },
+                        "exclude_sandbox": { "type": "boolean" },
+                        "field_mapping": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "criticality_field_id": {
+                              "pattern": "^customfield_[0-9]{1,8}$",
+                              "type": "string"
+                            },
+                            "kev_field_id": {
+                              "pattern": "^customfield_[0-9]{1,8}$",
+                              "type": "string"
+                            },
+                            "kev_options": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "no": {
+                                  "anyOf": [
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "id": {
+                                          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": ["id"],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "value": {
+                                          "maxLength": 255,
+                                          "minLength": 1,
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": ["value"],
+                                      "type": "object"
+                                    }
+                                  ]
+                                },
+                                "yes": {
+                                  "anyOf": [
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "id": {
+                                          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": ["id"],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "value": {
+                                          "maxLength": 255,
+                                          "minLength": 1,
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": ["value"],
+                                      "type": "object"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": ["yes", "no"],
+                              "type": "object"
+                            },
+                            "public_facing_field_id": {
+                              "pattern": "^customfield_[0-9]{1,8}$",
+                              "type": "string"
+                            },
+                            "public_facing_options": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "no": {
+                                  "anyOf": [
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "id": {
+                                          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": ["id"],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "value": {
+                                          "maxLength": 255,
+                                          "minLength": 1,
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": ["value"],
+                                      "type": "object"
+                                    }
+                                  ]
+                                },
+                                "yes": {
+                                  "anyOf": [
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "id": {
+                                          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": ["id"],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "value": {
+                                          "maxLength": 255,
+                                          "minLength": 1,
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": ["value"],
+                                      "type": "object"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": ["yes", "no"],
+                              "type": "object"
+                            },
+                            "severity_field_id": {
+                              "pattern": "^customfield_[0-9]{1,8}$",
+                              "type": "string"
+                            },
+                            "severity_options": {
+                              "additionalProperties": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "id": { "pattern": "^[A-Za-z0-9_-]{1,64}$", "type": "string" }
+                                    },
+                                    "required": ["id"],
+                                    "type": "object"
+                                  },
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "value": {
+                                        "maxLength": 255,
+                                        "minLength": 1,
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": ["value"],
+                                    "type": "object"
+                                  }
+                                ]
+                              },
+                              "propertyNames": {
+                                "enum": ["info", "low", "medium", "high", "critical"],
+                                "type": "string"
+                              },
+                              "required": ["info", "low", "medium", "high", "critical"],
+                              "type": "object"
+                            },
+                            "squad_field_id": {
+                              "pattern": "^customfield_[0-9]{1,8}$",
+                              "type": "string"
+                            },
+                            "squad_options": {
+                              "additionalProperties": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "id": { "pattern": "^[A-Za-z0-9_-]{1,64}$", "type": "string" }
+                                    },
+                                    "required": ["id"],
+                                    "type": "object"
+                                  },
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "value": {
+                                        "maxLength": 255,
+                                        "minLength": 1,
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": ["value"],
+                                    "type": "object"
+                                  }
+                                ]
+                              },
+                              "propertyNames": {
+                                "maxLength": 120,
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              "type": "object"
+                            },
+                            "trust_level_field_id": {
+                              "pattern": "^customfield_[0-9]{1,8}$",
+                              "type": "string"
+                            },
+                            "trust_level_options": {
+                              "additionalProperties": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "id": { "pattern": "^[A-Za-z0-9_-]{1,64}$", "type": "string" }
+                                    },
+                                    "required": ["id"],
+                                    "type": "object"
+                                  },
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "value": {
+                                        "maxLength": 255,
+                                        "minLength": 1,
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": ["value"],
+                                    "type": "object"
+                                  }
+                                ]
+                              },
+                              "propertyNames": {
+                                "enum": ["tl1", "tl2", "tl3", "tl4", "tl5"],
+                                "type": "string"
+                              },
+                              "required": ["tl1", "tl2", "tl3", "tl4", "tl5"],
+                              "type": "object"
+                            },
+                            "urgent_sla_field_id": {
+                              "pattern": "^customfield_[0-9]{1,8}$",
+                              "type": "string"
+                            },
+                            "urgent_sla_options": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "no": {
+                                  "anyOf": [
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "id": {
+                                          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": ["id"],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "value": {
+                                          "maxLength": 255,
+                                          "minLength": 1,
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": ["value"],
+                                      "type": "object"
+                                    }
+                                  ]
+                                },
+                                "yes": {
+                                  "anyOf": [
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "id": {
+                                          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": ["id"],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "value": {
+                                          "maxLength": 255,
+                                          "minLength": 1,
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": ["value"],
+                                      "type": "object"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": ["yes", "no"],
+                              "type": "object"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "grouping_mode": {
+                          "enum": [
+                            "per_resource_severity_date",
+                            "per_owner_remediation_unit",
+                            "per_finding"
+                          ],
+                          "type": "string"
+                        },
+                        "honor_vex_not_affected": { "type": "boolean" },
+                        "id": {
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                          "type": "string"
+                        },
+                        "issue_type": { "type": "string" },
+                        "jira_accounts": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "text": { "type": "string" },
+                            "untrusted": { "const": true, "type": "boolean" }
+                          },
+                          "readOnly": true,
+                          "required": ["untrusted", "text"],
+                          "type": "object"
+                        },
+                        "kev_bypasses_min_severity": { "type": "boolean" },
+                        "labels": { "items": { "type": "string" }, "type": "array" },
+                        "last_run_at": {
+                          "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }]
+                        },
+                        "last_run_status": {
+                          "anyOf": [
+                            { "enum": ["ok", "partial", "error"], "type": "string" },
+                            { "type": "null" }
+                          ]
+                        },
+                        "lease_expires_at": {
+                          "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }]
+                        },
+                        "lease_id": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "max_creates_per_run": { "maximum": 200, "minimum": 1, "type": "integer" },
+                        "max_description_chars": {
+                          "maximum": 32000,
+                          "minimum": 4000,
+                          "type": "integer"
+                        },
+                        "min_severity": {
+                          "enum": ["info", "low", "medium", "high", "critical"],
+                          "type": "string"
+                        },
+                        "mode": { "enum": ["preview", "live"], "type": "string" },
+                        "name": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "text": { "type": "string" },
+                            "untrusted": { "const": true, "type": "boolean" }
+                          },
+                          "readOnly": true,
+                          "required": ["untrusted", "text"],
+                          "type": "object"
+                        },
+                        "next_run_at": {
+                          "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }]
+                        },
+                        "project_key": { "type": "string" },
+                        "reopen_transitions": { "items": { "type": "string" }, "type": "array" },
+                        "reopen_window_days": { "maximum": 90, "minimum": 0, "type": "integer" },
+                        "require_fix_available": { "type": "boolean" },
+                        "skip_p2_not_exploitable": { "type": "boolean" },
+                        "sync_interval_minutes": {
+                          "maximum": 1440,
+                          "minimum": 15,
+                          "type": "integer"
+                        },
+                        "updated_at": { "format": "date-time", "type": "string" }
+                      },
+                      "required": [
+                        "id",
+                        "name",
+                        "alert_sink_id",
+                        "project_key",
+                        "issue_type",
+                        "mode",
+                        "grouping_mode",
+                        "min_severity",
+                        "kev_bypasses_min_severity",
+                        "require_fix_available",
+                        "bypass_fix_gate_for_kev",
+                        "exclude_sandbox",
+                        "skip_p2_not_exploitable",
+                        "honor_vex_not_affected",
+                        "allow_lower_only_writeback",
+                        "auto_close_resolved",
+                        "reopen_window_days",
+                        "close_transitions",
+                        "reopen_transitions",
+                        "max_creates_per_run",
+                        "sync_interval_minutes",
+                        "max_description_chars",
+                        "exclude_path_globs",
+                        "field_mapping",
+                        "labels",
+                        "enabled",
+                        "approved_config_hash",
+                        "approved_by",
+                        "approved_at",
+                        "lease_id",
+                        "lease_expires_at",
+                        "next_run_at",
+                        "last_run_at",
+                        "last_run_status",
+                        "jira_accounts",
+                        "created_by",
+                        "created_at",
+                        "updated_at"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["result"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful capability execution wrapped in a result envelope."
+          },
+          "400": { "$ref": "#/components/responses/InvalidInput" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        },
+        "security": [{ "SessionCookie": [] }],
+        "summary": "Approve a ticketing policy for live mode, or put it back in preview",
+        "tags": ["ticketing"],
+        "x-panoptes-capability": {
+          "account_only": true,
+          "mcp": false,
+          "mcp_name": null,
+          "name": "ticketing.policy_mode_set",
+          "roles": ["admin"],
+          "scope": "admin",
+          "service_token_allowed": false,
+          "write": true
+        }
+      }
+    },
+    "/api/v1/capabilities/ticketing.policy_upsert": {
+      "post": {
+        "description": "Creates a ticketing policy, or changes the one with this name. A setting left out keeps its value. A new policy is disabled and in preview mode. Changing a setting that decides what is written to Jira puts a live policy back in preview, to be approved again. Tickets use the site, account and token of a Jira alert sink, which can itself stay disabled. Signed-in administrators only, never over MCP.\n\nScope: admin. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
+        "operationId": "ticketing.policy_upsert",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "alert_sink_id": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                        "type": "string"
+                      },
+                      { "type": "null" }
+                    ]
+                  },
+                  "allow_lower_only_writeback": { "type": "boolean" },
+                  "auto_close_resolved": { "type": "boolean" },
+                  "bypass_fix_gate_for_kev": { "type": "boolean" },
+                  "close_transitions": {
+                    "items": { "maxLength": 120, "minLength": 1, "type": "string" },
+                    "maxItems": 10,
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "enabled": { "type": "boolean" },
+                  "exclude_path_globs": {
+                    "items": { "maxLength": 200, "minLength": 1, "type": "string" },
+                    "maxItems": 32,
+                    "type": "array"
+                  },
+                  "exclude_sandbox": { "type": "boolean" },
+                  "field_mapping": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "criticality_field_id": {
+                        "pattern": "^customfield_[0-9]{1,8}$",
+                        "type": "string"
+                      },
+                      "kev_field_id": { "pattern": "^customfield_[0-9]{1,8}$", "type": "string" },
+                      "kev_options": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "no": {
+                            "anyOf": [
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "id": { "pattern": "^[A-Za-z0-9_-]{1,64}$", "type": "string" }
+                                },
+                                "required": ["id"],
+                                "type": "object"
+                              },
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "value": { "maxLength": 255, "minLength": 1, "type": "string" }
+                                },
+                                "required": ["value"],
+                                "type": "object"
+                              }
+                            ]
+                          },
+                          "yes": {
+                            "anyOf": [
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "id": { "pattern": "^[A-Za-z0-9_-]{1,64}$", "type": "string" }
+                                },
+                                "required": ["id"],
+                                "type": "object"
+                              },
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "value": { "maxLength": 255, "minLength": 1, "type": "string" }
+                                },
+                                "required": ["value"],
+                                "type": "object"
+                              }
+                            ]
+                          }
+                        },
+                        "required": ["yes", "no"],
+                        "type": "object"
+                      },
+                      "public_facing_field_id": {
+                        "pattern": "^customfield_[0-9]{1,8}$",
+                        "type": "string"
+                      },
+                      "public_facing_options": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "no": {
+                            "anyOf": [
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "id": { "pattern": "^[A-Za-z0-9_-]{1,64}$", "type": "string" }
+                                },
+                                "required": ["id"],
+                                "type": "object"
+                              },
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "value": { "maxLength": 255, "minLength": 1, "type": "string" }
+                                },
+                                "required": ["value"],
+                                "type": "object"
+                              }
+                            ]
+                          },
+                          "yes": {
+                            "anyOf": [
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "id": { "pattern": "^[A-Za-z0-9_-]{1,64}$", "type": "string" }
+                                },
+                                "required": ["id"],
+                                "type": "object"
+                              },
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "value": { "maxLength": 255, "minLength": 1, "type": "string" }
+                                },
+                                "required": ["value"],
+                                "type": "object"
+                              }
+                            ]
+                          }
+                        },
+                        "required": ["yes", "no"],
+                        "type": "object"
+                      },
+                      "severity_field_id": {
+                        "pattern": "^customfield_[0-9]{1,8}$",
+                        "type": "string"
+                      },
+                      "severity_options": {
+                        "additionalProperties": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "id": { "pattern": "^[A-Za-z0-9_-]{1,64}$", "type": "string" }
+                              },
+                              "required": ["id"],
+                              "type": "object"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "value": { "maxLength": 255, "minLength": 1, "type": "string" }
+                              },
+                              "required": ["value"],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "propertyNames": {
+                          "enum": ["info", "low", "medium", "high", "critical"],
+                          "type": "string"
+                        },
+                        "required": ["info", "low", "medium", "high", "critical"],
+                        "type": "object"
+                      },
+                      "squad_field_id": { "pattern": "^customfield_[0-9]{1,8}$", "type": "string" },
+                      "squad_options": {
+                        "additionalProperties": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "id": { "pattern": "^[A-Za-z0-9_-]{1,64}$", "type": "string" }
+                              },
+                              "required": ["id"],
+                              "type": "object"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "value": { "maxLength": 255, "minLength": 1, "type": "string" }
+                              },
+                              "required": ["value"],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "propertyNames": { "maxLength": 120, "minLength": 1, "type": "string" },
+                        "type": "object"
+                      },
+                      "trust_level_field_id": {
+                        "pattern": "^customfield_[0-9]{1,8}$",
+                        "type": "string"
+                      },
+                      "trust_level_options": {
+                        "additionalProperties": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "id": { "pattern": "^[A-Za-z0-9_-]{1,64}$", "type": "string" }
+                              },
+                              "required": ["id"],
+                              "type": "object"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "value": { "maxLength": 255, "minLength": 1, "type": "string" }
+                              },
+                              "required": ["value"],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "propertyNames": {
+                          "enum": ["tl1", "tl2", "tl3", "tl4", "tl5"],
+                          "type": "string"
+                        },
+                        "required": ["tl1", "tl2", "tl3", "tl4", "tl5"],
+                        "type": "object"
+                      },
+                      "urgent_sla_field_id": {
+                        "pattern": "^customfield_[0-9]{1,8}$",
+                        "type": "string"
+                      },
+                      "urgent_sla_options": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "no": {
+                            "anyOf": [
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "id": { "pattern": "^[A-Za-z0-9_-]{1,64}$", "type": "string" }
+                                },
+                                "required": ["id"],
+                                "type": "object"
+                              },
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "value": { "maxLength": 255, "minLength": 1, "type": "string" }
+                                },
+                                "required": ["value"],
+                                "type": "object"
+                              }
+                            ]
+                          },
+                          "yes": {
+                            "anyOf": [
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "id": { "pattern": "^[A-Za-z0-9_-]{1,64}$", "type": "string" }
+                                },
+                                "required": ["id"],
+                                "type": "object"
+                              },
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "value": { "maxLength": 255, "minLength": 1, "type": "string" }
+                                },
+                                "required": ["value"],
+                                "type": "object"
+                              }
+                            ]
+                          }
+                        },
+                        "required": ["yes", "no"],
+                        "type": "object"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "grouping_mode": {
+                    "enum": [
+                      "per_resource_severity_date",
+                      "per_owner_remediation_unit",
+                      "per_finding"
+                    ],
+                    "type": "string"
+                  },
+                  "honor_vex_not_affected": { "type": "boolean" },
+                  "issue_type": { "maxLength": 64, "minLength": 1, "type": "string" },
+                  "kev_bypasses_min_severity": { "type": "boolean" },
+                  "labels": {
+                    "items": { "pattern": "^[A-Za-z0-9._-]{1,64}$", "type": "string" },
+                    "maxItems": 10,
+                    "type": "array"
+                  },
+                  "max_creates_per_run": { "maximum": 200, "minimum": 1, "type": "integer" },
+                  "max_description_chars": { "maximum": 32000, "minimum": 4000, "type": "integer" },
+                  "min_severity": {
+                    "enum": ["info", "low", "medium", "high", "critical"],
+                    "type": "string"
+                  },
+                  "name": { "maxLength": 120, "minLength": 1, "type": "string" },
+                  "project_key": { "pattern": "^[A-Z][A-Z0-9_]{1,15}$", "type": "string" },
+                  "reopen_transitions": {
+                    "items": { "maxLength": 120, "minLength": 1, "type": "string" },
+                    "maxItems": 10,
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "reopen_window_days": { "maximum": 90, "minimum": 0, "type": "integer" },
+                  "require_fix_available": { "type": "boolean" },
+                  "skip_p2_not_exploitable": { "type": "boolean" },
+                  "sync_interval_minutes": { "maximum": 1440, "minimum": 15, "type": "integer" }
+                },
+                "required": ["name"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "result": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "alert_sink_id": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "allow_lower_only_writeback": { "type": "boolean" },
+                        "approved_at": {
+                          "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }]
+                        },
+                        "approved_by": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "approved_config_hash": { "type": ["string", "null"] },
+                        "auto_close_resolved": { "type": "boolean" },
+                        "bypass_fix_gate_for_kev": { "type": "boolean" },
+                        "close_transitions": { "items": { "type": "string" }, "type": "array" },
+                        "created_at": { "format": "date-time", "type": "string" },
+                        "created_by": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "enabled": { "type": "boolean" },
+                        "exclude_path_globs": { "items": { "type": "string" }, "type": "array" },
+                        "exclude_sandbox": { "type": "boolean" },
+                        "field_mapping": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "criticality_field_id": {
+                              "pattern": "^customfield_[0-9]{1,8}$",
+                              "type": "string"
+                            },
+                            "kev_field_id": {
+                              "pattern": "^customfield_[0-9]{1,8}$",
+                              "type": "string"
+                            },
+                            "kev_options": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "no": {
+                                  "anyOf": [
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "id": {
+                                          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": ["id"],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "value": {
+                                          "maxLength": 255,
+                                          "minLength": 1,
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": ["value"],
+                                      "type": "object"
+                                    }
+                                  ]
+                                },
+                                "yes": {
+                                  "anyOf": [
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "id": {
+                                          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": ["id"],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "value": {
+                                          "maxLength": 255,
+                                          "minLength": 1,
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": ["value"],
+                                      "type": "object"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": ["yes", "no"],
+                              "type": "object"
+                            },
+                            "public_facing_field_id": {
+                              "pattern": "^customfield_[0-9]{1,8}$",
+                              "type": "string"
+                            },
+                            "public_facing_options": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "no": {
+                                  "anyOf": [
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "id": {
+                                          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": ["id"],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "value": {
+                                          "maxLength": 255,
+                                          "minLength": 1,
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": ["value"],
+                                      "type": "object"
+                                    }
+                                  ]
+                                },
+                                "yes": {
+                                  "anyOf": [
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "id": {
+                                          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": ["id"],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "value": {
+                                          "maxLength": 255,
+                                          "minLength": 1,
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": ["value"],
+                                      "type": "object"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": ["yes", "no"],
+                              "type": "object"
+                            },
+                            "severity_field_id": {
+                              "pattern": "^customfield_[0-9]{1,8}$",
+                              "type": "string"
+                            },
+                            "severity_options": {
+                              "additionalProperties": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "id": { "pattern": "^[A-Za-z0-9_-]{1,64}$", "type": "string" }
+                                    },
+                                    "required": ["id"],
+                                    "type": "object"
+                                  },
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "value": {
+                                        "maxLength": 255,
+                                        "minLength": 1,
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": ["value"],
+                                    "type": "object"
+                                  }
+                                ]
+                              },
+                              "propertyNames": {
+                                "enum": ["info", "low", "medium", "high", "critical"],
+                                "type": "string"
+                              },
+                              "required": ["info", "low", "medium", "high", "critical"],
+                              "type": "object"
+                            },
+                            "squad_field_id": {
+                              "pattern": "^customfield_[0-9]{1,8}$",
+                              "type": "string"
+                            },
+                            "squad_options": {
+                              "additionalProperties": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "id": { "pattern": "^[A-Za-z0-9_-]{1,64}$", "type": "string" }
+                                    },
+                                    "required": ["id"],
+                                    "type": "object"
+                                  },
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "value": {
+                                        "maxLength": 255,
+                                        "minLength": 1,
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": ["value"],
+                                    "type": "object"
+                                  }
+                                ]
+                              },
+                              "propertyNames": {
+                                "maxLength": 120,
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              "type": "object"
+                            },
+                            "trust_level_field_id": {
+                              "pattern": "^customfield_[0-9]{1,8}$",
+                              "type": "string"
+                            },
+                            "trust_level_options": {
+                              "additionalProperties": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "id": { "pattern": "^[A-Za-z0-9_-]{1,64}$", "type": "string" }
+                                    },
+                                    "required": ["id"],
+                                    "type": "object"
+                                  },
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "value": {
+                                        "maxLength": 255,
+                                        "minLength": 1,
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": ["value"],
+                                    "type": "object"
+                                  }
+                                ]
+                              },
+                              "propertyNames": {
+                                "enum": ["tl1", "tl2", "tl3", "tl4", "tl5"],
+                                "type": "string"
+                              },
+                              "required": ["tl1", "tl2", "tl3", "tl4", "tl5"],
+                              "type": "object"
+                            },
+                            "urgent_sla_field_id": {
+                              "pattern": "^customfield_[0-9]{1,8}$",
+                              "type": "string"
+                            },
+                            "urgent_sla_options": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "no": {
+                                  "anyOf": [
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "id": {
+                                          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": ["id"],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "value": {
+                                          "maxLength": 255,
+                                          "minLength": 1,
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": ["value"],
+                                      "type": "object"
+                                    }
+                                  ]
+                                },
+                                "yes": {
+                                  "anyOf": [
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "id": {
+                                          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": ["id"],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "value": {
+                                          "maxLength": 255,
+                                          "minLength": 1,
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": ["value"],
+                                      "type": "object"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": ["yes", "no"],
+                              "type": "object"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "grouping_mode": {
+                          "enum": [
+                            "per_resource_severity_date",
+                            "per_owner_remediation_unit",
+                            "per_finding"
+                          ],
+                          "type": "string"
+                        },
+                        "honor_vex_not_affected": { "type": "boolean" },
+                        "id": {
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                          "type": "string"
+                        },
+                        "issue_type": { "type": "string" },
+                        "jira_accounts": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "text": { "type": "string" },
+                            "untrusted": { "const": true, "type": "boolean" }
+                          },
+                          "readOnly": true,
+                          "required": ["untrusted", "text"],
+                          "type": "object"
+                        },
+                        "kev_bypasses_min_severity": { "type": "boolean" },
+                        "labels": { "items": { "type": "string" }, "type": "array" },
+                        "last_run_at": {
+                          "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }]
+                        },
+                        "last_run_status": {
+                          "anyOf": [
+                            { "enum": ["ok", "partial", "error"], "type": "string" },
+                            { "type": "null" }
+                          ]
+                        },
+                        "lease_expires_at": {
+                          "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }]
+                        },
+                        "lease_id": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "max_creates_per_run": { "maximum": 200, "minimum": 1, "type": "integer" },
+                        "max_description_chars": {
+                          "maximum": 32000,
+                          "minimum": 4000,
+                          "type": "integer"
+                        },
+                        "min_severity": {
+                          "enum": ["info", "low", "medium", "high", "critical"],
+                          "type": "string"
+                        },
+                        "mode": { "enum": ["preview", "live"], "type": "string" },
+                        "name": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "text": { "type": "string" },
+                            "untrusted": { "const": true, "type": "boolean" }
+                          },
+                          "readOnly": true,
+                          "required": ["untrusted", "text"],
+                          "type": "object"
+                        },
+                        "next_run_at": {
+                          "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }]
+                        },
+                        "project_key": { "type": "string" },
+                        "reopen_transitions": { "items": { "type": "string" }, "type": "array" },
+                        "reopen_window_days": { "maximum": 90, "minimum": 0, "type": "integer" },
+                        "require_fix_available": { "type": "boolean" },
+                        "skip_p2_not_exploitable": { "type": "boolean" },
+                        "sync_interval_minutes": {
+                          "maximum": 1440,
+                          "minimum": 15,
+                          "type": "integer"
+                        },
+                        "updated_at": { "format": "date-time", "type": "string" }
+                      },
+                      "required": [
+                        "id",
+                        "name",
+                        "alert_sink_id",
+                        "project_key",
+                        "issue_type",
+                        "mode",
+                        "grouping_mode",
+                        "min_severity",
+                        "kev_bypasses_min_severity",
+                        "require_fix_available",
+                        "bypass_fix_gate_for_kev",
+                        "exclude_sandbox",
+                        "skip_p2_not_exploitable",
+                        "honor_vex_not_affected",
+                        "allow_lower_only_writeback",
+                        "auto_close_resolved",
+                        "reopen_window_days",
+                        "close_transitions",
+                        "reopen_transitions",
+                        "max_creates_per_run",
+                        "sync_interval_minutes",
+                        "max_description_chars",
+                        "exclude_path_globs",
+                        "field_mapping",
+                        "labels",
+                        "enabled",
+                        "approved_config_hash",
+                        "approved_by",
+                        "approved_at",
+                        "lease_id",
+                        "lease_expires_at",
+                        "next_run_at",
+                        "last_run_at",
+                        "last_run_status",
+                        "jira_accounts",
+                        "created_by",
+                        "created_at",
+                        "updated_at"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["result"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful capability execution wrapped in a result envelope."
+          },
+          "400": { "$ref": "#/components/responses/InvalidInput" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        },
+        "security": [{ "SessionCookie": [] }],
+        "summary": "Create or update a Jira ticketing policy",
+        "tags": ["ticketing"],
+        "x-panoptes-capability": {
+          "account_only": true,
+          "mcp": false,
+          "mcp_name": null,
+          "name": "ticketing.policy_upsert",
+          "roles": ["admin"],
+          "scope": "admin",
+          "service_token_allowed": false,
+          "write": true
+        }
+      }
+    },
+    "/api/v1/capabilities/ticketing.run_get": {
+      "post": {
+        "description": "Returns one run and its actions in order: each ticket, what changed and the outcome. A preview whose plan is the same as an earlier one returns the actions stored with that one.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"ticketing_run_get\".",
+        "operationId": "ticketing.run_get",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "cursor": { "maxLength": 512, "type": "string" },
+                  "limit": { "minimum": 1, "type": "number" },
+                  "run_id": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                    "type": "string"
+                  }
+                },
+                "required": ["run_id"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "result": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "as_of": { "format": "date-time", "type": "string" },
+                        "items": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "action": {
+                                "enum": [
+                                  "create",
+                                  "adopt",
+                                  "set_severity",
+                                  "set_kev",
+                                  "update_description",
+                                  "comment",
+                                  "attach",
+                                  "close",
+                                  "reopen",
+                                  "attention"
+                                ],
+                                "type": "string"
+                              },
+                              "detail": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "text": { "type": "string" },
+                                  "untrusted": { "const": true, "type": "boolean" }
+                                },
+                                "readOnly": true,
+                                "required": ["untrusted", "text"],
+                                "type": "object"
+                              },
+                              "group_label": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "text": { "type": "string" },
+                                  "untrusted": { "const": true, "type": "boolean" }
+                                },
+                                "readOnly": true,
+                                "required": ["untrusted", "text"],
+                                "type": "object"
+                              },
+                              "issue_key": { "type": ["string", "null"] },
+                              "note": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": { "type": "string" },
+                                      "untrusted": { "const": true, "type": "boolean" }
+                                    },
+                                    "readOnly": true,
+                                    "required": ["untrusted", "text"],
+                                    "type": "object"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "outcome": {
+                                "enum": [
+                                  "planned",
+                                  "done",
+                                  "deferred",
+                                  "blocked",
+                                  "failed",
+                                  "unknown"
+                                ],
+                                "type": "string"
+                              },
+                              "part_index": {
+                                "maximum": 9007199254740991,
+                                "minimum": 1,
+                                "type": "integer"
+                              },
+                              "position": {
+                                "maximum": 9007199254740991,
+                                "minimum": 1,
+                                "type": "integer"
+                              },
+                              "run_id": {
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "run_id",
+                              "position",
+                              "action",
+                              "outcome",
+                              "group_label",
+                              "part_index",
+                              "issue_key",
+                              "note",
+                              "detail"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "next_cursor": { "type": ["string", "null"] },
+                        "run": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "closed_count": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "config_hash": { "type": "string" },
+                            "coverage_status": {
+                              "anyOf": [
+                                { "enum": ["complete", "partial", "no_data"], "type": "string" },
+                                { "type": "null" }
+                              ]
+                            },
+                            "created_count": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "deferred_count": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "error_count": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "field_check": {
+                              "enum": ["ok", "failed", "not_checked"],
+                              "type": "string"
+                            },
+                            "field_problems": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "text": { "type": "string" },
+                                  "untrusted": { "const": true, "type": "boolean" }
+                                },
+                                "readOnly": true,
+                                "required": ["untrusted", "text"],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "finding_count": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "finished_at": { "format": "date-time", "type": "string" },
+                            "id": {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            "mode": { "enum": ["preview", "live"], "type": "string" },
+                            "plan_hash": { "type": ["string", "null"] },
+                            "plan_run_id": {
+                              "anyOf": [
+                                {
+                                  "format": "uuid",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                  "type": "string"
+                                },
+                                { "type": "null" }
+                              ]
+                            },
+                            "policy_id": {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            "reopened_count": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "skipped_counts": {
+                              "additionalProperties": {
+                                "maximum": 9007199254740991,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "propertyNames": { "type": "string" },
+                              "type": "object"
+                            },
+                            "started_at": { "format": "date-time", "type": "string" },
+                            "status": { "enum": ["ok", "partial", "error"], "type": "string" },
+                            "summary": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "text": { "type": "string" },
+                                "untrusted": { "const": true, "type": "boolean" }
+                              },
+                              "readOnly": true,
+                              "required": ["untrusted", "text"],
+                              "type": "object"
+                            },
+                            "tracked_count": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "unresolved_create_count": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "updated_count": {
+                              "maximum": 9007199254740991,
+                              "minimum": 0,
+                              "type": "integer"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "policy_id",
+                            "mode",
+                            "status",
+                            "config_hash",
+                            "finding_count",
+                            "tracked_count",
+                            "created_count",
+                            "updated_count",
+                            "closed_count",
+                            "reopened_count",
+                            "deferred_count",
+                            "error_count",
+                            "unresolved_create_count",
+                            "skipped_counts",
+                            "field_check",
+                            "field_problems",
+                            "coverage_status",
+                            "plan_hash",
+                            "plan_run_id",
+                            "summary",
+                            "started_at",
+                            "finished_at"
+                          ],
+                          "type": "object"
+                        }
+                      },
+                      "required": ["as_of", "run", "items", "next_cursor"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["result"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful capability execution wrapped in a result envelope."
+          },
+          "400": { "$ref": "#/components/responses/InvalidInput" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        },
+        "security": [{ "BearerAuth": [] }, { "SessionCookie": [] }],
+        "summary": "Read the writes one ticketing run planned or made",
+        "tags": ["ticketing"],
+        "x-panoptes-capability": {
+          "account_only": false,
+          "mcp": true,
+          "mcp_name": "ticketing_run_get",
+          "name": "ticketing.run_get",
+          "roles": ["admin", "member"],
+          "scope": "read",
+          "service_token_allowed": true,
+          "write": false
+        }
+      }
+    },
+    "/api/v1/capabilities/ticketing.runs_list": {
+      "post": {
+        "description": "Lists what the worker did for ticketing policies, newest first. partial means something was left for a later run or needs a person, and summary says what. unresolved_create_count counts tickets whose create was sent and never confirmed (ticketing.link_resolve). Read the planned or finished writes of a run with ticketing.run_get.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"ticketing_runs_list\".",
+        "operationId": "ticketing.runs_list",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "cursor": { "maxLength": 512, "type": "string" },
+                  "limit": { "minimum": 1, "type": "number" },
+                  "policy_id": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "result": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "as_of": { "format": "date-time", "type": "string" },
+                        "items": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "closed_count": {
+                                "maximum": 9007199254740991,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "config_hash": { "type": "string" },
+                              "coverage_status": {
+                                "anyOf": [
+                                  { "enum": ["complete", "partial", "no_data"], "type": "string" },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "created_count": {
+                                "maximum": 9007199254740991,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "deferred_count": {
+                                "maximum": 9007199254740991,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "error_count": {
+                                "maximum": 9007199254740991,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "field_check": {
+                                "enum": ["ok", "failed", "not_checked"],
+                                "type": "string"
+                              },
+                              "field_problems": {
+                                "items": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "text": { "type": "string" },
+                                    "untrusted": { "const": true, "type": "boolean" }
+                                  },
+                                  "readOnly": true,
+                                  "required": ["untrusted", "text"],
+                                  "type": "object"
+                                },
+                                "type": "array"
+                              },
+                              "finding_count": {
+                                "maximum": 9007199254740991,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "finished_at": { "format": "date-time", "type": "string" },
+                              "id": {
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                "type": "string"
+                              },
+                              "mode": { "enum": ["preview", "live"], "type": "string" },
+                              "plan_hash": { "type": ["string", "null"] },
+                              "plan_run_id": {
+                                "anyOf": [
+                                  {
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                    "type": "string"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "policy_id": {
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                "type": "string"
+                              },
+                              "reopened_count": {
+                                "maximum": 9007199254740991,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "skipped_counts": {
+                                "additionalProperties": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "propertyNames": { "type": "string" },
+                                "type": "object"
+                              },
+                              "started_at": { "format": "date-time", "type": "string" },
+                              "status": { "enum": ["ok", "partial", "error"], "type": "string" },
+                              "summary": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "text": { "type": "string" },
+                                  "untrusted": { "const": true, "type": "boolean" }
+                                },
+                                "readOnly": true,
+                                "required": ["untrusted", "text"],
+                                "type": "object"
+                              },
+                              "tracked_count": {
+                                "maximum": 9007199254740991,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "unresolved_create_count": {
+                                "maximum": 9007199254740991,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "updated_count": {
+                                "maximum": 9007199254740991,
+                                "minimum": 0,
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "policy_id",
+                              "mode",
+                              "status",
+                              "config_hash",
+                              "finding_count",
+                              "tracked_count",
+                              "created_count",
+                              "updated_count",
+                              "closed_count",
+                              "reopened_count",
+                              "deferred_count",
+                              "error_count",
+                              "unresolved_create_count",
+                              "skipped_counts",
+                              "field_check",
+                              "field_problems",
+                              "coverage_status",
+                              "plan_hash",
+                              "plan_run_id",
+                              "summary",
+                              "started_at",
+                              "finished_at"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "next_cursor": { "type": ["string", "null"] }
+                      },
+                      "required": ["as_of", "items", "next_cursor"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["result"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful capability execution wrapped in a result envelope."
+          },
+          "400": { "$ref": "#/components/responses/InvalidInput" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        },
+        "security": [{ "BearerAuth": [] }, { "SessionCookie": [] }],
+        "summary": "List ticketing runs",
+        "tags": ["ticketing"],
+        "x-panoptes-capability": {
+          "account_only": false,
+          "mcp": true,
+          "mcp_name": "ticketing_runs_list",
+          "name": "ticketing.runs_list",
+          "roles": ["admin", "member"],
+          "scope": "read",
+          "service_token_allowed": true,
+          "write": false
+        }
+      }
+    },
     "/api/v1/capabilities/timeline.conclude": {
       "post": {
         "description": "Save a personal assessment and local text against the reviewed case history. This never closes the case, edits a verdict or approves a proposal.\n\nScope: triage. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
@@ -74145,7 +77904,7 @@
           "methods": ["initialize", "tools/list", "tools/call"],
           "protocol_version": "2025-11-25",
           "stateless": true,
-          "tool_count": 194,
+          "tool_count": 200,
           "transport": "streamable-http"
         }
       }

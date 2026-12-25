@@ -33,14 +33,14 @@ The initial worker check establishes a baseline. The inbox skips historical even
 
 All external notification sinks start **off**. The inbox runs without any external destination configured. Panoptes supports **6 outbound alert and ticketing sinks** whose secrets (webhook URLs, routing keys, API tokens, and HMAC signing secrets) are encrypted at rest in `alert_sink_secrets` with AES-256-GCM under `PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE` (never returned in plaintext, logged, or included in backups):
 
-| Sink                | Configuration and destination                                                                                                   | Security and delivery behavior                                                                                                                                                                                                                                                                                                                               |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Discord**         | Configure via **Integrations** (`sinks.upsert`) or legacy worker `PANOPTES_DISCORD_WEBHOOK_URL`.                                | Strict `https://discord.com/api/webhooks/` allowlist, mentions disabled, grouped 429 backoff honoring `Retry-After`, mute/resolve re-check before retry.                                                                                                                                                                                                     |
-| **Slack**           | Configure via **Integrations** (`sinks.upsert`) with an Incoming Webhook (`https://hooks.slack.com/services/...`) or Bot token. | Strict Slack HTTPS origin allowlist, concise summaries without raw credentials or full log dumps.                                                                                                                                                                                                                                                            |
-| **PagerDuty**       | Configure via **Integrations** (`sinks.upsert`) with an Events API v2 routing key (`https://events.pagerduty.com/v2/enqueue`).  | Deterministic `dedup_key` per case/alert preventing duplicate pages on retry; supports trigger, acknowledge, and resolve lifecycle events.                                                                                                                                                                                                                   |
-| **Linear**          | Configure via **Integrations** (`sinks.upsert`) with a scoped team/project API key.                                             | Idempotent external-ID tracking prevents duplicate issues on retries.                                                                                                                                                                                                                                                                                        |
-| **Jira**            | Configure via **Integrations** (`sinks.upsert`) with an HTTPS Jira site URL, project key, and API token.                        | SSRF-guarded HTTPS site URL, idempotent issue-key tracking, bounded retries on `429`/`5xx`.                                                                                                                                                                                                                                                                  |
-| **Generic Webhook** | Configure via **Integrations** (`sinks.upsert`) with an allowlisted public HTTPS URL and HMAC secret.                           | Mandatory timestamped **HMAC-SHA256** headers (`X-Panoptes-Timestamp`, `X-Panoptes-Signature: v1=<hex>`, and legacy `X-Panoptes-Signature-256: sha256=<hex>`) over `${timestamp}.${rawBody}` with constant-time replay-window verification (`verifyWebhookSignature`); requires host allowlisting in `PANOPTES_SINK_WEBHOOK_HOSTS` (fail-closed if invalid). |
+| Sink                | Configuration and destination                                                                                                                                                                                                                                          | Security and delivery behavior                                                                                                                                                                                                                                                                                                                               |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Discord**         | Configure via **Integrations** (`sinks.upsert`) or legacy worker `PANOPTES_DISCORD_WEBHOOK_URL`.                                                                                                                                                                       | Strict `https://discord.com/api/webhooks/` allowlist, mentions disabled, grouped 429 backoff honoring `Retry-After`, mute/resolve re-check before retry.                                                                                                                                                                                                     |
+| **Slack**           | Configure via **Integrations** (`sinks.upsert`) with an Incoming Webhook (`https://hooks.slack.com/services/...`) or Bot token.                                                                                                                                        | Strict Slack HTTPS origin allowlist, concise summaries without raw credentials or full log dumps.                                                                                                                                                                                                                                                            |
+| **PagerDuty**       | Configure via **Integrations** (`sinks.upsert`) with an Events API v2 routing key (`https://events.pagerduty.com/v2/enqueue`).                                                                                                                                         | Deterministic `dedup_key` per case/alert preventing duplicate pages on retry; supports trigger, acknowledge, and resolve lifecycle events.                                                                                                                                                                                                                   |
+| **Linear**          | Configure via **Integrations** (`sinks.upsert`) with a scoped team/project API key.                                                                                                                                                                                    | Idempotent external-ID tracking prevents duplicate issues on retries.                                                                                                                                                                                                                                                                                        |
+| **Jira**            | Configure via **Integrations** (`sinks.upsert`) with an HTTPS Jira site URL, project key, and API token. The sink sends one-way notices. To keep tickets in step with the cloud inventory, [set up a ticketing policy](#keep-jira-tickets-in-step-with-the-inventory). | SSRF-guarded HTTPS site URL, idempotent issue-key tracking, bounded retries on `429`/`5xx`.                                                                                                                                                                                                                                                                  |
+| **Generic Webhook** | Configure via **Integrations** (`sinks.upsert`) with an allowlisted public HTTPS URL and HMAC secret.                                                                                                                                                                  | Mandatory timestamped **HMAC-SHA256** headers (`X-Panoptes-Timestamp`, `X-Panoptes-Signature: v1=<hex>`, and legacy `X-Panoptes-Signature-256: sha256=<hex>`) over `${timestamp}.${rawBody}` with constant-time replay-window verification (`verifyWebhookSignature`); requires host allowlisting in `PANOPTES_SINK_WEBHOOK_HOSTS` (fail-closed if invalid). |
 
 Control global hourly sink volume with `PANOPTES_SINK_HOURLY_CAP` on the worker (default `20` attempts per rolling hour for the legacy Discord relay; multi-sink deliveries enforce deduplication and bounded exponential backoff retries in `alert_sink_deliveries`, inspectable via `sinks.deliveries`).
 
@@ -83,3 +83,91 @@ The worker reserves one send at a time. It allows 20 attempts per rolling hour, 
 The worker skips queued notices older than a day and rechecks that linked work still needs attention before sending. Delivery history records times and outcome categories. It stores neither the destination nor a copy of the outbound text.
 
 See [Discord webhooks](https://docs.discord.com/developers/resources/webhook) and [rate limits](https://docs.discord.com/developers/topics/rate-limits) for provider details.
+
+## Keep Jira tickets in step with the inventory
+
+A ticketing policy opens Jira tickets for vulnerabilities in the stored [cloud inventory](providers.md) and updates, closes and reopens them as the inventory changes. It is separate from the Jira alert sink above, which sends one-way notices. Use the **Jira ticketing** page (`/ticketing`), or call `ticketing.*` through the [API](api.md).
+
+Every policy starts disabled and in preview mode. Until an administrator approves it for live mode, the worker only reads Jira's list of fields and stores what it would do.
+
+### Use the Jira ticketing page
+
+Everyone signed in can read it. Only administrators can change policies and tickets.
+
+1. Add a Jira connection under **Alert sinks** in **Integrations**. It can stay switched off there.
+2. In **Policies**, select **New policy**. Give the project, what gets a ticket and any Jira fields to fill, then turn on **Run this policy**.
+3. **See plan** shows what the policy would do now. To approve one, open the newest preview in **Runs**, read it, and select **Let it write to Jira**.
+4. In **Tickets**, **Settle** answers for a ticket Jira never confirmed or no longer shows, or that is on another Jira site than its connection. **Exception** leaves a ticket's severity alone until a date you give.
+
+**Stop writing** puts a live policy back in preview. Its tickets stay as they are in Jira.
+
+### Set up a policy through the API
+
+A signed-in administrator does these steps.
+
+1. Add a Jira sink with `sinks.upsert`: the site URL, project key, account email and API token. The policy uses its site, email and token. The sink itself can stay disabled. A site outside `atlassian.net` also has to be in the worker's [`PANOPTES_SINK_WEBHOOK_HOSTS`](configuration.md), which the supplied Compose file doesn't pass on.
+2. Create the policy with `ticketing.policy_upsert`. Give its sink a Jira account that nobody else uses, so a person's changes can be told from the worker's. A setting you leave out of a later call keeps its value.
+
+   ```json
+   {
+     "name": "Northwind Ledger",
+     "alert_sink_id": "<sink id>",
+     "project_key": "SEC",
+     "enabled": true,
+     "allow_lower_only_writeback": true,
+     "field_mapping": {
+       "severity_field_id": "customfield_10001",
+       "severity_options": {
+         "critical": { "value": "Critical" },
+         "high": { "value": "High" },
+         "medium": { "value": "Medium" },
+         "low": { "value": "Low" },
+         "info": { "value": "Low" }
+       }
+     }
+   }
+   ```
+
+3. Wait for the worker's preview, then read it with `ticketing.runs_list` and `ticketing.run_get`. `summary` says what a live run would do, and `field_problems` lists mapped fields and options that Jira doesn't have.
+4. Approve it with `ticketing.policy_mode_set`, `mode: "live"` and the `preview_run_id` you read.
+
+Approval is refused when the settings or the plan changed after that preview, when the preview is over 7 days old, or when Jira lacks a mapped field or option. One Jira project can have one live policy, and a policy can't go live while another one still has open tickets there. Change that policy instead. Changing a setting that decides what is written, or the site or email of the sink, puts the policy back in preview. So does a new token when the sink has no email. To stop all writes, set `mode: "preview"` or `enabled: false`. A run that is under way stops before its next write.
+
+### What gets a ticket
+
+| Setting                                            | Default                      | Effect                                                                                                                                                                                                      |
+| -------------------------------------------------- | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `min_severity`, `kev_bypasses_min_severity`        | `medium`, `true`             | Findings below the floor get no ticket, unless the vulnerability is known to be exploited.                                                                                                                  |
+| `require_fix_available`, `bypass_fix_gate_for_kev` | `true`, `true`               | Findings without a known fix get no ticket, unless the vulnerability is known to be exploited.                                                                                                              |
+| `skip_p2_not_exploitable`                          | `true`                       | Leaves out findings an [exploitability rating](exploitability.md) or the running OS build rules out, unless the vulnerability is known to be exploited.                                                     |
+| `honor_vex_not_affected`                           | `false`                      | Leaves out findings that a stored VEX statement calls not affected. The statement has to name the resource, or the package URL of the affected package. A version, qualifier or subpath in it has to match. |
+| `exclude_sandbox`, `exclude_path_globs`            | `true`, none                 | Leaves out sandbox resources and matching paths.                                                                                                                                                            |
+| `grouping_mode`                                    | `per_resource_severity_date` | One ticket per resource group (or resource without one), original severity and day of first detection. The others are `per_owner_remediation_unit` and `per_finding`.                                       |
+| `max_creates_per_run`                              | `25`                         | Creates the known exploited and most severe tickets first and leaves the rest for later runs.                                                                                                               |
+| `sync_interval_minutes`                            | `60`                         | Time between two runs.                                                                                                                                                                                      |
+| `allow_lower_only_writeback`                       | `false`                      | Uses the severity that a rating or the running OS build lowered, on new and open tickets. A lower severity from the scanner alone changes nothing.                                                          |
+| `auto_close_resolved`, `reopen_window_days`        | `true`, `7`                  | Closes finished tickets, and reopens one when a finding comes back within the window. Later, it gets a new ticket.                                                                                          |
+| `close_transitions`, `reopen_transitions`          | Common names                 | The transitions to use, first match first, by transition or status name.                                                                                                                                    |
+
+`skipped_counts` on each run says how many findings got no ticket and why. A finding with no stored severity gets none and is counted as `severity_unknown`. An open finding stays on its ticket, even when its rating or group changes.
+
+The description lists each finding with its package, versions, fix, host, path, layer and day of first detection. It holds at most 32,000 characters, and an attached CSV always has the full list. Tickets link to the desk when the worker's `PANOPTES_PUBLIC_URL` is an HTTPS origin.
+
+### What the worker never does
+
+- **Close a ticket on missing data.** Every finding on it must be fixed or its resource retired. A fix needs the running OS build, or a complete package list from the last 3 days that no longer has the affected version. A newer version counts only when the vulnerability data covers it. A host that stopped reporting, a withdrawn claim, a partial list and a changed filter all leave the ticket open.
+- **Raise a severity.** It can only lower one, after reading the value in Jira. It stops when that value isn't in the mapping. When a finding gets worse than its ticket shows, each run asks for a person until someone sets the severity in Jira.
+- **Undo a person's change.** It leaves a severity, known exploited value or description that a person edited, and a ticket that a person closed. When it can't rewrite a description, it adds a comment with what changed. It never sets the assignee or priority, and changes the status only to close a finished ticket or reopen one it closed.
+- **Create a ticket twice.** Each ticket carries its own `panoptes-` label. Keep that label: a create whose answer was lost is found by it and never sent again.
+
+### When something needs a person
+
+`ticketing.links_list` shows each ticket's `state` and `last_error`.
+
+- **`create_unknown`:** Jira never confirmed the ticket, and later runs look for its label. If it stays, search Jira for the `marker` label. Then call `ticketing.link_resolve` with the `issue_key` you found, or with `null` when there is no ticket. A wrong `null` makes a duplicate.
+- **`missing`:** Jira no longer shows the ticket to the sink's account. Restore it or the account's access, or settle it with `ticketing.link_resolve`.
+- **Another Jira site:** After the sink's site changes, a ticket is followed when the new site has the same key with the same `panoptes-` label, as a renamed site does. The others are left alone until you settle them with `ticketing.link_resolve`.
+- **Another Jira project:** A ticket that someone moves to another project is still updated and closed there. To stop that, remove the sink account's access to that project.
+- **Accepted risk:** `ticketing.link_exception_set` leaves a ticket's severity alone until a date you give, or until you end it. The ticket still closes once everything on it is fixed.
+
+A run is `partial` when it left something for later or for a person, and `error` when it ended early. When Jira refuses one change, the run goes on with the other tickets. A refused sign-in ends the run. So does a rate limit with a long wait, and the next run starts after the time Jira gave.

@@ -60,4 +60,44 @@ it('ends in-flight work in an archive from before the fleet inventory, and in a 
         inventory_retry_at: null,
       },
     ]);
+
+    const [policy] = await owner<{ id: string }[]>`
+      insert into ticketing_sync_policies
+        (name, project_key, enabled, mode, approved_config_hash, approved_at, lease_id,
+         lease_expires_at, next_run_at, jira_accounts)
+      values ('Northwind Ledger', 'SEC', true, 'live', ${'a'.repeat(64)}, now(),
+              gen_random_uuid(), now(), now(), '{"account-1":"2026-01-01T00:00:00Z"}')
+      returning id`;
+    for (const [index, state] of ['creating', 'open'].entries()) {
+      await owner`insert into ticketing_sync_links
+        (policy_id, group_key, group_label, marker, site_url, project_key, external_issue_key,
+         state, original_severity, last_synced_at)
+        values (${policy!.id}, ${String(index).repeat(64)}, 'edge',
+                ${`panoptes-${String(index).repeat(24)}`}, 'https://acme.atlassian.net', 'SEC',
+                ${state === 'open' ? 'SEC-100' : null}, ${state}, 'high', now())`;
+    }
+    await owner.unsafe(settle).simple();
+    expect(
+      await owner`select enabled, mode, approved_config_hash, approved_at, lease_id,
+          lease_expires_at, next_run_at,
+          (jira_accounts->>'account-1')::timestamptz > now() - interval '1 hour' as known_until_now
+          from ticketing_sync_policies`
+    ).toEqual([
+      {
+        enabled: false,
+        mode: 'preview',
+        approved_config_hash: null,
+        approved_at: null,
+        lease_id: null,
+        lease_expires_at: null,
+        next_run_at: null,
+        known_until_now: true,
+      },
+    ]);
+    expect(
+      await owner`select state, last_synced_at from ticketing_sync_links order by group_key`
+    ).toEqual([
+      { state: 'create_unknown', last_synced_at: null },
+      { state: 'open', last_synced_at: null },
+    ]);
   }));

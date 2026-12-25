@@ -13,6 +13,7 @@ import { reportsCycle } from './reports.js';
 import { rescansCycle } from './rescans.js';
 import { responseCycle } from './response.js';
 import { scheduleCycle } from './schedule.js';
+import { ticketingCycle } from './ticketing.js';
 import { workflowCycle } from './workflow.js';
 
 export type Cycle = (db: Sql, now: Date, signal?: AbortSignal) => Promise<void>;
@@ -27,6 +28,8 @@ export const operations = {
   inbox: inboxCycle,
   reports: reportsCycle,
   minimize: minimizeCycle,
+  // Idle until an administrator enables a ticketing policy.
+  ticketing: ticketingCycle,
   // Off unless an administrator turned model use on and a key file is mounted.
   models: modelsCycle,
   investigator: investigatorCycle,

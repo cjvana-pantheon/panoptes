@@ -127,6 +127,7 @@ export function AlertSinksPanel(): ReactNode {
   const targetId = useId();
   const jiraProjectKeyId = useId();
   const secretId = useId();
+  const noCredentialId = useId();
 
   const action = useAction();
   const saveAction = useAction();
@@ -150,6 +151,7 @@ export function AlertSinksPanel(): ReactNode {
   const sinks = sinksLoad.data?.items ?? [];
   const deliveries = deliveriesLoad.data?.items ?? [];
   const meta = SINK_META[kind];
+  const credentialStored = sinks.some((sink) => sink.id === editingId && sink.secret_configured);
 
   function openCreateDialog(): void {
     setEditingId(null);
@@ -212,6 +214,8 @@ export function AlertSinksPanel(): ReactNode {
       kind,
       name: trimmedName,
       editing: editingId !== null,
+      enabled,
+      credentialStored,
       secret: trimmedSecret,
       targetValue,
       jiraProjectKey,
@@ -418,6 +422,10 @@ export function AlertSinksPanel(): ReactNode {
                   <div className="flex flex-wrap gap-1.5">
                     <Button
                       busy={action.busy}
+                      disabled={!sink.secret_configured}
+                      aria-describedby={
+                        sink.secret_configured ? undefined : `${noCredentialId}-${sink.id}`
+                      }
                       onClick={() => sendTestAlert(sink)}
                       aria-label={`Send test alert to ${sink.name.text}`}
                     >
@@ -442,6 +450,14 @@ export function AlertSinksPanel(): ReactNode {
                       Remove
                     </Button>
                   </div>
+                  {sink.secret_configured ? null : (
+                    <p
+                      id={`${noCredentialId}-${sink.id}`}
+                      className="mt-1 min-w-56 text-xs text-muted"
+                    >
+                      No credential is stored. Add it with Edit to send a test alert.
+                    </p>
+                  )}
                 </DataCell>
               ) : null}
             </tr>
@@ -568,7 +584,7 @@ export function AlertSinksPanel(): ReactNode {
             </Field>
           ) : null}
           <Field
-            label={editingId ? `Rotate ${meta.secretLabel} (optional)` : meta.secretLabel}
+            label={credentialStored ? `Rotate ${meta.secretLabel} (optional)` : meta.secretLabel}
             htmlFor={secretId}
             hint="Encrypted at rest with AES-256-GCM; never returned in plaintext."
           >

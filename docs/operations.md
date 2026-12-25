@@ -1,6 +1,6 @@
 # Operation reference
 
-Find the scope and tool name for each of the 314 operations in this checkout. Check `GET /api/v1/capabilities` or MCP `tools/list` to see which ones your account or token can discover.
+Find the scope and tool name for each of the 324 operations in this checkout. Check `GET /api/v1/capabilities` or MCP `tools/list` to see which ones your account or token can discover.
 
 See [API access and permissions](api.md) for authentication and requests, [the agent guide](agents.md) for tool use and [the JSON reference](operations.json) for descriptions and schemas.
 
@@ -32,7 +32,7 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 
 ## Browse by area
 
-[Accounts](#accounts) | [Advisories](#advisories) | [Alerts](#alerts) | [Architecture](#architecture) | [Assets](#assets) | [Audit](#audit) | [Cases](#cases) | [Chains](#chains) | [Ci gate](#ci-gate) | [Ciem](#ciem) | [Cloudposture](#cloudposture) | [Compliance](#compliance) | [Controls](#controls) | [Ctem](#ctem) | [Deep audit](#deep-audit) | [Dependabot](#dependabot) | [Desktop feeds](#desktop-feeds) | [Detections](#detections) | [Domains](#domains) | [Dspm](#dspm) | [Events](#events) | [Exploitability](#exploitability) | [Findings](#findings) | [Governance](#governance) | [Graph](#graph) | [Guardrails](#guardrails) | [Health](#health) | [Hosted](#hosted) | [Hosts](#hosts) | [Hunts](#hunts) | [Identities](#identities) | [Images](#images) | [Intake](#intake) | [Intel](#intel) | [Inventory](#inventory) | [Investigator](#investigator) | [Jobs](#jobs) | [Licenses](#licenses) | [Lists](#lists) | [Mitre](#mitre) | [Models](#models) | [Notifications](#notifications) | [Oidc](#oidc) | [Overview](#overview) | [People](#people) | [Playbooks](#playbooks) | [Posture](#posture) | [Pqc](#pqc) | [Providers](#providers) | [Ptaas](#ptaas) | [Pulls](#pulls) | [Releases](#releases) | [Reports](#reports) | [Repos](#repos) | [Response](#response) | [Retention](#retention) | [Rundown](#rundown) | [Sbom](#sbom) | [Scans](#scans) | [Search](#search) | [Services](#services) | [Sharing](#sharing) | [Sinks](#sinks) | [Sources](#sources) | [Supply](#supply) | [Suppressions](#suppressions) | [Threatmodel](#threatmodel) | [Timeline](#timeline) | [Tokens](#tokens) | [Vex](#vex) | [Views](#views) | [Workflow](#workflow) | [Workspaces](#workspaces)
+[Accounts](#accounts) | [Advisories](#advisories) | [Alerts](#alerts) | [Architecture](#architecture) | [Assets](#assets) | [Audit](#audit) | [Cases](#cases) | [Chains](#chains) | [Ci gate](#ci-gate) | [Ciem](#ciem) | [Cloudposture](#cloudposture) | [Compliance](#compliance) | [Controls](#controls) | [Ctem](#ctem) | [Deep audit](#deep-audit) | [Dependabot](#dependabot) | [Desktop feeds](#desktop-feeds) | [Detections](#detections) | [Domains](#domains) | [Dspm](#dspm) | [Events](#events) | [Exploitability](#exploitability) | [Findings](#findings) | [Governance](#governance) | [Graph](#graph) | [Guardrails](#guardrails) | [Health](#health) | [Hosted](#hosted) | [Hosts](#hosts) | [Hunts](#hunts) | [Identities](#identities) | [Images](#images) | [Intake](#intake) | [Intel](#intel) | [Inventory](#inventory) | [Investigator](#investigator) | [Jobs](#jobs) | [Licenses](#licenses) | [Lists](#lists) | [Mitre](#mitre) | [Models](#models) | [Notifications](#notifications) | [Oidc](#oidc) | [Overview](#overview) | [People](#people) | [Playbooks](#playbooks) | [Posture](#posture) | [Pqc](#pqc) | [Providers](#providers) | [Ptaas](#ptaas) | [Pulls](#pulls) | [Releases](#releases) | [Reports](#reports) | [Repos](#repos) | [Response](#response) | [Retention](#retention) | [Rundown](#rundown) | [Sbom](#sbom) | [Scans](#scans) | [Search](#search) | [Services](#services) | [Sharing](#sharing) | [Sinks](#sinks) | [Sources](#sources) | [Supply](#supply) | [Suppressions](#suppressions) | [Threatmodel](#threatmodel) | [Ticketing](#ticketing) | [Timeline](#timeline) | [Tokens](#tokens) | [Vex](#vex) | [Views](#views) | [Workflow](#workflow) | [Workspaces](#workspaces)
 
 ## Accounts
 
@@ -647,6 +647,21 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 | `threatmodel.generate` | Generate defensive STRIDE threat model and purple-team tabletop brief | `run`  | Yes    | No           | `threatmodel_generate` |
 | `threatmodel.get`      | Read a defensive threat model snapshot                                | `read` | No     | No           | `threatmodel_get`      |
 | `threatmodel.list`     | List defensive threat model snapshots                                 | `read` | No     | No           | `threatmodel_list`     |
+
+## Ticketing
+
+| Operation                      | Purpose                                                                | Scope   | Writes | Account only | MCP tool                 |
+| ------------------------------ | ---------------------------------------------------------------------- | ------- | ------ | ------------ | ------------------------ |
+| `ticketing.items_list`         | List the findings on tracked Jira tickets                              | `read`  | No     | No           | `ticketing_items_list`   |
+| `ticketing.link_exception_set` | Put a Jira ticket under a risk exception, or end it                    | `admin` | Yes    | Yes          | None                     |
+| `ticketing.link_resolve`       | Settle a ticket whose create was never confirmed, or that went missing | `admin` | Yes    | Yes          | None                     |
+| `ticketing.links_list`         | List the Jira tickets ticketing policies track                         | `read`  | No     | No           | `ticketing_links_list`   |
+| `ticketing.plan_preview`       | Preview what a ticketing policy would do now                           | `read`  | No     | No           | `ticketing_plan_preview` |
+| `ticketing.policy_list`        | List Jira ticketing policies                                           | `read`  | No     | No           | `ticketing_policy_list`  |
+| `ticketing.policy_mode_set`    | Approve a ticketing policy for live mode, or put it back in preview    | `admin` | Yes    | Yes          | None                     |
+| `ticketing.policy_upsert`      | Create or update a Jira ticketing policy                               | `admin` | Yes    | Yes          | None                     |
+| `ticketing.run_get`            | Read the writes one ticketing run planned or made                      | `read`  | No     | No           | `ticketing_run_get`      |
+| `ticketing.runs_list`          | List ticketing runs                                                    | `read`  | No     | No           | `ticketing_runs_list`    |
 
 ## Timeline
 

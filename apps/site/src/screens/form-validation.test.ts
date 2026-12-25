@@ -107,6 +107,8 @@ describe('Shared form validation helpers', () => {
         kind: 'slack',
         name: 'SOC Slack',
         editing: false,
+        enabled: true,
+        credentialStored: false,
         secret: 'https://hooks.slack.com/services/T0000001/B0000001/abcdefghijklmnop1234',
         targetValue: '',
         jiraProjectKey: '',
@@ -118,6 +120,8 @@ describe('Shared form validation helpers', () => {
         kind: 'slack',
         name: 'SOC Slack',
         editing: false,
+        enabled: true,
+        credentialStored: false,
         secret: 'https://example.com/not-slack',
         targetValue: '',
         jiraProjectKey: '',
@@ -129,6 +133,8 @@ describe('Shared form validation helpers', () => {
         kind: 'slack',
         name: 'SOC Slack',
         editing: false,
+        enabled: true,
+        credentialStored: false,
         secret: 'https://hooks.slack.com/services/T0000001/B0000001/abcdefghijklmnop1234',
         targetValue: '',
         jiraProjectKey: '',
@@ -140,6 +146,8 @@ describe('Shared form validation helpers', () => {
         kind: 'webhook',
         name: 'SIEM Hook',
         editing: false,
+        enabled: true,
+        credentialStored: false,
         secret: 'short',
         targetValue: 'https://siem.northwind.com/hook',
         jiraProjectKey: '',
@@ -151,6 +159,8 @@ describe('Shared form validation helpers', () => {
         kind: 'jira',
         name: 'Sec Jira',
         editing: false,
+        enabled: true,
+        credentialStored: false,
         secret: 'jira-token-123456',
         targetValue: 'https://northwind.atlassian.net',
         jiraProjectKey: 'SEC',
@@ -162,12 +172,32 @@ describe('Shared form validation helpers', () => {
         kind: 'pagerduty',
         name: 'On-Call',
         editing: false,
+        enabled: true,
+        credentialStored: false,
         secret: 'short',
         targetValue: '',
         jiraProjectKey: '',
         topics: ['alert.opened'],
       })
     ).toContain('PagerDuty');
+  });
+
+  it('asks for the credential before an existing sink without one is enabled', () => {
+    const jira = {
+      kind: 'jira' as const,
+      name: 'Acme Jira',
+      editing: true,
+      enabled: true,
+      credentialStored: false,
+      secret: '',
+      targetValue: 'https://jira.example.com',
+      jiraProjectKey: 'SEC',
+      topics: ['finding'],
+    };
+    expect(validateAlertSinkForm(jira)).toContain('No credential is stored');
+    expect(validateAlertSinkForm({ ...jira, enabled: false })).toBeNull();
+    expect(validateAlertSinkForm({ ...jira, credentialStored: true })).toBeNull();
+    expect(validateAlertSinkForm({ ...jira, secret: 'desk@example.com:token-1234' })).toBeNull();
   });
 });
 

@@ -31,6 +31,7 @@ export const usagePages = [
   'advisories',
   'licenses',
   'exploitability',
+  'ticketing',
   'fleet',
   'deep-audit',
   'pentests',

@@ -53,6 +53,7 @@ The sidebar lists seven areas. Each area opens on its first page and shows its o
 | Code      | Pull requests          | `/pulls`          | Everyone signed in |
 | Code      | Advisories & supply    | `/advisories`     | Everyone signed in |
 | Code      | Exploitability         | `/exploitability` | Everyone signed in |
+| Code      | Jira ticketing         | `/ticketing`      | Everyone signed in |
 | Code      | Licenses               | `/licenses`       | Everyone signed in |
 | Code      | Deep audit             | `/deep-audit`     | Everyone signed in |
 | Code      | Pentests & retests     | `/pentests`       | Everyone signed in |

@@ -3850,6 +3850,111 @@ describe('database contract', () => {
       expect(early).toEqual([]);
     }));
 
+  it('upgrades to 0086 atomically, off by default, and refuses a ticket row that hides its state', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        const step = '0086_enterprise_jira_sync.sql';
+        for (const name of await readdir(MIGRATIONS_DIR)) {
+          if (name.endsWith('.sql') && name < '0086_')
+            await writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+        }
+        await migrate(owner, dir);
+
+        await writeFile(join(dir, step), await readFile(join(MIGRATIONS_DIR, step)));
+        const bad = join(dir, '0087_rollback_test.sql');
+        await writeFile(bad, 'select 1/0;');
+        await expect(migrate(owner, dir)).rejects.toThrow('Failed to apply 0087_rollback_test.sql');
+        await rm(bad);
+
+        expect(await migrate(owner, dir)).toEqual([step]);
+        const [policy] = await owner<{ id: string; enabled: boolean; mode: string }[]>`
+          insert into ticketing_sync_policies (name, project_key) values ('Northwind Ledger', 'SEC')
+          returning id, enabled, mode`;
+        expect(policy).toMatchObject({ enabled: false, mode: 'preview' });
+        const violates = (code: string) => ({ code });
+        // Live mode without what an administrator approved.
+        await expect(owner`update ticketing_sync_policies set mode = 'live'`).rejects.toMatchObject(
+          violates('23514')
+        );
+        await expect(
+          owner`update ticketing_sync_policies set lease_id = gen_random_uuid()`
+        ).rejects.toMatchObject(violates('23514'));
+
+        const link = (over: Record<string, string | null> = {}) => owner<{ id: string }[]>`
+          insert into ticketing_sync_links ${owner({
+            policy_id: policy!.id,
+            group_key: 'a'.repeat(64),
+            group_label: 'edge',
+            marker: `panoptes-${'1'.repeat(24)}`,
+            site_url: 'https://acme.atlassian.net',
+            project_key: 'SEC',
+            external_issue_key: 'SEC-100',
+            state: 'open',
+            original_severity: 'high',
+            ...over,
+          })} returning id`;
+        const [first] = await link();
+        const other = { group_key: 'b'.repeat(64), marker: `panoptes-${'2'.repeat(24)}` };
+        for (const [over, code] of [
+          // The same ticket, group or marker twice.
+          [other, '23505'],
+          [{ marker: other.marker, external_issue_key: 'SEC-101' }, '23505'],
+          [{ group_key: other.group_key, external_issue_key: 'SEC-101' }, '23505'],
+          // A tracked ticket with no key, or a closed one with no date.
+          [{ ...other, external_issue_key: null }, '23514'],
+          [{ ...other, external_issue_key: 'SEC-101', state: 'closed_manual' }, '23514'],
+          [
+            { ...other, external_issue_key: 'SEC-101', site_url: 'https://acme.example/x' },
+            '23514',
+          ],
+        ] as const) {
+          await expect(link(over), JSON.stringify(over)).rejects.toMatchObject(violates(code));
+        }
+        await link({ ...other, external_issue_key: null, state: 'create_unknown' });
+
+        const [resource] = await owner<{ id: string }[]>`
+          with account as (
+            insert into cloud_accounts (provider, account_key, display_name)
+            values ('gcp', 'acme-prod', 'Acme Cloud') returning id)
+          insert into cloud_resources (cloud_account_id, provider, resource_kind, resource_uid, name)
+          select id, 'gcp', 'vm_instance', 'uid-1', 'app-01' from account returning id`;
+        const item = (name = 'openssl') => owner`
+          insert into ticketing_sync_items
+            (policy_id, link_id, vuln_id, claimed_as, cloud_resource_id, resource_uid,
+             resource_name, software_ids, package_name, installed_versions, source_layer,
+             original_severity, kev_state, first_detected, affected_at, state_reason,
+             state_changed_at)
+          values (${policy!.id}, ${first!.id}, 'CVE-2026-90001', '{CVE-2026-90001}',
+                  ${resource!.id}, 'uid-1', 'app-01', '{}', ${name}, '{3.0.1}', 'os_package',
+                  'high', 'unknown', '2026-12-01', now(), 'affected', now())`;
+        await item();
+        for (const name of ['openssl', 'OpenSSL']) {
+          await expect(item(name)).rejects.toMatchObject(violates('23505'));
+        }
+        await owner`update ticketing_sync_items set superseded_at = now()`;
+        await item();
+
+        const privileges = await owner<{ role: string; name: string; held: string }[]>`
+          select r.role, t.name, string_agg(p.name, ',' order by p.name) as held
+          from (values ('panoptes_app'), ('panoptes_scanner')) r(role)
+          cross join (values ('policies'), ('links'), ('items'), ('runs'), ('run_actions')) t(name)
+          cross join (values ('SELECT'), ('INSERT'), ('UPDATE'), ('DELETE'), ('TRUNCATE')) p(name)
+          where has_table_privilege(r.role, 'public.ticketing_sync_' || t.name, p.name)
+          group by 1, 2 order by 1, 2`;
+        expect([...privileges]).toEqual(
+          (
+            [
+              ['items', 'INSERT,SELECT,UPDATE'],
+              ['links', 'INSERT,SELECT,UPDATE'],
+              ['policies', 'INSERT,SELECT,UPDATE'],
+              ['run_actions', 'INSERT,SELECT'],
+              ['runs', 'INSERT,SELECT'],
+            ] as const
+          ).map(([name, held]) => ({ role: 'panoptes_app', name, held }))
+        );
+      });
+    }));
+
   it('removes a failed isolated database and preserves the original callback error', async () => {
     let name = '';
     await expect(

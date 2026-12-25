@@ -172,6 +172,11 @@ export const tables = [
   'cve_review_state',
   'public_advisory_drafts',
   'advisory_settings',
+  'ticketing_sync_policies',
+  'ticketing_sync_links',
+  'ticketing_sync_items',
+  'ticketing_sync_runs',
+  'ticketing_sync_run_actions',
 ];
 export const sequences = [
   'audit_log',

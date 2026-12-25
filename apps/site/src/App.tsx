@@ -161,6 +161,9 @@ const Advisories = lazy(async () => ({
 const Exploitability = lazy(async () => ({
   default: (await import('./screens/exploitability.js')).ExploitabilityScreen,
 }));
+const Ticketing = lazy(async () => ({
+  default: (await import('./screens/ticketing.js')).TicketingScreen,
+}));
 const Licenses = lazy(async () => ({
   default: (await import('./screens/licenses.js')).LicensesScreen,
 }));
@@ -272,6 +275,8 @@ function Screen({ route }: { route: Route }): ReactNode {
       return <Advisories />;
     case 'exploitability':
       return <Exploitability />;
+    case 'ticketing':
+      return <Ticketing />;
     case 'licenses':
       return <Licenses />;
     case 'deep-audit':

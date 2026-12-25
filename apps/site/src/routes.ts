@@ -55,6 +55,7 @@ export const areas: Area[] = [
       { name: 'pulls', title: 'Pull requests' },
       { name: 'advisories', title: 'Advisories & supply' },
       { name: 'exploitability', title: 'Exploitability' },
+      { name: 'ticketing', title: 'Jira ticketing' },
       { name: 'licenses', title: 'Licenses' },
       { name: 'deep-audit', title: 'Deep audit' },
       { name: 'pentests', title: 'Pentests & retests' },
@@ -153,6 +154,8 @@ const aliases: Record<string, string> = {
   advisories: 'cve kev epss intel supply chain registry sbom export',
   exploitability:
     'cve review rating p0 p1 p2 p3 kev lower severity rationale advisory draft approval redaction',
+  ticketing:
+    'jira tickets sync policy field mapping severity squad preview approve live exception duplicate marker',
   licenses: 'open source license policy spdx copyleft gpl agpl waiver ignore rules compliance',
   'deep-audit': 'cloudflare audit skill budgeted llm code review',
   pentests:

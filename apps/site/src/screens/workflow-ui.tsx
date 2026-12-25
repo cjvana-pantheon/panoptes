@@ -346,7 +346,7 @@ export function Lines({
   help: string;
   value: string;
   problem: string | undefined;
-  placeholder?: string;
+  placeholder?: string | undefined;
   set: (value: string) => void;
 }): ReactNode {
   const id = useId();
@@ -398,7 +398,7 @@ export function TextField({
   value: string;
   max: number;
   problem?: string | undefined;
-  placeholder?: string;
+  placeholder?: string | undefined;
   set: (value: string) => void;
 }): ReactNode {
   const id = useId();

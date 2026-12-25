@@ -182,6 +182,7 @@ describe('activity queue execution', () => {
         'rescans',
         'schedule',
         'sessions',
+        'ticketing',
         'workflow',
       ]);
       const stop = new AbortController();

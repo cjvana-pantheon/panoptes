@@ -30,6 +30,7 @@ const map = {
     pulls: 'Pull requests',
     advisories: 'Advisories & supply',
     exploitability: 'Exploitability',
+    ticketing: 'Jira ticketing',
     licenses: 'Licenses',
     'deep-audit': 'Deep audit',
     pentests: 'Pentests & retests',

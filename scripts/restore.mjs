@@ -92,6 +92,20 @@ export const settle = `
   update public.inbox_notices set delivery=case when delivery='posting' then 'unknown' else 'skipped' end,
     retry_at=null where delivery in ('queued','posting');
   update public.alert_sinks set enabled=false;
+  do $$ begin
+    if to_regclass('public.ticketing_sync_policies') is not null then
+      update public.ticketing_sync_policies set enabled=false,mode='preview',
+        approved_config_hash=null,approved_by=null,approved_at=null,
+        lease_id=null,lease_expires_at=null,next_run_at=null,
+        -- These accounts were the sync's until now, not until the snapshot.
+        jira_accounts=coalesce((select jsonb_object_agg(id,now())
+          from jsonb_object_keys(jira_accounts) id),'{}');
+      -- The ticket may have been created after the snapshot. Never create it again unasked.
+      update public.ticketing_sync_links set state='create_unknown' where state='creating';
+      -- The next live run then reads each ticket's history for moves made after the snapshot.
+      update public.ticketing_sync_links set last_synced_at=null;
+    end if;
+  end $$;
   update public.alert_sink_deliveries set status='skipped' where status='queued';
 `;
 

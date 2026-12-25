@@ -141,6 +141,12 @@ async function seedSyntheticData(owner: Sql, accountId: string) {
       ('Q4 Northwind API Gray-Box Review', 'Northwind Security', 'gray_box',
        'Public ledger endpoints and auth middleware', array['northwind/ledger-api'],
        'in_progress', ${accountId})`;
+
+  await owner`
+    insert into alert_sinks (kind, name, enabled, target_config, created_by)
+    values ('jira', 'Northwind Jira', false,
+            ${owner.json({ site_url: 'https://jira.example.com', project_key: 'SEC', issue_type: 'Task' })},
+            ${accountId})`;
 }
 
 function parseSetCookies(setCookieHeaders: string[], originUrl: URL) {
