@@ -12,6 +12,7 @@ import {
 
 const destination = new URL('../.env', import.meta.url);
 const blankSettings = [
+  'PANOPTES_SINK_WEBHOOK_HOSTS',
   'PANOPTES_DISCORD_WEBHOOK_URL',
   'PANOPTES_PROVIDER_GITHUB_REPOS',
   'PANOPTES_PROVIDER_GITHUB_TOKEN',
@@ -114,7 +115,7 @@ function settings() {
     'PANOPTES_POSTHOG_FINGERPRINT=',
     'PANOPTES_USAGE_SECRET=' + randomBytes(32).toString('hex'),
     '',
-    '# Optional worker-only feeds. See docs/providers.md and docs/inbox.md.',
+    '# Optional worker settings. See docs/providers.md and docs/inbox.md.',
     ...blankSettings.map((key) => key + '='),
     '',
     '# Optional model provider. Paths to server-side files for a mounted OpenRouter key',
