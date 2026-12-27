@@ -27,7 +27,7 @@ Before writing JSX or CSS in `apps/site/`:
 
 ## Core UI invariants agents frequently break
 
-Check these twelve invariants on every frontend PR:
+Check these invariants on every frontend PR:
 
 1. **Focus stability on filter reset (`apps/site/src/screens/filter-reset.ts`):** Keep focus management above forms that remount. Clearing filters by keyboard or touch must keep focus in the filter bar and never fire duplicate API calls during a pending refresh.
 2. **Stale-response protection:** When a user updates filters or switches tabs/accounts while an earlier fetch is in flight, ignore stale responses and abort abandoned read exports cleanly (`AbortController`).
@@ -50,6 +50,9 @@ Check these twelve invariants on every frontend PR:
 19. **Chokepoint fix-impact ranking panel (`apps/site/src/screens/chokepoints-panel.tsx`, `attack-paths.tsx`):** Render the deterministic `posture.fix_impact` **Highest-Impact Fixes (Chokepoints)** panel on `/attack-paths` inside `.ph-no-capture`, showing the executive headline banner, accessible cumulative risk-reduction progress meter, ranked action cards with `Effort` pills (`Quick`/`Moderate`/`Involved`), findings resolved, deduplicated attack paths broken, marginal and cumulative percentages, untrusted `<Text>` framing on repo/title/hint strings, and query-free history-state deep links into `/findings`.
 20. **Living Architecture Security Changelog (`apps/site/src/screens/arch-changelog-panel.tsx`, `threat-model.tsx`):** Surface repository/branch architecture snapshots and commit-to-commit deltas on `/threat-model` under the **Architecture changelog** tab inside `.ph-no-capture`, rendering every repository-derived route path, file path, SQL table name, outbound domain, MCP tool name, and sensitive env var name through `<Text />` untrusted framing, highlighting newly unauthenticated routes and SQL tables missing RLS with `stop` callouts, and keeping uncaptured repositories in an explicit `Not run` state.
 21. **Live Model Accuracy & Cost Scorecard (`apps/site/src/screens/model-scorecard-card.tsx`, `models.tsx`):** Render the **Model Accuracy & Cost Scorecard** inside `.ph-no-capture` on `/models` with a native `<select>` rolling-window control (`7`/`30`/`90`/`365` days), tabular Acceptance %, Deep-Audit Confirmation %, Invalid %, Avg Latency, Cost / Accepted Draft (`$0.00 local` for local Ollama and llama.cpp runs), and `stop`-tone **Noisy model** alert pills with plain-English reasons.
+
+22. **Gateway and license results:** Keep saved model overrides distinct from inherited defaults. Discard discovery results after a connection change. Show license decisions only for the submitted inputs and keep partial SBOM results separate from a pass.
+23. **Fleet, advisory and Jira forms:** Protect edits while a save is pending. Retain the draft after a failed save. Show fleet coverage beside counts and distinguish a Jira preview from a confirmed write. Verify administrator actions and read-only views separately.
 
 ## Playwright viewport, accessibility, and handbook verification
 

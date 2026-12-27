@@ -167,6 +167,7 @@ export const SUPPORTED_AI_PROVIDERS = Object.freeze([
   'gemini',
   'ollama',
   'llamacpp',
+  'litellm',
 ]);
 export const SUPPORTED_ACCESS_MODES = Object.freeze([
   'localhost',
@@ -208,6 +209,7 @@ export const PROVIDER_KEY_FILE_ENV = Object.freeze({
   gemini: 'PANOPTES_GEMINI_KEY_FILE',
   ollama: 'PANOPTES_OLLAMA_KEY_FILE',
   llamacpp: 'PANOPTES_LLAMACPP_KEY_FILE',
+  litellm: 'PANOPTES_LITELLM_KEY_FILE',
 });
 
 export const PROVIDER_KEY_SHAPES = Object.freeze({
@@ -217,6 +219,7 @@ export const PROVIDER_KEY_SHAPES = Object.freeze({
   gemini: /^AIza[0-9A-Za-z_-]{30,60}$/,
   ollama: /^(?:local-no-auth|[!-~]{8,256})$/,
   llamacpp: /^(?:local-no-auth|[!-~]{8,256})$/,
+  litellm: /^[!-~]{8,4096}$/,
 });
 
 const CHANNEL_TAG_RE = /^(?:latest|main|nightly|v[0-9]+(?:\.[0-9]+){0,2}(?:-[A-Za-z0-9.-]+)?)$/;
@@ -331,6 +334,70 @@ export function validatePublicUrl(raw, label = 'PANOPTES_PUBLIC_URL') {
     );
   }
   return parsed.origin;
+}
+
+function gatewayHost(url) {
+  return new URL(url).hostname
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.$/, '');
+}
+
+/** Whether a gateway address names a host that only a private network can reach. */
+export function isPrivateGatewayUrl(url) {
+  const host = gatewayHost(url);
+  if (host === 'localhost' || host === '127.0.0.1' || host === '::1') return false;
+  if (isIP(host) === 4) return /^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(host);
+  if (isIP(host) === 6) return /^f[cd]/.test(host);
+  return !host.includes('.') || /\.(?:local|internal|lan|svc)$/.test(host);
+}
+
+/** A LiteLLM base URL. Unlike a public origin it may carry a path, such as /proxy/v1. */
+export function validateGatewayUrl(raw, label = '--litellm-url') {
+  const text = assertSingleLine(String(raw ?? ''), label).trim();
+  const parsed = URL.parse(text);
+  if (
+    parsed === null ||
+    (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+    parsed.username !== '' ||
+    parsed.password !== '' ||
+    /[?#\\]|%2f|%5c|%00/i.test(text) ||
+    /(?:^|\/)\.\.?(?:\/|$)/.test(text) ||
+    !/^(?:\/[A-Za-z0-9._-]+)*\/?$/.test(parsed.pathname) ||
+    parsed.pathname.length > 160
+  ) {
+    throw new WizardError(
+      'invalid_url',
+      `${label} must be an http or https URL with no credentials, query, or fragment. A path such as /proxy/v1 is fine.`
+    );
+  }
+  const url = `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '');
+  const host = gatewayHost(url);
+  const loopback = host === 'localhost' || host === '127.0.0.1' || host === '::1';
+  if (parsed.protocol === 'http:' && !loopback && !isPrivateGatewayUrl(url)) {
+    throw new WizardError('invalid_url', `${label} must use https:// for a public gateway.`);
+  }
+  return url;
+}
+
+/** The gateway settings an installation needs, for .env. Every service reads them from there. */
+export function renderGatewaySettings(ai) {
+  if (ai.provider !== 'litellm') return [];
+  const lines = [
+    '',
+    '# LiteLLM AI gateway. The API, worker and scanner all read these. See docs/models.md.',
+  ];
+  if (!ai.litellmUrl) {
+    lines.push('PANOPTES_LITELLM_BASE_URL=', 'PANOPTES_LITELLM_ALLOWED_HOSTS=');
+    return lines;
+  }
+  lines.push(
+    envLine('PANOPTES_LITELLM_BASE_URL', ai.litellmUrl),
+    envLine('PANOPTES_LITELLM_ALLOWED_HOSTS', gatewayHost(ai.litellmUrl))
+  );
+  if (ai.litellmPrivateNetwork) lines.push('PANOPTES_LITELLM_ALLOW_PRIVATE_NETWORK=true');
+  if (ai.litellmInsecureHttp) lines.push('PANOPTES_LITELLM_ALLOW_INSECURE_PRIVATE_HTTP=true');
+  return lines;
 }
 
 export function validateHttpsOrigin(raw, label) {
@@ -739,6 +806,9 @@ export function maskSecretValue(value, provider = '') {
   if (provider === 'llamacpp') {
     return text === 'local-no-auth' ? 'local-no-auth' : `llamacpp-...${text.slice(-4)}`;
   }
+  if (provider === 'litellm') {
+    return text.startsWith('sk-') ? `sk-...${text.slice(-4)}` : `litellm-...${text.slice(-4)}`;
+  }
   if (text.length >= 12) return `${text.slice(0, 4)}...${text.slice(-4)}`;
   return '****';
 }
@@ -802,10 +872,13 @@ export function usageText() {
     '  --gateway-jwt-aws-signer <arn> Optional AWS ALB ARN signer pin (for aws-alb)',
     '  --gateway-jwt-emails <list>    Comma-separated approved emails for gateway-jwt',
     '  --gateway-jwt-domains <list>   Comma-separated approved domains for gateway-jwt',
-    '  --ai-provider <name>           none | openrouter | anthropic | openai | gemini | ollama | llamacpp',
+    '  --ai-provider <name>           none | openrouter | anthropic | openai | gemini | ollama | llamacpp | litellm',
     '  --ai-key-file <path>           Host file containing LLM provider key (copied to secrets/)',
     '  --ollama-url <url>             Local Ollama endpoint URL (default: http://127.0.0.1:11434)',
     '  --llamacpp-url <url>           Local llama.cpp (llama-server) endpoint URL (default: http://127.0.0.1:8080)',
+    '  --litellm-url <url>            LiteLLM AI gateway base URL (HTTPS or loopback; a path is fine)',
+    '  --litellm-private-network      The LiteLLM gateway name resolves to a private address',
+    '  --litellm-insecure-http        Allow plain HTTP to a LiteLLM gateway on a private network',
     '  --daily-cap <usd>              Optional daily AI spend cap preference (0-100)',
     '  --monthly-cap <usd>            Optional monthly AI spend cap preference (0-100)',
     '  --zdr / --no-zdr               Zero Data Retention routing preference (default: --zdr)',
@@ -924,6 +997,9 @@ export function parseWizardArgs(argv, env = process.env) {
     aiKeyFile: '',
     ollamaUrl: DEFAULT_OLLAMA_URL,
     llamacppUrl: DEFAULT_LLAMACPP_URL,
+    litellmUrl: '',
+    litellmPrivateNetwork: false,
+    litellmInsecureHttp: false,
     dailyCapUsd: DEFAULT_DAILY_CAP_USD,
     monthlyCapUsd: DEFAULT_MONTHLY_CAP_USD,
     zdr: true,
@@ -1355,6 +1431,15 @@ export function parseWizardArgs(argv, env = process.env) {
         break;
       case '--llamacpp-url':
         opts.llamacppUrl = validatePublicUrl(nextValue(), '--llamacpp-url');
+        break;
+      case '--litellm-url':
+        opts.litellmUrl = validateGatewayUrl(nextValue(), '--litellm-url');
+        break;
+      case '--litellm-private-network':
+        opts.litellmPrivateNetwork = true;
+        break;
+      case '--litellm-insecure-http':
+        opts.litellmInsecureHttp = true;
         break;
       case '--daily-cap': {
         const cap = Number(nextValue());
@@ -2338,6 +2423,7 @@ export function renderDotEnv(plan) {
       'PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE='
     );
   }
+  lines.push(...renderGatewaySettings(plan.ai));
 
   lines.push('');
   return lines.join('\n');
@@ -2635,9 +2721,10 @@ export function renderComposeLocalYaml(plan) {
     const scannerSecrets = [
       { source: 'model_key_encryption_key', target: '/run/secrets/model_key_encryption_key' },
     ];
-    if (plan.ai.provider === 'openrouter' && plan.ai.hasKeyFile) {
-      scannerEnv.PANOPTES_OPENROUTER_KEY_FILE = '/run/secrets/openrouter_key';
-      scannerSecrets.push({ source: 'openrouter_key', target: '/run/secrets/openrouter_key' });
+    if (['openrouter', 'litellm'].includes(plan.ai.provider) && plan.ai.hasKeyFile) {
+      const secretKey = `${plan.ai.provider}_key`;
+      scannerEnv[PROVIDER_KEY_FILE_ENV[plan.ai.provider]] = `/run/secrets/${secretKey}`;
+      scannerSecrets.push({ source: secretKey, target: `/run/secrets/${secretKey}` });
     }
     if (plan.providers.githubTokenFile) {
       secretsBlock.scanner_github_token = './secrets/scanner-github-token.private';
@@ -4580,6 +4667,21 @@ async function waitForHealth(healthUrl, timeoutSec, deps = {}) {
   return { ok: false, reason: lastReason };
 }
 
+function describeAiSetup(result) {
+  if (result.aiProvider === 'none') {
+    return 'Deterministic-only (configure later in Settings -> Models & budget)';
+  }
+  const caps = `caps $${result.dailyCapUsd}/day, $${result.monthlyCapUsd}/mo`;
+  if (result.aiProvider !== 'litellm') {
+    return `${result.aiProvider} (key file 0400; ${caps}, ZDR=${result.zdr ? 'on' : 'off'})`;
+  }
+  const address = result.litellmUrl || 'no address yet, set PANOPTES_LITELLM_BASE_URL in .env';
+  const key = result.hasAiKeyFile
+    ? 'key file 0400'
+    : 'no key file, save a key in Settings -> Models & budget or set up an OIDC broker';
+  return `litellm (${address}; ${key}; ${caps}; ZDR not attested, calls stay blocked until an administrator attests it in Settings -> Models & budget)`;
+}
+
 export function renderSummaryCard(result, fmt) {
   const displayDir = result.hostDir || result.installDir;
   if (result.mode === 'kubernetes' && result.kubernetes) {
@@ -4638,7 +4740,7 @@ export function renderSummaryCard(result, fmt) {
     `  MCP endpoint:     ${result.mcpUrl}`,
     `  Access mode:      ${result.accessMode}`,
     `  Scanner suite:    ${result.scannerEnabled ? `${fmt.pill('pass', 'enabled')} (10 engines; passive Nuclei: ${result.nucleiPassive ? 'on' : 'off'})` : `${fmt.pill('not_run', 'off')} (Standard Desk)`}`,
-    `  AI model setup:   ${result.aiProvider === 'none' ? 'Deterministic-only (configure later in Settings -> Models & budget)' : `${result.aiProvider} (key file 0400; caps $${result.dailyCapUsd}/day, $${result.monthlyCapUsd}/mo, ZDR=${result.zdr ? 'on' : 'off'})`}`,
+    `  AI model setup:   ${describeAiSetup(result)}`,
     `  Vault master key: ${fmt.pill('pass', '0400')} ${join(displayDir, 'secrets', 'model-key-encryption.private')} (never in .env)`,
   ];
 
@@ -5868,9 +5970,38 @@ export async function runWizard(rawOptions, deps = {}) {
     let aiKeySourceFile = demo ? '' : options.aiKeyFile;
     let ollamaUrl = options.ollamaUrl;
     let llamacppUrl = options.llamacppUrl;
+    let litellmUrl = options.litellmUrl;
+    let litellmPrivateNetwork = options.litellmPrivateNetwork;
+    let litellmInsecureHttp = options.litellmInsecureHttp;
     let dailyCapUsd = options.dailyCapUsd;
     let monthlyCapUsd = options.monthlyCapUsd;
     let zdr = options.zdr;
+
+    const promptSpendCaps = async () => {
+      const dailyRaw = await prompter.ask(
+        '  Preferred daily spend cap in USD (0-100, enforced in Settings -> Models & budget)',
+        String(dailyCapUsd)
+      );
+      const monthlyRaw = await prompter.ask(
+        '  Preferred monthly spend cap in USD (0-100)',
+        String(monthlyCapUsd)
+      );
+      dailyCapUsd = Number(dailyRaw);
+      monthlyCapUsd = Number(monthlyRaw);
+      if (
+        !Number.isFinite(dailyCapUsd) ||
+        !Number.isFinite(monthlyCapUsd) ||
+        dailyCapUsd < 0 ||
+        monthlyCapUsd < 0 ||
+        monthlyCapUsd > 100 ||
+        dailyCapUsd > monthlyCapUsd
+      ) {
+        throw new WizardError(
+          'invalid_argument',
+          'Spend caps must be between 0 and 100 USD, with daily cap <= monthly cap.'
+        );
+      }
+    };
 
     if (interactive && !demo) {
       output.write('\n' + fmt.bold('Step 3 of 6: Agent and AI Model Keys (Optional)') + '\n');
@@ -5888,7 +6019,8 @@ export async function runWizard(rawOptions, deps = {}) {
       output.write(
         '  [7] Local llama.cpp (llama-server loopback inference, zero external calls)\n'
       );
-      const aiChoice = await prompter.ask('  Choose AI model provider [1-7]', '1');
+      output.write('  [8] LiteLLM AI Gateway (self-hosted OpenAI/Anthropic proxy)\n');
+      const aiChoice = await prompter.ask('  Choose AI model provider [1-8]', '1');
       const aiIdx = Number.parseInt(aiChoice, 10) - 1;
       if (aiIdx >= 0 && aiIdx < SUPPORTED_AI_PROVIDERS.length) {
         aiProvider = SUPPORTED_AI_PROVIDERS[aiIdx] ?? 'none';
@@ -5912,6 +6044,40 @@ export async function runWizard(rawOptions, deps = {}) {
           '  Optional llama-server --api-key bearer token (press Enter for local-no-auth)'
         );
         aiKeyValue = token || 'local-no-auth';
+      } else if (aiProvider === 'litellm') {
+        output.write(
+          '  Disclosure: When enabled by an administrator, redacted case or audit evidence leaves\n' +
+            '  this host to your gateway, and from there to the models it routes to, under your\n' +
+            '  daily/monthly spend caps. The key is saved to secrets/litellm.key (mode 0400) and never\n' +
+            '  written to .env.\n'
+        );
+        litellmUrl = validateGatewayUrl(
+          await prompter.ask(
+            '  LiteLLM gateway URL (a path such as /proxy/v1 is fine)',
+            litellmUrl || 'https://gateway.example.com'
+          ),
+          'PANOPTES_LITELLM_BASE_URL'
+        );
+        litellmPrivateNetwork = await prompter.confirm(
+          '  Does this gateway have a private address (LAN, VPN or cluster)?',
+          litellmPrivateNetwork || isPrivateGatewayUrl(litellmUrl)
+        );
+        if (litellmUrl.startsWith('http://') && isPrivateGatewayUrl(litellmUrl)) {
+          litellmInsecureHttp = await prompter.confirm(
+            '  Plain HTTP sends the key and case evidence unencrypted. Allow it on this network?',
+            litellmInsecureHttp
+          );
+        }
+        const keyInput = await prompter.askSecret(
+          '  LiteLLM virtual API key (press Enter for an OIDC broker, or to paste it in the console later)'
+        );
+        if (keyInput) {
+          if (!validateProviderKey('litellm', keyInput)) {
+            throw new WizardError('invalid_argument', 'Invalid LiteLLM API key format.');
+          }
+          aiKeyValue = keyInput;
+        }
+        await promptSpendCaps();
       } else if (aiProvider !== 'none') {
         output.write(
           `  Disclosure: When enabled by an administrator, redacted case or audit evidence leaves\n` +
@@ -5927,29 +6093,7 @@ export async function runWizard(rawOptions, deps = {}) {
             );
           }
           aiKeyValue = keyInput;
-          const dailyRaw = await prompter.ask(
-            '  Preferred daily spend cap in USD (0-100, enforced in Settings -> Models & budget)',
-            String(dailyCapUsd)
-          );
-          const monthlyRaw = await prompter.ask(
-            '  Preferred monthly spend cap in USD (0-100)',
-            String(monthlyCapUsd)
-          );
-          dailyCapUsd = Number(dailyRaw);
-          monthlyCapUsd = Number(monthlyRaw);
-          if (
-            !Number.isFinite(dailyCapUsd) ||
-            !Number.isFinite(monthlyCapUsd) ||
-            dailyCapUsd < 0 ||
-            monthlyCapUsd < 0 ||
-            monthlyCapUsd > 100 ||
-            dailyCapUsd > monthlyCapUsd
-          ) {
-            throw new WizardError(
-              'invalid_argument',
-              'Spend caps must be between 0 and 100 USD, with daily cap <= monthly cap.'
-            );
-          }
+          await promptSpendCaps();
           zdr = await prompter.confirm('  Require Zero Data Retention (ZDR) endpoints?', true);
           output.write(
             `  ${fmt.pill('pass', 'pass')} ${aiProvider} key validated (${maskSecretValue(aiKeyValue, aiProvider)}).\n`
@@ -5967,6 +6111,20 @@ export async function runWizard(rawOptions, deps = {}) {
         );
       }
       aiKeyValue = rawKey;
+    }
+
+    if (aiProvider === 'litellm') {
+      // Only an administrator's attestation in the console turns this on for a gateway.
+      zdr = false;
+      if (litellmUrl && isPrivateGatewayUrl(litellmUrl)) {
+        litellmPrivateNetwork = true;
+        if (litellmUrl.startsWith('http://') && !litellmInsecureHttp) {
+          throw new WizardError(
+            'invalid_url',
+            'Plain HTTP to a gateway on a private network needs --litellm-insecure-http. Use https:// if the gateway supports it.'
+          );
+        }
+      }
     }
 
     // --- Step 4: Optional Cloud / SCM / Identity / Alert Providers ---
@@ -6203,6 +6361,9 @@ export async function runWizard(rawOptions, deps = {}) {
         hasKeyFile: hasAiKeyFile,
         ollamaUrl,
         llamacppUrl,
+        litellmUrl,
+        litellmPrivateNetwork,
+        litellmInsecureHttp,
         dailyCapUsd,
         monthlyCapUsd,
         zdr,
@@ -6664,6 +6825,8 @@ export async function runWizard(rawOptions, deps = {}) {
       nucleiPassive,
       nucleiHosts,
       aiProvider,
+      hasAiKeyFile,
+      ...(aiProvider === 'litellm' ? { litellmUrl } : {}),
       dailyCapUsd,
       monthlyCapUsd,
       zdr,

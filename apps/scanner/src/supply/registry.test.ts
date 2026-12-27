@@ -1,6 +1,7 @@
 // The registry clients, against stand-in answers in each registry's documented shape. No test
 // reaches a registry.
 
+import { classifySpdxExpression } from '@panoptes/core';
 import { describe, expect, it } from 'vitest';
 import {
   type RegistryClient,
@@ -270,6 +271,66 @@ describe('PyPI', () => {
       repository: 'https://github.com/psf/requests',
       publishedAt: new Date('2024-05-20T16:08:18.000Z'),
     });
+  });
+
+  it('reads every licence a release declares, in any order', async () => {
+    const osi = (name: string) => `License :: OSI Approved :: ${name}`;
+    const gpl = 'GNU General Public License v3 (GPLv3)';
+    const read = async (info: object): Promise<string | null> => {
+      const { fetcher } = standIn({
+        'https://pypi.test/pypi/thing/1.0/json': { body: { info, urls: [] } },
+      });
+      const got = await readVersion(client(fetcher), 'pypi', 'thing', '1.0', signal);
+      if (got.outcome !== 'ok') throw new Error(got.class);
+      return got.licence;
+    };
+    const tierOf = async (info: object) => classifySpdxExpression(await read(info)).tier;
+    expect(await read({ classifiers: [osi('MIT License'), osi(gpl)] })).toBe(
+      `(MIT License) AND (${gpl})`
+    );
+    for (const info of [
+      { classifiers: [osi('MIT License'), osi(gpl)] },
+      { classifiers: [osi(gpl), osi('MIT License')] },
+      { license: 'MIT', classifiers: [osi('MIT License'), osi(gpl)] },
+    ]) {
+      expect(await tierOf(info), JSON.stringify(info)).toBe('strong_copyleft');
+    }
+    expect(
+      await tierOf({ license: 'MIT', classifiers: ['License :: Other/Proprietary License'] })
+    ).toBe('prohibited');
+    // The same licence twice is one, and an approval names none.
+    expect(
+      await read({ license: 'MIT', classifiers: ['License :: OSI Approved', osi('MIT License')] })
+    ).toBe('MIT');
+    expect(await read({ classifiers: ['License :: OSI Approved'] })).toBeNull();
+    // A field that says the licences are a choice is not overruled by classifiers that list them.
+    for (const classifier of [gpl, 'GNU General Public License (GPL)']) {
+      const info = {
+        license: 'MIT OR GPL-3.0-only',
+        classifiers: [osi('MIT License'), osi(classifier)],
+      };
+      expect(await read(info)).toBe('MIT OR GPL-3.0-only');
+    }
+    // A license expression is the whole answer.
+    expect(await read({ license_expression: 'MIT', classifiers: [osi(gpl)] })).toBe('MIT');
+  });
+
+  it('never keeps a cut licence as if it were whole', async () => {
+    const long = `${'MIT AND '.repeat(80)}GPL-3.0-only`;
+    for (const [ecosystem, url, body] of [
+      ['npm', 'https://npm.test/thing/1.0.0', { license: long }],
+      [
+        'pypi',
+        'https://pypi.test/pypi/thing/1.0.0/json',
+        { info: { license_expression: long }, urls: [] },
+      ],
+    ] as const) {
+      const { fetcher } = standIn({ [url]: { body } });
+      const got = await readVersion(client(fetcher), ecosystem, 'thing', '1.0.0', signal);
+      if (got.outcome !== 'ok') throw new Error(got.class);
+      expect(got.licence?.length).toBeLessThanOrEqual(500);
+      expect(classifySpdxExpression(got.licence).tier, ecosystem).toBe('unknown');
+    }
   });
 
   it('calls a version the project no longer lists removed, and a missing project not found', async () => {

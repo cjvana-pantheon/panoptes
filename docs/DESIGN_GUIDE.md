@@ -121,7 +121,7 @@ Every operation in Panoptes MUST be completable with a keyboard alone. Render a 
 | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Command palette        | `Cmd+K` (macOS) or `Ctrl+K` (Linux/Windows) opens the combobox palette with fuzzy route search across all 7 areas and quick actions (refresh, paper preview, `?` shortcuts help). |
 | Palette navigation     | `ArrowUp` / `ArrowDown` / `Home` / `End` traverse listbox quick actions and route links; `Enter` activates; `Escape` closes and restores focus to the trigger.                    |
-| Skip navigation        | First `Tab` stop on every page is `Skip to main content` (or `Skip to contents` in offline handbooks).                                                                            |
+| Skip navigation        | The first `Tab` stop is `Skip to main content` (`Skip to contents` in handbooks). Keep portal link targets below the masthead even when it wraps.                                 |
 | Tabs and option tracks | `ArrowLeft` / `ArrowRight` move across tabs; `Home` / `End` jump to ends; `Enter` or `Space` activates.                                                                           |
 | In-page case sections  | **Sections** jumps focus to the selected heading with `scroll-padding-block` clear of the sticky `48 px` masthead, preserving unsent drafts.                                      |
 | Route transitions      | Use real `<a href>` links for navigation; update `document.title` and move focus to the main region on client-side route change.                                                  |
@@ -393,7 +393,7 @@ Label every AI investigation summary and plain-language search plan explicitly a
 
 ### Vault, holds, and graceful fallback
 
-In **Settings -> Models & budget**, show key source (`Mounted secret file`, `UI encrypted vault: sk-or-v1-...demo`, or `Not configured`), never echo plaintext keys, display exact profile-hold warnings (`unexpected_model` or `cost_over_bound`) with explicit administrator-only release confirmation, and ensure plain-language search degrades immediately to deterministic keyword search with a calm banner whenever AI is off, held, or over cap.
+In **Settings -> Models & budget**, show key source (`Mounted secret file`, `Configured via UI: sk-or-v1-...demo`, `Key from the OIDC broker`, `No key reported yet` or `Not configured`), never echo plaintext keys, display profile-hold warnings (`unexpected_model` or `cost_over_bound`) with administrator-only release confirmation, and ensure plain-language search degrades to keyword search with a calm banner whenever AI is off, held, or over cap.
 
 ## Trace packages across workspaces.
 

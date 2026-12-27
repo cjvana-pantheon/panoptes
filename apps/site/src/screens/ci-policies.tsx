@@ -792,6 +792,28 @@ export function CiPoliciesPanel({
                   <input
                     type="checkbox"
                     className="mt-0.5 shrink-0"
+                    checked={draft.fail_on_license_violation}
+                    onChange={(event) =>
+                      updateDraft((current) => ({
+                        ...current,
+                        fail_on_license_violation: event.target.checked,
+                      }))
+                    }
+                  />
+                  <span className="flex min-w-0 flex-col gap-0.5">
+                    <span className="font-medium text-ink">Fail on denied licenses</span>
+                    <span className="text-xs text-muted">
+                      Block pull requests that ship a dependency under a license the stored license
+                      policy denies, and runs where no license data was read. Adds OSV-Scanner to
+                      the engines.
+                    </span>
+                  </span>
+                </label>
+
+                <label className="flex min-h-11 cursor-pointer items-start gap-2.5 rounded-[var(--radius-control)] border border-line bg-page p-2.5 text-sm">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5 shrink-0"
                     checked={draft.post_pr_comment}
                     onChange={(event) =>
                       updateDraft((current) => ({

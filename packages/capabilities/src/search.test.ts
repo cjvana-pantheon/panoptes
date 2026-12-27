@@ -568,7 +568,7 @@ describe('plain-language security search capabilities', () => {
         await processNextSecuritySearch({ db, provider: unusedProvider, now: () => later(2000) })
       ).toMatchObject({ ran: true, id: second.id, mode: 'model' });
 
-      // zdrEnforced: false completes a queued search with deterministic switched_off fallback and 0 provider calls.
+      // zdrEnforced: false completes a queued search with deterministic zdr_not_enforced fallback and 0 provider calls.
       const zdrQueued = searchAsk.output.parse(
         await invoke(ctxFor(db, member, later(3000)), 'search.ask', {
           question: 'Show open critical findings',
@@ -587,7 +587,7 @@ describe('plain-language security search capabilities', () => {
         ran: true,
         id: zdrQueued.id,
         mode: 'fallback',
-        fallbackReason: 'switched_off',
+        fallbackReason: 'zdr_not_enforced',
       });
       expect(zdrCalls).toHaveLength(0);
     }));

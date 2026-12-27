@@ -6,6 +6,7 @@
 import { z } from 'zod';
 import { SEVERITIES } from './enums.js';
 import { COMPLIANCE_FRAMEWORKS } from './parity.js';
+import { PROVIDER_ERRORS } from './providers.js';
 import { untrusted, untrustedJson, untrustedTextSchema } from './untrusted.js';
 
 export const SCANNER_ENGINES = [
@@ -28,11 +29,24 @@ export type ScannerEngine = (typeof SCANNER_ENGINES)[number];
 export const CLOUD_POSTURE_PROVIDERS = ['aws', 'gcp', 'azure', 'kubernetes', 'ssh_host'] as const;
 export type CloudPostureProvider = (typeof CLOUD_POSTURE_PROVIDERS)[number];
 
-export const CLOUD_ENVIRONMENTS = ['production', 'staging', 'development', 'shared'] as const;
+export const CLOUD_ENVIRONMENTS = [
+  'production',
+  'staging',
+  'development',
+  'shared',
+  'sandbox',
+] as const;
 export type CloudEnvironment = (typeof CLOUD_ENVIRONMENTS)[number];
 
 export const CLOUD_SCAN_STATUSES = ['ok', 'partial', 'error', 'not_run'] as const;
 export type CloudScanStatus = (typeof CLOUD_SCAN_STATUSES)[number];
+
+/**
+ * How one part of a collection went. `partial` read some of it. `disabled` means the project has
+ * that API turned off, so there was nothing to read.
+ */
+export const COLLECTION_SECTION_STATUSES = ['ok', 'partial', 'error', 'disabled'] as const;
+export type CollectionSectionStatus = (typeof COLLECTION_SECTION_STATUSES)[number];
 
 export const CLOUD_RESOURCE_KINDS = [
   'vm_instance',
@@ -48,6 +62,9 @@ export const CLOUD_RESOURCE_KINDS = [
   'k8s_rbac',
   'host_os',
   'docker_daemon',
+  'gke_node_pool',
+  'artifact_repository',
+  'cloud_run_service',
 ] as const;
 export type CloudResourceKind = (typeof CLOUD_RESOURCE_KINDS)[number];
 
@@ -232,6 +249,15 @@ function mark(value: string | null) {
 // ---------------------------------------------------------------------------
 // 1. Cloud / Instance / Host & Kubernetes Posture
 // ---------------------------------------------------------------------------
+export const collectionSectionSchema = z.object({
+  status: z.enum(COLLECTION_SECTION_STATUSES),
+  /** Why the section is partial or failed. The upstream message is never kept. */
+  error: z.enum(PROVIDER_ERRORS).nullable(),
+  /** How many items were read, even when the section is partial. */
+  items: z.int().min(0),
+});
+export type CollectionSection = Readonly<z.output<typeof collectionSectionSchema>>;
+
 export const cloudAccountRow = z.object({
   id: uuid,
   provider: z.enum(CLOUD_POSTURE_PROVIDERS),
@@ -239,6 +265,14 @@ export const cloudAccountRow = z.object({
   display_name: text,
   environment: z.enum(CLOUD_ENVIRONMENTS),
   scope_config: jsonObject,
+  ingest_token_ids: z.array(uuid),
+  exclude_path_globs: z.array(text),
+  collection_sections: z.record(text.regex(/^[a-z_]{1,40}$/), collectionSectionSchema),
+  collected_labels: jsonObject,
+  resources_snapshot_id: uuid.nullable(),
+  resources_snapshot_at: time.nullable(),
+  bindings_snapshot_id: uuid.nullable(),
+  bindings_snapshot_at: time.nullable(),
   enabled: z.boolean(),
   last_scanned_at: time.nullable(),
   last_status: z.enum(CLOUD_SCAN_STATUSES),
@@ -249,6 +283,7 @@ export const cloudAccountRow = z.object({
 export const cloudAccountSchema = cloudAccountRow.extend({
   display_name: outside,
   scope_config: outside,
+  collected_labels: outside,
 });
 export type CloudAccount = z.output<typeof cloudAccountSchema>;
 export function cloudAccountFromRow(this: void, input: unknown): CloudAccount {
@@ -257,6 +292,7 @@ export function cloudAccountFromRow(this: void, input: unknown): CloudAccount {
     ...row,
     display_name: untrusted(row.display_name),
     scope_config: untrustedJson(row.scope_config),
+    collected_labels: untrustedJson(row.collected_labels),
   };
 }
 
@@ -715,7 +751,7 @@ export const parityV2Records = {
     row: cloudAccountRow,
     schema: cloudAccountSchema,
     fromRow: cloudAccountFromRow,
-    untrusted: ['display_name', 'scope_config'],
+    untrusted: ['display_name', 'scope_config', 'collected_labels'],
   },
   cloud_resources: {
     row: cloudResourceRow,

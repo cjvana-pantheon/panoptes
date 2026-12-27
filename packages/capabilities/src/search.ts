@@ -394,7 +394,10 @@ export const searchAsk = defineCapability({
       ctx.db,
       'search',
       now,
-      SEARCH_MAX_OUTPUT_TOKENS
+      SEARCH_MAX_OUTPUT_TOKENS,
+      undefined,
+      0,
+      { env: ctx.env }
     );
     const immediateFallbackReason: SearchFallbackReason | null = !availability.ready
       ? (availability.reason ?? 'switched_off')
@@ -654,7 +657,7 @@ export async function processNextSecuritySearch(
     return completeWithFallback('provider_error', claimed.model_call_id);
   }
   if (options.zdrEnforced === false) {
-    return completeWithFallback('switched_off', null);
+    return completeWithFallback('zdr_not_enforced', null);
   }
 
   let mode: SearchMode = 'fallback';

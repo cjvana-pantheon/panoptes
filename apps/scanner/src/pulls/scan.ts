@@ -24,10 +24,14 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
+  LICENSE_POLICY_MARK,
+  acceptByLicensePolicy,
+  effectiveLicensePolicy,
   fileFinding,
   githubRepoOf,
   pullAssetKey,
   pullRequestAsset,
+  recordLicenseRuleUse,
   repoNameSchema,
 } from '@panoptes/capabilities';
 import { fingerprint } from '@panoptes/core';
@@ -55,6 +59,7 @@ import {
   reconstructBeforeFromPatch,
   scanPullIntentDrift,
 } from '../supply/intent-drift.js';
+import { type LicenceJudge, licenceJudge, licencePackageOf } from '../supply/licence.js';
 import type { GithubReader } from './client.js';
 import { addedLines } from './diff.js';
 import {
@@ -123,7 +128,8 @@ export interface PullsConfig {
   checkSupply?: (
     deps: readonly ChangedDependency[],
     at: Date,
-    signal: AbortSignal
+    signal: AbortSignal,
+    licences: LicenceJudge
   ) => Promise<{
     signals: { dep: ChangedDependency; signal: PullSupplySignal }[];
     reads: number;
@@ -400,7 +406,8 @@ async function recordPulls(
       const findings = await tx<{ id: string }[]>`
         select f.id from findings f join assets a on a.id = f.asset_id
         where a.key = ${pullAssetKey(repo.name, row.number)}
-          and f.status in ('open', 'awaiting_promotion')
+          and (f.status in ('open', 'awaiting_promotion') or (f.status = 'accepted_risk'
+            and f.evidence ->> 'suppressed_by' = ${LICENSE_POLICY_MARK}))
           and (
             (f.source = 'scanner' and (
               f.rule_id like 'opengrep:%'
@@ -529,12 +536,16 @@ async function scanPull(
     );
     await ctx.heartbeat();
 
+    const licences = licenceJudge(await effectiveLicensePolicy(ctx.db, { repo: repo.name }, at), {
+      repo: repo.name,
+      now: at,
+    });
     const scanned = await scanTree(
       { ...config.scan, scratchDir: config.scratchDir },
       { tree, home, out, ignore },
       { paths: written },
       new Set(written),
-      { signal: ctx.signal, heartbeat: ctx.heartbeat },
+      { signal: ctx.signal, heartbeat: ctx.heartbeat, licences },
       (check) => !WHOLE_TREE_CHECKS.has(check)
     );
     if (ctx.signal.aborted) throw new Error('the scan was stopped');
@@ -659,7 +670,7 @@ async function scanPull(
     let registryNotRun = 0;
     let registryCapped = false;
     if (dependencies.length > 0 && config.checkSupply !== undefined) {
-      const checked = await config.checkSupply(dependencies, at, ctx.signal);
+      const checked = await config.checkSupply(dependencies, at, ctx.signal, licences);
       registryReads = checked.reads;
       registryNotRun = checked.notRun;
       registryCapped = checked.capped;
@@ -856,18 +867,30 @@ async function scanPull(
             source: string;
             rule_id: string;
             location: Record<string, unknown> | null;
+            ecosystem: string | null;
+            package: string | null;
+            version: string | null;
           }[]
         >`
-          select f.id, f.source, f.rule_id, f.location from findings f join assets a on a.id = f.asset_id
-          where a.key = ${asset.key} and f.status in ('open', 'awaiting_promotion')
+          select f.id, f.source, f.rule_id, f.location, f.evidence ->> 'ecosystem' as ecosystem,
+                 f.evidence ->> 'package' as package, f.evidence ->> 'version' as version
+          from findings f join assets a on a.id = f.asset_id
+          where a.key = ${asset.key} and (f.status in ('open', 'awaiting_promotion')
+              or (f.status = 'accepted_risk'
+                and f.evidence ->> 'suppressed_by' = ${LICENSE_POLICY_MARK}))
             and (f.source = 'scanner' or f.source = 'intel')
             and not exists (select 1 from intake_entries e where e.finding_id = f.id)`;
         for (const row of open) {
           if (filed.has(row.id)) continue;
           if (!canClose(row.source, row.rule_id, row.location)) continue;
-          if (await closeFinding(tx, row.id, at, CLOSE_NEW_HEAD)) closed += 1;
+          const pkg = licencePackageOf(row.rule_id, row);
+          const waiver = pkg === null ? null : licences.waived(pkg);
+          if (waiver !== null) await acceptByLicensePolicy(tx, row.id, waiver, at);
+          else if (await closeFinding(tx, row.id, at, CLOSE_NEW_HEAD)) closed += 1;
         }
       }
+      // A pull request shows only what it changes, so it can't show that a rule matches nothing.
+      await recordLicenseRuleUse(tx, licences.use(), at);
       const baseScanned = z
         .object({ complete: z.literal(true) })
         .safeParse(repo.scan_state[pull.baseRef]).success;

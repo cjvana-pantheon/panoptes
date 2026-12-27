@@ -185,6 +185,7 @@ export const ciGatePolicyItemSchema = z.object({
   fail_on_reachable_only: z.boolean(),
   honor_risk_exceptions: z.boolean(),
   honor_vex_not_affected: z.boolean(),
+  fail_on_license_violation: z.boolean().optional().default(false),
   post_pr_comment: z.boolean(),
   include_fix_hints: z.boolean(),
   llm_audit_mode: z.enum(CI_LLM_AUDIT_MODES),
@@ -227,6 +228,7 @@ export interface CiGatePolicyDraft {
   fail_on_reachable_only: boolean;
   honor_risk_exceptions: boolean;
   honor_vex_not_affected: boolean;
+  fail_on_license_violation: boolean;
   post_pr_comment: boolean;
   include_fix_hints: boolean;
   llm_audit_mode: CiLlmAuditMode;
@@ -250,6 +252,7 @@ export interface CiGatePolicySetPayload {
   fail_on_reachable_only: boolean;
   honor_risk_exceptions: boolean;
   honor_vex_not_affected: boolean;
+  fail_on_license_violation: boolean;
   post_pr_comment: boolean;
   include_fix_hints: boolean;
   llm_audit_mode: CiLlmAuditMode;
@@ -369,6 +372,7 @@ const PROVIDER_LABELS: Record<string, string> = {
   gemini: 'Google Gemini',
   ollama: 'Ollama (local)',
   llamacpp: 'llama.cpp (local)',
+  litellm: 'LiteLLM (AI Gateway)',
 };
 
 export function providerDisplayName(provider: string | null | undefined): string {
@@ -451,6 +455,7 @@ export function policyToDraft(policy: CiGatePolicyItem, targetRepo: string): CiG
     fail_on_reachable_only: policy.fail_on_reachable_only,
     honor_risk_exceptions: policy.honor_risk_exceptions,
     honor_vex_not_affected: policy.honor_vex_not_affected,
+    fail_on_license_violation: policy.fail_on_license_violation,
     post_pr_comment: policy.post_pr_comment,
     include_fix_hints: policy.include_fix_hints,
     llm_audit_mode: policy.llm_audit_mode,
@@ -562,6 +567,7 @@ export function validateCiPolicyDraft(draft: CiGatePolicyDraft): CiPolicyValidat
       fail_on_reachable_only: draft.fail_on_reachable_only,
       honor_risk_exceptions: draft.honor_risk_exceptions,
       honor_vex_not_affected: draft.honor_vex_not_affected,
+      fail_on_license_violation: draft.fail_on_license_violation,
       post_pr_comment: draft.post_pr_comment,
       include_fix_hints: draft.include_fix_hints,
       llm_audit_mode: draft.llm_audit_mode,
@@ -618,6 +624,7 @@ export function areCiPolicyDraftsEqual(a: CiGatePolicyDraft, b: CiGatePolicyDraf
     a.fail_on_reachable_only !== b.fail_on_reachable_only ||
     a.honor_risk_exceptions !== b.honor_risk_exceptions ||
     a.honor_vex_not_affected !== b.honor_vex_not_affected ||
+    a.fail_on_license_violation !== b.fail_on_license_violation ||
     a.post_pr_comment !== b.post_pr_comment ||
     a.include_fix_hints !== b.include_fix_hints ||
     a.llm_audit_mode !== b.llm_audit_mode ||

@@ -30,9 +30,13 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
   CODE_SCAN,
+  LICENSE_POLICY_MARK,
+  acceptByLicensePolicy,
   branchSchema,
+  effectiveLicensePolicy,
   fileFinding,
   isWatchableUrl,
+  recordLicenseRuleUse,
   repoNameSchema,
   repositoryAsset,
   setStatus,
@@ -61,6 +65,7 @@ import { fetchBranch } from '../inventory/git.js';
 import type { JobHandler } from '../loop.js';
 import { readPayload } from '../payload.js';
 import { isRfc4122UuidV5Context } from '../pqc/cbom.js';
+import { type LicenceJudge, licenceJudge, licencePackageOf } from '../supply/licence.js';
 import { isStaticAnalysisRuleContent, isStaticAnalysisRulePath } from './classification.js';
 import { type AiInventory, aiStateOf } from './checks/ai.js';
 import {
@@ -308,6 +313,9 @@ const findingRowSchema = z.object({
   first_seen_at: z.date(),
   last_seen_at: z.date(),
   reopened_at: z.date().nullable(),
+  package: z.string().nullable(),
+  version: z.string().nullable(),
+  licence: z.string().nullable(),
 });
 
 function closureCommentFor(
@@ -372,10 +380,15 @@ export function codeScan(config: ScanConfig): JobHandler {
       const known = new Set(written.paths);
       const filesSkipped = Object.values(written.skipped).reduce((a, b) => a + b, 0);
 
+      const licences = licenceJudge(
+        await effectiveLicensePolicy(ctx.db, { repo: repo.name }, now()),
+        { repo: repo.name, now: now() }
+      );
       const scanned = await scanTree(config, { tree, home, out, ignore }, written, known, {
         signal: ctx.signal,
         heartbeat: ctx.heartbeat,
         now,
+        licences,
       });
       const {
         outcomes,
@@ -468,7 +481,12 @@ export function codeScan(config: ScanConfig): JobHandler {
         complete && !partialCoverage ? 'complete' : 'degraded';
       const at = now();
       const assetKey = `repo:${repo.name}`;
-      const counts = { findings_created: 0, findings_closed: 0, suppressed_by_workspace: 0 };
+      const counts = {
+        findings_created: 0,
+        findings_closed: 0,
+        findings_waived: 0,
+        suppressed_by_workspace: 0,
+      };
 
       const txResult = await ctx.db.begin(async (tx) => {
         await tx`select pg_advisory_xact_lock(hashtextextended(${`panoptes:code.scan:${repo.id}`}::text, 0))`;
@@ -742,6 +760,8 @@ export function codeScan(config: ScanConfig): JobHandler {
           }
         }
         await recordSuppressionHits(tx, suppressionHits, at);
+        // One lockfile format can't show that a rule matches nothing, so only its hits count.
+        await recordLicenseRuleUse(tx, licences.use(), at);
 
         const priorScanEntry = current.scan_state[branch];
         const priorScannedAt =
@@ -786,6 +806,7 @@ export function codeScan(config: ScanConfig): JobHandler {
           reported,
           completed,
           opengrepErrorPaths,
+          licences,
           at,
           counts,
         });
@@ -1281,7 +1302,12 @@ export async function scanTree(
   dirs: { tree: string; home: string; out: string; ignore: string },
   written: { paths: readonly string[] },
   known: ReadonlySet<string>,
-  ctx: { signal: AbortSignal; heartbeat: () => Promise<void>; now?: () => Date },
+  ctx: {
+    signal: AbortSignal;
+    heartbeat: () => Promise<void>;
+    now?: () => Date;
+    licences?: LicenceJudge;
+  },
   keepCheck?: (check: CheckId) => boolean
 ): Promise<ScannedTree> {
   const { tree, home, out, ignore } = dirs;
@@ -1421,6 +1447,7 @@ export async function scanTree(
     ai,
     mcpTools,
     ...(config.checkSettings === undefined ? {} : { settings: config.checkSettings }),
+    ...(ctx.licences === undefined ? {} : { licences: ctx.licences }),
   });
   const checkHits =
     keepCheck === undefined ? ranChecks : ranChecks.filter((hit) => keepCheck(hit.check));
@@ -1671,7 +1698,7 @@ export async function scanTree(
       namespace: 'panoptes',
       rule_id: `panoptes:${hit.check}`,
       title: cutText(hit.title, 500),
-      severity: check.severity,
+      severity: hit.severity ?? check.severity,
       anchor: cutText(hit.anchor, 2_000),
       location: { path: cutText(hit.path, 1_000), start_line: hit.line, end_line: hit.line },
       evidence: {
@@ -1911,8 +1938,9 @@ interface Settle {
   reported: ReadonlySet<string>;
   completed: Readonly<Record<Namespace, boolean>>;
   opengrepErrorPaths: ReadonlySet<string>;
+  licences: LicenceJudge;
   at: Date;
-  counts: { findings_closed: number };
+  counts: { findings_closed: number; findings_waived: number };
 }
 
 const SETTLE_NAMESPACES: ReadonlySet<string> = new Set([
@@ -2085,10 +2113,13 @@ async function settle(tx: TransactionSql, s: Settle): Promise<void> {
 
   const rows = (
     await tx`
-      select f.id, f.rule_id, f.status, f.seen_on, f.location, f.first_seen_at, f.last_seen_at, f.reopened_at
+      select f.id, f.rule_id, f.status, f.seen_on, f.location, f.first_seen_at, f.last_seen_at, f.reopened_at,
+             f.evidence ->> 'package' as package, f.evidence ->> 'version' as version,
+             f.evidence ->> 'licence' as licence
       from findings f join assets a on a.id = f.asset_id
       where a.key = ${s.assetKey} and f.source = 'scanner'
-        and f.status in ('open', 'awaiting_promotion', 'triaged')
+        and (f.status in ('open', 'awaiting_promotion', 'triaged') or (f.status = 'accepted_risk'
+          and f.evidence ->> 'suppressed_by' = ${LICENSE_POLICY_MARK}))
         and (
           f.rule_id like 'opengrep:%'
           or f.rule_id like 'gitleaks:%'
@@ -2113,6 +2144,34 @@ async function settle(tx: TransactionSql, s: Settle): Promise<void> {
       s.at.getTime() < row.last_seen_at.getTime() ||
       isStaleForBranch(row.seen_on, s.branch, s.at);
     if (staleScan) continue;
+
+    const pkg = licencePackageOf(row.rule_id, {
+      ecosystem: null,
+      package: row.package,
+      version: row.version,
+    });
+    const waiver = pkg === null || s.reported.has(row.id) ? null : s.licences.waived(pkg);
+    if (pkg !== null && waiver !== null) {
+      // The package is still on this branch, so the finding is neither fixed nor promoted.
+      await tx`
+        update findings set seen_on = seen_on || jsonb_build_object(${s.branch}::text, ${s.at}::timestamptz)
+        where id = ${row.id}`;
+      const elsewhere = Object.keys(row.seen_on).some(
+        (key) => key !== s.branch && s.branches.includes(key)
+      );
+      // Another branch may hold it under other terms: the finding keeps what was last reported.
+      const file = row.location?.path;
+      const accepted = elsewhere
+        ? s.licences.wouldWaive(
+            { ...pkg, version: row.version ?? '', path: typeof file === 'string' ? file : null },
+            row.licence
+          )
+        : waiver;
+      if (accepted !== null && (await acceptByLicensePolicy(tx, row.id, accepted, s.at))) {
+        s.counts.findings_waived += 1;
+      }
+      continue;
+    }
 
     const seen = Object.keys(row.seen_on).filter((key) => s.branches.includes(key));
     let keep = seen;
@@ -2173,8 +2232,8 @@ async function settle(tx: TransactionSql, s: Settle): Promise<void> {
       }
       continue;
     }
-    if (row.status === 'triaged') {
-      // Preserve human triage acknowledgment while the finding still exists on remaining branches.
+    if (row.status === 'triaged' || row.status === 'accepted_risk') {
+      // Preserve a triage acknowledgment or a waiver while the finding is on remaining branches.
       continue;
     }
     const stagingCleanRun = s.branches.includes('staging')

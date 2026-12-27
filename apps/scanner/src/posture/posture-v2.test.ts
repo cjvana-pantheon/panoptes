@@ -335,6 +335,105 @@ describe('cloud CSPM evaluator (cloud-cspm.ts)', () => {
     });
   });
 
+  it('skips a check whose input nobody collected, for every provider', () => {
+    const cases = [
+      ['aws', 'storage_bucket', 'cspm_aws_s3_public'],
+      ['aws', 'security_group', 'cspm_aws_sg_open_sensitive'],
+      ['aws', 'iam_policy', 'cspm_aws_iam_wildcard'],
+      ['gcp', 'storage_bucket', 'cspm_gcp_gcs_public'],
+      ['gcp', 'database_instance', 'cspm_gcp_sql_public_network'],
+      ['gcp', 'vm_instance', 'cspm_gcp_default_sa'],
+      ['gcp', 'security_group', 'cspm_gcp_firewall_open'],
+      ['azure', 'storage_bucket', 'cspm_azure_blob_public'],
+      ['azure', 'security_group', 'cspm_azure_nsg_open'],
+      ['azure', 'iam_role', 'cspm_azure_rbac_owner_sprawl'],
+    ] as const;
+    for (const [provider, resource_kind, checkId] of cases) {
+      const evaluate = (posture_attrs: Record<string, unknown>) =>
+        evaluateCloudResource(provider, {
+          resource_kind,
+          resource_uid: 'x',
+          name: 'x',
+          exposure: 'unknown',
+          posture_attrs,
+        }).find((check) => check.checkId === checkId);
+      expect(evaluate({}), checkId).toMatchObject({
+        status: 'skipped',
+        description: expect.stringContaining('Not evaluated') as string,
+      });
+      if (resource_kind === 'security_group') {
+        expect(evaluate({ sensitive_port_exposed: false })!.status, checkId).toBe('skipped');
+        expect(evaluate({ sensitive_port_exposed: true })!.status, checkId).toBe('fail');
+        expect(evaluate({ open_admin_port: true })!.status, checkId).toBe('fail');
+        expect(evaluate({ ingress_rules: [] })!.status, checkId).toBe('pass');
+      }
+    }
+  });
+
+  it('keeps a finding open while its check can not be evaluated', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      const [account] = await owner<{ id: string }[]>`
+        insert into cloud_accounts (provider, account_key, display_name)
+        values ('gcp', 'acme-prod', 'Acme Prod') returning id`;
+      const store = (attrs: Record<string, unknown>) => owner`
+        insert into cloud_resources
+          (cloud_account_id, provider, resource_kind, resource_uid, name, posture_attrs)
+        values (${account!.id}, 'gcp', 'security_group', 'firewalls/ssh', 'ssh',
+                ${owner.json(attrs)})
+        on conflict (cloud_account_id, resource_kind, resource_uid) do update set
+          posture_attrs = excluded.posture_attrs`;
+      const scan = () =>
+        cloudCspmScan({ enabled: true })(makeJob(CLOUD_POSTURE_SCAN, {}), {
+          db: scanner,
+          signal: new AbortController().signal,
+          heartbeat: () => Promise.resolve(),
+        });
+      const open = { cidr: '0.0.0.0/0', port: 22 };
+      await store({ ingress_rules: [open] });
+      expect(await scan()).toMatchObject({ checks_failed: 1, findings_created: 1 });
+      await store({});
+      expect(await scan()).toMatchObject({
+        checks_passed: 0,
+        checks_failed: 0,
+        findings_closed: 0,
+      });
+      await store({ ingress_rules: [{ ...open, cidr: '10.0.0.0/8' }] });
+      expect(await scan()).toMatchObject({ checks_passed: 1, findings_closed: 1 });
+    }));
+
+  it('leaves the listing status and the resources of an account the worker lists alone', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      const listed = { instances: { status: 'partial', error: 'http_error', items: 1 } };
+      const accounts = await owner<{ id: string; account_key: string }[]>`
+        insert into cloud_accounts
+          (provider, account_key, display_name, last_status, collection_sections, scope_config)
+        select 'gcp', key, key, 'partial', sections, '{"resources": []}'::jsonb
+        from (values ('listed', ${owner.json(listed)}::jsonb), ('configured', '{}'::jsonb))
+          as t(key, sections)
+        returning id, account_key`;
+      for (const { id, account_key } of accounts) {
+        await owner`
+          insert into cloud_resources
+            (cloud_account_id, provider, resource_kind, resource_uid, name)
+          values (${id}, 'gcp', 'vm_instance', 'app-01', ${account_key})`;
+      }
+      const handler = cloudCspmScan({ enabled: true });
+      await handler(makeJob(CLOUD_POSTURE_SCAN, {}), {
+        db: scanner,
+        signal: new AbortController().signal,
+        heartbeat: () => Promise.resolve(),
+      });
+      expect(
+        await owner`
+          select ca.account_key, ca.last_status, ca.last_scanned_at is not null as scanned,
+                 cr.posture_attrs ? 'panoptes_retired' as retired
+          from cloud_accounts ca join cloud_resources cr on cr.cloud_account_id = ca.id order by 1`
+      ).toEqual([
+        { account_key: 'configured', last_status: 'ok', scanned: true, retired: true },
+        { account_key: 'listed', last_status: 'partial', scanned: false, retired: false },
+      ]);
+    }));
+
   it('supports KMS/CloudTrail/KeyVault/Cloudflare resource kinds, array CIDRs, uppercase ALL, and string ports', () => {
     for (const kind of ['kms_key', 'cloudtrail', 'key_vault', 'cloudflare_zone'] as const) {
       const parsed = cloudResourceSnapshotSchema.safeParse({

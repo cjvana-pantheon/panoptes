@@ -209,6 +209,8 @@ describe('Panoptes GitHub Pages documentation portal builder', () => {
       expect(css).toContain('.api-op-card');
       expect(css).toContain('.doc-article img[src*="assets/docs/"]');
       expect(css).toContain('.doc-article .table-wrap');
+      expect(css).toContain('scroll-margin-block-start: calc(2 * var(--mast-height))');
+      expect(css).toContain('scroll-margin-block-start: calc(4 * var(--mast-height))');
       expect(css).toContain('display: table;');
 
       // Validate emitted browser JS syntax, strict safety, pure ASCII, and zero leaks.
@@ -305,7 +307,11 @@ describe('Panoptes GitHub Pages documentation portal builder', () => {
       expect(mcpGuideHtml).toContain('Panoptes MCP server and AI client setup');
       expect(mcpGuideHtml).toContain('PANOPTES_PUBLIC_MCP_ENABLED');
       expect(mcpGuideHtml).toContain('MCP-Protocol-Version: 2025-11-25');
-      expect(mcpGuideHtml).toContain('133 read-only tools');
+      expect(mcpGuideHtml).toContain('149 read-only tools');
+      expect(mcpGuideHtml).toContain('licenses_evaluate_sbom');
+      expect(mcpGuideHtml).toContain('inventory_cve_blast_radius');
+      expect(mcpGuideHtml).toContain('exploitability_analyses_list');
+      expect(mcpGuideHtml).toContain('ticketing_plan_preview');
       expect(mcpGuideHtml).toContain('findings_precedents');
       expect(mcpGuideHtml).toContain('models_scorecard');
       expect(mcpGuideHtml).toContain('workflow_exceptions_list');

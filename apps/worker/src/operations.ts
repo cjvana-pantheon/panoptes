@@ -1,6 +1,7 @@
 import { setTimeout as wait } from 'node:timers/promises';
 import type { Sql } from '@panoptes/db';
 import { safeErrorTag } from './error-tag.js';
+import { cveReviewsCycle } from './cve-reviews.js';
 import { expiryCycle } from './expiry.js';
 import { inboxCycle } from './inbox.js';
 import { investigatorCycle } from './investigator.js';
@@ -9,8 +10,10 @@ import { modelsCycle } from './models.js';
 import { playbooksCycle } from './playbooks.js';
 import { providersCycle } from './providers.js';
 import { reportsCycle } from './reports.js';
+import { rescansCycle } from './rescans.js';
 import { responseCycle } from './response.js';
 import { scheduleCycle } from './schedule.js';
+import { ticketingCycle } from './ticketing.js';
 import { workflowCycle } from './workflow.js';
 
 export type Cycle = (db: Sql, now: Date, signal?: AbortSignal) => Promise<void>;
@@ -20,9 +23,13 @@ export const operations = {
   workflow: workflowCycle,
   playbooks: playbooksCycle,
   providers: providersCycle,
+  rescans: rescansCycle,
+  cve_reviews: cveReviewsCycle,
   inbox: inboxCycle,
   reports: reportsCycle,
   minimize: minimizeCycle,
+  // Idle until an administrator enables a ticketing policy.
+  ticketing: ticketingCycle,
   // Off unless an administrator turned model use on and a key file is mounted.
   models: modelsCycle,
   investigator: investigatorCycle,
@@ -42,7 +49,7 @@ export async function runOperations(
   const entries = Object.entries(services);
   const staggerWindow = periodMs >= 5_000 ? Math.min(Math.floor(periodMs / 4), 12_000) : 0;
   const runners = entries.map(async ([label, cycle], index) => {
-    // Spread non-healthcheck cycles slightly at startup so all 12 cycles do not slam the DB pool
+    // Spread non-healthcheck cycles slightly at startup so the cycles do not slam the DB pool
     // in lockstep every minute. Keep `schedule` at 0 ms so container readiness updates at once.
     const initialOffset =
       staggerWindow > 0 && label !== 'schedule' && index > 0

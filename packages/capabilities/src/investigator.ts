@@ -385,7 +385,8 @@ const list = defineCapability({
       now,
       INVESTIGATION_MAX_OUTPUT_TOKENS,
       undefined,
-      INVESTIGATION_MIN_REQUEST_BYTES
+      INVESTIGATION_MIN_REQUEST_BYTES,
+      { env: ctx.env }
     );
     const queue = await readQueueSnapshot(db, now);
     const failureBreakdown = await readFailureBreakdown(
@@ -612,7 +613,8 @@ const status = defineCapability({
       now,
       INVESTIGATION_MAX_OUTPUT_TOKENS,
       undefined,
-      INVESTIGATION_MIN_REQUEST_BYTES
+      INVESTIGATION_MIN_REQUEST_BYTES,
+      { env: ctx.env }
     );
     const counts = await readQueueSnapshot(db, now);
     const failureBreakdown = await readFailureBreakdown(db, now, { serverOnly: true });

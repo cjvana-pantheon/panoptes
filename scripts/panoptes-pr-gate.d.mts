@@ -35,6 +35,7 @@ export interface PrMarkdownFinding {
   title?: string;
   message?: string;
   remediation?: string;
+  licenseAction?: 'deny' | 'warn';
   properties?: Record<string, unknown>;
 }
 
@@ -124,8 +125,26 @@ export interface PrMarkdownReportInput {
   findings?: readonly PrMarkdownFinding[];
   sarifOutput?: string | null;
   diffScope?: PrMarkdownDiffScope | null;
+  licenseGate?: PrMarkdownLicenseGate | null;
   llmAudit?: PrMarkdownLlmAudit | null;
   acceptedExceptions?: readonly PrMarkdownAcceptedException[];
+}
+
+export interface PrMarkdownLicenseGate {
+  enabled: boolean;
+  status?: string;
+  reason?: string | null;
+  passed?: boolean;
+  denyCount?: number;
+  warnCount?: number;
+  /** How many of them the report lists; the scanner image cuts a long list. */
+  warnListed?: number;
+  ignoredCount?: number;
+  packages?: number;
+  withoutLicense?: number;
+  ecosystemsWithoutLicenses?: readonly string[];
+  policySource?: string;
+  distributionContext?: string;
 }
 
 export interface FormatPrMarkdownOptions {
@@ -137,6 +156,7 @@ export interface FormatPrMarkdownOptions {
   acceptedExceptions?: readonly PrMarkdownAcceptedException[];
 }
 
+export function describeLicenseGate(licenseGate?: PrMarkdownLicenseGate | null): string;
 export function redactPrGateSecrets(value: string): string;
 export function sanitizePrMarkdownText(value: unknown, maxLen?: number): string;
 export function sanitizePrMarkdownCodeSpan(value: unknown, maxLen?: number): string;

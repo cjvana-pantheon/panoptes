@@ -206,6 +206,44 @@ spec:
   egress:
     {{- include "panoptes.externalHttpsEgressRules" . | nindent 4 }}
 {{- end }}
+{{- if eq .Values.secrets.modelProviders.litellm.oidc.source "gcp_metadata" }}
+---
+# The Worker and Scanner read their Google identity token for the gateway's broker. GKE serves it at
+# 169.254.169.254:80 with Dataplane V2 and at 169.254.169.252 otherwise.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "panoptes.fullname" . }}-gateway-identity-egress
+  labels:
+    {{- include "panoptes.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "panoptes.selectorLabels" . | nindent 6 }}
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values:
+          - worker
+          - scanner
+  policyTypes:
+    - Egress
+  egress:
+    - ports:
+        - protocol: TCP
+          port: 80
+      to:
+        - ipBlock:
+            cidr: 169.254.169.254/32
+    - ports:
+        - protocol: TCP
+          port: 987
+        - protocol: TCP
+          port: 988
+      to:
+        - ipBlock:
+            cidr: 169.254.169.252/32
+{{- end }}
 {{- if .Values.test.enabled }}
 ---
 apiVersion: networking.k8s.io/v1

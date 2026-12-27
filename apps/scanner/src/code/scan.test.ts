@@ -610,4 +610,189 @@ describe('code.scan, end to end', () => {
       await rm(base, { recursive: true, force: true });
     }
   }, 120_000);
+
+  it('judges package-lock.json licences by the stored policy and ignore rules, as panoptes_scanner', async () => {
+    const base = await mkdtemp(path.join(tmpdir(), 'panoptes-scan-licence-'));
+    const scratchDir = path.join(base, 'scratch');
+    const repoDir = path.join(base, 'repo');
+    await mkdir(scratchDir, { mode: 0o700 });
+    await mkdir(repoDir, { mode: 0o700 });
+    const now = new Date('2026-12-18T12:00:00.000Z');
+    try {
+      await git(repoDir, 'init', '--quiet', '--initial-branch=main');
+      await commit(
+        repoDir,
+        {
+          'package-lock.json': JSON.stringify(
+            {
+              name: 'app',
+              lockfileVersion: 3,
+              packages: {
+                '': { name: 'app' },
+                'node_modules/gpl-lib': { version: '1.0.0', license: 'GPLv3' },
+                'node_modules/busl-lib': { version: '1.0.0', license: 'BUSL-1.1' },
+                'node_modules/agpl-lib': { version: '1.0.0', license: 'AGPL-3.0-only' },
+              },
+            },
+            null,
+            2
+          ),
+        },
+        'lockfile'
+      );
+      await withScannerTestDb(async (db, owner) => {
+        await owner`
+          insert into repos (name, url, branches, enabled, sync_state)
+          values ('licence-demo', ${repoDir}, array['main'], true, '{}'::jsonb)`;
+        let clock = now;
+        const handler = codeScan({ scratchDir, now: () => clock });
+        const scan = async (): Promise<string[]> => {
+          clock = new Date(clock.getTime() + 60_000);
+          await owner`
+            insert into scan_jobs (kind, payload, run_after)
+            values (${CODE_SCAN}, ${owner.json({ repo: 'licence-demo', branch: 'main' })}, ${clock})`;
+          await drain(db, handler, []);
+          const rows = await owner<{ package: string }[]>`
+            select evidence ->> 'package' as package from findings
+            where rule_id = 'panoptes:licence-copyleft' and status = 'open' order by 1`;
+          return rows.map((row) => row.package);
+        };
+        const stateOf = async (name: string) =>
+          (
+            await owner`
+              select status, suppressed_reason, verified_absent_at, closure_evidence,
+                     seen_on ? 'main' as on_main
+              from findings where evidence ->> 'package' = ${name}`
+          )[0];
+        expect(await scan()).toEqual(['agpl-lib', 'busl-lib', 'gpl-lib']);
+
+        await owner`
+          insert into license_policies (
+            scope_kind, scope_target, distribution_context, permissive_action,
+            weak_copyleft_action, strong_copyleft_action, network_copyleft_action,
+            prohibited_action, unknown_action)
+          values ('org', '*', 'saas_internal', 'allow', 'allow', 'allow', 'deny', 'deny', 'warn')`;
+        const [rule] = await owner<{ id: string }[]>`
+          insert into license_ignore_rules (repo_pattern, package_pattern, rationale, created_at,
+                                            expires_at)
+          values ('licence-*', 'agpl-lib', 'Runs unmodified', ${now},
+                  ${new Date(now.getTime() + 86_400_000)}) returning id`;
+        expect(await scan()).toEqual(['busl-lib']);
+        // Both packages are still in the lockfile, so neither finding is fixed.
+        const waived = { verified_absent_at: null, closure_evidence: null, on_main: true };
+        expect(await stateOf('agpl-lib')).toEqual({
+          ...waived,
+          status: 'accepted_risk',
+          suppressed_reason: `License ignore rule ${rule!.id} waives AGPL-3.0-only until 2026-12-19.`,
+        });
+        expect(await stateOf('gpl-lib')).toEqual({
+          ...waived,
+          status: 'accepted_risk',
+          suppressed_reason:
+            'The org license policy allows GPL-3.0-only: strong_copyleft under saas_internal policy.',
+        });
+        expect(
+          await owner`
+            select hit_count, last_hit_at, last_evaluated_at, evaluated_on
+            from license_ignore_rules`
+        ).toEqual([
+          { hit_count: 1, last_hit_at: clock, last_evaluated_at: null, evaluated_on: {} },
+        ]);
+
+        // A second scan leaves them, the end of the rule reopens one, and a removal fixes both.
+        expect(await scan()).toEqual(['busl-lib']);
+        expect(await stateOf('agpl-lib')).toMatchObject({ status: 'accepted_risk' });
+        await owner`update license_ignore_rules set revoked_at = ${clock}`;
+        expect(await scan()).toEqual(['agpl-lib', 'busl-lib']);
+        expect(await stateOf('agpl-lib')).toMatchObject({ suppressed_reason: null });
+        const notes = await owner<{ body: string }[]>`
+          select c.body from finding_comments c join findings f on f.id = c.finding_id
+          where f.evidence ->> 'package' = 'agpl-lib' order by c.created_at`;
+        expect(notes.map((row) => row.body.split(':')[0])).toEqual([
+          `accepted_risk - License ignore rule ${rule!.id} waives AGPL-3.0-only until 2026-12-19.`,
+          'Reopened on branch main',
+        ]);
+        await commit(
+          repoDir,
+          { 'package-lock.json': '{"lockfileVersion": 3, "packages": {}}' },
+          'drop'
+        );
+        expect(await scan()).toEqual([]);
+        for (const name of ['agpl-lib', 'gpl-lib']) {
+          expect(await stateOf(name), name).toMatchObject({
+            status: 'fixed',
+            on_main: false,
+            closure_evidence: { branches_verified: ['main'] },
+          });
+        }
+      });
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it('keeps a waived licence finding until no branch holds the package', async () => {
+    const base = await mkdtemp(path.join(tmpdir(), 'panoptes-scan-waiver-'));
+    const scratchDir = path.join(base, 'scratch');
+    const repoDir = path.join(base, 'repo');
+    await mkdir(scratchDir, { mode: 0o700 });
+    await mkdir(repoDir, { mode: 0o700 });
+    let clock = new Date('2026-12-18T12:00:00.000Z');
+    const lock = (packages: Record<string, string>) => ({
+      'package-lock.json': JSON.stringify({
+        name: 'app',
+        lockfileVersion: 3,
+        packages: Object.fromEntries(
+          Object.entries(packages).map(([name, license]) => [
+            `node_modules/${name}`,
+            { version: '1.0.0', license },
+          ])
+        ),
+      }),
+    });
+    try {
+      await git(repoDir, 'init', '--quiet', '--initial-branch=main');
+      await commit(repoDir, lock({ same: 'AGPL-3.0-only', split: 'AGPL-3.0-only' }), 'main');
+      await git(repoDir, 'checkout', '--quiet', '-b', 'staging');
+      await commit(repoDir, lock({ same: 'AGPL-3.0-only', split: 'SSPL-1.0' }), 'staging');
+      await withScannerTestDb(async (db, owner) => {
+        await owner`
+          insert into repos (name, url, branches, enabled, sync_state)
+          values ('waiver-demo', ${repoDir}, array['main', 'staging'], true, '{}'::jsonb)`;
+        const handler = codeScan({ scratchDir, now: () => clock });
+        const scan = async (branch: string): Promise<Record<string, string>> => {
+          clock = new Date(clock.getTime() + 60_000);
+          await owner`
+            insert into scan_jobs (kind, payload, run_after)
+            values (${CODE_SCAN}, ${owner.json({ repo: 'waiver-demo', branch })}, ${clock})`;
+          await drain(db, handler, []);
+          const rows = await owner<{ package: string; status: string }[]>`
+            select evidence ->> 'package' as package, status from findings
+            where rule_id = 'panoptes:licence-copyleft'`;
+          return Object.fromEntries(rows.map((row) => [row.package, row.status]));
+        };
+        await scan('main');
+        expect(await scan('staging')).toEqual({ same: 'open', split: 'open' });
+        await owner`
+          insert into license_ignore_rules (license_pattern, rationale, created_at, expires_at)
+          values ('AGPL-3.0-only', 'Runs unmodified', ${clock},
+                  ${new Date(clock.getTime() + 86_400_000)})`;
+        // The rule covers what staging last reported of one package and not of the other.
+        expect(await scan('main')).toEqual({ same: 'accepted_risk', split: 'open' });
+        expect(await scan('staging')).toEqual({ same: 'accepted_risk', split: 'open' });
+
+        await commit(repoDir, lock({}), 'drop on staging');
+        expect(await scan('staging')).toEqual({
+          same: 'accepted_risk',
+          split: 'awaiting_promotion',
+        });
+        expect(await scan('main')).toEqual({ same: 'accepted_risk', split: 'accepted_risk' });
+        await git(repoDir, 'checkout', '--quiet', 'main');
+        await commit(repoDir, lock({}), 'drop on main');
+        expect(await scan('main')).toEqual({ same: 'fixed', split: 'fixed' });
+      });
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  }, 120_000);
 });

@@ -5,11 +5,13 @@ import {
   DEEP_AUDIT_SKILL_COMMIT,
   DEEP_AUDIT_SKILL_VERSION,
   MODEL_HOLD_ERRORS,
+  VULN_ID_PATTERN,
   accountFromRow,
   sessionFromRow,
   TABLE_RECORDS,
 } from '@panoptes/core';
 import { describe, expect, it, vi } from 'vitest';
+import type { Sql } from 'postgres';
 import { createDb } from './client.js';
 import { migrate, MIGRATIONS_DIR } from './migrate.js';
 import { prepareDatabase } from './runtime.js';
@@ -457,6 +459,7 @@ describe('database contract', () => {
         'alert_sink_secrets',
         'baselines',
         'ciem_access_entries',
+        'cve_review_marks',
         'data_classifications',
         'domains',
         'eol_cycles',
@@ -3354,6 +3357,601 @@ describe('database contract', () => {
             sc_trunc: false,
           },
         ]);
+      });
+    }));
+
+  it('upgrades to 0082 atomically allowing litellm across model_provider_secrets, model_settings, and model_calls', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        const step = '0082_litellm_provider.sql';
+        for (const name of await readdir(MIGRATIONS_DIR)) {
+          if (name.endsWith('.sql') && name < '0082_')
+            await writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+        }
+        await migrate(owner, dir);
+
+        const iv = Buffer.alloc(12, 4);
+        const ct = Buffer.alloc(32, 5);
+        const tag = Buffer.alloc(16, 6);
+        const fp = 'e'.repeat(64);
+
+        await expect(
+          owner`insert into model_provider_secrets
+            (provider, key_version, iv, ciphertext, auth_tag, key_masked, key_fingerprint, endpoint_url, zdr_enforced, default_model)
+            values ('litellm', 1, ${iv}, ${ct}, ${tag}, 'sk-...1234', ${fp}, 'https://gateway.example.com', false, 'litellm/review-standard')`
+        ).rejects.toMatchObject({ code: '23514' });
+        await expect(
+          owner`update model_settings set active_provider = 'litellm'`
+        ).rejects.toMatchObject({ code: '23514' });
+        await expect(
+          owner`insert into model_calls
+            (provider, profile, purpose, router, requested_models, state, reserved_micros, actor_kind, reserved_at)
+            values ('litellm', 'triage', 'job:pre82', 'pinned', array['litellm/review-standard'], 'reserved', 1000, 'system', now())`
+        ).rejects.toMatchObject({ code: '23514' });
+
+        await writeFile(join(dir, step), await readFile(join(MIGRATIONS_DIR, step)));
+        const bad = join(dir, '0083_rollback_test.sql');
+        await writeFile(bad, 'select 1/0;');
+        await expect(migrate(owner, dir)).rejects.toThrow('Failed to apply 0083_rollback_test.sql');
+        await expect(
+          owner`update model_settings set active_provider = 'litellm'`
+        ).rejects.toMatchObject({ code: '23514' });
+
+        await rm(bad);
+        expect(await migrate(owner, dir)).toEqual([step]);
+        expect(await migrate(owner, dir)).toEqual([]);
+
+        await owner`insert into model_provider_secrets
+          (provider, key_version, iv, ciphertext, auth_tag, key_masked, key_fingerprint, endpoint_url, zdr_enforced, default_model, metadata)
+          values ('litellm', 1, ${iv}, ${ct}, ${tag}, 'sk-...1234', ${fp}, 'https://gateway.example.com', false, 'litellm/review-standard', '{"wire_protocol":"openai","reasoning_effort":"none"}'::jsonb)`;
+        await owner`update model_settings set active_provider = 'litellm'`;
+        await owner`insert into model_calls
+          (provider, profile, purpose, router, requested_models, state, reserved_micros, actor_kind, reserved_at)
+          values ('litellm', 'triage', 'job:post82', 'pinned', array['litellm/review-standard'], 'reserved', 1000, 'system', now())`;
+        await expect(
+          owner`update model_settings set active_provider = 'unknown_provider'`
+        ).rejects.toMatchObject({ code: '23514' });
+
+        // The address an attestation was given for: absent on older rows, and always a clean URL.
+        expect(await owner`select bound_endpoint_url from model_provider_secrets`).toEqual([
+          { bound_endpoint_url: null },
+        ]);
+        await owner`update model_provider_secrets
+          set bound_endpoint_url = 'https://gateway.example.com/proxy'`;
+        for (const bad of ['gateway.example.com', 'https://a b', 'https://' + 'a'.repeat(500)]) {
+          await expect(
+            owner`update model_provider_secrets set bound_endpoint_url = ${bad}`
+          ).rejects.toMatchObject({ code: '23514' });
+        }
+
+        const [person] = await owner<{ id: string }[]>`
+          insert into accounts (email, display_name, role)
+          values ('search@example.test', 'Example', 'member') returning id`;
+        const fallback = (reason: string) => owner`
+          insert into security_searches
+            (account_id, question, state, mode, fallback_reason, plan, created_at, finished_at)
+          values (${person!.id}, 'open findings', 'done', 'fallback', ${reason}, '{}', now(), now())`;
+        await fallback('zdr_not_enforced');
+        await expect(fallback('unknown_reason')).rejects.toMatchObject({ code: '23514' });
+      });
+    }));
+
+  it('upgrades to 0083 atomically with license_policies, license_ignore_rules, and least-privilege grants', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        const step = '0083_license_policies.sql';
+        for (const name of await readdir(MIGRATIONS_DIR)) {
+          if (name.endsWith('.sql') && name < '0083_')
+            await writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+        }
+        await migrate(owner, dir);
+
+        await writeFile(join(dir, step), await readFile(join(MIGRATIONS_DIR, step)));
+        const bad = join(dir, '0084_rollback_test.sql');
+        await writeFile(bad, 'select 1/0;');
+        await expect(migrate(owner, dir)).rejects.toThrow('Failed to apply 0084_rollback_test.sql');
+        await rm(bad);
+
+        expect(await migrate(owner, dir)).toEqual([step]);
+        expect(await migrate(owner, dir)).toEqual([]);
+
+        const insertPolicy = (target: string) => owner<{ id: string }[]>`
+          insert into license_policies (
+            scope_kind, scope_target, distribution_context, permissive_action,
+            weak_copyleft_action, strong_copyleft_action, network_copyleft_action,
+            prohibited_action, unknown_action)
+          values ('repo', ${target}, 'distributed_customer', 'allow', 'warn', 'deny', 'deny',
+                  'deny', 'warn')
+          returning id`;
+        const [policy] = await insertPolicy('demo/api-service');
+        expect(policy?.id).toBeTruthy();
+        // A policy says what it does: no column falls back to an action nobody chose.
+        await expect(
+          owner`
+            insert into license_policies (scope_kind, scope_target)
+            values ('repo', 'demo/other')`
+        ).rejects.toMatchObject({ code: '23502' });
+
+        // Rejects empty match criteria on license_ignore_rules.
+        await expect(
+          owner`
+            insert into license_ignore_rules (rationale, expires_at)
+            values ('missing scope criteria', now() + interval '30 days')`
+        ).rejects.toMatchObject({ code: '23514' });
+
+        await owner`
+          insert into license_ignore_rules
+            (policy_id, package_pattern, license_pattern, rationale, expires_at)
+          values (${policy!.id}, 'k6*', 'AGPL-*', 'Internal load testing only',
+                  now() + interval '30 days')`;
+
+        // A rule has an end, and one repository has one policy however its name is written.
+        for (const expiry of [null, '-1 days', '400 days']) {
+          await expect(
+            owner`
+              insert into license_ignore_rules (package_pattern, rationale, expires_at)
+              values ('k6*', 'Never reviewed again', now() + ${expiry}::interval)`
+          ).rejects.toMatchObject({ code: expiry === null ? '23502' : '23514' });
+        }
+        await expect(insertPolicy('Demo/Api-Service')).rejects.toMatchObject({ code: '23505' });
+
+        expect(
+          await owner`
+            select
+              has_table_privilege('panoptes_app', 'public.license_policies', 'SELECT') as app_pol_sel,
+              has_table_privilege('panoptes_app', 'public.license_policies', 'INSERT') as app_pol_ins,
+              has_table_privilege('panoptes_app', 'public.license_policies', 'UPDATE') as app_pol_upd,
+              has_table_privilege('panoptes_app', 'public.license_policies', 'DELETE') as app_pol_del,
+              has_table_privilege('panoptes_scanner', 'public.license_policies', 'SELECT') as sc_pol_sel,
+              has_table_privilege('panoptes_scanner', 'public.license_policies', 'INSERT') as sc_pol_ins,
+              has_table_privilege('panoptes_app', 'public.license_ignore_rules', 'DELETE') as app_ign_del,
+              has_table_privilege('panoptes_scanner', 'public.license_ignore_rules', 'SELECT') as sc_ign_sel,
+              has_column_privilege('panoptes_scanner', 'public.license_ignore_rules', 'hit_count', 'UPDATE') as sc_ign_hit_upd,
+              has_column_privilege('panoptes_scanner', 'public.license_ignore_rules', 'last_evaluated_at', 'UPDATE') as sc_ign_eval_upd,
+              has_column_privilege('panoptes_scanner', 'public.license_ignore_rules', 'evaluated_on', 'UPDATE') as sc_ign_on_upd,
+              has_column_privilege('panoptes_scanner', 'public.license_ignore_rules', 'expires_at', 'UPDATE') as sc_ign_exp_upd,
+              has_column_privilege('panoptes_scanner', 'public.license_ignore_rules', 'rationale', 'UPDATE') as sc_ign_rat_upd`
+        ).toEqual([
+          {
+            app_pol_sel: true,
+            app_pol_ins: true,
+            app_pol_upd: true,
+            app_pol_del: false,
+            sc_pol_sel: true,
+            sc_pol_ins: false,
+            app_ign_del: false,
+            sc_ign_sel: true,
+            sc_ign_hit_upd: true,
+            sc_ign_eval_upd: true,
+            sc_ign_on_upd: true,
+            sc_ign_exp_upd: false,
+            sc_ign_rat_upd: false,
+          },
+        ]);
+      });
+    }));
+
+  const upgradeTo = async (owner: Sql, name: string) => {
+    await temporaryDirectory(async (dir) => {
+      const names = (await readdir(MIGRATIONS_DIR)).filter((n) => n.endsWith('.sql'));
+      const copy = async (n: string) =>
+        writeFile(join(dir, n), await readFile(join(MIGRATIONS_DIR, n)));
+      for (const earlier of names.filter((n) => n < name)) await copy(earlier);
+      await migrate(owner, dir);
+      await copy(name);
+      expect(await migrate(owner, dir)).toEqual([name]);
+    });
+  };
+  const vulnIds = [
+    'CVE-2026-9000',
+    'CVE-2026-90001',
+    'GHSA-35jh-r3h4-6jhm',
+    'cve-2026-90001',
+    'CVE-2026-900',
+    `CVE-2026-${'9'.repeat(20)}`,
+    'CVE-2026-90001\n',
+    'GHSA-35JH-R3H4-6JHM',
+    'GHSA-1111-2222-3333',
+    'SEC-100',
+  ];
+
+  it('upgrades to 0084 with per-account claims, no invented trust level, and least-privilege grants', () =>
+    withEmptyTestDb(async (owner) => {
+      await upgradeTo(owner, '0084_fleet_patch_inventory.sql');
+
+      const [account] = await owner<{ id: string; ingest_token_ids: string[] }[]>`
+        insert into cloud_accounts (provider, account_key, display_name)
+        values ('gcp', 'acme-cloud', 'Acme Cloud')
+        returning id, ingest_token_ids, exclude_path_globs`;
+      expect(account).toMatchObject({ ingest_token_ids: [], exclude_path_globs: [] });
+      const [software] = await owner<{ id: string }[]>`
+        insert into software_catalog (purl, ecosystem, package_name, version)
+        values ('pkg:npm/clean-util@2.0.0', 'npm', 'clean-util', '2.0.0') returning id`;
+      const claim = (vulnId: string) => owner`
+        insert into software_cves (software_id, cloud_account_id, vuln_id, first_seen_at, last_seen_at)
+        values (${software!.id}, ${account!.id}, ${vulnId}, now(), now())`;
+      for (const id of vulnIds) {
+        const stored = await claim(id).then(
+          () => true,
+          (error: unknown) => {
+            expect(error).toMatchObject({ code: '23514' });
+            return false;
+          }
+        );
+        expect(stored, JSON.stringify(id)).toBe(VULN_ID_PATTERN.test(id));
+      }
+      await expect(claim('CVE-2026-90001')).rejects.toMatchObject({ code: '23505' });
+
+      const [resource] = await owner<{ id: string }[]>`
+        insert into cloud_resources (cloud_account_id, provider, resource_kind, resource_uid, name)
+        values (${account!.id}, 'gcp', 'vm_instance', 'app-01', 'app-01') returning id`;
+      expect(
+        await owner`
+          insert into cloud_resource_metadata (cloud_resource_id, cloud_project)
+          values (${resource!.id}, 'acme-prod')
+          returning trust_level, trust_level_source, excluded, os_build_source, software_snapshot_at`
+      ).toEqual([
+        {
+          trust_level: null,
+          trust_level_source: 'default',
+          excluded: false,
+          os_build_source: null,
+          software_snapshot_at: null,
+        },
+      ]);
+
+      const rule = (columns: Record<string, unknown>) =>
+        owner`insert into resource_classification_rules ${owner({
+          name: 'rule',
+          priority: 1,
+          ...columns,
+        })}`;
+      for (const columns of [
+        { trust_level: 'tl1' },
+        { match_name: 'app-*' },
+        { match_label_key: 'env', trust_level: 'tl1' },
+        { match_label_value: 'prod', match_name: 'app-*', trust_level: 'tl1' },
+        { match_name: 'app-*', trust_level: 'tl1', priority: 0 },
+      ]) {
+        await expect(rule(columns), JSON.stringify(columns)).rejects.toMatchObject({
+          code: '23514',
+        });
+      }
+      await rule({ match_name: 'app-*', excluded: true });
+      await expect(rule({ match_name: 'db-*', excluded: true })).rejects.toMatchObject({
+        code: '23505',
+      });
+
+      const tables = [
+        'software_catalog',
+        'software_cves',
+        'cloud_resource_metadata',
+        'cloud_resource_software',
+        'workload_bindings',
+        'inventory_settings',
+        'resource_classification_rules',
+        'rollout_profiles',
+        'rescan_requests',
+      ];
+      expect(
+        await owner`
+          select name,
+                 has_table_privilege('panoptes_app', 'public.' || name, 'SELECT') as app_select,
+                 has_table_privilege('panoptes_app', 'public.' || name, 'INSERT') as app_insert,
+                 has_table_privilege('panoptes_app', 'public.' || name, 'UPDATE') as app_update,
+                 has_table_privilege('panoptes_app', 'public.' || name, 'DELETE, TRUNCATE')
+                   as app_delete,
+                 has_table_privilege('panoptes_scanner', 'public.' || name,
+                   'SELECT, INSERT, UPDATE, DELETE, TRUNCATE') as scanner_any
+          from unnest(${tables}::text[]) as name order by name`
+      ).toEqual(
+        tables.sort().map((name) => ({
+          name,
+          app_select: true,
+          app_insert: true,
+          app_update: true,
+          app_delete: false,
+          scanner_any: false,
+        }))
+      );
+    }));
+
+  it('upgrades to 0085 with lower-only severity, one live rating per scope, guarded approval, and no scanner access', () =>
+    withEmptyTestDb(async (owner) => {
+      await upgradeTo(owner, '0085_cve_exploitability_and_advisories.sql');
+
+      const analysis = (raw: string | null, effective: string | null) => owner`
+        insert into cve_exploitability_analyses
+          (cve_id, resource_group, package_name, raw_severity, effective_severity, rating, source,
+           confidence, kev_state, actor_kind)
+        values ('CVE-2026-90001', 'pool-a', 'linux-kernel', ${raw}, ${effective},
+                'p2_not_exploitable', 'deterministic_rule', 'high', 'unknown', 'system')`;
+      await expect(analysis('medium', 'critical')).rejects.toMatchObject({ code: '23514' });
+      for (const [raw, effective] of [
+        [null, 'medium'],
+        ['critical', null],
+      ] as const) {
+        await expect(analysis(raw, effective)).rejects.toMatchObject({
+          code: '23514',
+          constraint_name: 'cve_exploitability_severity_known_check',
+        });
+      }
+      await analysis('critical', 'medium');
+      await expect(analysis('critical', 'medium')).rejects.toMatchObject({ code: '23505' });
+      await owner`update cve_exploitability_analyses set superseded_at = now()`;
+      await analysis('critical', 'medium');
+      await owner`update cve_exploitability_analyses set superseded_at = now()`;
+      await analysis(null, null);
+
+      for (const id of vulnIds) {
+        const stored = await owner`
+          insert into cve_exploitability_ratings (cve_id, rating, rationale, review_by)
+          values (${id}, 'p1_unknown', 'Under review', now())`.then(
+          () => true,
+          (error: unknown) => {
+            expect(error).toMatchObject({ code: '23514' });
+            return false;
+          }
+        );
+        expect(stored, JSON.stringify(id)).toBe(VULN_ID_PATTERN.test(id));
+      }
+
+      const longest = await owner`
+        insert into cve_exploitability_analyses
+          (cve_id, resource_group, package_name, raw_severity, effective_severity, rating, source,
+           confidence, kev_state, actor_kind)
+        values ('CVE-2026-90001', repeat('p', 128) || '::' || repeat('g', 200), repeat('n', 200),
+                'high', 'high', 'p1_unknown', 'deterministic_rule', 'low', 'unknown', 'system')
+        returning exposure, resources_by_rating, risk_score`;
+      expect(longest).toEqual([{ exposure: 'unknown', resources_by_rating: {}, risk_score: null }]);
+
+      const rating = (fields: Record<string, unknown>) => owner`
+        insert into cve_exploitability_ratings ${owner({
+          cve_id: 'CVE-2026-90002',
+          rating: 'p2_not_exploitable',
+          rationale: 'Under review',
+          created_at: new Date('2026-12-01T00:00:00Z'),
+          review_by: new Date('2027-01-01T00:00:00Z'),
+          ...fields,
+        })}`;
+      const refused = (constraint_name: string) => ({ code: '23514', constraint_name });
+      await expect(
+        rating({ rating: 'p1_unknown', lower_only_target_severity: 'info' })
+      ).rejects.toMatchObject(refused('cve_exploitability_ratings_target_check'));
+      for (const review_by of [
+        '9999-12-31T00:00:00Z',
+        '2028-01-06T00:00:00Z',
+        '2020-01-01T00:00:00Z',
+      ]) {
+        await expect(rating({ review_by: new Date(review_by) })).rejects.toMatchObject(
+          refused('cve_exploitability_ratings_review_by_check')
+        );
+      }
+      await expect(rating({ revoked_at: new Date() })).rejects.toMatchObject(
+        refused('cve_exploitability_ratings_revocation_check')
+      );
+      await rating({ resource_pattern: 'App-01', review_by: new Date('2028-01-05T00:00:00Z') });
+      await expect(rating({ resource_pattern: 'app-01' })).rejects.toMatchObject({ code: '23505' });
+      await rating({ resource_pattern: 'app-01', shadow_only: true });
+      await rating({ package_pattern: 'app-01' });
+      await owner`update cve_exploitability_ratings
+        set revoked_at = now(), revocation_reason = 'Replaced' where resource_pattern = 'App-01'`;
+      await rating({ resource_pattern: 'app-01' });
+      const wide = String.fromCodePoint(0x1f600);
+      await rating({
+        package_pattern: wide.repeat(200),
+        path_pattern: wide.repeat(300),
+        resource_pattern: wide.repeat(400),
+      });
+
+      const draft = (hash: string | null, state: string) => owner`
+        insert into public_advisory_drafts
+          (slug, published_date, cve_ids, status, title, affects, customer_action, description,
+           markdown_body, content_hash, redaction_passed, approval_state)
+        values ('test-slug', '2026-12-23', array['CVE-2026-90001'], 'under_review',
+                'CVE-2026-90001: Test', 'kernel', 'None', 'desc', 'body content here', ${hash},
+                false, ${state})`;
+      const hash = 'a'.repeat(64);
+      await expect(draft(hash, 'approved')).rejects.toMatchObject({
+        code: '23514',
+        constraint_name: 'public_advisory_approved_requires_redaction_check',
+      });
+      await expect(draft(null, 'draft')).rejects.toMatchObject({ code: '23502' });
+      await expect(draft('A'.repeat(64), 'draft')).rejects.toMatchObject({ code: '23514' });
+      await draft(hash, 'draft');
+
+      await owner`
+        insert into advisory_settings
+          (heading_what_is_it, heading_are_systems_affected, heading_what_we_did, heading_what_to_do)
+        values ('What is it?', 'Are you affected?', 'What we did', 'What to do')`;
+      await expect(
+        owner`insert into advisory_settings select * from advisory_settings`
+      ).rejects.toMatchObject({ code: '23505' });
+
+      expect(
+        await owner`
+          select t.name,
+            has_table_privilege('panoptes_scanner', 'public.' || t.name,
+              'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+              or has_any_column_privilege('panoptes_scanner', 'public.' || t.name,
+                'SELECT, INSERT, UPDATE, REFERENCES') as scanner_any,
+            has_table_privilege('panoptes_app', 'public.' || t.name, 'SELECT')
+              and has_table_privilege('panoptes_app', 'public.' || t.name, 'INSERT')
+              and has_table_privilege('panoptes_app', 'public.' || t.name, 'UPDATE') as app_write,
+            has_table_privilege('panoptes_app', 'public.' || t.name, 'DELETE, TRUNCATE') as app_delete
+          from unnest(array['advisory_settings', 'cve_exploitability_analyses',
+            'cve_exploitability_rating_exposures', 'cve_exploitability_ratings',
+            'cve_exploitation_reports', 'cve_exposed_service_reports', 'cve_review_marks',
+            'cve_review_resources', 'cve_review_state', 'public_advisory_drafts']) as t(name)`
+      ).toEqual(
+        [
+          'advisory_settings',
+          'cve_exploitability_analyses',
+          'cve_exploitability_rating_exposures',
+          'cve_exploitability_ratings',
+          'cve_exploitation_reports',
+          'cve_exposed_service_reports',
+          'cve_review_marks',
+          'cve_review_resources',
+          'cve_review_state',
+          'public_advisory_drafts',
+        ].map((name) => ({
+          name,
+          scanner_any: false,
+          app_write: true,
+          app_delete: name === 'cve_review_marks',
+        }))
+      );
+      expect(
+        await owner`select has_table_privilege('panoptes_app', 'public.cve_review_marks', 'TRUNCATE')
+          as app_truncate`
+      ).toEqual([{ app_truncate: false }]);
+      await expect(
+        owner`insert into cve_review_state (cve_id, due_at) values ('CVE-2026-90001', now())`
+      ).rejects.toMatchObject({
+        code: '23514',
+        constraint_name: 'cve_review_state_waiting_check',
+      });
+      expect(
+        await owner`select proname, prosecdef, proconfig from pg_catalog.pg_proc
+          where proname in ('note_claim_changes', 'note_software_changes', 'note_catalog_changes')
+          order by 1`
+      ).toEqual(
+        ['note_catalog_changes', 'note_claim_changes', 'note_software_changes'].map((proname) => ({
+          proname,
+          prosecdef: false,
+          proconfig: ['search_path=pg_catalog'],
+        }))
+      );
+    }));
+
+  it('gives every table a backup policy and lists parents before children', () =>
+    withRuntimeTestDb(async (_app, owner) => {
+      const source = await readFile(join(MIGRATIONS_DIR, '../../../scripts/backup.mjs'), 'utf8');
+      const listed = (name: string) =>
+        [
+          ...(source.split(`export const ${name} = [`)[1]?.split('];')[0] ?? '').matchAll(
+            /'(\w+)'/g
+          ),
+        ].map((match) => match[1]!);
+      const saved = listed('tables');
+      const present = await owner<{ name: string }[]>`
+        select tablename as name from pg_tables where schemaname = 'public'`;
+      expect([...saved, ...listed('omitted')].sort()).toEqual(present.map((t) => t.name).sort());
+      const references = await owner<{ child: string; parent: string }[]>`
+        select conrelid::regclass::text as child, confrelid::regclass::text as parent
+        from pg_constraint where contype = 'f' and conrelid <> confrelid`;
+      const early = references.filter(
+        ({ child, parent }) =>
+          saved.includes(child) &&
+          saved.includes(parent) &&
+          saved.indexOf(child) < saved.indexOf(parent)
+      );
+      expect(early).toEqual([]);
+    }));
+
+  it('upgrades to 0086 atomically, off by default, and refuses a ticket row that hides its state', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        const step = '0086_enterprise_jira_sync.sql';
+        for (const name of await readdir(MIGRATIONS_DIR)) {
+          if (name.endsWith('.sql') && name < '0086_')
+            await writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+        }
+        await migrate(owner, dir);
+
+        await writeFile(join(dir, step), await readFile(join(MIGRATIONS_DIR, step)));
+        const bad = join(dir, '0087_rollback_test.sql');
+        await writeFile(bad, 'select 1/0;');
+        await expect(migrate(owner, dir)).rejects.toThrow('Failed to apply 0087_rollback_test.sql');
+        await rm(bad);
+
+        expect(await migrate(owner, dir)).toEqual([step]);
+        const [policy] = await owner<{ id: string; enabled: boolean; mode: string }[]>`
+          insert into ticketing_sync_policies (name, project_key) values ('Northwind Ledger', 'SEC')
+          returning id, enabled, mode`;
+        expect(policy).toMatchObject({ enabled: false, mode: 'preview' });
+        const violates = (code: string) => ({ code });
+        // Live mode without what an administrator approved.
+        await expect(owner`update ticketing_sync_policies set mode = 'live'`).rejects.toMatchObject(
+          violates('23514')
+        );
+        await expect(
+          owner`update ticketing_sync_policies set lease_id = gen_random_uuid()`
+        ).rejects.toMatchObject(violates('23514'));
+
+        const link = (over: Record<string, string | null> = {}) => owner<{ id: string }[]>`
+          insert into ticketing_sync_links ${owner({
+            policy_id: policy!.id,
+            group_key: 'a'.repeat(64),
+            group_label: 'edge',
+            marker: `panoptes-${'1'.repeat(24)}`,
+            site_url: 'https://acme.atlassian.net',
+            project_key: 'SEC',
+            external_issue_key: 'SEC-100',
+            state: 'open',
+            original_severity: 'high',
+            ...over,
+          })} returning id`;
+        const [first] = await link();
+        const other = { group_key: 'b'.repeat(64), marker: `panoptes-${'2'.repeat(24)}` };
+        for (const [over, code] of [
+          // The same ticket, group or marker twice.
+          [other, '23505'],
+          [{ marker: other.marker, external_issue_key: 'SEC-101' }, '23505'],
+          [{ group_key: other.group_key, external_issue_key: 'SEC-101' }, '23505'],
+          // A tracked ticket with no key, or a closed one with no date.
+          [{ ...other, external_issue_key: null }, '23514'],
+          [{ ...other, external_issue_key: 'SEC-101', state: 'closed_manual' }, '23514'],
+          [
+            { ...other, external_issue_key: 'SEC-101', site_url: 'https://acme.example/x' },
+            '23514',
+          ],
+        ] as const) {
+          await expect(link(over), JSON.stringify(over)).rejects.toMatchObject(violates(code));
+        }
+        await link({ ...other, external_issue_key: null, state: 'create_unknown' });
+
+        const [resource] = await owner<{ id: string }[]>`
+          with account as (
+            insert into cloud_accounts (provider, account_key, display_name)
+            values ('gcp', 'acme-prod', 'Acme Cloud') returning id)
+          insert into cloud_resources (cloud_account_id, provider, resource_kind, resource_uid, name)
+          select id, 'gcp', 'vm_instance', 'uid-1', 'app-01' from account returning id`;
+        const item = (name = 'openssl') => owner`
+          insert into ticketing_sync_items
+            (policy_id, link_id, vuln_id, claimed_as, cloud_resource_id, resource_uid,
+             resource_name, software_ids, package_name, installed_versions, source_layer,
+             original_severity, kev_state, first_detected, affected_at, state_reason,
+             state_changed_at)
+          values (${policy!.id}, ${first!.id}, 'CVE-2026-90001', '{CVE-2026-90001}',
+                  ${resource!.id}, 'uid-1', 'app-01', '{}', ${name}, '{3.0.1}', 'os_package',
+                  'high', 'unknown', '2026-12-01', now(), 'affected', now())`;
+        await item();
+        for (const name of ['openssl', 'OpenSSL']) {
+          await expect(item(name)).rejects.toMatchObject(violates('23505'));
+        }
+        await owner`update ticketing_sync_items set superseded_at = now()`;
+        await item();
+
+        const privileges = await owner<{ role: string; name: string; held: string }[]>`
+          select r.role, t.name, string_agg(p.name, ',' order by p.name) as held
+          from (values ('panoptes_app'), ('panoptes_scanner')) r(role)
+          cross join (values ('policies'), ('links'), ('items'), ('runs'), ('run_actions')) t(name)
+          cross join (values ('SELECT'), ('INSERT'), ('UPDATE'), ('DELETE'), ('TRUNCATE')) p(name)
+          where has_table_privilege(r.role, 'public.ticketing_sync_' || t.name, p.name)
+          group by 1, 2 order by 1, 2`;
+        expect([...privileges]).toEqual(
+          (
+            [
+              ['items', 'INSERT,SELECT,UPDATE'],
+              ['links', 'INSERT,SELECT,UPDATE'],
+              ['policies', 'INSERT,SELECT,UPDATE'],
+              ['run_actions', 'INSERT,SELECT'],
+              ['runs', 'INSERT,SELECT'],
+            ] as const
+          ).map(([name, held]) => ({ role: 'panoptes_app', name, held }))
+        );
       });
     }));
 

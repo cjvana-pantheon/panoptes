@@ -34,6 +34,7 @@ import { ModelsScreen, validateProviderKey } from './models.js';
 import {
   LLM_PROVIDER_META,
   isCapabilityNotWired,
+  validateLiteLlmEndpoint,
   validateLlamaCppEndpoint,
   validateOllamaEndpoint,
 } from './parity-v2-api.js';
@@ -1134,7 +1135,7 @@ describe('Upgraded screens: 14 scanner engines, HNDL-PQC, 7 frameworks, 5 LLMs, 
     expect(grouped[0]?.totalActive).toBe(2);
   });
 
-  it('validates all 6 LLM providers and custom Ollama / llama.cpp endpoints safely', () => {
+  it('validates all 7 LLM providers and custom Ollama / llama.cpp / LiteLLM endpoints safely', () => {
     expect(Object.keys(LLM_PROVIDER_META)).toEqual([...MODEL_PROVIDERS]);
     expect(validateProviderKey('openrouter', 'sk-or-v1-' + 'a'.repeat(32)).ok).toBe(true);
     expect(validateProviderKey('openrouter', 'bad').ok).toBe(false);
@@ -1145,6 +1146,23 @@ describe('Upgraded screens: 14 scanner engines, HNDL-PQC, 7 frameworks, 5 LLMs, 
     expect(validateProviderKey('llamacpp', '').ok).toBe(true);
     expect(validateProviderKey('llamacpp', 'llamacpp-token-1234').ok).toBe(true);
     expect(validateProviderKey('llamacpp', 'short').ok).toBe(false);
+    expect(validateProviderKey('litellm', 'sk-virtual-key-12345678').ok).toBe(true);
+    expect(validateProviderKey('litellm', '').ok).toBe(false);
+    expect(validateProviderKey('litellm', 'short').ok).toBe(false);
+
+    expect(validateLiteLlmEndpoint('https://gateway.example.com/proxy/v1')).toEqual({
+      ok: true,
+      url: 'https://gateway.example.com/proxy',
+    });
+    expect(validateLiteLlmEndpoint('http://127.0.0.1:4000/v1')).toEqual({
+      ok: true,
+      url: 'http://127.0.0.1:4000',
+    });
+    expect(validateLiteLlmEndpoint('').ok).toBe(false);
+    expect(validateLiteLlmEndpoint('http://gateway.example.com').ok).toBe(false);
+    expect(validateLiteLlmEndpoint('https://gateway.example.com/a/../b').ok).toBe(false);
+    expect(validateLiteLlmEndpoint('http://169.254.169.254').ok).toBe(false);
+    expect(validateLiteLlmEndpoint('https://metadata.google.internal').ok).toBe(false);
 
     expect(validateOllamaEndpoint('http://127.0.0.1:11434').ok).toBe(true);
     expect(validateOllamaEndpoint('http://192.168.1.25:11434').ok).toBe(true);

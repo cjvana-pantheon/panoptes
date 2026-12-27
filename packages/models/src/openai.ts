@@ -97,9 +97,9 @@ const openAiChatSchema = z.object({
     .object({
       prompt_tokens: z.unknown().optional(),
       completion_tokens: z.unknown().optional(),
-      prompt_tokens_details: z.object({ cached_tokens: z.unknown().optional() }).optional(),
+      prompt_tokens_details: z.object({ cached_tokens: z.unknown().optional() }).nullish(),
     })
-    .optional(),
+    .nullish(),
   choices: z
     .array(
       z.object({

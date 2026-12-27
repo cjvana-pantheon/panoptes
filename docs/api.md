@@ -18,18 +18,20 @@ For multi-workspace triage and cross-installation exports:
 
 ## Choose the narrowest token
 
-| Use                                       | Access                                                                                                                                                    |
-| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Read an overview or report                | A service token with `read`                                                                                                                               |
-| Update assigned work                      | A service token with the required `triage` scope. Add `read` only if needed.                                                                              |
-| Submit activity to general operations     | A service token with `run`. For a single OTLP service, prefer the collector token below.                                                                  |
-| [CI reports](report-intake.md)            | An import token limited to preview and apply for one repository, workspace and branch                                                                     |
-| [Release checks](releases.md)             | A release token limited to evaluating that source                                                                                                         |
-| [OpenTelemetry](telemetry.md)             | A collector token limited to `POST /v1/logs` for one service                                                                                              |
-| [Personal case drafts](investigations.md) | Connect on the account's own usage screen. A generic API token cannot pair a runner.                                                                      |
-| [Model provider](models.md) spend         | A service token with `read` for status, usage and settings. Only a signed-in administrator changes the settings. No operation accepts or returns the key. |
+| Use                                       | Access                                                                                                                                                 |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Read an overview or report                | A service token with `read`                                                                                                                            |
+| Update assigned work                      | A service token with the required `triage` scope. Add `read` only if needed.                                                                           |
+| Submit activity to general operations     | A service token with `run`. For a single OTLP service, prefer the collector token below.                                                               |
+| [CI reports](report-intake.md)            | An import token limited to preview and apply for one repository, workspace and branch                                                                  |
+| [Release checks](releases.md)             | A release token limited to evaluating that source                                                                                                      |
+| [OpenTelemetry](telemetry.md)             | A collector token limited to `POST /v1/logs` for one service                                                                                           |
+| [Personal case drafts](investigations.md) | Connect on the account's own usage screen. A generic API token cannot pair a runner.                                                                   |
+| [Model provider](models.md) spend         | A service token with `read` for status, usage and settings. Only a signed-in administrator changes the settings. Provider listings never return a key. |
 
 Service scopes are independent. Some features require a named signed-in account even with a scope that otherwise permits the operation. The shared registry checks inputs and permissions for both REST and MCP. Account role changes and suspension invalidate prior keys.
+
+For [fleet uploads](providers.md), use a `run` token explicitly listed for that cloud account. Send `inventory.fleet_ingest` over REST with a body up to 8 MiB. A generic `run` grant alone cannot upload inventory. Use `read` to evaluate a stored SBOM with `licenses.evaluate_sbom` or inspect a plan with `ticketing.plan_preview`. Only a signed-in administrator can approve a stored Jira preview with `ticketing.policy_mode_set` or exact advisory wording with `advisories.tracker_approve`.
 
 ## Query the live REST contract
 

@@ -27,12 +27,18 @@ import {
   ciGatePolicySchema,
   evaluateCiAuditGateVerdict,
   evaluateLlmAuditTrigger,
+  licenseGatePolicy,
+  licenseGatePolicySchema,
+  licenseGateRuleSchema,
+  licenseRulesInForce,
   modelSettingsFromRow,
 } from '@panoptes/core';
 import type { Sql, TransactionSql } from '@panoptes/db';
+import type { Environment } from '@panoptes/models';
 import { z } from 'zod';
 import { writeAudit } from './audit.js';
 import { type HandlerCtx, defineCapability, storedTextSchema } from './define.js';
+import { effectiveLicensePolicy } from './license-policies.js';
 import { isProviderZdrEnforced } from './models.js';
 import { branchSchema, repoNameSchema } from './repos.js';
 import { AUDIT_DIFF_REVIEW, enqueueScanJob } from './scan-queue.js';
@@ -167,6 +173,7 @@ function fallbackDefaultPolicyRow(now: Date): CiGatePolicyRow {
     fail_on_reachable_only: DEFAULT_CI_GATE_POLICY.fail_on_reachable_only,
     honor_risk_exceptions: DEFAULT_CI_GATE_POLICY.honor_risk_exceptions,
     honor_vex_not_affected: DEFAULT_CI_GATE_POLICY.honor_vex_not_affected,
+    fail_on_license_violation: DEFAULT_CI_GATE_POLICY.fail_on_license_violation,
     post_pr_comment: DEFAULT_CI_GATE_POLICY.post_pr_comment,
     include_fix_hints: DEFAULT_CI_GATE_POLICY.include_fix_hints,
     llm_audit_mode: DEFAULT_CI_GATE_POLICY.llm_audit_mode,
@@ -195,7 +202,10 @@ function buildPolicyView(
   });
 }
 
-async function readDeskModelSummary(db: Db): Promise<{
+async function readDeskModelSummary(
+  db: Db,
+  env: Environment | undefined
+): Promise<{
   model_ready: boolean;
   active_provider: string | null;
   desk_monthly_cap_micros: number;
@@ -213,7 +223,7 @@ async function readDeskModelSummary(db: Db): Promise<{
     };
   }
   const settings = modelSettingsFromRow(raw);
-  const zdrEnforced = await isProviderZdrEnforced(db, settings.active_provider);
+  const zdrEnforced = await isProviderZdrEnforced(db, settings.active_provider, { env });
   return {
     model_ready: settings.enabled && zdrEnforced,
     active_provider: settings.active_provider,
@@ -418,7 +428,7 @@ export const ciGatePolicyList = defineCapability({
     const [rawRows, usage, modelSummary] = await Promise.all([
       ctx.db`select * from ci_gate_policies order by repo collate "C" asc`,
       readAllMonthlyUsage(ctx.db, now),
-      readDeskModelSummary(ctx.db),
+      readDeskModelSummary(ctx.db, ctx.env),
     ]);
 
     let defaultRow: CiGatePolicyRow | null = null;
@@ -450,7 +460,7 @@ export const ciGatePolicyGet = defineCapability({
   name: 'ci_gate.policy_get',
   title: 'Get effective CI gate policy for a repository',
   description:
-    'Returns the effective remote CI gate policy for a repository (inheriting from the desk-wide default `*` when no repository override exists), monthly CI audit usage, active unexpired approved Risk Exceptions for that repository, active VEX not_affected advisory identifiers, and model readiness. Callable with a run-scoped CI token or signed-in session.',
+    'Returns the effective remote CI gate policy for a repository (inheriting from the desk-wide default `*` when no repository override exists), monthly CI audit usage, active unexpired approved Risk Exceptions for that repository, active VEX not_affected advisory identifiers, the open-source license policy and license ignore rules in force for the repository, and model readiness. Callable with a run-scoped CI token or signed-in session.',
   scope: 'run',
   write: false,
   repeatableRead: true,
@@ -463,6 +473,8 @@ export const ciGatePolicyGet = defineCapability({
     policy: ciGatePolicyViewSchema,
     active_exceptions: z.array(activeExceptionSchema),
     vex_not_affected_ids: z.array(z.string()),
+    license_policy: licenseGatePolicySchema,
+    license_ignore_rules: z.array(licenseGateRuleSchema),
     model_ready: z.boolean(),
     active_provider: z.string().nullable(),
     skill_version: z.string(),
@@ -470,10 +482,11 @@ export const ciGatePolicyGet = defineCapability({
   }),
   async handler(ctx, input) {
     const now = ctx.now();
-    const [resolved, usage, modelSummary, vexRows] = await Promise.all([
+    const [resolved, usage, modelSummary, license, vexRows] = await Promise.all([
       resolvePolicyForRepo(ctx.db, input.repo, now),
       readRepoMonthlyUsage(ctx.db, input.repo, now),
-      readDeskModelSummary(ctx.db),
+      readDeskModelSummary(ctx.db, ctx.env),
+      effectiveLicensePolicy(ctx.db, { repo: input.repo }, now),
       ctx.db<{ vuln_id: string }[]>`
         select distinct upper(vuln_id) as vuln_id
         from vex_statements
@@ -482,6 +495,10 @@ export const ciGatePolicyGet = defineCapability({
         order by upper(vuln_id) asc
         limit ${VEX_NOT_AFFECTED_LIMIT}`,
     ]);
+
+    const licenseRulesHere = new Set(
+      licenseRulesInForce(license.rules, 'code', { repo: input.repo, now })
+    );
 
     const activeExceptions: z.output<typeof activeExceptionSchema>[] = [];
     if (resolved.row.honor_risk_exceptions) {
@@ -529,6 +546,10 @@ export const ciGatePolicyGet = defineCapability({
       policy: buildPolicyView(resolved.row, usage),
       active_exceptions: activeExceptions,
       vex_not_affected_ids: vexRows.map((row) => row.vuln_id),
+      license_policy: licenseGatePolicy(license.source, license.policy_id, license.policy),
+      license_ignore_rules: license.rules
+        .filter((rule) => licenseRulesHere.has(rule.id))
+        .map((rule) => licenseGateRuleSchema.parse(rule)),
       model_ready: modelSummary.model_ready,
       active_provider: modelSummary.active_provider,
       skill_version: DEEP_AUDIT_SKILL_VERSION,
@@ -557,6 +578,7 @@ export const ciGatePolicySet = defineCapability({
     fail_on_reachable_only: z.boolean().optional(),
     honor_risk_exceptions: z.boolean().optional(),
     honor_vex_not_affected: z.boolean().optional(),
+    fail_on_license_violation: z.boolean().optional(),
     post_pr_comment: z.boolean().optional(),
     include_fix_hints: z.boolean().optional(),
     llm_audit_mode: z.enum(CI_LLM_AUDIT_MODES).optional(),
@@ -605,6 +627,7 @@ export const ciGatePolicySet = defineCapability({
       fail_on_reachable_only: input.fail_on_reachable_only ?? base.fail_on_reachable_only,
       honor_risk_exceptions: input.honor_risk_exceptions ?? base.honor_risk_exceptions,
       honor_vex_not_affected: input.honor_vex_not_affected ?? base.honor_vex_not_affected,
+      fail_on_license_violation: input.fail_on_license_violation ?? base.fail_on_license_violation,
       post_pr_comment: input.post_pr_comment ?? base.post_pr_comment,
       include_fix_hints: input.include_fix_hints ?? base.include_fix_hints,
       llm_audit_mode: input.llm_audit_mode ?? base.llm_audit_mode,
@@ -640,6 +663,7 @@ export const ciGatePolicySet = defineCapability({
         fail_on_reachable_only,
         honor_risk_exceptions,
         honor_vex_not_affected,
+        fail_on_license_violation,
         post_pr_comment,
         include_fix_hints,
         llm_audit_mode,
@@ -665,6 +689,7 @@ export const ciGatePolicySet = defineCapability({
         ${merged.fail_on_reachable_only},
         ${merged.honor_risk_exceptions},
         ${merged.honor_vex_not_affected},
+        ${merged.fail_on_license_violation},
         ${merged.post_pr_comment},
         ${merged.include_fix_hints},
         ${merged.llm_audit_mode},
@@ -689,6 +714,7 @@ export const ciGatePolicySet = defineCapability({
         fail_on_reachable_only = excluded.fail_on_reachable_only,
         honor_risk_exceptions = excluded.honor_risk_exceptions,
         honor_vex_not_affected = excluded.honor_vex_not_affected,
+        fail_on_license_violation = excluded.fail_on_license_violation,
         post_pr_comment = excluded.post_pr_comment,
         include_fix_hints = excluded.include_fix_hints,
         llm_audit_mode = excluded.llm_audit_mode,
@@ -842,7 +868,7 @@ export const ciGateAuditRequest = defineCapability({
     }
 
     // 4. Check model_settings.enabled (and active provider ZDR enforcement).
-    const modelSummary = await readDeskModelSummary(ctx.db);
+    const modelSummary = await readDeskModelSummary(ctx.db, ctx.env);
     if (!modelSummary.enabled || !modelSummary.zdr_enforced) {
       return skipped('model_disabled', trigger.matched_paths);
     }

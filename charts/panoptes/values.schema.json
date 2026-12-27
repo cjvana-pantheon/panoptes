@@ -314,6 +314,43 @@
                 "existingSecret": { "type": "string" },
                 "key": { "type": "string", "minLength": 1 }
               }
+            },
+            "litellm": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "baseUrl": { "type": "string" },
+                "allowedHosts": { "type": "string" },
+                "model": { "type": "string", "maxLength": 190 },
+                "wireProtocol": { "type": "string", "enum": ["", "openai", "anthropic"] },
+                "reasoningEffort": {
+                  "type": "string",
+                  "enum": ["", "none", "default", "low", "medium", "high"]
+                },
+                "tags": { "type": "string" },
+                "sendSessionId": { "type": "boolean" },
+                "allowPrivateNetwork": { "type": "boolean" },
+                "allowInsecurePrivateHttp": { "type": "boolean" },
+                "allowRemoteHttps": { "type": "boolean" },
+                "allowZeroCost": { "type": "boolean" },
+                "existingSecret": { "type": "string" },
+                "key": { "type": "string", "minLength": 1 },
+                "oidc": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "brokerUrl": { "type": "string" },
+                    "source": {
+                      "type": "string",
+                      "enum": ["", "k8s_sa_token_file", "gcp_metadata"]
+                    },
+                    "audience": { "type": "string" },
+                    "allowedHosts": { "type": "string" },
+                    "tokenFile": { "type": "string" },
+                    "tokenExpirationSeconds": { "type": "integer", "minimum": 600 }
+                  }
+                }
+              }
             }
           }
         },
@@ -496,6 +533,7 @@
       "additionalProperties": false,
       "properties": {
         "replicaCount": { "$ref": "#/definitions/nonNegativeInt" },
+        "serviceAccountName": { "type": "string" },
         "terminationGracePeriodSeconds": {
           "$ref": "#/definitions/nonNegativeInt"
         },
@@ -516,6 +554,7 @@
       "properties": {
         "enabled": { "type": "boolean" },
         "replicaCount": { "$ref": "#/definitions/nonNegativeInt" },
+        "serviceAccountName": { "type": "string" },
         "terminationGracePeriodSeconds": {
           "$ref": "#/definitions/nonNegativeInt"
         },

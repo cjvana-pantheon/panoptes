@@ -64,6 +64,7 @@ export const REMEDIATION_BRIEF_MAX_CONCURRENT_PER_ACTOR = 2;
 
 export const REMEDIATION_BRIEF_REFUSAL_REASONS = [
   'switched_off',
+  'zdr_not_enforced',
   'key_missing',
   'profile_held',
   'budget_exceeded',
@@ -174,6 +175,7 @@ const SECRET_FIELD_WORDS = [
   'providerkey',
   'openrouterkey',
   'llamacppkey',
+  'litellmkey',
   'authorization',
   'authheader',
   'cookie',
@@ -199,7 +201,7 @@ const SECRET_FIELD_WORDS = [
 ] as const;
 
 const SECRET_KEY_NAME_PATTERN =
-  /(?:^|[_.-])(password|passwd|pwd|passphrase|secret|secret_?key|api_?key|access_?key|signing_?key|auth_?key|auth_?header|client_?key|admin_?key|webhook_?key|hmac_?key|session_?key|cookie_?key|csrf_?key|deploy_?key|ssh_?key|tls_?key|ssl_?key|storage_?key|stripe_?key|supabase_?key|openrouter_?key|openai_?key|anthropic_?key|gemini_?key|ollama_?key|llamacpp_?key|access_?token|refresh_?token|auth_?token|bearer_?token|session_?token|private_?key|client_?secret|signing_?secret|webhook_?secret|jwt_?secret|service_?role_?key|db_?pass(?:word)?|encryption_?key|master_?key|anon_?key|database_?url|redis_?url|postgres(?:ql)?_?url|mongo(?:db)?_?uri|mysql_?url|dsn|connection_?string|conn_?str|credentials?|token)(?:[_.-][a-z0-9]+){0,3}$/;
+  /(?:^|[_.-])(password|passwd|pwd|passphrase|secret|secret_?key|api_?key|access_?key|signing_?key|auth_?key|auth_?header|client_?key|admin_?key|webhook_?key|hmac_?key|session_?key|cookie_?key|csrf_?key|deploy_?key|ssh_?key|tls_?key|ssl_?key|storage_?key|stripe_?key|supabase_?key|openrouter_?key|openai_?key|anthropic_?key|gemini_?key|ollama_?key|llamacpp_?key|litellm_?key|access_?token|refresh_?token|auth_?token|bearer_?token|session_?token|private_?key|client_?secret|signing_?secret|webhook_?secret|jwt_?secret|service_?role_?key|db_?pass(?:word)?|encryption_?key|master_?key|anon_?key|database_?url|redis_?url|postgres(?:ql)?_?url|mongo(?:db)?_?uri|mysql_?url|dsn|connection_?string|conn_?str|credentials?|token)(?:[_.-][a-z0-9]+){0,3}$/;
 
 const NON_SECRET_FIELD_SUFFIXES = [
   'count',
@@ -571,8 +573,10 @@ function refusalMessageFor(reason: RemediationBriefRefusalReason): string {
   switch (reason) {
     case 'switched_off':
       return 'AI model use is disabled in Settings -> Models & budget.';
+    case 'zdr_not_enforced':
+      return 'Zero data retention is not confirmed for the active provider and address. An administrator confirms it in Settings -> Models & budget.';
     case 'key_missing':
-      return 'No OpenRouter API key is configured on the server.';
+      return 'The API service has no key for the active model provider. Remediation briefs need a key saved in Settings -> Models & budget, or a key file the API can read.';
     case 'profile_held':
       return 'The investigation model profile is currently held after a billing or model anomaly. Release the hold in Settings -> Models & budget.';
     case 'budget_exceeded':
@@ -595,7 +599,7 @@ function mapUnavailableReason(
 function mapModelRefusal(refusal: ModelRefusal): RemediationBriefRefusalReason {
   switch (refusal.kind) {
     case 'disabled':
-      return refusal.reason === 'profile_held' ? 'profile_held' : 'switched_off';
+      return refusal.reason;
     case 'key_missing':
       return 'key_missing';
     case 'budget_exceeded':
@@ -802,7 +806,8 @@ async function defaultProvider(
   db: Sql,
   env: Readonly<Record<string, string | undefined>>
 ): Promise<{ provider: ModelProvider; zdrEnforced: boolean }> {
-  const active = await loadActiveModelProvider(db, env);
+  // This runs in the API. A broker revokes the worker's key when a second process asks for one.
+  const active = await loadActiveModelProvider(db, env, { exchangeIdentity: false });
   return { provider: active.provider, zdrEnforced: active.zdrEnforced };
 }
 
@@ -1042,7 +1047,7 @@ export async function invokeRemediationBrief(
         } else {
           const loaded = await defaultProvider(db, env);
           if (!loaded.zdrEnforced) {
-            return { kind: 'refused', reason: 'switched_off', modelCallId: null };
+            return { kind: 'refused', reason: 'zdr_not_enforced', modelCallId: null };
           }
           provider = loaded.provider;
         }
@@ -1053,7 +1058,8 @@ export async function invokeRemediationBrief(
           now(),
           REMEDIATION_BRIEF_MAX_OUTPUT_TOKENS,
           keyPresent,
-          REMEDIATION_BRIEF_MIN_REQUEST_BYTES
+          REMEDIATION_BRIEF_MIN_REQUEST_BYTES,
+          provider
         );
         if (!availability.ready) {
           return {

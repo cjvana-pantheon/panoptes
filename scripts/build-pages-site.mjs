@@ -160,7 +160,7 @@ export const PORTAL_GUIDES = [
     section: 'AI drafting',
     group: 'API, MCP, and AI agents',
     summary:
-      'Optional 6-provider multi-LLM configuration (OpenRouter, Anthropic, OpenAI, Gemini, Ollama, llama.cpp) with AES-256-GCM vault, ZDR guards, and hard spend caps.',
+      'Optional 7-provider multi-LLM configuration (OpenRouter, Anthropic, OpenAI, Gemini, Ollama, llama.cpp, LiteLLM) with AES-256-GCM vault, ZDR guards, and hard spend caps.',
   },
   {
     source: 'docs/investigations.md',
@@ -291,6 +291,15 @@ export const PORTAL_GUIDES = [
     group: 'Triage, intake, and incidents',
     summary:
       'Preview and import a fictional CI report, verify the receipt, and trace it to a service.',
+  },
+  {
+    source: 'docs/exploitability.md',
+    output: 'docs/exploitability.html',
+    title: 'Vulnerability reviews and advisories',
+    section: 'Intake and triage',
+    group: 'Triage, intake, and incidents',
+    summary:
+      'Review a CVE or GHSA against the stored inventory, record exploitability ratings, and approve the wording of a public advisory.',
   },
   {
     source: 'docs/report-intake.md',
@@ -546,7 +555,7 @@ export const PORTAL_GUIDES = [
     section: 'Engineering',
     group: 'Engineering handbooks',
     summary:
-      'Deterministic-first AI invariants across 6 providers (including Ollama and llama.cpp), AES-256-GCM secret box, ZDR pinning, transactional spend caps, and untrusted framing.',
+      'Deterministic-first AI invariants across 7 providers (including Ollama, llama.cpp and LiteLLM gateways), AES-256-GCM secret box, ZDR pinning, transactional spend caps, and untrusted framing.',
   },
   {
     source: 'docs/agents/database-and-migrations.md',
@@ -1359,6 +1368,8 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 .doc-sidebar a:hover { background: var(--ink-2); color: var(--ink-fg); }
 .doc-sidebar a[aria-current="page"] { background: var(--ink-2); border-left-color: var(--signal); color: var(--ink-fg); }
 .doc-article { min-width: 0; background: var(--ink-1); border: 1px solid var(--ink-3); border-radius: var(--panel-radius); padding: 32px; }
+/* Keep fragment links visible below the sticky masthead, including after local fonts load. */
+.doc-article :is(h1, h2, h3, h4, h5, h6)[id] { scroll-margin-block-start: calc(2 * var(--mast-height)); }
 .doc-article h1 { font: 700 32px/1.1 var(--face-display); letter-spacing: -0.03em; margin: 0 0 16px; }
 .doc-article h2 { font: 700 22px/1.2 var(--face-display); letter-spacing: -0.02em; margin: 32px 0 12px; padding-top: 16px; border-top: 1px solid var(--ink-3); }
 .doc-article h3 { font: 600 16px/1.35 var(--face-body); margin: 24px 0 8px; color: var(--ink-fg); }
@@ -1468,6 +1479,7 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
   .doc-article { padding: 20px; }
   .explorer-row { grid-template-columns: 1fr; }
   .masthead-inner { flex-wrap: wrap; }
+  .doc-article :is(h1, h2, h3, h4, h5, h6)[id] { scroll-margin-block-start: calc(4 * var(--mast-height)); }
 }
 @media (forced-colors: active) {
   .btn-primary, .btn-secondary, .card, .doc-sidebar, .doc-article, .mast-btn, .api-op-card, .search-panel { border: 1px solid CanvasText; }

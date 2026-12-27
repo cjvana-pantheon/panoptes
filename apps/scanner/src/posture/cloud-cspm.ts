@@ -221,8 +221,25 @@ function readIngressRules(raw: unknown): IngressRule[] {
   return rules;
 }
 
-function openSensitivePorts(attrs: Record<string, unknown>): number[] {
-  const rules = readIngressRules(attrs.ingress_rules ?? attrs.rules ?? attrs.firewall_rules);
+/** A check whose input was never collected did not run, so it neither passes nor fails. */
+const verdict = (bad: boolean, known: boolean): PostureCheckStatus =>
+  bad ? 'fail' : known ? 'pass' : 'skipped';
+const NOT_READ = 'Not evaluated: what this check needs was not collected for the resource.';
+
+interface OpenPorts {
+  readonly exposed: number[];
+  readonly status: PostureCheckStatus;
+}
+
+function openSensitivePorts(attrs: Record<string, unknown>): OpenPorts {
+  const raw = attrs.ingress_rules ?? attrs.rules ?? attrs.firewall_rules;
+  const exposed = sensitivePortsIn(readIngressRules(raw));
+  // Some collectors store only their own conclusion. Theirs can prove a port open, not all closed.
+  const reported = attrs.sensitive_port_exposed === true || attrs.open_admin_port === true;
+  return { exposed, status: verdict(exposed.length > 0 || reported, Array.isArray(raw)) };
+}
+
+function sensitivePortsIn(rules: readonly IngressRule[]): number[] {
   const exposed = new Set<number>();
   for (const rule of rules) {
     if (!rule.cidrs.some((cidr) => PUBLIC_CIDRS.has(cidr))) continue;
@@ -365,15 +382,21 @@ export function evaluateCloudResource(
         resource.exposure === 'public' ||
         attrs.public_access_blocked === false ||
         attrs.public_acl === true;
+      const status = verdict(
+        isPublic,
+        resource.exposure === 'private' || attrs.public_access_blocked === true
+      );
       outcomes.push({
         checkId: 'cspm_aws_s3_public',
         ruleId: 'cspm:aws:s3_public',
         title: `S3 bucket ${resource.name} blocks public access`,
         severity: 'critical',
-        status: isPublic ? 'fail' : 'pass',
+        status,
         description: isPublic
           ? `S3 bucket ${resource.name} is publicly accessible or lacks Block Public Access.`
-          : 'S3 bucket blocks public ACLs and policies.',
+          : status === 'pass'
+            ? 'S3 bucket blocks public ACLs and policies.'
+            : NOT_READ,
         remediation:
           'Enable all four S3 Block Public Access settings and remove public bucket policies/ACLs.',
         evidence: { ...baseEvidence, exposure: resource.exposure, public: isPublic },
@@ -396,17 +419,20 @@ export function evaluateCloudResource(
     }
 
     if (resource.resource_kind === 'security_group') {
-      const exposed = openSensitivePorts(attrs);
+      const { exposed, status } = openSensitivePorts(attrs);
+      const ports = exposed.length > 0 ? exposed.join(', ') : 'not listed';
       outcomes.push({
         checkId: 'cspm_aws_sg_open_sensitive',
         ruleId: 'cspm:aws:sg_open_sensitive',
         title: `Security Group ${resource.name} restricts sensitive admin/DB ports`,
         severity: exposed.includes(22) || exposed.includes(3389) ? 'critical' : 'high',
-        status: exposed.length === 0 ? 'pass' : 'fail',
+        status,
         description:
-          exposed.length === 0
+          status === 'pass'
             ? 'Security Group does not expose SSH, RDP, or database ports to 0.0.0.0/0 or ::/0.'
-            : `Security Group ${resource.name} exposes sensitive ports (${exposed.join(', ')}) to the public internet.`,
+            : status === 'skipped'
+              ? NOT_READ
+              : `Security Group ${resource.name} exposes sensitive ports (${ports}) to the public internet.`,
         remediation:
           'Restrict ingress CIDRs to private VPN/bastion ranges and use SSM Session Manager instead of public SSH/RDP.',
         evidence: { ...baseEvidence, exposed_ports: exposed.join(',') },
@@ -461,15 +487,21 @@ export function evaluateCloudResource(
 
     if (resource.resource_kind === 'iam_policy' || resource.resource_kind === 'iam_role') {
       const wildcard = attrs.wildcard_admin === true || attrs.allows_star_action === true;
+      const status = verdict(
+        wildcard,
+        readBoolAttr(attrs, 'wildcard_admin', 'allows_star_action') !== undefined
+      );
       outcomes.push({
         checkId: 'cspm_aws_iam_wildcard',
         ruleId: 'cspm:aws:iam_wildcard',
         title: `IAM principal/policy ${resource.name} avoids Action:* Resource:*`,
         severity: 'critical',
-        status: wildcard ? 'fail' : 'pass',
+        status,
         description: wildcard
           ? `IAM entity ${resource.name} grants wildcard administrative privileges (*:*).`
-          : 'IAM entity avoids unrestricted wildcard privileges.',
+          : status === 'pass'
+            ? 'IAM entity avoids unrestricted wildcard privileges.'
+            : NOT_READ,
         remediation: 'Scope IAM policies to explicit least-privilege actions and resource ARNs.',
         evidence: { ...baseEvidence, wildcard_admin: wildcard },
       });
@@ -597,15 +629,21 @@ export function evaluateCloudResource(
         resource.exposure === 'public' ||
         attrs.all_users === true ||
         attrs.all_authenticated_users === true;
+      const status = verdict(
+        isPublic,
+        resource.exposure === 'private' || attrs.all_users === false
+      );
       outcomes.push({
         checkId: 'cspm_gcp_gcs_public',
         ruleId: 'cspm:gcp:gcs_public',
         title: `GCS bucket ${resource.name} denies allUsers/allAuthenticatedUsers`,
         severity: 'critical',
-        status: isPublic ? 'fail' : 'pass',
+        status,
         description: isPublic
           ? `GCS bucket ${resource.name} permits anonymous or allAuthenticatedUsers access.`
-          : 'GCS bucket enforces private uniform access.',
+          : status === 'pass'
+            ? 'GCS bucket enforces private uniform access.'
+            : NOT_READ,
         remediation: 'Enable Public Access Prevention (enforced) and Uniform Bucket-Level Access.',
         evidence: { ...baseEvidence, public: isPublic },
       });
@@ -631,15 +669,23 @@ export function evaluateCloudResource(
       const openCidrs = authorizedCidrs.filter((cidr) => PUBLIC_CIDRS.has(cidr));
       const publicSql =
         resource.exposure === 'public' || attrs.public_ip_open === true || openCidrs.length > 0;
+      const status = verdict(
+        publicSql,
+        resource.exposure !== 'unknown' ||
+          attrs.public_ip_open === false ||
+          authorizedCidrs.length > 0
+      );
       outcomes.push({
         checkId: 'cspm_gcp_sql_public_network',
         ruleId: 'cspm:gcp:sql_public_network',
         title: `Cloud SQL instance ${resource.name} blocks 0.0.0.0/0 authorized networks (CIS GCP 6.5)`,
         severity: 'critical',
-        status: publicSql ? 'fail' : 'pass',
+        status,
         description: publicSql
           ? `Cloud SQL instance ${resource.name} permits public internet access (${openCidrs.join(', ') || 'public exposure'}, CIS GCP 6.5).`
-          : 'Cloud SQL instance does not authorize 0.0.0.0/0 or ::/0 networks.',
+          : status === 'pass'
+            ? 'Cloud SQL instance does not authorize 0.0.0.0/0 or ::/0 networks.'
+            : NOT_READ,
         remediation:
           'Remove 0.0.0.0/0 and ::/0 from Cloud SQL authorizedNetworks and connect over Private Service Connect or Cloud SQL Auth Proxy.',
         evidence: {
@@ -652,31 +698,41 @@ export function evaluateCloudResource(
     if (resource.resource_kind === 'vm_instance') {
       const defaultSa =
         attrs.uses_default_service_account === true && attrs.full_cloud_platform_scope !== false;
+      const status = verdict(
+        defaultSa,
+        typeof attrs.uses_default_service_account === 'boolean' ||
+          attrs.full_cloud_platform_scope === false
+      );
       outcomes.push({
         checkId: 'cspm_gcp_default_sa',
         ruleId: 'cspm:gcp:default_sa',
         title: `Compute VM ${resource.name} avoids default service account with broad scopes`,
         severity: 'high',
-        status: defaultSa ? 'fail' : 'pass',
+        status,
         description: defaultSa
           ? `GCE VM ${resource.name} uses the default Compute Engine service account with broad API scopes.`
-          : 'GCE VM uses a dedicated least-privilege service account.',
+          : status === 'pass'
+            ? 'GCE VM uses a dedicated least-privilege service account.'
+            : NOT_READ,
         remediation: 'Attach a dedicated IAM service account with minimal required roles.',
         evidence: { ...baseEvidence, uses_default_service_account: defaultSa },
       });
     }
     if (resource.resource_kind === 'security_group') {
-      const exposed = openSensitivePorts(attrs);
+      const { exposed, status } = openSensitivePorts(attrs);
+      const ports = exposed.length > 0 ? exposed.join(', ') : 'not listed';
       outcomes.push({
         checkId: 'cspm_gcp_firewall_open',
         ruleId: 'cspm:gcp:firewall_open',
         title: `VPC firewall ${resource.name} blocks 0.0.0.0/0 on sensitive ports`,
         severity: 'critical',
-        status: exposed.length === 0 ? 'pass' : 'fail',
+        status,
         description:
-          exposed.length === 0
+          status === 'pass'
             ? 'GCP VPC firewall rule does not expose admin/database ports globally.'
-            : `GCP VPC firewall ${resource.name} exposes ports ${exposed.join(', ')} to 0.0.0.0/0.`,
+            : status === 'skipped'
+              ? NOT_READ
+              : `GCP VPC firewall ${resource.name} exposes ports (${ports}) to 0.0.0.0/0.`,
         remediation: 'Use Identity-Aware Proxy (IAP) TCP forwarding and restrict source ranges.',
         evidence: { ...baseEvidence, exposed_ports: exposed.join(',') },
       });
@@ -687,15 +743,21 @@ export function evaluateCloudResource(
   if (provider === 'azure') {
     if (resource.resource_kind === 'storage_bucket') {
       const isPublic = resource.exposure === 'public' || attrs.allow_blob_public_access === true;
+      const status = verdict(
+        isPublic,
+        resource.exposure === 'private' || attrs.allow_blob_public_access === false
+      );
       outcomes.push({
         checkId: 'cspm_azure_blob_public',
         ruleId: 'cspm:azure:blob_public',
         title: `Azure storage container ${resource.name} disables public blob access`,
         severity: 'critical',
-        status: isPublic ? 'fail' : 'pass',
+        status,
         description: isPublic
           ? `Azure storage account/container ${resource.name} allows anonymous public blob access.`
-          : 'Azure storage disables anonymous blob access.',
+          : status === 'pass'
+            ? 'Azure storage disables anonymous blob access.'
+            : NOT_READ,
         remediation: 'Set allowBlobPublicAccess = false on the Azure Storage account.',
         evidence: { ...baseEvidence, public: isPublic },
       });
@@ -723,34 +785,40 @@ export function evaluateCloudResource(
       }
     }
     if (resource.resource_kind === 'security_group') {
-      const exposed = openSensitivePorts(attrs);
+      const { exposed, status } = openSensitivePorts(attrs);
+      const ports = exposed.length > 0 ? exposed.join(', ') : 'not listed';
       outcomes.push({
         checkId: 'cspm_azure_nsg_open',
         ruleId: 'cspm:azure:nsg_open',
         title: `Azure NSG ${resource.name} blocks public SSH/RDP/DB ingress`,
         severity: 'critical',
-        status: exposed.length === 0 ? 'pass' : 'fail',
+        status,
         description:
-          exposed.length === 0
+          status === 'pass'
             ? 'Azure NSG restricts sensitive ingress ports.'
-            : `Azure NSG ${resource.name} exposes ports ${exposed.join(', ')} to the internet.`,
+            : status === 'skipped'
+              ? NOT_READ
+              : `Azure NSG ${resource.name} exposes ports (${ports}) to the internet.`,
         remediation:
           'Restrict NSG source address prefixes and adopt Azure Bastion / JIT VM access.',
         evidence: { ...baseEvidence, exposed_ports: exposed.join(',') },
       });
     }
     if (resource.resource_kind === 'iam_role' || resource.resource_kind === 'iam_policy') {
-      const ownerCount = typeof attrs.owner_count === 'number' ? attrs.owner_count : 0;
-      const sprawl = attrs.rbac_owner_sprawl === true || ownerCount > 3;
+      const ownerCount = typeof attrs.owner_count === 'number' ? attrs.owner_count : null;
+      const sprawl = attrs.rbac_owner_sprawl === true || (ownerCount ?? 0) > 3;
+      const status = verdict(sprawl, ownerCount !== null || attrs.rbac_owner_sprawl === false);
       outcomes.push({
         checkId: 'cspm_azure_rbac_owner_sprawl',
         ruleId: 'cspm:azure:rbac_owner_sprawl',
         title: `Azure subscription RBAC limits Owner assignments (${resource.name})`,
         severity: 'high',
-        status: sprawl ? 'fail' : 'pass',
+        status,
         description: sprawl
-          ? `Azure RBAC scope ${resource.name} has excessive permanent Owner assignments (${ownerCount}).`
-          : 'Azure RBAC Owner assignments are bounded.',
+          ? `Azure RBAC scope ${resource.name} has excessive permanent Owner assignments (${ownerCount ?? 'not counted'}).`
+          : status === 'pass'
+            ? 'Azure RBAC Owner assignments are bounded.'
+            : NOT_READ,
         remediation:
           'Keep permanent subscription Owners <= 3 and enforce PIM just-in-time elevation.',
         evidence: { ...baseEvidence, owner_count: ownerCount },
@@ -879,6 +947,7 @@ const accountRowSchema = z.object({
   display_name: z.string(),
   scope_config: z.record(z.string(), z.unknown()),
   enabled: z.boolean(),
+  listed_by_worker: z.boolean(),
 });
 
 export interface CloudCspmConfig {
@@ -920,7 +989,8 @@ export function cloudCspmScan(config: CloudCspmConfig): JobHandler {
     }
     const payload = readPayload(job.payload.text, payloadSchema);
     const rawAccounts = await ctx.db`
-      select id, provider, account_key, display_name, scope_config, enabled
+      select id, provider, account_key, display_name, scope_config, enabled,
+             collection_sections <> '{}'::jsonb as listed_by_worker
       from cloud_accounts
       where enabled = true
         and provider in ('aws', 'gcp', 'azure', 'cloudflare')
@@ -1027,7 +1097,9 @@ export function cloudCspmScan(config: CloudCspmConfig): JobHandler {
               last_seen_at = excluded.last_seen_at`;
           }
 
-          if (hasAuthoritativeSnapshot) {
+          // An account the worker lists has more resources than a configured snapshot names, and the
+          // worker alone knows whether its last listing was complete.
+          if (hasAuthoritativeSnapshot && !account.listed_by_worker) {
             const existingRows = await tx<
               { id: string; resource_kind: CloudResourceKind; resource_uid: string }[]
             >`
@@ -1068,6 +1140,7 @@ export function cloudCspmScan(config: CloudCspmConfig): JobHandler {
           order by resource_kind, resource_uid`;
 
           const reportedFindings = new Set<string>();
+          const notEvaluated = new Set<string>();
 
           for (const res of storedResources) {
             resourcesEvaluated += 1;
@@ -1109,6 +1182,8 @@ export function cloudCspmScan(config: CloudCspmConfig): JobHandler {
                 if (filed.filed.created) findingsCreated += 1;
               } else if (outcome.status === 'pass') {
                 checksPassed += 1;
+              } else {
+                notEvaluated.add(`${outcome.ruleId}\0${cutText(res.resource_uid, 300)}`);
               }
 
               await tx`
@@ -1122,13 +1197,15 @@ export function cloudCspmScan(config: CloudCspmConfig): JobHandler {
             }
           }
 
-          const openFindings = await tx<{ id: string }[]>`
-          select f.id from findings f join assets a on a.id = f.asset_id
+          const openFindings = await tx<{ id: string; rule_id: string; resource: string | null }[]>`
+          select f.id, f.rule_id, f.location ->> 'resource' as resource
+          from findings f join assets a on a.id = f.asset_id
           where a.key = ${assetKey} and f.source = 'cloud_posture'
             and f.rule_id like 'cspm:%'
             and f.status in ('open', 'awaiting_promotion')`;
           for (const row of openFindings) {
             if (reportedFindings.has(row.id)) continue;
+            if (notEvaluated.has(`${row.rule_id}\0${row.resource}`)) continue;
             if (
               await closeFinding(
                 tx,
@@ -1144,7 +1221,7 @@ export function cloudCspmScan(config: CloudCspmConfig): JobHandler {
           await tx`
           update cloud_accounts
           set last_scanned_at = ${at}, last_status = 'ok', updated_at = ${at}
-          where id = ${account.id}`;
+          where id = ${account.id} and collection_sections = '{}'::jsonb`;
         });
         await ctx.heartbeat();
       }

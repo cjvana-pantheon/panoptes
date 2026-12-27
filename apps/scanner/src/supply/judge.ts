@@ -1,6 +1,7 @@
 // What a locked version's registry facts file, as rules over one version at a time. Every rule id
 // starts `supply:`, on the repository's asset, source scanner (as `eol:` rides it), so no other
 // job's closing touches them. Each finding quotes the registry's own words as outside text.
+import type { LicenceJudge, ShippedPackage } from './licence.js';
 
 export type SupplyRule =
   | 'supply:deprecated'
@@ -23,6 +24,8 @@ export interface Locked {
   prod: boolean;
   /** No lockfile licence check covers it. */
   judgeLicence: boolean;
+  /** The lockfiles that hold it, for ignore rules scoped to a path. */
+  lockfiles?: readonly string[];
 }
 
 /** The registry_versions columns a judgement reads. */
@@ -54,39 +57,21 @@ export interface Signal {
 const REGISTRY_NAMES = { npm: 'npm', cargo: 'crates.io', pypi: 'PyPI' } as const;
 const DAY_MS = 86_400_000;
 
-/** SPDX ids (and their -only, -or-later variants) whose terms reach the code that ships them. */
-const COPYLEFT = /^(A?GPL|LGPL|SSPL|EUPL|OSL|CPAL|MPL|EPL|CDDL)-/i;
-
-/**
- * Whether an SPDX expression binds the user to copyleft terms: every OR alternative holds a
- * copyleft id (an AND joins them, so one is enough within an alternative).
- */
-export function isCopyleft(expression: string): boolean {
-  const alternatives = expression.replace(/[()]/g, ' ').split(/\s+OR\s+/i);
-  return alternatives.every((alternative) =>
-    alternative.split(/\s+(?:AND|WITH)\s+/i).some((id) => COPYLEFT.test(id.trim()))
-  );
-}
-
-/** Whether a licence field names no licence the platform can read. */
-export function unknownLicence(value: unknown): boolean {
-  if (typeof value !== 'string' || value.trim() === '') return true;
-  return /^(UNLICENSED|UNKNOWN|NOASSERTION|SEE LICEN[CS]E IN\b)/i.test(value.trim());
-}
-
-/** A licence name (an SPDX expression, or a classifier's name) under copyleft terms. */
-export function copyleftLicence(licence: string): boolean {
-  if (isCopyleft(licence)) return true;
-  if (/\bOR\b/.test(licence)) return false;
-  return /General Public Licen[cs]e|\bA?GPLv?\d|Affero|Mozilla Public Licen[cs]e|Eclipse Public Licen[cs]e|European Union Public Licen[cs]e/i.test(
-    licence
-  );
+export function shippedPackage(
+  locked: Pick<Locked, 'ecosystem' | 'package' | 'version' | 'lockfiles'>
+): ShippedPackage {
+  return {
+    name: locked.package,
+    version: locked.version,
+    ecosystem: locked.ecosystem,
+    paths: locked.lockfiles ?? [],
+  };
 }
 
 export function judgeVersion(
   locked: Locked,
   cached: Cached,
-  options: { now: Date; newDays: number; isNew: boolean }
+  options: { now: Date; newDays: number; isNew: boolean; licences: LicenceJudge }
 ): Signal[] {
   if (cached.outcome !== 'ok') return [];
   const signals: Signal[] = [];
@@ -203,25 +188,24 @@ export function judgeVersion(
     }
   }
   if (locked.prod && locked.judgeLicence && cached.removed === null) {
-    if (cached.licence === null || unknownLicence(cached.licence)) {
+    const problem = options.licences.judge(shippedPackage(locked), cached.licence);
+    if (problem !== null) {
+      const evidence = { ...base, licence: cached.licence, ...problem.evidence };
+      const source =
+        cached.licence === null
+          ? `${registry} records no licence for ${named}.`
+          : `${registry} names its licence: ${cached.licence}.`;
       signals.push({
-        rule: 'supply:licence_unknown',
-        severity: 'low',
-        title: `${named} ships with no licence ${registry} names`,
-        description: `${registry} records no licence the platform can read for ${named}.`,
-        remediation: "Read the package's licence, and replace it or record the decision.",
-        evidence: { ...base, licence: cached.licence },
-      });
-    } else if (copyleftLicence(cached.licence)) {
-      signals.push({
-        rule: 'supply:licence_copyleft',
-        severity: 'medium',
-        title: `${named} ships under a copyleft licence`,
-        description: `${registry} names its licence: ${cached.licence}.`,
+        rule: problem.kind === 'unknown' ? 'supply:licence_unknown' : 'supply:licence_copyleft',
+        severity: problem.severity,
+        title: `${named} ${problem.ships}`,
+        description: `${source} ${problem.ruling}`,
         remediation:
-          'Check the licence against how the app is used and distributed, replace the package, ' +
-          'or record the decision.',
-        evidence: { ...base, licence: cached.licence },
+          problem.kind === 'unknown'
+            ? "Read the package's licence, and replace it or record the decision."
+            : 'Check the licence against how the app is used and distributed, replace the package, ' +
+              'or record the decision.',
+        evidence,
       });
     }
   }

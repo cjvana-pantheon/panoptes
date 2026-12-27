@@ -1,6 +1,18 @@
 // Helpers for this package's tests. Nothing here is exported from the package.
 
-import { type AccountRole, type ErrorCode, PanoptesError, type Scope } from '@panoptes/core';
+import {
+  type AccountRole,
+  type CloudEnvironment,
+  type CloudExposure,
+  type CloudResourceKind,
+  type ErrorCode,
+  type OsBuildSource,
+  PanoptesError,
+  type ResourceSoftwareLayer,
+  type Scope,
+  type Severity,
+  type TrustLevel,
+} from '@panoptes/core';
 import { type Sql, createDb, testDatabaseUrl } from '@panoptes/db';
 import { expect } from 'vitest';
 import { type Actor, type Ctx, encodeCursor } from './define.js';
@@ -257,4 +269,146 @@ export async function releasedTogether(
     }
   });
   return Promise.all(settled);
+}
+
+/** What a collector stores beside an account it listed in full at `NOW`. */
+const LISTED = { instances: { status: 'ok', error: null, items: 1 } };
+
+/** Registers a cloud account and lets the tokens write its inventory, as an administrator would. */
+export async function allowIngest(
+  db: Sql,
+  accountKey: string,
+  tokenIds: string[],
+  options: {
+    status?: string;
+    environment?: CloudEnvironment;
+    globs?: string[];
+    /** False for an account no collector lists. */
+    listed?: boolean;
+  } = {}
+): Promise<string> {
+  const [account] = await db<{ id: string }[]>`
+    insert into cloud_accounts
+      (provider, account_key, display_name, environment, last_status, last_scanned_at,
+       collection_sections, ingest_token_ids, exclude_path_globs)
+    values ('gcp', ${accountKey}, 'Acme Cloud', ${options.environment ?? 'production'},
+            ${options.status ?? 'ok'}, ${NOW}, ${db.json(options.listed === false ? {} : LISTED)},
+            ${tokenIds}::uuid[], ${options.globs ?? []})
+    on conflict (provider, account_key) do update set
+      ingest_token_ids = excluded.ingest_token_ids
+    returning id`;
+  return account!.id;
+}
+
+export interface HostFixture {
+  /** The account key, created on first use. */
+  account?: string;
+  accountStatus?: string;
+  kind?: CloudResourceKind;
+  exposure?: CloudExposure;
+  project?: string;
+  owner?: string | null;
+  group?: string | null;
+  environment?: CloudEnvironment;
+  trustLevel?: TrustLevel | null;
+  excluded?: boolean;
+  retired?: boolean;
+  osName?: string | null;
+  osBuild?: string | null;
+  osBuildSource?: OsBuildSource | null;
+  /** When the last complete software snapshot was taken. Null for none. */
+  snapshotAt?: Date | null;
+  /** When its packages were checked for vulnerabilities. The snapshot's time unless given. */
+  claimsAt?: Date | null;
+}
+
+/** Inserts one cloud resource with its metadata straight into the tables and returns its ids. */
+export async function insertHost(
+  db: Sql,
+  name: string,
+  options: HostFixture = {}
+): Promise<{ id: string; accountId: string; uid: string }> {
+  const project = options.project ?? 'acme-prod';
+  const uid = `//compute.example.com/projects/${project}/instances/${name}`;
+  const osBuild = options.osBuild ?? null;
+  const snapshotAt = options.snapshotAt === undefined ? NOW : options.snapshotAt;
+  const [account] = await db<{ id: string }[]>`
+    insert into cloud_accounts
+      (provider, account_key, display_name, last_status, last_scanned_at, collection_sections)
+    values ('gcp', ${options.account ?? 'acme-cloud'}, 'Acme Cloud',
+            ${options.accountStatus ?? 'ok'}, ${NOW}, ${db.json(LISTED)})
+    on conflict (provider, account_key) do update set display_name = excluded.display_name
+    returning id`;
+  const [resource] = await db<{ id: string }[]>`
+    insert into cloud_resources
+      (cloud_account_id, provider, resource_kind, resource_uid, name, exposure, posture_attrs)
+    values (${account!.id}, 'gcp', ${options.kind ?? 'vm_instance'}, ${uid}, ${name},
+            ${options.exposure ?? 'private'},
+            ${db.json(options.retired === true ? { panoptes_retired: true } : {})})
+    returning id`;
+  await db`
+    insert into cloud_resource_metadata
+      (cloud_resource_id, cloud_project, trust_level, trust_level_source, owner_team,
+       resource_group, environment, excluded, os_name, os_build_id, os_build_source,
+       os_build_observed_at, software_snapshot_at, claims_at)
+    values (${resource!.id}, ${project}, ${options.trustLevel ?? null},
+            ${options.trustLevel ? 'rule' : 'default'}, ${options.owner ?? null},
+            ${options.group ?? null}, ${options.environment ?? 'production'},
+            ${options.excluded ?? false}, ${options.osName ?? null}, ${osBuild},
+            ${osBuild === null ? null : (options.osBuildSource ?? null)},
+            ${osBuild === null ? null : NOW},
+            ${snapshotAt}, ${options.claimsAt === undefined ? snapshotAt : options.claimsAt})`;
+  return { id: resource!.id, accountId: account!.id, uid };
+}
+
+/** Puts one package on a host straight into the tables and returns its catalog id. */
+export async function insertPackage(
+  db: Sql,
+  resourceId: string,
+  purl: string,
+  options: {
+    layer?: ResourceSoftwareLayer;
+    path?: string;
+    excludedByPath?: boolean;
+    firstSeenAt?: Date;
+    removedAt?: Date | null;
+  } = {}
+): Promise<string> {
+  const [name, version] = purl.slice(purl.lastIndexOf('/') + 1).split('@');
+  const [software] = await db<{ id: string }[]>`
+    insert into software_catalog (purl, ecosystem, package_name, version)
+    values (${purl}, 'fixture', ${name!}, ${version ?? ''})
+    on conflict (purl) do update set last_seen_at = excluded.last_seen_at
+    returning id`;
+  await db`
+    insert into cloud_resource_software
+      (cloud_resource_id, software_id, source_layer, location_path, excluded_by_path,
+       first_seen_at, removed_at)
+    values (${resourceId}, ${software!.id}, ${options.layer ?? 'os_package'}, ${options.path ?? ''},
+            ${options.excludedByPath ?? false}, ${options.firstSeenAt ?? NOW},
+            ${options.removedAt ?? null})`;
+  return software!.id;
+}
+
+/** Records that one account claims a package has a vulnerability. */
+export async function insertClaim(
+  db: Sql,
+  softwareId: string,
+  accountId: string,
+  vulnId: string,
+  options: {
+    severity?: Severity | null;
+    fixedVersion?: string | null;
+    fixedOsBuilds?: string[];
+    firstSeenAt?: Date;
+    withdrawnAt?: Date | null;
+  } = {}
+): Promise<void> {
+  await db`
+    insert into software_cves
+      (software_id, cloud_account_id, vuln_id, severity, fixed_version, fixed_os_builds,
+       first_seen_at, last_seen_at, withdrawn_at)
+    values (${softwareId}, ${accountId}, ${vulnId}, ${options.severity ?? null},
+            ${options.fixedVersion ?? null}, ${options.fixedOsBuilds ?? []},
+            ${options.firstSeenAt ?? NOW}, ${NOW}, ${options.withdrawnAt ?? null})`;
 }

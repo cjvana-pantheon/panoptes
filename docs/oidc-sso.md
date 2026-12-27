@@ -4,6 +4,8 @@
 
 Panoptes supports standard OpenID Connect (OIDC) Authorization Code Flow with PKCE (`S256`) and JWKS signature verification using built-in Node.js `node:crypto` and `fetch`. OIDC SSO is **off by default** and can be configured either via environment variables (read-only precedence, requiring a `0400`/`0440` client secret file) or live in the web console under **Settings -> Integrations** (`/providers`, backed by `oidc.config_get`, `oidc.config_save`, `oidc.config_clear`, and `POST /api/v1/auth/oidc/test`) with zero pod restarts.
 
+Browser sign-in and the [LiteLLM token broker](models.md#get-keys-from-an-oidc-broker) use separate settings. The worker can request a short-lived gateway key without enabling browser SSO. Keep the broker token file out of the API service and configure browser sign-in independently.
+
 ## Supported identity providers
 
 Any standards-compliant OIDC provider that publishes `/.well-known/openid-configuration`, supports PKCE `S256`, and signs `id_token` assertions with `RS256`, `ES256`, or `EdDSA` works with Panoptes -- including Okta, Microsoft Entra ID, Google Workspace, Auth0, Keycloak, and Authentik.

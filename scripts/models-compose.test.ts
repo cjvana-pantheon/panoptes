@@ -10,9 +10,11 @@ import { z } from 'zod';
 const folder = mkdtempSync(join(tmpdir(), 'models-compose-'));
 const keyFile = join(folder, 'openrouter.key');
 writeFileSync(keyFile, 'not-a-key\n', { mode: 0o600 });
+const gatewayKeyFile = join(folder, 'gateway.key');
+writeFileSync(gatewayKeyFile, 'not-a-key\n', { mode: 0o600 });
 afterAll(() => rmSync(folder, { recursive: true, force: true }));
 
-function compose(files: string[], keyPath?: string) {
+function compose(files: string[], keyPath?: string, extra: NodeJS.ProcessEnv = {}) {
   const env: NodeJS.ProcessEnv = {
     PATH: process.env.PATH,
     HOME: process.env.HOME,
@@ -27,6 +29,7 @@ function compose(files: string[], keyPath?: string) {
     // A local stand-in address must never reach a packaged service.
     PANOPTES_OPENROUTER_BASE_URL: 'http://127.0.0.1:4010',
     ...(keyPath === undefined ? {} : { PANOPTES_OPENROUTER_KEY_FILE: keyPath }),
+    ...extra,
   };
   return spawnSync(
     'docker',
@@ -49,8 +52,8 @@ const service = z.object({
   volumes: z.array(z.unknown()).default([]),
   read_only: z.boolean().optional(),
 });
-function model(files: string[], keyPath?: string) {
-  const result = compose(files, keyPath);
+function model(files: string[], keyPath?: string, extra?: NodeJS.ProcessEnv) {
+  const result = compose(files, keyPath, extra);
   expect(result.status, result.stderr).toBe(0);
   return z
     .object({
@@ -87,6 +90,34 @@ it('refuses the overlay without a key file path', () => {
   const result = compose(['compose.yaml', 'compose.models.yaml']);
   expect(result.status).not.toBe(0);
   expect(result.stderr).toContain('PANOPTES_OPENROUTER_KEY_FILE');
+});
+
+it('gives the API and worker one gateway address, and only the worker its key file', () => {
+  const settings = {
+    PANOPTES_LITELLM_BASE_URL: 'https://gateway.example.com',
+    PANOPTES_LITELLM_ALLOWED_HOSTS: 'gateway.example.com',
+    PANOPTES_LITELLM_KEY_FILE: gatewayKeyFile,
+  };
+  for (const base of ['compose.yaml', 'docker-compose.yml']) {
+    // No OpenRouter file is needed.
+    const { services, secrets } = model([base, 'compose.litellm.yaml'], undefined, settings);
+    expect(secrets).toEqual({ litellm_key: { file: gatewayKeyFile } });
+    for (const name of ['api', 'worker']) {
+      expect(services[name]?.environment).toMatchObject({
+        PANOPTES_LITELLM_BASE_URL: 'https://gateway.example.com',
+        PANOPTES_LITELLM_ALLOWED_HOSTS: 'gateway.example.com',
+      });
+    }
+    expect(services.worker?.environment.PANOPTES_LITELLM_KEY_FILE).toBe('/run/secrets/litellm_key');
+    for (const name of ['api', 'migrate', 'db']) {
+      expect(services[name]?.environment.PANOPTES_LITELLM_KEY_FILE, name).toBeUndefined();
+      expect(services[name]?.secrets, name).toEqual([]);
+      expect(JSON.stringify(services[name]), name).not.toContain(gatewayKeyFile);
+    }
+  }
+  const missing = compose(['compose.yaml', 'compose.litellm.yaml']);
+  expect(missing.status).not.toBe(0);
+  expect(missing.stderr).toContain('PANOPTES_LITELLM_KEY_FILE');
 });
 
 it('leaves the default and shared installations without the key, even when a path is set', () => {

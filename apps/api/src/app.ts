@@ -6,6 +6,7 @@ import {
   loadRuntimeOidcSettings,
   permitsOperation,
   invoke,
+  invokeLiteLlmModelsDiscovery,
   invokeRemediationBrief,
   isAbandonedCall,
   registry,
@@ -117,6 +118,11 @@ const DEFAULT_BLOCKED_CLIENT_HEADERS = [
   'x-panoptes-proxy-secret',
 ] as const;
 
+/** Request bytes for operations that take a whole document or package list. Others get 1 MiB. */
+const LARGE_INPUTS: ReadonlyMap<string, number> = new Map([
+  ['vex.import', 3 * 1024 * 1024],
+  ['inventory.fleet_ingest', 8 * 1024 * 1024],
+]);
 const LOOPBACK_PEER_CIDRS = parseCidrAllowlist('127.0.0.0/8,::1', 'loopback');
 // Private bridge/pod peer ranges for Docker host-loopback port maps and Kubernetes kubelet probes.
 // Explicitly excludes public IPs and Tailscale CGNAT (100.64.0.0/10).
@@ -1263,7 +1269,7 @@ export function createApp(deps: AppDeps) {
       });
       throw new PanoptesError('forbidden', 'Sign-in links are disabled.');
     }
-    const args = await jsonObject(c, capabilityName === 'vex.import' ? 3 * 1024 * 1024 : undefined);
+    const args = await jsonObject(c, LARGE_INPUTS.get(capabilityName));
     if (capabilityName === 'findings.remediation_brief') {
       const result = await invokeRemediationBrief(
         {
@@ -1273,6 +1279,19 @@ export function createApp(deps: AppDeps) {
           signal: c.req.raw.signal,
           ...(deps.env !== undefined && { env: deps.env }),
           ...(deps.modelProvider !== undefined && { provider: deps.modelProvider }),
+        },
+        args
+      );
+      return c.json({ result });
+    }
+    if (capabilityName === 'models.provider_models_list') {
+      const result = await invokeLiteLlmModelsDiscovery(
+        {
+          db,
+          actor,
+          now,
+          signal: c.req.raw.signal,
+          ...(deps.env !== undefined && { env: deps.env }),
         },
         args
       );

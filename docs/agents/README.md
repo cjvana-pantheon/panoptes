@@ -32,6 +32,8 @@ Complete these five checks before editing any file in the repository:
 | [testing-ci-and-release.md](testing-ci-and-release.md)         | `.github/workflows/`, `compose*.yaml`, `e2e/`, `scripts/`                                      | Verification gates, GHAS security workflows, multi-arch GHCR builds, provenance attestations, or `panoptes-autoupdate`.                                                                                                                                                                                         |
 | [mcp-and-automation.md](mcp-and-automation.md)                 | `apps/api/src/mcp.ts`, `apps/api/src/auth.ts`, `scripts/*.ts`                                  | Streamable HTTP MCP tools, bearer token scopes, CLI workflows, or autonomous agent playbooks.                                                                                                                                                                                                                   |
 
+For a change spanning several services, start with the [gateway key and retention rules](models-and-ai.md), [license policy evaluation](scanners.md) and [fleet and Jira workflows](providers-and-integrations.md). Verify the corresponding [console journeys](ui-and-brand-engineering.md) against an isolated database.
+
 ## PR documentation update decision table
 
 Before opening a pull request (using [.github/pull_request_template.md](../../.github/pull_request_template.md)), verify every applicable row:

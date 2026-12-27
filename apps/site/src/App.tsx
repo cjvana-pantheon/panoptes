@@ -158,6 +158,18 @@ const Pulls = lazy(async () => ({
 const Advisories = lazy(async () => ({
   default: (await import('./screens/advisories.js')).AdvisoriesScreen,
 }));
+const Exploitability = lazy(async () => ({
+  default: (await import('./screens/exploitability.js')).ExploitabilityScreen,
+}));
+const Ticketing = lazy(async () => ({
+  default: (await import('./screens/ticketing.js')).TicketingScreen,
+}));
+const Licenses = lazy(async () => ({
+  default: (await import('./screens/licenses.js')).LicensesScreen,
+}));
+const Fleet = lazy(async () => ({
+  default: (await import('./screens/fleet.js')).FleetScreen,
+}));
 const DeepAudit = lazy(async () => ({
   default: (await import('./screens/deep-audit.js')).DeepAuditScreen,
 }));
@@ -261,6 +273,12 @@ function Screen({ route }: { route: Route }): ReactNode {
       return <Pulls />;
     case 'advisories':
       return <Advisories />;
+    case 'exploitability':
+      return <Exploitability />;
+    case 'ticketing':
+      return <Ticketing />;
+    case 'licenses':
+      return <Licenses />;
     case 'deep-audit':
       return <DeepAudit />;
     case 'ai-posture':
@@ -271,6 +289,8 @@ function Screen({ route }: { route: Route }): ReactNode {
       return <HostedDrift />;
     case 'models':
       return <Models />;
+    case 'fleet':
+      return <Fleet />;
     case 'cloud-posture':
       return <CloudPosture />;
     case 'pqc':

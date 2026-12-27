@@ -888,4 +888,76 @@ describe('pulls.scan', () => {
         'supply:intent-drift-same-version-hash-mutation open actions/checkout',
       ]);
     }));
+
+  it('judges the licences a pull request brings in by the stored policy', () =>
+    withRuntimeTestDb(async (db) => {
+      roundOne();
+      const lock = JSON.stringify({
+        name: 'app',
+        lockfileVersion: 3,
+        packages: {
+          '': { name: 'app' },
+          'node_modules/gpl-lib': { version: '1.0.0', license: 'GPL-3.0-only' },
+          'node_modules/mpl-lib': { version: '1.0.0', license: 'MPL-2.0' },
+        },
+      });
+      answers.set('/gh/repos/o/r/pulls/2/files?per_page=100', {
+        status: 200,
+        body: [
+          { filename: 'package-lock.json', status: 'added', sha: 'd'.repeat(40), patch: null },
+        ],
+      });
+      answers.set(`/gh/repos/o/r/git/blobs/${'d'.repeat(40)}`, blob(lock));
+      await db`
+        insert into repos (id, name, url, branches, enabled)
+        values (${REPO}, 'hosted', 'https://github.com/o/r.git', array['main'], true)`;
+      await db`
+        insert into license_policies (
+          scope_kind, scope_target, distribution_context, permissive_action,
+          weak_copyleft_action, strong_copyleft_action, network_copyleft_action,
+          prohibited_action, unknown_action, deny_licenses)
+        values ('repo', 'hosted', 'saas_internal', 'allow', 'allow', 'allow', 'deny', 'deny',
+                'warn', array['MPL-2.0'])`;
+      const judged: string[] = [];
+      await runJob(db, {
+        ...config,
+        checkSupply: (deps, _at, _signal, licences) => {
+          for (const dep of deps) {
+            const problem = licences.judge(
+              { name: dep.package, version: dep.version, ecosystem: dep.ecosystem },
+              'MPL-2.0'
+            );
+            judged.push(`${dep.package} ${problem?.evidence.policy_action ?? 'allowed'}`);
+          }
+          return Promise.resolve({ signals: [], reads: 0, notRun: 0, capped: false });
+        },
+      });
+      const filed = await db<{ package: string; action: string }[]>`
+        select f.evidence ->> 'package' as package, f.evidence ->> 'policy_action' as action
+        from findings f join assets a on a.id = f.asset_id
+        where a.key = 'pull:hosted#2' and f.rule_id = 'panoptes:licence-copyleft'`;
+      expect(filed).toEqual([{ package: 'mpl-lib', action: 'deny' }]);
+      expect(judged).toContain('mpl-lib deny');
+
+      // A new head that still brings the package in under a waived licence doesn't fix it.
+      const list = '/gh/repos/o/r/pulls?state=open&per_page=100';
+      const [, docs] = z.array(z.record(z.string(), z.unknown())).parse(answers.get(list)?.body);
+      const head = { ref: 'docs', sha: 'e'.repeat(40), repo: { full_name: 'o/r' } };
+      answers.set(list, {
+        status: 200,
+        body: [{ ...docs, updated_at: '2026-12-11T11:30:00Z', head }],
+      });
+      await db`
+        insert into license_ignore_rules (package_pattern, rationale, created_at, expires_at)
+        values ('mpl-lib', 'Reviewed', ${NOW}, ${new Date(NOW.getTime() + 86_400_000)})`;
+      await runJob(db, config);
+      expect(await findingsOf(db, 2)).toEqual([
+        'panoptes:licence-copyleft accepted_risk package-lock.json',
+      ]);
+      answers.set(list, { status: 200, body: [] });
+      await runJob(db, config);
+      expect(await findingsOf(db, 2)).toEqual([
+        'panoptes:licence-copyleft fixed package-lock.json',
+      ]);
+    }));
 });

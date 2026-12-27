@@ -69,6 +69,7 @@ describe('page directory', () => {
       'Domains & hosts',
       'Images',
       'Cloud & K8s posture',
+      'Fleet inventory',
       'Attack paths',
       'Identities',
     ]);
@@ -78,6 +79,9 @@ describe('page directory', () => {
       'Release checks',
       'Pull requests',
       'Advisories & supply',
+      'Exploitability',
+      'Jira ticketing',
+      'Licenses',
       'Deep audit',
       'Pentests & retests',
     ]);
@@ -194,6 +198,7 @@ describe('page directory', () => {
     expect(names('ollama')).toEqual(['investigations', 'models']);
     expect(names('llamacpp')).toEqual(['investigations', 'models']);
     expect(names('llama-server')).toEqual(['investigations', 'models']);
+    expect(names('litellm')).toEqual(['investigations', 'models']);
     expect(names('anthropic')).toEqual(['investigations', 'models']);
     expect(names('claude')).toEqual(['investigations', 'models']);
     expect(names('openai')).toEqual(['investigations', 'models']);
@@ -205,6 +210,10 @@ describe('page directory', () => {
     expect(names('graph explorer')).toEqual(['attack-paths']);
     expect(names('ciem')).toEqual(['access-data']);
     expect(names('cloudflare audit')).toEqual(['deep-audit']);
+    expect(names('copyleft')).toEqual(['licenses']);
+    expect(names('patch status')).toEqual(['fleet']);
+    expect(names('lower severity')).toEqual(['exploitability']);
+    expect(names('field mapping')).toEqual(['ticketing']);
     expect(names('plain language')).toEqual(['search']);
     expect(names('cspm')).toEqual(['cloud-posture']);
     expect(names('kspm')).toEqual(['cloud-posture']);

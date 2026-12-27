@@ -187,7 +187,7 @@ it('accepts only an explicit local CLI pairing and clears it on cancellation or 
   }
 });
 
-it('builds provider-agnostic local investigator commands across all 7 providers and rejects unsafe model characters', () => {
+it('builds provider-agnostic local investigator commands across all 8 providers and rejects unsafe model characters', () => {
   expect(PERSONAL_DRAFT_PROVIDERS.map((p) => p.id)).toEqual([
     'openrouter',
     'anthropic',
@@ -195,6 +195,7 @@ it('builds provider-agnostic local investigator commands across all 7 providers 
     'gemini',
     'ollama',
     'llamacpp',
+    'litellm',
     'codex',
   ]);
   const env = 'PANOPTES_INVESTIGATOR_ORIGIN=http://127.0.0.1:58080';
@@ -212,6 +213,13 @@ it('builds provider-agnostic local investigator commands across all 7 providers 
   expect(buildInvestigatorCommand(env, '--connect', 'llamacpp', 'llamacpp/default')).toBe(
     env + ' pnpm investigator --connect --provider llamacpp --model llamacpp/default'
   );
+  expect(buildInvestigatorCommand(env, '--connect', 'litellm', 'litellm/review-standard')).toBe(
+    env +
+      ' PANOPTES_LITELLM_ALLOWED_HOSTS=gateway.example.com pnpm investigator --connect --provider litellm --litellm-url https://gateway.example.com --model litellm/review-standard'
+  );
+  expect(isValidDraftModelInput('claude-opus-5@default', 'litellm')).toBe(true);
+  expect(isValidDraftModelInput('claude-opus-5@default', 'anthropic')).toBe(false);
+  expect(isValidDraftModelInput('review; whoami', 'litellm')).toBe(false);
   expect(buildInvestigatorCommand(env, '--connect', 'codex', 'ignored-model')).toBe(
     env + ' pnpm investigator --connect --provider codex'
   );

@@ -1,5 +1,5 @@
 // Cross-lane integration tests proving the wired scanner hooks against a real database:
-// 1. lane-a (matchVersions + checkDependenciesSupply) -> lane-b (pullsScan)
+// 1. lane-a (matchVersions + pullSupplyCheck) -> lane-b (pullsScan)
 // 2. lane-b (recomputeChains) -> lane-c (acme runCatalog live catalog sync)
 // 3. lane-c (hostnamesIn + recordDiscoveredHosts) -> lane-b (codeScan)
 
@@ -20,7 +20,7 @@ import { readMonitorMigrations, standInSchemaSql } from './monitor/stand-in.js';
 import type { Fetch } from './intel/feeds.js';
 import type { JobContext } from './loop.js';
 import { pullAdvisoryMatcher, pullsScan } from './pulls/scan.js';
-import { checkDependenciesSupply } from './supply/check.js';
+import { pullSupplyCheck } from './supply/check.js';
 import {
   DEFAULT_REGISTRY_URLS,
   REGISTRY_TIMEOUT_MS,
@@ -208,8 +208,7 @@ describe('cross-lane scanner hooks', () => {
           github: { apiUrl: 'https://api.github.test', fetch: mockFetch },
           scan: {},
           matchVersions: pullAdvisoryMatcher('https://osv.test', mockFetch),
-          checkSupply: (deps, at, signal) =>
-            checkDependenciesSupply(registryClient, deps, at, signal, { newDays: 7 }),
+          checkSupply: pullSupplyCheck(registryClient, { newDays: 7 }),
           now: () => NOW,
         });
         const ctx: JobContext = {

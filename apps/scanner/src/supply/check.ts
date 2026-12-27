@@ -3,7 +3,15 @@
 // release / install-script / publisher changes, licences, and unannounced security fixes in GitHub
 // release notes. Strictly opt-in (`on: true` required).
 
-import { fileFinding, repoNameSchema, repositoryAsset } from '@panoptes/capabilities';
+import {
+  LICENSE_POLICY_MARK,
+  acceptByLicensePolicy,
+  effectiveLicensePolicy,
+  fileFinding,
+  recordLicenseRuleUse,
+  repoNameSchema,
+  repositoryAsset,
+} from '@panoptes/capabilities';
 import { DEPENDENCY_SCOPES } from '@panoptes/core';
 import type { Sql, TransactionSql } from '@panoptes/db';
 import semver from 'semver';
@@ -14,7 +22,8 @@ import type { Fetch } from '../intel/feeds.js';
 import { type Affected, affectedSchema, comparable, compareVersions } from '../intel/range.js';
 import type { JobHandler } from '../loop.js';
 import { readPayload } from '../payload.js';
-import { type Cached, type Locked, type Signal, judgeVersion } from './judge.js';
+import { type Cached, type Locked, type Signal, judgeVersion, shippedPackage } from './judge.js';
+import { type LicenceJudge, licenceJudge } from './licence.js';
 import {
   type RegistryClient,
   type RegistryEcosystem,
@@ -141,7 +150,7 @@ export async function checkDependenciesSupply<T extends DependencyCandidate>(
   deps: readonly T[],
   at: Date,
   signal: AbortSignal,
-  options: { newDays?: number; maxReads?: number } = {}
+  options: { newDays?: number; maxReads?: number; licences: LicenceJudge }
 ): Promise<{
   signals: { dep: T; signal: Signal }[];
   reads: number;
@@ -238,14 +247,30 @@ export async function checkDependenciesSupply<T extends DependencyCandidate>(
           direct: dep.direct,
           prod: dep.prod,
           judgeLicence: !(item.ecosystem === 'npm' && dep.file.endsWith('package-lock.json')),
+          lockfiles: [dep.file],
         },
         cached,
-        { now: at, newDays, isNew: true }
+        {
+          now: at,
+          newDays,
+          isNew: true,
+          licences: options.licences,
+        }
       );
       for (const sig of found) signals.push({ dep, signal: sig });
     }
   }
   return { signals, reads, notRun, capped };
+}
+
+/** The registry check of a pull request scan, judging licences by the repository's own policy. */
+export function pullSupplyCheck(client: RegistryClient, options: { newDays: number }) {
+  return <T extends DependencyCandidate>(
+    deps: readonly T[],
+    at: Date,
+    signal: AbortSignal,
+    licences: LicenceJudge
+  ) => checkDependenciesSupply(client, deps, at, signal, { ...options, licences });
 }
 
 const CLOSE_GONE =
@@ -291,6 +316,7 @@ export function supplyCheck(config: SupplyConfig): JobHandler {
       release_rate_limited: 0,
       findings_created: 0,
       findings_closed: 0,
+      findings_waived: 0,
     };
 
     const rows = (
@@ -300,12 +326,17 @@ export function supplyCheck(config: SupplyConfig): JobHandler {
         where repo_id = ${repo.id} and branch = any(${repo.branches}::text[])
           and kind = 'dependency' and ecosystem in ('npm', 'cargo', 'pypi')`
     ).map((row) => rowSchema.parse(row));
+    const licences = licenceJudge(await effectiveLicensePolicy(ctx.db, { repo: repo.name }, at), {
+      repo: repo.name,
+      now: at,
+    });
     const packages = new Map<string, Package>();
     const notAskable = new Set<string>();
     for (const row of rows) {
       const key = keyOf(row.ecosystem, row.package, row.version);
       if (!askable(row)) {
         notAskable.add(key);
+        licences.passOver(shippedPackage({ ...row, lockfiles: [row.source_path] }));
         continue;
       }
       let entry = packages.get(key);
@@ -574,10 +605,21 @@ export function supplyCheck(config: SupplyConfig): JobHandler {
       const filed = new Set<string>();
       for (const p of list) {
         const cached = cache.get(p.key);
+        const locked = { ...p, lockfiles: [...p.files].sort() };
         const signals =
           cached === undefined
             ? []
-            : judgeVersion(p, toJudged(cached), { now: at, newDays, isNew: isNew(p) });
+            : judgeVersion(locked, toJudged(cached), {
+                now: at,
+                newDays,
+                isNew: isNew(p),
+                licences,
+              });
+        if (cached?.outcome !== 'ok' || cached.removed !== null) {
+          licences.passOver(shippedPackage(locked));
+        } else if (!p.prod || !p.judgeLicence) {
+          licences.passOver(shippedPackage(locked), cached.licence);
+        }
         const fix = securityFixes.get(p.key);
         for (const signal of fix === undefined ? signals : [...signals, fix]) {
           const anchor =
@@ -628,7 +670,8 @@ export function supplyCheck(config: SupplyConfig): JobHandler {
           select f.id, f.rule_id, f.evidence ->> 'key' as key
           from findings f join assets a on a.id = f.asset_id
           where a.key = ${assetKey} and f.source = 'scanner' and f.rule_id like 'supply:%'
-            and f.status in ('open', 'awaiting_promotion')
+            and (f.status in ('open', 'awaiting_promotion') or (f.status = 'accepted_risk'
+              and f.evidence ->> 'suppressed_by' = ${LICENSE_POLICY_MARK}))
             and not exists (select 1 from intake_entries e where e.finding_id = f.id)`;
         for (const row of openRows) {
           if (filed.has(row.id)) continue;
@@ -639,12 +682,30 @@ export function supplyCheck(config: SupplyConfig): JobHandler {
           else if (row.rule_id === 'supply:security_fix') {
             if (releasesJudged.has(key) || !candidates.some((c) => c.p.key === key))
               comment = CLOSE_CLEARED;
-          } else if (cache.get(key)?.outcome === 'ok') comment = CLOSE_CLEARED;
+          } else if (cache.get(key)?.outcome === 'ok') {
+            const held = packages.get(key);
+            const waiver =
+              row.rule_id.startsWith('supply:licence_') && held !== undefined
+                ? licences.waived(shippedPackage(held))
+                : null;
+            if (waiver !== null) {
+              if (await acceptByLicensePolicy(tx, row.id, waiver, at)) {
+                counts.findings_waived = (counts.findings_waived ?? 0) + 1;
+              }
+              continue;
+            }
+            comment = CLOSE_CLEARED;
+          }
           if (comment !== undefined && (await closeFinding(tx, row.id, at, comment))) {
             counts.findings_closed = (counts.findings_closed ?? 0) + 1;
           }
         }
       }
+      await recordLicenseRuleUse(
+        tx,
+        licences.use({ repo_id: repo.id, complete: syncedComplete }),
+        at
+      );
       await rememberSeen(tx, repo.id, list, at);
     });
     return counts;

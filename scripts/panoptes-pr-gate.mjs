@@ -496,6 +496,16 @@ export function resolveDeterministicFixHint(finding) {
   const ruleId = String(finding?.ruleId ?? finding?.rule_id ?? '').trim();
   const explicitRemediation = toPrintableAsciiLine(finding?.remediation, 220);
 
+  // The recipe for a license names neither the package nor what the policy asks for.
+  const licenseAction = finding?.licenseAction ?? finding?.properties?.licenseAction;
+  if (licenseAction === 'deny' || licenseAction === 'warn') {
+    const next =
+      licenseAction === 'deny'
+        ? 'Replace it, or ask for a license ignore rule.'
+        : 'Read its license, then allow it or replace it.';
+    return toPrintableAsciiLine(`${finding.message ?? ''} ${next}`, 220);
+  }
+
   if (
     remediationRecipesModule &&
     typeof remediationRecipesModule.buildRemediationRecipe === 'function'
@@ -803,6 +813,48 @@ function formatAcceptedExceptionsSection(acceptedExceptions) {
  * Formats a crisp, deterministic, zero-secret-leaking PR Markdown report starting with
  * the stable sticky marker `<!-- panoptes-pr-gate -->`.
  */
+const LICENSE_GAPS = {
+  no_report: 'OSV-Scanner left no report',
+  unreadable_report: 'the OSV-Scanner report could not be read',
+  invalid_policy: 'the license policy could not be read',
+  no_packages: 'OSV-Scanner found no lockfile or manifest with packages',
+  no_license_data: 'no license was read for any package that ships',
+  ecosystem_without_licenses: 'no license was read for any package of an ecosystem',
+  mostly_without_license: 'more packages have no license than have one',
+  partial_report: 'the OSV-Scanner report leaves packages out',
+  missing_report: 'the scanner image wrote no license report',
+  invalid_report: 'the license report could not be read',
+  findings_lost: 'the SARIF report no longer holds every denied license',
+};
+
+/** One plain-text line on the license gate, or '' when it is off. */
+export function describeLicenseGate(licenseGate) {
+  if (!licenseGate || licenseGate.enabled !== true) return '';
+  if (licenseGate.status !== 'evaluated') {
+    const state = licenseGate.status === 'incomplete' ? 'INCOMPLETE' : 'NOT RUN';
+    const unread = licenseGate.ecosystemsWithoutLicenses ?? [];
+    const gap =
+      licenseGate.reason === 'ecosystem_without_licenses' && unread.length > 0
+        ? `no license was read for any ${unread.join(' or ')} package`
+        : Object.hasOwn(LICENSE_GAPS, licenseGate.reason ?? '')
+          ? LICENSE_GAPS[licenseGate.reason]
+          : 'no license data';
+    return `${state} (${gap}). Licenses were not fully checked, so this does not pass.`;
+  }
+  const policy = `${licenseGate.policySource === 'built_in' ? 'built-in' : licenseGate.policySource} policy, ${licenseGate.distributionContext}`;
+  const counts = [
+    `${licenseGate.denyCount} denied`,
+    `${licenseGate.warnCount} to review${
+      licenseGate.warnListed < licenseGate.warnCount
+        ? ` (${licenseGate.warnListed} of them listed)`
+        : ''
+    }`,
+    `${licenseGate.ignoredCount} ignored`,
+    `${licenseGate.withoutLicense} without a license`,
+  ];
+  return `${licenseGate.passed ? 'PASS' : 'FAIL'} (${counts.join(', ')} of ${licenseGate.packages} packages; ${policy})`;
+}
+
 export function formatPrMarkdownReport(report, options = {}) {
   const includeFixHints = options.includeFixHints !== false;
   const maxInline =
@@ -903,6 +955,11 @@ export function formatPrMarkdownReport(report, options = {}) {
     lines.push(
       `- **SARIF 2.1.0 report:** \`${sanitizePrMarkdownCodeSpan(report.sarifOutput, 200)}\``
     );
+  }
+
+  const licenseLine = describeLicenseGate(report?.licenseGate);
+  if (licenseLine) {
+    lines.push(`- **License gate:** ${sanitizePrMarkdownText(licenseLine, 320)}`);
   }
 
   if (partialEngine) {

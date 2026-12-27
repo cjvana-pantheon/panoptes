@@ -55,6 +55,7 @@ describe('local setup', () => {
             PANOPTES_POSTHOG_FINGERPRINT: inherited,
             PANOPTES_USAGE_SECRET: inherited,
             PANOPTES_PROVIDER_STRIPE_KEY: inherited,
+            PANOPTES_SINK_WEBHOOK_HOSTS: 'jira.example.com',
             PANOPTES_DISCORD_WEBHOOK_URL: inherited,
             POSTGRES_PASSWORD: inherited,
             PANOPTES_APP_DB_PASSWORD: inherited,
@@ -83,6 +84,7 @@ describe('local setup', () => {
           if (key.startsWith('PANOPTES_PROVIDER_') || key.startsWith('PANOPTES_DISCORD_'))
             expect(value).toBe('');
         }
+        expect(settings.PANOPTES_SINK_WEBHOOK_HOSTS).toBe('');
         expect(settings.PANOPTES_USAGE_ENABLED).toBe('false');
         expect(settings.PANOPTES_POSTHOG_HOST).toBe('');
         expect(settings.PANOPTES_POSTHOG_KEY).toBe('');

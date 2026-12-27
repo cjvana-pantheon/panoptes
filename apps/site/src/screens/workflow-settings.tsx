@@ -1,5 +1,5 @@
 import { DownloadSimple } from '@phosphor-icons/react';
-import { type FormEvent, type ReactNode, useRef, useState } from 'react';
+import { type FormEvent, type ReactNode, useId, useRef, useState } from 'react';
 import { z } from 'zod';
 import { pageOf } from '../api.js';
 import { EXCEPTION_STATES, label } from '../enums.js';
@@ -49,6 +49,7 @@ const policy = z.object({
   low: z.int(),
   revision: z.guid(),
   require_review: z.boolean(),
+  active_administrators: z.int().optional(),
   clock_policy: z
     .object({
       critical_at_risk_after_hours: z.number().optional(),
@@ -63,8 +64,13 @@ export function Deadlines(): ReactNode {
   const { api, account } = useApp();
   const read = useLoad(() => api.call('workflow.due_get', {}, policy), 'deadlines');
   const save = useAction();
+  const reviewHint = useId();
   const values = read.data;
   const editable = account.role === 'admin';
+  const needsReviewer =
+    values?.require_review === false &&
+    values.active_administrators !== undefined &&
+    values.active_administrators < 2;
   function submit(e: FormEvent<HTMLFormElement>): void {
     const data = form(e);
     if (!values) return;
@@ -127,13 +133,17 @@ export function Deadlines(): ReactNode {
                   type="checkbox"
                   name="require_review"
                   defaultChecked={values.require_review}
+                  disabled={needsReviewer}
+                  aria-describedby={reviewHint}
                 />
                 Require a different administrator to approve a request
               </label>
-              <p className={hint}>
-                Enabling this option requires two active administrators and disables single-admin
-                direct risk acceptance. Every risk exception requires a signed-in administrator to
-                record a decision.
+              <p id={reviewHint} className={hint}>
+                {needsReviewer
+                  ? 'Unavailable until a second administrator is active. Add one in Team access. '
+                  : 'Enabling this option requires two active administrators. '}
+                It disables single-admin direct risk acceptance. Every risk exception requires a
+                signed-in administrator to record a decision.
               </p>
             </div>
           </fieldset>

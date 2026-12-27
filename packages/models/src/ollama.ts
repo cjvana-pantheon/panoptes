@@ -96,7 +96,7 @@ const ollamaChatSchema = z.object({
       prompt_tokens: z.unknown().optional(),
       completion_tokens: z.unknown().optional(),
     })
-    .optional(),
+    .nullish(),
   choices: z
     .array(
       z.object({

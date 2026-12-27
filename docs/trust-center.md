@@ -17,6 +17,8 @@ Publishing security posture to customers requires a strict boundary between inte
 
 Every generated portal includes a prominent non-audit-attestation notice stating that the page summarizes automated Panoptes security checks and is not an independent SOC 2 or ISO external audit attestation. Controls or pillars with no recorded evidence remain `not_run` and are never displayed as `pass`.
 
+Approving [advisory wording](exploitability.md) records a decision inside Panoptes. It does not publish an advisory to the Trust Center. Keep fleet records, Jira tickets and draft text out of public contact and summary fields.
+
 ## Generate the static Trust Center
 
 Start with a Panoptes `panoptes-compliance-evidence-v2` JSON export (from `compliance.evidence_export` with `format: "json"` -- see [Control evidence](controls.md)) or a structured posture JSON file, then run:

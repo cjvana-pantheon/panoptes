@@ -231,6 +231,7 @@ export interface PinnedPostResult {
   readonly status: number;
   readonly headers: Headers;
   readonly body: string;
+  readonly truncated?: boolean;
 }
 
 const MAX_RETRY_MS = 3_600_000;
@@ -244,14 +245,15 @@ export function parseRetryAfterMs(headers: Headers, nowMs: number): number | nul
 }
 
 /**
- * Executes an HTTPS POST to a validated, DNS-pinned target without following redirects.
- * When `fetcher` is supplied by tests, uses `fetcher` with `redirect: 'manual'` after SSRF checks.
+ * Executes an HTTPS GET, POST, or PUT to a validated, DNS-pinned target without following
+ * redirects. Supports string or Buffer bodies (for example multipart CSV attachments).
  */
-export async function pinnedSinkPost(
+export async function pinnedSinkRequest(
   target: ValidatedSinkTarget,
   options: {
+    readonly method: 'GET' | 'POST' | 'PUT';
     readonly headers: Readonly<Record<string, string>>;
-    readonly body: string;
+    readonly body?: string | Buffer;
     readonly timeoutMs?: number;
     readonly maxResponseBytes?: number;
     readonly signal?: AbortSignal;
@@ -262,22 +264,25 @@ export async function pinnedSinkPost(
   const maxBytes = options.maxResponseBytes ?? 32 * 1024;
   const deadline = AbortSignal.timeout(timeoutMs);
   const signal = options.signal ? AbortSignal.any([deadline, options.signal]) : deadline;
-
   if (options.fetcher !== undefined) {
     const response = await options.fetcher(target.url.toString(), {
-      method: 'POST',
+      method: options.method,
       headers: {
         'User-Agent': 'panoptes-notifier/1',
         ...options.headers,
       },
-      body: options.body,
+      ...(options.body !== undefined
+        ? { body: typeof options.body === 'string' ? options.body : new Uint8Array(options.body) }
+        : {}),
       redirect: 'manual',
       signal,
     });
-    const text = await readBoundedResponseBody(response, maxBytes);
-    return { status: response.status, headers: response.headers, body: text };
+    const { body: text, truncated } = await readBoundedResponseBody(response, maxBytes);
+    return { status: response.status, headers: response.headers, body: text, truncated };
   }
 
+  const bodyBuf =
+    typeof options.body === 'string' ? Buffer.from(options.body, 'utf8') : options.body;
   return new Promise<PinnedPostResult>((resolvePromise, rejectPromise) => {
     const req = httpsRequest(
       {
@@ -286,7 +291,7 @@ export async function pinnedSinkPost(
         servername: target.hostname,
         port: 443,
         path: `${target.url.pathname}${target.url.search}`,
-        method: 'POST',
+        method: options.method,
         agent: false,
         rejectUnauthorized: true,
         lookup: pinnedLookup(target.addresses),
@@ -294,7 +299,7 @@ export async function pinnedSinkPost(
         headers: {
           host: target.hostname,
           'user-agent': 'panoptes-notifier/1',
-          'content-length': String(Buffer.byteLength(options.body, 'utf8')),
+          ...(bodyBuf !== undefined ? { 'content-length': String(bodyBuf.byteLength) } : {}),
           ...options.headers,
         },
       },
@@ -311,15 +316,22 @@ export async function pinnedSinkPost(
         }
         const chunks: Buffer[] = [];
         let total = 0;
+        let truncated = false;
         let settled = false;
         const finish = () => {
           if (settled) return;
           settled = true;
-          resolvePromise({ status, headers, body: Buffer.concat(chunks).toString('utf8') });
+          resolvePromise({
+            status,
+            headers,
+            body: Buffer.concat(chunks).toString('utf8'),
+            truncated,
+          });
         };
         res.on('data', (chunk: Buffer) => {
           if (settled) return;
           if (total + chunk.length > maxBytes) {
+            truncated = true;
             const rem = maxBytes - total;
             if (rem > 0) chunks.push(chunk.subarray(0, rem));
             res.destroy();
@@ -339,21 +351,44 @@ export async function pinnedSinkPost(
       }
     );
     req.on('error', rejectPromise);
-    req.end(options.body);
+    req.end(bodyBuf);
   });
 }
 
-async function readBoundedResponseBody(response: Response, maxBytes: number): Promise<string> {
-  if (!response.body) return '';
+/**
+ * Executes an HTTPS POST to a validated, DNS-pinned target without following redirects.
+ * When `fetcher` is supplied by tests, uses `fetcher` with `redirect: 'manual'` after SSRF checks.
+ */
+export async function pinnedSinkPost(
+  target: ValidatedSinkTarget,
+  options: {
+    readonly headers: Readonly<Record<string, string>>;
+    readonly body: string;
+    readonly timeoutMs?: number;
+    readonly maxResponseBytes?: number;
+    readonly signal?: AbortSignal;
+    readonly fetcher?: typeof fetch;
+  }
+): Promise<PinnedPostResult> {
+  return pinnedSinkRequest(target, { ...options, method: 'POST' });
+}
+
+async function readBoundedResponseBody(
+  response: Response,
+  maxBytes: number
+): Promise<{ readonly body: string; readonly truncated: boolean }> {
+  if (!response.body) return { body: '', truncated: false };
   const reader: ReadableStreamDefaultReader<Uint8Array> = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
+  let truncated = false;
   try {
     for (;;) {
       const next = await reader.read();
       if (next.done) break;
       const chunk = next.value;
       if (total + chunk.byteLength > maxBytes) {
+        truncated = true;
         const rem = maxBytes - total;
         if (rem > 0) chunks.push(chunk.subarray(0, rem));
         break;
@@ -364,5 +399,5 @@ async function readBoundedResponseBody(response: Response, maxBytes: number): Pr
   } finally {
     await reader.cancel().catch(() => undefined);
   }
-  return Buffer.concat(chunks).toString('utf8');
+  return { body: Buffer.concat(chunks).toString('utf8'), truncated };
 }

@@ -1,7 +1,9 @@
-// Unified multi-LLM provider factory and dispatch router across all 6 Panoptes providers:
-// OpenRouter, Anthropic, OpenAI, Google Gemini, local/self-hosted Ollama, and local/self-hosted llama.cpp.
+// Unified multi-LLM provider factory and dispatch router across all 7 Panoptes providers:
+// OpenRouter, Anthropic, OpenAI, Google Gemini, local/self-hosted Ollama,
+// local/self-hosted llama.cpp, and LiteLLM / OpenAI-compatible AI gateways.
 // Preserves ZDR enforcement, redaction, bound checks, unwrapJsonFence, and schema validation.
 import {
+  type LiteLlmProviderMetadata,
   type ModelOutcome,
   type ModelProfileSettings,
   type ModelProvider,
@@ -11,6 +13,7 @@ import {
 import { anthropicProvider } from './anthropic.js';
 import { geminiProvider } from './gemini.js';
 import { type Environment } from './key-file.js';
+import { LITELLM_DEFAULT_MODEL, type LiteLlmEndpointPolicy, liteLlmProvider } from './litellm.js';
 import {
   LLAMACPP_DEFAULT_BASE_URL,
   LLAMACPP_DEFAULT_MODEL,
@@ -80,6 +83,14 @@ export const MODEL_PROVIDER_METADATA: Readonly<Record<ModelProviderName, ModelPr
       defaultModel: LLAMACPP_DEFAULT_MODEL,
       defaultEndpointUrl: LLAMACPP_DEFAULT_BASE_URL,
     },
+    litellm: {
+      provider: 'litellm',
+      displayName: 'LiteLLM (AI Gateway)',
+      supportsZdrPinning: false,
+      requiresApiKey: true,
+      defaultModel: LITELLM_DEFAULT_MODEL,
+      defaultEndpointUrl: null,
+    },
   });
 
 export interface CreateModelProviderOptions {
@@ -90,10 +101,14 @@ export interface CreateModelProviderOptions {
   readonly defaultModel?: string;
   readonly ollamaPolicy?: OllamaEndpointPolicy;
   readonly llamaCppPolicy?: LlamaCppEndpointPolicy;
+  readonly liteLlmPolicy?: LiteLlmEndpointPolicy;
+  readonly liteLlmMetadata?: LiteLlmProviderMetadata;
+  /** See LiteLlmOptions.exchangeIdentity. */
+  readonly exchangeIdentity?: boolean;
   readonly resolveHost?: (hostname: string) => Promise<readonly string[]>;
 }
 
-/** Instantiates a typed ModelProvider adapter for any of the 6 supported LLM providers. */
+/** Instantiates a typed ModelProvider adapter for any of the 7 supported LLM providers. */
 export function createModelProvider(
   provider: ModelProviderName,
   options: CreateModelProviderOptions
@@ -137,6 +152,18 @@ export function createModelProvider(
         ...(options.llamaCppPolicy ? { policy: options.llamaCppPolicy } : {}),
         ...(options.resolveHost ? { resolveHost: options.resolveHost } : {}),
       });
+    case 'litellm':
+      return liteLlmProvider({
+        ...base,
+        ...(options.endpointUrl !== undefined ? { endpointUrl: options.endpointUrl } : {}),
+        ...(options.defaultModel ? { defaultModel: options.defaultModel } : {}),
+        ...(options.liteLlmPolicy ? { policy: options.liteLlmPolicy } : {}),
+        ...(options.liteLlmMetadata ? { metadata: options.liteLlmMetadata } : {}),
+        ...(options.exchangeIdentity !== undefined
+          ? { exchangeIdentity: options.exchangeIdentity }
+          : {}),
+        ...(options.resolveHost ? { resolveHost: options.resolveHost } : {}),
+      });
   }
 }
 
@@ -158,7 +185,7 @@ export interface DispatchModelCallOptions<T> {
 const SENSITIVE_PROFILES = new Set(['unit_rank', 'investigation', 'audit_review']);
 
 /**
- * Unified model call dispatcher that routes across all 6 LLM providers while enforcing:
+ * Unified model call dispatcher that routes across all 7 LLM providers while enforcing:
  * 1. ZDR guardrails on sensitive code/case profiles
  * 2. Input redaction & per-call bound checks via `provider.prepare()`
  * 3. Optional daily/monthly spend-cap gate before any network bytes leave the host

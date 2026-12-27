@@ -1,17 +1,11 @@
-// Read-only GCP collector using native node:crypto RS256 service-account JWT exchange
-// (or bearer token) and pure Node 24 fetch.
-// Reads Cloud Audit Logs (entries:list), IAM policy bindings, GCS bucket public access,
-// and Compute Engine firewall rules.
+// Read-only GCP access using native node:crypto RS256 service-account JWT exchange (or a bearer
+// token) and pure Node 24 fetch, and the Cloud Audit Logs reader (entries:list). The slower listing
+// of what runs in a project is in gcp-inventory.ts.
 import { sign } from 'node:crypto';
 import { open } from 'node:fs/promises';
 import type { EventAction, EventInput } from '@panoptes/core';
 import { z } from 'zod';
-import type {
-  CloudPostureCheckSnapshot,
-  CloudResourceSnapshot,
-  ProviderCollectionResult,
-  ProviderHealthResult,
-} from './cloud-types.js';
+import type { ProviderCollectionResult, ProviderHealthResult } from './cloud-types.js';
 import { collectionWindow, createProviderHttpClient, ReadError } from './read.js';
 import { digest, type RemoteFeed } from './settings.js';
 
@@ -19,8 +13,6 @@ const GCP_OAUTH_AUDIENCE = 'https://oauth2.googleapis.com/token';
 export const GCP_OAUTH_TOKEN_URI = GCP_OAUTH_AUDIENCE;
 const GCP_LOGGING_ORIGIN = 'https://logging.googleapis.com';
 const GCP_CRM_ORIGIN = 'https://cloudresourcemanager.googleapis.com';
-const GCP_STORAGE_ORIGIN = 'https://storage.googleapis.com';
-const GCP_COMPUTE_ORIGIN = 'https://compute.googleapis.com';
 
 export interface GoogleServiceAccount {
   readonly client_email: string;
@@ -142,6 +134,19 @@ export async function exchangeGoogleAccessToken(input: {
   return token.access_token;
 }
 
+// The mask keeps request and response payloads, which can hold configuration, out of the worker.
+// Nobody has confirmed against the live API that a mask may reach inside protoPayload, so a refusal
+// is answered by reading without one, in pages small enough to carry the payloads.
+const AUDIT_FIELDS =
+  'nextPageToken,entries(insertId,timestamp,protoPayload(methodName,resourceName,' +
+  'authenticationInfo/principalEmail,status/code))';
+const AUDIT_PAGE = 1_000;
+const UNMASKED_AUDIT_PAGE = 100;
+// Reading stops after the page that reaches this. One insert carries every event of a poll, and
+// PostgreSQL takes 65,535 parameters.
+const MAX_AUDIT_ENTRIES = 2_000;
+const MAX_AUDIT_PAGES = 15;
+
 const gcpAuditResponse = z.object({
   entries: z
     .array(
@@ -158,60 +163,11 @@ const gcpAuditResponse = z.object({
           .optional(),
       })
     )
-    .max(100)
+    .max(AUDIT_PAGE)
     .optional(),
   nextPageToken: z.string().max(2048).optional(),
 });
-
-const gcpIamPolicyResponse = z.object({
-  bindings: z
-    .array(
-      z.object({
-        role: z.string(),
-        members: z.array(z.string()).optional(),
-      })
-    )
-    .optional(),
-});
-
-const gcpBucketsResponse = z.object({
-  items: z
-    .array(
-      z.object({
-        id: z.string().optional(),
-        name: z.string().min(1).max(200),
-        location: z.string().optional(),
-        iamConfiguration: z
-          .object({
-            publicAccessPrevention: z.string().optional(),
-            uniformBucketLevelAccess: z.object({ enabled: z.boolean().optional() }).optional(),
-          })
-          .optional(),
-      })
-    )
-    .max(50)
-    .optional(),
-});
-
-const gcpFirewallsResponse = z.object({
-  items: z
-    .array(
-      z.object({
-        id: z.string().optional(),
-        name: z.string().min(1).max(200),
-        direction: z.string().optional(),
-        disabled: z.boolean().optional(),
-        sourceRanges: z.array(z.string()).optional(),
-        allowed: z
-          .array(
-            z.object({ IPProtocol: z.string().optional(), ports: z.array(z.string()).optional() })
-          )
-          .optional(),
-      })
-    )
-    .max(50)
-    .optional(),
-});
+type AuditEntry = NonNullable<z.output<typeof gcpAuditResponse>['entries']>[number];
 
 function classifyGcpAction(methodName: string): EventAction {
   const lower = methodName.toLowerCase();
@@ -220,11 +176,24 @@ function classifyGcpAction(methodName: string): EventAction {
   return 'cloud_config_changed';
 }
 
-const GCP_SCOPES = [
+const GCP_AUDIT_SCOPES = [
   'https://www.googleapis.com/auth/logging.read',
   'https://www.googleapis.com/auth/cloud-platform.read-only',
 ] as const;
+// Compute, GKE and Cloud Run don't accept cloud-platform.read-only.
+export const GCP_INVENTORY_SCOPES = [
+  'https://www.googleapis.com/auth/cloud-platform.read-only',
+  'https://www.googleapis.com/auth/compute.readonly',
+  'https://www.googleapis.com/auth/container.read-only',
+  'https://www.googleapis.com/auth/run.readonly',
+] as const;
+// Cloud SQL has no read-only scope. The service account's role is what limits this token, and it
+// is only ever sent to the Cloud SQL API.
+export const GCP_SQL_SCOPES = ['https://www.googleapis.com/auth/sqlservice.admin'] as const;
 
+export const GCP_PROJECT_ID_RE = /^[a-z][a-z0-9-]{4,29}$/;
+
+/** Reads the project's audit log. What runs in the project is read by collectGcpInventory. */
 export async function collectGcp(
   feed: RemoteFeed,
   now: Date,
@@ -233,195 +202,103 @@ export async function collectGcp(
   fetcher: typeof fetch,
   signal?: AbortSignal
 ): Promise<ProviderCollectionResult> {
-  const project = feed.resource;
+  const project = feed.resource.trim();
+  if (!GCP_PROJECT_ID_RE.test(project)) {
+    throw new ReadError('invalid_setting');
+  }
   const range = collectionWindow(now, cursor, createdAt);
   if (range.empty) return { events: [], through: range.until };
 
   const token = await exchangeGoogleAccessToken({
     feed,
-    scopes: GCP_SCOPES,
+    scopes: GCP_AUDIT_SCOPES,
     now,
     fetcher,
     ...(signal ? { signal } : {}),
   });
-  const authHeader = { Authorization: 'Bearer ' + token };
   const client = createProviderHttpClient({
-    allowedOrigins: [GCP_LOGGING_ORIGIN, GCP_CRM_ORIGIN, GCP_STORAGE_ORIGIN, GCP_COMPUTE_ORIGIN],
+    allowedOrigins: [GCP_LOGGING_ORIGIN],
     now,
     fetcher,
+    timeoutMs: 25_000,
+    maxRequests: 2 * MAX_AUDIT_PAGES + 1,
     ...(signal ? { signal } : {}),
   });
 
-  const events: EventInput[] = [];
-  const resources: CloudResourceSnapshot[] = [];
-  const checks: CloudPostureCheckSnapshot[] = [];
-
-  // 1. Cloud Audit Logs (Admin Activity & Policy Denied)
-  let pageToken: string | undefined;
-  for (let page = 0; page < 2; page += 1) {
-    const body = JSON.stringify({
-      resourceNames: [`projects/${project}`],
-      filter: `logName:"cloudaudit.googleapis.com" AND timestamp>="${range.from.toISOString()}" AND timestamp<="${range.until.toISOString()}"`,
-      orderBy: 'timestamp asc',
-      pageSize: 50,
-      ...(pageToken ? { pageToken } : {}),
-    });
-    const res = await client.requestJson(
-      `${GCP_LOGGING_ORIGIN}/v2/entries:list`,
-      {
-        method: 'POST',
-        headers: { ...authHeader, 'content-type': 'application/json' },
-        body,
-      },
-      gcpAuditResponse
-    );
-    for (const entry of res.entries ?? []) {
-      const method = entry.protoPayload?.methodName ?? 'cloud.admin';
-      const principal = entry.protoPayload?.authenticationInfo?.principalEmail;
-      const resourceName = entry.protoPayload?.resourceName;
-      const failed = (entry.protoPayload?.status?.code ?? 0) !== 0;
-      events.push({
-        source: feed.source,
-        event_id: digest(`gcp:audit:${entry.insertId}`),
-        at: entry.timestamp,
-        action: classifyGcpAction(method),
-        outcome: failed ? 'failure' : 'success',
-        actor: principal
-          ? { kind: 'user', id: digest(feed.source + ':' + principal.toLowerCase()) }
-          : { kind: 'system' },
-        target: {
-          kind: 'cloud_resource',
-          ...(resourceName ? { id: digest(resourceName) } : {}),
+  let masked = true;
+  const readPage = async (from: Date, pageToken: string | undefined) => {
+    const request = () =>
+      client.requestJson(
+        `${GCP_LOGGING_ORIGIN}/v2/entries:list` +
+          (masked ? `?fields=${encodeURIComponent(AUDIT_FIELDS)}` : ''),
+        {
+          method: 'POST',
+          headers: { Authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+          body: JSON.stringify({
+            resourceNames: [`projects/${project}`],
+            filter: `logName:"cloudaudit.googleapis.com" AND timestamp>="${from.toISOString()}" AND timestamp<="${range.until.toISOString()}"`,
+            orderBy: 'timestamp asc',
+            pageSize: masked ? AUDIT_PAGE : UNMASKED_AUDIT_PAGE,
+            ...(pageToken ? { pageToken } : {}),
+          }),
         },
-        detail: {
-          method: method.slice(0, 100),
-          project: digest(project).slice(0, 16),
-        },
-      });
-    }
-    pageToken = res.nextPageToken;
-    if (!pageToken) break;
-  }
-
-  // 2. Project IAM Policy bindings
-  try {
-    const iam = await client.requestJson(
-      `${GCP_CRM_ORIGIN}/v1/projects/${project}:getIamPolicy`,
-      {
-        method: 'POST',
-        headers: { ...authHeader, 'content-type': 'application/json' },
-        body: '{}',
-      },
-      gcpIamPolicyResponse
-    );
-    const publicBindings = (iam.bindings ?? []).filter((b) =>
-      (b.members ?? []).some((m) => m === 'allUsers' || m === 'allAuthenticatedUsers')
-    );
-    const uid = `//cloudresourcemanager.googleapis.com/projects/${project}`;
-    resources.push({
-      resourceKind: 'iam_policy',
-      resourceUid: uid,
-      name: `${project}-iam-policy`,
-      region: 'global',
-      exposure: publicBindings.length > 0 ? 'public' : 'private',
-      crownJewel: true,
-      postureAttrs: {
-        binding_count: iam.bindings?.length ?? 0,
-        public_binding_count: publicBindings.length,
-      },
-    });
-    checks.push({
-      resourceUid: uid,
-      checkId: 'cspm.gcp.iam_no_public_bindings',
-      title: 'GCP project IAM policy has no allUsers/allAuthenticatedUsers bindings',
-      severity: 'critical',
-      status: publicBindings.length === 0 ? 'pass' : 'fail',
-      evidence: { public_binding_count: publicBindings.length },
-    });
-  } catch (error) {
-    if (error instanceof ReadError && error.kind === 'rate_limited') throw error;
-  }
-
-  // 3. GCS bucket public access prevention
-  try {
-    const buckets = await client.requestJson(
-      `${GCP_STORAGE_ORIGIN}/storage/v1/b?project=${encodeURIComponent(project)}&maxResults=25`,
-      { method: 'GET', headers: authHeader },
-      gcpBucketsResponse
-    );
-    for (const bucket of buckets.items ?? []) {
-      const enforced = bucket.iamConfiguration?.publicAccessPrevention === 'enforced';
-      const uniform = bucket.iamConfiguration?.uniformBucketLevelAccess?.enabled === true;
-      const uid = `gs://${bucket.name}`;
-      resources.push({
-        resourceKind: 'storage_bucket',
-        resourceUid: uid,
-        name: bucket.name,
-        region: bucket.location?.toLowerCase() ?? null,
-        exposure: enforced ? 'private' : 'unknown',
-        postureAttrs: { public_access_prevention: enforced, uniform_access: uniform },
-      });
-      checks.push({
-        resourceUid: uid,
-        checkId: 'cspm.gcp.gcs_public_access_prevention',
-        title: 'GCS bucket enforces public access prevention and uniform access',
-        severity: 'high',
-        status: enforced && uniform ? 'pass' : 'fail',
-        evidence: { enforced, uniform },
-      });
-    }
-  } catch (error) {
-    if (error instanceof ReadError && error.kind === 'rate_limited') throw error;
-  }
-
-  // 4. Compute Engine firewall rules exposing admin ports to 0.0.0.0/0
-  try {
-    const fws = await client.requestJson(
-      `${GCP_COMPUTE_ORIGIN}/compute/v1/projects/${project}/global/firewalls?maxResults=25`,
-      { method: 'GET', headers: authHeader },
-      gcpFirewallsResponse
-    );
-    for (const fw of fws.items ?? []) {
-      if (fw.disabled === true || fw.direction === 'EGRESS') continue;
-      const openWorld = (fw.sourceRanges ?? []).some(
-        (cidr) => cidr === '0.0.0.0/0' || cidr === '::/0'
+        gcpAuditResponse
       );
-      const sensitive = (fw.allowed ?? []).some((rule) =>
-        (rule.ports ?? []).some((p) => ['22', '3389', '5432', '3306', '6379'].includes(p))
-      );
-      const uid = `//compute.googleapis.com/projects/${project}/global/firewalls/${fw.name}`;
-      resources.push({
-        resourceKind: 'security_group',
-        resourceUid: uid,
-        name: fw.name,
-        region: 'global',
-        exposure: openWorld ? 'public' : 'private',
-        postureAttrs: { open_world: openWorld, sensitive_port_exposed: openWorld && sensitive },
-      });
-      checks.push({
-        resourceUid: uid,
-        checkId: 'cspm.gcp.compute_firewall_admin_ports',
-        title: 'GCP firewall restricts SSH/RDP/DB ports from 0.0.0.0/0',
-        severity: 'high',
-        status: openWorld && sensitive ? 'fail' : 'pass',
-        evidence: { open_world: openWorld, sensitive_port: sensitive },
-      });
+    try {
+      return await request();
+    } catch (error) {
+      if (!masked || !(error instanceof ReadError) || error.status !== 400) throw error;
+      masked = false;
+      return request();
     }
-  } catch (error) {
-    if (error instanceof ReadError && error.kind === 'rate_limited') throw error;
-  }
-
-  return {
-    events,
-    through: range.until,
-    cloudSnapshot: {
-      provider: 'gcp',
-      accountKey: project,
-      displayName: `GCP ${feed.label}`,
-      resources,
-      checks,
-    },
   };
+  const readWindow = async (from: Date) => {
+    const entries: AuditEntry[] = [];
+    const seen = new Set<string>();
+    let pageToken: string | undefined;
+    do {
+      const page = await readPage(from, pageToken);
+      entries.push(...(page.entries ?? []));
+      pageToken = page.nextPageToken;
+      if (pageToken !== undefined && seen.has(pageToken)) throw new ReadError('malformed');
+      if (pageToken !== undefined) seen.add(pageToken);
+    } while (pageToken && entries.length < MAX_AUDIT_ENTRIES && seen.size < MAX_AUDIT_PAGES);
+    if (!pageToken) return { entries, through: range.until };
+    // Entries come oldest first, so a window with more left ends at the last one read. A page can
+    // be empty and still point to more.
+    const last = entries.at(-1);
+    if (last === undefined) throw new ReadError('window_full');
+    return { entries, through: new Date(last.timestamp) };
+  };
+  let read = await readWindow(range.from);
+  if (cursor !== null && read.through <= cursor) read = await readWindow(cursor);
+  if (cursor !== null && read.through <= cursor) throw new ReadError('window_full');
+
+  const events: EventInput[] = read.entries.map((entry) => {
+    const method = entry.protoPayload?.methodName ?? 'cloud.admin';
+    const principal = entry.protoPayload?.authenticationInfo?.principalEmail;
+    const resourceName = entry.protoPayload?.resourceName;
+    const failed = (entry.protoPayload?.status?.code ?? 0) !== 0;
+    return {
+      source: feed.source,
+      event_id: digest(`gcp:audit:${entry.insertId}`),
+      at: entry.timestamp,
+      action: classifyGcpAction(method),
+      outcome: failed ? 'failure' : 'success',
+      actor: principal
+        ? { kind: 'user', id: digest(feed.source + ':' + principal.toLowerCase()) }
+        : { kind: 'system' },
+      target: {
+        kind: 'cloud_resource',
+        ...(resourceName ? { id: digest(resourceName) } : {}),
+      },
+      detail: {
+        method: method.slice(0, 100),
+        project: digest(project).slice(0, 16),
+      },
+    };
+  });
+  return { events, through: read.through };
 }
 
 export async function checkGcpHealth(
@@ -431,9 +308,13 @@ export async function checkGcpHealth(
   signal?: AbortSignal
 ): Promise<ProviderHealthResult> {
   try {
+    const project = feed.resource.trim();
+    if (!GCP_PROJECT_ID_RE.test(project)) {
+      return { ok: false, provider: 'gcp', error: 'invalid_setting' };
+    }
     const token = await exchangeGoogleAccessToken({
       feed,
-      scopes: GCP_SCOPES,
+      scopes: GCP_AUDIT_SCOPES,
       now,
       fetcher,
       ...(signal ? { signal } : {}),
@@ -446,7 +327,7 @@ export async function checkGcpHealth(
       maxRequests: 1,
     });
     await client.requestJson(
-      `${GCP_CRM_ORIGIN}/v1/projects/${feed.resource}`,
+      `${GCP_CRM_ORIGIN}/v1/projects/${encodeURIComponent(project)}`,
       { method: 'GET', headers: { Authorization: 'Bearer ' + token } },
       z.object({ projectId: z.string() })
     );

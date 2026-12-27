@@ -59,6 +59,56 @@ function load(table) {
     where t.kind='${table}';`;
 }
 
+/** Ends whatever was in flight when the archive was made, once its rows are loaded. */
+export const settle = `
+  update public.investigator_runs
+    set outcome='failed',failure='interrupted',failure_category='interrupted',finished_at=now()
+    where outcome='running';
+  update public.analysis_items set state='queued',claimed_by=null,claimed_at=null,
+    heartbeat_at=null,lease_expires_at=null where state='claimed';
+  update public.jobs set state='queued',claimed_by=null,claimed_at=null,heartbeat_at=null,
+    run_after=now() where state='claimed';
+  update public.scan_jobs set state='queued',claimed_by=null,claimed_at=null,heartbeat_at=null,
+    run_after=now() where state='claimed';
+  update public.deep_audit_runs set state='failed',finished_at=coalesce(finished_at,now())
+    where state='running';
+  update public.deep_audit_units set status='failed' where status='reviewing';
+  -- An archive from a release before the fleet inventory has none of its tables.
+  do $$ begin
+    if to_regclass('public.rescan_requests') is not null then
+      update public.rescan_requests set status='failed',completed_at=coalesce(completed_at,now()),
+        reason='Interrupted: the installation was restored from a backup.' where status='running';
+      update public.provider_feeds set inventory_lease_id=null,inventory_next_at=null,
+        inventory_retry_at=null;
+    end if;
+  end $$;
+  update public.provider_feeds set lease_id=null,configured=false;
+  update public.activity_sources set configured=false;
+  update public.inbox_topics set discord=false;
+  update public.inbox_runtime set channel='off',checked_at=null,paused_until=null;
+  -- A relay in flight could have delivered before the snapshot. Preserve the
+  -- uncertainty and never retry either class of old notices on this host.
+  update public.inbox_attempts set result='unknown' where result='posting';
+  update public.inbox_notices set delivery=case when delivery='posting' then 'unknown' else 'skipped' end,
+    retry_at=null where delivery in ('queued','posting');
+  update public.alert_sinks set enabled=false;
+  do $$ begin
+    if to_regclass('public.ticketing_sync_policies') is not null then
+      update public.ticketing_sync_policies set enabled=false,mode='preview',
+        approved_config_hash=null,approved_by=null,approved_at=null,
+        lease_id=null,lease_expires_at=null,next_run_at=null,
+        -- These accounts were the sync's until now, not until the snapshot.
+        jira_accounts=coalesce((select jsonb_object_agg(id,now())
+          from jsonb_object_keys(jira_accounts) id),'{}');
+      -- The ticket may have been created after the snapshot. Never create it again unasked.
+      update public.ticketing_sync_links set state='create_unknown' where state='creating';
+      -- The next live run then reads each ticket's history for moves made after the snapshot.
+      update public.ticketing_sync_links set last_synced_at=null;
+    end if;
+  end $$;
+  update public.alert_sink_deliveries set status='skipped' where status='queued';
+`;
+
 function finish(version) {
   const activeTables = version.tables ?? tables;
   const activeSequences = version.sequences ?? sequences;
@@ -79,29 +129,7 @@ function finish(version) {
     ) select setval('public.${t}_id_seq',coalesce(value,1),value is not null) from high;`
       )
       .join('\n')}
-    update public.investigator_runs
-      set outcome='failed',failure='interrupted',failure_category='interrupted',finished_at=now()
-      where outcome='running';
-    update public.analysis_items set state='queued',claimed_by=null,claimed_at=null,
-      heartbeat_at=null,lease_expires_at=null where state='claimed';
-    update public.jobs set state='queued',claimed_by=null,claimed_at=null,heartbeat_at=null,
-      run_after=now() where state='claimed';
-    update public.scan_jobs set state='queued',claimed_by=null,claimed_at=null,heartbeat_at=null,
-      run_after=now() where state='claimed';
-    update public.deep_audit_runs set state='failed',finished_at=coalesce(finished_at,now())
-      where state='running';
-    update public.deep_audit_units set status='failed' where status='reviewing';
-    update public.provider_feeds set lease_id=null,configured=false;
-    update public.activity_sources set configured=false;
-    update public.inbox_topics set discord=false;
-    update public.inbox_runtime set channel='off',checked_at=null,paused_until=null;
-    -- A relay in flight could have delivered before the snapshot. Preserve the
-    -- uncertainty and never retry either class of old notices on this host.
-    update public.inbox_attempts set result='unknown' where result='posting';
-    update public.inbox_notices set delivery=case when delivery='posting' then 'unknown' else 'skipped' end,
-      retry_at=null where delivery in ('queued','posting');
-    update public.alert_sinks set enabled=false;
-    update public.alert_sink_deliveries set status='skipped' where status='queued';
+    ${settle}
     do $$ begin
       if exists(select * from public.sessions) or exists(select * from public.signin_links)
         or exists(select * from public.webauthn_challenges)

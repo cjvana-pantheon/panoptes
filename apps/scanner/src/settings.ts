@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { AddressSource, ExploitSource, MonitorConfig } from '@panoptes/core';
 import { EMPTY_MONITOR_CONFIG } from '@panoptes/core';
-import type { Environment as ModelEnvironment } from '@panoptes/models';
+import { LITELLM_SETTINGS, type Environment as ModelEnvironment } from '@panoptes/models';
 import { type CatalogTie, catalogTie } from './monitor/catalog.js';
 import {
   type MonitorSettings,
@@ -389,6 +389,10 @@ export function readSettings(env: Env): Settings {
       PANOPTES_LLAMACPP_MODEL: env.PANOPTES_LLAMACPP_MODEL,
       PANOPTES_LLAMACPP_ALLOW_PRIVATE_NETWORK: env.PANOPTES_LLAMACPP_ALLOW_PRIVATE_NETWORK,
       PANOPTES_LLAMACPP_ALLOW_REMOTE_HTTPS: env.PANOPTES_LLAMACPP_ALLOW_REMOTE_HTTPS,
+      PANOPTES_LITELLM_KEY_FILE: env.PANOPTES_LITELLM_KEY_FILE,
+      ...Object.fromEntries(LITELLM_SETTINGS.map((name) => [name, env[name]])),
+      ACTIONS_ID_TOKEN_REQUEST_URL: env.ACTIONS_ID_TOKEN_REQUEST_URL,
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: env.ACTIONS_ID_TOKEN_REQUEST_TOKEN,
       PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE: env.PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE,
     },
     healthFile: env.PANOPTES_SCANNER_HEALTHCHECK === '1' ? HEALTH_FILE : undefined,

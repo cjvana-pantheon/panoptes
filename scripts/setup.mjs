@@ -12,6 +12,7 @@ import {
 
 const destination = new URL('../.env', import.meta.url);
 const blankSettings = [
+  'PANOPTES_SINK_WEBHOOK_HOSTS',
   'PANOPTES_DISCORD_WEBHOOK_URL',
   'PANOPTES_PROVIDER_GITHUB_REPOS',
   'PANOPTES_PROVIDER_GITHUB_TOKEN',
@@ -114,7 +115,7 @@ function settings() {
     'PANOPTES_POSTHOG_FINGERPRINT=',
     'PANOPTES_USAGE_SECRET=' + randomBytes(32).toString('hex'),
     '',
-    '# Optional worker-only feeds. See docs/providers.md and docs/inbox.md.',
+    '# Optional worker settings. See docs/providers.md and docs/inbox.md.',
     ...blankSettings.map((key) => key + '='),
     '',
     '# Optional model provider. Paths to server-side files for a mounted OpenRouter key',
@@ -122,6 +123,12 @@ function settings() {
     '# Never put the OpenRouter key or master key bytes here. See docs/models.md.',
     'PANOPTES_OPENROUTER_KEY_FILE=',
     'PANOPTES_MODEL_KEY_ENCRYPTION_KEY_FILE=',
+    '',
+    '# Optional LiteLLM AI gateway. The key file is a host path, used only with compose.litellm.yaml.',
+    '# See docs/configuration.md for the other PANOPTES_LITELLM_ settings.',
+    'PANOPTES_LITELLM_BASE_URL=',
+    'PANOPTES_LITELLM_ALLOWED_HOSTS=',
+    'PANOPTES_LITELLM_KEY_FILE=',
     '',
     '# Optional repository scanner (compose.scanner.yaml). See docs/scanning.md.',
     ...scannerSettings.map((key) => key + '='),

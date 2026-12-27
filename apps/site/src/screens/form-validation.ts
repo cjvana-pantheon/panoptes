@@ -228,6 +228,8 @@ export function validateAlertSinkForm(input: {
   kind: AlertSinkKind;
   name: string;
   editing: boolean;
+  enabled: boolean;
+  credentialStored: boolean;
   secret: string;
   targetValue: string;
   jiraProjectKey: string;
@@ -259,6 +261,9 @@ export function validateAlertSinkForm(input: {
 
   if (!input.editing && !secret) {
     return 'Enter the required credential or signing secret so Panoptes can seal it with AES-256-GCM.';
+  }
+  if (!secret && input.enabled && !input.credentialStored) {
+    return 'No credential is stored for this sink. Enter it, or clear Enable delivery for this sink.';
   }
   if (secret) {
     if (input.kind === 'slack' && !SLACK_WEBHOOK_SHAPE.test(secret)) {

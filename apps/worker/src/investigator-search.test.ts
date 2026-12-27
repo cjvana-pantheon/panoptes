@@ -560,7 +560,7 @@ describe('worker server investigator and plain-language search over OpenRouter s
         ran: true,
         id: queued.id,
         mode: 'fallback',
-        fallbackReason: 'switched_off',
+        fallbackReason: 'zdr_not_enforced',
       });
       expect(double.calls).toHaveLength(0);
       const done = searchGet.output.parse(
@@ -568,6 +568,6 @@ describe('worker server investigator and plain-language search over OpenRouter s
       );
       expect(done.state).toBe('done');
       expect(done.mode).toBe('fallback');
-      expect(done.fallback_reason).toBe('switched_off');
+      expect(done.fallback_reason).toBe('zdr_not_enforced');
     }));
 });

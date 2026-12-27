@@ -13,6 +13,8 @@ Panoptes includes a 100% deterministic, zero-LLM **Remediation Recipe and Patch 
 - **Zero shell-injection interpolation:** Package names and fixed versions from untrusted SARIF or JSON reports are checked against strict ecosystem allowlists before entering any command snippet. Any value containing shell metacharacters, flag prefixes (`-`), or path traversal (`..`) is rejected, resulting in zero emitted shell commands and an explicit manual-review step.
 - **Pure ASCII and secret redaction:** All emitted text, JSON fields, and Markdown blocks are scrubbed to printable ASCII and pass through linear-time credential redaction so embedded tokens or private keys are never echoed.
 
+For a license finding, check the package and distribution context under **Licenses** before choosing a replacement. The offline preview cannot read a stored policy or apply an exception. Check the updated SBOM against the applicable [license policy](scanning.md) before closing the finding.
+
 ## CLI usage
 
 Run `panoptes fix-preview` offline against any SARIF 2.1.0 or findings JSON file:

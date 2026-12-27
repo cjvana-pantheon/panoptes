@@ -990,6 +990,7 @@ describe('multi-provider local investigator runner', () => {
       'gemini',
       'ollama',
       'llamacpp',
+      'litellm',
       'codex',
     ]);
     expect(parseInvestigatorArgs(['--once'], {})).toEqual({ mode: '--once', provider: 'codex' });
@@ -1045,6 +1046,32 @@ describe('multi-provider local investigator runner', () => {
     expect(resolveInvestigatorModel('llamacpp', 'qwen2.5-coder-7b')).toBe(
       'llamacpp/qwen2.5-coder-7b'
     );
+    expect(resolveInvestigatorModel('litellm', 'review-standard')).toBe('litellm/review-standard');
+    expect(resolveInvestigatorModel('litellm', 'vertex_ai/gemini-4-neon')).toBe(
+      'vertex_ai/gemini-4-neon'
+    );
+    expect(
+      parseInvestigatorArgs(
+        [
+          '--check',
+          '--provider',
+          'litellm',
+          '--litellm-url',
+          'https://gateway.example.com/proxy/v1',
+          '--model',
+          'vertex_ai/gemini-4-neon',
+          '--api-key-helper',
+          '/usr/local/bin/token-helper',
+        ],
+        { PANOPTES_LITELLM_ALLOWED_HOSTS: 'gateway.example.com' }
+      )
+    ).toEqual({
+      mode: '--check',
+      provider: 'litellm',
+      model: 'vertex_ai/gemini-4-neon',
+      litellmUrl: 'https://gateway.example.com/proxy',
+      apiKeyHelper: '/usr/local/bin/token-helper',
+    });
 
     for (const [argv, env] of [
       [['--once', '--provider', 'unknown-llm'], {}],
@@ -1056,6 +1083,9 @@ describe('multi-provider local investigator runner', () => {
       [['--once', '--provider', 'ollama', '--ollama-url', 'http://169.254.169.254'], {}],
       [['--once', '--provider', 'ollama', '--llamacpp-url', 'http://127.0.0.1:8080'], {}],
       [['--once', '--provider', 'llamacpp', '--llamacpp-url', 'http://169.254.169.254'], {}],
+      [['--once', '--provider', 'openai', '--litellm-url', 'http://127.0.0.1:4000'], {}],
+      [['--once', '--provider', 'litellm', '--litellm-url', 'http://169.254.169.254'], {}],
+      [['--once', '--provider', 'litellm', '--api-key-helper', 'relative/helper'], {}],
       [['--once', '--provider'], {}],
       [['--provider', 'ollama'], {}],
       [['--once', '--watch'], {}],

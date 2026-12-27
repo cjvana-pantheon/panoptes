@@ -43,6 +43,7 @@ import { type Module, callerCheck, joinPath } from './caller.js';
 import { FILE_CHECK_IDS, checkFiles } from './files.js';
 import { MCP_CHECK_IDS, type McpToolInventory, checkMcpAndCli } from './mcp.js';
 import { WORKFLOW_CHECK_IDS, checkWorkflows } from './workflows.js';
+import type { LicenceJudge } from '../../supply/licence.js';
 
 /** The checks' allow lists. */
 export interface CheckSettings {
@@ -438,9 +439,10 @@ export const CHECKS: Readonly<Record<CheckId, CheckDefinition>> = Object.freeze(
   'licence-copyleft': {
     severity: 'medium',
     description:
-      'A package the app ships is under a copyleft licence (GPL, AGPL, LGPL, MPL, SSPL and the ' +
-      'like, with no permissive alternative), whose terms can reach the code that uses or ' +
-      'distributes it. Read from package-lock.json, with no registry call.',
+      'A package the app ships is under a copyleft or use-restricted licence (GPL, AGPL, LGPL, ' +
+      'MPL, SSPL, BUSL and the like, with no permissive alternative) that the license policy ' +
+      'does not allow. Its terms can reach the code that uses or distributes it. Read from ' +
+      'package-lock.json, with no registry call.',
     remediation:
       'Check the licence against how the app is used and distributed, replace the package, or ' +
       'record the decision with a reason.',
@@ -448,8 +450,9 @@ export const CHECKS: Readonly<Record<CheckId, CheckDefinition>> = Object.freeze(
   'licence-unknown': {
     severity: 'low',
     description:
-      'A package the app ships records no licence the platform can read (none, UNLICENSED or ' +
-      '"SEE LICENSE IN"), so whether it may be used is not known. Read from package-lock.json.',
+      'A package the app ships records no licence the platform can read (none, UNLICENSED, ' +
+      '"SEE LICENSE IN" or a name it does not recognise), so whether it may be used is not ' +
+      'known. Read from package-lock.json.',
     remediation: "Read the package's licence, and replace it or record the decision with a reason.",
   },
 });
@@ -463,6 +466,8 @@ export interface CheckFinding {
   /** The line-independent anchor: the object, or the file and the variable name. */
   anchor: string;
   evidence: Record<string, string | number | boolean>;
+  /** Where the severity depends on the hit; the check's own otherwise. */
+  severity?: CheckDefinition['severity'];
   /**
    * Every line the finding applies to, when it is one finding for several (a workflow check);
    * `line` is the first. A mark suppresses such a finding only when every line is marked.
@@ -475,6 +480,8 @@ export interface CheckInput {
   paths: readonly string[];
   read: (path: string) => Promise<string | undefined>;
   settings?: CheckSettings;
+  /** The repository's license policy; the built-in one when none is given. */
+  licences?: LicenceJudge;
   /**
    * When given, the grant checks add to it each object (`table:schema.name`) granted to anon or
    * authenticated that they could not judge: no migration creates it as a table.

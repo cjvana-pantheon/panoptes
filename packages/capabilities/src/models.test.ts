@@ -1714,7 +1714,7 @@ describe('model operations', () => {
       const zdrBlocked = scripted([result()]);
       expect(await run(db, zdrBlocked.provider)).toEqual({
         ok: false,
-        refusal: { kind: 'disabled', reason: 'switched_off' },
+        refusal: { kind: 'disabled', reason: 'zdr_not_enforced' },
         charge: { sent: false },
       });
       expect(zdrBlocked.state.sent).toBe(0);

@@ -358,7 +358,7 @@ export function ControlsScreen() {
           Loading controls...
         </p>
       ) : (
-        <>
+        <div className="min-w-0 space-y-5">
           <div className="flex flex-wrap items-end gap-3 print:hidden">
             <div className="min-w-44 flex-1">
               <Field label="Framework" htmlFor="control-framework">
@@ -538,7 +538,7 @@ export function ControlsScreen() {
           {action ? (
             <ControlDialog action={action} data={data} close={close} complete={complete} />
           ) : null}
-        </>
+        </div>
       )}
       <FrameworkCoveragePanel
         serviceId={serviceId || null}

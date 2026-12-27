@@ -1,6 +1,8 @@
 // The read-only provider cycle. Poll five scopes per tick so a large set cannot
-// monopolize the worker. A claim expires if the process dies. No connection to
-// Postgres is held while a provider answers.
+// monopolize the worker, plus a separate share for GCP projects, which can number in the
+// hundreds. What runs in a GCP project is listed less often than its audit log is read, on its
+// own claim, so neither waits for or fails with the other. A claim expires if the process dies.
+// No connection to Postgres is held while a provider answers.
 import { randomUUID } from 'node:crypto';
 import {
   HOSTED_DRIFT,
@@ -14,10 +16,12 @@ import {
   PanoptesError,
   providerFeedRow,
   type DependabotAlert,
+  type ProviderError,
   type ProviderFeedRow,
 } from '@panoptes/core';
 import type { Sql, TransactionSql } from '@panoptes/db';
 import { z } from 'zod';
+import { persistCloudSnapshot } from './cloud-snapshot.js';
 import { activity } from './providers/activity.js';
 import { collectAuth0 } from './providers/auth0.js';
 import { collectAws } from './providers/aws.js';
@@ -25,6 +29,7 @@ import { collectAzure } from './providers/azure.js';
 import type { CloudAccountSnapshot } from './providers/cloud-types.js';
 import { collectDatadog } from './providers/datadog.js';
 import { github, netlify, netlifyPublication, type Snapshot } from './providers/deployment.js';
+import { collectGcpInventory } from './providers/gcp-inventory.js';
 import { collectGcp } from './providers/gcp.js';
 import { collectGitLab } from './providers/gitlab.js';
 import { collectGoogleWorkspace } from './providers/google-workspace.js';
@@ -37,12 +42,21 @@ import {
   type Feed,
   type EnabledFeed,
   type Environment,
+  type RemoteFeed,
 } from './providers/settings.js';
 import { collectVercel } from './providers/vercel.js';
 
 const MINUTE = 60_000;
 const POLL = 5 * MINUTE;
 const MAX_TARGETS_PER_TICK = 5;
+const MAX_GCP_TARGETS_PER_TICK = 50;
+const GCP_POLLS_AT_ONCE = 25;
+const MAX_INVENTORIES_PER_TICK = 10;
+// Longer than collectGcpInventory can take, so a second worker never lists the same project.
+const INVENTORY_LEASE = 3 * MINUTE;
+const INVENTORY_RETRY = 15 * MINUTE;
+/** How soon after one listing of a project began a rescan request may start the next. */
+const RESCAN_SPACING = 5 * MINUTE;
 /** Delay before a post-deploy drift.hosted check runs so CDN headers/CSP propagate. */
 export const DEPLOYMENT_DRIFT_DELAY_MS = 60_000;
 const after = (now: Date, ms: number) => new Date(now.getTime() + ms);
@@ -119,61 +133,6 @@ async function resolveDeployedRepoName(
   return feed.label.slice(0, 200);
 }
 
-async function persistCloudSnapshot(
-  tx: TransactionSql,
-  snapshot: CloudAccountSnapshot,
-  now: Date
-): Promise<void> {
-  if (snapshot.resources.length === 0 && snapshot.checks.length === 0) return;
-  const [account] = await tx<{ id: string }[]>`
-    insert into cloud_accounts
-      (provider, account_key, display_name, environment, enabled, last_scanned_at, last_status, updated_at)
-    values
-      (${snapshot.provider}, ${snapshot.accountKey}, ${snapshot.displayName.slice(0, 160)},
-       'production', true, ${now}, 'ok', ${now})
-    on conflict (provider, account_key) do update set
-      display_name = excluded.display_name,
-      last_scanned_at = excluded.last_scanned_at,
-      last_status = excluded.last_status,
-      updated_at = excluded.updated_at
-    returning id`;
-  const accountId = account?.id;
-  if (!accountId) return;
-
-  const resourceIds = new Map<string, string>();
-  for (const res of snapshot.resources) {
-    const [saved] = await tx<{ id: string }[]>`
-      insert into cloud_resources
-        (cloud_account_id, provider, resource_kind, resource_uid, name, region,
-         exposure, crown_jewel, tags, posture_attrs, last_seen_at)
-      values
-        (${accountId}, ${snapshot.provider}, ${res.resourceKind}, ${res.resourceUid.slice(0, 400)},
-         ${res.name.slice(0, 300)}, ${res.region ? res.region.slice(0, 80) : null},
-         ${res.exposure}, ${res.crownJewel ?? false}, ${tx.json(res.tags ?? {})},
-         ${tx.json(res.postureAttrs)}, ${now})
-      on conflict (cloud_account_id, resource_kind, resource_uid) do update set
-        name = excluded.name,
-        region = excluded.region,
-        exposure = excluded.exposure,
-        crown_jewel = excluded.crown_jewel,
-        tags = excluded.tags,
-        posture_attrs = excluded.posture_attrs,
-        last_seen_at = excluded.last_seen_at
-      returning id`;
-    if (saved?.id) resourceIds.set(res.resourceUid, saved.id);
-  }
-
-  for (const check of snapshot.checks) {
-    const resourceId = check.resourceUid ? (resourceIds.get(check.resourceUid) ?? null) : null;
-    await tx`
-      insert into posture_checks
-        (cloud_account_id, cloud_resource_id, engine, check_id, title, severity, status, evidence, checked_at)
-      values
-        (${accountId}, ${resourceId}, 'cspm', ${check.checkId}, ${check.title.slice(0, 300)},
-         ${check.severity}, ${check.status}, ${tx.json(check.evidence)}, ${now})`;
-  }
-}
-
 async function take(db: Sql, now: Date, feeds: Feed[]): Promise<ProviderFeedRow[]> {
   return db.begin(async (tx) => {
     await tx`select pg_advisory_xact_lock(hashtextextended('provider_feeds.poll',0))`;
@@ -200,16 +159,114 @@ async function take(db: Sql, now: Date, feeds: Feed[]): Promise<ProviderFeedRow[
       where not provider_feeds.current_scope or provider_feeds.label<>excluded.label
         or provider_feeds.configured<>excluded.configured
         or (not excluded.configured and provider_feeds.last_error is distinct from excluded.last_error)`;
-    const claimed = await tx`
+    const claim = (gcp: boolean, limit: number) => tx`
       with due as (
         select source from provider_feeds
-        where configured and next_attempt_at<=${now}
-        order by next_attempt_at,source limit ${MAX_TARGETS_PER_TICK} for update skip locked
+        where configured and next_attempt_at<=${now} and (provider = 'gcp') = ${gcp}
+        order by next_attempt_at,source limit ${limit} for update skip locked
       )
       update provider_feeds p set lease_id=${randomUUID()}, last_attempt_at=${now},
         next_attempt_at=${after(now, MINUTE)}
       from due where p.source=due.source returning p.*`;
+    const claimed = [
+      ...(await claim(false, MAX_TARGETS_PER_TICK)),
+      ...(await claim(true, MAX_GCP_TARGETS_PER_TICK)),
+    ];
     return claimed.map((row) => providerFeedRow.parse(row));
+  });
+}
+
+export interface InventoryClaim {
+  readonly source: string;
+  readonly inventory_lease_id: string;
+}
+
+async function takeInventories(db: Sql, now: Date): Promise<InventoryClaim[]> {
+  return db<InventoryClaim[]>`
+    with due as (
+      select source from provider_feeds
+      where configured and provider = 'gcp'
+        and (inventory_next_at is null or inventory_next_at <= ${now})
+        and (inventory_retry_at is null or inventory_retry_at <= ${now})
+      order by inventory_next_at nulls first, source
+      limit ${MAX_INVENTORIES_PER_TICK} for update skip locked
+    )
+    update provider_feeds p set inventory_lease_id = gen_random_uuid(),
+      inventory_next_at = ${after(now, INVENTORY_LEASE)}
+    from due where p.source = due.source returning p.source, p.inventory_lease_id`;
+}
+
+/**
+ * Claims projects ahead of their turn, in the order given. It leaves out one that is being listed,
+ * was listed a moment ago, or whose provider asked to wait.
+ */
+export async function takeInventoriesNow(
+  tx: TransactionSql,
+  now: Date,
+  sources: readonly string[]
+): Promise<InventoryClaim[]> {
+  return tx<InventoryClaim[]>`
+    with due as (
+      select source from provider_feeds
+      where configured and provider = 'gcp' and source = any(${[...sources]}::text[])
+        and (inventory_lease_id is null or inventory_next_at <= ${now})
+        and (inventory_retry_at is null or inventory_retry_at <= ${now})
+        and (inventory_listed_at is null or inventory_listed_at <= ${after(now, -RESCAN_SPACING)})
+      order by array_position(${[...sources]}::text[], source)
+      limit ${MAX_INVENTORIES_PER_TICK} for update skip locked
+    )
+    update provider_feeds p set inventory_lease_id = gen_random_uuid(),
+      inventory_next_at = ${after(now, INVENTORY_LEASE)}
+    from due where p.source = due.source returning p.source, p.inventory_lease_id`;
+}
+
+const RETRIED_SOON = new Set<ProviderError | null>([
+  'rate_limited',
+  'unreachable',
+  'http_error',
+  'window_full',
+]);
+
+export async function inventory(
+  db: Sql,
+  now: Date,
+  feed: RemoteFeed,
+  claim: InventoryClaim,
+  fetcher: typeof fetch,
+  signal?: AbortSignal
+): Promise<void> {
+  const snapshot = await collectGcpInventory(feed, now, fetcher, signal);
+  if (signal?.aborted) return;
+  const cadence = Number(feed.options?.inventoryMinutes) * MINUTE;
+  const retry = Object.values(snapshot.sections ?? {}).some(({ error }) => RETRIED_SOON.has(error));
+  const wait = Math.max(
+    retry ? Math.min(cadence, INVENTORY_RETRY) : cadence,
+    snapshot.retryAfterMs ?? 0
+  );
+  await db.begin(async (tx) => {
+    const held = await tx`
+      select 1 from provider_feeds
+      where source = ${feed.source} and configured
+        and inventory_lease_id = ${claim.inventory_lease_id} for update`;
+    if (held.length === 0) return;
+    const saved = await persistCloudSnapshot(tx, snapshot, now);
+    await tx`update provider_feeds
+      set inventory_lease_id = null, inventory_next_at = ${after(now, wait)},
+        inventory_listed_at = ${now},
+        inventory_retry_at = ${snapshot.retryAfterMs ? after(now, snapshot.retryAfterMs) : null}
+      where source = ${feed.source}`;
+    if (saved?.changed) {
+      const sections = Object.fromEntries(
+        Object.entries(snapshot.sections ?? {}).map(([name, { status, error, items }]) => [
+          name,
+          { status, error, items },
+        ])
+      );
+      await tx`insert into audit_log (at,actor_kind,capability,outcome,target_kind,target_id,args)
+        values (${now},'system','providers.inventory',${saved.status === 'ok' ? 'ok' : 'error'},
+          'cloud_account',${`${snapshot.provider}:${snapshot.accountKey}`},
+          ${tx.json({ status: saved.status, sections })})`;
+    }
   });
 }
 
@@ -571,14 +628,36 @@ export async function collectProviders(
   try {
     const feeds = configuredFeeds(env);
     const claims = await take(db, now, feeds);
+    const inventories = await takeInventories(db, now);
     if (signal?.aborted) return;
-    const outcomes = await Promise.allSettled(
-      claims.map(async (row) => {
-        const feed = feeds.find((f) => f.source === row.source);
-        if (!feed?.configured) throw new Error('no configured feed');
-        await poll(db, now, feed, row, fetcher, directory, signal);
-      })
-    );
+    const bySource = new Map(feeds.map((f) => [f.source, f]));
+    const pollFeed = async (row: ProviderFeedRow) => {
+      const feed = bySource.get(row.source);
+      if (!feed?.configured) throw new Error('no configured feed');
+      await poll(db, now, feed, row, fetcher, directory, signal);
+    };
+    const projects = claims.filter((row) => row.provider === 'gcp').values();
+    const outcomes = (
+      await Promise.all([
+        Promise.allSettled(claims.filter((row) => row.provider !== 'gcp').map(pollFeed)),
+        Promise.all(
+          Array.from({ length: GCP_POLLS_AT_ONCE }, async () => {
+            const settled: PromiseSettledResult<void>[] = [];
+            for (const row of projects) {
+              settled.push(...(await Promise.allSettled([pollFeed(row)])));
+            }
+            return settled;
+          })
+        ).then((lanes) => lanes.flat()),
+        Promise.allSettled(
+          inventories.map(async (claim) => {
+            const feed = bySource.get(claim.source);
+            if (!feed?.configured || !('credential' in feed)) throw new Error('no configured feed');
+            await inventory(db, now, feed, claim, fetcher, signal);
+          })
+        ),
+      ])
+    ).flat();
     if (signal?.aborted) return;
     if (outcomes.some((result) => result.status === 'rejected')) throw new Error('checkpoint');
   } catch {

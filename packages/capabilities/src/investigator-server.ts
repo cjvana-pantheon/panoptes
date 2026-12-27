@@ -555,14 +555,14 @@ export async function runServerInvestigationCycle(
   const now = options.now ?? (() => new Date());
   if (signal?.aborted) return { ran: false, reason: 'idle' };
 
-  const keyPresent = await provider.keyPresent();
   const availability = await readModelAvailability(
     db,
     'investigation',
     now(),
     INVESTIGATION_MAX_OUTPUT_TOKENS,
-    keyPresent,
-    INVESTIGATION_MIN_REQUEST_BYTES
+    () => provider.keyPresent(),
+    INVESTIGATION_MIN_REQUEST_BYTES,
+    provider
   );
   if (!availability.ready) return { ran: false, reason: availability.reason ?? 'switched_off' };
 

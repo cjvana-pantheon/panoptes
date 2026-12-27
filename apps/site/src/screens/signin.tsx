@@ -718,10 +718,10 @@ export function SigninScreen({
               <div className="signin-plan">
                 <h2>AI case drafting</h2>
                 <p>
-                  Configure OpenRouter, Anthropic, OpenAI, Google Gemini, local Ollama, or local
-                  llama.cpp in <strong>Models &amp; budget</strong>, or pair a workstation runner in{' '}
-                  <strong>Investigations</strong>. You can review cases without connecting an AI
-                  provider.
+                  Configure OpenRouter, Anthropic, OpenAI, Google Gemini, local Ollama, local
+                  llama.cpp, or a LiteLLM AI gateway in <strong>Models &amp; budget</strong>, or
+                  pair a workstation runner in <strong>Investigations</strong>. You can review cases
+                  without connecting an AI provider.
                 </p>
               </div>
             </div>

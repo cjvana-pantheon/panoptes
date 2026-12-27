@@ -25,6 +25,8 @@ export interface NormalizedGateFinding {
   message: string;
   remediation?: string;
   dedupKey?: string;
+  /** What the license policy says of a license finding. */
+  licenseAction?: 'deny' | 'warn';
   codeFlows?: Array<{
     threadFlows: Array<{
       locations: Array<{
@@ -115,9 +117,42 @@ export interface SarifDocument {
         engine: string;
         severity: GateSeverity;
         'security-severity': string;
+        licenseAction?: 'deny' | 'warn';
       };
     }>;
   }>;
+}
+
+export interface LicenseGateState {
+  enabled: boolean;
+  status: 'evaluated' | 'incomplete' | 'not_run';
+  reason: string | null;
+  passed: boolean;
+  denyCount: number;
+  warnCount: number;
+  /** How many of them the report lists; the scanner image cuts a long list. */
+  warnListed?: number;
+  ignoredCount?: number;
+  packages?: number;
+  withoutLicense?: number;
+  ecosystemsWithoutLicenses?: string[];
+  policySource?: string;
+  distributionContext?: string;
+}
+
+export interface ParsedLicenseReport {
+  status: 'evaluated' | 'incomplete' | 'not_run';
+  reason: string | null;
+  policySource: string;
+  distributionContext: string;
+  packages: number;
+  withoutLicense: number;
+  ecosystemsWithoutLicenses: string[];
+  /** Every package the policy asks to review, listed in `findings` or not. */
+  warnCount: number;
+  warningsCut: boolean;
+  ignoredCount: number;
+  findings: NormalizedGateFinding[];
 }
 
 export interface GateEvaluation {
@@ -134,6 +169,7 @@ export interface GateEvaluation {
   counts: Record<GateSeverity, number>;
   blockingFindings: NormalizedGateFinding[];
   duplicatesRemoved?: number;
+  licenseGate?: LicenseGateState;
   attackDeltaPassed?: boolean;
   attackDeltaBlockingReasons?: string[];
 }
@@ -204,6 +240,8 @@ export interface CliOptions {
   attackDelta?: string;
   failOnNewAttackPaths?: boolean;
   failOnToxicCombinations?: boolean;
+  licenseReport?: string;
+  failOnLicenseViolation?: boolean;
   includeFixHints?: boolean;
   format?: 'table' | 'pr-markdown';
   summaryMarkdown?: string;
@@ -248,6 +286,7 @@ export interface SarifGateResult {
     filteredOutFindings?: number;
     engineStatuses: EngineStatusRow[];
     attackDelta: AttackDeltaGateSummary;
+    licenseGate: LicenseGateState;
     receiptId: string | null;
   };
   markdownSummary: string;
@@ -273,6 +312,10 @@ export function normalizeEngineFindings(
   rawDocument: unknown,
   options?: { rootDir?: string }
 ): NormalizedGateFinding[];
+export function parseLicenseReport(
+  rawText: string | undefined,
+  rootDir?: string
+): ParsedLicenseReport;
 export function deduplicateFindings(findings: readonly NormalizedGateFinding[]): {
   findings: NormalizedGateFinding[];
   duplicatesRemoved: number;

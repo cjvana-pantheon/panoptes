@@ -41,6 +41,7 @@ export const PROTECTED_HOST_FILES = new Set([
   'compose.access.yaml',
   'compose.db-loopback.yaml',
   'compose.models.yaml',
+  'compose.litellm.yaml',
   'compose.scanner.yaml',
   '.env',
   'autoupdate.env',
@@ -57,6 +58,7 @@ export const PROTECTED_HOST_FILES = new Set([
   'gemini.key',
   'ollama.key',
   'llamacpp.key',
+  'litellm.key',
 ]);
 
 export const HOST_OVERLAY_CANDIDATES = ['compose.local.yaml'];

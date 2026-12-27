@@ -48,6 +48,8 @@ Typed lint uses [a single compiler project](tsconfig.eslint.json) for server wor
 
 For CLI script changes (`scripts/`), verify direct and symlinked execution (`scripts/entrypoints.test.ts`) as well as exit codes and output files. Test user-visible changes in [the running application](docs/setup.md) across loading, empty, error, keyboard, and role states.
 
+After a production build, exercise gateway configuration, license policies, fleet records, advisory approvals and Jira previews against the disposable database with `pnpm e2e e2e/gateway.operations.spec.ts e2e/licenses.operations.spec.ts e2e/fleet.operations.spec.ts e2e/exploitability.operations.spec.ts e2e/ticketing.operations.spec.ts`. The worker tests use a simulated Jira service. Keep live integration credentials out of the test environment.
+
 ## Work on the brand and design guides
 
 Read [the brand guide](docs/BRAND_GUIDE.md) and [the design guide](docs/DESIGN_GUIDE.md) before writing public or in-app copy. Run `pnpm run brand` to regenerate `dist/brand.html`, `dist/design.html`, and `dist/panoptes.tokens.json`, and `pnpm run guides:print` to produce printable PDFs and assets in `dist/identity`.

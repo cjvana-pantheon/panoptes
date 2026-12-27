@@ -39,6 +39,7 @@ export type SearchMode = (typeof SEARCH_MODES)[number];
 
 export const SEARCH_FALLBACK_REASONS = [
   'switched_off',
+  'zdr_not_enforced',
   'key_missing',
   'profile_held',
   'budget_exceeded',

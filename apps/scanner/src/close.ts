@@ -1,7 +1,12 @@
 // Closing a finding the scanner filed, shared by the engines that file them (the repository
 // posture check and the inventory sync's coverage finding).
 
-import { type FindingClosureEvidence, setStatus, storableText } from '@panoptes/capabilities';
+import {
+  type FindingClosureEvidence,
+  LICENSE_POLICY_MARK,
+  setStatus,
+  storableText,
+} from '@panoptes/capabilities';
 import type { TransactionSql } from '@panoptes/db';
 
 /** Text as a text column takes it: cut to `max` and made storable. */
@@ -24,8 +29,8 @@ export interface CloseFindingOptions {
 }
 
 /**
- * Closes a finding as fixed with a system note. Never closes `false_positive` or `accepted_risk`
- * decisions; closes `triaged` only when `options.includeTriaged` is true (preserving owner and
+ * Closes a finding as fixed with a system note. Never closes a `false_positive` or `accepted_risk`
+ * decision, but does close one a license policy accepted; closes `triaged` only when `options.includeTriaged` is true (preserving owner and
  * prior human comments). Records `verified_absent_at` and optional structured `closure_evidence`.
  */
 export async function closeFinding(
@@ -41,7 +46,8 @@ export async function closeFinding(
       : ['open', 'awaiting_promotion'];
   const open = await tx`
     select id from findings
-    where id = ${findingId} and status = any(${allowed}::text[])
+    where id = ${findingId} and (status = any(${allowed}::text[])
+      or (status = 'accepted_risk' and evidence ->> 'suppressed_by' = ${LICENSE_POLICY_MARK}))
     for no key update`;
   if (open[0] === undefined) return false;
   await setStatus(tx, [findingId], 'fixed', cutText(comment, 1_900), { kind: 'system' }, now, {

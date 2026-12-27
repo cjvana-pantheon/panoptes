@@ -42,6 +42,7 @@ const FAKE_OPENAI_KEY = ['sk', 'proj', 'Z9Y8X7W6V5U4T3S2R1Q0P9O8N7M6'].join('-')
 const FAKE_GEMINI_KEY = 'AIza' + 'SyD1234567890abcdefghijklmnopqrstuvwx';
 const FAKE_OLLAMA_KEY = 'ollama-local-token-12345678';
 const FAKE_LLAMACPP_KEY = 'llamacpp-local-token-87654321';
+const FAKE_LITELLM_KEY = ['sk', 'litellm', 'virtual', '9988776655443322'].join('-');
 const bodyText = (init?: RequestInit): string => (typeof init?.body === 'string' ? init.body : '');
 
 const structuredSchema = z.strictObject({
@@ -85,6 +86,8 @@ describe('multi-provider secret box and opaque secret box', () => {
       ['ollama', FAKE_OLLAMA_KEY, 'ollama-...5678'],
       ['llamacpp', LLAMACPP_NO_AUTH_SENTINEL, 'local-no-auth'],
       ['llamacpp', FAKE_LLAMACPP_KEY, 'llamacpp-...4321'],
+      ['litellm', FAKE_LITELLM_KEY, 'sk-...3322'],
+      ['litellm', 'gateway-token-abcdef1234', 'litellm-...1234'],
     ] as const;
 
     for (const [provider, key, expectedMask] of cases) {
@@ -641,7 +644,7 @@ describe('unified dispatchModelCall router', () => {
     });
     expect(networkCalled).toBe(false);
 
-    // Factory constructs all 6 providers cleanly.
+    // Factory constructs all 7 providers cleanly.
     for (const name of [
       'openrouter',
       'anthropic',
@@ -649,6 +652,7 @@ describe('unified dispatchModelCall router', () => {
       'gemini',
       'ollama',
       'llamacpp',
+      'litellm',
     ] as const) {
       expect(createModelProvider(name, { env: {} }).name).toBe(name);
     }

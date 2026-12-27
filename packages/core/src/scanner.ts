@@ -16,7 +16,8 @@ export type ScanCoverageStatus = (typeof SCAN_COVERAGE_STATUSES)[number];
 export const ENGINE_FAILURE_REASON_MAX = 240;
 
 const ANSI_ESCAPE_RE = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;?]*[ -/]*[@-~]`, 'g');
-const SECRET_PATTERNS: readonly RegExp[] = [
+/** Shapes that are a credential wherever they appear. Global, so test them with `search`. */
+export const SECRET_TOKEN_PATTERNS: readonly RegExp[] = [
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/gi,
   /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{16,}\b/g,
   /\bgithub_pat_[A-Za-z0-9_]{16,}\b/g,
@@ -27,6 +28,9 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /\bAIza[0-9A-Za-z_-]{20,}\b/g,
   /\b(?:panoptes|pansl)_[A-Za-z0-9_-]{12,}\b/g,
   /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
+];
+const SECRET_PATTERNS: readonly RegExp[] = [
+  ...SECRET_TOKEN_PATTERNS,
   /\b(?:Authorization\s*:\s*)?(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi,
 ];
 const URL_RE = /\b[a-z][a-z0-9+.-]{0,20}:\/\/[^\s"'`<>()[\]{}]+/gi;

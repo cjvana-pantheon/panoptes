@@ -76,7 +76,16 @@ export async function providerSignals(
 }
 
 const feedSchema = providerFeedSchema
-  .omit({ lease_id: true, current_scope: true, created_at: true, last_snapshot_at: true })
+  .omit({
+    lease_id: true,
+    inventory_lease_id: true,
+    inventory_next_at: true,
+    inventory_listed_at: true,
+    inventory_retry_at: true,
+    current_scope: true,
+    created_at: true,
+    last_snapshot_at: true,
+  })
   .extend({
     state: z.enum(PROVIDER_STATES),
     auth_context: z.boolean(),

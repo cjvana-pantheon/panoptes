@@ -4,7 +4,7 @@ import { constants } from 'node:fs';
 import { lstat, open, readlink, realpath, type FileHandle } from 'node:fs/promises';
 import path, { isAbsolute } from 'node:path';
 import type { ModelProviderName } from '@panoptes/core';
-import { PROVIDER_KEY_SHAPES } from './secret-box.js';
+import { LITELLM_BEARER_SHAPE, PROVIDER_KEY_SHAPES } from './secret-box.js';
 
 export type Environment = Readonly<Record<string, string | undefined>>;
 
@@ -12,6 +12,7 @@ export type Environment = Readonly<Record<string, string | undefined>>;
 // hexadecimal characters, 73 characters in total.
 const OPENROUTER_FILE_KEY = /^sk-or-v1-[0-9a-f]{64}$/;
 const MAX_FILE_BYTES = 512;
+const MAX_GATEWAY_TOKEN_FILE_BYTES = 4096;
 const K8S_DATA_LINK_PATTERN = /^\.\.data\/([^/\\\0]+)$/;
 const K8S_DATA_DIR_PATTERN = /^\.\.[A-Za-z0-9._-]+$/;
 
@@ -22,6 +23,7 @@ export const PROVIDER_KEY_FILE_ENV: Readonly<Record<ModelProviderName, string>> 
   gemini: 'PANOPTES_GEMINI_KEY_FILE',
   ollama: 'PANOPTES_OLLAMA_KEY_FILE',
   llamacpp: 'PANOPTES_LLAMACPP_KEY_FILE',
+  litellm: 'PANOPTES_LITELLM_KEY_FILE',
 });
 
 /**
@@ -29,10 +31,14 @@ export const PROVIDER_KEY_FILE_ENV: Readonly<Record<ModelProviderName, string>> 
  * Kubernetes projected Secret volumes (`..data/<key>` in the same directory) and
  * restricted file permissions (`0400`/`0440`/`0600`/`0640`, rejecting world-readable
  * and group-writable modes). Returns null on any safety violation or I/O error.
+ *
+ * `allowWorldReadable` is for projected identity tokens only: the kubelet writes them as `0644`
+ * unless the pod sets `runAsUser` or `fsGroup`.
  */
 export async function readRestrictedSecretFileBytes(
   filePath: string | undefined,
-  maxBytes: number
+  maxBytes: number,
+  { allowWorldReadable = false }: { readonly allowWorldReadable?: boolean } = {}
 ): Promise<Buffer | null> {
   if (!filePath || filePath.includes('\0') || !isAbsolute(filePath)) return null;
   let file: FileHandle | undefined;
@@ -71,7 +77,8 @@ export async function readRestrictedSecretFileBytes(
     }
     const stats = await file.stat();
     if (!stats.isFile() || stats.size === 0 || stats.size > maxBytes) return null;
-    if (process.platform !== 'win32' && (stats.mode & 0o027) !== 0) return null;
+    const forbiddenModes = allowWorldReadable ? 0o022 : 0o027;
+    if (process.platform !== 'win32' && (stats.mode & forbiddenModes) !== 0) return null;
     return await file.readFile();
   } catch {
     return null;
@@ -122,5 +129,8 @@ export async function readProviderKeyFile(
   }
   const envName = PROVIDER_KEY_FILE_ENV[provider];
   const path = overridePath ?? env[envName];
+  if (provider === 'litellm') {
+    return readKeyFromAbsoluteFile(path, LITELLM_BEARER_SHAPE, MAX_GATEWAY_TOKEN_FILE_BYTES);
+  }
   return readKeyFromAbsoluteFile(path, PROVIDER_KEY_SHAPES[provider], MAX_FILE_BYTES);
 }

@@ -62,6 +62,14 @@ inputs:
     description: 'Fail the gate when the attack-delta report introduces new multi-layer toxic combinations (true|false).'
     required: false
     default: 'false'
+  fail-on-license-violation:
+    description: >-
+      Fail the gate when a dependency that ships has a license the policy denies, or when the
+      licenses could not be checked (true|false). Adds osv-scanner to the engines. With policy
+      'remote' the license policy and ignore rules stored in Panoptes decide; otherwise the
+      built-in policy for distributed software does.
+    required: false
+    default: 'false'
   base-ref:
     description: >-
       Optional git base ref or commit SHA for diff-based engines (intent-drift, attack-delta).
@@ -148,6 +156,12 @@ outputs:
   new-toxic-combinations:
     description: 'Count of newly introduced multi-layer toxic combinations from the attack-delta report.'
     value: ${{ steps.gate.outputs.new-toxic-combinations }}
+  license-gate-status:
+    description: 'License gate status (off, evaluated, incomplete, or not_run). Only evaluated can pass.'
+    value: ${{ steps.gate.outputs.license-gate-status }}
+  denied-license-count:
+    description: 'Count of dependencies under a license the policy denies.'
+    value: ${{ steps.gate.outputs.denied-license-count }}
   changed-files-scanned:
     description: 'Count of changed files scanned when diff-base is configured (0 when diff-base is empty or diff is empty).'
     value: ${{ steps.gate.outputs.changed-files-scanned }}
@@ -188,6 +202,7 @@ runs:
         PANOPTES_ATTACK_DELTA_PATH: ${{ inputs.attack-delta-path }}
         PANOPTES_FAIL_ON_NEW_ATTACK_PATHS: ${{ inputs.fail-on-new-attack-paths }}
         PANOPTES_FAIL_ON_TOXIC_COMBINATIONS: ${{ inputs.fail-on-toxic-combinations }}
+        PANOPTES_FAIL_ON_LICENSE_VIOLATION: ${{ inputs.fail-on-license-violation }}
         PANOPTES_WRITE_JOB_SUMMARY: ${{ inputs.write-job-summary }}
         PANOPTES_FAIL_ON_PARTIAL_ENGINE: ${{ inputs.fail-on-partial-engine }}
         PANOPTES_DIFF_BASE: ${{ inputs.diff-base }}
@@ -246,6 +261,14 @@ runs:
           true|false) ;;
           *)
             echo "::error::Invalid fail-on-toxic-combinations value '$PANOPTES_FAIL_ON_TOXIC_COMBINATIONS'. Expected true or false."
+            exit 2
+            ;;
+        esac
+
+        case "$PANOPTES_FAIL_ON_LICENSE_VIOLATION" in
+          true|false) ;;
+          *)
+            echo "::error::Invalid fail-on-license-violation value '$PANOPTES_FAIL_ON_LICENSE_VIOLATION'. Expected true or false."
             exit 2
             ;;
         esac
@@ -316,6 +339,7 @@ runs:
         RAW_DIR="$TMP_BASE/raw"
         SUMMARY_JSON="$TMP_BASE/summary.json"
         REMOTE_POLICY_JSON="$TMP_BASE/remote-policy.json"
+        LICENSE_POLICY_JSON="$TMP_BASE/license-policy.json"
         FINALIZE_JSON="$TMP_BASE/finalize.json"
         mkdir -p "$RAW_DIR"
         # Scanner image runs as unprivileged UID/GID 1000 (node); parent TMP_BASE stays mode 0700.
@@ -334,7 +358,9 @@ runs:
           node "${PANOPTES_ACTION_PATH}/scripts/panoptes-ci-gate.mjs" action-policy \
             --repo "$PANOPTES_REPO" \
             --panoptes-url "$PANOPTES_URL" \
-            --out "$REMOTE_POLICY_JSON"
+            --out "$REMOTE_POLICY_JSON" \
+            --license-policy-out "$LICENSE_POLICY_JSON" \
+            --workflow-license-gate "$PANOPTES_FAIL_ON_LICENSE_VIOLATION"
           POLICY_SOURCE="remote"
 
           REMOTE_ENABLED="$(node -e 'const d = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); process.stdout.write(d.policy && d.policy.enabled === false ? "false" : "true");' "$REMOTE_POLICY_JSON")"
@@ -353,6 +379,8 @@ runs:
               echo "attack-delta-verdict=not_run"
               echo "new-attack-paths=0"
               echo "new-toxic-combinations=0"
+              echo "license-gate-status=off"
+              echo "denied-license-count=0"
               echo "changed-files-scanned=0"
               echo "policy-source=remote"
               echo "post-pr-comment=false"
@@ -372,6 +400,15 @@ runs:
           PANOPTES_FAIL_ON_PARTIAL_ENGINE="$(node -e 'const d = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); process.stdout.write(d.policy.fail_on_partial_engine ? "true" : "false");' "$REMOTE_POLICY_JSON")"
           PANOPTES_FAIL_ON_NEW_ATTACK_PATHS="$(node -e 'const d = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); process.stdout.write(d.policy.fail_on_new_attack_paths ? "true" : "false");' "$REMOTE_POLICY_JSON")"
           PANOPTES_FAIL_ON_TOXIC_COMBINATIONS="$(node -e 'const d = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); process.stdout.write(d.policy.fail_on_toxic_combinations ? "true" : "false");' "$REMOTE_POLICY_JSON")"
+          if [ "$(node -e 'const d = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); process.stdout.write(d.license_gate_only ? "true" : "false");' "$REMOTE_POLICY_JSON")" = "true" ]; then
+            PANOPTES_LLM_AUDIT="off"
+            PANOPTES_ATTACK_DELTA_PATH=""
+            echo "::notice::The remote CI gate policy is disabled for ${PANOPTES_REPO}. Only the license gate this workflow asked for runs."
+          fi
+          # The desk can turn the license gate on. It can't turn off one the workflow asked for.
+          if [ "$(node -e 'const d = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); process.stdout.write(d.policy.fail_on_license_violation ? "true" : "false");' "$REMOTE_POLICY_JSON")" = "true" ]; then
+            PANOPTES_FAIL_ON_LICENSE_VIOLATION="true"
+          fi
           PANOPTES_POST_PR_COMMENT="$(node -e 'const d = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); process.stdout.write(d.policy.post_pr_comment ? "true" : "false");' "$REMOTE_POLICY_JSON")"
           PANOPTES_INCLUDE_FIX_HINTS="$(node -e 'const d = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); process.stdout.write(d.policy.include_fix_hints ? "true" : "false");' "$REMOTE_POLICY_JSON")"
         fi
@@ -423,6 +460,17 @@ runs:
           fi
         fi
 
+        HAS_OSV_SCANNER="false"
+        for eng in "${VALIDATED_ENGINES[@]}"; do
+          if [ "$eng" = "osv-scanner" ]; then
+            HAS_OSV_SCANNER="true"
+          fi
+        done
+        if [ "$PANOPTES_FAIL_ON_LICENSE_VIOLATION" = "true" ] && [ "$HAS_OSV_SCANNER" != "true" ]; then
+          VALIDATED_ENGINES+=("osv-scanner")
+          EXTERNAL_ENGINES+=("osv-scanner")
+        fi
+
         RESOLVED_BASE_REF="$PANOPTES_BASE_REF"
         if [ -z "$RESOLVED_BASE_REF" ] && [ -n "$PANOPTES_DIFF_BASE" ]; then
           RESOLVED_BASE_REF="$PANOPTES_DIFF_BASE"
@@ -449,6 +497,15 @@ runs:
           NOVEL_ENGINE_CSV="$(IFS=,; echo "${NOVEL_ENGINES[*]}")"
         fi
 
+        # Mounted read-only and apart from /out, so nothing that reads the repository can change it.
+        LICENSE_POLICY_MOUNT=()
+        if [ -f "$LICENSE_POLICY_JSON" ]; then
+          chmod 0644 "$LICENSE_POLICY_JSON"
+          LICENSE_POLICY_MOUNT=(-v "${LICENSE_POLICY_JSON}:/policy/license-policy.json:ro")
+        elif [ "$PANOPTES_FAIL_ON_LICENSE_VIOLATION" = "true" ] && [ "$POLICY_SOURCE" = "remote" ]; then
+          echo "::warning::The Panoptes desk returned no license policy, so licenses are judged by the built-in policy."
+        fi
+
         docker run --rm \
           --read-only \
           --cap-drop=ALL \
@@ -459,6 +516,10 @@ runs:
           -e PANOPTES_NOVEL_ENGINE_CSV="$NOVEL_ENGINE_CSV" \
           -e PANOPTES_BASE_REF="$RESOLVED_BASE_REF" \
           -e PANOPTES_AUTO_ATTACK_DELTA="$AUTO_ATTACK_DELTA" \
+          -e PANOPTES_LICENSE_GATE="$PANOPTES_FAIL_ON_LICENSE_VIOLATION" \
+          -e PANOPTES_REPO="$PANOPTES_REPO" \
+          -e PANOPTES_WORKSPACE="$PANOPTES_WORKDIR" \
+          ${LICENSE_POLICY_MOUNT[@]+"${LICENSE_POLICY_MOUNT[@]}"} \
           -v "${SCAN_ROOT}:/work:ro" \
           -v "${RAW_DIR}:/out:rw" \
           --entrypoint sh \
@@ -529,8 +590,15 @@ runs:
                       fi
                       ;;
                     osv-scanner)
+                      set -- scan source --format json
+                      if [ "$PANOPTES_LICENSE_GATE" = "true" ]; then
+                        # An osv-scanner.toml in the repository can override or ignore licenses, and
+                        # a .gitignore can hide a committed lockfile. Neither is read here.
+                        : > /tmp/osv-scanner-gate.toml
+                        set -- "$@" --licenses --all-packages --no-ignore --config /tmp/osv-scanner-gate.toml
+                      fi
                       set +e
-                      /usr/local/bin/osv-scanner scan source --format json -r /work > /out/osv-scanner.json
+                      /usr/local/bin/osv-scanner "$@" -r /work > /out/osv-scanner.json
                       rc=$?
                       set -e
                       if [ "$rc" -eq 128 ]; then
@@ -582,6 +650,14 @@ runs:
                   esac
                 done
               )
+            fi
+            # No report from here is a license check that did not run, and the gate says so.
+            if [ "$PANOPTES_LICENSE_GATE" = "true" ] && [ -f /opt/desk/scanner/bin/license-gate.js ]; then
+              set -- --osv /out/osv-scanner.json --repo "$PANOPTES_REPO" --root /work --workspace "$PANOPTES_WORKSPACE" --out /out/license-report.json
+              if [ -f /policy/license-policy.json ]; then
+                set -- "$@" --policy /policy/license-policy.json
+              fi
+              node /opt/desk/scanner/bin/license-gate.js "$@" || rm -f /out/license-report.json
             fi
             if [ -n "$PANOPTES_NOVEL_ENGINE_CSV" ]; then
               if [ ! -f /opt/desk/scanner/bin/scan.js ]; then
@@ -686,6 +762,10 @@ runs:
           GATE_ARGS+=(--fail-on-toxic-combinations)
         fi
 
+        if [ "$PANOPTES_FAIL_ON_LICENSE_VIOLATION" = "true" ]; then
+          GATE_ARGS+=(--fail-on-license-violation --license-report "${RAW_DIR}/license-report.json")
+        fi
+
         if [ -n "$PANOPTES_URL" ]; then
           GATE_ARGS+=(
             --panoptes-url "$PANOPTES_URL"
@@ -762,6 +842,7 @@ runs:
           const out = process.env.GITHUB_OUTPUT;
           const delta = summary.attackDelta || {};
           const llm = summary.llmAudit || {};
+          const license = summary.licenseGate || {};
           fs.appendFileSync(out, `sarif-file=${summary.sarifOutput}\n`);
           fs.appendFileSync(out, `sarif-output=${summary.sarifOutput}\n`);
           fs.appendFileSync(out, `finding-count=${summary.totalCount}\n`);
@@ -772,6 +853,8 @@ runs:
           fs.appendFileSync(out, `attack-delta-verdict=${delta.verdict || "not_run"}\n`);
           fs.appendFileSync(out, `new-attack-paths=${delta.newPathCount ?? 0}\n`);
           fs.appendFileSync(out, `new-toxic-combinations=${delta.newToxicCombinationCount ?? 0}\n`);
+          fs.appendFileSync(out, `license-gate-status=${license.enabled ? license.status || "not_run" : "off"}\n`);
+          fs.appendFileSync(out, `denied-license-count=${license.enabled ? license.denyCount ?? 0 : 0}\n`);
           fs.appendFileSync(out, `changed-files-scanned=${summary.changedFilesScanned ?? 0}\n`);
           fs.appendFileSync(out, `policy-source=${summary.policySource || process.argv[3] || "local"}\n`);
           fs.appendFileSync(out, `post-pr-comment=${process.argv[4] === "true" ? "true" : "false"}\n`);
@@ -829,6 +912,8 @@ runs:
         ATTACK_DELTA_VERDICT: ${{ steps.gate.outputs.attack-delta-verdict }}
         NEW_ATTACK_PATHS: ${{ steps.gate.outputs.new-attack-paths }}
         NEW_TOXIC_COMBINATIONS: ${{ steps.gate.outputs.new-toxic-combinations }}
+        LICENSE_GATE_STATUS: ${{ steps.gate.outputs.license-gate-status }}
+        DENIED_LICENSE_COUNT: ${{ steps.gate.outputs.denied-license-count }}
         POLICY_SOURCE: ${{ steps.gate.outputs.policy-source }}
         LLM_AUDIT_STATUS: ${{ steps.gate.outputs.llm-audit-status }}
         LLM_AUDIT_VERDICT: ${{ steps.gate.outputs.llm-audit-verdict }}
@@ -840,10 +925,13 @@ runs:
         if [ "$PARTIAL_ENGINE" = "true" ] && [ "$GATE_RESULT" != "fail" ]; then
           echo "::warning::Panoptes completed with partial engine coverage (${PARTIAL_ENGINE_COUNT} requested engine(s) failed or did not run). Set fail-on-partial-engine: 'true' to block merges on incomplete scans."
         fi
+        if [ "$LICENSE_GATE_STATUS" = "not_run" ] || [ "$LICENSE_GATE_STATUS" = "incomplete" ]; then
+          echo "::error::The license gate is on and licenses were not fully checked (status '${LICENSE_GATE_STATUS}'), so it does not pass. The Job Summary says why."
+        fi
         if [ "$LLM_AUDIT_STATUS" = "timeout" ]; then
           echo "::warning::Panoptes Deep Security Audit timed out (run '${LLM_AUDIT_RUN_ID}') and failed open as advisory so deterministic gate results are preserved."
         fi
         if [ "$GATE_RESULT" = "fail" ] || [ "$LLM_AUDIT_VERDICT" = "fail" ]; then
-          echo "::error::Panoptes security gate failed with ${BLOCKING_COUNT} blocking issue(s) (policy-source='${POLICY_SOURCE}', fail-on='${FAIL_ON}', partial-engines=${PARTIAL_ENGINE_COUNT}, fail-on-partial-engine='${FAIL_ON_PARTIAL_ENGINE}', attack-delta='${ATTACK_DELTA_VERDICT}', new-paths=${NEW_ATTACK_PATHS}, new-toxic=${NEW_TOXIC_COMBINATIONS}, llm-audit-status='${LLM_AUDIT_STATUS}', llm-audit-verdict='${LLM_AUDIT_VERDICT}', llm-confirmed=${LLM_AUDIT_CONFIRMED_COUNT}, llm-spent-usd=${LLM_AUDIT_SPENT_USD})."
+          echo "::error::Panoptes security gate failed with ${BLOCKING_COUNT} blocking issue(s) (policy-source='${POLICY_SOURCE}', fail-on='${FAIL_ON}', partial-engines=${PARTIAL_ENGINE_COUNT}, fail-on-partial-engine='${FAIL_ON_PARTIAL_ENGINE}', attack-delta='${ATTACK_DELTA_VERDICT}', new-paths=${NEW_ATTACK_PATHS}, new-toxic=${NEW_TOXIC_COMBINATIONS}, license-gate='${LICENSE_GATE_STATUS}', denied-licenses=${DENIED_LICENSE_COUNT}, llm-audit-status='${LLM_AUDIT_STATUS}', llm-audit-verdict='${LLM_AUDIT_VERDICT}', llm-confirmed=${LLM_AUDIT_CONFIRMED_COUNT}, llm-spent-usd=${LLM_AUDIT_SPENT_USD})."
           exit 1
         fi

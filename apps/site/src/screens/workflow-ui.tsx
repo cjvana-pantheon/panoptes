@@ -326,3 +326,137 @@ export function Days({
     </Field>
   );
 }
+export function Problem({ id, text }: { id: string; text: string | undefined }): ReactNode {
+  return text === undefined ? null : (
+    <p id={id} role="alert" className="text-xs text-danger [overflow-wrap:anywhere]">
+      {text}
+    </p>
+  );
+}
+
+export function Lines({
+  title,
+  help,
+  value,
+  problem,
+  placeholder,
+  set,
+}: {
+  title: string;
+  help: string;
+  value: string;
+  problem: string | undefined;
+  placeholder?: string | undefined;
+  set: (value: string) => void;
+}): ReactNode {
+  const id = useId();
+  return (
+    <Field label={title} htmlFor={id} hint={help}>
+      <textarea
+        id={id}
+        rows={3}
+        className={INPUT + ' ph-no-capture py-2 font-mono'}
+        value={value}
+        placeholder={placeholder}
+        spellCheck={false}
+        aria-invalid={problem !== undefined}
+        aria-describedby={problem === undefined ? undefined : `${id}-error`}
+        onChange={(e) => set(e.target.value)}
+      />
+      <Problem id={`${id}-error`} text={problem} />
+    </Field>
+  );
+}
+
+export function Empty({ children }: { children: ReactNode }): ReactNode {
+  return (
+    <p className="rounded-[var(--radius-control)] border border-line bg-surface p-4 text-sm text-muted">
+      {children}
+    </p>
+  );
+}
+
+export function Notice({ text }: { text: string }): ReactNode {
+  return text ? (
+    <p role="status" className="text-sm text-success">
+      {text}
+    </p>
+  ) : null;
+}
+
+export function TextField({
+  title,
+  help,
+  value,
+  max,
+  problem,
+  placeholder,
+  set,
+}: {
+  title: string;
+  help?: string;
+  value: string;
+  max: number;
+  problem?: string | undefined;
+  placeholder?: string | undefined;
+  set: (value: string) => void;
+}): ReactNode {
+  const id = useId();
+  return (
+    <Field label={title} htmlFor={id} {...(help === undefined ? {} : { hint: help })}>
+      <input
+        id={id}
+        className={INPUT + ' ph-no-capture'}
+        value={value}
+        maxLength={max}
+        placeholder={placeholder}
+        autoComplete="off"
+        spellCheck={false}
+        aria-invalid={problem !== undefined}
+        aria-describedby={problem === undefined ? undefined : `${id}-error`}
+        onChange={(e) => set(e.target.value)}
+      />
+      <Problem id={`${id}-error`} text={problem} />
+    </Field>
+  );
+}
+
+export function Choice<Value extends string>({
+  title,
+  help,
+  value,
+  options,
+  problem,
+  set,
+}: {
+  title: string;
+  help?: string;
+  value: Value;
+  options: readonly { readonly value: Value; readonly name: string }[];
+  problem?: string | undefined;
+  set: (value: Value) => void;
+}): ReactNode {
+  const id = useId();
+  return (
+    <Field label={title} htmlFor={id} {...(help === undefined ? {} : { hint: help })}>
+      <select
+        id={id}
+        className={INPUT}
+        value={value}
+        aria-invalid={problem !== undefined}
+        aria-describedby={problem === undefined ? undefined : `${id}-error`}
+        onChange={(e) => {
+          const next = options.find((option) => option.value === e.target.value);
+          if (next) set(next.value);
+        }}
+      >
+        {options.map((option) => (
+          <option key={option.value} value={option.value}>
+            {option.name}
+          </option>
+        ))}
+      </select>
+      <Problem id={`${id}-error`} text={problem} />
+    </Field>
+  );
+}

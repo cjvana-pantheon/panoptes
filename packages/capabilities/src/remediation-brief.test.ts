@@ -1,4 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   type ModelOutcome,
   type ModelProfileSettings,
@@ -8,7 +13,11 @@ import {
   untrustedModelObject,
 } from '@panoptes/core';
 import { type Sql, withRuntimeTestDb } from '@panoptes/db';
-import { openRouterProvider, redactModelMessages } from '@panoptes/models';
+import {
+  LITELLM_EXTERNAL_AUTH_SENTINEL,
+  openRouterProvider,
+  redactModelMessages,
+} from '@panoptes/models';
 import { startOpenRouterDouble } from '@panoptes/models/testing';
 import { describe, expect, it } from 'vitest';
 import { type Actor, exposedOverMcp } from './define.js';
@@ -449,7 +458,7 @@ describe('on-demand cached AI remediation brief capabilities (DB-backed)', () =>
       expect(off.refusal_message).toContain('disabled');
       expect(offStub.calls).toHaveLength(0);
 
-      // 2. Enabled, but zdr_enforced = false on active provider refuses with switched_off and 0 calls.
+      // 2. Enabled, but zdr_enforced = false on active provider refuses with zdr_not_enforced and 0 calls.
       await enableModels(owner);
       await owner`
         insert into model_provider_secrets
@@ -464,7 +473,7 @@ describe('on-demand cached AI remediation brief capabilities (DB-backed)', () =>
       );
       expect(zdrOff).toMatchObject({
         status: 'refused',
-        refusal_reason: 'switched_off',
+        refusal_reason: 'zdr_not_enforced',
         brief: null,
       });
       expect(zdrOffStub.calls).toHaveLength(0);
@@ -770,5 +779,54 @@ describe('on-demand cached AI remediation brief capabilities (DB-backed)', () =>
             row.error_code === 'internal'
         )
       ).toBe(true);
+    }));
+});
+
+describe('a brief behind an AI gateway with a broker', () => {
+  it('never exchanges the identity it shares with the worker', () =>
+    withRuntimeTestDb(async (db) => {
+      let exchanges = 0;
+      const broker = createServer((req, res) => {
+        exchanges += 1;
+        req.resume();
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ litellm_api_key: 'sk-minted-for-the-worker' }));
+      });
+      await new Promise<void>((resolve) => broker.listen(0, '127.0.0.1', resolve));
+      const dir = await mkdtemp(join(tmpdir(), 'panoptes-brief-broker-'));
+      try {
+        const url = `http://127.0.0.1:${(broker.address() as AddressInfo).port}`;
+        const tokenFile = join(dir, 'identity-token');
+        await writeFile(tokenFile, 'opaque-identity-token-0123456789', { mode: 0o400 });
+        await db`
+          insert into model_provider_secrets
+            (provider, key_version, iv, ciphertext, auth_tag, key_masked, key_fingerprint,
+             bound_endpoint_url, zdr_enforced)
+          values
+            ('litellm', 1, ${Buffer.alloc(12)}, ${Buffer.from(LITELLM_EXTERNAL_AUTH_SENTINEL)},
+             ${Buffer.alloc(16)}, ${LITELLM_EXTERNAL_AUTH_SENTINEL}, ${'0'.repeat(64)}, ${url},
+             true)`;
+        await db`update model_settings set enabled = true, active_provider = 'litellm'`;
+        const result = await invokeRemediationBrief(
+          {
+            db,
+            actor: tokenActor(randomUUID(), ['run']),
+            now: () => NOW,
+            env: {
+              PANOPTES_LITELLM_BASE_URL: url,
+              PANOPTES_LITELLM_OIDC_BROKER_URL: url + '/token',
+              PANOPTES_LITELLM_OIDC_SOURCE: 'k8s_sa_token_file',
+              PANOPTES_LITELLM_OIDC_TOKEN_FILE: tokenFile,
+            },
+          },
+          { finding_id: await seedFinding(db) }
+        );
+        expect(result).toMatchObject({ status: 'refused', refusal_reason: 'key_missing' });
+        expect(exchanges).toBe(0);
+      } finally {
+        broker.closeAllConnections();
+        broker.close();
+        await rm(dir, { recursive: true, force: true });
+      }
     }));
 });

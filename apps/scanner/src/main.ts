@@ -82,7 +82,7 @@ import { pqcTlsProbe } from './pqc/tls-probe.js';
 import { pullAdvisoryMatcher, pullsScan } from './pulls/scan.js';
 import { runSchedule } from './schedule.js';
 import { type Settings, readSettings } from './settings.js';
-import { checkDependenciesSupply, supplyCheck } from './supply/check.js';
+import { pullSupplyCheck, supplyCheck } from './supply/check.js';
 import { desktopIntegrityCheck } from './supply/desktop-integrity.js';
 import {
   CRATES_GAP_MS,
@@ -379,10 +379,7 @@ export function handlersFor(
         ...(supplyRegistry === undefined
           ? {}
           : {
-              checkSupply: (deps, at, signal) =>
-                checkDependenciesSupply(supplyRegistry, deps, at, signal, {
-                  newDays: settings.supply.newDays,
-                }),
+              checkSupply: pullSupplyCheck(supplyRegistry, { newDays: settings.supply.newDays }),
             }),
         ...(settings.prReviewerLogin === undefined
           ? {}
