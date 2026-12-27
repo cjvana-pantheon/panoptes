@@ -167,7 +167,9 @@ The scanner uses the policy and the rules in three places: `supply:licence_*` fi
 
 `licenses.ignore_list` shows how often each rule matched. `zero_match_warning` means the daily registry check read every package the rule could match, in every enabled repository the rule covers, and matched none. That check reads npm, crates.io and PyPI, so a rule for another ecosystem, or for none, never gets the warning. Neither does one that covers a repository or a package the check could not read. SBOM evaluations and CI runs are not counted, so look at those before you revoke a rule that is there for them.
 
-`licenses.evaluate_sbom` judges a stored SBOM snapshot, or a list of components you send, by the same policy. `passed` is true only when `status` is `evaluated` and nothing is denied. It is `not_run` or `incomplete`, and `status_reason` says why, for:
+In **Check a license**, choose **As the policy says** to use the saved tier actions. Choose a specific use to preview its default tier actions, even if the policy names that same use. The preview keeps the policy's license lists, first-party packages and ignore rules. The inputs stay locked while the check runs. Changing one clears the result.
+
+`licenses.evaluate_sbom` judges a stored SBOM snapshot, or a list of components you send, by the same policy. Omit `distribution_context` to use saved actions or supply it to preview defaults. `passed` is true only when `status` is `evaluated` and nothing is denied. It is `not_run` or `incomplete`, and `status_reason` says why, for:
 
 - an empty, unsupported (SPDX 3 among them) or partial document
 - a list with no license data at all

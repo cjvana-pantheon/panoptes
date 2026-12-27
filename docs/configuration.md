@@ -10,6 +10,8 @@ Set ports and the project name **before the first setup**. For an existing insta
 - [Compose](../compose.yaml) reads its substitutions from the shell and `.env`. Shell values win. Each service receives the settings assigned to it. Check which project and files your Docker client selects, especially if `COMPOSE_FILE` or `COMPOSE_DISABLE_ENV_FILE` is set.
 - `pnpm admin:create` loads `.env` when present. The report, release and local investigator commands take their settings from their process environment or flags. Give each command only the inputs it needs. Keep the whole file out of CI jobs, agent context, browser builds and logs.
 
+For Jira outside `atlassian.net` and for generic webhooks, set `PANOPTES_SINK_WEBHOOK_HOSTS` to the allowed public hosts, for example `jira.example.com,alerts.example.com`. Leave it blank for no additional hosts. The checkout's `compose.yaml` passes the setting from `.env` to the worker alone. With the packaged `docker-compose.yml`, add it to `worker.env` if the local overlay loads that file, or to the worker's environment in `compose.local.yaml`. Recreate the worker to apply changes.
+
 ## Installation settings
 
 These are the four inputs to first setup. Use a different project, checkout, pair of ports and browser profile for each installation on a machine.

@@ -802,6 +802,7 @@ function RuleForm({
     id: `${id}-${field}`,
     className: INPUT + ' ph-no-capture',
     value: draft[field],
+    disabled: save.busy,
     maxLength: max,
     autoComplete: 'off',
     spellCheck: false,
@@ -833,6 +834,7 @@ function RuleForm({
             type="number"
             min={1}
             max={10_000}
+            disabled={save.busy}
             value={draft.priority}
             aria-invalid={shown.priority !== undefined}
             aria-describedby={shown.priority ? `${id}-priority-error` : undefined}
@@ -841,7 +843,7 @@ function RuleForm({
           <Problem id={`${id}-priority-error`} text={shown.priority} />
         </Field>
       </div>
-      <fieldset className="grid gap-3 sm:grid-cols-2">
+      <fieldset className="grid gap-3 sm:grid-cols-2" disabled={save.busy}>
         <legend className="mb-2 text-sm font-semibold">Which resources it matches</legend>
         <p className={hint + ' sm:col-span-2'}>
           Everything you fill in has to match. * stands for any text and ? for one character.
@@ -880,7 +882,7 @@ function RuleForm({
           </div>
         )}
       </fieldset>
-      <fieldset className="grid gap-3 sm:grid-cols-2">
+      <fieldset className="grid gap-3 sm:grid-cols-2" disabled={save.busy}>
         <legend className="mb-2 text-sm font-semibold">What it sets</legend>
         <Field label="Trust level" htmlFor={`${id}-trust`}>
           <select
@@ -942,6 +944,7 @@ function RuleForm({
           rows={2}
           maxLength={500}
           className={INPUT + ' ph-no-capture py-2'}
+          disabled={save.busy}
           value={draft.note}
           onChange={(e) => set({ note: e.target.value })}
         />
@@ -949,6 +952,7 @@ function RuleForm({
       <label className={check}>
         <input
           type="checkbox"
+          disabled={save.busy}
           checked={draft.enabled}
           onChange={(e) => set({ enabled: e.target.checked })}
         />
@@ -1217,7 +1221,7 @@ function AccessForm({
   );
   return (
     <form className={column} noValidate onSubmit={submit}>
-      <fieldset className="flex min-w-0 flex-col gap-2">
+      <fieldset className="flex min-w-0 flex-col gap-2" disabled={save.busy}>
         <legend className="mb-2 text-sm font-semibold">Tokens that may send its inventory</legend>
         {tokens === null ? (
           <p className={hint}>
@@ -1236,16 +1240,19 @@ function AccessForm({
           </ul>
         )}
       </fieldset>
-      <Lines
-        title="Excluded paths (optional)"
-        help="One pattern per line, such as /var/lib/docker/*. Packages found there stay out of lookups."
-        value={paths}
-        problem={tried ? problem : undefined}
-        set={(value) => {
-          save.reset();
-          setPaths(value);
-        }}
-      />
+      <fieldset className="min-w-0" disabled={save.busy}>
+        <legend className="sr-only">Path exclusions</legend>
+        <Lines
+          title="Excluded paths (optional)"
+          help="One pattern per line, such as /var/lib/docker/*. Packages found there stay out of lookups."
+          value={paths}
+          problem={tried ? problem : undefined}
+          set={(value) => {
+            save.reset();
+            setPaths(value);
+          }}
+        />
+      </fieldset>
       {save.feedback}
       <div className={bar}>
         <Button type="submit" variant="primary" busy={save.busy} busyLabel="Saving...">
@@ -1349,7 +1356,7 @@ function SettingsForm({
   }
   return (
     <form className="parity-panel" noValidate onSubmit={submit}>
-      <fieldset className={column} disabled={!admin}>
+      <fieldset className={column} disabled={!admin || save.busy}>
         <legend className="sr-only">Inventory settings</legend>
         <div className="grid gap-3 sm:grid-cols-2">
           <Field

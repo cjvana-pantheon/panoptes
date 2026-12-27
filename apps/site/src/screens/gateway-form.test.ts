@@ -154,6 +154,27 @@ describe('saving the gateway form', () => {
     });
   });
 
+  it('can remove a stored default even when it matches the environment', () => {
+    const model = 'litellm/review';
+    const shared = {
+      ...attested,
+      default_model: model,
+      environment: { ...attested.environment!, default_model: model },
+    };
+    const saved = row({ ...shared, default_model_stored: true });
+    const inherited = row({ ...shared, default_model_stored: false });
+    expect(gatewayDraftOf(saved).model).toBe(model);
+    expect(gatewayDraftOf(inherited).model).toBe('');
+    expect(gatewayRevision(saved)).not.toBe(gatewayRevision(inherited));
+    expect(gatewaySaveInput(draft({ model: '' }, saved), '', saved)).toMatchObject({
+      input: { default_model: null },
+    });
+    expect(gatewaySaveInput(draft({}, inherited), '', inherited)).toEqual({
+      ok: true,
+      input: { provider: 'litellm', expected_endpoint_url: HOME },
+    });
+  });
+
   it('takes the attestation away when the address changes and asks for the key again', () => {
     const keyed = row({
       zdr_enforced: true,

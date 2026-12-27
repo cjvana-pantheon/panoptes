@@ -39,8 +39,8 @@ export interface LicenceJudge {
    */
   passOver(pkg: ShippedPackage, licence?: string | null): void;
   /**
-   * Why a package this scan judged is allowed although its licence is not permissive, or null when
-   * it is not or wasn't judged. Without a version, any version of the package answers.
+   * Why a policy or ignore rule waived a package this scan judged, or null without a waiver.
+   * Without a version, any version of the package answers.
    */
   waived(pkg: LicencePackage): string | null;
   /** The same answer for facts a stored finding holds, without counting it as a rule's hit. */
@@ -80,7 +80,8 @@ export function licencePackageOf(
 const REGISTRY_ECOSYSTEMS = new Set(['npm', 'cargo', 'pypi']);
 
 const REFERS_ELSEWHERE_RE = /^SEE LICEN[CS]E IN\b/i;
-const SHIPS: Readonly<Record<Exclude<LicenseTier, 'permissive'>, string>> = {
+const SHIPS: Readonly<Record<LicenseTier, string>> = {
+  permissive: 'ships under a permissive licence flagged by policy',
   weak_copyleft: 'ships under a copyleft licence',
   strong_copyleft: 'ships under a copyleft licence',
   network_copyleft: 'ships under a network copyleft licence',
@@ -100,7 +101,9 @@ export function licenceJudge(
   const keyOf = (pkg: Pick<ShippedPackage, 'ecosystem' | 'name'>, version: string | null): string =>
     JSON.stringify([pkg.ecosystem ?? '', pkg.name, version]);
   const waiverOf = ({ row }: ReturnType<typeof evaluate>): string | null => {
-    if ((row.action !== 'allow' && row.action !== 'ignored') || row.tier === 'permissive')
+    // A rule can waive even a permissive license on the deny list. An ordinary switch to a
+    // permissive license without a rule still resolves the finding.
+    if (row.action !== 'ignored' && (row.action !== 'allow' || row.tier === 'permissive'))
       return null;
     const rule = effective.rules.find(({ id }) => id === row.matched_ignore_rule_id);
     const licence = row.deciding_license.slice(0, 200);
@@ -131,9 +134,7 @@ export function licenceJudge(
         kind: unknown ? 'unknown' : 'copyleft',
         // Only a policy someone wrote raises an unreadable licence above low.
         severity: unknown && (row.action !== 'deny' || builtIn) ? 'low' : 'medium',
-        ships: absent
-          ? 'ships with no licence the platform can read'
-          : SHIPS[row.tier === 'permissive' ? 'prohibited' : row.tier],
+        ships: absent ? 'ships with no licence the platform can read' : SHIPS[row.tier],
         ruling: builtIn
           ? `No license policy is stored for the repository, and the built-in one ${verb}.`
           : `The ${effective.source} license policy ${verb}.`,

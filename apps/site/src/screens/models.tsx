@@ -370,6 +370,7 @@ export function ModelsScreen(): ReactNode {
   } | null>(null);
   const hydratedProviderRef = useRef(false);
   const savedGatewayRef = useRef('');
+  const discoveryRequest = useRef<AbortController | null>(null);
 
   const keyInputId = useId();
   const endpointInputId = useId();
@@ -504,6 +505,16 @@ export function ModelsScreen(): ReactNode {
         : (providerEntry?.key_updated_at ?? null);
   const usingSecretFile = selectedKeySource === 'secret_file';
   const isGateway = selectedProvider === 'litellm';
+  const gatewayEdited =
+    isGateway &&
+    (gatewayDraft.endpoint !== (liveProviderRow?.endpoint_url?.text ?? '') ||
+      draftKey.trim() !== '');
+  const savedAddress =
+    liveProviderRow?.endpoint_url?.text ?? liveProviderRow?.environment?.endpoint_url?.text;
+  useEffect(() => {
+    setDiscovered(null);
+    return () => discoveryRequest.current?.abort();
+  }, [savedAddress, selectedKeyUpdatedAt, selectedKeySource, selectedProvider]);
   // The worker checks a gateway on request, also while another provider is active.
   const shownCheck = isGateway
     ? (liveProviderRow?.last_check ?? null)
@@ -534,15 +545,20 @@ export function ModelsScreen(): ReactNode {
         ? 'go'
         : 'warn';
 
+  function forgetGatewayResults(): void {
+    discoveryRequest.current?.abort();
+    setTestOutcome(null);
+    setDiscovered(null);
+    testKeyAction.reset();
+    discoverModelsAction.reset();
+  }
+
   function selectProviderTab(next: ModelProviderName): void {
     setSelectedProvider(next);
     setDraftKey('');
     setKeyValidationError('');
-    setTestOutcome(null);
-    setDiscovered(null);
     keyAction.reset();
-    testKeyAction.reset();
-    discoverModelsAction.reset();
+    forgetGatewayResults();
     const row = providerRows.get(next);
     const entry = status?.providers?.[next];
     const endpoint = row?.endpoint_url?.text ?? entry?.endpoint_url ?? null;
@@ -556,35 +572,44 @@ export function ModelsScreen(): ReactNode {
     if (next === 'litellm') setGatewayDraft(gatewayDraftOf(row));
   }
 
-  function askWorkerToCheckGateway() {
-    return api.call(
-      PARITY_V2_CAPABILITIES.modelsProviderTest,
-      { provider: 'litellm' },
-      modelsProviderTestResultSchema
-    );
-  }
-
   function discoverGatewayModels(): void {
     keyAction.reset();
     setKeyValidationError('');
     setTestOutcome(null);
     setDiscovered(null);
     discoverModelsAction.run(async () => {
-      const found = await api.call(
-        'models.provider_models_list',
-        { provider: 'litellm' },
-        modelsProviderModelsListSchema
-      );
-      const outcome = discoveryOutcome(found);
-      if (outcome === null) {
-        setDiscovered(found);
-        return;
+      const request = new AbortController();
+      discoveryRequest.current = request;
+      const { signal } = request;
+      try {
+        const found = await api.call(
+          'models.provider_models_list',
+          { provider: 'litellm' },
+          modelsProviderModelsListSchema,
+          signal
+        );
+        if (signal.aborted) return;
+        const outcome = discoveryOutcome(found);
+        if (outcome === null) {
+          setDiscovered(found);
+          return;
+        }
+        if (found.ask_worker) {
+          await api.call(
+            PARITY_V2_CAPABILITIES.modelsProviderTest,
+            { provider: 'litellm' },
+            modelsProviderTestResultSchema,
+            signal
+          );
+          if (signal.aborted) return;
+          bundle.reload();
+        }
+        setTestOutcome({ provider: 'litellm', ...outcome });
+      } catch (error) {
+        if (!signal.aborted) throw error;
+      } finally {
+        if (discoveryRequest.current === request) discoveryRequest.current = null;
       }
-      if (found.ask_worker) {
-        await askWorkerToCheckGateway();
-        bundle.reload();
-      }
-      setTestOutcome({ provider: 'litellm', ...outcome });
     });
   }
 
@@ -747,6 +772,7 @@ export function ModelsScreen(): ReactNode {
               modelsProviderKeyClearResultSchema
             )
           : await api.call('models.key_clear', {}, keyClearSchema);
+      if (isGateway) forgetGatewayResults();
       setDraftKey('');
       setRemoveKeyOpen(false);
       bundle.reload();
@@ -1098,6 +1124,7 @@ export function ModelsScreen(): ReactNode {
                   discovered={discovered}
                   disabled={keyAction.busy}
                   onChange={(next) => {
+                    if (next.endpoint !== gatewayDraft.endpoint) forgetGatewayResults();
                     setGatewayDraft(next);
                     if (keyValidationError) setKeyValidationError('');
                   }}
@@ -1156,6 +1183,7 @@ export function ModelsScreen(): ReactNode {
                       disabled={!status.ui_key_available || keyAction.busy}
                       value={draftKey}
                       onChange={(e) => {
+                        if (isGateway) forgetGatewayResults();
                         setDraftKey(e.target.value);
                         if (keyValidationError) setKeyValidationError('');
                       }}
@@ -1167,7 +1195,7 @@ export function ModelsScreen(): ReactNode {
                     <GatewayActions
                       saving={keyAction.busy}
                       discovering={discoverModelsAction.busy}
-                      canDiscover={providersList !== null}
+                      canDiscover={providersList !== null && !gatewayEdited && !bundle.loading}
                       onDiscover={discoverGatewayModels}
                     />
                   ) : (
@@ -1191,7 +1219,12 @@ export function ModelsScreen(): ReactNode {
                       variant="secondary"
                       busy={testKeyAction.busy}
                       busyLabel="Testing..."
-                      disabled={keyAction.busy || testKeyAction.busy}
+                      disabled={
+                        keyAction.busy ||
+                        testKeyAction.busy ||
+                        gatewayEdited ||
+                        (isGateway && bundle.loading)
+                      }
                       onClick={testProviderConnection}
                     >
                       <PlugsConnected size={16} aria-hidden="true" />
@@ -1225,6 +1258,12 @@ export function ModelsScreen(): ReactNode {
                   <span>Enforce zero data retention (ZDR) for {providerMeta.name} requests</span>
                 </label>
               )}
+              {gatewayEdited ? (
+                <p role="note" className="text-sm text-muted">
+                  Save the gateway address and key before testing the connection or discovering
+                  models.
+                </p>
+              ) : null}
               {discoverModelsAction.feedback}
               {keyValidationError ? (
                 <p role="alert" className="text-sm text-danger">

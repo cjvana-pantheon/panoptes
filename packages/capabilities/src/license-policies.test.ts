@@ -530,6 +530,42 @@ describe('license policy storage', () => {
 });
 
 describe('licenses.evaluate_sbom coverage', () => {
+  it('previews default tier actions even for the saved context and keeps scoped exceptions', () =>
+    withRuntimeTestDb(async (db) => {
+      const admin = await asAdmin(db);
+      const repo = 'demo/api-service';
+      await admin('licenses.policy_upsert', {
+        scope_kind: 'repo',
+        scope_target: repo,
+        distribution_context: 'saas_internal',
+        strong_copyleft_action: 'deny',
+        deny_licenses: ['BSD-3-Clause'],
+        allow_licenses: ['AGPL-3.0-only'],
+        first_party_packages: ['@northwind/*'],
+      });
+      await admin('licenses.ignore_upsert', {
+        repo_pattern: repo,
+        package_pattern: 'waived',
+        rationale: 'Reviewed for this service',
+      });
+      const components = [
+        gpl,
+        { ...gpl, name: 'denied', license: 'BSD-3-Clause' },
+        { ...gpl, name: 'allowed', license: 'AGPL-3.0-only' },
+        { ...gpl, name: 'waived', license: 'SSPL-1.0' },
+        { ...gpl, name: '@northwind/ledger', license: null },
+      ];
+      const saved = { counts: { allow: 2, deny: 2, ignored: 1, warn: 0 } };
+      expect(await evaluate(db, { repo, components })).toMatchObject(saved);
+      expect(
+        await evaluate(db, { repo, components, distribution_context: 'saas_internal' })
+      ).toMatchObject({
+        counts: { allow: 3, deny: 1, ignored: 1, warn: 0 },
+        violations: [{ name: { text: 'denied' } }],
+      });
+      expect(await evaluate(db, { repo, components })).toMatchObject(saved);
+    }));
+
   it('never passes when it read nothing, or not all of a document', () =>
     withRuntimeTestDb(async (db) => {
       const repoId = await watch(db, 'demo/cli-tool');

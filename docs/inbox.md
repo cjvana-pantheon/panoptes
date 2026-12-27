@@ -105,7 +105,7 @@ Everyone signed in can read it. Only administrators can change policies and tick
 
 A signed-in administrator does these steps.
 
-1. Add a Jira sink with `sinks.upsert`: the site URL, project key, account email and API token. The policy uses its site, email and token. The sink itself can stay disabled. A site outside `atlassian.net` also has to be in the worker's [`PANOPTES_SINK_WEBHOOK_HOSTS`](configuration.md), which the supplied Compose file doesn't pass on.
+1. Add a Jira sink with `sinks.upsert`: the site URL, project key, account email and API token. The policy uses its site, email and token. The sink itself can stay disabled. A site outside `atlassian.net` also has to be in the worker's [`PANOPTES_SINK_WEBHOOK_HOSTS`](configuration.md), which you can set in the checkout's `.env` or the installer's worker environment.
 2. Create the policy with `ticketing.policy_upsert`. Give its sink a Jira account that nobody else uses, so a person's changes can be told from the worker's. A setting you leave out of a later call keeps its value.
 
    ```json
@@ -131,7 +131,9 @@ A signed-in administrator does these steps.
 3. Wait for the worker's preview, then read it with `ticketing.runs_list` and `ticketing.run_get`. `summary` says what a live run would do, and `field_problems` lists mapped fields and options that Jira doesn't have.
 4. Approve it with `ticketing.policy_mode_set`, `mode: "live"` and the `preview_run_id` you read.
 
-Approval is refused when the settings or the plan changed after that preview, when the preview is over 7 days old, or when Jira lacks a mapped field or option. One Jira project can have one live policy, and a policy can't go live while another one still has open tickets there. Change that policy instead. Changing a setting that decides what is written, or the site or email of the sink, puts the policy back in preview. So does a new token when the sink has no email. To stop all writes, set `mode: "preview"` or `enabled: false`. A run that is under way stops before its next write.
+Panoptes requires a matching plan and settings, a successful field check and a preview from the last 7 days. One Jira project can have one live policy. If another policy still has open tickets there, edit that policy instead.
+
+To stop writes, set `mode: "preview"` or `enabled: false`. The worker checks the policy and Jira connection before every write and retry. A request already sent can finish. Changing what the policy writes puts it back in preview. The worker also returns the policy to preview on its next run if you change the site or email, remove the connection or replace a token that has no separate email. If you rotate a token for the same configured email, the current run stops before its next write and the next run uses the new token.
 
 ### What gets a ticket
 
@@ -170,4 +172,4 @@ The description lists each finding with its package, versions, fix, host, path, 
 - **Another Jira project:** A ticket that someone moves to another project is still updated and closed there. To stop that, remove the sink account's access to that project.
 - **Accepted risk:** `ticketing.link_exception_set` leaves a ticket's severity alone until a date you give, or until you end it. The ticket still closes once everything on it is fixed.
 
-A run is `partial` when it left something for later or for a person, and `error` when it ended early. When Jira refuses one change, the run goes on with the other tickets. A refused sign-in ends the run. So does a rate limit with a long wait, and the next run starts after the time Jira gave.
+A run is `partial` when it leaves work for later or for a person, and `error` when it ends early. If Jira refuses one change, the worker continues with the other tickets. A refused sign-in or a long rate limit ends a live run. A rate-limited preview keeps its plan with `field_check` set to `not_checked`. The worker waits for the longer of the preview interval and Jira's `Retry-After` delay, which Panoptes caps at 1 hour. Other due policies can still run.

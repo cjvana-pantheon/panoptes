@@ -11,6 +11,8 @@ Panoptes (`https://github.com/eventools-io/panoptes`) is a strictly defensive, a
 | `nightly`           | Supported        | Pre-release qualification branch; validated daily before promotion to `main`.      |
 | `< 1.2`             | Not supported    | Upgrade to the current `v1.2.x` release using verified GHCR digests or Helm chart. |
 
+Keep advisory drafts, fleet exports, Jira previews and gateway diagnostics private. Approval of advisory wording in Panoptes does not send a report to the maintainers.
+
 ## Report a vulnerability privately
 
 Do **not** open a public GitHub issue, pull request, or discussion for suspected security vulnerabilities.

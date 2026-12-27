@@ -29209,7 +29209,7 @@
     {
       "name": "licenses.evaluate_sbom",
       "title": "Evaluate SBOM or components against license policy",
-      "description": "Evaluates a stored SBOM snapshot (by sbom_snapshot_id) or an inline component list against the effective distribution-aware license policy (a named service, then the repository, then the organization, then the built-in one) and the active scoped ignore rules, returning violations, tier counts and matched ignore rules. passed is true only when status is evaluated and nothing is denied. An empty, unsupported or partial document is not_run or incomplete, with status_reason, and so are a repository the desk does not know, an ecosystem none of whose components has a license, and a list in which more components lack a license than have one. Read-only, so it does not move the rules' hit counters.",
+      "description": "Evaluates a stored SBOM snapshot (by sbom_snapshot_id) or an inline component list against the effective distribution-aware license policy (a named service, then the repository, then the organization, then the built-in one) and the active scoped ignore rules, returning violations, tier counts and matched ignore rules. Omit distribution_context to apply saved tier actions. An explicit context previews its default tier actions, even when it matches the saved context. passed is true only when status is evaluated and nothing is denied. An empty, unsupported or partial document is not_run or incomplete, with status_reason, and so are a repository the desk does not know, an ecosystem none of whose components has a license, and a list in which more components lack a license than have one. Read-only, so it does not move the rules' hit counters.",
       "scope": "read",
       "write": false,
       "account_only": false,
@@ -31702,6 +31702,7 @@
                   ]
                 },
                 "default_model": { "type": ["string", "null"] },
+                "default_model_stored": { "type": "boolean" },
                 "metadata": {
                   "anyOf": [
                     {
@@ -31841,6 +31842,7 @@
                 "zdr_enforced",
                 "bound_endpoint_url",
                 "default_model",
+                "default_model_stored",
                 "metadata",
                 "environment",
                 "external_key",

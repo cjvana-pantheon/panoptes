@@ -276,6 +276,13 @@ describe('a gateway from a clean installation', () => {
         key: 'sk-mounted-key-1234567',
         model: 'Review-Standard',
       });
+      await admin.saveGateway(
+        { endpoint_url: elsewhere.PANOPTES_LITELLM_BASE_URL, zdr_enforced: false },
+        elsewhere.PANOPTES_LITELLM_BASE_URL
+      );
+      await admin.saveGateway({ endpoint_url: null, zdr_enforced: true });
+      // Returning to the previous URL needs a fresh list even during the API cooldown.
+      expect(await admin.discover()).toMatchObject({ ok: false, ask_worker: true, models: [] });
     }));
 
   it('works with a broker, and the API never exchanges the shared identity', () =>
@@ -365,6 +372,47 @@ describe('what the worker reports about a gateway', () => {
         last_check: 'unauthorized',
         check_requested_at: null,
       });
+    }));
+
+  it('forgets both API and worker lists when the key is replaced or removed', () =>
+    withRuntimeTestDb(async (db) => {
+      const env = vaultEnv();
+      const admin = await desk(db, env);
+      gateway.keys.add('sk-good-key-12345678');
+      await admin.saveGateway({ api_key: 'sk-good-key-12345678' });
+      await admin.call('models.provider_test', { provider: 'litellm' });
+      await modelsCycleWith(db, NOW, env);
+      expect(await admin.discover()).toMatchObject({ ok: true, checked_by: 'api' });
+      // The URL and clock do not change. A different key may see a different list.
+      await admin.saveGateway({ api_key: 'sk-mistyped-key-99999' });
+      expect(await admin.discover()).toMatchObject({ ok: false, models: [] });
+      await admin.saveGateway({ api_key: 'sk-good-key-12345678' });
+      await admin.call('models.provider_test', { provider: 'litellm' });
+      await modelsCycleWith(db, NOW, env);
+      await admin.call('models.provider_key_clear', { provider: 'litellm' });
+      expect(await admin.discover()).toMatchObject({ ok: false, ask_worker: true, models: [] });
+    }));
+
+  it('drops a late model list when the key is replaced during discovery', () =>
+    withRuntimeTestDb(async (db) => {
+      const env = vaultEnv();
+      const admin = await desk(db, env);
+      gateway.keys.add('sk-good-key-12345678');
+      await admin.saveGateway({ api_key: 'sk-good-key-12345678' });
+      await admin.call('models.provider_test', { provider: 'litellm' });
+      let changed = false;
+      await modelsCycleWith(db, NOW, env, undefined, async (input, init) => {
+        const response = await fetch(input, init);
+        if (gateway.calls.at(-1)?.path === '/model/info') {
+          await admin.saveGateway({ api_key: 'sk-another-key-12345678' });
+          changed = true;
+        }
+        return response;
+      });
+      expect(changed).toBe(true);
+      const [row] =
+        await db`select provider_status -> 'litellm' -> 'discovery' as list from model_settings`;
+      expect(row?.list).toBeNull();
     }));
 
   it('keeps a request that arrives while a check is running', () =>

@@ -406,7 +406,7 @@ Use active voice and present tense. Address the operator as "you" when they must
 | Action verbs          | Start with an imperative verb plus the exact target noun.                                                                                     | `Assign owner`, `Pause repository`, `Clear filter`                 |
 | Timestamps            | Always specify UTC when comparing across systems; include date on exports and handoffs.                                                       | `19 Dec 2026, 18:04 UTC`                                           |
 | Counts and units      | Use numerals with a space before units and match singular/plural nouns.                                                                       | `1 case`, `4 chains`, `15 min`, `$14.80 / $100`                    |
-| Honest unknowns       | Keep zero findings, missing reports, and unexecuted checks strictly separate.                                                                 | `0 findings`, `No report received`, `Not run`                      |
+| Honest unknowns       | Distinguish zero findings, partial fleet coverage, incomplete license checks and unexecuted checks.                                           | `0 findings`, `No report received`, `Not run`                      |
 | Punctuation           | Zero emoji, zero exclamation marks, zero non-ASCII symbols. Split complex steps into two sentences.                                           | `The import failed. Review the schema error and try again.`        |
 | Connection disclosure | Before enabling any external integration or LLM provider, state what leaves the host, what is redacted, the cost cap, and how to turn it off. | `Mounted key file or AES-256-GCM encrypted vault; off by default.` |
 

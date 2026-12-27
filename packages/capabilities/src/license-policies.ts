@@ -615,7 +615,9 @@ export const licensesEvaluateSbom = defineCapability({
     'Evaluates a stored SBOM snapshot (by sbom_snapshot_id) or an inline component list against ' +
     'the effective distribution-aware license policy (a named service, then the repository, then ' +
     'the organization, then the built-in one) and the active scoped ignore rules, returning ' +
-    'violations, tier counts and matched ignore rules. passed is true only when status is ' +
+    'violations, tier counts and matched ignore rules. Omit distribution_context to apply saved ' +
+    'tier actions. An explicit context previews its default tier actions, even when it matches ' +
+    'the saved context. passed is true only when status is ' +
     'evaluated and nothing is denied. An empty, unsupported or partial document is not_run or ' +
     'incomplete, with status_reason, and so are a repository the desk does not know, an ecosystem ' +
     'none of whose components has a license, and a list in which more components lack a license ' +
@@ -722,16 +724,15 @@ export const licensesEvaluateSbom = defineCapability({
       { repo, service_id: input.service_id ?? null },
       now
     );
-    const otherContext =
-      input.distribution_context !== undefined &&
-      input.distribution_context !== effective.policy.distribution_context;
-    const policy: LicensePolicyInput = otherContext
-      ? {
-          ...effective.policy,
-          distribution_context: input.distribution_context!,
-          tier_actions: {},
-        }
-      : effective.policy;
+    // An explicit choice previews the context's default tier actions, even for the saved context.
+    const policy: LicensePolicyInput =
+      input.distribution_context === undefined
+        ? effective.policy
+        : {
+            ...effective.policy,
+            distribution_context: input.distribution_context,
+            tier_actions: {},
+          };
 
     const partial = read !== null && (read.truncated || read.entries !== recorded);
     const evaluated = evaluateLicensePolicy(components, policy, effective.rules, {

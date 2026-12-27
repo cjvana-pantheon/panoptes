@@ -19,6 +19,7 @@ function compose(shared: boolean, remove?: string) {
     PANOPTES_ACCESS_ISSUER: 'https://example-team.cloudflareaccess.com',
     PANOPTES_ACCESS_AUDIENCE: 'c'.repeat(64),
     PANOPTES_PROVIDER_GITHUB_TOKEN: 'worker-fixture',
+    PANOPTES_SINK_WEBHOOK_HOSTS: 'jira.example.com,alerts.example.com',
   };
   if (remove) delete env[remove];
   return spawnSync(
@@ -97,3 +98,14 @@ it('preserves the standalone installation and its local profile', () => {
   expect(api.environment.PANOPTES_ACCESS_CLIENT_PORT).toBeUndefined();
   expect(api.volumes).toHaveLength(1);
 });
+
+it.each([false, true])(
+  'passes Jira and webhook hosts to the worker only (shared: %s)',
+  (shared) => {
+    const { api, worker } = model(shared);
+    expect(api.environment.PANOPTES_SINK_WEBHOOK_HOSTS).toBeUndefined();
+    expect(worker.environment.PANOPTES_SINK_WEBHOOK_HOSTS).toBe(
+      'jira.example.com,alerts.example.com'
+    );
+  }
+);

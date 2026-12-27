@@ -127,6 +127,8 @@ Every operation in Panoptes MUST be completable with a keyboard alone. Render a 
 | Route transitions      | Use real `<a href>` links for navigation; update `document.title` and move focus to the main region on client-side route change.                                                  |
 | Account or role change | Discard previous account views and unsaved form state before rendering the new session.                                                                                           |
 
+On the documentation portal, keep the heading at a linked section visible below the sticky masthead. Allow for navigation wrapping on small screens and check the link again after reloading.
+
 ## Show one primary action.
 
 <!-- page:buttons chapter:Controls tone:night -->

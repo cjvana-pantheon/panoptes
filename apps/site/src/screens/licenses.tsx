@@ -998,7 +998,7 @@ function Check({ known }: { known: Known }): ReactNode {
   const ready = source === 'text' ? license.trim() !== '' : snapshot !== '';
   function submit(event: FormEvent): void {
     event.preventDefault();
-    if (!ready) return;
+    if (!ready || judge.busy) return;
     setResult(null);
     judge.run(async () => {
       const subject =
@@ -1027,7 +1027,10 @@ function Check({ known }: { known: Known }): ReactNode {
     <section className={column} aria-label="Check a license">
       <form className="parity-panel" onSubmit={submit}>
         <p className={hint}>Nothing is saved, and this does not count as a match for a rule.</p>
-        <div className="grid min-w-0 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        <fieldset
+          disabled={judge.busy}
+          className="grid min-w-0 gap-3 sm:grid-cols-2 xl:grid-cols-3"
+        >
           <Field label="What to check" htmlFor={`${id}-source`}>
             <select
               id={`${id}-source`}
@@ -1147,7 +1150,7 @@ function Check({ known }: { known: Known }): ReactNode {
               ))}
             </select>
           </Field>
-        </div>
+        </fieldset>
         {snapshots.error ? (
           <ErrorNotice
             code={snapshots.error}

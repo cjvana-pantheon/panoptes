@@ -5,6 +5,42 @@ import { expect, test } from './desk.js';
 const path = (name: string) => '**/api/v1/capabilities/licenses.' + name;
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
 
+async function holdCheck(page: Page, fields: string[]) {
+  const release = Promise.withResolvers<void>();
+  const target = path('evaluate_sbom');
+  let requests = 0;
+  await page.route(target, async (route) => {
+    requests += 1;
+    await release.promise;
+    await route.continue();
+  });
+  const submit = button(page, 'Check');
+  const request = page.waitForRequest(target);
+  try {
+    await submit.focus();
+    await submit.press('Enter');
+    await request;
+    const pending = button(page, 'Checking...');
+    await expect(pending).toBeFocused();
+    await expect(pending).toBeDisabled();
+    await page.keyboard.press('Enter');
+    for (const label of [
+      'What to check',
+      'Service (optional)',
+      'How the software is used',
+      ...fields,
+    ]) {
+      await expect(page.getByLabel(label, { exact: true })).toBeDisabled();
+    }
+    await expect(page.getByRole('region', { name: 'Result' })).toHaveCount(0);
+  } finally {
+    release.resolve();
+  }
+  await expect(submit).toBeEnabled();
+  await page.unroute(target);
+  expect(requests).toBe(1);
+}
+
 async function checkPage(page: Page, label: string) {
   await page.evaluate(async () => {
     await Promise.all(document.getAnimations().map((a) => a.finished.catch(() => {})));
@@ -148,6 +184,71 @@ test('adds a rule that ends, shows its use and revokes it in two steps', async (
   await expect(main.getByRole('listitem').filter({ hasText: 'old-charts' })).toContainText('Ended');
 });
 
+test('keeps inputs tied to a pending license check and retries with the saved policy', async ({
+  page,
+  desk,
+}) => {
+  await desk.owner`
+    insert into license_policies (
+      scope_kind, scope_target, distribution_context, permissive_action, weak_copyleft_action,
+      strong_copyleft_action, network_copyleft_action, prohibited_action, unknown_action)
+    values ('org', '*', 'saas_internal', 'allow', 'allow', 'deny', 'deny', 'deny', 'warn')`;
+  await page.goto(desk.origin + '/licenses');
+  await button(page, 'Check a license').click();
+  const license = page.getByLabel('License', { exact: true });
+  const context = page.getByLabel('How the software is used');
+  const result = page.getByRole('region', { name: 'Result' });
+  await license.fill('   ');
+  await expect(button(page, 'Check')).toBeDisabled();
+  await license.fill('MIT');
+  await holdCheck(page, ['License', 'Package (optional)', 'Repository (optional)']);
+  await expect(result.getByRole('heading', { name: 'Allowed' })).toBeVisible();
+  await license.fill('GPL-3.0-only');
+  await expect(result).toHaveCount(0);
+  await page.route(path('evaluate_sbom'), (route) => route.abort(), { times: 1 });
+  await button(page, 'Check').click();
+  await expect(page.getByRole('alert')).toBeVisible();
+  await expect(license).toHaveValue('GPL-3.0-only');
+  await expect(license).toBeEnabled();
+  await expect(result).toHaveCount(0);
+  await button(page, 'Check').click();
+  await expect(result.getByRole('heading', { name: 'Denied' })).toBeVisible();
+  await context.selectOption('saas_internal');
+  await expect(result).toHaveCount(0);
+  await button(page, 'Check').click();
+  await expect(result.getByRole('heading', { name: 'Allowed' })).toBeVisible();
+  await page.reload();
+  await button(page, 'Check a license').click();
+  await expect(context).toHaveValue('');
+  await license.fill('GPL-3.0-only');
+  await button(page, 'Check').click();
+  await expect(result.getByRole('heading', { name: 'Denied' })).toBeVisible();
+  const release = Promise.withResolvers<void>();
+  const target = path('evaluate_sbom');
+  await page.route(
+    target,
+    async (route) => {
+      await release.promise;
+      await route.continue();
+    },
+    { times: 1 }
+  );
+  try {
+    const loading = page.waitForRequest(target);
+    await button(page, 'Check').click();
+    await loading;
+    await button(page, 'Policies').click();
+    await button(page, 'Check a license').click();
+    const response = page.waitForResponse(target);
+    release.resolve();
+    await response;
+    await expect(license).toHaveValue('');
+    await expect(result).toHaveCount(0);
+  } finally {
+    release.resolve();
+  }
+});
+
 test('checks one license and a stored SBOM, and never calls a partial one allowed', async ({
   page,
   desk,
@@ -195,7 +296,8 @@ test('checks one license and a stored SBOM, and never calls a partial one allowe
   const pick = async (branch: string) => {
     const option = choice.getByRole('option', { name: new RegExp(`acme/shop, ${branch},`) });
     await choice.selectOption(await option.getAttribute('value'));
-    await button(page, 'Check').click();
+    if (branch === 'main') await holdCheck(page, ['SBOM']);
+    else await button(page, 'Check').click();
   };
   await pick('main');
   await expect(result.getByRole('heading', { name: 'Denied' })).toBeVisible();

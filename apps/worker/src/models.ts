@@ -11,6 +11,7 @@ import {
   mergeProviderStatus,
   providerStatusOf,
   reapModelCalls,
+  recordGatewayDiscovery,
   recordModelKeyCheck,
   recordModelKeyPresence,
 } from '@panoptes/capabilities';
@@ -52,15 +53,13 @@ async function checkProvider(
   const found = await loaded.discover(signal);
   if (!found.ok || signal?.aborted) return;
   const { source, models, truncated, skipped } = found;
-  await mergeProviderStatus(db, loaded.name, {
-    discovery: {
-      source,
-      models: [...models],
-      truncated,
-      skipped,
-      endpoint_url: loaded.provider.endpointUrl ?? null,
-      checked_at: now.toISOString(),
-    },
+  await recordGatewayDiscovery(db, loaded.saved, {
+    source,
+    models: [...models],
+    truncated,
+    skipped,
+    endpoint_url: loaded.provider.endpointUrl ?? null,
+    checked_at: now.toISOString(),
   });
 }
 

@@ -79,6 +79,12 @@ Alongside the 9 upstream external binaries and core `SCANNER_ENGINES` toggles, `
 - **Allowlisted passive surface and retest lanes:** Website TLS/PQC/header/DNS checks (`surface.check`), DNS-only host discovery (`hosts.resolve`), bounded same-origin site crawl (`PANOPTES_SCANNER_CRAWL_HOSTS`), runtime edge probes (`PANOPTES_SCANNER_PROBE_HOSTS`), hosted drift checks (`PANOPTES_SCANNER_HOSTED_DRIFT_HOSTS`), passive Nuclei posture checks (strictly passive/safe tags only -- never intrusive or exploit templates), and explicit-launch secret liveness checks (`PANOPTES_SCANNER_LIVENESS_HOSTS`). Every host-contacting lane refuses all traffic when its allowlist is blank and can also be re-run safely for proof-of-fix pentest retests.
 - **Surface-first defensive dogfooding and coverage ledger (`apps/scanner/src/dogfood/`, `scripts/panoptes-dogfood.mjs`):** Zero-dependency static multi-surface discovery (HTTP, SQL RLS, CLI, AI/MCP, CI workflows, container ports, desktop updaters, dependencies), deterministic scope engine (`host`, `host-port`, `path-prefix`, IPv4/IPv6 `cidr`, linear-DP `glob` with refusal audit log), risk-ordered idempotent review planner across 15 check classes, anti-handwaving ledger enforcing dual-principal authorization verification (`authz-object`, `authz-role`) and credential-leak blocking, atomic `0700`/`0600` `.panoptes-dogfood/` persistence, and honest Markdown/SARIF 2.1.0/PTaaS exports. See [docs/security-dogfooding.md](../security-dogfooding.md) and `.agents/skills/panoptes-dogfood/SKILL.md`.
 
+### Checking license decisions
+
+Omit `distribution_context` from `licenses.evaluate_sbom` for the saved tier actions. An explicit context previews its defaults even when the context matches the saved one. Keep list entries and ignore rules in both paths. The license form locks its inputs during evaluation so a delayed answer stays tied to the displayed values. Exercise both sources with `pnpm e2e e2e/licenses.operations.spec.ts`.
+
+An ignore rule can waive a license from any tier, including a permissive license that appears in a deny list. Preserve the rule, expiry and `accepted_risk` state until the rule ends or the package changes. A change to a permitted license without a waiver can resolve the finding.
+
 ## Generic PostgreSQL `security_monitor` collector
 
 Panoptes includes a generalized, read-only PostgreSQL/Supabase telemetry collector (`packages/core/src/monitor.ts`, `apps/scanner/src/monitor/`) that queries a least-privilege `security_monitor` schema over TLS using the `panoptes_monitor_reader` role pattern:

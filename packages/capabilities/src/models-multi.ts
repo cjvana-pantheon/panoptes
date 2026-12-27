@@ -179,7 +179,13 @@ function gatewayKeySource(
  * Forgets what the last check said about a key that is being replaced. The active provider's
  * reading in `model_settings` is cleared by the statement that calls this.
  */
-const forgottenCheck = { check: null, checked_at: null, detail: null, over_limit: false } as const;
+const forgottenCheck = {
+  check: null,
+  checked_at: null,
+  detail: null,
+  over_limit: false,
+  discovery: null,
+} as const;
 
 async function assertActiveAdmin(db: TransactionSql, actor: Actor): Promise<string> {
   const actorId = actor.kind === 'account' ? actor.id : null;
@@ -633,6 +639,8 @@ const providerSummarySchema = z.object({
   /** The gateway address the stored key and attestation were saved for. Neither goes elsewhere. */
   bound_endpoint_url: untrustedTextSchema.nullable(),
   default_model: z.string().nullable(),
+  /** A stored override can equal the environment's current default. */
+  default_model_stored: z.boolean(),
   metadata: liteLlmProviderMetadataSchema.nullable(),
   environment: gatewayEnvironmentSchema.nullable(),
   /** The gateway's key is not in the vault, so only the worker can say whether it works. */
@@ -744,6 +752,7 @@ export const modelsProvidersList = defineCapability({
         // A gateway without one is sent the first model of each profile.
         default_model:
           stored?.default_model ?? (environment ? environment.default_model : meta.defaultModel),
+        default_model_stored: stored?.default_model != null,
         metadata: isGateway ? parseStoredLiteLlmMetadata(stored?.metadata) : null,
         environment,
         external_key: isGateway && !hasStoredKey && !filePresent,
@@ -1365,10 +1374,15 @@ export const modelsProviderModelsList = defineCapability({
 const LITELLM_DISCOVERY_COOLDOWN_MS = 3_000;
 /** Failures of this process that say nothing about the worker's own access to the gateway. */
 const WORKER_CAN_ANSWER = new Set(['key_missing', 'invalid_setting', 'unreachable', 'timeout']);
-const discoveryInFlight = new Map<string, Promise<ModelsProviderModelsListOutput>>();
-const discoveryRecent = new Map<
-  string,
-  { readonly expiresAtMs: number; readonly result: ModelsProviderModelsListOutput }
+// Keep at most one current probe and one recent answer per installation. Rotating a key on the
+// same URL may change the available models, even within the cooldown.
+const discoveryInFlight = new WeakMap<
+  Sql,
+  { key: string; probe: Promise<ModelsProviderModelsListOutput> }
+>();
+const discoveryRecent = new WeakMap<
+  Sql,
+  { key: string; expiresAtMs: number; result: ModelsProviderModelsListOutput }
 >();
 
 export interface InvokeLiteLlmModelsDiscoveryOptions {
@@ -1429,7 +1443,7 @@ export async function invokeLiteLlmModelsDiscovery(
       : INVOKE_TIMEOUT_MS;
 
   // Short read-only transaction: verify active admin and read endpoint/key, then release pool slot.
-  const precheck = await db.begin('read only', async (tx) => {
+  const precheck = await db.begin('isolation level repeatable read read only', async (tx) => {
     await tx`select set_config('statement_timeout', ${String(timeoutMs)}, true)`;
     const [acct] = await tx<{ active: boolean }[]>`
       select role = 'admin' and disabled_at is null as active
@@ -1438,10 +1452,8 @@ export async function invokeLiteLlmModelsDiscovery(
     if (acct?.active !== true) {
       return { kind: 'forbidden' as const };
     }
-    const [stored] = await tx<{ endpoint_url: string | null }[]>`
-      select endpoint_url from model_provider_secrets where provider = 'litellm'`;
+    const { endpointUrl, fingerprint } = await savedKeyOf(tx, 'litellm');
     const [rawSettings] = await tx`select * from model_settings`;
-    const endpointUrl = stored?.endpoint_url ?? null;
     const [savedKey] = await Promise.allSettled([
       openStoredProviderKey(tx, 'litellm', env, {
         endpointUrl: resolveLiteLlmEndpoint(endpointUrl, env, options.policy),
@@ -1451,6 +1463,7 @@ export async function invokeLiteLlmModelsDiscovery(
     return {
       kind: 'ok' as const,
       endpointUrl,
+      fingerprint,
       savedKey,
       workerList: providerStatusOf(modelSettingsFromRow(rawSettings), 'litellm').discovery,
     };
@@ -1487,7 +1500,8 @@ export async function invokeLiteLlmModelsDiscovery(
       checked_at: checkedAt,
     });
 
-  const cacheKey = resolveLiteLlmEndpoint(precheck.endpointUrl, env, options.policy) ?? '';
+  const address = resolveLiteLlmEndpoint(precheck.endpointUrl, env, options.policy);
+  const cacheKey = JSON.stringify([address, precheck.fingerprint, precheck.workerList?.checked_at]);
 
   // The probe is shared, so no caller's own disconnect may end it for the others.
   const runProbe = async (): Promise<ModelsProviderModelsListOutput> => {
@@ -1508,10 +1522,10 @@ export async function invokeLiteLlmModelsDiscovery(
     // The worker has the same settings and saved key, so it can't make up for a missing address or
     // use a key that belongs elsewhere either.
     const workerCanAnswer =
-      cacheKey !== '' &&
+      address !== null &&
       WORKER_CAN_ANSWER.has(result.error) &&
       result.detail !== 'saved_key_elsewhere';
-    if (workerCanAnswer && precheck.workerList?.endpoint_url === cacheKey) {
+    if (workerCanAnswer && precheck.workerList?.endpoint_url === address) {
       return present(precheck.workerList, 'worker', new Date(precheck.workerList.checked_at));
     }
     return {
@@ -1540,26 +1554,26 @@ export async function invokeLiteLlmModelsDiscovery(
   };
 
   const bypassCache = options.fetch !== undefined || options.resolveHost !== undefined;
-  const cached = bypassCache ? undefined : discoveryRecent.get(cacheKey);
-  if (cached && cached.expiresAtMs > now().getTime()) return cached.result;
-  let probe = discoveryInFlight.get(cacheKey);
-  if (probe === undefined) {
-    probe = runProbe()
-      .then((result) => {
-        // A failure is not remembered: the next click comes after somebody fixed something.
-        if (result.ok && !bypassCache) {
-          discoveryRecent.set(cacheKey, {
-            expiresAtMs: now().getTime() + LITELLM_DISCOVERY_COOLDOWN_MS,
-            result,
-          });
-        }
-        return result;
-      })
-      .finally(() => {
-        discoveryInFlight.delete(cacheKey);
-      });
-    discoveryInFlight.set(cacheKey, probe);
-  }
+  const cached = bypassCache ? undefined : discoveryRecent.get(db);
+  if (cached?.key === cacheKey && cached.expiresAtMs > now().getTime()) return cached.result;
+  const pending = discoveryInFlight.get(db);
+  if (pending?.key === cacheKey) return untilDisconnect(pending.probe);
+  const probe = runProbe()
+    .then((result) => {
+      // A failure is not remembered: the next click comes after somebody fixed something.
+      if (result.ok && !bypassCache && discoveryInFlight.get(db)?.probe === probe) {
+        discoveryRecent.set(db, {
+          key: cacheKey,
+          expiresAtMs: now().getTime() + LITELLM_DISCOVERY_COOLDOWN_MS,
+          result,
+        });
+      }
+      return result;
+    })
+    .finally(() => {
+      if (discoveryInFlight.get(db)?.probe === probe) discoveryInFlight.delete(db);
+    });
+  discoveryInFlight.set(db, { key: cacheKey, probe });
   return untilDisconnect(probe);
 }
 

@@ -573,6 +573,7 @@ describe('Wave 2 capability registry & UI contract reconciliation', () => {
               zdr_enforced: true,
               bound_endpoint_url: null,
               default_model: 'anthropic/claude-sonnet-5.5',
+              default_model_stored: false,
               metadata: null,
               environment: null,
               external_key: false,
@@ -594,6 +595,7 @@ describe('Wave 2 capability registry & UI contract reconciliation', () => {
               zdr_enforced: false,
               bound_endpoint_url: untrusted('https://gateway.example.com'),
               default_model: 'litellm/review-standard',
+              default_model_stored: true,
               metadata: { wire_protocol: 'openai', reasoning_effort: 'none' },
               environment: {
                 endpoint_url: untrusted('https://gateway.example.com'),

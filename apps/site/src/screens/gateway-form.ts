@@ -41,6 +41,7 @@ type GatewayRow = Pick<
   | 'bound_endpoint_url'
   | 'zdr_enforced'
   | 'default_model'
+  | 'default_model_stored'
   | 'metadata'
   | 'environment'
   | 'key_masked'
@@ -53,12 +54,10 @@ type GatewayRow = Pick<
 
 const environmentEndpoint = (row: GatewayRow) => row.environment?.endpoint_url?.text ?? null;
 
-/** The default model an administrator saved. The list reports the environment's one the same way. */
+/** Older servers only reported the effective default, so infer its source only for them. */
 function savedModel(row: GatewayRow): string {
-  const fromEnvironment = row.environment?.default_model ?? null;
-  return row.default_model !== null && row.default_model !== fromEnvironment
-    ? row.default_model
-    : '';
+  const stored = row.default_model_stored ?? row.default_model !== row.environment?.default_model;
+  return stored ? (row.default_model ?? '') : '';
 }
 
 export function gatewayDraftOf(row: GatewayRow | undefined): GatewayDraft {

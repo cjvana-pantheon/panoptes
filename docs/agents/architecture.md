@@ -66,6 +66,8 @@ Panoptes separates worker jobs from scanner jobs into two isolated queues and se
 - **Worker loop (`apps/worker/src/loop.ts`, `loop-queue.ts`, `schedule.ts`):** Connects as `panoptes_worker` (or `panoptes_app` in simplified single-role setups). Uses leased claims with heartbeat renewal, automatic reclamation of expired leases after crashes, bounded retries with backoff, and transactional commit of job output plus queue status. Runs detection evaluation, provider feeds, rescan requests, scheduled CVE reviews, alert/ticketing delivery, enabled Jira ticketing policies, retention/IP truncation, server case investigations, and plain-language search planning.
 - **Scanner loop (`apps/scanner/src/loop.ts`, `schedule.ts`):** Connects as the least-privilege `panoptes_scanner` role (zero access to `accounts`, `account_passwords`, `account_passkeys`, `webauthn_challenges`, `oidc_settings`, `oidc_client_secrets`, `sessions`, `signin_links`, `api_tokens`, `model_provider_secrets`, or `alert_sink_secrets`). Runs in a read-only root filesystem container with non-root UID, bounded scratch volume, and per-engine `PANOPTES_SCANNER_*_ENABLED` opt-in switches. Never executes repository build scripts or git hooks.
 
+The Jira policy runner and webhook dispatcher share the worker's `PANOPTES_SINK_WEBHOOK_HOSTS`. Keep it out of the common service settings. Test both the standalone and shared checkout with `scripts/access-compose.test.ts`. The packaged installer loads worker settings through its local overlay.
+
 ## Trust boundaries and listener separation
 
 Panoptes isolates untrusted inputs and credential domains at process and network boundaries:

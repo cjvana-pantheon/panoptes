@@ -202,6 +202,10 @@ The API service never receives a key file. It says that the key is kept outside 
 
 **Test connection** asks the worker to check the gateway, which it does on its next pass even while model use is off. The worker then also reads the model list again. The result appears on the page after a refresh.
 
+Editing the address or key clears the model list. Save those changes before testing the connection or choosing **Discover models** again. A different key can make different models available at the same address.
+
+The **Default model** field shows a saved override even when it matches `PANOPTES_LITELLM_MODEL`. To follow the server setting again, clear the field and choose **Save gateway**. The server setting then appears as a placeholder.
+
 The page says which server setting is missing when the address in `PANOPTES_LITELLM_BASE_URL` is not allowed or `PANOPTES_LITELLM_MODEL` is not a model name.
 
 A setting saved on this page wins over the environment. A control left on **Server environment** or **Default** stores nothing, so later changes to the environment apply. Changing the address needs the attestation again, and the key again if one is saved, in the same save. An attestation and a saved key cover one address. If the environment moves to another gateway, calls stop and the saved key is not sent there, until an administrator attests the new address and enters its key. A save from a page that still shows the earlier address is refused. A mounted or brokered key goes only to the address from the environment, to loopback, or to a host in `PANOPTES_LITELLM_ALLOWED_HOSTS`. **Remove key** removes the key and keeps the address, attestation and other settings.

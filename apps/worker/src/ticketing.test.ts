@@ -341,6 +341,52 @@ describe('a policy that is not live', () => {
       expect(preview.summary).toContain('1 more ticket waits for later runs.');
     }));
 
+  it('waits for Retry-After before checking a rate-limited preview again', () =>
+    withRuntimeTestDb(async (db) => {
+      const { run, cycle, jira } = await desk(db, { sync_interval_minutes: 15 }, { live: false });
+      jira.fail(/createmeta/, { status: 429, headers: { 'Retry-After': '3600' } });
+      const limited = await run(0);
+      expect(limited).toMatchObject({ status: 'partial', field_check: 'not_checked' });
+      expect(limited.next!.getTime()).toBeGreaterThanOrEqual(at(1).getTime());
+      await cycle(0.75);
+      expect(jira.requests).toHaveLength(1);
+      // A shorter Retry-After must not increase the normal polling frequency.
+      jira.fail(/createmeta/, { status: 429, headers: { 'Retry-After': '60' } });
+      expect((await run(1.1)).next!.getTime()).toBeGreaterThanOrEqual(at(1.35).getTime());
+      expect(await run(1.4)).toMatchObject({ status: 'ok', field_check: 'ok' });
+      expect(jira.writes).toEqual([]);
+    }));
+
+  it('runs the other due policies before reporting an unexpected error', () =>
+    withRuntimeTestDb(async (db) => {
+      const { sinkId, jira } = await desk(db, {}, { live: false });
+      // A null next_run_at puts Northwind Ledger first.
+      await db`
+        insert into ticketing_sync_policies (name, alert_sink_id, project_key, enabled, next_run_at)
+        values ('Acme Cloud', ${sinkId}, 'SEC', true, ${NOW})`;
+      const error = new Error('Synthetic retry failure');
+      jira.fail(/createmeta/, { status: 429, headers: { 'Retry-After': '1' } });
+      await expect(
+        runTicketingCycle(db, NOW, undefined, {
+          env,
+          transport: {
+            fetcher: jira.fetcher,
+            resolve: () => Promise.resolve(['93.184.216.34']),
+            sleep: () => Promise.reject(error),
+          },
+        })
+      ).rejects.toBe(error);
+      expect(
+        await db`
+        select p.name, p.lease_id, r.status from ticketing_sync_policies p
+        left join ticketing_sync_runs r on r.policy_id = p.id order by p.name`
+      ).toEqual([
+        { name: 'Acme Cloud', lease_id: null, status: 'ok' },
+        { name: 'Northwind Ledger', lease_id: null, status: 'error' },
+      ]);
+      expect(jira.writes).toEqual([]);
+    }));
+
   it('counts two new tickets with the same label as two', () =>
     withRuntimeTestDb(async (db) => {
       await addHost(db, 'web-1');
@@ -1631,6 +1677,51 @@ describe('a crash or a change halfway', () => {
         { state: 'open' },
       ]);
     })
+  );
+
+  it.each(['site', 'email', 'deletion', 'token', 'token with email'])(
+    'stops before another write after a Jira connection change (%s)',
+    (change) =>
+      withRuntimeTestDb(async (db) => {
+        await addHost(db, 'web-01');
+        await addHost(db, 'db-01', { group: 'data' });
+        const { admin, sinkId, jira, approve, run, policy } = await desk(db, {}, { live: false });
+        const context = { db, actor: admin, env, now: () => at(1) };
+        const updateSink = (target: object, secret?: string) =>
+          invoke(context, 'sinks.upsert', {
+            id: sinkId,
+            name: 'Acme Jira',
+            kind: 'jira',
+            target_config: { site_url: FAKE_SITE, project_key: 'SEC', ...target },
+            secret,
+          });
+        if (change === 'token') await updateSink({}, `${FAKE_EMAIL}:${FAKE_TOKEN}`);
+        await approve(0);
+        jira.onRequest = async ({ method, path }) => {
+          if (method !== 'POST' || path !== '/issue') return;
+          if (change === 'deletion') await invoke(context, 'sinks.delete', { id: sinkId });
+          else if (change === 'site') {
+            await updateSink({ site_url: 'https://northwind.atlassian.net', email: FAKE_EMAIL });
+          } else if (change === 'email') await updateSink({ email: 'other@example.com' });
+          else
+            await updateSink(
+              change === 'token' ? {} : { email: FAKE_EMAIL },
+              'synthetic-replacement'
+            );
+        };
+        expect(await run(1)).toMatchObject({ status: 'error', created_count: 1 });
+        expect(jira.writes).toEqual(['POST /issue']);
+        expect(await policy()).toMatchObject({ lease_id: null });
+        jira.onRequest = undefined;
+        if (change === 'token with email') {
+          // The approved account is unchanged. The new token is unknown to the fake.
+          expect(await run(2)).toMatchObject({ mode: 'live', status: 'error' });
+        } else {
+          expect(await run(2)).toMatchObject({ mode: 'preview' });
+          expect(await policy()).toMatchObject({ mode: 'preview', approved_config_hash: null });
+        }
+        expect(jira.writes).toEqual(['POST /issue']);
+      })
   );
 
   it('sends nothing more once an administrator turns the policy off or takes live away', () =>

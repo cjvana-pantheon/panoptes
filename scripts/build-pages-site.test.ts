@@ -209,6 +209,8 @@ describe('Panoptes GitHub Pages documentation portal builder', () => {
       expect(css).toContain('.api-op-card');
       expect(css).toContain('.doc-article img[src*="assets/docs/"]');
       expect(css).toContain('.doc-article .table-wrap');
+      expect(css).toContain('scroll-margin-block-start: calc(2 * var(--mast-height))');
+      expect(css).toContain('scroll-margin-block-start: calc(4 * var(--mast-height))');
       expect(css).toContain('display: table;');
 
       // Validate emitted browser JS syntax, strict safety, pure ASCII, and zero leaks.

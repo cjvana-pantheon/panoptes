@@ -153,7 +153,21 @@ describe('gateway settings and the environment', () => {
       const admin = await adminDesk(db);
       expect((await admin.row()).default_model).toBeNull();
       const fromEnv = { PANOPTES_LITELLM_MODEL: 'claude-opus-5@default' };
-      expect((await admin.row(fromEnv)).default_model).toBe('litellm/claude-opus-5@default');
+      const model = 'litellm/claude-opus-5@default';
+      expect(await admin.row(fromEnv)).toMatchObject({
+        default_model: model,
+        default_model_stored: false,
+      });
+      await admin.save({ default_model: model }, fromEnv);
+      expect(await admin.row(fromEnv)).toMatchObject({
+        default_model: model,
+        default_model_stored: true,
+      });
+      await admin.save({ default_model: null }, fromEnv);
+      expect(await admin.row({ PANOPTES_LITELLM_MODEL: 'review-standard' })).toMatchObject({
+        default_model: 'litellm/review-standard',
+        default_model_stored: false,
+      });
       await admin.save({ default_model: 'vertex_ai/deepseek-ai/r1' }, fromEnv);
       expect((await admin.row(fromEnv)).default_model).toBe('vertex_ai/deepseek-ai/r1');
     }));

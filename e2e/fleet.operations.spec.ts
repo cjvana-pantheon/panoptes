@@ -52,6 +52,33 @@ const OPENSSL = {
   vulnerabilities: [],
 };
 
+async function failPendingSave(page: Page, operation: string, save: string) {
+  const held = Promise.withResolvers<void>();
+  await page.route(
+    '**/api/v1/capabilities/' + operation,
+    async (route) => {
+      await held.promise;
+      await route.abort();
+    },
+    { times: 1 }
+  );
+  try {
+    await button(page, save).click();
+    const form = page.locator('form').filter({ has: button(page, 'Saving...') });
+    await expect(form).toBeVisible();
+    await expect(form.locator('input:enabled, select:enabled, textarea:enabled')).toHaveCount(0);
+  } finally {
+    held.resolve();
+  }
+  await expect(button(page, save)).toBeEnabled();
+  await expect(
+    page
+      .locator('form')
+      .filter({ has: button(page, save) })
+      .getByRole('alert')
+  ).toBeVisible();
+}
+
 async function seedFleet(page: Page, origin: string) {
   await send(page, origin, 'cloudposture.account_upsert', {
     provider: 'gcp',
@@ -225,6 +252,10 @@ test('sets who may send an inventory and how labels are read', async ({ page, de
   await expect(dialog.getByRole('alert')).toContainText('"**"');
   await dialog.getByLabel('Excluded paths (optional)').fill('/var/lib/docker/*');
   await checkPage(page, 'access-form');
+  await failPendingSave(page, 'inventory.ingest_access_set', 'Save access');
+  await expect(dialog.getByRole('checkbox', { name: /Inventory export/ })).toBeChecked();
+  await expect(dialog.getByLabel('Excluded paths (optional)')).toBeEnabled();
+  await expect(dialog.getByLabel('Excluded paths (optional)')).toHaveValue('/var/lib/docker/*');
   await button(page, 'Save access').click();
   await expect(dialog).toBeHidden();
   await expect(main.getByText('Tokens that may send: 1')).toBeVisible();
@@ -238,6 +269,9 @@ test('sets who may send an inventory and how labels are read', async ({ page, de
   await button(page, 'Save settings').click();
   await expect(main.getByRole('alert')).toContainText('"live = sandbox"');
   await main.getByLabel('What each environment value means').fill('live = production');
+  await failPendingSave(page, 'inventory.settings_set', 'Save settings');
+  await expect(main.getByLabel('Owner labels')).toBeEnabled();
+  await expect(main.getByLabel('Owner labels')).toHaveValue('squad\nteam');
   await button(page, 'Save settings').click();
   await expect(main.getByText('Settings saved.')).toBeVisible();
   await expect(button(page, 'Save settings')).toBeDisabled();
@@ -256,18 +290,15 @@ test('is read-only for a member, and keeps a rule after a failed save', async ({
   await seedFleet(page, desk.origin);
   const main = page.getByRole('main');
   const dialog = page.getByRole('dialog');
-  const upsert = '**/api/v1/capabilities/inventory.classification_rule_upsert';
   await page.goto(desk.origin + '/fleet');
   await button(page, 'Classification rules').click();
   await button(page, 'New rule').click();
   await dialog.getByLabel('Name', { exact: true }).fill('ledger');
   await dialog.getByLabel('Resource name (optional)').fill('ledger-*');
   await dialog.getByLabel('Owner (optional)').fill('ledger');
-  await page.route(upsert, (route) => route.abort());
-  await button(page, 'Save rule').click();
-  await expect(dialog.getByRole('alert')).toBeVisible();
+  await failPendingSave(page, 'inventory.classification_rule_upsert', 'Save rule');
+  await expect(dialog.getByLabel('Owner (optional)')).toBeEnabled();
   await expect(dialog.getByLabel('Owner (optional)')).toHaveValue('ledger');
-  await page.unroute(upsert);
   await button(page, 'Save rule').click();
   await expect(dialog).toBeHidden();
 

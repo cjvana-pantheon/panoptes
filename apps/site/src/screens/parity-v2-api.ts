@@ -1055,6 +1055,7 @@ export const modelsProviderSummarySchema = z.object({
   zdr_enforced: z.boolean(),
   bound_endpoint_url: safeOutsideNullable.default(null),
   default_model: z.string().nullable(),
+  default_model_stored: z.boolean().optional(),
   metadata: z
     .object({
       wire_protocol: z.enum(['openai', 'anthropic']).optional(),

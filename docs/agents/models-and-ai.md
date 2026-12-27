@@ -43,6 +43,8 @@ The adapter is `packages/models/src/litellm.ts`. `loadModelProvider` in `package
 - **Addresses.** `gatewayAddressProblem` in `packages/core/src/gateway-address.ts` holds the rules for hosts. The adapter and the models screen both use it, so change a rule there and nowhere else.
 - **Budgets.** `usageMonthMicros` and `usageDayMicros` are null when the gateway counts neither window. A spent budget is `overLimit`, never a made-up usage figure.
 - **Model names.** `normalizeGatewayModelId` accepts gateway names, keeps their case and refuses wildcards. Other providers keep `modelIdSchema`. A ledger row names at most `MODEL_REQUESTED_MAX` models.
+- **Default model.** `models.providers_list` returns the effective `default_model`. Use `default_model_stored` to tell whether the administrator saved it, even when its value matches the environment. Send `default_model: null` to remove an override.
+- **Discovery.** Editing the gateway address or key clears the picker and cancels the browser request. A saved address or key change invalidates the worker list. `recordGatewayDiscovery` checks the saved key, address and check time again after the network call. Share an API probe only for the same database, address, key fingerprint and worker discovery time.
 
 ## Provider-agnostic personal workstation runner (`scripts/investigator.ts`)
 

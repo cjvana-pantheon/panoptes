@@ -37,6 +37,8 @@ Select checks proportional to the change, and re-run every invalidated check aft
 
 The portal (`scripts/build-pages-site.mjs`) builds `overview.html` from the repository README, features `docs/mcp.md` (`docs/mcp.html`) alongside `api-explorer.html`, and renders every `docs/*.md` and `docs/agents/*.md` guide (except `BRAND_GUIDE.md` and `DESIGN_GUIDE.md`, which ship as embedded offline handbooks `brand.html` and `design.html`). For local PNGs, include both inline images and linked originals in `EXTRA_PNG_ASSETS` in [the Pages builder](../../scripts/build-pages-site.mjs). Verify full guide coverage, local paths, `#anchor` targets, and copied files with `pnpm exec vitest run scripts/build-pages-site.test.ts` after `pnpm run brand`.
 
+Test new guide fragments on the built portal by following a link and reloading it at desktop and phone widths. The target heading must remain below the sticky masthead after fonts load, including when navigation wraps.
+
 ## Parallel CI verification, Buttonmash chaos, and nightly qualification
 
 Panoptes enforces fast parallel verification across nine least-privilege, 40-char SHA-pinned GitHub Actions workflows:

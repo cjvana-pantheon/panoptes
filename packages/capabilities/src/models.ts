@@ -259,6 +259,30 @@ export async function savedKeyOf(db: Db, provider: ModelProviderName): Promise<C
   };
 }
 
+async function sameSavedKey(db: Db, provider: ModelProviderName, basis: CheckedKey) {
+  const saved = await savedKeyOf(db, provider);
+  return (
+    saved.fingerprint === basis.fingerprint &&
+    saved.endpointUrl === basis.endpointUrl &&
+    saved.boundEndpointUrl === basis.boundEndpointUrl
+  );
+}
+
+/** Discovery runs after the key check. A newer check, rotation or address change wins. */
+export async function recordGatewayDiscovery(
+  db: Sql,
+  saved: CheckedKey,
+  discovery: NonNullable<ProviderStatus['discovery']>
+): Promise<void> {
+  await db.begin(async (tx) => {
+    const { row } = await readSettings(tx, true);
+    const status = providerStatusOf(row, 'litellm');
+    if (status.check !== 'ok' || status.checked_at !== discovery.checked_at) return;
+    if (!(await sameSavedKey(tx, 'litellm', saved))) return;
+    await mergeProviderStatus(tx, 'litellm', { discovery });
+  });
+}
+
 export interface ModelReservationInput {
   provider?: ModelProviderName;
   /** See ModelProvider.endpointUrl. */
@@ -793,19 +817,14 @@ export async function recordModelKeyCheck(
     const { row: before } = await readSettings(tx, true);
     const check = status.ok ? 'ok' : status.error;
     const checked = provider ?? before.active_provider;
-    if (basis !== undefined) {
-      const saved = await savedKeyOf(tx, checked);
-      const same = (Object.keys(saved) as (keyof CheckedKey)[]).every(
-        (field) => saved[field] === basis.saved[field]
-      );
-      if (!same) return false;
-    }
+    if (basis !== undefined && !(await sameSavedKey(tx, checked, basis.saved))) return false;
     const { requested_at: requestedAt } = providerStatusOf(before, checked);
     await mergeProviderStatus(tx, checked, {
       check,
       checked_at: now.toISOString(),
       requested_at: basis === undefined || basis.requestedAt === requestedAt ? null : requestedAt,
       detail: status.detail ?? null,
+      ...(checked === 'litellm' && (!status.ok || basis?.requestedAt) ? { discovery: null } : {}),
       ...(status.ok ? { over_limit: status.overLimit === true } : {}),
     });
     if (checked !== before.active_provider) return true;

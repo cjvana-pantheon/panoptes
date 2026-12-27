@@ -83,8 +83,16 @@ async function claimDue(db: Sql, now: Date): Promise<Claim | null> {
   });
 }
 
-async function sinkSecret(db: Sql, sinkId: string, env: Env): Promise<string | null> {
-  const [row] = await db`select * from alert_sink_secrets where sink_id = ${sinkId}`;
+async function sinkSecret(
+  db: Sql,
+  sinkId: string,
+  fingerprint: string | null,
+  env: Env
+): Promise<string | null> {
+  // A new credential may belong to a different site than the one this run claimed.
+  const [row] = await db`
+    select * from alert_sink_secrets
+    where sink_id = ${sinkId} and secret_fingerprint = ${fingerprint}`;
   const masterKey = row === undefined ? null : await readModelKeyEncryptionKey(env);
   if (masterKey === null) return null;
   try {
@@ -321,17 +329,29 @@ async function runClaim(
     }
     return drafted;
   };
-  /** Right before each write: the policy is still this run's, on, live and as approved. */
+  /** A sink edit can leave the policy row unchanged. Check both before each write or retry. */
   const beforeWrite = async () => {
-    const held = await db`
-      update ticketing_sync_policies
-      set lease_expires_at = ${new Date(clock().getTime() + TICKETING_LEASE_MS)}
-      where id = ${policy.id} and lease_id = ${leaseId} and enabled and mode = 'live'
-        and approved_config_hash = ${hash}
-      returning id`;
-    if (held.length === 0) {
-      throw new JiraSyncStopped('The policy was turned off, changed or taken over during the run.');
-    }
+    await db.begin(async (tx) => {
+      const held = await tx`
+        update ticketing_sync_policies
+        set lease_expires_at = ${new Date(clock().getTime() + TICKETING_LEASE_MS)}
+        where id = ${policy.id} and lease_id = ${leaseId} and enabled and mode = 'live'
+          and approved_config_hash = ${hash} and alert_sink_id = ${policy.alert_sink_id}
+        returning id`;
+      if (held.length === 0) {
+        throw new JiraSyncStopped(
+          'The policy was turned off, changed or taken over during the run.'
+        );
+      }
+      const current = await jiraSink(tx, policy.alert_sink_id);
+      if (
+        current === null ||
+        current.secret_fingerprint !== sink?.secret_fingerprint ||
+        ticketingConfigHash(policy, current) !== hash
+      ) {
+        throw new JiraSyncStopped('The Jira connection changed during the run.');
+      }
+    });
   };
 
   const notes = demoted === null ? [] : [demoted];
@@ -342,7 +362,7 @@ async function runClaim(
     const secret =
       sink === null || policy.alert_sink_id === null
         ? null
-        : await sinkSecret(db, policy.alert_sink_id, env);
+        : await sinkSecret(db, policy.alert_sink_id, sink.secret_fingerprint, env);
     const hosts = allowedHosts(env);
     const unusable =
       sink === null
@@ -378,6 +398,9 @@ async function runClaim(
         report.field_problems = fields.value.problems;
         report.field_check = fields.value.problems.length === 0 ? 'ok' : 'failed';
       } else {
+        if (fields?.kind === 'rate_limited' && fields.retryAfterMs !== null) {
+          retryMs = Math.max(policy.sync_interval_minutes * MINUTE, fields.retryAfterMs);
+        }
         notes.push(
           `The Jira fields were not checked, which live mode needs: ${fields?.message ?? unusable!}`
         );
@@ -425,7 +448,8 @@ export async function runTicketingCycle(
   for (let runs = 0; runs < MAX_RUNS_PER_CYCLE && !signal?.aborted; runs += 1) {
     const claim = await claimDue(db, clock());
     if (claim === null) break;
-    unexpected ??= await runClaim(db, claim, clock, signal, options);
+    const error = await runClaim(db, claim, clock, signal, options);
+    unexpected ??= error;
   }
   if (unexpected !== undefined) throw unexpected;
 }

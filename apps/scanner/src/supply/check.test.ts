@@ -478,6 +478,42 @@ describe('supply.check', () => {
     });
   });
 
+  it('keeps a waived permissive license under accepted risk until the rule expires', async () => {
+    standardAnswers();
+    await withScannerTestDb(async (db, owner) => {
+      await setup(owner);
+      await owner`delete from inventory_items where package <> 'old-lib'`;
+      await owner`
+        insert into license_policies (
+          scope_kind, scope_target, distribution_context, permissive_action, weak_copyleft_action,
+          strong_copyleft_action, network_copyleft_action, prohibited_action, unknown_action, deny_licenses)
+        values ('repo', 'fixture', 'distributed_customer', 'allow', 'warn', 'deny', 'deny', 'deny', 'warn',
+                array['MIT'])`;
+      const state = async () =>
+        (
+          await db`select title, status, suppressed_reason, verified_absent_at
+            from findings where rule_id like 'supply:licence_%'`
+        )[0];
+      await run(db, config());
+      expect(await state()).toMatchObject({
+        status: 'open',
+        title: 'old-lib 1.0.0 ships under a permissive licence flagged by policy',
+      });
+      const rule = await ignore(owner, { package: 'old-lib', license: 'MIT' });
+      await run(db, config(later(1)));
+      expect(await state()).toMatchObject({
+        status: 'accepted_risk',
+        suppressed_reason: `License ignore rule ${rule} waives MIT until 2027-01-10.`,
+        verified_absent_at: null,
+      });
+      await run(db, config(later(31)));
+      expect(await state()).toMatchObject({ status: 'open', suppressed_reason: null });
+      answers.set('/npm/old-lib/1.0.0', { status: 200, body: { license: 'Apache-2.0' } });
+      await run(db, config({ ...later(32), recheckDays: 1 }));
+      expect(await state()).toMatchObject({ status: 'fixed' });
+    });
+  });
+
   it('calls a rule evaluated only when it read everything the rule could match', async () => {
     standardAnswers();
     await withScannerTestDb(async (db, owner) => {

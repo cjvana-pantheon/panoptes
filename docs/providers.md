@@ -179,6 +179,9 @@ change rules, accounts and settings.
 - **Accounts** sets the API tokens that may send an inventory and the paths to leave out.
 - **Settings** sets the label keys, and turns scheduled reviews and rescans on or off.
 
+While a rule, account access or settings change is saving, its fields are locked. If the save
+fails, the form keeps your edits so you can correct them and try again.
+
 ### Classify resources
 
 Each resource gets a trust level, owner, environment and resource group from the first source that
