@@ -10,7 +10,7 @@ Panoptes publishes multi-arch (`linux/amd64` and `linux/arm64`) OCI images from 
 
 | Channel or tag                 | Published on                         | Intended audience                                                                                        |
 | ------------------------------ | ------------------------------------ | -------------------------------------------------------------------------------------------------------- |
-| `latest`                       | Stable `vX.Y.Z` tag                  | Production self-hosted servers tracking reviewed releases.                                               |
+| `latest`                       | Stable `vX.Y.Z` tag                  | Production self-hosted servers tracking stable releases.                                                 |
 | `vX.Y`                         | Stable `vX.Y.Z` tag                  | Installations pinning a minor release line.                                                              |
 | `vX.Y.Z`                       | Stable `vX.Y.Z` tag                  | Installations pinned to one exact release with `--pin vX.Y.Z`.                                           |
 | `main`                         | Push to `main`                       | Staging or production hosts tracking `main` builds (merged nightly promotions, before the version tag).  |
@@ -29,7 +29,9 @@ A maintainer-run job releases `nightly` to `main` once a week, using maintainer 
 3. **Publish.** Merge the Promotion PR with a merge commit, wait for the `main` build, then push the `vX.Y.Z` tag that publishes `latest`, the Helm chart and the GitHub Release.
 4. **Refill `nightly`.** After the release, merge open pull requests from repository collaborators whose checks pass. They stay on `nightly` until the next weekly release.
 
-A failed check stops the release and leaves the published version in place. A check that did not run counts as a failure. To avoid changes that reached `main` within the last few minutes, track `latest` or a version line instead of `main`.
+If a required validation check fails or does not run, the job stops before merging the Promotion PR. Once the job pushes the version tag, the [release workflow](../.github/workflows/release-ghcr.yml) publishes the images and Helm chart in separate jobs. Some artifacts may already be available if the workflow fails. Check both image digests, the chart version and the GitHub Release before retrying.
+
+To wait for a version tag before updating, track `latest` or a version line instead of `main`.
 
 ### Digest comparison
 
