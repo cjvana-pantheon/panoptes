@@ -71,6 +71,8 @@ The [README](README.md) also supplies the Pages overview. Keep its [banner](docs
 
 Public workflows run on GitHub-hosted `ubuntu-latest` runners (`.github/workflows/verify.yml`, `buttonmash.yml`, `nightly.yml`, `codeql.yml`, `dependency-review.yml`, `pages.yml`, `scorecard.yml`, `release-ghcr.yml`). See [docs/agents/testing-ci-and-release.md](docs/agents/testing-ci-and-release.md), [Kubernetes Helm chart](docs/kubernetes.md), [GitHub Action and SARIF gate](docs/github-action.md), and [the runner notes](docs/runners.md) for automation details.
 
+Open pull requests against `nightly`. Changes merged there are candidates for the next [weekly release](docs/auto-updates.md#weekly-release).
+
 When editing workflows or adding dependencies:
 
 - Pin every third-party GitHub Action to a **full 40-character commit SHA** with a version comment.
