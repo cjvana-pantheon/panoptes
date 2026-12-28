@@ -177,6 +177,9 @@ export const tables = [
   'ticketing_sync_items',
   'ticketing_sync_runs',
   'ticketing_sync_run_actions',
+  'case_evidence_preservations',
+  'case_asset_holds',
+  'case_containment_steps',
 ];
 export const sequences = [
   'audit_log',

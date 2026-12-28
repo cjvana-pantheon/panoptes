@@ -256,6 +256,11 @@ const fields: Record<string, readonly string[]> = {
   'ticketing_sync_runs.coverage_status': values.COVERAGE_STATUSES,
   'ticketing_sync_run_actions.action': values.TICKET_ACTIONS,
   'ticketing_sync_run_actions.outcome': values.TICKET_ACTION_OUTCOMES,
+  'case_evidence_preservations.source_kind': values.EVIDENCE_SOURCE_KINDS,
+  'case_evidence_preservations.status': values.EVIDENCE_PRESERVATION_STATUSES,
+  'case_asset_holds.hold_kind': values.ASSET_HOLD_KINDS,
+  'case_containment_steps.phase': values.CONTAINMENT_PHASES,
+  'case_containment_steps.status': values.CONTAINMENT_STEP_STATUSES,
 };
 
 it('keeps the PostgreSQL vocabulary in sync with application records', () =>

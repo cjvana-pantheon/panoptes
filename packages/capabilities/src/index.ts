@@ -75,6 +75,7 @@ import * as hunts from './hunts.js';
 import * as tokens from './tokens.js';
 import * as overview from './overview.js';
 import { rundownList } from './rundown.js';
+import { forensicsCapabilities } from './forensics.js';
 import { workspaceList, workspaceComponents, workspacePackages } from './workspaces.js';
 import * as people from './people.js';
 
@@ -171,6 +172,7 @@ export * from './ci-gate.js';
 export * from './arch-diff.js';
 export * from './license-policies.js';
 export * from './fleet-inventory.js';
+export * from './forensics.js';
 export * from './fleet-admin.js';
 export * from './classification-preview.js';
 export * from './fleet-ingest.js';
@@ -287,6 +289,7 @@ export const registry: readonly Capability<unknown, unknown>[] = Object.freeze([
   ...exploitabilityCapabilities,
   ...advisoryCapabilities,
   ...ticketingSyncCapabilities,
+  ...forensicsCapabilities,
   inventorySearch,
   sbomExport,
   ...searchCapabilities,

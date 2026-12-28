@@ -67,6 +67,14 @@ For an open case, an administrator can choose **Prepare response**. This fills i
 
 In **Response**, use **Review** to inspect the proposal. It expires after 24 hours. **Reject** closes it. **Approve once** authorizes the displayed task. The approving administrator has 10 minutes to carry out the work separately and choose **Record outcome**. Check the [manual response guide](./responses.md) for production confirmation, timing and how to report uncertainty. The desk records the decision and outcome. It makes no external change.
 
+### Track forensic preservation, asset holds, and ordered containment
+
+For an active incident case, responders can also record time-sensitive forensic controls through the REST capability API (and inspect them read-only over MCP):
+
+- **Evidence preservation deadlines (`cases.preservation_upsert`, `cases.preservation_list`):** Record CDN, IdP, cloud audit, host snapshot, and database backup windows with their retention expiry dates, archive references, and SHA-256 digests so expiring evidence surfaces within 72 hours. Verifying or un-verifying an item requires a signed-in account.
+- **Forensic asset holds (`cases.asset_hold_place`, `cases.asset_hold_release`, `cases.asset_holds_list`):** Place `no_reboot`, `no_delete`, `no_modify`, or `snapshot_required` holds on cloud resources tied to an open case. Active holds automatically appear in `inventory.fleet_patch_status` (`held_resources`) and withhold held groups in `inventory.maintenance_window_simulate` (`held_groups`, `unpatched_groups`). Holds can still be released after case closure so stale holds never block scheduled maintenance.
+- **Ordered credential containment (`cases.containment_step_upsert`, `cases.containment_step_complete`, `cases.containment_plan_get`):** Model dependency-ordered containment steps across preservation, root certificate/identity revocation, derived token revocation, key disabling, entry-vector closure, secret rotation, and verification. Pending or skipped prerequisites block downstream completion and skipping any step requires an active administrator with an explicit `override_reason`.
+
 ## Sign, close or hand over
 
 Use **Case history and handoff** for the record of decisions. **History filter** narrows the changes. Use **Later entries** and **Earlier entries** to follow ownership, notes, task progress and reviews in time order. A **Reconstructed** entry can reflect an older snapshot with gaps in the sequence.
