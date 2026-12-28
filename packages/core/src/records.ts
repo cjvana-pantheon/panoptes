@@ -39,6 +39,7 @@ import { architectureSnapshotRecords } from './arch-diff.js';
 import { licensePolicyRecords } from './licenses.js';
 import { fleetInventoryRecords } from './fleet-inventory.js';
 import { advisoryRecords } from './advisories.js';
+import { endpointCredentialRecords } from './endpoint-credentials.js';
 import { exploitabilityRecords } from './exploitability.js';
 import { forensicsRecords } from './forensics.js';
 import { ticketingSyncRecords } from './ticketing-records.js';
@@ -827,6 +828,7 @@ export const TABLE_RECORDS = {
   ...advisoryRecords,
   ...ticketingSyncRecords,
   ...forensicsRecords,
+  ...endpointCredentialRecords,
 } as const;
 
 export type TableName = keyof typeof TABLE_RECORDS;

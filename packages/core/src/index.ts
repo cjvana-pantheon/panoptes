@@ -3,6 +3,7 @@ export * from './arch-diff.js';
 export * from './corpus.js';
 export * from './enums.js';
 export * from './errors.js';
+export * from './endpoint-credentials.js';
 export * from './exploitability.js';
 export * from './advisories.js';
 export * from './fingerprint.js';

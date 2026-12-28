@@ -1,6 +1,6 @@
 # Operation reference
 
-Find the scope and tool name for each of the 332 operations in this checkout. Check `GET /api/v1/capabilities` or MCP `tools/list` to see which ones your account or token can discover.
+Find the scope and tool name for each of the 338 operations in this checkout. Check `GET /api/v1/capabilities` or MCP `tools/list` to see which ones your account or token can discover.
 
 See [API access and permissions](api.md) for authentication and requests, [the agent guide](agents.md) for tool use and [the JSON reference](operations.json) for descriptions and schemas.
 
@@ -32,7 +32,7 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 
 ## Browse by area
 
-[Accounts](#accounts) | [Advisories](#advisories) | [Alerts](#alerts) | [Architecture](#architecture) | [Assets](#assets) | [Audit](#audit) | [Cases](#cases) | [Chains](#chains) | [Ci gate](#ci-gate) | [Ciem](#ciem) | [Cloudposture](#cloudposture) | [Compliance](#compliance) | [Controls](#controls) | [Ctem](#ctem) | [Deep audit](#deep-audit) | [Dependabot](#dependabot) | [Desktop feeds](#desktop-feeds) | [Detections](#detections) | [Domains](#domains) | [Dspm](#dspm) | [Events](#events) | [Exploitability](#exploitability) | [Findings](#findings) | [Governance](#governance) | [Graph](#graph) | [Guardrails](#guardrails) | [Health](#health) | [Hosted](#hosted) | [Hosts](#hosts) | [Hunts](#hunts) | [Identities](#identities) | [Images](#images) | [Intake](#intake) | [Intel](#intel) | [Inventory](#inventory) | [Investigator](#investigator) | [Jobs](#jobs) | [Licenses](#licenses) | [Lists](#lists) | [Mitre](#mitre) | [Models](#models) | [Notifications](#notifications) | [Oidc](#oidc) | [Overview](#overview) | [People](#people) | [Playbooks](#playbooks) | [Posture](#posture) | [Pqc](#pqc) | [Providers](#providers) | [Ptaas](#ptaas) | [Pulls](#pulls) | [Releases](#releases) | [Reports](#reports) | [Repos](#repos) | [Response](#response) | [Retention](#retention) | [Rundown](#rundown) | [Sbom](#sbom) | [Scans](#scans) | [Search](#search) | [Services](#services) | [Sharing](#sharing) | [Sinks](#sinks) | [Sources](#sources) | [Supply](#supply) | [Suppressions](#suppressions) | [Threatmodel](#threatmodel) | [Ticketing](#ticketing) | [Timeline](#timeline) | [Tokens](#tokens) | [Vex](#vex) | [Views](#views) | [Workflow](#workflow) | [Workspaces](#workspaces)
+[Accounts](#accounts) | [Advisories](#advisories) | [Alerts](#alerts) | [Architecture](#architecture) | [Assets](#assets) | [Audit](#audit) | [Cases](#cases) | [Chains](#chains) | [Ci gate](#ci-gate) | [Ciem](#ciem) | [Cloudposture](#cloudposture) | [Compliance](#compliance) | [Controls](#controls) | [Ctem](#ctem) | [Deep audit](#deep-audit) | [Dependabot](#dependabot) | [Desktop feeds](#desktop-feeds) | [Detections](#detections) | [Domains](#domains) | [Dspm](#dspm) | [Endpointcreds](#endpointcreds) | [Events](#events) | [Exploitability](#exploitability) | [Findings](#findings) | [Governance](#governance) | [Graph](#graph) | [Guardrails](#guardrails) | [Health](#health) | [Hosted](#hosted) | [Hosts](#hosts) | [Hunts](#hunts) | [Identities](#identities) | [Images](#images) | [Intake](#intake) | [Intel](#intel) | [Inventory](#inventory) | [Investigator](#investigator) | [Jobs](#jobs) | [Licenses](#licenses) | [Lists](#lists) | [Mitre](#mitre) | [Models](#models) | [Notifications](#notifications) | [Oidc](#oidc) | [Overview](#overview) | [People](#people) | [Playbooks](#playbooks) | [Posture](#posture) | [Pqc](#pqc) | [Providers](#providers) | [Ptaas](#ptaas) | [Pulls](#pulls) | [Releases](#releases) | [Reports](#reports) | [Repos](#repos) | [Response](#response) | [Retention](#retention) | [Rundown](#rundown) | [Sbom](#sbom) | [Scans](#scans) | [Search](#search) | [Services](#services) | [Sharing](#sharing) | [Sinks](#sinks) | [Sources](#sources) | [Supply](#supply) | [Suppressions](#suppressions) | [Threatmodel](#threatmodel) | [Ticketing](#ticketing) | [Timeline](#timeline) | [Tokens](#tokens) | [Vex](#vex) | [Views](#views) | [Workflow](#workflow) | [Workspaces](#workspaces)
 
 ## Accounts
 
@@ -214,6 +214,17 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 | --------------- | ------------------------------ | ------- | ------ | ------------ | ----------- |
 | `dspm.classify` | Classify a data resource       | `admin` | Yes    | Yes          | None        |
 | `dspm.list`     | List DSPM data classifications | `read`  | No     | No           | `dspm_list` |
+
+## Endpointcreds
+
+| Operation                      | Purpose                                                  | Scope   | Writes | Account only | MCP tool                       |
+| ------------------------------ | -------------------------------------------------------- | ------- | ------ | ------------ | ------------------------------ |
+| `endpointcreds.case_close`     | Manually close an endpoint credential-file case          | `admin` | Yes    | Yes          | None                           |
+| `endpointcreds.cases_list`     | List endpoint plaintext credential-file cases            | `read`  | No     | No           | `endpointcreds_cases_list`     |
+| `endpointcreds.events_ingest`  | Ingest endpoint plaintext credential-file events         | `run`   | Yes    | No           | None                           |
+| `endpointcreds.policy_list`    | List endpoint plaintext credential-file policies         | `read`  | No     | No           | `endpointcreds_policy_list`    |
+| `endpointcreds.policy_upsert`  | Configure an endpoint credential-file hygiene policy     | `admin` | Yes    | Yes          | None                           |
+| `endpointcreds.weekly_summary` | Summarize weekly endpoint credential-file hygiene trends | `read`  | No     | No           | `endpointcreds_weekly_summary` |
 
 ## Events
 

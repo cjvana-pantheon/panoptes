@@ -261,6 +261,15 @@ const fields: Record<string, readonly string[]> = {
   'case_asset_holds.hold_kind': values.ASSET_HOLD_KINDS,
   'case_containment_steps.phase': values.CONTAINMENT_PHASES,
   'case_containment_steps.status': values.CONTAINMENT_STEP_STATUSES,
+  'endpoint_credential_policies.credential_class': values.ENDPOINT_CREDENTIAL_CLASSES,
+  'endpoint_credential_policies.mode': values.ENDPOINT_CREDENTIAL_POLICY_MODES,
+  'endpoint_credential_cases.os_family': values.ENDPOINT_OS_FAMILIES,
+  'endpoint_credential_cases.credential_class': values.ENDPOINT_CREDENTIAL_CLASSES,
+  'endpoint_credential_cases.status': values.ENDPOINT_CREDENTIAL_CASE_STATUSES,
+  'endpoint_credential_cases.policy_mode': values.ENDPOINT_CREDENTIAL_POLICY_MODES,
+  'endpoint_credential_events.event_kind': values.ENDPOINT_CREDENTIAL_EVENT_KINDS,
+  'endpoint_credential_events.os_family': values.ENDPOINT_OS_FAMILIES,
+  'endpoint_credential_events.credential_class': values.ENDPOINT_CREDENTIAL_CLASSES,
 };
 
 it('keeps the PostgreSQL vocabulary in sync with application records', () =>
