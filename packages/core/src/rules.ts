@@ -99,7 +99,7 @@ export function operatorOf(c: RuleCondition) {
 }
 const total = z.int().min(1).max(10000);
 const group = z.enum(['identity', 'network']);
-export const ALERT_SUBJECTS = ['identity', 'network', 'target'] as const;
+export const ALERT_SUBJECTS = ['identity', 'network', 'target', 'user_agent'] as const;
 export type AlertSubject = (typeof ALERT_SUBJECTS)[number];
 const alertSubject = z.enum(ALERT_SUBJECTS);
 const match = z
@@ -177,7 +177,7 @@ export type FixtureEvent = z.infer<typeof fixture>;
 const test = z.strictObject({
   name: text(120),
   expect: z.enum(['fire', 'no_fire']),
-  events: z.array(fixture).min(1).max(50),
+  events: z.array(fixture).min(1).max(100),
   lists: z.record(name, z.array(text(300)).max(100)).optional(),
   context: z
     .array(z.strictObject({ identity: text(320), team_admin: z.boolean() }))
@@ -231,6 +231,8 @@ export function validateRuleDocument(value: unknown): RuleValidation {
     issues.push('Select each action once.');
   if (new Set(d.alert.subject).size !== d.alert.subject.length)
     issues.push('Select each subject once.');
+  if (d.alert.subject.includes('target') && d.alert.subject.includes('user_agent'))
+    issues.push('Choose either target or user_agent as the subject, not both.');
   if (/\{|\}/.test(d.alert.title.replaceAll('{count}', '').replaceAll('{minutes}', '')))
     issues.push('Only {count} and {minutes} can be inserted into a summary.');
   for (const c of [...(d.events.where ?? []), ...(d.events.unless ?? [])]) {
@@ -253,8 +255,10 @@ export function validateRuleDocument(value: unknown): RuleValidation {
       const matched =
         s === 'target'
           ? threshold.group_by.includes('target_id') && threshold.group_by.includes('target_kind')
-          : threshold.group_by.includes(s) ||
-            (s === 'identity' && threshold.group_by.includes('target_identity'));
+          : s === 'user_agent'
+            ? threshold.group_by.includes('user_agent')
+            : threshold.group_by.includes(s) ||
+              (s === 'identity' && threshold.group_by.includes('target_identity'));
       if (!matched) issues.push('Group the threshold by its subject.');
     }
     if (threshold.distinct?.some((d) => RULE_FIELD_TYPES[d.field] === 'set'))

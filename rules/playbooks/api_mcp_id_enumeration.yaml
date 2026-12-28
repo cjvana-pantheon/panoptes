@@ -1,0 +1,16 @@
+key: api_mcp_id_enumeration
+version: 1
+title: API and MCP resource ID enumeration review
+trigger: alert
+steps:
+  - kind: gather
+  - kind: checklist
+    tasks:
+      - Confirm whether the traffic belongs to an authorized security test before blocking or contacting the actor.
+      - Preserve API, MCP server, identity provider, and edge CDN logs covering the full enumeration window.
+      - Verify whether any enumerated resource identifier returned unauthorized data (2xx responses) alongside 403/404 hits.
+      - Investigate how the caller obtained the target identifier list and revoke abusive tokens after evidence is saved.
+  - kind: analysis
+  - kind: due
+    days: 1
+  - kind: notify

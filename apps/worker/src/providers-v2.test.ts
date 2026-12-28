@@ -2,10 +2,11 @@ import { createVerify, generateKeyPairSync } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { eventInputSchema } from '@panoptes/capabilities';
 import { withRuntimeTestDb } from '@panoptes/db';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { collectProviders } from './providers.js';
-import { checkAuth0Health } from './providers/auth0.js';
+import { checkAuth0Health, collectAuth0 } from './providers/auth0.js';
 import { checkAwsHealth, signAwsV4Request } from './providers/aws.js';
 import { checkAzureHealth } from './providers/azure.js';
 import { checkDatadogHealth } from './providers/datadog.js';
@@ -813,4 +814,165 @@ describe('10 new read-only providers end-to-end collection & health checks', () 
         provider: 'datadog',
       });
     }));
+
+  it('paginates Auth0 logs, preserves sanitized user_agent, classifies signup/reset/revocation/leak events, advances bursts, and fails closed on single-ms window_full', async () => {
+    const feed: RemoteFeed = {
+      provider: 'auth0',
+      source: 'provider-auth0-0123456789abcdef',
+      label: 'Acme Auth0',
+      configured: true,
+      resource: 'acme.us.auth0.com',
+      credential: 'synthetic-auth0-token-1234567890',
+    };
+    const seenPages: string[] = [];
+    const pagedFetcher: typeof fetch = (input) => {
+      const u = urlOf(input);
+      if (u.pathname === '/api/v2/logs') {
+        const page = u.searchParams.get('page') ?? '0';
+        seenPages.push(page);
+        if (page === '0') {
+          return Promise.resolve(
+            Response.json(
+              Array.from({ length: 100 }, (_, i) => ({
+                log_id: `p0-${i}`,
+                date: OBSERVED.toISOString(),
+                type:
+                  i === 0
+                    ? 'ss'
+                    : i === 1
+                      ? 'pwd_leak'
+                      : i === 2
+                        ? 'scpr'
+                        : i === 3
+                          ? 'scpr'
+                          : i === 4
+                            ? 'srrt'
+                            : 'fcoa',
+                // Include client_id on scpr rows so target precedence keeps distinct user targets.
+                client_id: 'oauth-app-1',
+                ...(i === 2
+                  ? { user_name: '  Alice@Example.Test  ' }
+                  : i === 3
+                    ? { user_name: 'alice@example.test' }
+                    : { user_name: `user-${i}@example.test` }),
+                ip: '198.51.100.10',
+                user_agent: i === 0 ? 'SyntheticUA/2.0\0 ' : 'SyntheticUA/2.0',
+              }))
+            )
+          );
+        }
+        return Promise.resolve(
+          Response.json([
+            {
+              log_id: 'p1-0',
+              date: OBSERVED.toISOString(),
+              type: 'limit_sul',
+              ip: '198.51.100.11',
+              user_agent: '   ',
+            },
+          ])
+        );
+      }
+      if (u.pathname === '/api/v2/guardian/factors') return Promise.resolve(Response.json([]));
+      if (u.pathname === '/api/v2/connections') return Promise.resolve(Response.json([]));
+      return Promise.resolve(new Response(null, { status: 404 }));
+    };
+
+    const result = await collectAuth0(
+      feed,
+      NOW,
+      null,
+      new Date(NOW.getTime() - 3600_000),
+      pagedFetcher
+    );
+    expect(seenPages).toEqual(['0', '1']);
+    expect(result.events).toHaveLength(101);
+    for (const ev of result.events) {
+      expect(() => eventInputSchema.parse(ev)).not.toThrow();
+    }
+    expect(result.events[0]).toMatchObject({
+      action: 'account_created',
+      outcome: 'success',
+      user_agent: 'SyntheticUA/2.0',
+      target: { kind: 'user' },
+    });
+    expect(result.events[1]).toMatchObject({ action: 'sign_in_failed', outcome: 'denied' });
+    expect(result.events[2]).toMatchObject({
+      action: 'password_reset_requested',
+      outcome: 'success',
+      target: { kind: 'user' },
+    });
+    // Trimmed case-folded user_name variants hash to the exact same user target even with client_id set.
+    expect(result.events[2]?.target?.id).toBe(result.events[3]?.target?.id);
+    expect(result.events[2]?.target?.id).not.toBe(result.events[0]?.target?.id);
+    expect(result.events[4]).toMatchObject({
+      action: 'session_revoked',
+      outcome: 'success',
+    });
+    expect(result.events[100]).toMatchObject({ action: 'rate_limit_counted', outcome: 'denied' });
+    expect(result.events[100]?.user_agent).toBeUndefined();
+
+    // Multi-timestamp burst across all 10 pages advances safely to lastMs - 1 ms without deadlocking,
+    // including dropping the 10-minute replay overlap when the overlap itself fills all 10 pages.
+    const cursor = new Date(NOW.getTime() - 30 * 60_000);
+    const seenFromQueries: string[] = [];
+    const burstFetcher: typeof fetch = (input) => {
+      const u = urlOf(input);
+      if (u.pathname === '/api/v2/logs') {
+        const q = u.searchParams.get('q') ?? '';
+        const page = Number(u.searchParams.get('page') ?? '0');
+        if (page === 0) seenFromQueries.push(q);
+        const startsAtCursor = q.includes(`date:[${cursor.toISOString()}`);
+        const baseMs = startsAtCursor ? cursor.getTime() + 1_000 : cursor.getTime() - 9 * 60_000;
+        return Promise.resolve(
+          Response.json(
+            Array.from({ length: 100 }, (_, i) => ({
+              log_id: `${startsAtCursor ? 'retry' : 'overlap'}-${page}-${i}`,
+              date: new Date(baseMs + (page * 100 + i) * 500).toISOString(),
+              type: 'fcoa',
+              ip: '198.51.100.12',
+              user_agent: 'SyntheticBurst/1.0',
+            }))
+          )
+        );
+      }
+      return Promise.resolve(Response.json([]));
+    };
+    const burstResult = await collectAuth0(
+      feed,
+      NOW,
+      cursor,
+      new Date(NOW.getTime() - 7200_000),
+      burstFetcher
+    );
+    expect(seenFromQueries).toHaveLength(2);
+    expect(burstResult.through.getTime()).toBeGreaterThan(cursor.getTime());
+    expect(burstResult.events).toHaveLength(999);
+    for (const ev of burstResult.events) {
+      expect(() => eventInputSchema.parse(ev)).not.toThrow();
+    }
+
+    // Overflowing all 10 pages at a single unadvanceable timestamp fails closed with window_full.
+    const fullFetcher: typeof fetch = (input) => {
+      const u = urlOf(input);
+      if (u.pathname === '/api/v2/logs') {
+        const page = u.searchParams.get('page') ?? '0';
+        return Promise.resolve(
+          Response.json(
+            Array.from({ length: 100 }, (_, i) => ({
+              log_id: `full-${page}-${i}`,
+              date: OBSERVED.toISOString(),
+              type: 'fcoa',
+              ip: '198.51.100.12',
+              user_agent: 'SyntheticBurst/1.0',
+            }))
+          )
+        );
+      }
+      return Promise.resolve(Response.json([]));
+    };
+    await expect(
+      collectAuth0(feed, NOW, null, new Date(NOW.getTime() - 3600_000), fullFetcher)
+    ).rejects.toThrow('window_full');
+  });
 });

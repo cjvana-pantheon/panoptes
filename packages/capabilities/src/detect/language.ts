@@ -14,6 +14,7 @@ import {
   asEvent,
   maxSeverity,
   targetSubjectKeyOf,
+  userAgentSubjectKeyOf,
 } from './engine.js';
 import { type ListLookup, entryMatches, normaliseValue } from './lists.js';
 import { isAddress } from './net.js';
@@ -199,11 +200,14 @@ export function evaluateRule(rule: LanguageRule, records: JudgedEvent[], options
     const network = alert.subject.includes('network') ? event.network : null;
     const subjectKey = alert.subject.includes('target')
       ? targetSubjectKeyOf(event.target_kind, event.target_id)
-      : null;
+      : alert.subject.includes('user_agent')
+        ? userAgentSubjectKeyOf(event.user_agent)
+        : null;
     if (
       (alert.subject.includes('identity') && !actor) ||
       (alert.subject.includes('network') && !network) ||
-      (alert.subject.includes('target') && !subjectKey)
+      (alert.subject.includes('target') && !subjectKey) ||
+      (alert.subject.includes('user_agent') && !subjectKey)
     )
       continue;
     const group = threshold

@@ -7,6 +7,11 @@ import type { ProviderCollectionResult, ProviderHealthResult } from './cloud-typ
 import { collectionWindow, createProviderHttpClient, ReadError } from './read.js';
 import { digest, type RemoteFeed } from './settings.js';
 
+const AUTH0_PAGE_SIZE = 100;
+const AUTH0_MAX_LOG_PAGES = 10;
+const AUTH0_TIMEOUT_MS = 20_000;
+const MAX_USER_AGENT_CHARS = 1_000;
+
 const auth0LogsSchema = z
   .array(
     z.object({
@@ -14,11 +19,25 @@ const auth0LogsSchema = z
       date: z.iso.datetime({ offset: true }),
       type: z.string().min(1).max(32),
       user_id: z.string().optional(),
+      user_name: z.string().optional(),
       ip: z.string().optional(),
+      user_agent: z.string().optional(),
       client_id: z.string().optional(),
     })
   )
-  .max(100);
+  .max(AUTH0_PAGE_SIZE);
+
+function sanitizeUserAgent(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined;
+  const clean = raw.replaceAll('\0', '').toWellFormed().trim();
+  if (clean === '') return undefined;
+  if (clean.length <= MAX_USER_AGENT_CHARS) return clean;
+  let bounded = clean.slice(0, MAX_USER_AGENT_CHARS);
+  const last = bounded.charCodeAt(bounded.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) bounded = bounded.slice(0, -1);
+  const trimmed = bounded.trim();
+  return trimmed === '' ? undefined : trimmed;
+}
 
 const auth0FactorsSchema = z
   .array(
@@ -45,6 +64,17 @@ const auth0ConnectionsSchema = z
   )
   .max(50);
 
+const ACCOUNT_TARGETED_ACTIONS = new Set<EventAction>([
+  'password_reset_requested',
+  'sign_in',
+  'sign_in_failed',
+  'account_created',
+  'password_changed',
+  'session_revoked',
+  'idp_mfa_bypassed',
+  'mfa_changed',
+]);
+
 function classifyAuth0LogType(type: string): {
   action: EventAction;
   outcome: 'success' | 'failure' | 'denied';
@@ -58,10 +88,30 @@ function classifyAuth0LogType(type: string): {
     case 'fp':
     case 'fu':
     case 'fcoa':
+    case 'fcoap':
       return { action: 'sign_in_failed', outcome: 'failure' };
+    case 'pwd_leak':
     case 'limit_wc':
     case 'limit_mu':
       return { action: 'sign_in_failed', outcome: 'denied' };
+    case 'limit_sul':
+      return { action: 'rate_limit_counted', outcome: 'denied' };
+    case 'ss':
+      return { action: 'account_created', outcome: 'success' };
+    case 'fs':
+      return { action: 'account_created', outcome: 'failure' };
+    case 'scp':
+      return { action: 'password_changed', outcome: 'success' };
+    case 'fcp':
+      return { action: 'password_changed', outcome: 'failure' };
+    case 'scpr':
+      return { action: 'password_reset_requested', outcome: 'success' };
+    case 'fcpr':
+      return { action: 'password_reset_requested', outcome: 'failure' };
+    case 'srrt':
+      return { action: 'session_revoked', outcome: 'success' };
+    case 'frrt':
+      return { action: 'session_revoked', outcome: 'failure' };
     case 'gd_unenroll':
     case 'gd_recovery_failed':
       return { action: 'idp_mfa_bypassed', outcome: 'failure' };
@@ -89,29 +139,87 @@ export async function collectAuth0(
   if (range.empty) return { events: [], through: range.until };
 
   const headers = { Authorization: 'Bearer ' + feed.credential };
+  // Allow one overlap-free retry when a dense burst fills all 10 pages inside the replay window.
+  const maxRequests = cursor !== null ? AUTH0_MAX_LOG_PAGES * 2 + 2 : AUTH0_MAX_LOG_PAGES + 2;
   const client = createProviderHttpClient({
     allowedOrigins: [origin],
     now,
     fetcher,
+    maxRequests,
+    timeoutMs: AUTH0_TIMEOUT_MS,
     ...(signal ? { signal } : {}),
   });
 
-  const events: EventInput[] = [];
+  type Auth0LogRow = z.infer<typeof auth0LogsSchema>[number];
+  const readWindow = async (
+    from: Date
+  ): Promise<{ rows: Auth0LogRow[]; through: Date; complete: boolean }> => {
+    const query = `date:[${from.toISOString()} TO ${range.until.toISOString()}]`;
+    const rows: Auth0LogRow[] = [];
+    const seenLogIds = new Set<string>();
+    let complete = true;
+    for (let page = 0; page < AUTH0_MAX_LOG_PAGES; page += 1) {
+      const params = new URLSearchParams({
+        q: query,
+        per_page: String(AUTH0_PAGE_SIZE),
+        sort: 'date:1',
+        ...(page > 0 ? { page: String(page) } : {}),
+      });
+      const logs = await client.requestJson(
+        `${origin}/api/v2/logs?${params.toString()}`,
+        { method: 'GET', headers },
+        auth0LogsSchema
+      );
+      for (const row of logs) {
+        if (seenLogIds.has(row.log_id)) continue;
+        seenLogIds.add(row.log_id);
+        rows.push(row);
+      }
+      if (logs.length < AUTH0_PAGE_SIZE) break;
+      if (page === AUTH0_MAX_LOG_PAGES - 1) complete = false;
+    }
+    if (complete) return { rows, through: range.until, complete: true };
+    let firstMs = Number.POSITIVE_INFINITY;
+    let lastMs = Number.NEGATIVE_INFINITY;
+    for (const row of rows) {
+      const ts = Date.parse(row.date);
+      if (ts < firstMs) firstMs = ts;
+      if (ts > lastMs) lastMs = ts;
+    }
+    // Advance only to lastMs - 1 ms so an incomplete slice of the boundary millisecond is re-read next pass.
+    if (!Number.isFinite(firstMs) || lastMs <= firstMs) {
+      return { rows: [], through: from, complete: false };
+    }
+    const safeThroughMs = lastMs - 1;
+    const boundedRows = rows.filter((row) => Date.parse(row.date) <= safeThroughMs);
+    return { rows: boundedRows, through: new Date(safeThroughMs), complete: false };
+  };
 
-  // 1. Tenant Logs (/api/v2/logs)
-  const query = `date:[${range.from.toISOString()} TO ${range.until.toISOString()}]`;
-  const params = new URLSearchParams({
-    q: query,
-    per_page: '100',
-    sort: 'date:1',
-  });
-  const logs = await client.requestJson(
-    `${origin}/api/v2/logs?${params.toString()}`,
-    { method: 'GET', headers },
-    auth0LogsSchema
-  );
-  for (const row of logs) {
+  let batch = await readWindow(range.from);
+  if (!batch.complete && cursor !== null && batch.through.getTime() <= cursor.getTime()) {
+    batch = await readWindow(cursor);
+  }
+  if (
+    !batch.complete &&
+    (batch.rows.length === 0 || (cursor !== null && batch.through.getTime() <= cursor.getTime()))
+  ) {
+    throw new ReadError('window_full');
+  }
+
+  const events: EventInput[] = [];
+  for (const row of batch.rows) {
     const classified = classifyAuth0LogType(row.type);
+    const userAgent = sanitizeUserAgent(row.user_agent);
+    const userName = row.user_name?.trim().toLowerCase() ?? '';
+    const userKey = row.user_id?.trim() || userName;
+    const target =
+      ACCOUNT_TARGETED_ACTIONS.has(classified.action) && userKey
+        ? { kind: 'user', id: digest(`${feed.source}:${userKey}`) }
+        : row.client_id
+          ? { kind: 'api_key', id: digest(`${feed.source}:${row.client_id}`) }
+          : userKey
+            ? { kind: 'user', id: digest(`${feed.source}:${userKey}`) }
+            : undefined;
     events.push({
       source: feed.source,
       event_id: digest(`auth0:log:${row.log_id}`),
@@ -121,12 +229,21 @@ export async function collectAuth0(
       actor: row.user_id
         ? { kind: 'user', id: digest(`${feed.source}:${row.user_id}`) }
         : { kind: 'anonymous' },
-      ...(row.client_id
-        ? { target: { kind: 'api_key', id: digest(`${feed.source}:${row.client_id}`) } }
-        : {}),
+      ...(target ? { target } : {}),
       ...(row.ip && isAddress(row.ip) ? { ip: row.ip } : {}),
-      detail: { log_type: row.type },
+      ...(userAgent !== undefined ? { user_agent: userAgent } : {}),
+      detail: {
+        log_type: row.type,
+        ...(row.client_id
+          ? { client_id: digest(`${feed.source}:${row.client_id}`).slice(0, 16) }
+          : {}),
+      },
     });
+  }
+
+  // Skip daily posture probes during partial burst catch-up to preserve request budget.
+  if (!batch.complete) {
+    return { events, through: batch.through };
   }
 
   // 2. Guardian MFA factors check

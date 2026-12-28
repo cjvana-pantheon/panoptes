@@ -6,7 +6,7 @@ import { alertsSearch, readCase } from '../cases.js';
 import { invokeWith } from '../invoke.js';
 import { ctxFor, SYSTEM } from '../test-support.js';
 import { platformRules } from './registry.js';
-import { asEvent, targetSubjectKeyOf } from './engine.js';
+import { asEvent, targetSubjectKeyOf, userAgentSubjectKeyOf } from './engine.js';
 import { runHunt } from './hunt.js';
 import { compileRule, evaluateRule, runRuleTests } from './language.js';
 import { addressInBlock, isAddress, isAddressOrBlock, networkOf } from './net.js';
@@ -20,8 +20,8 @@ import {
 describe('application events', () => {
   it('ships passing positive and ordinary examples for each installed rule', () => {
     const installed = platformRules();
-    expect(installed.length).toBe(23);
-    expect(new Set(installed.map((r) => r.key)).size).toBe(23);
+    expect(installed.length).toBe(27);
+    expect(new Set(installed.map((r) => r.key)).size).toBe(27);
     for (const rule of installed) {
       const results = runRuleTests(rule.document);
       expect(results.every((r) => r.passed)).toBe(true);
@@ -170,7 +170,7 @@ describe('application events', () => {
       });
       expect(closed.alerts_opened).toBe(0);
       expect(await db`select status from cases`).toEqual([{ status: 'closed' }]);
-      expect(await db`select count(*)::int n from detection_versions`).toEqual([{ n: 23 }]);
+      expect(await db`select count(*)::int n from detection_versions`).toEqual([{ n: 27 }]);
       expect(await refreshBaselines(db, now)).toEqual({ events: 3, identities: 1 });
     }));
 
@@ -408,5 +408,49 @@ describe('application events', () => {
           evidence: { count: 5, minutes: 2, subject_key: 'webhook_provider:stripe' },
         },
       ]);
+    }));
+
+  it('hashes long user_agent subject keys without collision and evaluates distributed credential stuffing in Postgres', () =>
+    withRuntimeTestDb(async (db) => {
+      const longA = 'SyntheticClient/1.0 ' + 'x'.repeat(280) + '-alpha';
+      const longB = 'SyntheticClient/1.0 ' + 'x'.repeat(280) + '-beta';
+      const keyA = userAgentSubjectKeyOf(longA);
+      const keyB = userAgentSubjectKeyOf(longB);
+      expect(keyA).not.toBeNull();
+      expect(keyB).not.toBeNull();
+      expect(keyA!.startsWith('ua#=')).toBe(true);
+      expect(keyA!.length).toBeLessThanOrEqual(300);
+      expect(keyB!.length).toBeLessThanOrEqual(300);
+      expect(keyA).not.toBe(keyB);
+      // Distinct prefixes prevent raw values from colliding with hashed tails or target keys.
+      expect(userAgentSubjectKeyOf(keyA!.slice(4))).not.toBe(keyA);
+      expect(userAgentSubjectKeyOf('SyntheticBrowser/10.0')).toBe('ua=SyntheticBrowser/10.0');
+      expect(userAgentSubjectKeyOf('SyntheticBrowser/10.0')).not.toBe(
+        targetSubjectKeyOf('user_agent', 'SyntheticBrowser/10.0')
+      );
+      expect(userAgentSubjectKeyOf('   ')).toBeNull();
+
+      await ensureDetectionRows(db);
+      const now = new Date('2026-12-20T12:00:00.000Z');
+      await db`
+        update detections set enabled = true, enabled_at = ${new Date(now.getTime() - 7200_000)}
+        where key = 'distributed_credential_stuffing'`;
+      for (let i = 0; i < 60; i += 1) {
+        const ip = `198.51.100.${(i % 20) + 1}`;
+        // Alternate padded and unpadded user_agent values to confirm they pool into one subject.
+        const ua = i % 2 === 0 ? 'SyntheticBrowser/10.0' : '  SyntheticBrowser/10.0  ';
+        await db`
+          insert into events (
+            source, ingest_key, at, actor_kind, action, outcome, ip, user_agent
+          )
+          values (
+            'provider-auth0-0123456789abcdef', ${'ua-ev-' + i}, ${new Date(now.getTime() - (60 - i) * 1000)},
+            'anonymous', 'sign_in_failed', 'failure', ${ip}::inet, ${ua}
+          )`;
+      }
+      const res = await evaluateNewEvents({ db, now: () => now });
+      expect(res.alerts_opened).toBe(1);
+      const [alert] = await db<{ subject_key: string | null }[]>`select subject_key from alerts`;
+      expect(alert?.subject_key).toBe('ua=SyntheticBrowser/10.0');
     }));
 });

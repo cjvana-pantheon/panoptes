@@ -103,9 +103,9 @@
       "id": "T1136.003",
       "name": "Create Account: Cloud Account",
       "tactics": ["TA0003"],
-      "detection_rules": ["invitation_volume"],
+      "detection_rules": ["invitation_volume", "signup_bot_burst"],
       "posture_prefixes": ["cspm:"],
-      "recommendation": "Enable invitation_volume and monitor identity provider user-creation audit events."
+      "recommendation": "Enable invitation_volume and signup_bot_burst and monitor identity provider user-creation audit events."
     },
     {
       "id": "T1548",
@@ -166,9 +166,13 @@
       "id": "T1110",
       "name": "Brute Force",
       "tactics": ["TA0006"],
-      "detection_rules": ["agent_key_anomaly_burst"],
+      "detection_rules": [
+        "agent_key_anomaly_burst",
+        "distributed_credential_stuffing",
+        "password_reset_flood"
+      ],
       "posture_prefixes": ["host_cis:sshd"],
-      "recommendation": "Enable agent_key_anomaly_burst and add failed sign-in threshold rules fed by Okta/Auth0/application auth logs."
+      "recommendation": "Enable agent_key_anomaly_burst, distributed_credential_stuffing, and password_reset_flood fed by Okta/Auth0/application auth logs."
     },
     {
       "id": "T1528",
@@ -223,17 +227,17 @@
       "id": "T1087",
       "name": "Account Discovery",
       "tactics": ["TA0007"],
-      "detection_rules": ["share_token_probing"],
+      "detection_rules": ["api_mcp_id_enumeration", "share_token_probing"],
       "posture_prefixes": ["ciem:"],
-      "recommendation": "Enable share_token_probing and restrict anonymous directory/table enumeration via row-level security."
+      "recommendation": "Enable api_mcp_id_enumeration and share_token_probing and restrict anonymous directory/table enumeration via row-level security."
     },
     {
       "id": "T1580",
       "name": "Cloud Infrastructure Discovery",
       "tactics": ["TA0007"],
-      "detection_rules": ["share_token_probing"],
+      "detection_rules": ["api_mcp_id_enumeration", "share_token_probing"],
       "posture_prefixes": ["cspm:", "nuclei_passive:"],
-      "recommendation": "Enable cloud API enumeration telemetry (CloudTrail Describe/List anomaly rules) alongside share_token_probing."
+      "recommendation": "Enable api_mcp_id_enumeration and share_token_probing alongside cloud API enumeration telemetry."
     },
     {
       "id": "T1021",

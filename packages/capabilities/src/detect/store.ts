@@ -101,9 +101,10 @@ export async function evaluatePage(
       actor_id: string | null;
       target_kind: string | null;
       target_id: string | null;
+      user_agent: string | null;
     }[]
   >`
-  select id::text,at,source,actor_id,target_kind,target_id from events e where e.id>${after}::bigint and e.id<=${through}::bigint
+  select id::text,at,source,actor_id,target_kind,target_id,user_agent from events e where e.id>${after}::bigint and e.id<=${through}::bigint
    and action=any(${rule.actions}::text[])
    ${range ? tx`and at>=${range.since} and at<${range.until}` : tx``}
    ${enabledAt ? tx`and at>${enabledAt}` : tx``}
@@ -136,6 +137,11 @@ export async function evaluatePage(
   const targetIds = [
     ...new Set(fresh.map((row) => row.target_id).filter((id): id is string => id !== null)),
   ];
+  const userAgents = [
+    ...new Set(
+      fresh.map((row) => row.user_agent?.trim() ?? '').filter((ua): ua is string => ua.length > 0)
+    ),
+  ];
   const scoped = rule.document.match.single
     ? tx`and e.id=any(${fresh.map((row) => row.id)}::bigint[])`
     : !rule.document.alert.subject.includes('identity')
@@ -149,7 +155,10 @@ export async function evaluatePage(
           : rule.document.alert.subject.includes('target') &&
               rule.document.match.threshold?.group_by.includes('target_kind')
             ? tx`and e.target_kind=any(${targetKinds}::text[])`
-            : tx``
+            : rule.document.alert.subject.includes('user_agent') &&
+                rule.document.match.threshold?.group_by.includes('user_agent')
+              ? tx`and btrim(e.user_agent)=any(${userAgents}::text[])`
+              : tx``
       : usesTarget
         ? tx`and (e.actor_id=any(${identities}::text[]) or e.target_id=any(${identities}::text[]))`
         : tx`and e.actor_id=any(${identities}::text[])`;
