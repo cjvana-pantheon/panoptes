@@ -270,6 +270,10 @@ const fields: Record<string, readonly string[]> = {
   'endpoint_credential_events.event_kind': values.ENDPOINT_CREDENTIAL_EVENT_KINDS,
   'endpoint_credential_events.os_family': values.ENDPOINT_OS_FAMILIES,
   'endpoint_credential_events.credential_class': values.ENDPOINT_CREDENTIAL_CLASSES,
+  'interim_mitigations.control_kind': values.INTERIM_MITIGATION_KINDS,
+  'interim_mitigations.engine': values.INTERIM_MITIGATION_ENGINES,
+  'interim_mitigations.mode': values.INTERIM_MITIGATION_MODES,
+  'interim_mitigations.remediation_status': values.MITIGATION_REMEDIATION_STATUSES,
 };
 
 it('keeps the PostgreSQL vocabulary in sync with application records', () =>

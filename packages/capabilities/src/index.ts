@@ -77,6 +77,7 @@ import * as overview from './overview.js';
 import { rundownList } from './rundown.js';
 import { forensicsCapabilities } from './forensics.js';
 import { endpointCredentialCapabilities } from './endpoint-credentials.js';
+import { interimMitigationCapabilities } from './interim-mitigations.js';
 import { workspaceList, workspaceComponents, workspacePackages } from './workspaces.js';
 import * as people from './people.js';
 
@@ -175,6 +176,7 @@ export * from './license-policies.js';
 export * from './fleet-inventory.js';
 export * from './forensics.js';
 export * from './endpoint-credentials.js';
+export * from './interim-mitigations.js';
 export * from './fleet-admin.js';
 export * from './classification-preview.js';
 export * from './fleet-ingest.js';
@@ -293,6 +295,7 @@ export const registry: readonly Capability<unknown, unknown>[] = Object.freeze([
   ...ticketingSyncCapabilities,
   ...forensicsCapabilities,
   ...endpointCredentialCapabilities,
+  ...interimMitigationCapabilities,
   inventorySearch,
   sbomExport,
   ...searchCapabilities,

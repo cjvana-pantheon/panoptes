@@ -42,6 +42,7 @@ import { advisoryRecords } from './advisories.js';
 import { endpointCredentialRecords } from './endpoint-credentials.js';
 import { exploitabilityRecords } from './exploitability.js';
 import { forensicsRecords } from './forensics.js';
+import { interimMitigationRecords } from './interim-mitigations.js';
 import { ticketingSyncRecords } from './ticketing-records.js';
 
 export { IDENTIFIER_PATTERN } from './enums.js';
@@ -829,6 +830,7 @@ export const TABLE_RECORDS = {
   ...ticketingSyncRecords,
   ...forensicsRecords,
   ...endpointCredentialRecords,
+  ...interimMitigationRecords,
 } as const;
 
 export type TableName = keyof typeof TABLE_RECORDS;

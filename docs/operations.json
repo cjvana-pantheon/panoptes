@@ -28738,7 +28738,7 @@
     {
       "name": "inventory.settings_get",
       "title": "Read fleet inventory settings",
-      "description": "Returns the label and tag keys read for trust level, owner, environment and resource group, what each environment value means, the trust level to score an unclassified resource at, and whether the worker runs scheduled vulnerability reviews and answers rescan requests.",
+      "description": "Returns the label and tag keys read for trust level, owner, environment and resource group, what each environment value means, the trust level to score an unclassified resource at, and whether the worker runs scheduled vulnerability reviews, answers rescan requests, and automatically enqueues event-driven rescans (auto_rescan_on_events).",
       "scope": "read",
       "write": false,
       "account_only": false,
@@ -28774,7 +28774,8 @@
             }
           },
           "cve_reviews_enabled": { "type": "boolean" },
-          "rescans_enabled": { "type": "boolean" }
+          "rescans_enabled": { "type": "boolean" },
+          "auto_rescan_on_events": { "type": "boolean" }
         },
         "required": [
           "default_trust_level",
@@ -28784,7 +28785,8 @@
           "resource_group_keys",
           "environment_values",
           "cve_reviews_enabled",
-          "rescans_enabled"
+          "rescans_enabled",
+          "auto_rescan_on_events"
         ],
         "additionalProperties": false
       }
@@ -28792,7 +28794,7 @@
     {
       "name": "inventory.settings_set",
       "title": "Change fleet inventory settings",
-      "description": "Sets the label and tag keys read for trust level, owner, environment and resource group, what each environment value means, and the trust level to score an unclassified resource at. cve_reviews_enabled and rescans_enabled turn the worker steps that review vulnerabilities and answer rescan requests on or off. A setting left out keeps its value. No label value can mean sandbox: only a classification rule can hide a resource. Collected resources change on the next collection, ingested ones when they are next sent. Requires an active administrator session.",
+      "description": "Sets the label and tag keys read for trust level, owner, environment and resource group, what each environment value means, and the trust level to score an unclassified resource at. cve_reviews_enabled and rescans_enabled turn the worker steps that review vulnerabilities and answer rescan requests on or off; auto_rescan_on_events (off by default) lets the worker enqueue bounded, deduplicated rescans from GCP cloud_config_changed events, production GitHub deployments, and new critical/KEV vulnerability claims while rescans_enabled is on. A setting left out keeps its value. No label value can mean sandbox: only a classification rule can hide a resource. Collected resources change on the next collection, ingested ones when they are next sent. Requires an active administrator session.",
       "scope": "admin",
       "write": true,
       "account_only": true,
@@ -28833,7 +28835,8 @@
             }
           },
           "cve_reviews_enabled": { "type": "boolean" },
-          "rescans_enabled": { "type": "boolean" }
+          "rescans_enabled": { "type": "boolean" },
+          "auto_rescan_on_events": { "type": "boolean" }
         },
         "additionalProperties": false
       },
@@ -28860,7 +28863,8 @@
             }
           },
           "cve_reviews_enabled": { "type": "boolean" },
-          "rescans_enabled": { "type": "boolean" }
+          "rescans_enabled": { "type": "boolean" },
+          "auto_rescan_on_events": { "type": "boolean" }
         },
         "required": [
           "default_trust_level",
@@ -28870,7 +28874,8 @@
           "resource_group_keys",
           "environment_values",
           "cve_reviews_enabled",
-          "rescans_enabled"
+          "rescans_enabled",
+          "auto_rescan_on_events"
         ],
         "additionalProperties": false
       }
@@ -32858,6 +32863,959 @@
           "created": { "type": "boolean" }
         },
         "required": ["name", "created"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mitigations.list",
+      "title": "List temporary interim mitigations and underlying fix status",
+      "description": "Lists time-bounded interim mitigations (WAF rules, seccomp blocks, firewall rules, rate limits) with needs_real_fix, expired, and expiring_soon flags so temporary controls are replaced by real remediations.",
+      "scope": "read",
+      "write": false,
+      "account_only": false,
+      "roles": ["admin", "member"],
+      "mcp": true,
+      "mcp_name": "mitigations_list",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "cve_id": {
+            "type": "string",
+            "pattern": "^(?:CVE-[0-9]{4}-[0-9]{4,19}|GHSA(?:-[23456789cfghjmpqrvwx]{4}){3})$"
+          },
+          "case_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+          },
+          "finding_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+          },
+          "mode": { "type": "string", "enum": ["draft", "dry_run", "enforcing", "retired"] },
+          "remediation_status": {
+            "type": "string",
+            "enum": ["unfixed", "fix_in_progress", "fix_verified"]
+          },
+          "unfixed_only": { "default": false, "type": "boolean" },
+          "limit": { "default": 50, "type": "integer", "minimum": 1, "maximum": 200 }
+        },
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "as_of": { "type": "string", "format": "date-time" },
+          "needs_real_fix_count": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "expired_count": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "expiring_soon_count": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                },
+                "control_kind": {
+                  "type": "string",
+                  "enum": [
+                    "waf_rule",
+                    "seccomp_profile",
+                    "firewall_rule",
+                    "rate_limit",
+                    "feature_flag",
+                    "network_policy",
+                    "other"
+                  ]
+                },
+                "engine": {
+                  "type": "string",
+                  "enum": [
+                    "cloudflare",
+                    "fastly",
+                    "modsecurity",
+                    "aws_waf",
+                    "cloud_armor",
+                    "linux_seccomp",
+                    "k8s_netpol",
+                    "application",
+                    "other"
+                  ]
+                },
+                "rule_ref": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                },
+                "scope": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                },
+                "cve_id": { "type": ["string", "null"] },
+                "case_id": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "finding_id": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "mode": { "type": "string", "enum": ["draft", "dry_run", "enforcing", "retired"] },
+                "remediation_status": {
+                  "type": "string",
+                  "enum": ["unfixed", "fix_in_progress", "fix_verified"]
+                },
+                "remediation_ref": {
+                  "anyOf": [
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "untrusted": { "type": "boolean", "const": true },
+                        "text": { "type": "string" }
+                      },
+                      "required": ["untrusted", "text"],
+                      "additionalProperties": false
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "effective_at": {
+                  "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+                },
+                "expires_at": { "type": "string", "format": "date-time" },
+                "verified_by": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "verified_at": {
+                  "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+                },
+                "verification_evidence": {
+                  "anyOf": [
+                    {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "untrusted": { "type": "boolean", "const": true },
+                        "text": { "type": "string" }
+                      },
+                      "required": ["untrusted", "text"],
+                      "additionalProperties": false
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "retired_by": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "retired_at": {
+                  "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+                },
+                "created_by": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "created_at": { "type": "string", "format": "date-time" },
+                "updated_at": { "type": "string", "format": "date-time" },
+                "needs_real_fix": { "type": "boolean" },
+                "expired": { "type": "boolean" },
+                "expiring_soon": { "type": "boolean" }
+              },
+              "required": [
+                "id",
+                "control_kind",
+                "engine",
+                "rule_ref",
+                "scope",
+                "cve_id",
+                "case_id",
+                "finding_id",
+                "mode",
+                "remediation_status",
+                "remediation_ref",
+                "effective_at",
+                "expires_at",
+                "verified_by",
+                "verified_at",
+                "verification_evidence",
+                "retired_by",
+                "retired_at",
+                "created_by",
+                "created_at",
+                "updated_at",
+                "needs_real_fix",
+                "expired",
+                "expiring_soon"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "as_of",
+          "needs_real_fix_count",
+          "expired_count",
+          "expiring_soon_count",
+          "items"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mitigations.retire",
+      "title": "Retire an interim mitigation after remediation or replacement",
+      "description": "Retires a temporary mitigation and records final remediation status (typically fix_verified once the real package, OS, or code fix has rolled out). Signed-in accounts only.",
+      "scope": "triage",
+      "write": true,
+      "account_only": true,
+      "roles": ["admin", "member"],
+      "mcp": false,
+      "mcp_name": null,
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+          },
+          "remediation_status": {
+            "default": "fix_verified",
+            "type": "string",
+            "enum": ["unfixed", "fix_in_progress", "fix_verified"]
+          },
+          "remediation_ref": {
+            "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 300 }, { "type": "null" }]
+          }
+        },
+        "required": ["id"],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+          },
+          "control_kind": {
+            "type": "string",
+            "enum": [
+              "waf_rule",
+              "seccomp_profile",
+              "firewall_rule",
+              "rate_limit",
+              "feature_flag",
+              "network_policy",
+              "other"
+            ]
+          },
+          "engine": {
+            "type": "string",
+            "enum": [
+              "cloudflare",
+              "fastly",
+              "modsecurity",
+              "aws_waf",
+              "cloud_armor",
+              "linux_seccomp",
+              "k8s_netpol",
+              "application",
+              "other"
+            ]
+          },
+          "rule_ref": {
+            "readOnly": true,
+            "type": "object",
+            "properties": {
+              "untrusted": { "type": "boolean", "const": true },
+              "text": { "type": "string" }
+            },
+            "required": ["untrusted", "text"],
+            "additionalProperties": false
+          },
+          "scope": {
+            "readOnly": true,
+            "type": "object",
+            "properties": {
+              "untrusted": { "type": "boolean", "const": true },
+              "text": { "type": "string" }
+            },
+            "required": ["untrusted", "text"],
+            "additionalProperties": false
+          },
+          "cve_id": { "type": ["string", "null"] },
+          "case_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              { "type": "null" }
+            ]
+          },
+          "finding_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              { "type": "null" }
+            ]
+          },
+          "mode": { "type": "string", "enum": ["draft", "dry_run", "enforcing", "retired"] },
+          "remediation_status": {
+            "type": "string",
+            "enum": ["unfixed", "fix_in_progress", "fix_verified"]
+          },
+          "remediation_ref": {
+            "anyOf": [
+              {
+                "readOnly": true,
+                "type": "object",
+                "properties": {
+                  "untrusted": { "type": "boolean", "const": true },
+                  "text": { "type": "string" }
+                },
+                "required": ["untrusted", "text"],
+                "additionalProperties": false
+              },
+              { "type": "null" }
+            ]
+          },
+          "effective_at": {
+            "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+          },
+          "expires_at": { "type": "string", "format": "date-time" },
+          "verified_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              { "type": "null" }
+            ]
+          },
+          "verified_at": {
+            "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+          },
+          "verification_evidence": {
+            "anyOf": [
+              {
+                "readOnly": true,
+                "type": "object",
+                "properties": {
+                  "untrusted": { "type": "boolean", "const": true },
+                  "text": { "type": "string" }
+                },
+                "required": ["untrusted", "text"],
+                "additionalProperties": false
+              },
+              { "type": "null" }
+            ]
+          },
+          "retired_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              { "type": "null" }
+            ]
+          },
+          "retired_at": {
+            "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              { "type": "null" }
+            ]
+          },
+          "created_at": { "type": "string", "format": "date-time" },
+          "updated_at": { "type": "string", "format": "date-time" }
+        },
+        "required": [
+          "id",
+          "control_kind",
+          "engine",
+          "rule_ref",
+          "scope",
+          "cve_id",
+          "case_id",
+          "finding_id",
+          "mode",
+          "remediation_status",
+          "remediation_ref",
+          "effective_at",
+          "expires_at",
+          "verified_by",
+          "verified_at",
+          "verification_evidence",
+          "retired_by",
+          "retired_at",
+          "created_by",
+          "created_at",
+          "updated_at"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mitigations.upsert",
+      "title": "Record or update a temporary interim mitigation",
+      "description": "Tracks a time-bounded interim mitigation (WAF rule, seccomp profile, firewall block, rate limit, or feature flag) linked to an underlying CVE, finding, or case along with the real remediation status and fix reference. Mitigations never close or suppress findings and must expire within 90 days. Changing control_kind, engine, rule_ref, scope, links, or mode clears prior verification evidence so the updated control must be re-verified. Signed-in accounts only; never exposed over MCP.",
+      "scope": "triage",
+      "write": true,
+      "account_only": true,
+      "roles": ["admin", "member"],
+      "mcp": false,
+      "mcp_name": null,
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+          },
+          "control_kind": {
+            "type": "string",
+            "enum": [
+              "waf_rule",
+              "seccomp_profile",
+              "firewall_rule",
+              "rate_limit",
+              "feature_flag",
+              "network_policy",
+              "other"
+            ]
+          },
+          "engine": {
+            "type": "string",
+            "enum": [
+              "cloudflare",
+              "fastly",
+              "modsecurity",
+              "aws_waf",
+              "cloud_armor",
+              "linux_seccomp",
+              "k8s_netpol",
+              "application",
+              "other"
+            ]
+          },
+          "rule_ref": { "type": "string", "minLength": 1, "maxLength": 300 },
+          "scope": { "type": "string", "minLength": 1, "maxLength": 300 },
+          "cve_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(?:CVE-[0-9]{4}-[0-9]{4,19}|GHSA(?:-[23456789cfghjmpqrvwx]{4}){3})$"
+              },
+              { "type": "null" }
+            ]
+          },
+          "case_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              { "type": "null" }
+            ]
+          },
+          "finding_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              { "type": "null" }
+            ]
+          },
+          "mode": {
+            "default": "draft",
+            "type": "string",
+            "enum": ["draft", "dry_run", "enforcing"]
+          },
+          "remediation_status": {
+            "default": "unfixed",
+            "type": "string",
+            "enum": ["unfixed", "fix_in_progress", "fix_verified"]
+          },
+          "remediation_ref": {
+            "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 300 }, { "type": "null" }]
+          },
+          "effective_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+              },
+              { "type": "null" }
+            ]
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+          }
+        },
+        "required": ["control_kind", "engine", "rule_ref", "scope", "expires_at"],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+          },
+          "control_kind": {
+            "type": "string",
+            "enum": [
+              "waf_rule",
+              "seccomp_profile",
+              "firewall_rule",
+              "rate_limit",
+              "feature_flag",
+              "network_policy",
+              "other"
+            ]
+          },
+          "engine": {
+            "type": "string",
+            "enum": [
+              "cloudflare",
+              "fastly",
+              "modsecurity",
+              "aws_waf",
+              "cloud_armor",
+              "linux_seccomp",
+              "k8s_netpol",
+              "application",
+              "other"
+            ]
+          },
+          "rule_ref": {
+            "readOnly": true,
+            "type": "object",
+            "properties": {
+              "untrusted": { "type": "boolean", "const": true },
+              "text": { "type": "string" }
+            },
+            "required": ["untrusted", "text"],
+            "additionalProperties": false
+          },
+          "scope": {
+            "readOnly": true,
+            "type": "object",
+            "properties": {
+              "untrusted": { "type": "boolean", "const": true },
+              "text": { "type": "string" }
+            },
+            "required": ["untrusted", "text"],
+            "additionalProperties": false
+          },
+          "cve_id": { "type": ["string", "null"] },
+          "case_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              { "type": "null" }
+            ]
+          },
+          "finding_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              { "type": "null" }
+            ]
+          },
+          "mode": { "type": "string", "enum": ["draft", "dry_run", "enforcing", "retired"] },
+          "remediation_status": {
+            "type": "string",
+            "enum": ["unfixed", "fix_in_progress", "fix_verified"]
+          },
+          "remediation_ref": {
+            "anyOf": [
+              {
+                "readOnly": true,
+                "type": "object",
+                "properties": {
+                  "untrusted": { "type": "boolean", "const": true },
+                  "text": { "type": "string" }
+                },
+                "required": ["untrusted", "text"],
+                "additionalProperties": false
+              },
+              { "type": "null" }
+            ]
+          },
+          "effective_at": {
+            "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+          },
+          "expires_at": { "type": "string", "format": "date-time" },
+          "verified_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              { "type": "null" }
+            ]
+          },
+          "verified_at": {
+            "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+          },
+          "verification_evidence": {
+            "anyOf": [
+              {
+                "readOnly": true,
+                "type": "object",
+                "properties": {
+                  "untrusted": { "type": "boolean", "const": true },
+                  "text": { "type": "string" }
+                },
+                "required": ["untrusted", "text"],
+                "additionalProperties": false
+              },
+              { "type": "null" }
+            ]
+          },
+          "retired_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              { "type": "null" }
+            ]
+          },
+          "retired_at": {
+            "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              { "type": "null" }
+            ]
+          },
+          "created_at": { "type": "string", "format": "date-time" },
+          "updated_at": { "type": "string", "format": "date-time" }
+        },
+        "required": [
+          "id",
+          "control_kind",
+          "engine",
+          "rule_ref",
+          "scope",
+          "cve_id",
+          "case_id",
+          "finding_id",
+          "mode",
+          "remediation_status",
+          "remediation_ref",
+          "effective_at",
+          "expires_at",
+          "verified_by",
+          "verified_at",
+          "verification_evidence",
+          "retired_by",
+          "retired_at",
+          "created_by",
+          "created_at",
+          "updated_at"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "mitigations.verify",
+      "title": "Record live verification evidence for an interim mitigation",
+      "description": "Records positive-control verification evidence proving that an unexpired interim mitigation is active in dry_run or enforcing mode (for example a verified edge block log or container seccomp check). Does not close or suppress the linked vulnerability. Signed-in accounts only.",
+      "scope": "triage",
+      "write": true,
+      "account_only": true,
+      "roles": ["admin", "member"],
+      "mcp": false,
+      "mcp_name": null,
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+          },
+          "mode": { "default": "enforcing", "type": "string", "enum": ["dry_run", "enforcing"] },
+          "effective_at": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+          },
+          "verification_evidence": { "type": "string", "minLength": 3, "maxLength": 2000 }
+        },
+        "required": ["id", "verification_evidence"],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+          },
+          "control_kind": {
+            "type": "string",
+            "enum": [
+              "waf_rule",
+              "seccomp_profile",
+              "firewall_rule",
+              "rate_limit",
+              "feature_flag",
+              "network_policy",
+              "other"
+            ]
+          },
+          "engine": {
+            "type": "string",
+            "enum": [
+              "cloudflare",
+              "fastly",
+              "modsecurity",
+              "aws_waf",
+              "cloud_armor",
+              "linux_seccomp",
+              "k8s_netpol",
+              "application",
+              "other"
+            ]
+          },
+          "rule_ref": {
+            "readOnly": true,
+            "type": "object",
+            "properties": {
+              "untrusted": { "type": "boolean", "const": true },
+              "text": { "type": "string" }
+            },
+            "required": ["untrusted", "text"],
+            "additionalProperties": false
+          },
+          "scope": {
+            "readOnly": true,
+            "type": "object",
+            "properties": {
+              "untrusted": { "type": "boolean", "const": true },
+              "text": { "type": "string" }
+            },
+            "required": ["untrusted", "text"],
+            "additionalProperties": false
+          },
+          "cve_id": { "type": ["string", "null"] },
+          "case_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              { "type": "null" }
+            ]
+          },
+          "finding_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              { "type": "null" }
+            ]
+          },
+          "mode": { "type": "string", "enum": ["draft", "dry_run", "enforcing", "retired"] },
+          "remediation_status": {
+            "type": "string",
+            "enum": ["unfixed", "fix_in_progress", "fix_verified"]
+          },
+          "remediation_ref": {
+            "anyOf": [
+              {
+                "readOnly": true,
+                "type": "object",
+                "properties": {
+                  "untrusted": { "type": "boolean", "const": true },
+                  "text": { "type": "string" }
+                },
+                "required": ["untrusted", "text"],
+                "additionalProperties": false
+              },
+              { "type": "null" }
+            ]
+          },
+          "effective_at": {
+            "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+          },
+          "expires_at": { "type": "string", "format": "date-time" },
+          "verified_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              { "type": "null" }
+            ]
+          },
+          "verified_at": {
+            "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+          },
+          "verification_evidence": {
+            "anyOf": [
+              {
+                "readOnly": true,
+                "type": "object",
+                "properties": {
+                  "untrusted": { "type": "boolean", "const": true },
+                  "text": { "type": "string" }
+                },
+                "required": ["untrusted", "text"],
+                "additionalProperties": false
+              },
+              { "type": "null" }
+            ]
+          },
+          "retired_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              { "type": "null" }
+            ]
+          },
+          "retired_at": {
+            "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              { "type": "null" }
+            ]
+          },
+          "created_at": { "type": "string", "format": "date-time" },
+          "updated_at": { "type": "string", "format": "date-time" }
+        },
+        "required": [
+          "id",
+          "control_kind",
+          "engine",
+          "rule_ref",
+          "scope",
+          "cve_id",
+          "case_id",
+          "finding_id",
+          "mode",
+          "remediation_status",
+          "remediation_ref",
+          "effective_at",
+          "expires_at",
+          "verified_by",
+          "verified_at",
+          "verification_evidence",
+          "retired_by",
+          "retired_at",
+          "created_by",
+          "created_at",
+          "updated_at"
+        ],
         "additionalProperties": false
       }
     },
@@ -59715,6 +60673,525 @@
           }
         },
         "required": ["id", "kind", "name", "filters", "actions", "created_at", "removed_at"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "workflow.sla_digest",
+      "title": "Summarize upcoming SLA deadlines, expiring exceptions, preservations, and mitigations",
+      "description": "Deterministic daily SLA digest aggregating active workflow tickets in disjoint windows (overdue, due in [0, 3d), due in [3d, 7d)), approved risk exceptions (overdue sweep and upcoming <= 30d), requested forensic evidence preservations (already expired and upcoming <= 72h), temporary unfixed interim mitigations (already expired and upcoming <= 14d), and open endpoint credential cases. When owner_account_id is supplied, tickets, exceptions, preservations, and mitigations are filtered to that owner while endpoint credential counts remain org-wide unless owner_handle is also supplied.",
+      "scope": "read",
+      "write": false,
+      "account_only": false,
+      "roles": ["admin", "member"],
+      "mcp": true,
+      "mcp_name": "workflow_sla_digest",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "owner_account_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+          },
+          "owner_handle": { "type": "string", "minLength": 1, "maxLength": 160 }
+        },
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "as_of": { "type": "string", "format": "date-time" },
+          "scope": {
+            "type": "object",
+            "properties": {
+              "owner_account_id": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                  },
+                  { "type": "null" }
+                ]
+              },
+              "owner_handle": {
+                "anyOf": [
+                  {
+                    "readOnly": true,
+                    "type": "object",
+                    "properties": {
+                      "untrusted": { "type": "boolean", "const": true },
+                      "text": { "type": "string" }
+                    },
+                    "required": ["untrusted", "text"],
+                    "additionalProperties": false
+                  },
+                  { "type": "null" }
+                ]
+              },
+              "endpoint_creds_org_wide": { "type": "boolean" }
+            },
+            "required": ["owner_account_id", "owner_handle", "endpoint_creds_org_wide"],
+            "additionalProperties": false
+          },
+          "clock_policy": {
+            "type": "object",
+            "properties": {
+              "work_queue_deadline": {
+                "type": "object",
+                "properties": {
+                  "source": { "type": "string", "const": "workflow_policy" },
+                  "clock_start": { "type": "string", "const": "finding_first_seen_or_case_opened" },
+                  "critical_days": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                  "critical_hours": {
+                    "type": "integer",
+                    "minimum": 24,
+                    "maximum": 9007199254740991
+                  },
+                  "high_days": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                  "medium_days": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                  "low_days": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                  "week_window_days": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "governs": { "type": "string" }
+                },
+                "required": [
+                  "source",
+                  "clock_start",
+                  "critical_days",
+                  "critical_hours",
+                  "high_days",
+                  "medium_days",
+                  "low_days",
+                  "week_window_days",
+                  "governs"
+                ],
+                "additionalProperties": false
+              },
+              "framework_remediation_sla": {
+                "type": "object",
+                "properties": {
+                  "source": { "type": "string", "const": "compliance_sla_rules" },
+                  "clock_start": { "type": "string", "const": "findings.first_seen_at" },
+                  "scope": { "type": "string" },
+                  "critical_hours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "high_hours": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                  "medium_hours": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                  "low_hours": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                  "info_hours": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                  "critical_retest_hours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "high_retest_hours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "medium_retest_hours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "low_retest_hours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "info_retest_hours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "escalate_at_pct": { "type": "integer", "minimum": 10, "maximum": 99 },
+                  "critical_at_risk_after_hours": { "type": "number", "minimum": 0 },
+                  "high_at_risk_after_hours": { "type": "number", "minimum": 0 },
+                  "medium_at_risk_after_hours": { "type": "number", "minimum": 0 },
+                  "low_at_risk_after_hours": { "type": "number", "minimum": 0 },
+                  "info_at_risk_after_hours": { "type": "number", "minimum": 0 },
+                  "governs": { "type": "string" }
+                },
+                "required": [
+                  "source",
+                  "clock_start",
+                  "scope",
+                  "critical_hours",
+                  "high_hours",
+                  "medium_hours",
+                  "low_hours",
+                  "info_hours",
+                  "critical_retest_hours",
+                  "high_retest_hours",
+                  "medium_retest_hours",
+                  "low_retest_hours",
+                  "info_retest_hours",
+                  "escalate_at_pct",
+                  "critical_at_risk_after_hours",
+                  "high_at_risk_after_hours",
+                  "medium_at_risk_after_hours",
+                  "low_at_risk_after_hours",
+                  "info_at_risk_after_hours",
+                  "governs"
+                ],
+                "additionalProperties": false
+              },
+              "critical_at_risk_after_hours": { "type": "number", "minimum": 0 },
+              "escalate_at_pct": { "type": "integer", "minimum": 10, "maximum": 99 },
+              "work_queue_week_window_days": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "policy_divergence_warning": { "type": "boolean" },
+              "policy_divergence_summary": { "type": ["string", "null"] },
+              "at_risk_vs_due_soon_note": { "type": "string" },
+              "explanation": { "type": "string" }
+            },
+            "required": [
+              "work_queue_deadline",
+              "framework_remediation_sla",
+              "critical_at_risk_after_hours",
+              "escalate_at_pct",
+              "work_queue_week_window_days",
+              "policy_divergence_warning",
+              "policy_divergence_summary",
+              "at_risk_vs_due_soon_note",
+              "explanation"
+            ],
+            "additionalProperties": false
+          },
+          "counts": {
+            "type": "object",
+            "properties": {
+              "tickets_overdue": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "tickets_due_3d": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "tickets_due_3d_to_7d": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "exceptions_overdue_sweep": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "exceptions_expiring_30d": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "preservations_expired": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "preservations_expiring_72h": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "mitigations_unfixed_expired": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "mitigations_unfixed_expiring_14d": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "endpoint_creds_overdue": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "endpoint_creds_due_7d": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "tickets_overdue",
+              "tickets_due_3d",
+              "tickets_due_3d_to_7d",
+              "exceptions_overdue_sweep",
+              "exceptions_expiring_30d",
+              "preservations_expired",
+              "preservations_expiring_72h",
+              "mitigations_unfixed_expired",
+              "mitigations_unfixed_expiring_14d",
+              "endpoint_creds_overdue",
+              "endpoint_creds_due_7d"
+            ],
+            "additionalProperties": false
+          },
+          "tickets_overdue": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": { "type": "string", "enum": ["finding", "case"] },
+                "id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                },
+                "title": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                },
+                "severity": {
+                  "type": "string",
+                  "enum": ["info", "low", "medium", "high", "critical"]
+                },
+                "owner_account_id": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "due_at": { "type": "string", "format": "date-time" }
+              },
+              "required": ["kind", "id", "title", "severity", "owner_account_id", "due_at"],
+              "additionalProperties": false
+            }
+          },
+          "tickets_due_3d": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": { "type": "string", "enum": ["finding", "case"] },
+                "id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                },
+                "title": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                },
+                "severity": {
+                  "type": "string",
+                  "enum": ["info", "low", "medium", "high", "critical"]
+                },
+                "owner_account_id": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "due_at": { "type": "string", "format": "date-time" }
+              },
+              "required": ["kind", "id", "title", "severity", "owner_account_id", "due_at"],
+              "additionalProperties": false
+            }
+          },
+          "tickets_due_3d_to_7d": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": { "type": "string", "enum": ["finding", "case"] },
+                "id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                },
+                "title": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                },
+                "severity": {
+                  "type": "string",
+                  "enum": ["info", "low", "medium", "high", "critical"]
+                },
+                "owner_account_id": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "due_at": { "type": "string", "format": "date-time" }
+              },
+              "required": ["kind", "id", "title", "severity", "owner_account_id", "due_at"],
+              "additionalProperties": false
+            }
+          },
+          "exceptions_expiring": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                },
+                "finding_id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                },
+                "severity": {
+                  "type": "string",
+                  "enum": ["info", "low", "medium", "high", "critical"]
+                },
+                "expires_at": { "type": "string", "format": "date-time" },
+                "overdue_awaiting_sweep": { "type": "boolean" }
+              },
+              "required": ["id", "finding_id", "severity", "expires_at", "overdue_awaiting_sweep"],
+              "additionalProperties": false
+            }
+          },
+          "preservations_expiring": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                },
+                "case_id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                },
+                "source_kind": {
+                  "type": "string",
+                  "enum": [
+                    "cdn_logs",
+                    "idp_logs",
+                    "cloud_audit_logs",
+                    "host_disk_snapshot",
+                    "database_backup",
+                    "application_logs",
+                    "other"
+                  ]
+                },
+                "source_ref": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                },
+                "retention_expires_at": { "type": "string", "format": "date-time" }
+              },
+              "required": ["id", "case_id", "source_kind", "source_ref", "retention_expires_at"],
+              "additionalProperties": false
+            }
+          },
+          "mitigations_unfixed_expiring": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                },
+                "control_kind": {
+                  "type": "string",
+                  "enum": [
+                    "waf_rule",
+                    "seccomp_profile",
+                    "firewall_rule",
+                    "rate_limit",
+                    "feature_flag",
+                    "network_policy",
+                    "other"
+                  ]
+                },
+                "rule_ref": {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "untrusted": { "type": "boolean", "const": true },
+                    "text": { "type": "string" }
+                  },
+                  "required": ["untrusted", "text"],
+                  "additionalProperties": false
+                },
+                "cve_id": { "type": ["string", "null"] },
+                "remediation_status": {
+                  "type": "string",
+                  "enum": ["unfixed", "fix_in_progress", "fix_verified"]
+                },
+                "expires_at": { "type": "string", "format": "date-time" }
+              },
+              "required": [
+                "id",
+                "control_kind",
+                "rule_ref",
+                "cve_id",
+                "remediation_status",
+                "expires_at"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "as_of",
+          "scope",
+          "clock_policy",
+          "counts",
+          "tickets_overdue",
+          "tickets_due_3d",
+          "tickets_due_3d_to_7d",
+          "exceptions_expiring",
+          "preservations_expiring",
+          "mitigations_unfixed_expiring"
+        ],
         "additionalProperties": false
       }
     },

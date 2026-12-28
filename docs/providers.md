@@ -177,7 +177,7 @@ change rules, accounts and settings.
 - **Classification rules** shows the stored resources a rule would decide before you save it. A rule
   that hides resources is saved only after you have seen that list.
 - **Accounts** sets the API tokens that may send an inventory and the paths to leave out.
-- **Settings** sets the label keys, and turns scheduled reviews and rescans on or off.
+- **Settings** sets the label keys, and turns scheduled reviews, manual rescans, and opt-in event-driven rescans (`auto_rescan_on_events`) on or off.
 
 While a rule, account access or settings change is saving, its fields are locked. If the save
 fails, the form keeps your edits so you can correct them and try again.
@@ -252,6 +252,7 @@ minute.
 - Sending the same request again returns the queued one, unless a listing has begun since.
 - A project is listed on request at most every five minutes, and never while Google asked to wait.
 - A listing whose worker stopped is started again after three minutes.
+- When an administrator turns on `auto_rescan_on_events` in `inventory.settings_set` (off by default, requires `rescans_enabled`), the worker automatically queues at most one deduplicated rescan per project per tick for recent GCP `cloud_config_changed` audit events, production GitHub deployments (`deployed_commits`, scoped to enabled production GCP accounts and capped at 25), and new critical or CISA KEV vulnerability claims (including KEV promotions and GHSA aliases), honoring the same 1,000-queued and 5,000-ended bounds.
 
 `inventory.rescan_list` shows how each request ended:
 

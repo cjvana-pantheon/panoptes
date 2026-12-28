@@ -9,6 +9,7 @@ export * from './advisories.js';
 export * from './fingerprint.js';
 export * from './fleet-inventory.js';
 export * from './forensics.js';
+export * from './interim-mitigations.js';
 export * from './gateway-address.js';
 export * from './governance.js';
 export * from './graph.js';

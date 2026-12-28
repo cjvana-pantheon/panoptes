@@ -4146,6 +4146,79 @@ describe('database contract', () => {
       });
     }));
 
+  it('upgrades to 0089 atomically, enforces 90-day mitigation bounds and least privilege, and defaults auto_rescan_on_events false', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        const step = '0089_interim_mitigations_and_rescan_triggers.sql';
+        for (const name of await readdir(MIGRATIONS_DIR)) {
+          if (name.endsWith('.sql') && name < '0089_')
+            await writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+        }
+        await migrate(owner, dir);
+
+        await writeFile(join(dir, step), await readFile(join(MIGRATIONS_DIR, step)));
+        const bad = join(dir, '0090_rollback_test.sql');
+        await writeFile(bad, 'select 1/0;');
+        await expect(migrate(owner, dir)).rejects.toThrow('Failed to apply 0090_rollback_test.sql');
+        await rm(bad);
+
+        expect(await migrate(owner, dir)).toEqual([step]);
+        const violates = (code: string) => ({ code });
+
+        // auto_rescan_on_events defaults to false on inventory_settings.
+        const [settings] = await owner<{ auto_rescan_on_events: boolean }[]>`
+          insert into inventory_settings
+            (default_trust_level, trust_level_keys, owner_keys, environment_keys,
+             resource_group_keys, environment_values)
+          values ('tl1', '{}', '{}', '{}', '{}', '{}')
+          returning auto_rescan_on_events`;
+        expect(settings?.auto_rescan_on_events).toBe(false);
+
+        const [acct] = await owner<{ id: string }[]>`
+          insert into accounts (email, display_name, role)
+          values ('mit-owner@example.test', 'Mit Owner', 'admin') returning id`;
+
+        // Reject orphan mitigation (no cve/case/finding), > 90d expiry, draft with verification, and effective_at > expires_at.
+        await expect(
+          owner`
+            insert into interim_mitigations (control_kind, engine, rule_ref, scope, expires_at)
+            values ('waf_rule', 'cloudflare', 'waf#1', 'edge', now() + interval '14 days')`
+        ).rejects.toMatchObject(violates('23514'));
+        await expect(
+          owner`
+            insert into interim_mitigations (control_kind, engine, rule_ref, scope, cve_id, expires_at)
+            values ('waf_rule', 'cloudflare', 'waf#1', 'edge', 'CVE-2026-90001', now() + interval '120 days')`
+        ).rejects.toMatchObject(violates('23514'));
+        await expect(
+          owner`
+            insert into interim_mitigations
+              (control_kind, engine, rule_ref, scope, cve_id, mode, expires_at,
+               verified_by, verified_at, verification_evidence)
+            values ('waf_rule', 'cloudflare', 'waf#1', 'edge', 'CVE-2026-90001', 'draft',
+                    now() + interval '14 days', ${acct!.id}, now(), 'Verified draft should fail')`
+        ).rejects.toMatchObject(violates('23514'));
+        await expect(
+          owner`
+            insert into interim_mitigations
+              (control_kind, engine, rule_ref, scope, cve_id, effective_at, expires_at)
+            values ('waf_rule', 'cloudflare', 'waf#1', 'edge', 'CVE-2026-90001',
+                    now() + interval '20 days', now() + interval '10 days')`
+        ).rejects.toMatchObject(violates('23514'));
+
+        // Least privilege: panoptes_app SELECT,INSERT,UPDATE (no DELETE/TRUNCATE); panoptes_scanner zero grants.
+        const privileges = await owner<{ role: string; name: string; held: string }[]>`
+          select r.role, t.name, string_agg(p.name, ',' order by p.name) as held
+          from (values ('panoptes_app'), ('panoptes_scanner')) r(role)
+          cross join (values ('interim_mitigations')) t(name)
+          cross join (values ('SELECT'), ('INSERT'), ('UPDATE'), ('DELETE'), ('TRUNCATE')) p(name)
+          where has_table_privilege(r.role, 'public.' || t.name, p.name)
+          group by 1, 2 order by 1, 2`;
+        expect([...privileges]).toEqual([
+          { role: 'panoptes_app', name: 'interim_mitigations', held: 'INSERT,SELECT,UPDATE' },
+        ]);
+      });
+    }));
+
   it('removes a failed isolated database and preserves the original callback error', async () => {
     let name = '';
     await expect(

@@ -213,6 +213,208 @@ async function settle(
   return open;
 }
 
+const MAX_QUEUED_RESCANS = 1000;
+const MAX_ENDED_RESCANS = 5000;
+const MAX_DEPLOY_FANOUT = 25;
+
+/**
+ * Opt-in event-driven rescan trigger: gathers all recent GCP cloud-config events, production
+ * GitHub deployments (scoped to enabled production GCP accounts, capped at MAX_DEPLOY_FANOUT),
+ * and recent critical or KEV vulnerability claims (including KEV promotions and GHSA aliases),
+ * filters out event_refs already recorded in rescan_requests before coalescing so one completed
+ * trigger never starves other trigger classes, and enforces MAX_QUEUED_RESCANS / MAX_ENDED_RESCANS.
+ */
+async function enqueueEventDrivenRescans(
+  tx: TransactionSql,
+  now: Date,
+  feeds: readonly RemoteFeed[]
+): Promise<number> {
+  if (feeds.length === 0) return 0;
+  const lookback = new Date(now.getTime() - HOUR);
+  const bySource = new Map(feeds.map((f) => [f.source, f.resource] as const));
+  const sources = [...bySource.keys()];
+  const projects = [...new Set(feeds.map((f) => f.resource))].sort();
+
+  interface TriggerCandidate {
+    readonly project: string;
+    readonly trigger_source: 'gcp_api_event' | 'github_deployment' | 'cve_drop';
+    readonly event_ref: string;
+  }
+
+  const allCandidates: TriggerCandidate[] = [];
+
+  // 1. Recent GCP cloud configuration events on configured GCP collector feeds.
+  const gcpEvents = await tx<{ source: string; latest_id: string }[]>`
+    select source, max(id)::text as latest_id
+    from events
+    where source = any(${sources}::text[])
+      and action = 'cloud_config_changed'
+      and at >= ${lookback}
+      and at <= ${now}
+    group by source`;
+  for (const row of gcpEvents) {
+    const project = bySource.get(row.source);
+    if (project) {
+      allCandidates.push({
+        project,
+        trigger_source: 'gcp_api_event',
+        event_ref: `auto:gcp_api_event:${project}:${row.latest_id}`,
+      });
+    }
+  }
+
+  // 2. Recent production GitHub deployments scoped to enabled production GCP accounts.
+  const prodDeploys = await tx<{ repo_name: string; commit_sha: string }[]>`
+    select repo_name, commit_sha
+    from deployed_commits
+    where environment = 'production'
+      and provider = 'github'
+      and deployed_at >= ${lookback}
+      and deployed_at <= ${now}
+    order by deployed_at desc, repo_name asc
+    limit 1`;
+  const latestDeploy = prodDeploys[0];
+  if (latestDeploy) {
+    const prodAccounts = await tx<{ account_key: string }[]>`
+      select account_key
+      from cloud_accounts
+      where provider = 'gcp'
+        and enabled = true
+        and environment = 'production'
+        and account_key = any(${projects}::text[])
+      order by account_key asc
+      limit ${MAX_DEPLOY_FANOUT}`;
+    for (const acct of prodAccounts) {
+      allCandidates.push({
+        project: acct.account_key,
+        trigger_source: 'github_deployment',
+        event_ref: `auto:github_deployment:${acct.account_key}:${latestDeploy.repo_name}:${latestDeploy.commit_sha.slice(0, 12)}`,
+      });
+    }
+  }
+
+  // 3. Recent critical or KEV vulnerability claims (including new KEV promotions & GHSA aliases)
+  // ordered by trigger recency rather than lexicographic vuln_id.
+  const cveDrops = await tx<{ account_key: string; vuln_id: string; trigger_epoch: string }[]>`
+    with matched as (
+      select
+        ca.account_key,
+        sc.vuln_id,
+        greatest(
+          sc.first_seen_at,
+          coalesce(direct_sig.kev_added_at, sc.first_seen_at),
+          coalesce(alias_sig.kev_added_at, sc.first_seen_at)
+        ) as triggered_at,
+        (
+          (
+            sc.first_seen_at >= ${lookback}
+            and sc.first_seen_at <= ${now}
+            and (sc.severity = 'critical' or direct_sig.kev is true or alias_sig.kev is true)
+          )
+          or (
+            direct_sig.kev is true
+            and direct_sig.kev_added_at >= ${lookback}
+            and direct_sig.kev_added_at <= ${now}
+          )
+          or (
+            alias_sig.kev is true
+            and alias_sig.kev_added_at >= ${lookback}
+            and alias_sig.kev_added_at <= ${now}
+          )
+        ) as eligible
+      from software_cves sc
+      join cloud_accounts ca on ca.id = sc.cloud_account_id
+      left join intel_signals direct_sig on direct_sig.cve = sc.vuln_id and direct_sig.kev = true
+      left join lateral (
+        select s2.kev, s2.kev_added_at
+        from intel_items i
+        join intel_signals s2
+          on s2.kev = true and (i.key = s2.cve or i.identifiers ? s2.cve)
+        where i.key = sc.vuln_id or i.identifiers ? sc.vuln_id
+        order by s2.kev_added_at desc nulls last
+        limit 1
+      ) alias_sig on true
+      where ca.provider = 'gcp'
+        and ca.account_key = any(${projects}::text[])
+        and sc.withdrawn_at is null
+    )
+    select distinct on (account_key)
+      account_key,
+      vuln_id,
+      floor(extract(epoch from triggered_at))::bigint::text as trigger_epoch
+    from matched
+    where eligible
+    order by account_key asc, triggered_at desc, vuln_id desc`;
+  for (const row of cveDrops) {
+    allCandidates.push({
+      project: row.account_key,
+      trigger_source: 'cve_drop',
+      event_ref: `auto:cve_drop:${row.account_key}:${row.vuln_id}:${row.trigger_epoch}`,
+    });
+  }
+
+  if (allCandidates.length === 0) return 0;
+
+  // Filter out already-seen event_refs and currently queued/running projects BEFORE coalescing so
+  // a completed trigger from one class never starves an unseen trigger from another class.
+  const refs = [...new Set(allCandidates.map((c) => c.event_ref))];
+  const candidateProjects = [...new Set(allCandidates.map((c) => c.project))];
+  const [seenRefRows, busyProjectRows] = await Promise.all([
+    tx<{ event_ref: string }[]>`
+      select distinct event_ref from rescan_requests
+      where event_ref = any(${refs}::text[])`,
+    tx<{ cloud_project: string }[]>`
+      select distinct cloud_project from rescan_requests
+      where cloud_project = any(${candidateProjects}::text[])
+        and status in ('queued', 'running')`,
+  ]);
+  const seenRefs = new Set(seenRefRows.map((r) => r.event_ref));
+  const busyProjects = new Set(busyProjectRows.map((r) => r.cloud_project));
+
+  const chosen = new Map<string, TriggerCandidate>();
+  for (const c of allCandidates) {
+    if (seenRefs.has(c.event_ref) || busyProjects.has(c.project) || chosen.has(c.project)) continue;
+    chosen.set(c.project, c);
+  }
+  if (chosen.size === 0) return 0;
+
+  let queued = 0;
+  for (const [project, trigger] of chosen) {
+    await tx`
+      update rescan_requests
+      set status = 'failed', completed_at = ${now},
+          reason = ${`Dropped, because ${MAX_QUEUED_RESCANS} newer requests were waiting.`}
+      where status = 'queued' and id in (
+        select id from rescan_requests where status = 'queued'
+        order by requested_at desc, id desc offset ${MAX_QUEUED_RESCANS - 1}
+      )`;
+    const [reused] = await tx<{ id: string }[]>`
+      select id from rescan_requests where status in ('completed', 'failed')
+      order by requested_at desc, id desc offset ${MAX_ENDED_RESCANS - 1} limit 1`;
+    const row = {
+      trigger_source: trigger.trigger_source,
+      resource_group: project,
+      cloud_project: project,
+      target_resource_uids: [] as string[],
+      event_ref: trigger.event_ref,
+      requested_by_kind: 'system' as const,
+      requested_by_id: null,
+      requested_at: now,
+    };
+    if (reused === undefined) {
+      await tx`insert into rescan_requests ${tx(row)}`;
+    } else {
+      await tx`
+        update rescan_requests set ${tx(row)}, id = gen_random_uuid(),
+          status = 'queued', sources = '{}', started_at = null, completed_at = null,
+          reason = null
+        where id = ${reused.id}`;
+    }
+    queued += 1;
+  }
+  return queued;
+}
+
 /** Tests inject the settings and a local fixture reader. */
 export async function runRescans(
   db: Sql,
@@ -225,12 +427,18 @@ export async function runRescans(
   const feeds = configuredFeeds(env).filter(
     (feed): feed is RemoteFeed => feed.provider === 'gcp' && feed.configured && 'credential' in feed
   );
-  const inTurn = <T>(run: (tx: TransactionSql, enabled: boolean) => Promise<T>) =>
+  const inTurn = <T>(
+    run: (tx: TransactionSql, enabled: boolean, autoEvents: boolean) => Promise<T>
+  ) =>
     db.begin(async (tx) => {
       await tx`select pg_advisory_xact_lock(hashtextextended('panoptes:rescan_requests', 0))`;
-      return run(tx, (await inventorySettings(tx)).rescans_enabled);
+      const settings = await inventorySettings(tx);
+      return run(tx, settings.rescans_enabled, settings.auto_rescan_on_events);
     });
-  const claims = await inTurn(async (tx, enabled) => {
+  const claims = await inTurn(async (tx, enabled, autoEvents) => {
+    if (enabled && autoEvents) {
+      await enqueueEventDrivenRescans(tx, now, feeds);
+    }
     const open = await settle(tx, now, feeds, enabled);
     if (!enabled || open.length === 0) return [];
     const taken = await takeInventoriesNow(tx, now, [

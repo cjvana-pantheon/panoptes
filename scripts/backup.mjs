@@ -183,6 +183,7 @@ export const tables = [
   'endpoint_credential_policies',
   'endpoint_credential_cases',
   'endpoint_credential_events',
+  'interim_mitigations',
 ];
 export const sequences = [
   'audit_log',
