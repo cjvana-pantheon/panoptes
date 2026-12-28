@@ -131,7 +131,7 @@ For unattended 15-minute update checks using the hardened systemd service and ti
 
 ## Local development quickstart
 
-Use Node.js 24, pnpm 12.3.4, and Docker Compose v2. From a fresh checkout with port 58080 free (PostgreSQL stays internal on `db:5432` by default; layer [compose.db-loopback.yaml](compose.db-loopback.yaml) when running host-side DB tests or `pnpm admin:create` from the host):
+Use Node.js 26 (24 is the minimum), pnpm 12.3.4, and Docker Compose v2. From a fresh checkout with port 58080 free (PostgreSQL stays internal on `db:5432` by default; layer [compose.db-loopback.yaml](compose.db-loopback.yaml) when running host-side DB tests or `pnpm admin:create` from the host):
 
 ```sh
 pnpm install --frozen-lockfile

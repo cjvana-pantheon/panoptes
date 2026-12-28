@@ -61,7 +61,7 @@ Read the relevant subsystem guide under [docs/agents/README.md](docs/agents/READ
 
 ## Architecture and package boundaries
 
-Panoptes is a TypeScript ESM monorepo using Node.js 24 and the exact pnpm version pinned in [package.json](package.json). Keep dependencies declared in the consuming workspace and preserve strict dependency direction:
+Panoptes is a TypeScript ESM monorepo that ships and tests on Node.js 26 (host tools support Node.js 24 or newer) and uses the exact pnpm version pinned in [package.json](package.json). Keep dependencies declared in the consuming workspace and preserve strict dependency direction:
 
 - `packages/core` (`@panoptes/core`): Shared domain schemas, Zod contracts, redaction (`redactCaseText`, `redactBriefProse`), prompt builders, fingerprinting, intake parsers, `fast-check` security fuzzing, and error taxonomy. Zero database or network side effects.
 - `packages/db` (`@panoptes/db`): PostgreSQL 17 client, forward-only migration runner (`public.schema_migrations` SHA-256 check), SCRAM-SHA-256 role bootstrap, and isolated test harness.
@@ -89,7 +89,7 @@ Panoptes is a TypeScript ESM monorepo using Node.js 24 and the exact pnpm versio
 1. Inspect `git status --short --branch`, the active branch, and local changes. Preserve unrelated work.
 2. Read the nearest implementation, tests, [CONTRIBUTING.md](CONTRIBUTING.md), and the matching guide in `docs/agents/`.
 3. Check [docs/BRAND_GUIDE.md](docs/BRAND_GUIDE.md) and [docs/DESIGN_GUIDE.md](docs/DESIGN_GUIDE.md) before touching any UI, copy, icon, or documentation surface.
-4. Use Node.js 24, the exact pnpm version from [package.json](package.json), and an isolated disposable PostgreSQL 17 instance for database and browser tests.
+4. Use Node.js 26 (24 is the minimum for host tools), the exact pnpm version from [package.json](package.json), and an isolated disposable PostgreSQL 17 instance for database and browser tests.
 
 ## Verification and handoff checklist
 

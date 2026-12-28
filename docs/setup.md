@@ -106,7 +106,7 @@ node --env-file=.env apps/api/dist/bin/migrate-main.js
 
 ## First start
 
-Install Node.js 24, the [pnpm version in the manifest](../package.json) and Docker with a current Compose plugin that supports `--wait` and [symbolic copy permissions](https://docs.docker.com/reference/dockerfile/#copy---chmod) in Dockerfile 1.14 or newer. The image grants the runtime group read access to packaged bundles, rules and migrations even when the checkout is private. Plan profiles remain private to the account running the service. Use a private checkout and a local filesystem with hard links. Check `node --version`, `pnpm --version` and `docker compose version` before starting. Run the commands below from the repository root. Include `run` in `pnpm run setup` because bare `pnpm setup` configures the package manager itself.
+Install Node.js 24 or newer, the [pnpm version in the manifest](../package.json) and Docker with a current Compose plugin that supports `--wait` and [symbolic copy permissions](https://docs.docker.com/reference/dockerfile/#copy---chmod) in Dockerfile 1.14 or newer. The image grants the runtime group read access to packaged bundles, rules and migrations even when the checkout is private. Plan profiles remain private to the account running the service. Use a private checkout and a local filesystem with hard links. Check `node --version`, `pnpm --version` and `docker compose version` before starting. Run the commands below from the repository root. Include `run` in `pnpm run setup` because bare `pnpm setup` configures the package manager itself.
 
 ```sh
 pnpm install --frozen-lockfile

@@ -14,7 +14,7 @@ Every PR authored by a human or agent MUST satisfy two mandatory gates:
 Complete these five checks before editing any file in the repository:
 
 1. **Inspect checkout state:** Run `git status --short --branch` and check recent commits so you preserve unrelated work.
-2. **Verify toolchain:** Confirm Node.js 24 and the exact pnpm version declared in [package.json](../../package.json).
+2. **Verify toolchain:** Confirm Node.js 26 (24 is the minimum for host tools) and the exact pnpm version declared in [package.json](../../package.json).
 3. **Read the subsystem guide:** Open the exact guide from the index below covering every workspace you plan to touch.
 4. **Trace boundaries end to end:** Identify affected database migrations/roles, Zod contracts in `@panoptes/core`, capability definitions in `@panoptes/capabilities`, worker/scanner loops, UI screens, and test suites.
 5. **Prepare isolated verification:** Use a dedicated disposable PostgreSQL 17 database and synthetic data (`Northwind Ledger`, `Acme Cloud`, `demo/api-service`, `example.com`) -- never test against a live installation.

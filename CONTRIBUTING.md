@@ -13,7 +13,7 @@ Two repository-wide gates apply to every human contributor and coding agent:
 
 ## Set up a development checkout
 
-Use Node.js 24, pnpm 12.3.4, and Docker Compose v2 in a dedicated checkout. Set an isolated Compose project name and ports before running setup so database tests never touch a shared installation:
+Use Node.js 26 (24 is the minimum), pnpm 12.3.4, and Docker Compose v2 in a dedicated checkout. Set an isolated Compose project name and ports before running setup so database tests never touch a shared installation:
 
 ```sh
 pnpm install --frozen-lockfile

@@ -2,7 +2,7 @@
 
 [Agent handbook](README.md) / [Root AGENTS.md](../../AGENTS.md) / [Operator handbook](../README.md)
 
-Panoptes is a TypeScript ESM monorepo running on Node.js 24, pnpm workspaces, and PostgreSQL 17. Every user-facing screen, REST endpoint, MCP tool, CLI command, worker loop, and scanner lane shares one canonical domain and capability core.
+Panoptes is a TypeScript ESM monorepo running on Node.js 26, pnpm workspaces, and PostgreSQL 17. Every user-facing screen, REST endpoint, MCP tool, CLI command, worker loop, and scanner lane shares one canonical domain and capability core.
 
 ## Ticket and investigation reads
 
