@@ -239,12 +239,16 @@ export function auditUnitReviewJob(payload: {
   };
 }
 
-/** The job that runs a budgeted PR diff review of `repo`/`branch`. */
+/**
+ * The job that runs a budgeted PR diff review of `repo`/`branch`. A job bound to a head commit has a
+ * key of its own: the run is the unit callers share, and a new push must not wait for the last one.
+ */
 export function auditDiffReviewJob(payload: {
   run_id: string;
   repo: string;
   branch: string;
   base_branch: string;
+  head_sha?: string;
   pr_number?: number;
   budget_micros: number;
   diff_hash?: string;
@@ -256,13 +260,14 @@ export function auditDiffReviewJob(payload: {
     line?: number;
   }[];
 }) {
+  const target =
+    payload.pr_number === undefined
+      ? `${AUDIT_DIFF_REVIEW}:${payload.repo}:${payload.branch}`
+      : `${AUDIT_DIFF_REVIEW}:${payload.repo}:pr-${payload.pr_number}`;
   return {
     kind: AUDIT_DIFF_REVIEW,
     payload,
-    dedupe_key:
-      payload.pr_number === undefined
-        ? `${AUDIT_DIFF_REVIEW}:${payload.repo}:${payload.branch}`
-        : `${AUDIT_DIFF_REVIEW}:${payload.repo}:pr-${payload.pr_number}`,
+    dedupe_key: payload.head_sha === undefined ? target : `${target}:${payload.run_id}`,
     priority: DEEP_AUDIT_PRIORITY,
     max_attempts: 1,
     lease_seconds: SCAN_LEASE_SECONDS,

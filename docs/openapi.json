@@ -8273,7 +8273,7 @@
     },
     "/api/v1/capabilities/ci_gate.audit_request": {
       "post": {
-        "description": "Evaluates the repository CI gate policy, enforces fork-PR safety, checks the diff-hash cache at zero cost, enforces 3-tier spend caps (per-PR, repo monthly, and desk monthly), deduplicates in-flight runs, and queues a budgeted cloudflare/security-audit-skill PR diff review job on the Panoptes scanner. No LLM API keys are needed in CI and no model call runs during this request.\n\nScope: run. Write operation (audited on success). Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"ci_gate_audit_request\".",
+        "description": "Evaluates the repository CI gate policy, enforces fork-PR safety, checks the diff-hash cache at zero cost, enforces 3-tier spend caps (per-PR, repo monthly, and desk monthly), deduplicates in-flight runs, and queues a budgeted cloudflare/security-audit-skill PR diff review job on the Panoptes scanner. Send head_sha: a live or cached run is then shared only for that commit and base branch. No LLM API keys are needed in CI and no model call runs during this request.\n\nScope: run. Write operation (audited on success). Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"ci_gate_audit_request\".",
         "operationId": "ci_gate.audit_request",
         "requestBody": {
           "content": {
@@ -8507,7 +8507,7 @@
     },
     "/api/v1/capabilities/ci_gate.audit_status": {
       "post": {
-        "description": "Polls the status, spend, findings, and confirmed-only blocking verdict of a budgeted deep security audit run. Callable with a run-scoped CI token or signed-in session.\n\nScope: run. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"ci_gate_audit_status\".",
+        "description": "Polls the status, recorded commit, spend, findings, and confirmed-only blocking verdict of a budgeted deep security audit run. Callable with a run-scoped CI token or signed-in session.\n\nScope: run. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"ci_gate_audit_status\".",
         "operationId": "ci_gate.audit_status",
         "requestBody": {
           "content": {
@@ -8547,6 +8547,10 @@
                           "maximum": 9007199254740991,
                           "minimum": 0,
                           "type": "integer"
+                        },
+                        "commit": {
+                          "description": "The commit recorded for this run: the requested one until the scanner records its checkout. A failed run may not have reviewed it.",
+                          "type": ["string", "null"]
                         },
                         "confirmed_count": {
                           "maximum": 9007199254740991,
@@ -8680,6 +8684,7 @@
                         "run_id",
                         "repo",
                         "branch",
+                        "commit",
                         "pr_number",
                         "state",
                         "trigger_source",

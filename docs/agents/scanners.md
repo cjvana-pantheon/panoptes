@@ -109,6 +109,7 @@ Rules to preserve:
 3. Mark findings cleared on `staging` while still on `main` as `awaiting_promotion` (only after a clean `staging` run at or after `reopened_at ?? first_seen_at`), and never close a finding until every watched branch verifies clean. Record `reopened_at` and an SLA continuity note when a fixed finding regresses.
 4. Never store raw secrets in findings, logs, or liveness responses -- store only SHA-256 fingerprints and at most a 4-character redacted prefix plus length.
 5. Reserve the intake channel `scanner` strictly for `actor_kind = 'system'`.
+6. Tie a PR audit verdict to the commit the scanner checked out (`deep_audit_runs.commit`), never to the caller's `diff_hash` alone. `audit.diff_review` ends as `failed` before any model call when the checkout differs from the job's `head_sha`. Queued CI runs share a budget reservation, so settle a run's share with `ciAuditBudgetLeft` in the transaction that moves its unit out of `planned`, and use that budget for the rest of the run.
 
 ## Protocol for adding or upgrading a scanner safely
 

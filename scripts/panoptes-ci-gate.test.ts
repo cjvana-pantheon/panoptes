@@ -854,6 +854,165 @@ describe('runBudgetedLlmAudit lifecycle flows', () => {
   });
 });
 
+describe('verdicts of another commit', () => {
+  const HEAD_1 = '1'.repeat(40);
+  const HEAD_2 = '2'.repeat(40);
+
+  async function auditedAs(status: Record<string, unknown>) {
+    const runId = '77777777-7777-4777-8777-777777777777';
+    const server = await startMockPanoptesServer((req) => ({
+      status: 200,
+      body: {
+        result: req.url.endsWith('ci_gate.audit_request')
+          ? { action: 'queued', run_id: runId, verdict: 'pending', budget_micros: 500_000 }
+          : { run_id: runId, state: 'done', spent_micros: 180_000, ...status },
+      },
+    }));
+    return runBudgetedLlmAudit(
+      {
+        url: server.url,
+        token: SYNTHETIC_TOKEN,
+        repo: 'northwind/api',
+        branch: 'feat/auth',
+        baseBranch: 'main',
+        headSha: HEAD_1,
+        pollIntervalMs: 5,
+      },
+      { sleep: () => Promise.resolve() }
+    );
+  }
+  const finding = {
+    id: 'f-1',
+    verdict: 'confirmed',
+    severity: 'critical',
+    confidence: 'high',
+    title: 'Cross-tenant IDOR on invoice lookup',
+    file_path: 'src/billing/invoices.ts',
+    line: 88,
+    category: 'idor',
+    summary: 'Missing org_id filter.',
+  };
+
+  it.each([
+    ['pass', []],
+    ['fail', [finding]],
+  ])('turns a %s verdict for another commit into an advisory one', async (verdict, findings) => {
+    const res = await auditedAs({
+      commit: HEAD_2,
+      verdict,
+      findings,
+      confirmed_count: findings.length,
+    });
+    expect(res.verdict).toBe('advisory');
+    expect(res.status).toBe('failed');
+    expect(res.findings).toEqual([]);
+    expect(res.confirmed_count).toBe(0);
+    expect(res.warning).toContain(HEAD_2.slice(0, 12));
+    // The money was spent all the same.
+    expect(res.spent_usd).toBe('0.18');
+  });
+
+  it('keeps the verdict for its own commit and from a desk that does not report one', async () => {
+    const own = await auditedAs({ commit: HEAD_1, verdict: 'pass', findings: [] });
+    expect(own).toMatchObject({ status: 'done', verdict: 'pass' });
+    const older = await auditedAs({ verdict: 'fail', findings: [finding], confirmed_count: 1 });
+    expect(older).toMatchObject({ status: 'done', verdict: 'fail', confirmed_count: 1 });
+  });
+});
+
+describe('action-finalize with a gate summary it cannot read', () => {
+  async function finalize(
+    summary: string | null,
+    extra: string[] = [],
+    env: Record<string, string> = {}
+  ) {
+    const dir = makeTempDir('panoptes-summary-');
+    const summaryPath = join(dir, 'summary.json');
+    const sarifPath = join(dir, 'results.sarif');
+    const outPath = join(dir, 'finalize.json');
+    const commentPath = join(dir, 'comment.md');
+    if (summary !== null) writeFileSync(summaryPath, summary, 'utf8');
+    writeFileSync(sarifPath, JSON.stringify({ version: '2.1.0', runs: [] }), 'utf8');
+    const exit = await runCiGateCli(
+      [
+        'action-finalize',
+        '--summary-json',
+        summaryPath,
+        '--sarif',
+        sarifPath,
+        '--out',
+        outPath,
+        '--pr-comment-out',
+        commentPath,
+        ...extra,
+      ],
+      { env, stdout: captureStream(), stderr: captureStream() }
+    );
+    expect(exit).toBe(0);
+    return {
+      result: JSON.parse(readFileSync(outPath, 'utf8')) as Record<string, unknown>,
+      comment: readFileSync(commentPath, 'utf8'),
+    };
+  }
+
+  it.each([
+    ['missing', null],
+    ['not JSON', '{"passed": tr'],
+    ['not an object', '[]'],
+  ])('blocks when the summary is %s', async (_case, summary) => {
+    const { result, comment } = await finalize(summary);
+    expect(result).toMatchObject({ gateResult: 'fail', passed: false, blockingCount: 1 });
+    expect(comment).toContain('panoptes:summary-unreadable');
+  });
+
+  it('lets no risk exception or severity threshold waive the missing summary', async () => {
+    const policyPath = join(makeTempDir('panoptes-policy-'), 'policy.json');
+    writeFileSync(
+      policyPath,
+      JSON.stringify({
+        policy: { fail_on: 'none', honor_risk_exceptions: true },
+        active_exceptions: [
+          {
+            id: '99999999-9999-4999-8999-999999999999',
+            rule_id: 'panoptes:summary-unreadable',
+            path: 'repository',
+            reason: 'Accepted',
+            approver: 'admin',
+            expires_at: '2099-01-01T00:00:00Z',
+          },
+        ],
+      }),
+      'utf8'
+    );
+    const { result } = await finalize(null, ['--remote-policy-json', policyPath]);
+    expect(result).toMatchObject({ gateResult: 'fail', acceptedExceptionCount: 0 });
+  });
+
+  it('does not report the missing summary to the desk as a risk in the code', async () => {
+    const risks: unknown[] = [];
+    const server = await startMockPanoptesServer((req) => {
+      risks.push(req.body.has_risk_signal);
+      return { status: 200, body: { result: { action: 'skipped', reason: 'no_risk_signal' } } };
+    });
+    const { result } = await finalize(
+      null,
+      [
+        ...['--panoptes-url', server.url, '--repo', 'northwind/api', '--branch', 'feat/report'],
+        ...['--base-branch', 'main', '--event-name', 'pull_request', '--is-same-repo-pr', 'true'],
+      ],
+      { PANOPTES_TOKEN: SYNTHETIC_TOKEN }
+    );
+    // A risk_triggered policy would otherwise pay for a model audit on this alone.
+    expect(risks).toEqual([false]);
+    expect(result).toMatchObject({ gateResult: 'fail', blockingCount: 1 });
+  });
+
+  it('passes a clean run whose summary it can read', async () => {
+    const { result } = await finalize(JSON.stringify({ passed: true, failOn: 'high' }));
+    expect(result).toMatchObject({ gateResult: 'pass', blockingCount: 0 });
+  });
+});
+
 describe('formatPrMarkdownReport deep audit and Risk Exception sections', () => {
   it('renders confirmed-only findings, spend meter, status pills, Honored Formal Risk Exceptions, and strict XSS/Markdown escaping', () => {
     const md = formatPrMarkdownReport({
