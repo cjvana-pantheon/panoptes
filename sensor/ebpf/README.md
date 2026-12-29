@@ -63,6 +63,12 @@ When you already run Cilium Tetragon, Falco, or Linux `auditd`, or when running 
 - `panoptes_edr.bpf.c` sets `SEC("license") = "Dual MIT/GPL"`, which is the standard kernel BTF/BPF verifier tag used by MIT-licensed eBPF sensors (such as Cilium and Tetragon) so the Linux kernel verifier allows read-only tracepoint helpers (`bpf_probe_read_user_str`, `bpf_probe_read_kernel_str`).
 - The optional standalone C loader binary (`panoptes-ebpf-loader`, compiled from `panoptes_loader.c`) dynamically links at runtime against standard Debian system shared libraries installed in the container image: `libbpf1` (`BSD-2-Clause OR LGPL-2.1`), `libelf1` (`elfutils`, dual-licensed `GPL-2.0-or-later OR LGPL-3.0-or-later`, used via dynamic linkage under `LGPL-3.0-or-later`), and `zlib1g` (`Zlib`). External adapter modes (`tetragon`, `falco`, `auditd`, `proc`) run only the pure-TypeScript Node.js `agent.ts` collector without invoking `panoptes-ebpf-loader`.
 
+## Published Image
+
+Releases after v1.4.0 publish `ghcr.io/eventools-io/panoptes/edr-sensor` for `linux/amd64` and `linux/arm64`, with an SBOM and build provenance. The Helm chart pulls it when `edr.enabled` is `true`. Docker Compose builds the image from `sensor/ebpf` instead.
+
+The chart asks for the image of its own version. A chart from a `nightly` checkout can name a version that has no image, such as v1.4.0. Add `--set edr.image.tag=nightly` to the commands below for the latest nightly build, or set `edr.image.digest` to stay on one build.
+
 ## Building Locally
 
 ```bash

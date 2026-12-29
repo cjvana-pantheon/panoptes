@@ -73,6 +73,9 @@ gh attestation verify oci://ghcr.io/eventools-io/panoptes/desk@sha256:<digest> \
 gh attestation verify oci://ghcr.io/eventools-io/panoptes/scanner@sha256:<digest> \
   --owner eventools-io
 
+gh attestation verify oci://ghcr.io/eventools-io/panoptes/edr-sensor@sha256:<digest> \
+  --owner eventools-io
+
 # 2. Verify attached CycloneDX SBOM attestations on GHCR images:
 gh attestation verify oci://ghcr.io/eventools-io/panoptes/desk@sha256:<digest> \
   --owner eventools-io \

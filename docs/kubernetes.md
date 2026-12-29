@@ -345,6 +345,8 @@ metrics:
 
 The chart includes an optional, strictly defensive, read-only Linux eBPF CO-RE Kernel EDR `DaemonSet` (`templates/edr-daemonset.yaml`, disabled by default with `edr.enabled: false`). In native `edr.mode: ebpf` mode, pods run `privileged: false` with `readOnlyRootFilesystem: true`, `allowPrivilegeEscalation: false`, `capabilities.drop: ["ALL"]`, and only `CAP_BPF` + `CAP_PERFMON` (no `CAP_SYS_ADMIN`) alongside read-only `/sys/kernel/btf` and `/sys/kernel/tracing` mounts. In adapter modes (`tetragon`, `falco`, `auditd`, `proc`), pods run as non-root UID `1000` with zero added Linux capabilities.
 
+Pods run `ghcr.io/eventools-io/panoptes/edr-sensor`, published for `linux/amd64` and `linux/arm64` with each release after v1.4.0. The tag defaults to the chart's version. Set `edr.image.digest` to pin one build.
+
 On shared access gateway deployments (Cloudflare Access, Trusted Forward-Auth Proxy / Pangolin, Gateway JWT) and dual-listener OIDC deployments (`api.mcpPort.enabled: true`), the public browser origin (`config.publicUrl`) intentionally blocks telemetry intake (`/v1/edr/heartbeat`, `/v1/edr/ingest`, `/v1/siem/ingest`) with HTTP `403`. Always route the EDR DaemonSet to a reachable, protected path into the private client intake listener (`PANOPTES_ACCESS_CLIENT_PORT`, ClusterIP Service `<fullname>-mcp:58081`) -- either through an internal TLS ingress/proxy targeting `<fullname>-mcp:58081` or directly to `<fullname>-mcp:58081` inside an encrypted mTLS service mesh:
 
 ```yaml

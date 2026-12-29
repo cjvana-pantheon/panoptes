@@ -250,6 +250,43 @@ describe('Panoptes Kubernetes Helm chart', () => {
     }
   });
 
+  it('defaults to images that the nightly and release workflows publish', () => {
+    const image = z.object({ repository: z.string() });
+    const values = z
+      .object({ image, scanner: z.object({ image }), edr: z.object({ image }) })
+      .parse(parse(readChart('values.yaml')));
+    const pulled = [values.image, values.scanner.image, values.edr.image].map((i) => i.repository);
+
+    const publishJob = z.object({
+      strategy: z.object({
+        matrix: z.object({
+          include: z.array(z.object({ name: z.string(), context: z.string(), image: z.string() })),
+        }),
+      }),
+    });
+    const nightly = z
+      .object({ jobs: z.object({ 'publish-nightly': publishJob }) })
+      .parse(parse(readRepo('.github/workflows/nightly.yml'))).jobs['publish-nightly'];
+    const releaseSource = readRepo('.github/workflows/release-ghcr.yml');
+    const release = z
+      .object({ jobs: z.object({ publish: publishJob }) })
+      .parse(parse(releaseSource)).jobs.publish;
+
+    for (const job of [nightly, release]) {
+      const built = job.strategy.matrix.include;
+      expect(built.map((i) => i.image).sort()).toEqual([...pulled].sort());
+      for (const { context } of built) {
+        expect(existsSync(join(root, context, 'Dockerfile'))).toBe(true);
+      }
+    }
+    // SHA256SUMS.txt covers every image's files, so each of them has to be on the release.
+    for (const { name } of release.strategy.matrix.include) {
+      for (const file of [`panoptes-${name}.cdx.json`, `panoptes-${name}.digest.txt`]) {
+        expect(releaseSource.split(`release-assets/${file}`).length - 1, file).toBe(2);
+      }
+    }
+  });
+
   it('enforces hardened non-root, readOnlyRootFilesystem, drop-ALL, and ExternalSecrets defaults in values.yaml', () => {
     const valuesSchema = z.object({
       serviceAccount: z.object({

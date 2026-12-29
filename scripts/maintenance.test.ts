@@ -12,7 +12,8 @@ const updates = z
     updates: z.array(
       z.object({
         'package-ecosystem': z.enum(['npm', 'github-actions', 'docker', 'docker-compose']),
-        directory: z.literal('/'),
+        directory: z.literal('/').optional(),
+        directories: z.array(z.string()).optional(),
         schedule: z.object({
           interval: z.enum(['weekly', 'daily']),
           day: z.string().optional(),
@@ -64,6 +65,15 @@ it('routes all root ecosystem updates through nightly without suppressing majors
   expect(updates.find((u) => u['package-ecosystem'] === 'github-actions')?.cooldown).toEqual({
     'default-days': 3,
   });
+});
+
+it('covers the directory of every published Dockerfile', () => {
+  for (const update of updates) {
+    const docker = update['package-ecosystem'] === 'docker';
+    expect(update.directories ?? [update.directory]).toEqual(
+      docker ? ['/', '/sensor/ebpf'] : ['/']
+    );
+  }
 });
 
 it('schedules weekly grouped updates across all four ecosystems in UTC', () => {
@@ -214,6 +224,7 @@ it('keeps all public GHAS and CI workflows least-privilege and pinned by immutab
   expect(verifySource).toContain('actionlint');
   expect(verifySource).toContain('helm lint charts/panoptes');
   expect(verifySource).toContain('NOTICE.txt');
+  expect(verifySource).toContain('context: sensor/ebpf');
   expect(verifySource).toContain("PANOPTES_TEST_HELM: '1'");
 
   const fuzzSource = read('.github/workflows/fuzz.yml');

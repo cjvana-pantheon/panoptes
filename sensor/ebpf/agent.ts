@@ -8,6 +8,7 @@ import type { LookupAddress } from 'node:dns';
 import { lookup as dnsLookup } from 'node:dns/promises';
 import {
   closeSync,
+  constants,
   createReadStream,
   fstatSync,
   openSync,
@@ -33,6 +34,9 @@ import { promisify } from 'node:util';
 import { gzip as gzipCallback } from 'node:zlib';
 
 const gzipAsync = promisify(gzipCallback);
+
+// Without O_NONBLOCK, opening a named pipe waits until something writes to it.
+const OPEN_READ = constants.O_RDONLY | constants.O_NONBLOCK;
 
 export const SENSOR_VERSION = '1.4.0';
 
@@ -378,26 +382,36 @@ export function loadTokenFile(filePath: string): string {
     throw new Error('Token file path is required (PANOPTES_EDR_TOKEN_FILE).');
   }
 
-  let st;
+  // The checks and the read use one descriptor, so a file swapped in at this path can't get past
+  // them.
+  let fd: number;
   try {
-    st = statSync(resolved);
+    fd = openSync(resolved, OPEN_READ);
   } catch {
-    throw new Error(`Unable to stat EDR token file: ${stripControlChars(resolved)}`);
-  }
-
-  if (!st.isFile()) {
-    throw new Error(`EDR token path must be a regular file: ${stripControlChars(resolved)}`);
-  }
-
-  const perms = st.mode & 0o777;
-  if (perms !== 0o400 && perms !== 0o440) {
-    const octal = perms.toString(8).padStart(4, '0');
     throw new Error(
-      `EDR token file permissions must be 0400 or 0440 (found ${octal}). Run chmod 0400 on the token file.`
+      `Unable to open EDR token file: ${stripControlChars(resolved)}. It must exist and be readable by the sensor user, with mode 0400 or 0440.`
     );
   }
 
-  const raw = readFileSync(resolved, 'utf8').trim();
+  let raw: string;
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      throw new Error(`EDR token path must be a regular file: ${stripControlChars(resolved)}`);
+    }
+
+    const perms = st.mode & 0o777;
+    if (perms !== 0o400 && perms !== 0o440) {
+      const octal = perms.toString(8).padStart(4, '0');
+      throw new Error(
+        `EDR token file permissions must be 0400 or 0440 (found ${octal}). Run chmod 0400 on the token file.`
+      );
+    }
+    raw = readFileSync(fd, 'utf8').trim();
+  } finally {
+    closeSync(fd);
+  }
+
   if (raw.length < 16 || raw.length > 512) {
     throw new Error('EDR token file must contain a bearer token between 16 and 512 characters.');
   }
@@ -3002,42 +3016,23 @@ export class EdrCollectorAgent {
     const pollOnce = () => {
       if (!this.running) return;
 
-      let st;
-      try {
-        st = statSync(filePath);
-      } catch {
-        return;
-      }
-
-      const nextInodeKey = `${st.dev}:${st.ino}`;
-      if (inodeKey !== undefined && nextInodeKey !== inodeKey) {
-        // File rotated (renamed/replaced with new inode): reset offset and read from start.
-        flushRemainderLine();
-        offset = 0;
-        inodeKey = nextInodeKey;
-      } else if (inodeKey === undefined) {
-        inodeKey = nextInodeKey;
-      } else if (st.size < offset) {
-        // File truncated in place (e.g. logrotate copytruncate): reset offset to 0.
-        flushRemainderLine();
-        offset = 0;
-      }
-
-      if (st.size <= offset) return;
-
       let fd: number | undefined;
       try {
-        fd = openSync(filePath, 'r');
-        const fdStat = fstatSync(fd);
-        const fdInodeKey = `${fdStat.dev}:${fdStat.ino}`;
-        if (fdInodeKey !== inodeKey) {
+        fd = openSync(filePath, OPEN_READ);
+        const st = fstatSync(fd);
+        const nextInodeKey = `${st.dev}:${st.ino}`;
+        if (inodeKey !== undefined && nextInodeKey !== inodeKey) {
+          // File rotated (renamed/replaced with new inode): reset offset and read from start.
           flushRemainderLine();
           offset = 0;
-          inodeKey = fdInodeKey;
-        } else if (fdStat.size < offset) {
+        } else if (st.size < offset) {
+          // File truncated in place (e.g. logrotate copytruncate): reset offset to 0.
           flushRemainderLine();
           offset = 0;
         }
+        inodeKey = nextInodeKey;
+
+        if (st.size <= offset) return;
 
         while (this.running) {
           const bytesRead = readSync(fd, readBuf, 0, readBuf.length, offset);
@@ -3064,7 +3059,7 @@ export class EdrCollectorAgent {
           }
         }
       } catch {
-        // File may have been unlinked/rotated mid-read; next poll will re-sync.
+        // Missing, or unlinked/rotated mid-read; the next poll will re-sync.
       } finally {
         if (fd !== undefined) {
           try {

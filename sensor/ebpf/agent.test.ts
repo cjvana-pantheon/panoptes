@@ -422,6 +422,14 @@ describe('Stream Adapters (native eBPF, Tetragon, Falco, auditd, /proc)', () => 
   });
 });
 
+it('reports the version of the release it ships in', () => {
+  const chart = readFileSync(
+    fileURLToPath(new URL('../../charts/panoptes/Chart.yaml', import.meta.url)),
+    'utf8'
+  );
+  expect(chart).toContain(`\nappVersion: '${SENSOR_VERSION}'\n`);
+});
+
 describe('Token file hygiene and SSRF endpoint validation', () => {
   it('enforces 0400/0440 token file permissions and never logs token contents', () => {
     const dir = makeTempDir('panoptes-tok-');

@@ -171,7 +171,8 @@ static int handle_ringbuf_event(void *ctx, void *data, size_t data_sz) {
 
     const struct panoptes_edr_event *ev = (const struct panoptes_edr_event *)data;
     struct timespec ts;
-    char iso_ts[40];
+    /* 24 characters in practice. GCC sizes the format for any int and long: up to 88 bytes. */
+    char iso_ts[96];
     iso_ts[0] = '\0';
     if (clock_gettime(CLOCK_REALTIME, &ts) == 0) {
         struct tm utc_tm;

@@ -335,6 +335,30 @@ jobs:
             panoptes-scanner:ci-smoke \
             /tmp/scanner-live-compat.mjs
 
+      - name: Build EDR sensor image smoke
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: sensor/ebpf
+          target: runtime
+          load: true
+          push: false
+          tags: panoptes-edr-sensor:ci-smoke
+          cache-from: type=gha,scope=edr-sensor-smoke
+          cache-to: ${{ github.event_name == 'push' && 'type=gha,mode=max,scope=edr-sensor-smoke' || '' }}
+
+      - name: Verify EDR sensor image hardening and loader
+        run: |
+          set -euo pipefail
+          docker run --rm --read-only --cap-drop ALL --entrypoint sh panoptes-edr-sensor:ci-smoke -c '
+            set -eu
+            test "$(id -u)" != "0"
+            test -s /opt/panoptes-edr/bpf/panoptes_edr.bpf.o
+            test -x /usr/local/bin/panoptes-ebpf-loader
+            libs="$(ldd /usr/local/bin/panoptes-ebpf-loader)"
+            case "$libs" in *"not found"*) echo "$libs" >&2; exit 1 ;; esac
+            node /opt/panoptes-edr/agent.ts --help >/dev/null
+          '
+
   verify-gate:
     name: Verify Panoptes
     needs: [static, tests, browser-e2e, recovery, docker-smoke]

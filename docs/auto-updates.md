@@ -2,6 +2,8 @@
 
 Self-hosted Panoptes installations can track signed multi-arch images published to GitHub Container Registry (`ghcr.io/eventools-io/panoptes/desk` and `ghcr.io/eventools-io/panoptes/scanner`) using `scripts/autoupdate.mjs` and the hardened systemd timer under `infra/systemd/`.
 
+The updater does not touch the optional EDR sensor. Compose builds that image from your checkout, and the Helm chart pulls the version that matches the chart.
+
 Auto-updates are opt-in and off by default. Every run is single-flight locked, verifies a pre-update backup before mutating the installation, preserves all host-local configuration overlays, and rolls back automatically if post-update healthchecks fail.
 
 ## Channels and immutable digests
@@ -140,7 +142,7 @@ For rootless Docker installations, place both unit files under `~/.config/system
 
 ## Verify image provenance and CycloneDX SBOMs
 
-Every published `ghcr.io/eventools-io/panoptes/desk` and `ghcr.io/eventools-io/panoptes/scanner` digest carries SLSA Build Provenance and CycloneDX SBOM attestations verifiable with the GitHub CLI:
+Every published `ghcr.io/eventools-io/panoptes/desk`, `ghcr.io/eventools-io/panoptes/scanner` and `ghcr.io/eventools-io/panoptes/edr-sensor` digest carries SLSA Build Provenance and CycloneDX SBOM attestations verifiable with the GitHub CLI:
 
 ```sh
 gh attestation verify oci://ghcr.io/eventools-io/panoptes/desk:latest --owner eventools-io

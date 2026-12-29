@@ -181,7 +181,7 @@ Panoptes includes an optional, MIT-licensed, strictly defensive, read-only Linux
   ```sh
   docker compose -f compose.yaml -f compose.edr.yaml up -d --build edr-sensor
   ```
-- **Kubernetes Helm DaemonSet (`edr.enabled: false` by default):** Enable explicitly in [charts/panoptes/values.yaml](../charts/panoptes/values.yaml) with a pre-created Kubernetes Secret (`edr.tokenExistingSecret`). See [sensor/ebpf/README.md](../sensor/ebpf/README.md) and [Kubernetes deployment](kubernetes.md).
+- **Kubernetes Helm DaemonSet (`edr.enabled: false` by default):** Enable explicitly in [charts/panoptes/values.yaml](../charts/panoptes/values.yaml) with a pre-created Kubernetes Secret (`edr.tokenExistingSecret`). The chart pulls `ghcr.io/eventools-io/panoptes/edr-sensor` at the chart's own version. See [sensor/ebpf/README.md](../sensor/ebpf/README.md) and [Kubernetes deployment](kubernetes.md).
 - **HTTP intake endpoints (collector or `run`-scoped non-CI Bearer token only; blocked on gateway public browser listeners; memory-bounded per-token `429` token-bucket rate limiting with `Retry-After`):**
   - `POST /v1/edr/heartbeat` -- Uncompressed `application/json`, max 64 KiB; registers/updates `edr_sensors` (default token bucket: burst `600` req, refill `600 req/min` per token).
   - `POST /v1/edr/ingest` -- `application/json`, `application/x-ndjson`, or `application/ndjson`, optional `Content-Encoding: zstd` (native Node 24) or `gzip`, max 5 MiB (before and after decompression) and 5,000 events per batch (default token bucket: burst `120` req, refill `120 req/min` per token).
