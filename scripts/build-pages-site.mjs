@@ -255,6 +255,15 @@ export const PORTAL_GUIDES = [
       '12 static surface kinds, risk-ordered review plans, dual-principal authz sign-off, and Not Checked coverage ledgers.',
   },
   {
+    source: 'docs/redteam.md',
+    output: 'docs/redteam.html',
+    title: 'Authorized internal red team',
+    section: 'Defensive workflows',
+    group: 'Defensive scanners and dogfooding',
+    summary:
+      'Scope-first PTaaS-linked mapping, safe GET/HEAD probes, encrypted principals, local/cloud draft agents, human review, and recovery.',
+  },
+  {
     source: 'docs/remediation-recipes.md',
     output: 'docs/remediation-recipes.html',
     title: 'Deterministic remediation recipes',

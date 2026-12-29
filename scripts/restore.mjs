@@ -73,6 +73,48 @@ export const settle = `
   update public.deep_audit_runs set state='failed',finished_at=coalesce(finished_at,now())
     where state='running';
   update public.deep_audit_units set status='failed' where status='reviewing';
+  -- Red-team model calls cannot continue on a different host. Reconcile each interrupted
+  -- run with its shared ledger first: a reserved or settled call remains charged (a reserved
+  -- call is settled at its bound), while only a call that never reserved is released. Aggregate
+  -- per workflow so multiple interrupted runs cannot overwrite one another's adjustment.
+  do $$ begin
+    if to_regclass('public.redteam_agent_runs') is not null then
+      with interrupted as (
+        select r.id,r.workflow_id,r.budget_bound_micros,
+          (select c.id from public.model_calls c
+            where c.purpose='redteam:'||r.id::text
+            order by c.reserved_at desc limit 1) as call_id
+        from public.redteam_agent_runs r where r.state='running'
+      ), call_state as (
+        select i.*,c.state as prior_call_state,c.reserved_micros,c.cost_micros
+        from interrupted i left join public.model_calls c on c.id=i.call_id
+      ), settled as (
+        update public.model_calls c set state='settled',cost_micros=c.reserved_micros,
+          cost_source='bound',error_class='abandoned',finished_at=now()
+        from call_state i where c.id=i.call_id and i.prior_call_state='reserved'
+        returning c.id
+      ), totals as (
+        select workflow_id,sum(budget_bound_micros) as bounds,
+          sum(case when prior_call_state='reserved' then reserved_micros
+                   when prior_call_state='settled' then coalesce(cost_micros,reserved_micros)
+                   else 0 end) as charges
+        from call_state group by workflow_id
+      ), reconciled as (
+        update public.redteam_workflows w
+        set spent_micros=greatest(0,w.spent_micros-totals.bounds+totals.charges)::int,
+          updated_at=now()
+        from totals where w.id=totals.workflow_id
+      )
+      update public.redteam_agent_runs r set state='failed',
+        billed_micros=case when i.prior_call_state='reserved' then i.reserved_micros
+                           when i.prior_call_state='settled' then coalesce(i.cost_micros,i.reserved_micros)
+                           else 0 end,
+        model_call_id=coalesce(r.model_call_id,i.call_id),
+        error='Interrupted model call on restore; the run was not accepted.',
+        finished_at=coalesce(r.finished_at,now()),updated_at=now()
+      from call_state i where r.id=i.id;
+    end if;
+  end $$;
   -- An archive from a release before the fleet inventory has none of its tables.
   do $$ begin
     if to_regclass('public.rescan_requests') is not null then

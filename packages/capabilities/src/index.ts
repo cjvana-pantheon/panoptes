@@ -56,6 +56,7 @@ import { modelScorecardCapabilities } from './model-scorecard.js';
 import { complianceV2Capabilities } from './compliance-v2.js';
 import { ctemThreatCapabilities } from './ctem-threat.js';
 import { ptaasCapabilities } from './ptaas.js';
+import { redteamCapabilities } from './redteam.js';
 import { vexCapabilities } from './vex-import.js';
 import { triageMemoryCapabilities } from './triage-memory.js';
 import { ciGateCapabilities } from './ci-gate.js';
@@ -158,6 +159,7 @@ export * from './scanners-v2.js';
 export * from './alert-sinks.js';
 export * from './oidc-config.js';
 export * from './models-multi.js';
+export { planRedteamWorkflow } from './redteam.js';
 export * from './model-scorecard.js';
 export * from './clock-policy.js';
 export * from './installation.js';
@@ -277,6 +279,7 @@ export const registry: readonly Capability<unknown, unknown>[] = Object.freeze([
   ...complianceV2Capabilities,
   ...ctemThreatCapabilities,
   ...ptaasCapabilities,
+  ...redteamCapabilities,
   ...vexCapabilities,
   ...triageMemoryCapabilities,
   ...ciGateCapabilities,

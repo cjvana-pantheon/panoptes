@@ -232,6 +232,7 @@ export function readSettings(env: Env): Settings {
     discovery: env.PANOPTES_SCANNER_DISCOVERY_ENABLED === 'true',
     monitor: env.PANOPTES_SCANNER_MONITOR_ENABLED === 'true',
     deepAudit: env.PANOPTES_SCANNER_DEEP_AUDIT_ENABLED === 'true',
+    redteam: env.PANOPTES_SCANNER_REDTEAM_ENABLED === 'true',
     ciem: env.PANOPTES_SCANNER_CIEM_ENABLED === 'true',
     dspm: env.PANOPTES_SCANNER_DSPM_ENABLED === 'true',
     probe: env.PANOPTES_SCANNER_PROBE_ENABLED === 'true',

@@ -34,6 +34,7 @@ export * from './playbooks.js';
 export * from './providers.js';
 export * from './pulls.js';
 export * from './records.js';
+export * from './redteam.js';
 export * from './reports.js';
 export * from './rules.js';
 export * from './scanner.js';

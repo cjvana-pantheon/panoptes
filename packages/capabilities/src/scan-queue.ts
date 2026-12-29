@@ -48,6 +48,9 @@ export const CLOUD_POSTURE_SCAN = 'posture.cloud';
 export const K8S_POSTURE_SCAN = 'posture.k8s';
 export const HOST_CIS_SCAN = 'posture.host_cis';
 export const NUCLEI_PASSIVE_SCAN = 'surface.nuclei_passive';
+export const REDTEAM_MAP = 'redteam.map';
+export const REDTEAM_TEST = 'redteam.test';
+export const REDTEAM_AGENT = 'redteam.agent';
 export const SCAN_KINDS = [
   INVENTORY_SYNC,
   INTEL_MATCH,
@@ -81,6 +84,9 @@ export const SCAN_KINDS = [
   K8S_POSTURE_SCAN,
   HOST_CIS_SCAN,
   NUCLEI_PASSIVE_SCAN,
+  REDTEAM_MAP,
+  REDTEAM_TEST,
+  REDTEAM_AGENT,
 ] as const;
 export type ScanKind = (typeof SCAN_KINDS)[number];
 

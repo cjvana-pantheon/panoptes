@@ -435,6 +435,10 @@ Separate event occurrence time from ingestion time in UTC. Keep linked alerts, a
 
 Display imported pentest and audit findings (SARIF, Burp/ZAP/Nuclei JSON, CSV, Markdown) with engagement source, remediation SLA countdown, and explicit retest state (`Pending fix`, `Retest requested`, `Verified fixed`, `Reopened`). Never mark a finding verified without linking the fresh passive/static check receipt or signed human retest record.
 
+### Authorized red-team workspace
+
+Keep **Pentests -> Red team** in the existing Pentests screen and shared brand/design system. Show the linked engagement, exact authorized scope, active-administrator acknowledgement, surfaces/checks, principal authorization state, agent runs, draft findings, and recheck history without mixing them into one status pill. Use the existing neutral/warning/danger tokens and explicit text labels for `todo`, `queued`, `running`, `blocked`, `failed`, `not_run`, and `pass`; never imply that an unrun check passed. Keep principal secrets in password inputs marked `.ph-no-capture`, show only masked values and fingerprints, and treat source, evidence, and agent prose as untrusted. Hide administrator-only controls from members and explain the required role. Put destructive or uncertain review consequences in a confirmation dialog, preserve drafts after failed saves, and keep the draft/human-decision boundary visible in both the console and Markdown report. See [docs/redteam.md](redteam.md).
+
 ### Operator consent and limits
 
 Keep provider pairing, API key encryption, model enablement, and daily/monthly spend caps behind explicit signed-in administrator actions with revision concurrency checks (`409 conflict` protection).

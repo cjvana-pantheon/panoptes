@@ -30,6 +30,7 @@ export const omitted = [
   'cve_review_marks',
   'cve_review_resources',
   'schema_migrations',
+  'redteam_request_slots',
 ];
 
 // Parent rows precede their dependents. Self-references load in a single statement.
@@ -145,6 +146,15 @@ export const tables = [
   'compliance_evidence_exports',
   'pentest_engagements',
   'pentest_retests',
+  'redteam_workflows',
+  'redteam_scope_rules',
+  'redteam_principals',
+  'redteam_surfaces',
+  'redteam_checks',
+  'redteam_evidence',
+  'redteam_agent_runs',
+  'redteam_findings',
+  'redteam_artifacts',
   'ctem_risk_scores',
   'threat_model_snapshots',
   'mitre_coverage_snapshots',

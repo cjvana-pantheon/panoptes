@@ -411,6 +411,7 @@ scanner:
     discovery: false
     monitor: false
     deepAudit: false
+    redteam: false
     ciem: false
     dspm: false
     probe: false

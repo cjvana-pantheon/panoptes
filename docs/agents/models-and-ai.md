@@ -4,6 +4,10 @@
 
 Panoptes is **deterministic-first**. Every scanner engine, rulepack, attack-path graph query, CIEM/DSPM check, compliance rollup, release policy check, and keyword search functions 100% without any language model enabled. Optional LLM features start **off** by default, require explicit signed-in administrator configuration, run strictly through a transactional micro-dollar spend ledger, and produce labeled **Draft** outputs that never replace human decisions.
 
+## Red-team draft agents
+
+The [authorized red-team workflow](../redteam.md) reuses `loadModelProvider` and `runMultiModelCallTracked` in `apps/scanner/src/redteam/agent.ts`; it does not create a second provider-key or spend system. Local Ollama/llama.cpp and cloud providers use the existing ZDR, redaction, profile, and global cap checks. The agent has no tool loop and cannot send target traffic. Its context is redacted and marked untrusted, its answer must match `redteamAgentOutputSchema`, and `sanitizeRedteamAgentOutput` scrubs prose and source-like fields before storage or review. It remains a pending human-review draft. A workflow reserves its exact bound before the call and reconciles the difference afterward. Stale runs are recovered once: reserved or settled calls remain charged (reserved calls settle at their bound), while only calls that never reserved are released. Restore applies the same policy. Disabled, unconfigured, held, over-budget, invalid, or interrupted calls fail honestly and never become a pass or confirmed finding.
+
 ## Invalid draft recovery, sanitized diagnostics, and offline evaluation
 
 On the next permitted server attempt, check the most recent run on the same item against the current evidence hash. Only an invalid server result on that snapshot adds concise retry instructions. Never include the rejected output. Keep the existing lease, delay, attempt ceiling, spend reservation and review checks. The server schema permits only `needs_more_data` when no signals exist.
@@ -75,7 +79,7 @@ Every LLM call runs under a named profile (`triage`, `search`, `unit_rank`, `inv
 
 ## Transactional hard spend ledger
 
-Every model invocation MUST go through `runModelCall` in `packages/capabilities/src/models.ts`. Never call a provider SDK directly from a route, capability, or worker loop.
+Every model invocation MUST go through `runModelCall` in `packages/capabilities/src/models.ts` or the equivalent multi-provider tracked wrapper `runMultiModelCallTracked` in `packages/capabilities/src/models-multi.ts` (used by red-team agents). Never call a provider SDK directly from a route, capability, or worker loop.
 
 - **Micro-dollar accounting:** `1,000,000` micro-dollars = `$1.00 USD`. Defaults: monthly cap `$100` (`100000000`, hard DB ceiling unless changed by migration), daily cap `$10` (`10000000`, cannot exceed monthly cap), plus per-profile per-call caps.
 - **Conservative upper-bound reservation:** Before sending any HTTP request, Panoptes computes a worst-case bound (`bytes * 1.25 * input_ceiling + max_output_tokens * output_ceiling`) and locks + reserves that full bound inside PostgreSQL so concurrent workers cannot race past a cap.

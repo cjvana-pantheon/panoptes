@@ -100,6 +100,7 @@ export interface Engines {
   discovery: boolean;
   monitor: boolean;
   deepAudit?: boolean;
+  redteam?: boolean;
   ciem?: boolean;
   dspm?: boolean;
   probe?: boolean;

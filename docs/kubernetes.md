@@ -151,6 +151,7 @@ scanner:
     inventory: true
     code: false
     trivy: false
+    redteam: false
 
 ingress:
   enabled: true
@@ -176,6 +177,8 @@ networkPolicy:
     worker: false
     scanner: false
 ```
+
+For authorized [internal red-team workflows](./redteam.md), set `scanner.engines.redteam: true` explicitly. Workflow acknowledgement, exact scope, safe-probe, and model-review boundaries still apply; the default remains off.
 
 Deploy Panoptes with Helm. In external-database mode, `job-migrate.yaml` creates an ephemeral `pre-install,pre-upgrade` hook ServiceAccount (`<fullname>-migrate` at hook weight `-10`) strictly before the `pre-install,pre-upgrade` migration Job (hook weight `-5`), inheriting `serviceAccount.annotations` (such as AWS IRSA or GKE Workload Identity) so fresh installs never hit `serviceaccount not found`:
 

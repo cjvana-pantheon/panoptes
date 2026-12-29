@@ -41,6 +41,8 @@ import { fleetInventoryRecords } from './fleet-inventory.js';
 import { advisoryRecords } from './advisories.js';
 import { exploitabilityRecords } from './exploitability.js';
 import { ticketingSyncRecords } from './ticketing-records.js';
+import { redteamRecords } from './redteam-records.js';
+export { redteamRecords } from './redteam-records.js';
 
 export { IDENTIFIER_PATTERN } from './enums.js';
 export const COUNTRY_CODE_PATTERN = /^[A-Z]{2}$/;
@@ -825,6 +827,7 @@ export const TABLE_RECORDS = {
   ...exploitabilityRecords,
   ...advisoryRecords,
   ...ticketingSyncRecords,
+  ...redteamRecords,
 } as const;
 
 export type TableName = keyof typeof TABLE_RECORDS;

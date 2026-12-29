@@ -16,6 +16,7 @@ describe('scanner settings', () => {
     const settings = readSettings(BASE);
     expect(settings).toMatchObject({
       engines: {
+        redteam: false,
         inventory: false,
         posture: false,
         intel: false,
@@ -98,6 +99,7 @@ describe('scanner settings', () => {
           PANOPTES_SCANNER_DISCOVERY_ENABLED: value,
           PANOPTES_SCANNER_MONITOR_ENABLED: value,
           PANOPTES_SCANNER_DEEP_AUDIT_ENABLED: value,
+          PANOPTES_SCANNER_REDTEAM_ENABLED: value,
           PANOPTES_SCANNER_CIEM_ENABLED: value,
           PANOPTES_SCANNER_DSPM_ENABLED: value,
           PANOPTES_SCANNER_PROBE_ENABLED: value,
@@ -119,6 +121,7 @@ describe('scanner settings', () => {
         }).engines,
         value
       ).toEqual({
+        redteam: false,
         inventory: false,
         posture: false,
         intel: false,
@@ -180,6 +183,7 @@ describe('scanner settings', () => {
         PANOPTES_SCANNER_DISCOVERY_ENABLED: 'true',
         PANOPTES_SCANNER_MONITOR_ENABLED: 'true',
         PANOPTES_SCANNER_DEEP_AUDIT_ENABLED: 'true',
+        PANOPTES_SCANNER_REDTEAM_ENABLED: 'true',
         PANOPTES_SCANNER_CIEM_ENABLED: 'true',
         PANOPTES_SCANNER_DSPM_ENABLED: 'true',
         PANOPTES_SCANNER_PROBE_ENABLED: 'true',
@@ -226,6 +230,7 @@ describe('scanner settings', () => {
       })
     ).toMatchObject({
       engines: {
+        redteam: true,
         inventory: true,
         posture: true,
         intel: true,

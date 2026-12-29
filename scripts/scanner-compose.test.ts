@@ -244,6 +244,7 @@ it('adds one hardened scanner with every engine off, a scratch volume and a file
       PANOPTES_SCANNER_DISCOVERY_ENABLED: 'false',
       PANOPTES_SCANNER_MONITOR_ENABLED: 'false',
       PANOPTES_SCANNER_DEEP_AUDIT_ENABLED: 'false',
+      PANOPTES_SCANNER_REDTEAM_ENABLED: 'false',
       PANOPTES_SCANNER_CIEM_ENABLED: 'false',
       PANOPTES_SCANNER_DSPM_ENABLED: 'false',
       PANOPTES_SCANNER_PROBE_ENABLED: 'false',

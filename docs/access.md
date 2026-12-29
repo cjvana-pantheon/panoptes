@@ -8,19 +8,20 @@ Use **Team access** for a person and **API tokens** for a job. A desk account be
 
 Start with **Member** for someone who reviews reports and handles tickets. Members can change shared work. Reserve **Administrator** for people who manage access, policies and approvals.
 
-| Task                                                                                              | Member                | Administrator                                                                    |
-| ------------------------------------------------------------------------------------------------- | --------------------- | -------------------------------------------------------------------------------- |
-| Browse shared evidence, import a CI report and check a commit under an active policy              | Yes                   | Yes                                                                              |
-| Claim work, triage findings, update cases and run playbooks                                       | Yes                   | Yes                                                                              |
-| Prepare an issue or change tracked tickets in [Developer handoff](sharing.md)                     | Current assignee only | Any finding                                                                      |
-| Request a timed exception for an eligible finding                                                 | Yes                   | Yes                                                                              |
-| Review team exception requests and approve or decline them                                        | No                    | Yes, subject to the [review policy](workflow.md#request-and-review-an-exception) |
-| Manage services, release policies, workflow rules, deadlines, detection rules and reference lists | No                    | Yes                                                                              |
-| Record governance decisions, change control evidence or approve a manual response                 | No                    | Yes                                                                              |
-| Manage people and API tokens or search the audit log                                              | No                    | Yes                                                                              |
-| Configure personal draft usage and review case drafts                                             | Yes                   | Yes                                                                              |
+| Task                                                                                                               | Member                | Administrator                                                                    |
+| ------------------------------------------------------------------------------------------------------------------ | --------------------- | -------------------------------------------------------------------------------- |
+| Browse shared evidence, import a CI report and check a commit under an active policy                               | Yes                   | Yes                                                                              |
+| Claim work, triage findings, update cases and run playbooks                                                        | Yes                   | Yes                                                                              |
+| Prepare an issue or change tracked tickets in [Developer handoff](sharing.md)                                      | Current assignee only | Any finding                                                                      |
+| Request a timed exception for an eligible finding                                                                  | Yes                   | Yes                                                                              |
+| Review team exception requests and approve or decline them                                                         | No                    | Yes, subject to the [review policy](workflow.md#request-and-review-an-exception) |
+| Manage services, release policies, workflow rules, deadlines, detection rules and reference lists                  | No                    | Yes                                                                              |
+| Record governance decisions, change control evidence or approve a manual response                                  | No                    | Yes                                                                              |
+| Manage people and API tokens or search the audit log                                                               | No                    | Yes                                                                              |
+| Configure personal draft usage and review case drafts                                                              | Yes                   | Yes                                                                              |
+| Create or change an authorized red-team workflow, acknowledge scope, save principals, start probes or queue agents | No                    | Yes, active signed-in administrator only                                         |
 
-A member session has `read`, `triage` and `run`. An administrator session has `admin`, which includes the other scopes. Individual operations can also require a specific owner, a current revision or a separate reviewer. A service or control assignment leaves the account role unchanged.
+A member session has `read`, `triage` and `run`. An administrator session has `admin`, which includes the other scopes. Individual operations can also require a specific owner, a current revision or a separate reviewer. A service or control assignment leaves the account role unchanged. In **Pentests -> Red team**, members can read workflow evidence and perform the human review actions allowed by `triage`; only an active administrator can create or change execution rules, acknowledge scope, save principal authorization, start testing, or queue a model agent. Bearer tokens and MCP clients cannot perform those account-only actions. See [Authorized internal red-team workflows](redteam.md#api-and-mcp-boundaries).
 
 Before choosing **Enable drafts**, review your [personal draft limits](investigations.md#set-usage-limits). Your connected runner can cover any eligible case in the team queue, including requests from teammates.
 
