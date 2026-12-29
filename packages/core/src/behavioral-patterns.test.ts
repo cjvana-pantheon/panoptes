@@ -1261,6 +1261,7 @@ describe('behavioralRecords untrusted wrapping and schema alignment', () => {
       review_note: 'Operator triage note <tag>',
       created_at: now,
       updated_at: now,
+      reviewed_severity: null,
     });
     expect(insight.subject_id).toEqual({ untrusted: true, text: 'key-prod-1' });
     expect(insight.title).toEqual({ untrusted: true, text: 'API key lateral abuse' });

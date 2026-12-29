@@ -4527,7 +4527,7 @@
     {
       "name": "behavior.insight_review",
       "title": "Review a behavioral insight",
-      "description": "Updates the triage status of a behavioral insight to open, acknowledged, or dismissed, recording an optional operator review note and timestamp.",
+      "description": "Updates the triage status of a behavioral insight to open, acknowledged, or dismissed, recording an optional operator review note and timestamp. An acknowledged or dismissed insight reopens if it later becomes more severe than when it was reviewed.",
       "scope": "triage",
       "write": true,
       "account_only": false,
@@ -15678,7 +15678,7 @@
     {
       "name": "edr.detection_update",
       "title": "Update eBPF EDR runtime detection triage status",
-      "description": "Updates the triage status of a kernel runtime detection and optionally promotes it into a tracked investigation case queued for operator review.",
+      "description": "Updates the triage status of a kernel runtime detection and optionally promotes it into a tracked investigation case queued for operator review. New activity after the decision reopens a resolved or mitigated detection, and reopens a false positive when it is more severe than the one reviewed.",
       "scope": "triage",
       "write": true,
       "account_only": false,

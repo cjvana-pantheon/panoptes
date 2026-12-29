@@ -2098,6 +2098,18 @@ export async function runBehavioralAnalysis(
         )
         on conflict (fingerprint) do update set
           severity = excluded.severity,
+          -- Severity follows the current evaluation down as well as up, so compare it with what
+          -- the operator reviewed, not with the previous evaluation.
+          status = case
+            when behavioral_insights.status in ('dismissed', 'acknowledged')
+              and array_position(array['info','low','medium','high','critical']::text[], excluded.severity)
+                > array_position(
+                  array['info','low','medium','high','critical']::text[],
+                  coalesce(behavioral_insights.reviewed_severity, behavioral_insights.severity)
+                )
+            then 'open'
+            else behavioral_insights.status
+          end,
           anomaly_score = excluded.anomaly_score,
           ml_confidence = excluded.ml_confidence,
           autoencoder_error = excluded.autoencoder_error,
@@ -2413,7 +2425,7 @@ export const behaviorInsightReview = defineCapability({
   name: 'behavior.insight_review',
   title: 'Review a behavioral insight',
   description:
-    'Updates the triage status of a behavioral insight to open, acknowledged, or dismissed, recording an optional operator review note and timestamp.',
+    'Updates the triage status of a behavioral insight to open, acknowledged, or dismissed, recording an optional operator review note and timestamp. An acknowledged or dismissed insight reopens if it later becomes more severe than when it was reviewed.',
   scope: 'triage',
   write: true,
   mcp: false,
@@ -2448,6 +2460,7 @@ export const behaviorInsightReview = defineCapability({
       set status = ${input.status},
           reviewed_by_account_id = ${reviewerId},
           reviewed_at = ${now},
+          reviewed_severity = severity,
           review_note = ${input.note === undefined ? db`review_note` : db`${input.note}`},
           updated_at = ${now}
       where id = ${input.id}

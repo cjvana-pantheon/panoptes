@@ -4040,6 +4040,8 @@ const edrDetectionRow = z.object({
   last_seen_at: time,
   created_at: time,
   updated_at: time,
+  triaged_at: time.nullable(),
+  triaged_severity: z.enum(SEVERITIES).nullable(),
 });
 
 export const edrDetectionRecordSchema = edrDetectionRow.extend({

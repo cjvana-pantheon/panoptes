@@ -488,6 +488,26 @@ async function upsertEdrDetection(
         then excluded.severity
         else public.edr_detections.severity
       end,
+      -- Activity seen after the operator's decision reopens it. A false positive also has to be
+      -- more severe than what they reviewed. updated_at stands in for decisions made before
+      -- triaged_at existed.
+      status = case
+        when excluded.last_seen_at
+          > coalesce(public.edr_detections.triaged_at, public.edr_detections.updated_at)
+          and (
+            public.edr_detections.status in ('resolved', 'mitigated')
+            or (
+              public.edr_detections.status = 'false_positive'
+              and array_position(array['info','low','medium','high','critical']::text[], excluded.severity)
+                > array_position(
+                  array['info','low','medium','high','critical']::text[],
+                  coalesce(public.edr_detections.triaged_severity, public.edr_detections.severity)
+                )
+            )
+          )
+        then 'open'
+        else public.edr_detections.status
+      end,
       title = excluded.title,
       summary = excluded.summary,
       mitre_techniques = array(
@@ -1042,7 +1062,9 @@ export const edrDetectionUpdate = defineCapability({
   title: 'Update eBPF EDR runtime detection triage status',
   description:
     'Updates the triage status of a kernel runtime detection and optionally promotes it into ' +
-    'a tracked investigation case queued for operator review.',
+    'a tracked investigation case queued for operator review. New activity after the decision ' +
+    'reopens a resolved or mitigated detection, and reopens a false positive when it is more ' +
+    'severe than the one reviewed.',
   scope: 'triage',
   write: true,
   mcp: false,
@@ -1127,6 +1149,8 @@ export const edrDetectionUpdate = defineCapability({
     await db`
       update public.edr_detections
       set status = ${input.status},
+          triaged_at = ${now},
+          triaged_severity = severity,
           case_id = ${caseId}::uuid,
           updated_at = ${now}
       where id = ${input.id}::uuid`;

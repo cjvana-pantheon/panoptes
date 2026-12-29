@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { BEHAVIORAL_MODEL_VERSION } from '@panoptes/core/behavioral-ml';
 import { BEHAVIORAL_PATTERN_CLASSES, validateRuleDocument } from '@panoptes/core';
-import { withRuntimeTestDb } from '@panoptes/db';
+import { type Sql, withRuntimeTestDb } from '@panoptes/db';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
@@ -1321,6 +1321,142 @@ describe('behavioral intelligence capabilities', () => {
       expect(updated?.anomaly_score).toBe(expectedScore);
       expect(updated?.summary).toContain(`anomaly score ${expectedScore}/100`);
     }));
+
+  describe('severity rising after review', () => {
+    const REVIEWED_AT = new Date('2026-12-20T23:00:00Z');
+    const analyze = (db: Sql) =>
+      runBehavioralAnalysis(
+        { db, now: () => REVIEWED_AT },
+        { window: '24h', source: 'northwind-review' }
+      );
+
+    const readInsight = async (db: Sql) => {
+      const rows = await db<
+        {
+          id: string;
+          status: string;
+          severity: string;
+          case_id: string | null;
+          reviewed_by_account_id: string | null;
+          reviewed_at: Date | null;
+          review_note: string | null;
+        }[]
+      >`
+        select id, status, severity, case_id, reviewed_by_account_id, reviewed_at, review_note
+        from behavioral_insights
+        where source = 'northwind-review' and subject_id = 'reviewed-actor'`;
+      expect(rows).toHaveLength(1);
+      return rows[0]!;
+    };
+
+    // Seeds activity whose insight always scores the same, and returns that insight.
+    const seedInsight = async (db: Sql) => {
+      for (let i = 0; i < 10; i += 1) {
+        await db`
+          insert into events (
+            source, actor_kind, actor_id, target_kind, target_id, at, action, outcome,
+            ip, asn, country, user_agent, ingest_key
+          )
+          values (
+            'northwind-review', 'user', 'reviewed-actor', 'resource', ${'vault-' + String(i)},
+            ${new Date(REVIEWED_AT.getTime() - (10 - i) * 60_000)},
+            'read', 'success',
+            '192.0.2.90', 64512, 'US', 'curl/8.7.0', ${'reviewed-' + String(i)}
+          )`;
+      }
+      await analyze(db);
+      const insight = await readInsight(db);
+      expect(['medium', 'high', 'critical']).toContain(insight.severity);
+      return insight;
+    };
+
+    // Stands in for another evaluation of the same insight that scored it lower.
+    const scoreLower = (db: Sql) =>
+      db`update behavioral_insights set severity = 'low' where source = 'northwind-review'`;
+
+    const review = async (db: Sql, id: string, status: string) => {
+      const reviewer = await insertAccount(db);
+      await invokeWith(
+        behaviorCapabilities,
+        ctxFor(db, { kind: 'account', id: reviewer, scopes: ['triage'] }, REVIEWED_AT),
+        'behavior.insight_review',
+        { id, status, note: 'Expected export job.' }
+      );
+      return reviewer;
+    };
+
+    it.each(['dismissed', 'acknowledged'])(
+      'reopens a %s insight once it is more severe than the operator reviewed',
+      (status) =>
+        withRuntimeTestDb(async (db) => {
+          const scored = await seedInsight(db);
+          await scoreLower(db);
+          const reviewer = await review(db, scored.id, status);
+
+          await analyze(db);
+
+          expect(await readInsight(db)).toEqual({
+            ...scored,
+            status: 'open',
+            reviewed_by_account_id: reviewer,
+            reviewed_at: REVIEWED_AT,
+            review_note: 'Expected export job.',
+          });
+
+          // A reopened insight is waiting for a decision again, so it no longer counts as reviewed.
+          const info = z
+            .object({ feedback_calibration: z.object({ reviewed_count: z.int() }) })
+            .parse(
+              await invokeWith(behaviorCapabilities, ctxFor(db, SYSTEM), 'behavior.model_info', {})
+            );
+          expect(info.feedback_calibration.reviewed_count).toBe(0);
+        })
+    );
+
+    it.each(['dismissed', 'acknowledged'])(
+      'keeps a %s insight closed when its severity only returns to what the operator reviewed',
+      (status) =>
+        withRuntimeTestDb(async (db) => {
+          const scored = await seedInsight(db);
+          await review(db, scored.id, status);
+
+          await analyze(db);
+          expect(await readInsight(db)).toMatchObject({ status, severity: scored.severity });
+
+          await scoreLower(db);
+          await analyze(db);
+          expect(await readInsight(db)).toMatchObject({ status, severity: scored.severity });
+        })
+    );
+
+    it('leaves a promoted insight with its case when severity rises', () =>
+      withRuntimeTestDb(async (db) => {
+        const scored = await seedInsight(db);
+        await scoreLower(db);
+        const promoter = await insertAccount(db);
+        await invokeWith(
+          behaviorCapabilities,
+          ctxFor(db, { kind: 'account', id: promoter, scopes: ['triage'] }, REVIEWED_AT),
+          'behavior.insight_promote',
+          { id: scored.id }
+        );
+        const promoted = await readInsight(db);
+
+        await analyze(db);
+        expect(await readInsight(db)).toEqual({ ...promoted, severity: scored.severity });
+      }));
+
+    it('compares with the stored severity when a review predates the recorded one', () =>
+      withRuntimeTestDb(async (db, owner) => {
+        const scored = await seedInsight(db);
+        await scoreLower(db);
+        await review(db, scored.id, 'dismissed');
+        await owner`update behavioral_insights set reviewed_severity = null`;
+
+        await analyze(db);
+        expect(await readInsight(db)).toMatchObject({ status: 'open', severity: scored.severity });
+      }));
+  });
 
   it('aborts cleanly before returning from the transaction callback when cancelled during the final profile/insight write', () =>
     withRuntimeTestDb(async (db) => {

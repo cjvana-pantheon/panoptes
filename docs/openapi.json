@@ -6481,7 +6481,7 @@
     },
     "/api/v1/capabilities/behavior.insight_review": {
       "post": {
-        "description": "Updates the triage status of a behavioral insight to open, acknowledged, or dismissed, recording an optional operator review note and timestamp.\n\nScope: triage. Write operation (audited on success). Callable with a scoped Bearer API token or signed-in browser session. Not exposed as an MCP tool.",
+        "description": "Updates the triage status of a behavioral insight to open, acknowledged, or dismissed, recording an optional operator review note and timestamp. An acknowledged or dismissed insight reopens if it later becomes more severe than when it was reviewed.\n\nScope: triage. Write operation (audited on success). Callable with a scoped Bearer API token or signed-in browser session. Not exposed as an MCP tool.",
         "operationId": "behavior.insight_review",
         "requestBody": {
           "content": {
@@ -21193,7 +21193,7 @@
     },
     "/api/v1/capabilities/edr.detection_update": {
       "post": {
-        "description": "Updates the triage status of a kernel runtime detection and optionally promotes it into a tracked investigation case queued for operator review.\n\nScope: triage. Write operation (audited on success). Callable with a scoped Bearer API token or signed-in browser session. Not exposed as an MCP tool.",
+        "description": "Updates the triage status of a kernel runtime detection and optionally promotes it into a tracked investigation case queued for operator review. New activity after the decision reopens a resolved or mitigated detection, and reopens a false positive when it is more severe than the one reviewed.\n\nScope: triage. Write operation (audited on success). Callable with a scoped Bearer API token or signed-in browser session. Not exposed as an MCP tool.",
         "operationId": "edr.detection_update",
         "requestBody": {
           "content": {

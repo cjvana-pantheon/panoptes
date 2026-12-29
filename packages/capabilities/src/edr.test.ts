@@ -1,5 +1,5 @@
 import { untrusted } from '@panoptes/core';
-import { withRuntimeTestDb } from '@panoptes/db';
+import { type Sql, withRuntimeTestDb } from '@panoptes/db';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
@@ -706,6 +706,170 @@ describe('EDR capabilities', () => {
       );
       expect(shellDetAfter?.event_count).toBe(1);
     }));
+
+  describe('returning activity after triage', () => {
+    const TRIAGED_AT = NOW;
+    const at = (minutes: number) => new Date(TRIAGED_AT.getTime() + minutes * 60_000);
+
+    // The same detection is high on its own and critical once a web process started the reader.
+    const shadowRead = (observedAt: Date, parent: 'none' | 'web' = 'none') => [
+      ...(parent === 'web'
+        ? [
+            {
+              event_kind: 'process_exec',
+              host: 'return-api.example.com',
+              observed_at: new Date(observedAt.getTime() - 1_000).toISOString(),
+              pid: 8100,
+              ppid: 1,
+              comm: 'nginx',
+              exe: '/usr/sbin/nginx',
+            },
+          ]
+        : []),
+      {
+        event_kind: 'file_access',
+        host: 'return-api.example.com',
+        observed_at: observedAt.toISOString(),
+        pid: 8105,
+        ppid: parent === 'web' ? 8100 : 1,
+        comm: 'cat',
+        exe: '/usr/bin/cat',
+        target_path: '/etc/shadow',
+      },
+    ];
+
+    const ingest = (db: Sql, now: Date, events: readonly unknown[]) =>
+      invokeWith(
+        edrCapabilities,
+        ctxFor(db, tokenActor('00000000-0000-4000-8000-000000000061', ['run']), now),
+        'edr.ingest',
+        { producer: 'panoptes_ebpf', events }
+      );
+
+    const readDetection = async (db: Sql) => {
+      const rows = await db<
+        {
+          id: string;
+          status: string;
+          severity: string;
+          event_count: number;
+          case_id: string | null;
+        }[]
+      >`
+        select id, status, severity, event_count, case_id
+        from public.edr_detections
+        where rule_id = 'edr:credential_file_access'`;
+      expect(rows).toHaveLength(1);
+      return rows[0]!;
+    };
+
+    const seedTriaged = async (db: Sql, status: string, promote = false) => {
+      await ingest(db, at(-30), shadowRead(at(-30)));
+      const seeded = await readDetection(db);
+      expect(seeded).toMatchObject({ status: 'open', severity: 'high' });
+      const reviewer = await insertAccount(db);
+      await invokeWith(
+        edrCapabilities,
+        ctxFor(db, tokenActor(reviewer, ['triage']), TRIAGED_AT),
+        'edr.detection_update',
+        { id: seeded.id, status, ...(promote ? { promote_to_case: true } : {}) }
+      );
+      return readDetection(db);
+    };
+
+    it.each(['resolved', 'mitigated'])(
+      'reopens a %s detection when the activity happens again, and keeps its case',
+      (status) =>
+        withRuntimeTestDb(async (db) => {
+          const triaged = await seedTriaged(db, status, true);
+          expect(triaged.status).toBe(status);
+          expect(triaged.case_id).not.toBeNull();
+
+          await ingest(db, at(10), shadowRead(at(10)));
+
+          expect(await readDetection(db)).toEqual({
+            ...triaged,
+            status: 'open',
+            event_count: triaged.event_count + 1,
+          });
+        })
+    );
+
+    it.each(['resolved', 'mitigated'])(
+      'keeps a %s detection closed for replayed events and for events from before the decision',
+      (status) =>
+        withRuntimeTestDb(async (db) => {
+          await seedTriaged(db, status);
+
+          // A replay, then a late delivery that is newer than anything stored but older than the
+          // decision, such as a sensor buffer flushed just after the process was stopped.
+          await ingest(db, at(10), shadowRead(at(-30)));
+          await ingest(db, at(10), shadowRead(at(-1)));
+
+          expect(await readDetection(db)).toMatchObject({ status, event_count: 2 });
+        })
+    );
+
+    it('still reopens when an earlier event carried a clock far in the future', () =>
+      withRuntimeTestDb(async (db) => {
+        await ingest(db, at(-40), shadowRead(at(60 * 24 * 30)));
+        await seedTriaged(db, 'resolved');
+
+        await ingest(db, at(10), shadowRead(at(10)));
+
+        expect(await readDetection(db)).toMatchObject({ status: 'open' });
+      }));
+
+    it('reopens a false positive only when new activity is more severe than what was reviewed', () =>
+      withRuntimeTestDb(async (db) => {
+        await seedTriaged(db, 'false_positive');
+
+        await ingest(db, at(10), shadowRead(at(10)));
+        expect(await readDetection(db)).toMatchObject({
+          status: 'false_positive',
+          severity: 'high',
+        });
+
+        await ingest(db, at(20), shadowRead(at(20), 'web'));
+        expect(await readDetection(db)).toMatchObject({ status: 'open', severity: 'critical' });
+      }));
+
+    it('does not let a late older event use up the severity rise on a false positive', () =>
+      withRuntimeTestDb(async (db) => {
+        await seedTriaged(db, 'false_positive');
+
+        await ingest(db, at(10), shadowRead(at(-5), 'web'));
+        expect(await readDetection(db)).toMatchObject({
+          status: 'false_positive',
+          severity: 'critical',
+        });
+
+        await ingest(db, at(20), shadowRead(at(20), 'web'));
+        expect(await readDetection(db)).toMatchObject({ status: 'open', severity: 'critical' });
+      }));
+
+    it('leaves a detection under investigation alone', () =>
+      withRuntimeTestDb(async (db) => {
+        await seedTriaged(db, 'investigating');
+        await ingest(db, at(10), shadowRead(at(10), 'web'));
+        expect(await readDetection(db)).toMatchObject({
+          status: 'investigating',
+          severity: 'critical',
+        });
+      }));
+
+    it('reopens a detection that was resolved before the decision time was recorded', () =>
+      withRuntimeTestDb(async (db, owner) => {
+        await seedTriaged(db, 'resolved');
+        await owner`update public.edr_detections set triaged_at = null, triaged_severity = null`;
+
+        await ingest(db, at(5), shadowRead(at(-1)));
+        expect(await readDetection(db)).toMatchObject({ status: 'resolved' });
+
+        await ingest(db, at(10), shadowRead(at(10)));
+        expect(await readDetection(db)).toMatchObject({ status: 'open' });
+      }));
+  });
 
   it('treats sensors with stale heartbeats as offline consistently across rows, filters, and fleet totals', () =>
     withRuntimeTestDb(async (db) => {

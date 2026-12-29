@@ -3276,6 +3276,7 @@ const behavioralInsightRow = z.object({
   review_note: text.nullable(),
   created_at: time,
   updated_at: time,
+  reviewed_severity: severityEnum.nullable(),
 });
 
 export const behavioralInsightSchema = behavioralInsightRow.extend({

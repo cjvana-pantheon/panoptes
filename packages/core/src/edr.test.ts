@@ -907,6 +907,8 @@ describe('edrRecords TableRecords contract & untrusted wrapping', () => {
       last_seen_at: now,
       created_at: now,
       updated_at: now,
+      triaged_at: null,
+      triaged_severity: null,
     });
     expect(det.title).toEqual({ untrusted: true, text: 'Web process spawned shell' });
     expect(det.summary).toEqual({ untrusted: true, text: 'nginx spawned sh' });
