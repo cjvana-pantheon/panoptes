@@ -922,10 +922,27 @@ function stripReportControls(value: string): string {
   return output;
 }
 
+function redactKeyBlocks(value: string): string {
+  const begin = '-----BEGIN ';
+  const end = '-----END ';
+  let output = '';
+  let cursor = 0;
+  while (cursor < value.length) {
+    const start = value.indexOf(begin, cursor);
+    if (start < 0) return output + value.slice(cursor);
+    output += value.slice(cursor, start);
+    const endStart = value.indexOf(end, start + begin.length);
+    const endLabel = endStart < 0 ? -1 : value.indexOf('-----', endStart + end.length);
+    if (endLabel < 0) return output + '[redacted key]';
+    output += '[redacted key]';
+    cursor = endLabel + 5;
+  }
+  return output;
+}
+
 function reportText(value: string | null | undefined, max = 4000): string {
   if (value === null || value === undefined) return '';
-  const cleaned = stripReportControls(value)
-    .replace(/-----BEGIN [^-]+-----[\s\S]*?-----END [^-]+-----/g, '[redacted key]')
+  const cleaned = redactKeyBlocks(stripReportControls(value))
     .replace(/\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '[redacted]')
     .replace(/\b(?:sk-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{30,})\b/g, '[redacted]')
     .replace(/\s+/g, ' ')

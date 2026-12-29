@@ -178,4 +178,30 @@ describe('red team planner and report', () => {
     expect(report).toContain('HTTPS was not run');
     expect(report).not.toContain('No checks remain');
   });
+
+  it('redacts key blocks without a backtracking regular expression', () => {
+    const report = redteamReportMarkdown({
+      name: 'Northwind Ledger keys',
+      mode: 'internal',
+      environment: 'local',
+      generatedAt: new Date('2026-01-01T00:00:00Z'),
+      scopes: [],
+      surfaces: [],
+      checks: [],
+      findings: [
+        {
+          title: 'Key material',
+          severity: 'low',
+          confidence: 'likely',
+          reproduction:
+            '-----BEGIN PRIVATE KEY-----\nsecret-key-material\n-----END PRIVATE KEY-----',
+          reviewStatus: 'pending',
+        },
+      ],
+      artifacts: [],
+    });
+    expect(report).toContain('[redacted key]');
+    expect(report).not.toContain('secret-key-material');
+    expect(report).not.toContain('PRIVATE KEY-----');
+  });
 });
