@@ -2315,6 +2315,2321 @@ export async function seedDemoDatabase(options) {
           on conflict (resource_kind, resource_key) do nothing`;
       }
 
+      // 16. Behavioral Intelligence v2: 48-feature profiles, multi-actor campaign, and explainable ML insights
+      const behavioralModelVersion = 'panoptes-behavioral-v2.0.0';
+      const buildDemoFeatures = (overrides) => ({
+        event_count_log1p: 2.4,
+        window_duration_hours: 24,
+        events_per_hour_log1p: 0.7,
+        baseline_velocity_ratio: 1.0,
+        baseline_mad_zscore: 0.2,
+        peer_velocity_ratio: 1.0,
+        has_baseline_history: 1,
+        failure_ratio: 0.02,
+        denied_ratio: 0.01,
+        auth_failure_count_log1p: 0,
+        distinct_actions_ratio: 0.25,
+        action_entropy: 0.35,
+        target_entropy: 0.28,
+        distinct_targets_log1p: 1.38,
+        distinct_networks_log1p: 0.69,
+        distinct_countries_log1p: 0.69,
+        distinct_asns_log1p: 0.69,
+        distinct_user_agents_log1p: 0.69,
+        novel_country_ratio: 0,
+        novel_asn_ratio: 0,
+        novel_network_ratio: 0,
+        threat_list_hit_ratio: 0,
+        circadian_anomaly_score: 0.05,
+        off_hours_ratio: 0.04,
+        inter_arrival_cv: 0.9,
+        beaconing_regularity: 0.1,
+        burstiness_fano: 1.2,
+        impossible_travel_score: 0,
+        markov_transition_surprise: 0.08,
+        kill_chain_depth: 0,
+        priv_action_ratio: 0,
+        exfil_action_ratio: 0,
+        persistence_action_ratio: 0,
+        evasion_destructive_ratio: 0,
+        is_privileged_actor: 0,
+        cross_actor_campaign_signal: 0,
+        fft_beaconing_power: 0.08,
+        inter_arrival_entropy: 0.72,
+        ewma_velocity_acceleration: 0.15,
+        session_ja3_ua_drift: 0.02,
+        waf_block_to_bypass_ratio: 0,
+        edr_runtime_alert_density: 0,
+        edr_priv_or_escape_signal: 0,
+        siem_ioc_hit_ratio: 0,
+        siem_k8s_or_cloud_admin_ratio: 0,
+        target_sensitivity_weighted_ratio: 0.12,
+        peer_group_cosine_distance: 0.08,
+        dwell_time_persistence_score: 0,
+        ...overrides,
+      });
+
+      const behavioralProfiles = [
+        {
+          id: demoUuid('behavioral-profile:ci-api-key'),
+          source: 'provider-aws',
+          subject_kind: 'api_key',
+          subject_id: 'nw_tok_settlement_ci',
+          window_name: '24h',
+          anomaly_score: 94,
+          ml_pattern_class: 'privilege_escalation_chain',
+          ml_confidence: 0.93,
+          autoencoder_error: 4.82,
+          epistemic_uncertainty: 0.042,
+          mahalanobis_distance: 13.84,
+          counterfactuals: [
+            {
+              feature: 'priv_action_ratio',
+              current_value: 0.32,
+              target_value: 0.02,
+              projected_score: 61,
+              score_delta: -33,
+              summary:
+                'Nudging priv_action_ratio from 0.32 toward benign baseline 0.02 lowers anomaly score from 94 to 61 (-33).',
+            },
+            {
+              feature: 'threat_list_hit_ratio',
+              current_value: 0.85,
+              target_value: 0,
+              projected_score: 44,
+              score_delta: -50,
+              summary:
+                'Eliminating threat_list_hit_ratio (0.85 -> 0) lowers anomaly score from 94 to 44 (-50).',
+            },
+          ],
+          feature_vector: buildDemoFeatures({
+            event_count_log1p: 6.04,
+            events_per_hour_log1p: 2.91,
+            baseline_velocity_ratio: 7.4,
+            baseline_mad_zscore: 11.2,
+            failure_ratio: 0.61,
+            denied_ratio: 0.48,
+            auth_failure_count_log1p: 5.1,
+            novel_network_ratio: 1.0,
+            threat_list_hit_ratio: 0.85,
+            off_hours_ratio: 0.92,
+            markov_transition_surprise: 0.91,
+            kill_chain_depth: 0.5,
+            priv_action_ratio: 0.32,
+            exfil_action_ratio: 0.27,
+            is_privileged_actor: 1,
+            cross_actor_campaign_signal: 0.89,
+            siem_ioc_hit_ratio: 0.62,
+            siem_k8s_or_cloud_admin_ratio: 0.41,
+            target_sensitivity_weighted_ratio: 0.88,
+            peer_group_cosine_distance: 0.79,
+          }),
+          top_attributions: [
+            {
+              feature: 'priv_action_ratio',
+              value: 0.32,
+              attribution: 0.41,
+              direction: 'risk_up',
+            },
+            {
+              feature: 'baseline_mad_zscore',
+              value: 11.2,
+              attribution: 0.33,
+              direction: 'risk_up',
+            },
+            {
+              feature: 'threat_list_hit_ratio',
+              value: 0.85,
+              attribution: 0.24,
+              direction: 'risk_up',
+            },
+          ],
+          baseline_deviations: {
+            velocity_ratio: 7.4,
+            mad_zscore: 11.2,
+            off_hours_ratio: 0.92,
+            novel_network_ratio: 1.0,
+          },
+          event_count: 418,
+        },
+        {
+          id: demoUuid('behavioral-profile:settlement-ops'),
+          source: 'provider-okta',
+          subject_kind: 'user',
+          subject_id: 'svc-settlement-ops@acme.example',
+          window_name: '24h',
+          anomaly_score: 86,
+          ml_pattern_class: 'data_exfiltration_staging',
+          ml_confidence: 0.89,
+          autoencoder_error: 3.41,
+          epistemic_uncertainty: 0.068,
+          mahalanobis_distance: 11.25,
+          counterfactuals: [
+            {
+              feature: 'exfil_action_ratio',
+              current_value: 0.44,
+              target_value: 0.01,
+              projected_score: 52,
+              score_delta: -34,
+              summary:
+                'Nudging exfil_action_ratio from 0.44 toward benign baseline 0.01 lowers anomaly score from 86 to 52 (-34).',
+            },
+          ],
+          feature_vector: buildDemoFeatures({
+            event_count_log1p: 5.11,
+            events_per_hour_log1p: 2.05,
+            baseline_velocity_ratio: 5.2,
+            baseline_mad_zscore: 8.6,
+            novel_country_ratio: 0.5,
+            novel_network_ratio: 0.88,
+            circadian_anomaly_score: 0.87,
+            off_hours_ratio: 0.89,
+            markov_transition_surprise: 0.82,
+            kill_chain_depth: 0.33,
+            exfil_action_ratio: 0.44,
+            is_privileged_actor: 1,
+            cross_actor_campaign_signal: 0.84,
+            target_sensitivity_weighted_ratio: 0.91,
+            peer_group_cosine_distance: 0.74,
+            dwell_time_persistence_score: 0.43,
+          }),
+          top_attributions: [
+            {
+              feature: 'exfil_action_ratio',
+              value: 0.44,
+              attribution: 0.38,
+              direction: 'risk_up',
+            },
+            {
+              feature: 'circadian_anomaly_score',
+              value: 0.87,
+              attribution: 0.29,
+              direction: 'risk_up',
+            },
+            {
+              feature: 'cross_actor_campaign_signal',
+              value: 0.84,
+              attribution: 0.22,
+              direction: 'risk_up',
+            },
+          ],
+          baseline_deviations: {
+            velocity_ratio: 5.2,
+            mad_zscore: 8.6,
+            off_hours_ratio: 0.89,
+            novel_network_ratio: 0.88,
+          },
+          event_count: 164,
+        },
+        {
+          id: demoUuid('behavioral-profile:waf-evasion-edge'),
+          source: 'provider-cloudflare',
+          subject_kind: 'network',
+          subject_id: '198.51.100.42',
+          window_name: '24h',
+          anomaly_score: 91,
+          ml_pattern_class: 'waf_evasion_origin_probe',
+          ml_confidence: 0.95,
+          autoencoder_error: 5.14,
+          epistemic_uncertainty: 0.031,
+          mahalanobis_distance: 15.62,
+          counterfactuals: [
+            {
+              feature: 'waf_block_to_bypass_ratio',
+              current_value: 0.64,
+              target_value: 0,
+              projected_score: 48,
+              score_delta: -43,
+              summary:
+                'Nudging waf_block_to_bypass_ratio from 0.64 toward benign baseline 0 lowers anomaly score from 91 to 48 (-43).',
+            },
+            {
+              feature: 'edr_runtime_alert_density',
+              current_value: 2.1,
+              target_value: 0,
+              projected_score: 29,
+              score_delta: -62,
+              summary:
+                'Removing correlated edr_runtime_alert_density (2.1 -> 0) lowers anomaly score from 91 to 29 (-62).',
+            },
+          ],
+          feature_vector: buildDemoFeatures({
+            event_count_log1p: 4.92,
+            events_per_hour_log1p: 2.4,
+            baseline_velocity_ratio: 6.1,
+            baseline_mad_zscore: 9.4,
+            failure_ratio: 0.42,
+            denied_ratio: 0.35,
+            novel_network_ratio: 1.0,
+            threat_list_hit_ratio: 0.72,
+            session_ja3_ua_drift: 0.68,
+            waf_block_to_bypass_ratio: 0.64,
+            edr_runtime_alert_density: 2.1,
+            siem_ioc_hit_ratio: 0.54,
+            target_sensitivity_weighted_ratio: 0.76,
+          }),
+          top_attributions: [
+            {
+              feature: 'waf_block_to_bypass_ratio',
+              value: 0.64,
+              attribution: 0.46,
+              direction: 'risk_up',
+            },
+            {
+              feature: 'session_ja3_ua_drift',
+              value: 0.68,
+              attribution: 0.27,
+              direction: 'risk_up',
+            },
+            {
+              feature: 'edr_runtime_alert_density',
+              value: 2.1,
+              attribution: 0.21,
+              direction: 'risk_up',
+            },
+          ],
+          baseline_deviations: {
+            velocity_ratio: 6.1,
+            mad_zscore: 9.4,
+            waf_block_to_bypass_ratio: 0.64,
+            novel_network_ratio: 1.0,
+          },
+          event_count: 136,
+        },
+        {
+          id: demoUuid('behavioral-profile:mcp-agent-token'),
+          source: 'panoptes-mcp',
+          subject_kind: 'api_key',
+          subject_id: 'nw_mcp_billing_agent_01',
+          window_name: '24h',
+          anomaly_score: 88,
+          ml_pattern_class: 'ai_agent_mcp_abuse',
+          ml_confidence: 0.94,
+          autoencoder_error: 4.35,
+          epistemic_uncertainty: 0.028,
+          mahalanobis_distance: 12.91,
+          counterfactuals: [
+            {
+              feature: 'target_sensitivity_weighted_ratio',
+              current_value: 0.89,
+              target_value: 0.12,
+              projected_score: 49,
+              score_delta: -39,
+              summary:
+                'Nudging target_sensitivity_weighted_ratio from 0.89 toward benign baseline 0.12 lowers anomaly score from 88 to 49 (-39).',
+            },
+            {
+              feature: 'ewma_velocity_acceleration',
+              current_value: 8.4,
+              target_value: 0.2,
+              projected_score: 36,
+              score_delta: -52,
+              summary:
+                'Nudging ewma_velocity_acceleration from 8.4 toward benign baseline 0.2 lowers anomaly score from 88 to 36 (-52).',
+            },
+          ],
+          feature_vector: buildDemoFeatures({
+            event_count_log1p: 5.42,
+            events_per_hour_log1p: 3.85,
+            baseline_velocity_ratio: 8.9,
+            baseline_mad_zscore: 9.1,
+            denied_ratio: 0.24,
+            distinct_actions_ratio: 0.58,
+            action_entropy: 0.88,
+            target_entropy: 0.92,
+            distinct_targets_log1p: 3.4,
+            is_privileged_actor: 0.5,
+            ewma_velocity_acceleration: 8.4,
+            target_sensitivity_weighted_ratio: 0.89,
+            peer_group_cosine_distance: 0.78,
+          }),
+          top_attributions: [
+            {
+              feature: 'target_sensitivity_weighted_ratio',
+              value: 0.89,
+              attribution: 0.42,
+              direction: 'risk_up',
+            },
+            {
+              feature: 'ewma_velocity_acceleration',
+              value: 8.4,
+              attribution: 0.34,
+              direction: 'risk_up',
+            },
+            {
+              feature: 'peer_group_cosine_distance',
+              value: 0.78,
+              attribution: 0.23,
+              direction: 'risk_up',
+            },
+          ],
+          baseline_deviations: {
+            velocity_ratio: 8.9,
+            mad_zscore: 9.1,
+            ewma_velocity_acceleration: 8.4,
+            peer_group_cosine_distance: 0.78,
+          },
+          event_count: 224,
+        },
+        {
+          id: demoUuid('behavioral-profile:benign-elena'),
+          source: 'provider-github',
+          subject_kind: 'user',
+          subject_id: 'elena.park@northwind.example',
+          window_name: '7d',
+          anomaly_score: 8,
+          ml_pattern_class: 'benign_routine',
+          ml_confidence: 0.99,
+          autoencoder_error: 0.14,
+          epistemic_uncertainty: 0.004,
+          mahalanobis_distance: 3.92,
+          counterfactuals: [],
+          feature_vector: buildDemoFeatures({
+            event_count_log1p: 4.5,
+            window_duration_hours: 168,
+            events_per_hour_log1p: 0.42,
+            baseline_velocity_ratio: 1.04,
+            baseline_mad_zscore: 0.15,
+            circadian_anomaly_score: 0.04,
+            off_hours_ratio: 0.02,
+          }),
+          top_attributions: [
+            {
+              feature: 'has_baseline_history',
+              value: 1,
+              attribution: -0.26,
+              direction: 'risk_down',
+            },
+            {
+              feature: 'circadian_anomaly_score',
+              value: 0.04,
+              attribution: -0.18,
+              direction: 'risk_down',
+            },
+          ],
+          baseline_deviations: {
+            velocity_ratio: 1.04,
+            mad_zscore: 0.15,
+            off_hours_ratio: 0.02,
+            novel_network_ratio: 0,
+          },
+          event_count: 89,
+        },
+      ];
+      for (const prof of behavioralProfiles) {
+        await tx`
+          insert into behavioral_profiles (
+            id, source, subject_kind, subject_id, window_name, anomaly_score,
+            ml_pattern_class, ml_confidence, autoencoder_error,
+            epistemic_uncertainty, mahalanobis_distance, counterfactuals,
+            feature_vector, top_attributions, baseline_deviations,
+            model_version, event_count, computed_at
+          )
+          values (
+            ${prof.id}, ${prof.source}, ${prof.subject_kind}, ${prof.subject_id}, ${prof.window_name},
+            ${prof.anomaly_score}, ${prof.ml_pattern_class}, ${prof.ml_confidence},
+            ${prof.autoencoder_error}, ${prof.epistemic_uncertainty}, ${prof.mahalanobis_distance},
+            ${tx.json(prof.counterfactuals)}, ${tx.json(prof.feature_vector)},
+            ${tx.json(prof.top_attributions)}, ${tx.json(prof.baseline_deviations)},
+            ${behavioralModelVersion}, ${prof.event_count}, ${hoursAgo(1)}
+          )
+          on conflict (source, subject_kind, subject_id, window_name) do nothing`;
+      }
+
+      const behavioralCampaignKey = 'demo:northwind:campaign:settlement-exfil-wave';
+      await tx`
+        insert into behavioral_campaigns (
+          id, campaign_key, source, pattern_class, severity, status, title, summary,
+          confidence, shared_indicators, actor_keys, insight_count,
+          first_seen_at, last_seen_at, updated_at
+        )
+        values (
+          ${demoUuid('behavioral-campaign:settlement-exfil')},
+          ${behavioralCampaignKey},
+          'provider-okta',
+          'data_exfiltration_staging',
+          'critical',
+          'active',
+          'Coordinated settlement token abuse and off-hours ledger export staging',
+          'Two Northwind Ledger identities (svc-settlement-ops@acme.example and nw_tok_settlement_ci) operated across shared RFC 5737 TEST-NET prefixes (198.51.100.0/24 and 203.0.113.0/24) targeting /v1/ledger/export and s3://northwind-settlement-vault outside normal operating hours.',
+          0.91,
+          ${tx.json({
+            networks: ['198.51.100.0/24', '203.0.113.0/24'],
+            targets: ['api.acme.example:/v1/ledger/export', 's3://northwind-settlement-vault'],
+            user_agents: ['NorthwindSync/0.9-unverified'],
+          })},
+          ${['user:svc-settlement-ops@acme.example', 'api_key:nw_tok_settlement_ci']},
+          2,
+          ${hoursAgo(9)},
+          ${hoursAgo(1)},
+          ${hoursAgo(1)}
+        )
+        on conflict (campaign_key) do nothing`;
+      const [campaignRow] = await tx`
+        select id from behavioral_campaigns where campaign_key = ${behavioralCampaignKey}`;
+      const behavioralCampaignId = campaignRow.id;
+
+      const behavioralInsights = [
+        {
+          id: demoUuid('behavioral-insight:priv-esc'),
+          fingerprint: 'demo:northwind:behavioral:priv-esc-chain',
+          source: 'provider-okta',
+          subject_kind: 'user',
+          subject_id: 'svc-settlement-ops@acme.example',
+          pattern_class: 'privilege_escalation_chain',
+          severity: 'critical',
+          status: 'open',
+          anomaly_score: 94,
+          ml_confidence: 0.93,
+          autoencoder_error: 4.82,
+          epistemic_uncertainty: 0.042,
+          mahalanobis_distance: 13.84,
+          markov_surprise: 0.91,
+          beaconing_score: 0.18,
+          kill_chain_stages: ['initial_access', 'privilege_escalation', 'collection'],
+          mitre_techniques: ['T1098', 'T1078'],
+          title: 'Privilege escalation chain followed by off-hours ledger export',
+          summary:
+            'svc-settlement-ops@acme.example elevated into billing_export from unfamiliar TEST-NET-2 prefix 198.51.100.0/24 and exported 48,200 rows from public.ledger_accounts (MAD z-score 11.2, autoencoder OOD residual 4.82, Mahalanobis 13.84).',
+          feature_attributions: [
+            {
+              feature: 'priv_action_ratio',
+              value: 0.32,
+              attribution: 0.41,
+              direction: 'risk_up',
+            },
+            {
+              feature: 'markov_transition_surprise',
+              value: 0.91,
+              attribution: 0.34,
+              direction: 'risk_up',
+            },
+            {
+              feature: 'novel_network_ratio',
+              value: 0.88,
+              attribution: 0.25,
+              direction: 'risk_up',
+            },
+          ],
+          counterfactuals: [
+            {
+              feature: 'priv_action_ratio',
+              current_value: 0.32,
+              target_value: 0.02,
+              projected_score: 61,
+              score_delta: -33,
+              summary:
+                'Nudging priv_action_ratio from 0.32 toward benign baseline 0.02 lowers anomaly score from 94 to 61 (-33).',
+            },
+          ],
+          evidence: {
+            network: '198.51.100.0/24',
+            rows_exported: 48200,
+            service: 'Northwind Ledger Core API',
+          },
+          case_id: case1Id,
+          campaign_id: behavioralCampaignId,
+          first_seen_at: hoursAgo(5),
+          last_seen_at: hoursAgo(1),
+          reviewed_by_account_id: null,
+          reviewed_at: null,
+          review_note: null,
+        },
+        {
+          id: demoUuid('behavioral-insight:waf-evasion-probe'),
+          fingerprint: 'demo:northwind:behavioral:waf-evasion-origin-probe',
+          source: 'provider-cloudflare',
+          subject_kind: 'network',
+          subject_id: '198.51.100.42',
+          pattern_class: 'waf_evasion_origin_probe',
+          severity: 'critical',
+          status: 'open',
+          anomaly_score: 91,
+          ml_confidence: 0.95,
+          autoencoder_error: 5.14,
+          epistemic_uncertainty: 0.031,
+          mahalanobis_distance: 15.62,
+          markov_surprise: 0.84,
+          beaconing_score: 0.22,
+          kill_chain_stages: ['initial_access', 'execution'],
+          mitre_techniques: ['T1190', 'T1552.005'],
+          title: 'WAF audit probe wave bypassing to origin IMDS SSRF on api.acme.example',
+          summary:
+            'Source 198.51.100.42 exhibited waf_block_to_bypass_ratio=0.64 with session JA3/UA drift (0.68) correlated with eBPF IMDS runtime alert density 2.1 on northwind-api-prod-01.',
+          feature_attributions: [
+            {
+              feature: 'waf_block_to_bypass_ratio',
+              value: 0.64,
+              attribution: 0.46,
+              direction: 'risk_up',
+            },
+            {
+              feature: 'session_ja3_ua_drift',
+              value: 0.68,
+              attribution: 0.27,
+              direction: 'risk_up',
+            },
+            {
+              feature: 'edr_runtime_alert_density',
+              value: 2.1,
+              attribution: 0.21,
+              direction: 'risk_up',
+            },
+          ],
+          counterfactuals: [
+            {
+              feature: 'waf_block_to_bypass_ratio',
+              current_value: 0.64,
+              target_value: 0,
+              projected_score: 48,
+              score_delta: -43,
+              summary:
+                'Nudging waf_block_to_bypass_ratio from 0.64 toward benign baseline 0 lowers anomaly score from 91 to 48 (-43).',
+            },
+          ],
+          evidence: {
+            network: '198.51.100.0/24',
+            host: 'api.acme.example',
+            route: '/v1/webhooks/dispatch',
+            waf_rule_ref: 'cf-rule-nw-ssrf-001',
+          },
+          case_id: case1Id,
+          campaign_id: behavioralCampaignId,
+          first_seen_at: hoursAgo(4),
+          last_seen_at: hoursAgo(1),
+          reviewed_by_account_id: null,
+          reviewed_at: null,
+          review_note: null,
+        },
+        {
+          id: demoUuid('behavioral-insight:ai-agent-mcp-abuse'),
+          fingerprint: 'demo:northwind:behavioral:ai-agent-mcp-abuse',
+          source: 'panoptes-mcp',
+          subject_kind: 'api_key',
+          subject_id: 'nw_mcp_billing_agent_01',
+          pattern_class: 'ai_agent_mcp_abuse',
+          severity: 'high',
+          status: 'open',
+          anomaly_score: 88,
+          ml_confidence: 0.94,
+          autoencoder_error: 4.35,
+          epistemic_uncertainty: 0.028,
+          mahalanobis_distance: 12.91,
+          markov_surprise: 0.87,
+          beaconing_score: 0.41,
+          kill_chain_stages: ['discovery', 'credential_access'],
+          mitre_techniques: ['T1552.001', 'T1552.007'],
+          title: 'AI agent MCP token ramping tool burst across sensitive secret targets',
+          summary:
+            'API key nw_mcp_billing_agent_01 accelerated 8.9x over baseline (EWMA acceleration 8.4) invoking high-entropy MCP tool chains against crown-jewel secret targets (peer cosine distance 0.78).',
+          feature_attributions: [
+            {
+              feature: 'target_sensitivity_weighted_ratio',
+              value: 0.89,
+              attribution: 0.42,
+              direction: 'risk_up',
+            },
+            {
+              feature: 'ewma_velocity_acceleration',
+              value: 8.4,
+              attribution: 0.34,
+              direction: 'risk_up',
+            },
+            {
+              feature: 'peer_group_cosine_distance',
+              value: 0.78,
+              attribution: 0.23,
+              direction: 'risk_up',
+            },
+          ],
+          counterfactuals: [
+            {
+              feature: 'target_sensitivity_weighted_ratio',
+              current_value: 0.89,
+              target_value: 0.12,
+              projected_score: 49,
+              score_delta: -39,
+              summary:
+                'Nudging target_sensitivity_weighted_ratio from 0.89 toward benign baseline 0.12 lowers anomaly score from 88 to 49 (-39).',
+            },
+          ],
+          evidence: {
+            mcp_server: 'northwind-ledger-tools',
+            ewma_acceleration: 8.4,
+            distinct_sensitive_targets: 28,
+          },
+          case_id: case2Id,
+          campaign_id: null,
+          first_seen_at: hoursAgo(3),
+          last_seen_at: hoursAgo(1),
+          reviewed_by_account_id: null,
+          reviewed_at: null,
+          review_note: null,
+        },
+        {
+          id: demoUuid('behavioral-insight:exfil-staging'),
+          fingerprint: 'demo:northwind:behavioral:exfil-staging',
+          source: 'provider-aws',
+          subject_kind: 'api_key',
+          subject_id: 'nw_tok_settlement_ci',
+          pattern_class: 'data_exfiltration_staging',
+          severity: 'high',
+          status: 'open',
+          anomaly_score: 86,
+          ml_confidence: 0.89,
+          autoencoder_error: 3.41,
+          epistemic_uncertainty: 0.068,
+          mahalanobis_distance: 11.25,
+          markov_surprise: 0.82,
+          beaconing_score: 0.34,
+          kill_chain_stages: ['collection', 'exfiltration'],
+          mitre_techniques: ['T1530', 'T1567'],
+          title: 'Compromised CI API key staging bulk reads from northwind-settlement-vault',
+          summary:
+            'API key nw_tok_settlement_ci issued 7.4x baseline velocity from 203.0.113.88 against /v1/settlement/hooks and northwind-settlement-vault in coordination with campaign settlement-exfil-wave.',
+          feature_attributions: [
+            {
+              feature: 'exfil_action_ratio',
+              value: 0.44,
+              attribution: 0.38,
+              direction: 'risk_up',
+            },
+            {
+              feature: 'baseline_velocity_ratio',
+              value: 7.4,
+              attribution: 0.31,
+              direction: 'risk_up',
+            },
+            {
+              feature: 'cross_actor_campaign_signal',
+              value: 0.89,
+              attribution: 0.24,
+              direction: 'risk_up',
+            },
+          ],
+          counterfactuals: [
+            {
+              feature: 'exfil_action_ratio',
+              current_value: 0.44,
+              target_value: 0.01,
+              projected_score: 52,
+              score_delta: -34,
+              summary:
+                'Nudging exfil_action_ratio from 0.44 toward benign baseline 0.01 lowers anomaly score from 86 to 52 (-34).',
+            },
+          ],
+          evidence: {
+            network: '203.0.113.0/24',
+            bucket: 's3://northwind-settlement-vault',
+            campaign_key: behavioralCampaignKey,
+          },
+          case_id: case2Id,
+          campaign_id: behavioralCampaignId,
+          first_seen_at: hoursAgo(9),
+          last_seen_at: hoursAgo(2),
+          reviewed_by_account_id: null,
+          reviewed_at: null,
+          review_note: null,
+        },
+        {
+          id: demoUuid('behavioral-insight:automated-probe'),
+          fingerprint: 'demo:northwind:behavioral:automated-probing',
+          source: 'provider-cloudflare',
+          subject_kind: 'network',
+          subject_id: '192.0.2.0/24',
+          pattern_class: 'automated_scraping_beaconing',
+          severity: 'medium',
+          status: 'acknowledged',
+          anomaly_score: 64,
+          ml_confidence: 0.81,
+          autoencoder_error: 1.95,
+          epistemic_uncertainty: 0.094,
+          mahalanobis_distance: 8.12,
+          markov_surprise: 0.45,
+          beaconing_score: 0.88,
+          kill_chain_stages: ['reconnaissance', 'collection'],
+          mitre_techniques: ['T1119', 'T1071'],
+          title: 'Periodic automated endpoint probing from TEST-NET-1 network prefix',
+          summary:
+            'Regular 60-second cadence probing observed across api.acme.example public metadata routes (beaconing regularity 0.88, spectral FFT power 0.79).',
+          feature_attributions: [
+            {
+              feature: 'beaconing_regularity',
+              value: 0.88,
+              attribution: 0.37,
+              direction: 'risk_up',
+            },
+            {
+              feature: 'distinct_targets_log1p',
+              value: 3.1,
+              attribution: 0.19,
+              direction: 'risk_up',
+            },
+          ],
+          counterfactuals: [
+            {
+              feature: 'beaconing_regularity',
+              current_value: 0.88,
+              target_value: 0.15,
+              projected_score: 26,
+              score_delta: -38,
+              summary:
+                'Nudging beaconing_regularity from 0.88 toward benign baseline 0.15 lowers anomaly score from 64 to 26 (-38).',
+            },
+          ],
+          evidence: {
+            network: '192.0.2.0/24',
+            cadence_seconds: 60,
+            host: 'api.acme.example',
+          },
+          case_id: null,
+          campaign_id: null,
+          first_seen_at: hoursAgo(12),
+          last_seen_at: hoursAgo(3),
+          reviewed_by_account_id: ownerMarcus,
+          reviewed_at: hoursAgo(2),
+          review_note:
+            'Acknowledged synthetic periodic probe from TEST-NET-1; edge rate limit verified.',
+        },
+      ];
+      for (const ins of behavioralInsights) {
+        await tx`
+          insert into behavioral_insights (
+            id, fingerprint, source, subject_kind, subject_id, pattern_class, severity, status,
+            anomaly_score, ml_confidence, autoencoder_error,
+            epistemic_uncertainty, mahalanobis_distance,
+            markov_surprise, beaconing_score,
+            kill_chain_stages, mitre_techniques, title, summary,
+            feature_attributions, counterfactuals, evidence,
+            event_ids, model_version, case_id, campaign_id, first_seen_at, last_seen_at,
+            reviewed_by_account_id, reviewed_at, review_note, created_at, updated_at
+          )
+          values (
+            ${ins.id}, ${ins.fingerprint}, ${ins.source}, ${ins.subject_kind}, ${ins.subject_id},
+            ${ins.pattern_class}, ${ins.severity}, ${ins.status},
+            ${ins.anomaly_score}, ${ins.ml_confidence}, ${ins.autoencoder_error},
+            ${ins.epistemic_uncertainty}, ${ins.mahalanobis_distance},
+            ${ins.markov_surprise}, ${ins.beaconing_score},
+            ${ins.kill_chain_stages}, ${ins.mitre_techniques}, ${ins.title}, ${ins.summary},
+            ${tx.json(ins.feature_attributions)}, ${tx.json(ins.counterfactuals)}, ${tx.json(ins.evidence)},
+            ${[]}, ${behavioralModelVersion}, ${ins.case_id}, ${ins.campaign_id},
+            ${ins.first_seen_at}, ${ins.last_seen_at},
+            ${ins.reviewed_by_account_id}, ${ins.reviewed_at}, ${ins.review_note},
+            ${ins.first_seen_at}, ${ins.last_seen_at}
+          )
+          on conflict (fingerprint) do nothing`;
+      }
+
+      // 17. Temporary Smart WAF Mitigations (Cloudflare, AWS WAF, Fastly VCL, Envoy) + Paired Root-Cause Remediation Follow-Ups
+      const cfMitigationId = demoUuid('mitigation:cf-ssrf-audit');
+      const awsMitigationId = demoUuid('mitigation:aws-csrf-enforcing');
+      const fastlyMitigationId = demoUuid('mitigation:fastly-mcp-ssrf-audit');
+      const envoyMitigationId = demoUuid('mitigation:envoy-headers-audit');
+      const cfRuleRef = 'cf-rule-nw-ssrf-001';
+      const awsRuleName = 'panoptes-temp-csrf-webhook-rotate';
+
+      await tx`
+        insert into finding_mitigations (
+          id, finding_id, case_id, mitigation_kind, provider, rule_name, rule_expression,
+          rule_mode, target_scope, false_positive_risk, coverage_gaps, rollout_notes,
+          deployed_reference, deployed_at, expires_at, retired_at, retirement_reason,
+          created_by_kind, created_by_id, created_at, updated_at
+        )
+        values (
+          ${cfMitigationId},
+          ${findingIds['opengrep-ssrf']},
+          ${case1Id},
+          'waf_rule',
+          'cloudflare',
+          'panoptes-temp-ssrf-webhook-dispatch',
+          '(http.host eq "api.acme.example" and http.request.uri.path eq "/v1/webhooks/dispatch" and (http.request.body.raw contains "169.254.169.254" or http.request.body.raw contains "127.0.0.1" or http.request.body.raw contains "metadata.google.internal"))',
+          'audit_only',
+          'api.acme.example POST /v1/webhooks/dispatch',
+          'low',
+          ${tx.json([
+            'Temporary edge mitigation only: does not fix the underlying application SSRF sink in src/webhooks/dispatch.ts.',
+            'Cannot inspect DNS rebinding targets or indirect HTTP 302 redirects from external webhook hosts.',
+          ])},
+          'Deployed in Cloudflare Log (audit_only) mode to observe live traffic and verify zero false positives before optional enforcement. Retire immediately once the DNS-pinned SSRF guard merges.',
+          ${cfRuleRef},
+          ${daysAgo(2)},
+          ${hoursFromNow(12 * 24)},
+          null,
+          null,
+          'account',
+          ${adminId},
+          ${daysAgo(2)},
+          ${hoursAgo(1)}
+        )
+        on conflict (id) do nothing`;
+
+      await tx`
+        insert into finding_mitigations (
+          id, finding_id, case_id, mitigation_kind, provider, rule_name, rule_expression,
+          rule_mode, target_scope, false_positive_risk, coverage_gaps, rollout_notes,
+          deployed_reference, deployed_at, expires_at, retired_at, retirement_reason,
+          created_by_kind, created_by_id, created_at, updated_at
+        )
+        values (
+          ${awsMitigationId},
+          ${findingIds['ptaas-fixed-csrf']},
+          null,
+          'waf_rule',
+          'aws_waf',
+          ${awsRuleName},
+          ${JSON.stringify({
+            Name: awsRuleName,
+            Priority: 120,
+            Action: { Block: {} },
+            Statement: {
+              AndStatement: {
+                Statements: [
+                  {
+                    ByteMatchStatement: {
+                      SearchString: '/v1/webhooks/rotate',
+                      FieldToMatch: { UriPath: {} },
+                      TextTransformations: [{ Priority: 0, Type: 'LOWERCASE' }],
+                      PositionalConstraint: 'STARTS_WITH',
+                    },
+                  },
+                  {
+                    NotStatement: {
+                      Statement: {
+                        ByteMatchStatement: {
+                          SearchString: 'https://acme.example',
+                          FieldToMatch: { SingleHeader: { Name: 'origin' } },
+                          TextTransformations: [{ Priority: 0, Type: 'LOWERCASE' }],
+                          PositionalConstraint: 'EXACTLY',
+                        },
+                      },
+                    },
+                  },
+                ],
+              },
+            },
+          })},
+          'enforcing',
+          'api.acme.example POST /v1/webhooks/rotate',
+          'low',
+          ${tx.json([
+            'Temporary edge mitigation only: application-layer Origin validation and SameSite=Strict cookies are now verified fixed; retire this temporary AWS WAFv2 rule to prevent rule drift.',
+          ])},
+          'Root-cause fix verified in commit b94f21c; pending operator retirement of this temporary AWS WAFv2 rule.',
+          'arn:aws:wafv2:us-east-1:000000000000:regional/webacl/northwind-edge/rule-csrf-002',
+          ${daysAgo(4)},
+          ${hoursFromNow(5 * 24)},
+          null,
+          null,
+          'account',
+          ${adminId},
+          ${daysAgo(4)},
+          ${hoursAgo(2)}
+        )
+        on conflict (id) do nothing`;
+
+      await tx`
+        insert into finding_mitigations (
+          id, finding_id, case_id, mitigation_kind, provider, rule_name, rule_expression,
+          rule_mode, target_scope, false_positive_risk, coverage_gaps, rollout_notes,
+          deployed_reference, deployed_at, expires_at, retired_at, retirement_reason,
+          created_by_kind, created_by_id, created_at, updated_at
+        )
+        values (
+          ${fastlyMitigationId},
+          ${findingIds['mcp-ssrf-boundary']},
+          ${case2Id},
+          'waf_rule',
+          'fastly',
+          'panoptes-temp-fastly-mcp-ssrf-guard',
+          'if (req.url.path ~ "^/mcp" && req.url.qs ~ "(169\\.254\\.169\\.254|metadata\\.google\\.internal)") { log "panoptes_audit=fastly_mcp_ssrf"; }',
+          'audit_only',
+          'api.acme.example POST /mcp',
+          'low',
+          ${tx.json([
+            'Temporary Fastly VCL edge mitigation only: cannot inspect JSON body targets inside encrypted tool payloads or DNS rebinding.',
+            'Does not close mcp_guard:mcp04_transport_ssrf_boundary; DNS-pinned SSRF guard in src/mcp/tools.ts remains mandatory.',
+          ])},
+          'Staged as Fastly VCL log-only snippet for 7-day telemetry verification while engineering implements pinned DNS validation in src/mcp/tools.ts.',
+          'fastly-vcl-nw-mcp-003',
+          ${daysAgo(1)},
+          ${hoursFromNow(10 * 24)},
+          null,
+          null,
+          'account',
+          ${adminId},
+          ${daysAgo(1)},
+          ${hoursAgo(1)}
+        )
+        on conflict (id) do nothing`;
+
+      await tx`
+        insert into finding_mitigations (
+          id, finding_id, case_id, mitigation_kind, provider, rule_name, rule_expression,
+          rule_mode, target_scope, false_positive_risk, coverage_gaps, rollout_notes,
+          deployed_reference, deployed_at, expires_at, retired_at, retirement_reason,
+          created_by_kind, created_by_id, created_at, updated_at
+        )
+        values (
+          ${envoyMitigationId},
+          ${findingIds['nuclei-passive-headers']},
+          null,
+          'edge_block',
+          'envoy',
+          'panoptes-temp-envoy-status-frame-guard',
+          'name: envoy.filters.http.rbac\ntyped_config:\n  shadow_rules:\n    policies:\n      panoptes-temp-frame-audit:\n        permissions:\n          - url_path: { path: { prefix: "/v1/status" } }',
+          'audit_only',
+          'api.acme.example GET /v1/status',
+          'low',
+          ${tx.json([
+            'Temporary Envoy shadow_rules filter only: observes framing probes while reverse-proxy CSP frame-ancestors header fix rolls out.',
+          ])},
+          'Deployed in Envoy shadow_rules (audit_only) mode in payments mesh ingress; retire once Content-Security-Policy frame-ancestors none ships.',
+          'envoy-filter-nw-status-004',
+          ${daysAgo(1)},
+          ${hoursFromNow(14 * 24)},
+          null,
+          null,
+          'account',
+          ${adminId},
+          ${daysAgo(1)},
+          ${hoursAgo(1)}
+        )
+        on conflict (id) do nothing`;
+
+      await tx`
+        insert into remediation_followups (
+          id, finding_id, mitigation_id, title, root_cause_summary, fix_plan,
+          verification_criteria, remediation_kind, status, priority, owner_account_id,
+          due_at, tracking_ref, verification_evidence, waf_cleanup_required, waf_retired_at,
+          completed_at, verified_at, verified_by_account_id, created_by_kind, created_by_id,
+          created_at, updated_at
+        )
+        values (
+          ${demoUuid('followup:ssrf-root-cause')},
+          ${findingIds['opengrep-ssrf']},
+          ${cfMitigationId},
+          'Implement DNS-pinned SSRF guard and HTTPS host allowlist in src/webhooks/dispatch.ts',
+          'User-controlled settlement callback URLs reach outbound fetch without private, loopback, or cloud IMDS IP blocking.',
+          '1. Route webhook delivery through the shared DNS-pinned SSRF guard. 2. Block loopback, RFC 1918, link-local, and 169.254.169.254 on initial connect and redirect hops. 3. Add automated regression tests and retire the temporary Cloudflare audit rule.',
+          'Unit tests reject 169.254.169.254 and 127.0.0.1 callbacks; OpenGrep SAST passes with zero SSRF findings on northwind-ledger/core-api.',
+          'code_fix',
+          'in_progress',
+          'p0_immediate',
+          ${ownerElena},
+          ${hoursFromNow(4 * 24)},
+          'https://github.com/northwind-ledger/core-api/pull/418',
+          null,
+          true,
+          null,
+          null,
+          null,
+          null,
+          'account',
+          ${adminId},
+          ${daysAgo(2)},
+          ${hoursAgo(1)}
+        )
+        on conflict (id) do nothing`;
+
+      await tx`
+        insert into remediation_followups (
+          id, finding_id, mitigation_id, title, root_cause_summary, fix_plan,
+          verification_criteria, remediation_kind, status, priority, owner_account_id,
+          due_at, tracking_ref, verification_evidence, waf_cleanup_required, waf_retired_at,
+          completed_at, verified_at, verified_by_account_id, created_by_kind, created_by_id,
+          created_at, updated_at
+        )
+        values (
+          ${demoUuid('followup:csrf-verified-cleanup')},
+          ${findingIds['ptaas-fixed-csrf']},
+          ${awsMitigationId},
+          'Enforce strict Origin check and SameSite=Strict cookies on /v1/webhooks/rotate',
+          'Webhook secret rotation accepted requests without verifying Origin against allowed browser origins.',
+          'Enforce assertBrowserWrite Origin verification and SameSite=Strict session cookies on /v1/webhooks/rotate, verify via static scan retest, and retire temporary AWS WAFv2 rule.',
+          'Panoptes PTaaS retest verified_fixed on commit b94f21c; temporary AWS WAFv2 rule panoptes-temp-csrf-webhook-rotate retired from northwind-edge WebACL.',
+          'code_fix',
+          'verified_fixed',
+          'p1_urgent',
+          ${ownerElena},
+          ${daysAgo(1)},
+          'https://github.com/northwind-ledger/core-api/pull/409',
+          ${tx.json({ commit: demoCommitSha('core-api-csrf-fix'), retest_status: 'verified_fixed' })},
+          true,
+          null,
+          ${hoursAgo(8)},
+          ${hoursAgo(6)},
+          ${adminId},
+          'account',
+          ${adminId},
+          ${daysAgo(4)},
+          ${hoursAgo(6)}
+        )
+        on conflict (id) do nothing`;
+
+      await tx`
+        insert into remediation_followups (
+          id, finding_id, mitigation_id, title, root_cause_summary, fix_plan,
+          verification_criteria, remediation_kind, status, priority, owner_account_id,
+          due_at, tracking_ref, verification_evidence, waf_cleanup_required, waf_retired_at,
+          completed_at, verified_at, verified_by_account_id, created_by_kind, created_by_id,
+          created_at, updated_at
+        )
+        values (
+          ${demoUuid('followup:idor-standalone')},
+          ${findingIds['ptaas-idor']},
+          null,
+          'Enforce authenticated workspace_id scoping on /v1/ledger/export queries',
+          'Bulk CSV export handler in src/routes/exports.ts trusted caller-supplied workspace filter without binding to the authenticated session tenant.',
+          '1. Bind every ledger export SQL query to session.workspace_id. 2. Add dual-principal cross-tenant authorization integration test. 3. Re-run PTaaS passive verification.',
+          'Cross-tenant export returns HTTP 403 for unowned workspace IDs and dual-principal authorization tests pass in CI.',
+          'code_fix',
+          'open',
+          'p0_immediate',
+          ${ownerElena},
+          ${hoursFromNow(5 * 24)},
+          'https://github.com/northwind-ledger/core-api/issues/421',
+          null,
+          false,
+          null,
+          null,
+          null,
+          null,
+          'account',
+          ${adminId},
+          ${daysAgo(1)},
+          ${hoursAgo(2)}
+        )
+        on conflict (id) do nothing`;
+
+      await tx`
+        insert into remediation_followups (
+          id, finding_id, mitigation_id, title, root_cause_summary, fix_plan,
+          verification_criteria, remediation_kind, status, priority, owner_account_id,
+          due_at, tracking_ref, verification_evidence, waf_cleanup_required, waf_retired_at,
+          completed_at, verified_at, verified_by_account_id, created_by_kind, created_by_id,
+          created_at, updated_at
+        )
+        values (
+          ${demoUuid('followup:mcp-ssrf-fastly')},
+          ${findingIds['mcp-ssrf-boundary']},
+          ${fastlyMitigationId},
+          'Pin DNS resolution and block private/IMDS IP ranges in MCP outbound tool proxy',
+          'MCP tool transport in src/mcp/tools.ts accepts arbitrary outbound URLs without resolving DNS or blocking link-local metadata endpoints.',
+          '1. Enforce HTTPS host allowlist and DNS-pinned private IP blocklist in src/mcp/tools.ts. 2. Add unit tests rejecting 169.254.169.254 and redirect hops. 3. Retire temporary Fastly VCL rule fastly-vcl-nw-mcp-003.',
+          'MCP tool outbound SSRF regression suite passes and temporary Fastly VCL snippet is retired.',
+          'code_fix',
+          'in_progress',
+          'p1_urgent',
+          ${ownerMarcus},
+          ${hoursFromNow(6 * 24)},
+          'https://github.com/northwind-ledger/core-api/pull/424',
+          null,
+          true,
+          null,
+          null,
+          null,
+          null,
+          'account',
+          ${adminId},
+          ${daysAgo(1)},
+          ${hoursAgo(1)}
+        )
+        on conflict (id) do nothing`;
+
+      await tx`
+        insert into remediation_followups (
+          id, finding_id, mitigation_id, title, root_cause_summary, fix_plan,
+          verification_criteria, remediation_kind, status, priority, owner_account_id,
+          due_at, tracking_ref, verification_evidence, waf_cleanup_required, waf_retired_at,
+          completed_at, verified_at, verified_by_account_id, created_by_kind, created_by_id,
+          created_at, updated_at
+        )
+        values (
+          ${demoUuid('followup:csp-headers-envoy')},
+          ${findingIds['nuclei-passive-headers']},
+          ${envoyMitigationId},
+          'Add Content-Security-Policy frame-ancestors none header on legacy /v1/status route',
+          'Legacy callback route omits CSP frame-ancestors directive in edge reverse proxy configuration.',
+          '1. Set Content-Security-Policy: frame-ancestors none across ingress routes. 2. Verify passive header scan passes. 3. Retire temporary Envoy shadow rule.',
+          'Passive header check reports CSP frame-ancestors none on api.acme.example/v1/status and Envoy filter is removed.',
+          'config_hardening',
+          'open',
+          'p2_scheduled',
+          ${ownerMarcus},
+          ${hoursFromNow(14 * 24)},
+          'https://github.com/northwind-ledger/infra-k8s/issues/92',
+          null,
+          true,
+          null,
+          null,
+          null,
+          null,
+          'account',
+          ${adminId},
+          ${daysAgo(1)},
+          ${hoursAgo(1)}
+        )
+        on conflict (id) do nothing`;
+
+      // 18. eBPF Kernel EDR Sensors, Partitioned Events, and Runtime Detections
+      await tx`select public.ensure_telemetry_partitions((timezone('UTC', ${hoursAgo(4)}::timestamptz))::date, 3)`;
+
+      const edrSensors = [
+        {
+          id: demoUuid('edr-sensor:api-prod-01'),
+          sensor_key: 'demo:northwind-api-prod-01:panoptes_ebpf',
+          producer: 'panoptes_ebpf',
+          hostname: 'northwind-api-prod-01',
+          os_kernel: 'Linux 6.8.0-49-generic',
+          arch: 'x86_64',
+          sensor_version: '1.0.0',
+          status: 'online',
+          ebpf_programs: [
+            'tracepoint/sched/sched_process_exec',
+            'lsm/bprm_check_security',
+            'kprobe/tcp_v4_connect',
+            'tracepoint/syscalls/sys_enter_ptrace',
+            'tracepoint/syscalls/sys_enter_bpf',
+            'tracepoint/syscalls/sys_enter_io_uring_setup',
+          ],
+          events_ingested: 14820,
+          events_dropped: 0,
+          labels: {
+            org: DEMO_ORG_NAME,
+            env: 'production',
+            service: 'northwind-ledger-core-api',
+            role: 'api-node',
+          },
+        },
+        {
+          id: demoUuid('edr-sensor:k8s-worker-02'),
+          sensor_key: 'demo:northwind-k8s-worker-02:tetragon',
+          producer: 'tetragon',
+          hostname: 'northwind-k8s-worker-02',
+          os_kernel: 'Linux 6.6.52-eks',
+          arch: 'arm64',
+          sensor_version: '1.2.0',
+          status: 'online',
+          ebpf_programs: [
+            'tracingpolicy/execve-drift',
+            'tracingpolicy/k8s-imds-egress',
+            'tracingpolicy/tmp-exec',
+          ],
+          events_ingested: 9310,
+          events_dropped: 0,
+          labels: {
+            org: DEMO_ORG_NAME,
+            env: 'production',
+            cluster: 'northwind-prod-eks',
+            namespace: 'payments',
+          },
+        },
+      ];
+      const edrSensorIds = {};
+      for (const sensor of edrSensors) {
+        await tx`
+          insert into edr_sensors (
+            id, sensor_key, producer, hostname, os_kernel, arch, sensor_version,
+            status, ebpf_programs, events_ingested, events_dropped, labels,
+            last_heartbeat_at, created_at, updated_at
+          )
+          values (
+            ${sensor.id}, ${sensor.sensor_key}, ${sensor.producer}, ${sensor.hostname},
+            ${sensor.os_kernel}, ${sensor.arch}, ${sensor.sensor_version},
+            ${sensor.status}, ${sensor.ebpf_programs}, ${sensor.events_ingested},
+            ${sensor.events_dropped}, ${tx.json(sensor.labels)},
+            ${hoursAgo(0.1)}, ${daysAgo(7)}, ${hoursAgo(0.1)}
+          )
+          on conflict (sensor_key) do nothing`;
+        const [row] = await tx`select id from edr_sensors where sensor_key = ${sensor.sensor_key}`;
+        edrSensorIds[sensor.hostname] = row.id;
+      }
+
+      const apiSensorId = edrSensorIds['northwind-api-prod-01'];
+      const k8sSensorId = edrSensorIds['northwind-k8s-worker-02'];
+      const ledgerImageDigest = `sha256:${sha256Hex('core-api-image')}`;
+      const minsAgo = (m) => new Date(ts.getTime() - m * 60_000);
+
+      const edrEventDefs = [
+        {
+          key: 'lineage-1-node',
+          observed_at: minsAgo(52),
+          sensor_id: apiSensorId,
+          producer: 'panoptes_ebpf',
+          event_kind: 'process_exec',
+          severity: 'info',
+          hostname: 'northwind-api-prod-01',
+          pid: 4102,
+          ppid: 1,
+          uid: 1000,
+          gid: 1000,
+          comm: 'node',
+          exe: '/usr/local/bin/node',
+          cmdline: '/usr/local/bin/node /srv/ledger-api/dist/server.js',
+          sha256: sha256Hex('demo:bin:node'),
+          cgroup_id: 'kubepods-burstable-pod7f8a9.slice',
+          container_id: 'ctr-ledger-api-7f8a9b1c2d3e',
+          image_digest: ledgerImageDigest,
+          k8s_namespace: 'payments',
+          k8s_pod: 'ledger-api-prod-7f8a9',
+          target_path: null,
+          dest_ip: null,
+          dest_port: null,
+          syscall: 'execve',
+          mitre_techniques: [],
+          attrs: { service: 'northwind-ledger-core-api', lineage_root: true },
+        },
+        {
+          key: 'lineage-2-sh',
+          observed_at: minsAgo(50),
+          sensor_id: apiSensorId,
+          producer: 'panoptes_ebpf',
+          event_kind: 'process_exec',
+          severity: 'high',
+          hostname: 'northwind-api-prod-01',
+          pid: 4218,
+          ppid: 4102,
+          uid: 1000,
+          gid: 1000,
+          comm: 'sh',
+          exe: '/bin/sh',
+          cmdline:
+            '/bin/sh -c curl -sS http://169.254.169.254/latest/meta-data/iam/security-credentials/',
+          sha256: sha256Hex('demo:bin:sh'),
+          cgroup_id: 'kubepods-burstable-pod7f8a9.slice',
+          container_id: 'ctr-ledger-api-7f8a9b1c2d3e',
+          image_digest: ledgerImageDigest,
+          k8s_namespace: 'payments',
+          k8s_pod: 'ledger-api-prod-7f8a9',
+          target_path: null,
+          dest_ip: null,
+          dest_port: null,
+          syscall: 'execve',
+          mitre_techniques: ['T1059.004'],
+          attrs: { parent_comm: 'node', trigger: 'webhook_ssrf_probe' },
+        },
+        {
+          key: 'lineage-3-curl-exec',
+          observed_at: minsAgo(49),
+          sensor_id: apiSensorId,
+          producer: 'panoptes_ebpf',
+          event_kind: 'process_exec',
+          severity: 'critical',
+          hostname: 'northwind-api-prod-01',
+          pid: 4219,
+          ppid: 4218,
+          uid: 1000,
+          gid: 1000,
+          comm: 'curl',
+          exe: '/usr/bin/curl',
+          cmdline: 'curl -sS http://169.254.169.254/latest/meta-data/iam/security-credentials/',
+          sha256: sha256Hex('demo:bin:curl'),
+          cgroup_id: 'kubepods-burstable-pod7f8a9.slice',
+          container_id: 'ctr-ledger-api-7f8a9b1c2d3e',
+          image_digest: ledgerImageDigest,
+          k8s_namespace: 'payments',
+          k8s_pod: 'ledger-api-prod-7f8a9',
+          target_path: null,
+          dest_ip: null,
+          dest_port: null,
+          syscall: 'execve',
+          mitre_techniques: ['T1552.005'],
+          attrs: { parent_comm: 'sh', grandparent_comm: 'node' },
+        },
+        {
+          key: 'lineage-4-curl-imds-connect',
+          observed_at: minsAgo(49),
+          sensor_id: apiSensorId,
+          producer: 'panoptes_ebpf',
+          event_kind: 'network_connect',
+          severity: 'critical',
+          hostname: 'northwind-api-prod-01',
+          pid: 4219,
+          ppid: 4218,
+          uid: 1000,
+          gid: 1000,
+          comm: 'curl',
+          exe: '/usr/bin/curl',
+          cmdline: 'curl -sS http://169.254.169.254/latest/meta-data/iam/security-credentials/',
+          sha256: sha256Hex('demo:bin:curl'),
+          cgroup_id: 'kubepods-burstable-pod7f8a9.slice',
+          container_id: 'ctr-ledger-api-7f8a9b1c2d3e',
+          image_digest: ledgerImageDigest,
+          k8s_namespace: 'payments',
+          k8s_pod: 'ledger-api-prod-7f8a9',
+          target_path: null,
+          dest_ip: '169.254.169.254',
+          dest_port: 80,
+          syscall: 'connect',
+          mitre_techniques: ['T1552.005'],
+          attrs: { protocol: 'tcp', imds_endpoint: '169.254.169.254:80' },
+        },
+        {
+          key: 'k8s-tmp-binary-exec',
+          observed_at: minsAgo(36),
+          sensor_id: k8sSensorId,
+          producer: 'tetragon',
+          event_kind: 'container_drift',
+          severity: 'high',
+          hostname: 'northwind-k8s-worker-02',
+          pid: 8821,
+          ppid: 8700,
+          uid: 0,
+          gid: 0,
+          comm: 'diag-helper',
+          exe: '/tmp/diag-helper',
+          cmdline: '/tmp/diag-helper --dump-env',
+          sha256: sha256Hex('demo:bin:diag-helper'),
+          cgroup_id: 'kubepods-burstable-pod4a5b6.slice',
+          container_id: 'ctr-log-shipper-4a5b6c7d8e9f',
+          image_digest: ledgerImageDigest,
+          k8s_namespace: 'payments',
+          k8s_pod: 'ledger-api-prod-7f8a9',
+          target_path: '/tmp/diag-helper',
+          dest_ip: null,
+          dest_port: null,
+          syscall: 'execve',
+          mitre_techniques: ['T1059', 'T1204.002'],
+          attrs: { writable_root_fs: true, container_drift: true },
+        },
+        {
+          key: 'k8s-bpf-prog-load',
+          observed_at: minsAgo(34),
+          sensor_id: k8sSensorId,
+          producer: 'panoptes_ebpf',
+          event_kind: 'bpf_load',
+          severity: 'critical',
+          hostname: 'northwind-k8s-worker-02',
+          pid: 8830,
+          ppid: 8821,
+          uid: 0,
+          gid: 0,
+          comm: 'diag-helper',
+          exe: '/tmp/diag-helper',
+          cmdline: '/tmp/diag-helper --attach-bpf',
+          sha256: sha256Hex('demo:bin:diag-helper'),
+          cgroup_id: 'kubepods-burstable-pod4a5b6.slice',
+          container_id: 'ctr-log-shipper-4a5b6c7d8e9f',
+          image_digest: ledgerImageDigest,
+          k8s_namespace: 'payments',
+          k8s_pod: 'ledger-api-prod-7f8a9',
+          target_path: null,
+          dest_ip: null,
+          dest_port: null,
+          syscall: 'bpf',
+          mitre_techniques: ['T1014'],
+          attrs: { bpf_cmd: 5, flags: ['BPF_PROG_LOAD'] },
+        },
+        {
+          key: 'api-io-uring-setup',
+          observed_at: minsAgo(48),
+          sensor_id: apiSensorId,
+          producer: 'panoptes_ebpf',
+          event_kind: 'io_uring_setup',
+          severity: 'high',
+          hostname: 'northwind-api-prod-01',
+          pid: 4225,
+          ppid: 4218,
+          uid: 1000,
+          gid: 1000,
+          comm: 'sh',
+          exe: '/bin/sh',
+          cmdline: '/bin/sh -c /tmp/ring-probe',
+          sha256: sha256Hex('demo:bin:sh'),
+          cgroup_id: 'kubepods-burstable-pod7f8a9.slice',
+          container_id: 'ctr-ledger-api-7f8a9b1c2d3e',
+          image_digest: ledgerImageDigest,
+          k8s_namespace: 'payments',
+          k8s_pod: 'ledger-api-prod-7f8a9',
+          target_path: null,
+          dest_ip: null,
+          dest_port: null,
+          syscall: 'io_uring_setup',
+          mitre_techniques: ['T1562.001'],
+          attrs: { entries: 64, evasion_channel: true },
+        },
+      ];
+      const edrDigests = edrEventDefs.map((e) => sha256Hex(`demo:northwind:edr-event:${e.key}`));
+      const existingEdrRows = await tx`
+        select raw_digest from edr_events where raw_digest = any(${edrDigests}::text[])`;
+      const existingEdrSet = new Set(existingEdrRows.map((r) => r.raw_digest));
+      for (let i = 0; i < edrEventDefs.length; i += 1) {
+        const ev = edrEventDefs[i];
+        const rawDigest = edrDigests[i];
+        if (existingEdrSet.has(rawDigest)) continue;
+        await tx`
+          insert into edr_events (
+            observed_at, received_at, sensor_id, producer, event_kind, severity,
+            hostname, pid, ppid, uid, gid, comm, exe, cmdline, sha256,
+            cgroup_id, container_id, image_digest, k8s_namespace, k8s_pod,
+            target_path, dest_ip, dest_port, syscall, mitre_techniques, attrs, raw_digest
+          )
+          values (
+            ${ev.observed_at}, ${ev.observed_at}, ${ev.sensor_id}, ${ev.producer}, ${ev.event_kind},
+            ${ev.severity}, ${ev.hostname}, ${ev.pid}, ${ev.ppid}, ${ev.uid}, ${ev.gid},
+            ${ev.comm}, ${ev.exe}, ${ev.cmdline}, ${ev.sha256},
+            ${ev.cgroup_id}, ${ev.container_id}, ${ev.image_digest}, ${ev.k8s_namespace},
+            ${ev.k8s_pod}, ${ev.target_path}, ${ev.dest_ip}::inet, ${ev.dest_port},
+            ${ev.syscall}, ${ev.mitre_techniques}, ${tx.json(ev.attrs)}, ${rawDigest}
+          )
+          on conflict (observed_at, raw_digest) do nothing`;
+      }
+
+      const edrDetections = [
+        {
+          id: demoUuid('edr-detection:cloud-imds'),
+          fingerprint: 'demo:northwind:edr:cloud-imds-metadata-access',
+          rule_id: 'edr:cloud_imds_metadata_access',
+          sensor_id: apiSensorId,
+          hostname: 'northwind-api-prod-01',
+          container_id: 'ctr-ledger-api-7f8a9b1c2d3e',
+          image_digest: ledgerImageDigest,
+          severity: 'critical',
+          status: 'open',
+          title: 'Cloud instance metadata service (IMDS) accessed via node -> sh -> curl',
+          summary:
+            'Process curl (pid 4219) spawned under node -> sh on northwind-api-prod-01 connected to cloud metadata endpoint 169.254.169.254:80, correlating directly with open SSRF finding opengrep:panoptes-ts-ssrf.',
+          mitre_techniques: ['T1552.005', 'T1059.004'],
+          process_chain: [
+            {
+              pid: 4102,
+              ppid: 1,
+              uid: 1000,
+              comm: 'node',
+              exe: '/usr/local/bin/node',
+              cmdline: '/usr/local/bin/node /srv/ledger-api/dist/server.js',
+            },
+            {
+              pid: 4218,
+              ppid: 4102,
+              uid: 1000,
+              comm: 'sh',
+              exe: '/bin/sh',
+              cmdline:
+                '/bin/sh -c curl -sS http://169.254.169.254/latest/meta-data/iam/security-credentials/',
+            },
+            {
+              pid: 4219,
+              ppid: 4218,
+              uid: 1000,
+              comm: 'curl',
+              exe: '/usr/bin/curl',
+              cmdline: 'curl -sS http://169.254.169.254/latest/meta-data/iam/security-credentials/',
+            },
+          ],
+          runtime_evidence: {
+            dest_ip: '169.254.169.254',
+            dest_port: 80,
+            syscall: 'connect',
+            correlated_rule: 'opengrep:panoptes-ts-ssrf',
+            k8s_namespace: 'payments',
+            k8s_pod: 'ledger-api-prod-7f8a9',
+          },
+          event_count: 3,
+          linked_finding_id: findingIds['opengrep-ssrf'],
+          case_id: case1Id,
+          first_seen_at: minsAgo(50),
+          last_seen_at: minsAgo(49),
+        },
+        {
+          id: demoUuid('edr-detection:tmp-binary-exec'),
+          fingerprint: 'demo:northwind:edr:tmp-binary-exec',
+          rule_id: 'edr:tmp_or_shm_binary_exec',
+          sensor_id: k8sSensorId,
+          hostname: 'northwind-k8s-worker-02',
+          container_id: 'ctr-log-shipper-4a5b6c7d8e9f',
+          image_digest: ledgerImageDigest,
+          severity: 'high',
+          status: 'open',
+          title: 'Drifted binary executed from /tmp inside writable Kubernetes container',
+          summary:
+            'Tetragon observed execution of /tmp/diag-helper (pid 8821) inside container ctr-log-shipper-4a5b6c7d8e9f on northwind-k8s-worker-02 where readOnlyRootFilesystem is unset.',
+          mitre_techniques: ['T1059', 'T1204.002'],
+          process_chain: [
+            {
+              pid: 8700,
+              ppid: 1,
+              uid: 0,
+              comm: 'containerd-shim',
+              exe: '/usr/bin/containerd-shim-runc-v2',
+              cmdline: '/usr/bin/containerd-shim-runc-v2 -namespace k8s.io',
+            },
+            {
+              pid: 8821,
+              ppid: 8700,
+              uid: 0,
+              comm: 'diag-helper',
+              exe: '/tmp/diag-helper',
+              cmdline: '/tmp/diag-helper --dump-env',
+            },
+          ],
+          runtime_evidence: {
+            exe: '/tmp/diag-helper',
+            container_drift: true,
+            correlated_rule: 'trivy_config:ksv-014-root-filesystem',
+            k8s_namespace: 'payments',
+            k8s_pod: 'ledger-api-prod-7f8a9',
+          },
+          event_count: 1,
+          linked_finding_id: findingIds['trivy-container-root'],
+          case_id: null,
+          first_seen_at: minsAgo(36),
+          last_seen_at: minsAgo(36),
+        },
+        {
+          id: demoUuid('edr-detection:rogue-bpf-load'),
+          fingerprint: 'demo:northwind:edr:rogue-bpf-program-load',
+          rule_id: 'edr:rogue_bpf_program_load',
+          sensor_id: k8sSensorId,
+          hostname: 'northwind-k8s-worker-02',
+          container_id: 'ctr-log-shipper-4a5b6c7d8e9f',
+          image_digest: ledgerImageDigest,
+          severity: 'critical',
+          status: 'open',
+          title: 'Unauthorized eBPF program load (BPF_PROG_LOAD) from drifted container binary',
+          summary:
+            'Non-allowlisted process diag-helper (pid 8830) inside container ctr-log-shipper-4a5b6c7d8e9f invoked bpf(BPF_PROG_LOAD) on northwind-k8s-worker-02.',
+          mitre_techniques: ['T1014'],
+          process_chain: [
+            {
+              pid: 8700,
+              ppid: 1,
+              uid: 0,
+              comm: 'containerd-shim',
+              exe: '/usr/bin/containerd-shim-runc-v2',
+              cmdline: '/usr/bin/containerd-shim-runc-v2 -namespace k8s.io',
+            },
+            {
+              pid: 8821,
+              ppid: 8700,
+              uid: 0,
+              comm: 'diag-helper',
+              exe: '/tmp/diag-helper',
+              cmdline: '/tmp/diag-helper --dump-env',
+            },
+            {
+              pid: 8830,
+              ppid: 8821,
+              uid: 0,
+              comm: 'diag-helper',
+              exe: '/tmp/diag-helper',
+              cmdline: '/tmp/diag-helper --attach-bpf',
+            },
+          ],
+          runtime_evidence: {
+            syscall: 'bpf',
+            bpf_cmd: 5,
+            correlated_rule: 'kspm:privileged_pod_security',
+            k8s_namespace: 'payments',
+            k8s_pod: 'ledger-api-prod-7f8a9',
+          },
+          event_count: 1,
+          linked_finding_id: findingIds['kspm-privileged'],
+          case_id: case1Id,
+          first_seen_at: minsAgo(34),
+          last_seen_at: minsAgo(34),
+        },
+        {
+          id: demoUuid('edr-detection:io-uring-evasion'),
+          fingerprint: 'demo:northwind:edr:io-uring-evasion-channel',
+          rule_id: 'edr:io_uring_evasion_channel',
+          sensor_id: apiSensorId,
+          hostname: 'northwind-api-prod-01',
+          container_id: 'ctr-ledger-api-7f8a9b1c2d3e',
+          image_digest: ledgerImageDigest,
+          severity: 'high',
+          status: 'open',
+          title: 'Unexpected io_uring_setup syscall evasion channel initialized under node -> sh',
+          summary:
+            'Shell process sh (pid 4225) spawned beneath node inside container ctr-ledger-api-7f8a9b1c2d3e called io_uring_setup(entries=64) on northwind-api-prod-01.',
+          mitre_techniques: ['T1562.001'],
+          process_chain: [
+            {
+              pid: 4102,
+              ppid: 1,
+              uid: 1000,
+              comm: 'node',
+              exe: '/usr/local/bin/node',
+              cmdline: '/usr/local/bin/node /srv/ledger-api/dist/server.js',
+            },
+            {
+              pid: 4218,
+              ppid: 4102,
+              uid: 1000,
+              comm: 'sh',
+              exe: '/bin/sh',
+              cmdline: '/bin/sh -c /tmp/ring-probe',
+            },
+          ],
+          runtime_evidence: {
+            syscall: 'io_uring_setup',
+            entries: 64,
+            correlated_rule: 'opengrep:panoptes-ts-ssrf',
+            k8s_namespace: 'payments',
+            k8s_pod: 'ledger-api-prod-7f8a9',
+          },
+          event_count: 1,
+          linked_finding_id: findingIds['opengrep-ssrf'],
+          case_id: case1Id,
+          first_seen_at: minsAgo(48),
+          last_seen_at: minsAgo(48),
+        },
+      ];
+      for (const det of edrDetections) {
+        await tx`
+          insert into edr_detections (
+            id, fingerprint, rule_id, sensor_id, hostname, container_id, image_digest,
+            severity, status, title, summary, mitre_techniques, process_chain,
+            runtime_evidence, event_count, linked_finding_id, case_id,
+            first_seen_at, last_seen_at, created_at, updated_at
+          )
+          values (
+            ${det.id}, ${det.fingerprint}, ${det.rule_id}, ${det.sensor_id}, ${det.hostname},
+            ${det.container_id}, ${det.image_digest}, ${det.severity}, ${det.status},
+            ${det.title}, ${det.summary}, ${det.mitre_techniques}, ${tx.json(det.process_chain)},
+            ${tx.json(det.runtime_evidence)}, ${det.event_count}, ${det.linked_finding_id},
+            ${det.case_id}, ${det.first_seen_at}, ${det.last_seen_at},
+            ${det.first_seen_at}, ${det.last_seen_at}
+          )
+          on conflict (fingerprint) do nothing`;
+      }
+
+      // 19. High-Volume SIEM Events (OCSF, WAF HTTP, K8s Audit, CloudTrail), Hourly Rollups, IOCs, Correlation Rules
+      const siemEventDefs = [
+        {
+          key: 'waf-ssrf-hit-1',
+          observed_at: minsAgo(51),
+          source_type: 'waf_http',
+          source_name: 'northwind-cloudflare-waf',
+          category: 'http_waf',
+          action: 'waf_audit_match',
+          outcome: 'logged',
+          severity: 'high',
+          host: 'api.acme.example',
+          actor: null,
+          target: '/v1/webhooks/dispatch',
+          src_ip: '198.51.100.42',
+          dest_ip: '192.0.2.10',
+          src_country: 'US',
+          http_method: 'POST',
+          http_path: '/v1/webhooks/dispatch?callback=http://169.254.169.254/latest/meta-data/',
+          http_status: 200,
+          waf_action: 'log',
+          waf_rule_id: cfRuleRef,
+          user_agent: 'NorthwindSync/0.9-unverified',
+          message:
+            'Temporary Cloudflare audit rule cf-rule-nw-ssrf-001 matched SSRF IMDS probe on /v1/webhooks/dispatch.',
+          tags: ['ssrf', 'attack', 'waf_audit'],
+          indicators: ['198.51.100.42', 'imds-probe.attacker.example'],
+          mitre_techniques: ['T1190'],
+          attrs: { provider: 'cloudflare', mitigation_mode: 'audit_only' },
+        },
+        {
+          key: 'waf-ssrf-hit-2',
+          observed_at: minsAgo(44),
+          source_type: 'waf_http',
+          source_name: 'northwind-cloudflare-waf',
+          category: 'http_waf',
+          action: 'waf_audit_match',
+          outcome: 'logged',
+          severity: 'high',
+          host: 'api.acme.example',
+          actor: null,
+          target: '/v1/webhooks/dispatch',
+          src_ip: '203.0.113.88',
+          dest_ip: '192.0.2.10',
+          src_country: 'NL',
+          http_method: 'POST',
+          http_path: '/v1/webhooks/dispatch?callback=http://169.254.169.254/latest/api/token',
+          http_status: 200,
+          waf_action: 'log',
+          waf_rule_id: cfRuleRef,
+          user_agent: 'curl/8.7.1',
+          message:
+            'Temporary Cloudflare audit rule cf-rule-nw-ssrf-001 matched second IMDS callback attempt from TEST-NET-3.',
+          tags: ['ssrf', 'attack', 'waf_audit'],
+          indicators: ['203.0.113.88'],
+          mitre_techniques: ['T1190'],
+          attrs: { provider: 'cloudflare', mitigation_mode: 'audit_only' },
+        },
+        {
+          key: 'waf-ssrf-benign-allow',
+          observed_at: minsAgo(40),
+          source_type: 'waf_http',
+          source_name: 'northwind-cloudflare-waf',
+          category: 'http_waf',
+          action: 'http_request',
+          outcome: 'success',
+          severity: 'info',
+          host: 'api.acme.example',
+          actor: 'svc-partner-sync@acme.example',
+          target: '/v1/webhooks/dispatch',
+          src_ip: '192.0.2.25',
+          dest_ip: '192.0.2.10',
+          src_country: 'US',
+          http_method: 'POST',
+          http_path: '/v1/webhooks/dispatch',
+          http_status: 202,
+          waf_action: 'allow',
+          waf_rule_id: null,
+          user_agent: 'NorthwindPartnerClient/2.4',
+          message: 'Authorized settlement callback passed edge inspection with zero rule hits.',
+          tags: ['benign'],
+          indicators: [],
+          mitre_techniques: [],
+          attrs: { provider: 'cloudflare', content_type: 'application/json' },
+        },
+        {
+          key: 'waf-csrf-enforcing-block',
+          observed_at: minsAgo(32),
+          source_type: 'waf_http',
+          source_name: 'northwind-aws-wafv2',
+          category: 'http_waf',
+          action: 'waf_block',
+          outcome: 'blocked',
+          severity: 'high',
+          host: 'api.acme.example',
+          actor: null,
+          target: '/v1/webhooks/rotate',
+          src_ip: '203.0.113.88',
+          dest_ip: '192.0.2.10',
+          src_country: 'NL',
+          http_method: 'POST',
+          http_path: '/v1/webhooks/rotate',
+          http_status: 403,
+          waf_action: 'block',
+          waf_rule_id: awsRuleName,
+          user_agent: 'Mozilla/5.0 (compatible; SyntheticProbe/1.0)',
+          message:
+            'Temporary AWS WAFv2 rule panoptes-temp-csrf-webhook-rotate blocked missing-Origin POST on /v1/webhooks/rotate (root cause verified fixed; schedule cleanup).',
+          tags: ['csrf', 'attack', 'waf_enforcing'],
+          indicators: ['203.0.113.88'],
+          mitre_techniques: ['T1190'],
+          attrs: { provider: 'aws_waf', mitigation_mode: 'enforcing' },
+        },
+        {
+          key: 'cloudtrail-iam-attach',
+          observed_at: minsAgo(75),
+          source_type: 'cloud_audit',
+          source_name: 'northwind-aws-cloudtrail',
+          category: 'iam',
+          action: 'AttachRolePolicy',
+          outcome: 'success',
+          severity: 'high',
+          host: 'iam.amazonaws.com',
+          actor: 'svc-settlement-ops@acme.example',
+          target: 'arn:aws:iam::000000000000:role/ledger_export_worker',
+          src_ip: '198.51.100.42',
+          dest_ip: null,
+          src_country: 'US',
+          http_method: null,
+          http_path: null,
+          http_status: null,
+          waf_action: null,
+          waf_rule_id: null,
+          user_agent: 'aws-cli/2.17.0',
+          message:
+            'CloudTrail recorded AttachRolePolicy elevating ledger_export_worker outside change window.',
+          tags: ['iam_escalation', 'cloudtrail'],
+          indicators: ['198.51.100.42'],
+          mitre_techniques: ['T1098'],
+          attrs: { region: 'us-east-1', account: 'northwind-prod' },
+        },
+        {
+          key: 'cloudtrail-s3-export',
+          observed_at: minsAgo(68),
+          source_type: 'cloud_audit',
+          source_name: 'northwind-aws-cloudtrail',
+          category: 'data_access',
+          action: 'GetObject',
+          outcome: 'success',
+          severity: 'high',
+          host: 's3.us-east-1.amazonaws.com',
+          actor: 'nw_tok_settlement_ci',
+          target: 'arn:aws:s3:::northwind-settlement-vault/exports/ledger-2026-12.parquet',
+          src_ip: '198.51.100.42',
+          dest_ip: null,
+          src_country: 'US',
+          http_method: 'GET',
+          http_path: '/northwind-settlement-vault/exports/ledger-2026-12.parquet',
+          http_status: 200,
+          waf_action: null,
+          waf_rule_id: null,
+          user_agent: 'NorthwindSync/0.9-unverified',
+          message:
+            'High-volume S3 GetObject access on northwind-settlement-vault from TEST-NET-2 source IP.',
+          tags: ['s3_export', 'cloudtrail'],
+          indicators: ['198.51.100.42'],
+          mitre_techniques: ['T1530'],
+          attrs: { bucket: 'northwind-settlement-vault', bytes_out: 48200000 },
+        },
+        {
+          key: 'k8s-audit-pod-exec',
+          observed_at: minsAgo(38),
+          source_type: 'k8s_audit',
+          source_name: 'northwind-eks-audit',
+          category: 'kubernetes',
+          action: 'create:pods/exec',
+          outcome: 'success',
+          severity: 'high',
+          host: 'northwind-prod-eks',
+          actor: 'system:serviceaccount:payments:deploy-bot',
+          target: 'payments/pod/ledger-api-prod-7f8a9',
+          src_ip: '198.51.100.77',
+          dest_ip: null,
+          src_country: 'US',
+          http_method: 'POST',
+          http_path: '/api/v1/namespaces/payments/pods/ledger-api-prod-7f8a9/exec',
+          http_status: 101,
+          waf_action: null,
+          waf_rule_id: null,
+          user_agent: 'kubectl/v1.31.2',
+          message:
+            'Kubernetes audit logged interactive pods/exec into payments/ledger-api-prod-7f8a9 prior to /tmp binary execution.',
+          tags: ['k8s_exec', 'production_namespace'],
+          indicators: ['198.51.100.77'],
+          mitre_techniques: ['T1609'],
+          attrs: { cluster: 'northwind-prod-eks', namespace: 'payments' },
+        },
+        {
+          key: 'ocsf-auth-failure-burst',
+          observed_at: minsAgo(25),
+          source_type: 'ocsf',
+          source_name: 'northwind-ocsf-auth',
+          category: 'authentication',
+          action: 'api_token_authenticate',
+          outcome: 'denied',
+          severity: 'medium',
+          host: 'api.acme.example',
+          actor: 'nw_tok_settlement_ci',
+          target: '/v1/settlement/hooks',
+          src_ip: '203.0.113.88',
+          dest_ip: '192.0.2.10',
+          src_country: 'NL',
+          http_method: 'POST',
+          http_path: '/v1/settlement/hooks',
+          http_status: 401,
+          waf_action: null,
+          waf_rule_id: null,
+          user_agent: 'NorthwindSync/0.9-unverified',
+          message:
+            'OCSF Authentication event: repeated rejected bearer token attempts from 203.0.113.88 against /v1/settlement/hooks.',
+          tags: ['auth_failure', 'ocsf'],
+          indicators: ['203.0.113.88', 'imds-probe.attacker.example'],
+          mitre_techniques: ['T1110.003'],
+          attrs: { ocsf_class_uid: 3002, rejected_count_60s: 412 },
+        },
+        {
+          key: 'dns-tunnel-high-entropy-1',
+          observed_at: minsAgo(22),
+          source_type: 'dns_query',
+          source_name: 'northwind-route53-dns',
+          category: 'dns',
+          action: 'dns_query',
+          outcome: 'success',
+          severity: 'high',
+          host: 'northwind-api-prod-01',
+          actor: null,
+          target: 'a9f4c2e8b7d104a3f92c81e5d6b047a2.c2.tunnel.acme.example',
+          src_ip: '198.51.100.42',
+          dest_ip: '192.0.2.53',
+          src_country: 'US',
+          http_method: null,
+          http_path: null,
+          http_status: null,
+          waf_action: null,
+          waf_rule_id: null,
+          user_agent: null,
+          message:
+            'High-entropy TXT DNS tunneling suspect query (entropy 4.18) from 198.51.100.42 to c2.tunnel.acme.example.',
+          tags: ['dns_query', 'dns_tunneling_suspect'],
+          indicators: ['198.51.100.42', 'c2.tunnel.acme.example'],
+          mitre_techniques: ['T1071.004'],
+          attrs: {
+            qtype: 'TXT',
+            rcode: 'NOERROR',
+            subdomain_entropy: 4.18,
+            tunneling_score: 0.92,
+          },
+        },
+        {
+          key: 'dns-tunnel-high-entropy-2',
+          observed_at: minsAgo(21),
+          source_type: 'dns_query',
+          source_name: 'northwind-route53-dns',
+          category: 'dns',
+          action: 'dns_query',
+          outcome: 'success',
+          severity: 'high',
+          host: 'northwind-api-prod-01',
+          actor: null,
+          target: '7e3b9f1c04d8a2e6b5c914f8a3d720c1.c2.tunnel.acme.example',
+          src_ip: '198.51.100.42',
+          dest_ip: '192.0.2.53',
+          src_country: 'US',
+          http_method: null,
+          http_path: null,
+          http_status: null,
+          waf_action: null,
+          waf_rule_id: null,
+          user_agent: null,
+          message:
+            'Follow-up high-entropy TXT DNS tunneling suspect query (entropy 4.14) at 60s cadence from 198.51.100.42.',
+          tags: ['dns_query', 'dns_tunneling_suspect'],
+          indicators: ['198.51.100.42', 'c2.tunnel.acme.example'],
+          mitre_techniques: ['T1071.004'],
+          attrs: {
+            qtype: 'TXT',
+            rcode: 'NOERROR',
+            subdomain_entropy: 4.14,
+            tunneling_score: 0.9,
+          },
+        },
+        {
+          key: 'scm-branch-protection-disabled',
+          observed_at: minsAgo(18),
+          source_type: 'scm_audit',
+          source_name: 'northwind-github-audit',
+          category: 'scm',
+          action: 'protected_branch.destroy',
+          outcome: 'success',
+          severity: 'critical',
+          host: 'northwind-ledger',
+          actor: 'nw_tok_settlement_ci',
+          target: 'northwind-ledger/core-api',
+          src_ip: '203.0.113.88',
+          dest_ip: null,
+          src_country: 'NL',
+          http_method: null,
+          http_path: null,
+          http_status: null,
+          waf_action: null,
+          waf_rule_id: null,
+          user_agent: 'GitHub-CLI/2.62',
+          message:
+            'GitHub audit recorded protected_branch.destroy removing main branch protection on northwind-ledger/core-api.',
+          tags: ['scm_audit', 'github_audit', 'branch_protection_disabled', 'scm_tamper'],
+          indicators: ['203.0.113.88'],
+          mitre_techniques: ['T1195.002', 'T1562.001'],
+          attrs: { scm_provider: 'github', branch: 'main' },
+        },
+        {
+          key: 'scm-direct-push-after-bypass',
+          observed_at: minsAgo(17),
+          source_type: 'scm_audit',
+          source_name: 'northwind-github-audit',
+          category: 'scm',
+          action: 'git.push',
+          outcome: 'success',
+          severity: 'high',
+          host: 'northwind-ledger',
+          actor: 'nw_tok_settlement_ci',
+          target: 'northwind-ledger/core-api',
+          src_ip: '203.0.113.88',
+          dest_ip: null,
+          src_country: 'NL',
+          http_method: null,
+          http_path: null,
+          http_status: null,
+          waf_action: null,
+          waf_rule_id: null,
+          user_agent: 'git/2.47.0',
+          message:
+            'Direct git.push to northwind-ledger/core-api main branch 60 seconds after branch protection removal.',
+          tags: ['scm_audit', 'github_audit', 'scm_push'],
+          indicators: ['203.0.113.88'],
+          mitre_techniques: ['T1195.002'],
+          attrs: { scm_provider: 'github', branch: 'main' },
+        },
+      ];
+      const siemDigests = siemEventDefs.map((e) => sha256Hex(`demo:northwind:siem-event:${e.key}`));
+      const existingSiemRows = await tx`
+        select raw_digest from siem_events where raw_digest = any(${siemDigests}::text[])`;
+      const existingSiemSet = new Set(existingSiemRows.map((r) => r.raw_digest));
+      for (let i = 0; i < siemEventDefs.length; i += 1) {
+        const ev = siemEventDefs[i];
+        const rawDigest = siemDigests[i];
+        if (existingSiemSet.has(rawDigest)) continue;
+        await tx`
+          insert into siem_events (
+            observed_at, received_at, source_type, source_name, category, action, outcome,
+            severity, host, actor, target, src_ip, dest_ip, src_country,
+            http_method, http_path, http_status, waf_action, waf_rule_id, user_agent,
+            message, tags, indicators, mitre_techniques, attrs, raw_digest
+          )
+          values (
+            ${ev.observed_at}, ${ev.observed_at}, ${ev.source_type}, ${ev.source_name},
+            ${ev.category}, ${ev.action}, ${ev.outcome}, ${ev.severity},
+            ${ev.host}, ${ev.actor}, ${ev.target},
+            ${ev.src_ip}::inet, ${ev.dest_ip}::inet, ${ev.src_country},
+            ${ev.http_method}, ${ev.http_path}, ${ev.http_status},
+            ${ev.waf_action}, ${ev.waf_rule_id}, ${ev.user_agent},
+            ${ev.message}, ${ev.tags}, ${ev.indicators}, ${ev.mitre_techniques},
+            ${tx.json(ev.attrs)}, ${rawDigest}
+          )
+          on conflict (observed_at, raw_digest) do nothing`;
+      }
+
+      const hourFloorMs = Math.floor(ts.getTime() / 3_600_000) * 3_600_000;
+      const demoRollupSources = [
+        'northwind-cloudflare-waf',
+        'northwind-aws-cloudtrail',
+        'northwind-eks-audit',
+        'northwind-ocsf-auth',
+        'northwind-route53-dns',
+        'northwind-github-audit',
+      ];
+      const [existingRollups] = await tx`
+        select count(*)::int as n from siem_rollups_hourly
+        where source_name = any(${demoRollupSources}::text[])`;
+      if ((existingRollups?.n ?? 0) === 0) {
+        const rollupDefs = [
+          [new Date(hourFloorMs), 'waf_http', 'northwind-cloudflare-waf', 1420, 18, 12, 6, 2, 4, 9],
+          [
+            new Date(hourFloorMs - 3_600_000),
+            'cloud_audit',
+            'northwind-aws-cloudtrail',
+            640,
+            5,
+            0,
+            3,
+            3,
+            5,
+            4,
+          ],
+          [new Date(hourFloorMs), 'k8s_audit', 'northwind-eks-audit', 310, 4, 1, 2, 2, 3, 2],
+          [new Date(hourFloorMs), 'ocsf', 'northwind-ocsf-auth', 890, 412, 0, 2, 2, 6, 3],
+          [new Date(hourFloorMs), 'dns_query', 'northwind-route53-dns', 520, 0, 0, 8, 2, 1, 3],
+          [new Date(hourFloorMs), 'scm_audit', 'northwind-github-audit', 94, 0, 0, 2, 1, 4, 2],
+        ];
+        for (const [
+          bucketStart,
+          stype,
+          sname,
+          evCount,
+          errCount,
+          blkCount,
+          hcCount,
+          dHosts,
+          dActors,
+          dIps,
+        ] of rollupDefs) {
+          await tx`
+            insert into siem_rollups_hourly (
+              bucket_start, source_type, source_name, event_count, error_count,
+              blocked_count, high_crit_count, distinct_hosts, distinct_actors,
+              distinct_src_ips, updated_at
+            )
+            values (
+              ${bucketStart}, ${stype}, ${sname}, ${evCount}, ${errCount},
+              ${blkCount}, ${hcCount}, ${dHosts}, ${dActors}, ${dIps}, ${hoursAgo(0.1)}
+            )
+            on conflict (bucket_start, source_type, source_name) do nothing`;
+        }
+      }
+
+      const siemIocDefs = [
+        {
+          id: demoUuid('siem-ioc:ip-testnet2'),
+          ioc_type: 'ip',
+          ioc_value: '198.51.100.42',
+          severity: 'critical',
+          confidence: 95,
+          source: 'northwind-threat-intel',
+          description:
+            'Synthetic RFC 5737 TEST-NET-2 source observed performing IMDS SSRF probing and off-hours S3 staging.',
+          tags: ['ssrf', 'exfiltration', 'demo'],
+        },
+        {
+          id: demoUuid('siem-ioc:cidr-testnet3'),
+          ioc_type: 'cidr',
+          ioc_value: '203.0.113.0/24',
+          severity: 'high',
+          confidence: 85,
+          source: 'northwind-threat-intel',
+          description:
+            'Synthetic RFC 5737 TEST-NET-3 prefix linked to rejected API token bursts and CSRF probing.',
+          tags: ['credential_stuffing', 'waf_probe', 'demo'],
+        },
+        {
+          id: demoUuid('siem-ioc:domain-imds-probe'),
+          ioc_type: 'domain',
+          ioc_value: 'imds-probe.attacker.example',
+          severity: 'high',
+          confidence: 90,
+          source: 'northwind-threat-intel',
+          description:
+            'Synthetic attacker callback domain observed in Northwind Ledger webhook SSRF telemetry.',
+          tags: ['ssrf', 'callback_domain', 'demo'],
+        },
+      ];
+      for (const ioc of siemIocDefs) {
+        await tx`
+          insert into siem_iocs (
+            id, ioc_type, ioc_value, severity, confidence, source, description,
+            tags, active, expires_at, created_by_kind, created_by_id, created_at, updated_at
+          )
+          values (
+            ${ioc.id}, ${ioc.ioc_type}, ${ioc.ioc_value}, ${ioc.severity}, ${ioc.confidence},
+            ${ioc.source}, ${ioc.description}, ${ioc.tags}, true, ${hoursFromNow(30 * 24)},
+            'account', ${adminId}, ${daysAgo(3)}, ${hoursAgo(1)}
+          )
+          on conflict (ioc_type, ioc_value) do nothing`;
+      }
+
+      const siemRuleDefs = [
+        {
+          id: demoUuid('siem-rule:waf-probe-origin-5xx'),
+          rule_key: 'siem:waf_probe_to_origin_5xx',
+          title: 'WAF SQLi/XSS/RCE probe wave followed by origin 5xx spike',
+          description:
+            'Correlates edge WAF attack probes with subsequent origin HTTP 5xx server error spikes on the same host.',
+          severity: 'critical',
+          enabled: true,
+          builtin: true,
+          mitre_techniques: ['T1190'],
+          hits_24h: 4,
+          definition: {
+            mode: 'sequence',
+            group_by: ['host'],
+            window_seconds: 300,
+            steps: [
+              {
+                where: [
+                  { field: 'source_type', equals: 'waf_http' },
+                  {
+                    field: 'tags',
+                    in: ['sqli', 'xss', 'rce', 'ssrf', 'path_traversal', 'attack'],
+                  },
+                ],
+                min_count: 3,
+              },
+              {
+                where: [
+                  { field: 'source_type', equals: 'waf_http' },
+                  { field: 'http_status', gte: 500 },
+                ],
+                min_count: 3,
+              },
+            ],
+          },
+        },
+        {
+          id: demoUuid('siem-rule:cloudtrail-iam-trail-stop'),
+          rule_key: 'siem:cloudtrail_iam_escalation_and_trail_stop',
+          title: 'Cloud IAM privilege escalation followed by audit trail tampering',
+          description:
+            'Correlates cloud IAM policy/key escalation with CloudTrail StopLogging, DeleteTrail, or UpdateTrail by the same actor.',
+          severity: 'critical',
+          enabled: true,
+          builtin: true,
+          mitre_techniques: ['T1098', 'T1562.008'],
+          hits_24h: 2,
+          definition: {
+            mode: 'sequence',
+            group_by: ['actor'],
+            window_seconds: 1800,
+            steps: [
+              {
+                where: [
+                  { field: 'source_type', equals: 'cloud_audit' },
+                  {
+                    field: 'action',
+                    in: [
+                      'AttachUserPolicy',
+                      'AttachRolePolicy',
+                      'PutUserPolicy',
+                      'PutRolePolicy',
+                      'CreateAccessKey',
+                      'SetIamPolicy',
+                    ],
+                  },
+                ],
+                min_count: 1,
+              },
+              {
+                where: [
+                  { field: 'source_type', equals: 'cloud_audit' },
+                  { field: 'action', in: ['StopLogging', 'DeleteTrail', 'UpdateTrail'] },
+                ],
+                min_count: 1,
+              },
+            ],
+          },
+        },
+        {
+          id: demoUuid('siem-rule:dns-tunneling-burst'),
+          rule_key: 'siem:dns_tunneling_high_entropy_burst',
+          title: 'High-entropy DNS tunneling query burst from single source IP',
+          description:
+            'Detects 5 or more DNS tunneling suspect queries across at least 3 distinct high-entropy domains from one source IP within 5 minutes.',
+          severity: 'high',
+          enabled: true,
+          builtin: true,
+          mitre_techniques: ['T1071.004'],
+          hits_24h: 3,
+          definition: {
+            mode: 'threshold',
+            where: [
+              { field: 'source_type', equals: 'dns_query' },
+              { field: 'tags', equals: 'dns_tunneling_suspect' },
+            ],
+            group_by: ['src_ip'],
+            window_seconds: 300,
+            threshold: 5,
+            distinct_field: 'target',
+            distinct_threshold: 3,
+          },
+        },
+        {
+          id: demoUuid('siem-rule:scm-branch-bypass-push'),
+          rule_key: 'siem:scm_branch_protection_disabled_then_push',
+          title: 'SCM branch protection disabled followed by direct repository push',
+          description:
+            'Correlates GitHub or GitLab branch protection removal/override followed by a push to the same repository within 30 minutes.',
+          severity: 'critical',
+          enabled: true,
+          builtin: true,
+          mitre_techniques: ['T1195.002'],
+          hits_24h: 1,
+          definition: {
+            mode: 'sequence',
+            group_by: ['target'],
+            window_seconds: 1800,
+            steps: [
+              {
+                where: [
+                  { field: 'source_type', equals: 'scm_audit' },
+                  { field: 'tags', equals: 'branch_protection_disabled' },
+                ],
+                min_count: 1,
+              },
+              {
+                where: [
+                  { field: 'source_type', equals: 'scm_audit' },
+                  { field: 'tags', equals: 'scm_push' },
+                ],
+                min_count: 1,
+              },
+            ],
+          },
+        },
+      ];
+      for (const rule of siemRuleDefs) {
+        await tx`
+          insert into siem_correlation_rules (
+            id, rule_key, title, description, severity, enabled, builtin,
+            definition, mitre_techniques, last_run_at, hits_24h, created_at, updated_at
+          )
+          values (
+            ${rule.id}, ${rule.rule_key}, ${rule.title}, ${rule.description}, ${rule.severity},
+            ${rule.enabled}, ${rule.builtin}, ${tx.json(rule.definition)},
+            ${rule.mitre_techniques}, ${hoursAgo(0.5)}, ${rule.hits_24h},
+            ${daysAgo(7)}, ${hoursAgo(0.5)}
+          )
+          on conflict (rule_key) do nothing`;
+      }
+
       const signinUrl = new URL('/signin', publicUrl);
       signinUrl.searchParams.set('token', signinToken);
 
@@ -2339,6 +4654,18 @@ export async function seedDemoDatabase(options) {
           pentestEngagements: 1,
           pentestRetests: 2,
           providerFeeds: feedDefs.length,
+          behavioralProfiles: behavioralProfiles.length,
+          behavioralCampaigns: 1,
+          behavioralInsights: behavioralInsights.length,
+          findingMitigations: 4,
+          remediationFollowups: 5,
+          edrSensors: edrSensors.length,
+          edrEvents: edrEventDefs.length,
+          edrDetections: edrDetections.length,
+          siemEvents: siemEventDefs.length,
+          siemRollupsHourly: 6,
+          siemIocs: siemIocDefs.length,
+          siemCorrelationRules: siemRuleDefs.length,
         },
       };
     });
@@ -2359,7 +4686,7 @@ if (isCommand(import.meta)) {
         `Admin account: ${outcome.adminEmail}`,
         `One-time sign-in URL (valid 15 minutes):`,
         `  ${outcome.signinUrl}`,
-        `Seeded counts: ${outcome.seeded.repos} repos, ${outcome.seeded.services} services, ${outcome.seeded.findings} findings across 10 engines, ${outcome.seeded.cases} open cases, ${outcome.seeded.chains} attack paths, ${outcome.seeded.postureChecks} posture checks, ${outcome.seeded.pqcTlsProbes} PQC TLS probes.`,
+        `Seeded counts: ${outcome.seeded.repos} repos, ${outcome.seeded.services} services, ${outcome.seeded.findings} findings across 10 engines, ${outcome.seeded.cases} open cases, ${outcome.seeded.chains} attack paths, ${outcome.seeded.postureChecks} posture checks, ${outcome.seeded.pqcTlsProbes} PQC TLS probes, ${outcome.seeded.behavioralInsights} behavioral insights, ${outcome.seeded.findingMitigations} WAF mitigations, ${outcome.seeded.remediationFollowups} remediation follow-ups, ${outcome.seeded.edrSensors} EDR sensors, ${outcome.seeded.edrDetections} EDR detections, ${outcome.seeded.siemEvents} SIEM events.`,
         '',
       ].join('\n')
     );

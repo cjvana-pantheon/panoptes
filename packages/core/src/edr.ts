@@ -2715,17 +2715,84 @@ function observeIncrementalLineageEvent(
   return { instance, chain: chain.reverse() };
 }
 
+export interface EvaluateEdrEventsOptions {
+  /**
+   * Optional authenticated collector scope folded into deterministic detection fingerprints so
+   * separate collectors cannot collide with or overwrite each other's detections (CWE-863).
+   * Omitting this preserves backward-compatible unscoped fingerprints.
+   */
+  readonly collectorScope?: string | undefined;
+  /**
+   * Optional historical process events (e.g., prior batches on the same sensor/host) used solely
+   * to reconstruct cross-batch process lineage before evaluating newly ingested events.
+   * Context-only events never emit detections.
+   */
+  readonly lineageContextEvents?: readonly EdrEventInput[] | undefined;
+}
+
+export function computeEdrDetectionFingerprint(input: {
+  readonly rule_id: string;
+  readonly host: string;
+  readonly container_id?: string | undefined;
+  readonly anchor: string;
+  readonly collectorScope?: string | undefined;
+}): string {
+  const cleanScope =
+    input.collectorScope !== undefined
+      ? stripControlChars(input.collectorScope, 200).toLowerCase()
+      : '';
+  if (cleanScope.length > 0) {
+    return sha256LengthPrefixed([
+      'edr_detection',
+      'collector',
+      cleanScope,
+      input.rule_id,
+      input.host.toLowerCase(),
+      (input.container_id ?? '').toLowerCase(),
+      input.anchor,
+    ]);
+  }
+  return sha256LengthPrefixed([
+    'edr_detection',
+    input.rule_id,
+    input.host.toLowerCase(),
+    (input.container_id ?? '').toLowerCase(),
+    input.anchor,
+  ]);
+}
+
 /**
  * Evaluates a batch of normalized kernel/container EDR events through all 22 deterministic
  * behavioral rules using incrementally updated, time-valid process-instance lineage.
  */
-export function evaluateEdrEvents(events: readonly EdrEventInput[]): EdrDetection[] {
+export function evaluateEdrEvents(
+  events: readonly EdrEventInput[],
+  options?: EvaluateEdrEventsOptions
+): EdrDetection[] {
   if (events.length === 0) return [];
-  const sorted = [...events].sort((a, b) => {
-    const ta = Date.parse(a.observed_at);
-    const tb = Date.parse(b.observed_at);
-    if (!Number.isNaN(ta) && !Number.isNaN(tb)) return ta - tb;
-    return a.observed_at.localeCompare(b.observed_at);
+
+  const primaryKeys = new Set<string>(events.map((ev) => `${ev.observed_at}:${ev.raw_digest}`));
+  const timelineEntries: { readonly event: EdrEventInput; readonly isContextOnly: boolean }[] = [];
+  if (options?.lineageContextEvents) {
+    for (const ctxEv of options.lineageContextEvents) {
+      if (primaryKeys.has(`${ctxEv.observed_at}:${ctxEv.raw_digest}`)) continue;
+      timelineEntries.push({ event: ctxEv, isContextOnly: true });
+    }
+  }
+  for (const ev of events) {
+    timelineEntries.push({ event: ev, isContextOnly: false });
+  }
+
+  timelineEntries.sort((a, b) => {
+    const ta = Date.parse(a.event.observed_at);
+    const tb = Date.parse(b.event.observed_at);
+    const cmp =
+      !Number.isNaN(ta) && !Number.isNaN(tb)
+        ? ta - tb
+        : a.event.observed_at.localeCompare(b.event.observed_at);
+    if (cmp !== 0) return cmp;
+    if (a.isContextOnly !== b.isContextOnly) return a.isContextOnly ? -1 : 1;
+    return 0;
   });
 
   const lineageScopes = new Map<string, IncrementalLineageScope>();
@@ -2741,7 +2808,7 @@ export function evaluateEdrEvents(events: readonly EdrEventInput[]): EdrDetectio
     }
   >();
 
-  for (const event of sorted) {
+  for (const { event, isContextOnly } of timelineEntries) {
     const { instance, chain } = observeIncrementalLineageEvent(lineageScopes, event);
     const tp = event.target_path ?? '';
     if (parseProcPidPath(tp, '/environ') !== null) {
@@ -2752,6 +2819,7 @@ export function evaluateEdrEvents(events: readonly EdrEventInput[]): EdrDetectio
       }
       set.add(tp);
     }
+    if (isContextOnly) continue;
     const chainText = formatProcessChain(chain) || event.comm;
     const commLower = event.comm.toLowerCase();
     const exeLower = (event.exe ?? '').toLowerCase();
@@ -3550,13 +3618,13 @@ export function evaluateEdrEvents(events: readonly EdrEventInput[]): EdrDetectio
 
     // Aggregate deduplicated detections by deterministic fingerprint
     for (const hit of hits) {
-      const fp = sha256LengthPrefixed([
-        'edr_detection',
-        hit.rule_id,
-        event.host.toLowerCase(),
-        (event.container_id ?? '').toLowerCase(),
-        hit.anchor,
-      ]);
+      const fp = computeEdrDetectionFingerprint({
+        rule_id: hit.rule_id,
+        host: event.host,
+        container_id: event.container_id,
+        anchor: hit.anchor,
+        collectorScope: options?.collectorScope,
+      });
 
       const existing = byFingerprint.get(fp);
       if (!existing) {

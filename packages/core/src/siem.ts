@@ -6780,6 +6780,7 @@ const siemCorrelationRuleRow = z.object({
   mitre_techniques: z.array(text),
   last_run_at: time.nullable(),
   hits_24h: integer,
+  hit_buckets: jsonObject.default({}),
   created_at: time,
   updated_at: time,
 });

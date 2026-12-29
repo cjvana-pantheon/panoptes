@@ -3,6 +3,7 @@ import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import {
   buildProcessLineageTree,
+  computeEdrDetectionFingerprint,
   computeEdrRawDigest,
   correlateRuntimeWithFindings,
   detectEdrProducer,
@@ -1170,6 +1171,77 @@ describe('edr IP/CIDR, fuzz, and ReDoS timing resilience', () => {
     expect(webShellDet).toBeDefined();
     expect(webShellDet?.process_chain_text).toBe('nginx -> bash');
     expect(webShellDet?.runtime_evidence.pid).toBe(700);
+  });
+
+  it('scopes detection fingerprints to collectorScope while preserving legacy unscoped fingerprints and supports context-only lineage seeds', () => {
+    const parentExec = makeEvent({
+      event_kind: 'process_exec',
+      pid: 100,
+      ppid: 1,
+      uid: 1000,
+      comm: 'node',
+      exe: '/usr/bin/node',
+      cmdline: 'node server.js',
+      observed_at: '2026-12-28T10:00:00.000Z',
+    });
+    const childShell = makeEvent({
+      event_kind: 'process_exec',
+      pid: 205,
+      ppid: 100,
+      uid: 1000,
+      comm: 'sh',
+      exe: '/bin/sh',
+      cmdline: 'sh -c id',
+      observed_at: '2026-12-28T10:00:05.000Z',
+    });
+
+    // Backward-compatible unscoped fingerprint when collectorScope is omitted
+    const unscoped = evaluateEdrEvents([parentExec, childShell]);
+    const scopedA = evaluateEdrEvents([parentExec, childShell], { collectorScope: 'collector-a' });
+    const scopedB = evaluateEdrEvents([parentExec, childShell], { collectorScope: 'collector-b' });
+
+    const detUnscoped = unscoped.find((d) => d.rule_id === 'edr:web_or_db_spawns_shell');
+    const detA = scopedA.find((d) => d.rule_id === 'edr:web_or_db_spawns_shell');
+    const detB = scopedB.find((d) => d.rule_id === 'edr:web_or_db_spawns_shell');
+    expect(detUnscoped).toBeDefined();
+    expect(detA).toBeDefined();
+    expect(detB).toBeDefined();
+    expect(detA?.fingerprint).not.toBe(detB?.fingerprint);
+    expect(detA?.fingerprint).not.toBe(detUnscoped?.fingerprint);
+    expect(detUnscoped?.fingerprint).toBe(
+      computeEdrDetectionFingerprint({
+        rule_id: 'edr:web_or_db_spawns_shell',
+        host: childShell.host,
+        anchor: 'node->sh',
+      })
+    );
+    expect(detA?.fingerprint).toBe(
+      computeEdrDetectionFingerprint({
+        rule_id: 'edr:web_or_db_spawns_shell',
+        host: childShell.host,
+        anchor: 'node->sh',
+        collectorScope: 'COLLECTOR-A',
+      })
+    );
+
+    // Cross-batch lineage reconstruction via lineageContextEvents emits detections ONLY for primary events
+    const suspiciousHistory = makeEvent({
+      event_kind: 'file_access',
+      pid: 100,
+      ppid: 1,
+      uid: 1000,
+      comm: 'node',
+      target_path: '/etc/shadow',
+      observed_at: '2026-12-28T10:00:02.000Z',
+    });
+    const splitDets = evaluateEdrEvents([childShell], {
+      collectorScope: 'collector-a',
+      lineageContextEvents: [parentExec, suspiciousHistory],
+    });
+    expect(splitDets.map((d) => d.rule_id)).toEqual(['edr:web_or_db_spawns_shell']);
+    expect(splitDets[0]?.process_chain_text).toBe('node -> sh');
+    expect(splitDets[0]?.fingerprint).toBe(detA?.fingerprint);
+    expect(splitDets[0]?.event_count).toBe(1);
   });
 
   it('never crashes on fuzzed arbitrary payloads and runs secret scrubbing in linear time', () => {

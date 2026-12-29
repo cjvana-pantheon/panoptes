@@ -4660,6 +4660,49 @@ describe('database contract', () => {
       }
     }));
 
+  it('upgrades to 0090_telemetry_default_retention atomically with rollback safety and least-privilege grants', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        const step = '0090_telemetry_default_retention.sql';
+        for (const name of await readdir(MIGRATIONS_DIR)) {
+          if (name.endsWith('.sql') && name < '0090_') {
+            await writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+          }
+        }
+        await migrate(owner, dir);
+
+        expect(
+          await owner`
+            select to_regprocedure('public.prune_default_telemetry_events_batch(timestamptz, integer)') as fn`
+        ).toEqual([{ fn: null }]);
+
+        // Atomic rollback test: a broken migration after 0090 rolls back 0090 cleanly.
+        await writeFile(join(dir, step), await readFile(join(MIGRATIONS_DIR, step)));
+        const bad = join(dir, '0091_rollback_test.sql');
+        await writeFile(bad, 'select 1/0;');
+        await expect(migrate(owner, dir)).rejects.toThrow('Failed to apply 0091_rollback_test.sql');
+        expect(
+          await owner`
+            select to_regprocedure('public.prune_default_telemetry_events_batch(timestamptz, integer)') as fn`
+        ).toEqual([{ fn: null }]);
+        await rm(bad);
+
+        expect(await migrate(owner, dir)).toEqual([step]);
+        expect(await migrate(owner, dir)).toEqual([]);
+
+        const [privs] = await owner`
+          select
+            has_function_privilege('panoptes_app', 'public.prune_default_telemetry_events_batch(timestamptz, integer)', 'EXECUTE') as app_exec,
+            has_function_privilege('panoptes_scanner', 'public.prune_default_telemetry_events_batch(timestamptz, integer)', 'EXECUTE') as sc_exec,
+            has_function_privilege('public', 'public.prune_default_telemetry_events_batch(timestamptz, integer)', 'EXECUTE') as pub_exec`;
+        expect(privs).toEqual({
+          app_exec: true,
+          sc_exec: false,
+          pub_exec: false,
+        });
+      });
+    }));
+
   it('removes a failed isolated database and preserves the original callback error', async () => {
     let name = '';
     await expect(

@@ -66,6 +66,16 @@ The clock starts when a finding first appears or when a case opens. Each day is 
 
 **My work** shows deadlines in your local time. For example, a high-severity case opened on March 1 at 14:00 UTC is due on March 31 at 14:00 UTC under the 30-day default. If an administrator changes the default to 14 days, the deadline moves to March 15 at 14:00 UTC. In Brisbane, that's midnight on March 16. Refresh the queue to see the change. A case closed before the edit keeps its original target while closed. Reopening it applies the new deadline, even if it has passed.
 
+## Temporary WAF mitigations and root-cause remediation follow-ups
+
+Every finding detail page (`/findings/:id`) includes two paired cards: **Temporary WAF mitigation** (`findings.waf_suggest`, `mitigations.*`) and **Root-cause remediation follow-up** (`followups.*`). **My work -> Follow-ups** (`/work`) aggregates open follow-ups, overdue root-cause fixes, and post-fix WAF cleanup reminders across findings.
+
+- **Temporary mitigation only -- never a remediation:** A WAF or edge rule reduces immediate external exposure while engineering implements the real fix. Recording or enforcing a mitigation (`mitigations.create`, `mitigations.update_mode`) never closes the finding, never sets `resolved_at`, and never pauses work-queue or compliance framework remediation SLA clocks.
+- **Honest non-applicable reporting:** For non-HTTP or non-edge findings (such as leaked secrets, IaC misconfigurations, or internal jobs), Panoptes explicitly reports **Not applicable** with reasons while still generating a root-cause remediation follow-up blueprint.
+- **Audit-first rollout and bounded expiry:** Generated rules cover Cloudflare, AWS WAFv2, ModSecurity, Nginx, and Google Cloud Armor with both Audit/Log and Enforce/Block expressions, false-positive risk, coverage gaps, and strict TTL caps (`critical <= 30d`, `high <= 60d`, hard ceiling `90d`).
+- **Atomic pairing and no WAF-only closure:** Creating a temporary mitigation atomically pairs it with an existing or newly created `remediation_followups` record. `followups.update` refuses `verified_fixed` when `verification_evidence.waf_only` is `true` or when verification evidence is missing on an unfixed finding.
+- **Live WAF telemetry and post-fix retirement:** Inspect live `waf_http` SIEM hits via `mitigations.telemetry`. When the underlying finding is triaged to `fixed` while an `audit_only` or `enforcing` WAF rule remains active, Panoptes automatically flags `waf_cleanup_required = true` on linked follow-ups so operators retire the temporary edge rule (`retired` with a `retirement_reason`) after verifying the root-cause fix. See [Behavioral ML, WAF mitigations, eBPF EDR, and SIEM](behavioral-edr-siem.md#smart-multi-vendor-waf-mitigations-and-remediation-follow-ups).
+
 ## Request and review an exception
 
 Every active finding (`open`, `triaged`, or `awaiting_promotion`) can enter a formal, time-bounded risk exception workflow directly from **Triage** -> **New status**:
@@ -90,4 +100,4 @@ If activation reports a conflict, keep the form open. The desk keeps your entrie
 
 The worker processes at most 100 expirations and 50 applications per cycle. Each rule applies once per matching record and severity change. A repeat report at the same severity does not repeat an application. Inbox delivery uses the recipient's subscription settings.
 
-For the exact request schemas and outputs, see [findings](../packages/capabilities/src/findings.ts), [finding verification](../packages/capabilities/src/finding-verification.ts), [group changes](../packages/capabilities/src/refined.ts), [repository retirement](../packages/capabilities/src/repos-retirement.ts), [tickets](../packages/capabilities/src/workflow.ts), [exceptions](../packages/capabilities/src/workflow-review.ts) and [rules](../packages/capabilities/src/workflow-routing.ts).
+For the exact request schemas and outputs, see [findings](../packages/capabilities/src/findings.ts), [finding verification](../packages/capabilities/src/finding-verification.ts), [temporary mitigations](../packages/capabilities/src/mitigations.ts), [remediation follow-ups](../packages/capabilities/src/remediation-followups.ts), [group changes](../packages/capabilities/src/refined.ts), [repository retirement](../packages/capabilities/src/repos-retirement.ts), [tickets](../packages/capabilities/src/workflow.ts), [exceptions](../packages/capabilities/src/workflow-review.ts) and [rules](../packages/capabilities/src/workflow-routing.ts).

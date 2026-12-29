@@ -206,6 +206,7 @@ jobs:
           e2e/controls.operations.spec.ts
           e2e/welcome.operations.spec.ts
           e2e/parity-screens.operations.spec.ts
+          e2e/behavioral-waf-edr-siem.operations.spec.ts
 
       - name: Upload Playwright failure traces and reports
         if: failure()

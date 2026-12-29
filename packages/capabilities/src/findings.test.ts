@@ -2,7 +2,7 @@
 // under them, the platform itself can, and every other rule of the posture source is still open.
 
 import { randomUUID } from 'node:crypto';
-import { type Sql, withRuntimeTestDb } from '@panoptes/db';
+import { type Sql, withRuntimeTestDb, withScannerTestDb } from '@panoptes/db';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { type Actor, exposedOverMcp } from './define.js';
@@ -13,6 +13,7 @@ import {
   findingsGet,
   findingsSearch,
   isScannerRule,
+  setStatus,
 } from './findings.js';
 import { invoke } from './index.js';
 import {
@@ -897,5 +898,113 @@ describe('findings.get dual-clock reconciliation across all 5 lifecycle states',
         framework_sla_clock: { start_at: tenHoursAgo, included: true },
       });
       expect(prFinding.dual_clocks.pr_scope_note).toContain('pull:acme/dual-clock#77');
+    }));
+});
+
+describe('findings.triage WAF cleanup sync and panoptes_scanner isolation', () => {
+  it('marks remediation_followups.waf_cleanup_required when findings.triage sets fixed on a finding with active mitigations', () =>
+    withRuntimeTestDb(async (db) => {
+      const { admin } = await actors(db);
+      const created = filed.parse(
+        await invoke(ctxFor(db, SYSTEM, NOW), 'findings.file', {
+          ...item('opengrep:sqli-query'),
+          source: 'scanner',
+        })
+      );
+      const expiresAt = new Date(NOW.getTime() + 14 * 86_400_000);
+      const [mit] = await db<{ id: string }[]>`
+        insert into finding_mitigations (
+          finding_id, mitigation_kind, provider, rule_name, rule_expression,
+          rule_mode, target_scope, false_positive_risk, deployed_at, expires_at,
+          created_by_kind, created_by_id, created_at, updated_at
+        )
+        values (
+          ${created.id}::uuid, 'waf_rule', 'cloudflare', 'cf_sqli_temp', '(http.request.uri.path eq "/api/orders")',
+          'enforcing', 'GET /api/orders', 'low', ${NOW}::timestamptz, ${expiresAt}::timestamptz,
+          'account', ${admin.kind === 'account' ? admin.id : null}::uuid, ${NOW}::timestamptz, ${NOW}::timestamptz
+        )
+        returning id`;
+      const [rf] = await db<{ id: string }[]>`
+        insert into remediation_followups (
+          finding_id, mitigation_id, title, root_cause_summary, fix_plan, verification_criteria,
+          remediation_kind, status, priority, due_at, waf_cleanup_required,
+          created_by_kind, created_by_id, created_at, updated_at
+        )
+        values (
+          ${created.id}::uuid, ${mit!.id}::uuid, 'Parameterize orders query',
+          'Concatenated SQL query.', 'Use bind parameters.', 'Integration test passes.',
+          'code_fix', 'open', 'p1_urgent', ${expiresAt}::timestamptz, false,
+          'account', ${admin.kind === 'account' ? admin.id : null}::uuid, ${NOW}::timestamptz, ${NOW}::timestamptz
+        )
+        returning id`;
+
+      await invoke(ctxFor(db, admin, NOW), 'findings.triage', {
+        id: created.id,
+        status: 'fixed',
+        reason: 'Parameterized query merged',
+      });
+
+      const [updatedRf] = await db<{ waf_cleanup_required: boolean }[]>`
+        select waf_cleanup_required from remediation_followups where id = ${rf!.id}::uuid`;
+      expect(updatedRf?.waf_cleanup_required).toBe(true);
+    }));
+
+  it('keeps setStatus working under panoptes_scanner with zero DB privileges on mitigation and follow-up tables', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      const adminId = await insertAccount(owner);
+      const [asset] = await owner<{ id: string }[]>`
+        insert into assets (key, kind, name)
+        values ('repo:northwind/scanner-close', 'repo', 'northwind/scanner-close')
+        returning id`;
+      const [finding] = await owner<{ id: string }[]>`
+        insert into findings (asset_id, fingerprint, source, rule_id, severity, title, status, first_seen_at, last_seen_at)
+        values (${asset!.id}, 'scanner-close-fp', 'scanner', 'opengrep:sqli-close', 'high', 'Scanner auto-close SQLi', 'open', ${NOW}, ${NOW})
+        returning id`;
+      const expiresAt = new Date(NOW.getTime() + 14 * 86_400_000);
+      const [mit] = await owner<{ id: string }[]>`
+        insert into finding_mitigations (
+          finding_id, mitigation_kind, provider, rule_name, rule_expression,
+          rule_mode, target_scope, false_positive_risk, deployed_at, expires_at,
+          created_by_kind, created_by_id, created_at, updated_at
+        )
+        values (
+          ${finding!.id}::uuid, 'waf_rule', 'cloudflare', 'cf_scanner_close', '(http.request.uri.path eq "/api/items")',
+          'audit_only', 'GET /api/items', 'low', ${NOW}::timestamptz, ${expiresAt}::timestamptz,
+          'account', ${adminId}::uuid, ${NOW}::timestamptz, ${NOW}::timestamptz
+        )
+        returning id`;
+      await owner`
+        insert into remediation_followups (
+          finding_id, mitigation_id, title, root_cause_summary, fix_plan, verification_criteria,
+          remediation_kind, status, priority, due_at, waf_cleanup_required,
+          created_by_kind, created_by_id, created_at, updated_at
+        )
+        values (
+          ${finding!.id}::uuid, ${mit!.id}::uuid, 'Fix SQLi in items handler',
+          'Concatenated SQL.', 'Use parameterized query.', 'Tests pass.',
+          'code_fix', 'open', 'p1_urgent', ${expiresAt}::timestamptz, false,
+          'account', ${adminId}::uuid, ${NOW}::timestamptz, ${NOW}::timestamptz
+        )`;
+
+      // Verify panoptes_scanner truly has zero access to finding_mitigations and remediation_followups.
+      await expect(scanner`select id from finding_mitigations limit 1`).rejects.toThrow();
+      await expect(scanner`select id from remediation_followups limit 1`).rejects.toThrow();
+
+      // Scanner auto-closure via setStatus succeeds cleanly without touching restricted tables!
+      await scanner.begin(async (tx) => {
+        await setStatus(
+          tx,
+          [finding!.id],
+          'fixed',
+          'Verified absent in scanner run',
+          { kind: 'system' },
+          NOW,
+          { verifiedAbsentAt: NOW }
+        );
+      });
+
+      const [closed] = await owner<{ status: string; verified_absent_at: Date | null }[]>`
+        select status, verified_absent_at from findings where id = ${finding!.id}::uuid`;
+      expect(closed).toEqual({ status: 'fixed', verified_absent_at: NOW });
     }));
 });

@@ -965,4 +965,112 @@ describe('0089_edr_and_high_volume_siem migration', () => {
       expect(edrCount?.n).toBe(17);
       expect(siemCount?.n).toBe(17);
     }));
+
+  it('upgrades to 0090_telemetry_default_retention with bounded default-partition pruning, 7-day floor, hit_buckets check, and least-privilege grants', () =>
+    withEdrSiemRolesDb(async ({ owner, app, scanner }) => {
+      // Verify SECURITY DEFINER + pinned search_path + UTC timezone on prune_default_telemetry_events_batch.
+      const [fnMeta] = await owner<
+        { proname: string; prosecdef: boolean; proconfig: string[] | null }[]
+      >`
+        select p.proname, p.prosecdef, p.proconfig
+        from pg_catalog.pg_proc p
+        join pg_catalog.pg_namespace n on n.oid = p.pronamespace
+        where n.nspname = 'public'
+          and p.proname = 'prune_default_telemetry_events_batch'`;
+      expect(fnMeta).toBeDefined();
+      expect(fnMeta?.prosecdef).toBe(true);
+      expect(fnMeta?.proconfig).toContain('search_path=pg_catalog');
+      expect(fnMeta?.proconfig).toContain('TimeZone=UTC');
+
+      // Verify execute privileges: panoptes_app allowed, panoptes_scanner and PUBLIC denied.
+      const [fnPrivs] = await owner`
+        select
+          has_function_privilege('panoptes_app', 'public.prune_default_telemetry_events_batch(timestamptz, integer)', 'EXECUTE') as app_exec,
+          has_function_privilege('panoptes_scanner', 'public.prune_default_telemetry_events_batch(timestamptz, integer)', 'EXECUTE') as sc_exec,
+          has_function_privilege('public', 'public.prune_default_telemetry_events_batch(timestamptz, integer)', 'EXECUTE') as pub_exec`;
+      expect(fnPrivs).toEqual({
+        app_exec: true,
+        sc_exec: false,
+        pub_exec: false,
+      });
+
+      await expect(
+        scanner`select public.prune_default_telemetry_events_batch(now() - interval '30 days', 100)`
+      ).rejects.toMatchObject({ code: '42501' });
+
+      // Strict input validation.
+      await expect(
+        app`select public.prune_default_telemetry_events_batch(null, 100)`
+      ).rejects.toMatchObject({ code: '22004' });
+      for (const badMax of [null, 0, -5]) {
+        await expect(
+          app`select public.prune_default_telemetry_events_batch(now() - interval '30 days', ${badMax})`
+        ).rejects.toMatchObject({ code: '22023' });
+      }
+
+      // hit_buckets column rejects non-object JSONB.
+      await expect(
+        app`insert into public.siem_correlation_rules (
+              rule_key, title, description, severity, definition, hit_buckets
+            ) values ('siem:bad_buckets', 'Bad', 'Bad buckets', 'low', '{}'::jsonb, '[]'::jsonb)`
+      ).rejects.toMatchObject({ code: '23514' });
+
+      // Seed 3 expired EDR + 3 expired SIEM rows + 1 recent (3-day-old) row per default partition.
+      const [nowRow] = await owner<{ db_now: Date }[]>`select now() as db_now`;
+      const dbNow = new Date(nowRow!.db_now);
+      const oldTs = new Date(dbNow.getTime() - 45 * 86_400_000);
+      const recentTs = new Date(dbNow.getTime() - 3 * 86_400_000);
+
+      for (let i = 0; i < 3; i += 1) {
+        await app`
+          insert into public.edr_events (
+            observed_at, producer, event_kind, hostname, pid, comm, raw_digest
+          ) values (
+            ${new Date(oldTs.getTime() + i * 1000)}, 'panoptes_ebpf', 'process_exec',
+            'default-old.example.com', ${100 + i}, 'sh', ${sha256Hex(`def-edr-old-${i}`)}
+          )`;
+        await app`
+          insert into public.siem_events (
+            observed_at, source_type, source_name, category, action, raw_digest
+          ) values (
+            ${new Date(oldTs.getTime() + i * 1000)}, 'waf_http', 'acme-waf', 'http', 'req',
+            ${sha256Hex(`def-siem-old-${i}`)}
+          )`;
+      }
+      await app`
+        insert into public.edr_events (
+          observed_at, producer, event_kind, hostname, pid, comm, raw_digest
+        ) values (
+          ${recentTs}, 'panoptes_ebpf', 'process_exec',
+          'default-recent.example.com', 999, 'node', ${sha256Hex('def-edr-recent')}
+        )`;
+      await app`
+        insert into public.siem_events (
+          observed_at, source_type, source_name, category, action, raw_digest
+        ) values (
+          ${recentTs}, 'waf_http', 'acme-waf', 'http', 'recent', ${sha256Hex('def-siem-recent')}
+        )`;
+
+      // Bounded sweep with p_max_rows = 2 removes exactly 2 rows total (1 EDR + 1 SIEM via fair-share).
+      const futureCutoff = new Date(dbNow.getTime() + 30 * 86_400_000);
+      const [step1] = await app<{ n: number }[]>`
+        select public.prune_default_telemetry_events_batch(${futureCutoff}, 2) as n`;
+      expect(step1?.n).toBe(2);
+
+      // Next sweep removes remaining 4 expired rows; 7-day floor protects the 3-day-old rows!
+      const [step2] = await app<{ n: number }[]>`
+        select public.prune_default_telemetry_events_batch(${futureCutoff}, 100) as n`;
+      expect(step2?.n).toBe(4);
+
+      const [step3] = await app<{ n: number }[]>`
+        select public.prune_default_telemetry_events_batch(${futureCutoff}, 100) as n`;
+      expect(step3?.n).toBe(0);
+
+      expect(await app`select hostname from public.edr_events_default`).toEqual([
+        { hostname: 'default-recent.example.com' },
+      ]);
+      expect(await app`select action from public.siem_events_default`).toEqual([
+        { action: 'recent' },
+      ]);
+    }));
 });

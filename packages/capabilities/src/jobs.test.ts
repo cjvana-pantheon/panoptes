@@ -25,6 +25,8 @@ describe('activity queue boundaries', () => {
         { ...task, payload: { value: 3 } },
         { ...task, priority: 101 },
         { kind: 'hunts.run', payload: { hunt: 'missing' } },
+        { kind: 'behavior.analyze', payload: { window: '100d' } },
+        { kind: 'behavior.analyze', payload: { extra: true } },
         {
           kind: 'detections.rerun',
           payload: {
@@ -39,7 +41,20 @@ describe('activity queue boundaries', () => {
         },
       ])
         await expectCode(enqueueJob(system, input), 'invalid_input');
+      await expectCode(
+        enqueueJob({ ...system, actor: runner }, { kind: 'behavior.analyze', payload: {} }),
+        'forbidden'
+      );
       expect(await db`select id from jobs`).toHaveLength(0);
+      const behavioral = await enqueueJob(system, {
+        kind: 'behavior.analyze',
+        dedupe_key: 'behavior.analyze',
+      });
+      expect(behavioral).toMatchObject({
+        kind: 'behavior.analyze',
+        state: 'queued',
+        deduplicated: false,
+      });
       const rerun = await enqueueJob(
         { ...system, actor: runner },
         {

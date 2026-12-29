@@ -1,4 +1,12 @@
-import type { BatchRemediationPlan } from '@panoptes/core';
+import type {
+  BatchRemediationPlan,
+  NativeWafProvider,
+  RemediationTicketTracker,
+  WafConsolidationResult,
+  WafMitigationSuggestion,
+  WafRuleSimulationResult,
+} from '@panoptes/core';
+import type { DetectionReplayReport } from '../packages/core/src/detection-replay.js';
 
 export const DEFAULT_PORT: number;
 export const DEFAULT_MCP_PORT: number;
@@ -10,6 +18,12 @@ export const DEFAULT_PUBLIC_URL: string;
 export const SUPPORTED_MCP_FORMATS: readonly ('claude' | 'codex' | 'cursor' | 'json')[];
 export const SUPPORTED_MCP_TOPOLOGIES: readonly ('local' | 'tailscale' | 'kubernetes' | 'ssh')[];
 export const SUPPORTED_FIX_PREVIEW_FORMATS: readonly ('markdown' | 'json')[];
+export const SUPPORTED_WAF_SUGGEST_FORMATS: readonly ('markdown' | 'json')[];
+export const SUPPORTED_WAF_SUGGEST_PROVIDERS: readonly ('all' | NativeWafProvider)[];
+export const SUPPORTED_WAF_SIMULATE_FORMATS: readonly ('markdown' | 'json')[];
+export const SUPPORTED_WAF_SIMULATE_PROVIDERS: readonly NativeWafProvider[];
+export const SUPPORTED_WAF_TICKET_TRACKERS: readonly RemediationTicketTracker[];
+export const SUPPORTED_REPLAY_FORMATS: readonly ('markdown' | 'json')[];
 export const SUPPORTED_VEX_STATUSES: readonly (
   'not_affected' | 'affected' | 'fixed' | 'under_investigation'
 )[];
@@ -41,6 +55,11 @@ export type McpConfigFormat = 'claude' | 'codex' | 'cursor' | 'json';
 export type McpTopology = 'local' | 'tailscale' | 'kubernetes' | 'ssh';
 export type McpTokenSource = 'token-file' | 'PANOPTES_MCP_TOKEN' | 'PANOPTES_TOKEN';
 export type FixPreviewFormat = 'markdown' | 'json';
+export type WafSuggestFormat = 'markdown' | 'json';
+export type WafSuggestProvider = 'all' | NativeWafProvider;
+export type WafSimulateFormat = 'markdown' | 'json';
+export type WafSimulateProvider = NativeWafProvider;
+export type ReplayFormat = 'markdown' | 'json';
 
 export interface FixPreviewOptions {
   sarif?: string;
@@ -55,6 +74,118 @@ export interface FixPreviewReport {
   inputFormat: 'sarif' | 'json';
   sourceFile: string;
   plan: BatchRemediationPlan;
+}
+
+export interface WafSuggestOptions {
+  sarif?: string;
+  jsonInput?: string;
+  format?: WafSuggestFormat;
+  provider?: WafSuggestProvider;
+  ticket?: boolean;
+  tracker?: RemediationTicketTracker;
+}
+
+export interface WafSuggestFindingSummary {
+  id: string | null;
+  rule_id: string;
+  title: string;
+  severity: string;
+  source: string | null;
+  path: string | null;
+}
+
+export interface WafSuggestNotApplicableReason {
+  rule_id: string;
+  title: string;
+  severity: string;
+  reason: string;
+}
+
+export interface WafSuggestItem {
+  finding: WafSuggestFindingSummary;
+  suggestion: WafMitigationSuggestion;
+  ticket_markdown?: string;
+}
+
+export interface WafSuggestReport {
+  command: 'waf-suggest';
+  version: string;
+  classification: 'temporary_mitigation';
+  is_remediation: false;
+  remediation_required: true;
+  advisoryOnly: true;
+  mitigation_disclaimer: string;
+  inputFormat: 'sarif' | 'json';
+  sourceFile: string;
+  provider: WafSuggestProvider;
+  includeTicket: boolean;
+  tracker: RemediationTicketTracker;
+  summary: {
+    total_findings: number;
+    waf_applicable_count: number;
+    not_applicable_count: number;
+    total_rules: number;
+    followup_count: number;
+  };
+  not_applicable_reasons: WafSuggestNotApplicableReason[];
+  items: WafSuggestItem[];
+}
+
+export interface WafSimulateOptions {
+  input?: string;
+  sarif?: string;
+  jsonInput?: string;
+  provider?: WafSimulateProvider;
+  format?: WafSimulateFormat;
+}
+
+export interface WafSimulateItem {
+  finding: WafSuggestFindingSummary;
+  suggestion: WafMitigationSuggestion;
+  simulation: WafRuleSimulationResult;
+}
+
+export interface WafSimulateReport {
+  command: 'waf-simulate';
+  version: string;
+  classification: 'temporary_mitigation';
+  is_remediation: false;
+  remediation_required: true;
+  advisoryOnly: true;
+  mitigation_disclaimer: string;
+  inputFormat: 'sarif' | 'json';
+  sourceFile: string;
+  provider: WafSimulateProvider;
+  summary: {
+    total_findings: number;
+    waf_applicable_count: number;
+    not_applicable_count: number;
+    consolidated_groups_count: number;
+    rules_saved_count: number;
+    estimated_wcu_before: number;
+    estimated_wcu_after: number;
+    estimated_wcu_saved: number;
+    average_attack_coverage_pct: number;
+    total_benign_false_positives: number;
+    total_benign_samples: number;
+    total_bypass_risks: number;
+  };
+  consolidation: WafConsolidationResult;
+  items: WafSimulateItem[];
+}
+
+export interface ReplayOptions {
+  scenario?: string;
+  scenarioIds?: readonly string[];
+  format?: ReplayFormat;
+}
+
+export interface ReplayCliReport {
+  command: 'replay';
+  version: string;
+  advisoryOnly: true;
+  exitCode: 0 | 1;
+  report: DetectionReplayReport;
 }
 
 export interface VexImportOptions {
@@ -327,6 +458,18 @@ export function runFixPreview(
   deps?: CliDeps
 ): Promise<FixPreviewReport>;
 export function formatFixPreviewReport(report: FixPreviewReport): Promise<string>;
+export function runWafSuggest(
+  options?: WafSuggestOptions,
+  deps?: CliDeps
+): Promise<WafSuggestReport>;
+export function formatWafSuggestReport(report: WafSuggestReport): string;
+export function runWafSimulate(
+  options?: WafSimulateOptions,
+  deps?: CliDeps
+): Promise<WafSimulateReport>;
+export function formatWafSimulateReport(report: WafSimulateReport): string;
+export function runReplay(options?: ReplayOptions, deps?: CliDeps): Promise<ReplayCliReport>;
+export function formatReplayReport(report: ReplayCliReport): Promise<string>;
 export function runVexImport(options?: VexImportOptions, deps?: CliDeps): Promise<VexImportReport>;
 export function formatVexImportReport(report: VexImportReport): string;
 export function runVexList(options?: VexListOptions, deps?: CliDeps): Promise<VexListReport>;
