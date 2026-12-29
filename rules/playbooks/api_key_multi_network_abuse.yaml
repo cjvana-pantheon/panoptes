@@ -1,0 +1,15 @@
+key: api_key_multi_network_abuse
+version: 1
+title: Multi-network API key abuse review
+trigger: alert
+steps:
+  - kind: gather
+  - kind: checklist
+    tasks:
+      - Identify the owning workload and verify whether traffic from multiple networks and countries matches expected multi-region egress.
+      - Audit all resources accessed or exported by the key during the alert window.
+      - Rotate the exposed API key immediately, narrow its scopes, and restrict caller networks where supported.
+  - kind: analysis
+  - kind: due
+    days: 1
+  - kind: notify

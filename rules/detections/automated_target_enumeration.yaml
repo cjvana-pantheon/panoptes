@@ -1,0 +1,124 @@
+key: 'automated_target_enumeration'
+title: 'Automated multi-target enumeration'
+description: 'One identity accessed or probed at least twelve distinct targets within 5 minutes.'
+severity: 'medium'
+events:
+  {
+    'actions': ['read', 'bulk_read', 'key_used', 'share_not_found', 'share_verify_failed'],
+    'where': [{ 'field': 'target_id', 'exists': true }],
+  }
+match:
+  {
+    'threshold':
+      {
+        'window': '5m',
+        'group_by': ['identity'],
+        'distinct': [{ 'field': 'target_id', 'count': 12 }],
+      },
+  }
+alert: { 'title': 'Automated multi-target enumeration ({count} records)', 'subject': ['identity'] }
+tests:
+  [
+    {
+      'name': 'Review needed',
+      'expect': 'fire',
+      'events':
+        [
+          {
+            'at': '0s',
+            'action': 'read',
+            'actor': { 'kind': 'user', 'id': 'demo-scraper' },
+            'target': { 'kind': 'record', 'id': 'record-01' },
+          },
+          {
+            'at': '10s',
+            'action': 'read',
+            'actor': { 'kind': 'user', 'id': 'demo-scraper' },
+            'target': { 'kind': 'record', 'id': 'record-02' },
+          },
+          {
+            'at': '20s',
+            'action': 'read',
+            'actor': { 'kind': 'user', 'id': 'demo-scraper' },
+            'target': { 'kind': 'record', 'id': 'record-03' },
+          },
+          {
+            'at': '30s',
+            'action': 'read',
+            'actor': { 'kind': 'user', 'id': 'demo-scraper' },
+            'target': { 'kind': 'record', 'id': 'record-04' },
+          },
+          {
+            'at': '40s',
+            'action': 'read',
+            'actor': { 'kind': 'user', 'id': 'demo-scraper' },
+            'target': { 'kind': 'record', 'id': 'record-05' },
+          },
+          {
+            'at': '50s',
+            'action': 'read',
+            'actor': { 'kind': 'user', 'id': 'demo-scraper' },
+            'target': { 'kind': 'record', 'id': 'record-06' },
+          },
+          {
+            'at': '60s',
+            'action': 'read',
+            'actor': { 'kind': 'user', 'id': 'demo-scraper' },
+            'target': { 'kind': 'record', 'id': 'record-07' },
+          },
+          {
+            'at': '70s',
+            'action': 'read',
+            'actor': { 'kind': 'user', 'id': 'demo-scraper' },
+            'target': { 'kind': 'record', 'id': 'record-08' },
+          },
+          {
+            'at': '80s',
+            'action': 'read',
+            'actor': { 'kind': 'user', 'id': 'demo-scraper' },
+            'target': { 'kind': 'record', 'id': 'record-09' },
+          },
+          {
+            'at': '90s',
+            'action': 'read',
+            'actor': { 'kind': 'user', 'id': 'demo-scraper' },
+            'target': { 'kind': 'record', 'id': 'record-10' },
+          },
+          {
+            'at': '100s',
+            'action': 'read',
+            'actor': { 'kind': 'user', 'id': 'demo-scraper' },
+            'target': { 'kind': 'record', 'id': 'record-11' },
+          },
+          {
+            'at': '110s',
+            'action': 'read',
+            'actor': { 'kind': 'user', 'id': 'demo-scraper' },
+            'target': { 'kind': 'record', 'id': 'record-12' },
+          },
+        ],
+    },
+    {
+      'name': 'Ordinary activity',
+      'expect': 'no_fire',
+      'events':
+        [
+          {
+            'at': '0s',
+            'action': 'read',
+            'actor': { 'kind': 'user', 'id': 'demo-scraper' },
+            'target': { 'kind': 'record', 'id': 'record-01' },
+            'repeat': 6,
+            'every': '15s',
+          },
+          {
+            'at': '2m',
+            'action': 'read',
+            'actor': { 'kind': 'user', 'id': 'demo-scraper' },
+            'target': { 'kind': 'record', 'id': 'record-02' },
+            'repeat': 6,
+            'every': '15s',
+          },
+        ],
+    },
+  ]

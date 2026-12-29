@@ -1,0 +1,216 @@
+{{- if .Values.edr.enabled }}
+{{- include "panoptes.validateValues" . }}
+{{- $edrSc := .Values.edr.securityContext | default dict }}
+{{- $edrSeccomp := $edrSc.seccompProfile | default dict }}
+{{- if or $edrSc.privileged $edrSc.allowPrivilegeEscalation (and (hasKey $edrSc "readOnlyRootFilesystem") (not $edrSc.readOnlyRootFilesystem)) (and (hasKey $edrSeccomp "type") (ne $edrSeccomp.type "RuntimeDefault")) }}
+{{- fail "edr.securityContext must preserve privileged=false, allowPrivilegeEscalation=false, readOnlyRootFilesystem=true, and seccompProfile.type=RuntimeDefault." }}
+{{- end }}
+{{- $useMcpService := or .Values.service.mcp.enabled .Values.api.mcpPort.enabled }}
+{{- $defaultServiceHost := ternary (printf "%s-mcp" (include "panoptes.fullname" .)) (include "panoptes.fullname" .) $useMcpService }}
+{{- $defaultServicePort := ternary .Values.service.mcp.port .Values.service.port $useMcpService }}
+{{- $endpoint := trim (default (printf "http://%s:%v" $defaultServiceHost $defaultServicePort) .Values.edr.endpoint) }}
+{{- if not (or (hasPrefix "https://" $endpoint) (and (hasPrefix "http://" $endpoint) .Values.edr.allowInsecureHttp)) }}
+{{- fail "edr.endpoint must use https:// to protect the EDR collector bearer token in transit (set edr.endpoint=https://... or explicitly set edr.allowInsecureHttp=true only when pod-to-pod traffic is protected by an mTLS service mesh or isolated cluster network)." }}
+{{- end }}
+{{- $rawInputPath := trim (default "" .Values.edr.inputPath) }}
+{{- $hostInputPath := "" }}
+{{- if and $rawInputPath (ne $rawInputPath "-") }}
+{{- $hostInputPath = trimPrefix "unix://" $rawInputPath }}
+{{- if or (not (hasPrefix "/" $hostInputPath)) (contains ".." $hostInputPath) }}
+{{- fail "edr.inputPath must be \"-\", an absolute file/FIFO path, or a unix:///absolute/socket/path without '..' segments." }}
+{{- end }}
+{{- end }}
+{{- $isNativeEbpf := eq .Values.edr.mode "ebpf" }}
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ include "panoptes.fullname" . }}-edr
+  labels:
+    {{- include "panoptes.componentLabels" (dict "root" . "component" "edr") | nindent 4 }}
+  {{- with .Values.commonAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "panoptes.componentSelectorLabels" (dict "root" . "component" "edr") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "panoptes.componentLabels" (dict "root" . "component" "edr") | nindent 8 }}
+      {{- with .Values.edr.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "panoptes.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      hostNetwork: false
+      hostIPC: false
+      hostPID: {{ .Values.edr.hostPID }}
+      terminationGracePeriodSeconds: {{ .Values.edr.terminationGracePeriodSeconds }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+        {{- if not $isNativeEbpf }}
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        {{- end }}
+      containers:
+        - name: edr-sensor
+          image: {{ include "panoptes.edrImage" . }}
+          imagePullPolicy: {{ .Values.edr.image.pullPolicy }}
+          command:
+            - node
+            - /opt/panoptes-edr/agent.ts
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            privileged: false
+            seccompProfile:
+              type: RuntimeDefault
+            {{- if $isNativeEbpf }}
+            runAsUser: 0
+            capabilities:
+              drop:
+                - ALL
+              add:
+                - BPF
+                - PERFMON
+            {{- else }}
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            capabilities:
+              drop:
+                - ALL
+            {{- end }}
+          env:
+            - name: PANOPTES_EDR_ENDPOINT
+              value: {{ $endpoint | quote }}
+            - name: PANOPTES_EDR_ALLOW_PRIVATE_ENDPOINT
+              value: {{ ternary "true" (printf "%v" .Values.edr.allowPrivateEndpoint) (not .Values.edr.endpoint) | quote }}
+            - name: PANOPTES_EDR_ALLOW_INSECURE_HTTP
+              value: {{ ternary "true" "false" .Values.edr.allowInsecureHttp | quote }}
+            {{- if or (not .Values.edr.endpoint) .Values.edr.allowedHosts }}
+            - name: PANOPTES_EDR_ALLOWED_HOSTS
+              value: {{ default $defaultServiceHost .Values.edr.allowedHosts | quote }}
+            {{- end }}
+            - name: PANOPTES_EDR_TOKEN_FILE
+              value: /run/secrets/edr/{{ .Values.edr.tokenKey }}
+            - name: PANOPTES_EDR_MODE
+              value: {{ .Values.edr.mode | quote }}
+            {{- if .Values.edr.inputPath }}
+            - name: PANOPTES_EDR_INPUT
+              value: {{ .Values.edr.inputPath | quote }}
+            {{- end }}
+            - name: PANOPTES_EDR_HOSTNAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: PANOPTES_EDR_FLUSH_INTERVAL_MS
+              value: {{ .Values.edr.flushIntervalMs | quote }}
+            - name: PANOPTES_EDR_HEARTBEAT_INTERVAL_MS
+              value: {{ .Values.edr.heartbeatIntervalMs | quote }}
+            - name: PANOPTES_EDR_QUEUE_CAPACITY
+              value: {{ .Values.edr.queueCapacity | quote }}
+            - name: PANOPTES_EDR_DEDUP_WINDOW_MS
+              value: {{ .Values.edr.dedupWindowMs | quote }}
+            - name: PANOPTES_EDR_MAX_BATCH_EVENTS
+              value: {{ .Values.edr.maxBatchEvents | quote }}
+            - name: PANOPTES_EDR_GZIP
+              value: {{ .Values.edr.gzip | quote }}
+            - name: PANOPTES_EDR_HEALTHCHECK_FILE
+              value: /tmp/panoptes-edr-ready
+            {{- with .Values.edr.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          livenessProbe:
+            exec:
+              command:
+                - node
+                - -e
+                - >-
+                  const state = require('node:fs').statSync('/tmp/panoptes-edr-ready', { throwIfNoEntry: false });
+                  process.exit(state && Date.now() - state.mtimeMs < 120000 ? 0 : 1)
+            initialDelaySeconds: {{ .Values.edr.livenessProbe.initialDelaySeconds }}
+            periodSeconds: {{ .Values.edr.livenessProbe.periodSeconds }}
+            timeoutSeconds: {{ .Values.edr.livenessProbe.timeoutSeconds }}
+            failureThreshold: {{ .Values.edr.livenessProbe.failureThreshold }}
+          readinessProbe:
+            exec:
+              command:
+                - node
+                - -e
+                - >-
+                  const state = require('node:fs').statSync('/tmp/panoptes-edr-ready', { throwIfNoEntry: false });
+                  process.exit(state && Date.now() - state.mtimeMs < 120000 ? 0 : 1)
+            initialDelaySeconds: {{ .Values.edr.readinessProbe.initialDelaySeconds }}
+            periodSeconds: {{ .Values.edr.readinessProbe.periodSeconds }}
+            timeoutSeconds: {{ .Values.edr.readinessProbe.timeoutSeconds }}
+            failureThreshold: {{ .Values.edr.readinessProbe.failureThreshold }}
+          resources:
+            {{- toYaml .Values.edr.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: edr-token
+              mountPath: /run/secrets/edr
+              readOnly: true
+            {{- if $isNativeEbpf }}
+            - name: sys-kernel-btf
+              mountPath: /sys/kernel/btf
+              readOnly: true
+            - name: sys-kernel-tracing
+              mountPath: /sys/kernel/tracing
+              readOnly: true
+            {{- end }}
+            {{- if $hostInputPath }}
+            - name: edr-input
+              mountPath: {{ $hostInputPath | quote }}
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: {{ .Values.edr.tmpSizeLimit }}
+        - name: edr-token
+          secret:
+            secretName: {{ .Values.edr.tokenExistingSecret }}
+            defaultMode: 288
+        {{- if $isNativeEbpf }}
+        - name: sys-kernel-btf
+          hostPath:
+            path: /sys/kernel/btf
+            type: Directory
+        - name: sys-kernel-tracing
+          hostPath:
+            path: /sys/kernel/tracing
+            type: Directory
+        {{- end }}
+        {{- if $hostInputPath }}
+        - name: edr-input
+          hostPath:
+            path: {{ $hostInputPath | quote }}
+        {{- end }}
+      {{- with .Values.edr.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.edr.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.edr.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

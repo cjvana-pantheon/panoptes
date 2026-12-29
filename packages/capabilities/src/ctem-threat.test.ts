@@ -335,12 +335,12 @@ describe('CTEM, MITRE ATT&CK, Defensive STRIDE & OWASP LLM/MCP (Real Postgres)',
       }
     }));
 
-  it('maps all 23 YAML detection rules onto MITRE ATT&CK v16, detects blind spots, and updates coverage when rules activate', () =>
+  it('maps all 35 YAML detection rules onto MITRE ATT&CK v16, detects blind spots, and updates coverage when rules activate', () =>
     withRuntimeTestDb(async (app, owner) => {
       const { readToken, runToken } = await setupActors(owner);
 
       const yamlCount = platformRules().length;
-      expect(yamlCount).toBe(23);
+      expect(yamlCount).toBe(35);
 
       // Before any refresh, mitre.coverage_get returns live read-only evaluation.
       const initial = mitreCoverageGet.output.parse(

@@ -1,0 +1,15 @@
+key: impossible_travel_session_jump
+version: 1
+title: Rapid multi-country session jump review
+trigger: alert
+steps:
+  - kind: gather
+  - kind: checklist
+    tasks:
+      - Compare ASN, User-Agent, and MFA assertions across the observed countries to rule out a corporate VPN or mobile roaming hop.
+      - Verify out-of-band with the account owner whether the sign-ins and follow-on actions were authorized.
+      - Revoke active sessions, invalidate refresh tokens, and require fresh phishing-resistant MFA if unauthorized.
+  - kind: analysis
+  - kind: due
+    days: 1
+  - kind: notify

@@ -1,0 +1,15 @@
+key: edr_container_escape_with_siem_exfil
+version: 1
+title: Container escape and SIEM exfiltration review
+trigger: alert
+steps:
+  - kind: gather
+  - kind: checklist
+    tasks:
+      - Inspect correlated kernel EDR process lineage, namespace escape signals, and Kubernetes RBAC or workload mutations on the affected node.
+      - Audit subsequent bulk reads, exports, or storage transfers in SIEM logs to scope potentially exposed data and credentials.
+      - Isolate the affected workload via approved operational controls, revoke compromised service account tokens, and harden pod security admission policies.
+  - kind: analysis
+  - kind: due
+    days: 1
+  - kind: notify

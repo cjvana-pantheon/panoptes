@@ -44,11 +44,15 @@ describe('database contract', () => {
         expect(plans).toContainEqual([]);
         expect(await migrate(owner)).toEqual([]);
         const rows = await owner<{ table_name: string; column_name: string; nullable: boolean }[]>`
-          select table_name,column_name,is_nullable='YES' as nullable
-          from information_schema.columns join information_schema.tables
+          select c.table_name,c.column_name,c.is_nullable='YES' as nullable
+          from information_schema.columns c
+          join information_schema.tables t
             using(table_catalog,table_schema,table_name)
-          where table_schema='public' and table_type='BASE TABLE'
-            and table_name<>'schema_migrations' order by table_name,column_name`;
+          join pg_catalog.pg_class cls
+            on cls.relname=c.table_name and cls.relnamespace='public'::regnamespace
+          where table_schema='public' and t.table_type='BASE TABLE'
+            and not cls.relispartition
+            and c.table_name<>'schema_migrations' order by c.table_name,c.column_name`;
         expect([...new Set(rows.map((r) => r.table_name))].sort()).toEqual(
           Object.keys(TABLE_RECORDS).sort()
         );
@@ -3836,8 +3840,24 @@ describe('database contract', () => {
         ].map((match) => match[1]!);
       const saved = listed('tables');
       const present = await owner<{ name: string }[]>`
-        select tablename as name from pg_tables where schemaname = 'public'`;
-      expect([...saved, ...listed('omitted')].sort()).toEqual(present.map((t) => t.name).sort());
+        select cls.relname as name
+        from pg_catalog.pg_class cls
+        where cls.relnamespace = 'public'::regnamespace
+          and cls.relkind in ('r', 'p')
+          and not cls.relispartition`;
+      const omittedList = listed('omitted');
+      expect([...saved, ...omittedList].sort()).toEqual(present.map((t) => t.name).sort());
+      const partitionParents = await owner<{ child: string; parent: string }[]>`
+        select child.relname as child, parent.relname as parent
+        from pg_catalog.pg_inherits inh
+        join pg_catalog.pg_class child on child.oid = inh.inhrelid
+        join pg_catalog.pg_class parent on parent.oid = inh.inhparent
+        where child.relnamespace = 'public'::regnamespace
+          and child.relkind in ('r', 'p')
+          and child.relispartition`;
+      for (const { child, parent } of partitionParents) {
+        expect(omittedList, `partition ${child} parent ${parent}`).toContain(parent);
+      }
       const references = await owner<{ child: string; parent: string }[]>`
         select conrelid::regclass::text as child, confrelid::regclass::text as parent
         from pg_constraint where contype = 'f' and conrelid <> confrelid`;
@@ -3953,6 +3973,691 @@ describe('database contract', () => {
           ).map(([name, held]) => ({ role: 'panoptes_app', name, held }))
         );
       });
+    }));
+
+  it('upgrades to 0087_behavioral_intelligence atomically with constraints, indexes, and least-privilege grants', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        const step = '0087_behavioral_intelligence.sql';
+        for (const name of await readdir(MIGRATIONS_DIR)) {
+          if (name.endsWith('.sql') && name < '0087_')
+            await writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+        }
+        await migrate(owner, dir);
+        expect(
+          await owner`
+            select
+              to_regclass('public.behavioral_profiles') as profiles,
+              to_regclass('public.behavioral_campaigns') as campaigns,
+              to_regclass('public.behavioral_insights') as insights`
+        ).toEqual([{ profiles: null, campaigns: null, insights: null }]);
+
+        // Atomic rollback test: a broken migration after 0087 rolls back 0087 completely.
+        await writeFile(join(dir, step), await readFile(join(MIGRATIONS_DIR, step)));
+        const bad = join(dir, '0088_rollback_test.sql');
+        await writeFile(bad, 'select 1/0;');
+        await expect(migrate(owner, dir)).rejects.toThrow('Failed to apply 0088_rollback_test.sql');
+        expect(
+          await owner`
+            select
+              to_regclass('public.behavioral_profiles') as profiles,
+              to_regclass('public.behavioral_campaigns') as campaigns,
+              to_regclass('public.behavioral_insights') as insights`
+        ).toEqual([{ profiles: null, campaigns: null, insights: null }]);
+        await rm(bad);
+
+        expect(await migrate(owner, dir)).toEqual([step]);
+        expect(await migrate(owner, dir)).toEqual([]);
+
+        const [account] = await owner<{ id: string }[]>`
+          insert into accounts (role, email, display_name)
+          values ('admin', 'behavior-admin@example.test', 'Behavior Admin')
+          returning id`;
+        const [caseRow] = await owner<{ id: string }[]>`
+          insert into cases (title, severity, written_by_kind)
+          values ('Behavior escalation', 'high', 'system')
+          returning id`;
+
+        const t1 = new Date('2026-12-20T09:00:00.000Z');
+        const t2 = new Date('2026-12-20T10:00:00.000Z');
+        const tBefore = new Date('2026-12-20T08:00:00.000Z');
+
+        // Valid inserts across all three behavioral tables (verifying v2 defaults too).
+        const [profile] = await owner<
+          {
+            id: string;
+            epistemic_uncertainty: number;
+            mahalanobis_distance: number;
+            counterfactuals: unknown[];
+          }[]
+        >`
+          insert into behavioral_profiles (
+            source, subject_kind, subject_id, window_name, anomaly_score,
+            ml_pattern_class, ml_confidence, autoencoder_error, feature_vector,
+            model_version, event_count
+          )
+          values (
+            'northwind-api', 'user', 'user:alice@example.com', '24h', 82,
+            'impossible_travel_hijack', 0.91, 1.45, '{"event_count_log1p":3.2}'::jsonb,
+            'panoptes-behavioral-v2.0.0', 24
+          )
+          returning id, epistemic_uncertainty, mahalanobis_distance, counterfactuals`;
+        expect(profile?.id).toBeTruthy();
+        expect(profile?.epistemic_uncertainty).toBe(0);
+        expect(profile?.mahalanobis_distance).toBe(0);
+        expect(profile?.counterfactuals).toEqual([]);
+
+        // All 4 new v2 classes and explicit uncertainty/OOD/counterfactual fields succeed.
+        for (const [idx, cls] of (
+          [
+            'waf_evasion_origin_probe',
+            'container_runtime_escape',
+            'cloud_iam_control_plane_takeover',
+            'ai_agent_mcp_abuse',
+          ] as const
+        ).entries()) {
+          const [v2Profile] = await owner<
+            {
+              id: string;
+              epistemic_uncertainty: number;
+              mahalanobis_distance: number;
+              counterfactuals: unknown[];
+            }[]
+          >`
+            insert into behavioral_profiles (
+              source, subject_kind, subject_id, window_name, anomaly_score,
+              ml_pattern_class, ml_confidence, autoencoder_error,
+              epistemic_uncertainty, mahalanobis_distance, feature_vector,
+              counterfactuals, model_version, event_count
+            )
+            values (
+              'northwind-api', 'user', ${`user:v2-${idx}@example.com`}, '24h', 88,
+              ${cls}, 0.93, 1.9, 0.14, 4.25, '{"fft_beaconing_power":0.8}'::jsonb,
+              '[{"feature":"novel_asn_ratio","score_delta":-18}]'::jsonb,
+              'panoptes-behavioral-v2.0.0', 30
+            )
+            returning id, epistemic_uncertainty, mahalanobis_distance, counterfactuals`;
+          expect(v2Profile?.id).toBeTruthy();
+          expect(v2Profile?.epistemic_uncertainty).toBe(0.14);
+          expect(v2Profile?.mahalanobis_distance).toBe(4.25);
+          expect(v2Profile?.counterfactuals).toHaveLength(1);
+
+          const [v2Camp] = await owner<{ id: string }[]>`
+            insert into behavioral_campaigns (
+              campaign_key, source, pattern_class, severity, title, summary,
+              confidence, first_seen_at, last_seen_at
+            )
+            values (
+              ${`camp:v2:${cls}`}, 'northwind-api', ${cls}, 'high',
+              ${`Campaign ${cls}`}, 'Synthetic v2 campaign verification.',
+              0.86, ${t1}, ${t2}
+            )
+            returning id`;
+          expect(v2Camp?.id).toBeTruthy();
+
+          const [v2Insight] = await owner<
+            {
+              id: string;
+              epistemic_uncertainty: number;
+              mahalanobis_distance: number;
+              counterfactuals: unknown[];
+            }[]
+          >`
+            insert into behavioral_insights (
+              fingerprint, source, subject_kind, subject_id, pattern_class,
+              severity, anomaly_score, ml_confidence, autoencoder_error,
+              epistemic_uncertainty, mahalanobis_distance, counterfactuals,
+              title, summary, model_version, first_seen_at, last_seen_at
+            )
+            values (
+              ${`beh:fp:v2:${cls}`}, 'northwind-api', 'user', ${`user:v2-${idx}@example.com`},
+              ${cls}, 'high', 88, 0.93, 1.9, 0.14, 4.25,
+              '[{"feature":"novel_asn_ratio","score_delta":-18}]'::jsonb,
+              ${`Insight ${cls}`}, 'Synthetic v2 insight verification.',
+              'panoptes-behavioral-v2.0.0', ${t1}, ${t2}
+            )
+            returning id, epistemic_uncertainty, mahalanobis_distance, counterfactuals`;
+          expect(v2Insight?.id).toBeTruthy();
+          expect(v2Insight?.epistemic_uncertainty).toBe(0.14);
+          expect(v2Insight?.mahalanobis_distance).toBe(4.25);
+          expect(v2Insight?.counterfactuals).toHaveLength(1);
+        }
+
+        // Unique (source, subject_kind, subject_id, window_name) rejects duplicates.
+        await expect(
+          owner`
+            insert into behavioral_profiles (
+              source, subject_kind, subject_id, window_name, anomaly_score,
+              ml_pattern_class, ml_confidence, autoencoder_error, feature_vector,
+              model_version, event_count
+            )
+            values (
+              'northwind-api', 'user', 'user:alice@example.com', '24h', 40,
+              'benign_routine', 0.8, 0.2, '{}'::jsonb, 'behavioral-v1.0.0', 10
+            )`
+        ).rejects.toMatchObject({ code: '23505' });
+
+        const [campaign] = await owner<{ id: string }[]>`
+          insert into behavioral_campaigns (
+            campaign_key, source, pattern_class, severity, title, summary,
+            confidence, shared_indicators, actor_keys, insight_count,
+            first_seen_at, last_seen_at
+          )
+          values (
+            'camp:credential-spray:198.51.100.0/24', 'northwind-api',
+            'credential_stuffing_spray', 'high', 'Coordinated credential spray',
+            'Shared /24 network probed multiple user accounts.',
+            0.88, '{"network":"198.51.100.0/24"}'::jsonb,
+            array['user:alice@example.com', 'user:bob@example.com'], 2,
+            ${t1}, ${t2}
+          )
+          returning id`;
+        expect(campaign?.id).toBeTruthy();
+
+        // Unique campaign_key rejects duplicates.
+        await expect(
+          owner`
+            insert into behavioral_campaigns (
+              campaign_key, source, pattern_class, severity, title, summary,
+              confidence, first_seen_at, last_seen_at
+            )
+            values (
+              'camp:credential-spray:198.51.100.0/24', 'northwind-api',
+              'credential_stuffing_spray', 'medium', 'Dup', 'Duplicate campaign.',
+              0.5, ${t1}, ${t2}
+            )`
+        ).rejects.toMatchObject({ code: '23505' });
+
+        const [insight] = await owner<
+          {
+            id: string;
+            epistemic_uncertainty: number;
+            mahalanobis_distance: number;
+            counterfactuals: unknown[];
+          }[]
+        >`
+          insert into behavioral_insights (
+            fingerprint, source, subject_kind, subject_id, pattern_class,
+            severity, status, anomaly_score, ml_confidence, autoencoder_error,
+            markov_surprise, beaconing_score, kill_chain_stages, mitre_techniques,
+            title, summary, feature_attributions, evidence, event_ids,
+            model_version, case_id, campaign_id, first_seen_at, last_seen_at,
+            reviewed_by_account_id, reviewed_at, review_note
+          )
+          values (
+            'beh:fp:001', 'northwind-api', 'api_key', 'key:ci-deploy-1',
+            'lateral_token_abuse', 'critical', 'promoted_to_case', 94, 0.95, 2.1,
+            0.78, 0.12, array['initial_access', 'privilege_escalation'],
+            array['T1078', 'T1098'], 'API key used across novel ASNs',
+            'Deploy key accessed sensitive routes from three unfamiliar networks.',
+            '[{"feature":"novel_asn_ratio","contribution":0.42}]'::jsonb,
+            '{"asn_count":3}'::jsonb, array[101, 102]::bigint[],
+            'panoptes-behavioral-v2.0.0', ${caseRow!.id}, ${campaign!.id}, ${t1}, ${t2},
+            ${account!.id}, ${t2}, 'Promoted to active case for verification.'
+          )
+          returning id, epistemic_uncertainty, mahalanobis_distance, counterfactuals`;
+        expect(insight?.id).toBeTruthy();
+        expect(insight?.epistemic_uncertainty).toBe(0);
+        expect(insight?.mahalanobis_distance).toBe(0);
+        expect(insight?.counterfactuals).toEqual([]);
+
+        // Unique fingerprint rejects duplicates.
+        await expect(
+          owner`
+            insert into behavioral_insights (
+              fingerprint, source, subject_kind, subject_id, pattern_class,
+              severity, anomaly_score, ml_confidence, autoencoder_error,
+              title, summary, model_version, first_seen_at, last_seen_at
+            )
+            values (
+              'beh:fp:001', 'northwind-api', 'user', 'user:bob', 'benign_routine',
+              'low', 10, 0.9, 0.1, 'Dup', 'Duplicate.', 'behavioral-v1.0.0', ${t1}, ${t2}
+            )`
+        ).rejects.toMatchObject({ code: '23505' });
+
+        // CHECK constraints reject control characters, out-of-range scores/floats, invalid enums,
+        // malformed JSONB shapes, non-finite autoencoder_error, and inverted timestamps.
+        for (const badWrite of [
+          owner`insert into behavioral_profiles (source, subject_kind, subject_id, window_name, anomaly_score, ml_pattern_class, ml_confidence, autoencoder_error, feature_vector, model_version, event_count)
+            values ('bad\nsource', 'user', 'u1', '24h', 10, 'benign_routine', 0.5, 0.1, '{}'::jsonb, 'v1', 1)`,
+          owner`insert into behavioral_profiles (source, subject_kind, subject_id, window_name, anomaly_score, ml_pattern_class, ml_confidence, autoencoder_error, feature_vector, model_version, event_count)
+            values ('s1', 'invalid_kind', 'u1', '24h', 10, 'benign_routine', 0.5, 0.1, '{}'::jsonb, 'v1', 1)`,
+          owner`insert into behavioral_profiles (source, subject_kind, subject_id, window_name, anomaly_score, ml_pattern_class, ml_confidence, autoencoder_error, feature_vector, model_version, event_count)
+            values ('s1', 'user', 'u1', '14d', 10, 'benign_routine', 0.5, 0.1, '{}'::jsonb, 'v1', 1)`,
+          owner`insert into behavioral_profiles (source, subject_kind, subject_id, window_name, anomaly_score, ml_pattern_class, ml_confidence, autoencoder_error, feature_vector, model_version, event_count)
+            values ('s1', 'user', 'u1', '24h', 101, 'benign_routine', 0.5, 0.1, '{}'::jsonb, 'v1', 1)`,
+          owner`insert into behavioral_profiles (source, subject_kind, subject_id, window_name, anomaly_score, ml_pattern_class, ml_confidence, autoencoder_error, feature_vector, model_version, event_count)
+            values ('s1', 'user', 'u1', '24h', 10, 'unknown_class', 0.5, 0.1, '{}'::jsonb, 'v1', 1)`,
+          owner`insert into behavioral_profiles (source, subject_kind, subject_id, window_name, anomaly_score, ml_pattern_class, ml_confidence, autoencoder_error, feature_vector, model_version, event_count)
+            values ('s1', 'user', 'u1', '24h', 10, 'benign_routine', 1.2, 0.1, '{}'::jsonb, 'v1', 1)`,
+          owner`insert into behavioral_profiles (source, subject_kind, subject_id, window_name, anomaly_score, ml_pattern_class, ml_confidence, autoencoder_error, feature_vector, model_version, event_count)
+            values ('s1', 'user', 'u1', '24h', 10, 'benign_routine', 0.5, -0.01, '{}'::jsonb, 'v1', 1)`,
+          owner`insert into behavioral_profiles (source, subject_kind, subject_id, window_name, anomaly_score, ml_pattern_class, ml_confidence, autoencoder_error, feature_vector, model_version, event_count)
+            values ('s1', 'user', 'u1', '24h', 10, 'benign_routine', 0.5, 'NaN'::double precision, '{}'::jsonb, 'v1', 1)`,
+          owner`insert into behavioral_profiles (source, subject_kind, subject_id, window_name, anomaly_score, ml_pattern_class, ml_confidence, autoencoder_error, feature_vector, model_version, event_count)
+            values ('s1', 'user', 'u1', '24h', 10, 'benign_routine', 0.5, 'Infinity'::double precision, '{}'::jsonb, 'v1', 1)`,
+          owner`insert into behavioral_profiles (source, subject_kind, subject_id, window_name, anomaly_score, ml_pattern_class, ml_confidence, autoencoder_error, feature_vector, model_version, event_count)
+            values ('s1', 'user', 'u1', '24h', 10, 'benign_routine', 0.5, 0.1, '[]'::jsonb, 'v1', 1)`,
+          owner`insert into behavioral_profiles (source, subject_kind, subject_id, window_name, anomaly_score, ml_pattern_class, ml_confidence, autoencoder_error, feature_vector, top_attributions, model_version, event_count)
+            values ('s1', 'user', 'u1', '24h', 10, 'benign_routine', 0.5, 0.1, '{}'::jsonb, '{}'::jsonb, 'v1', 1)`,
+          owner`insert into behavioral_profiles (source, subject_kind, subject_id, window_name, anomaly_score, ml_pattern_class, ml_confidence, autoencoder_error, feature_vector, model_version, event_count)
+            values ('s1', 'user', 'u1', '24h', 10, 'benign_routine', 0.5, 0.1, '{}'::jsonb, 'v1', -1)`,
+          owner`insert into behavioral_profiles (source, subject_kind, subject_id, window_name, anomaly_score, ml_pattern_class, ml_confidence, autoencoder_error, epistemic_uncertainty, feature_vector, model_version, event_count)
+            values ('s1', 'user', 'u1', '24h', 10, 'benign_routine', 0.5, 0.1, -0.01, '{}'::jsonb, 'v2', 1)`,
+          owner`insert into behavioral_profiles (source, subject_kind, subject_id, window_name, anomaly_score, ml_pattern_class, ml_confidence, autoencoder_error, epistemic_uncertainty, feature_vector, model_version, event_count)
+            values ('s1', 'user', 'u1', '24h', 10, 'benign_routine', 0.5, 0.1, 1.01, '{}'::jsonb, 'v2', 1)`,
+          owner`insert into behavioral_profiles (source, subject_kind, subject_id, window_name, anomaly_score, ml_pattern_class, ml_confidence, autoencoder_error, epistemic_uncertainty, feature_vector, model_version, event_count)
+            values ('s1', 'user', 'u1', '24h', 10, 'benign_routine', 0.5, 0.1, 'NaN'::double precision, '{}'::jsonb, 'v2', 1)`,
+          owner`insert into behavioral_profiles (source, subject_kind, subject_id, window_name, anomaly_score, ml_pattern_class, ml_confidence, autoencoder_error, mahalanobis_distance, feature_vector, model_version, event_count)
+            values ('s1', 'user', 'u1', '24h', 10, 'benign_routine', 0.5, 0.1, -0.1, '{}'::jsonb, 'v2', 1)`,
+          owner`insert into behavioral_profiles (source, subject_kind, subject_id, window_name, anomaly_score, ml_pattern_class, ml_confidence, autoencoder_error, mahalanobis_distance, feature_vector, model_version, event_count)
+            values ('s1', 'user', 'u1', '24h', 10, 'benign_routine', 0.5, 0.1, 'NaN'::double precision, '{}'::jsonb, 'v2', 1)`,
+          owner`insert into behavioral_profiles (source, subject_kind, subject_id, window_name, anomaly_score, ml_pattern_class, ml_confidence, autoencoder_error, mahalanobis_distance, feature_vector, model_version, event_count)
+            values ('s1', 'user', 'u1', '24h', 10, 'benign_routine', 0.5, 0.1, 'Infinity'::double precision, '{}'::jsonb, 'v2', 1)`,
+          owner`insert into behavioral_profiles (source, subject_kind, subject_id, window_name, anomaly_score, ml_pattern_class, ml_confidence, autoencoder_error, feature_vector, counterfactuals, model_version, event_count)
+            values ('s1', 'user', 'u1', '24h', 10, 'benign_routine', 0.5, 0.1, '{}'::jsonb, '{}'::jsonb, 'v2', 1)`,
+          owner`insert into behavioral_campaigns (campaign_key, source, pattern_class, severity, status, title, summary, confidence, first_seen_at, last_seen_at)
+            values ('c1', 's1', 'credential_stuffing_spray', 'high', 'archived', 'T', 'S', 0.5, ${t1}, ${t2})`,
+          owner`insert into behavioral_campaigns (campaign_key, source, pattern_class, severity, title, summary, confidence, first_seen_at, last_seen_at)
+            values ('c2', 's1', 'credential_stuffing_spray', 'high', 'T', 'S', 0.5, ${t2}, ${tBefore})`,
+          owner`insert into behavioral_campaigns (campaign_key, source, pattern_class, severity, title, summary, confidence, shared_indicators, first_seen_at, last_seen_at)
+            values ('c3', 's1', 'credential_stuffing_spray', 'high', 'T', 'S', 0.5, '[]'::jsonb, ${t1}, ${t2})`,
+          owner`insert into behavioral_insights (fingerprint, source, subject_kind, subject_id, pattern_class, severity, status, anomaly_score, ml_confidence, autoencoder_error, title, summary, model_version, first_seen_at, last_seen_at)
+            values ('f1', 's1', 'user', 'u1', 'webhook_replay_flood', 'medium', 'closed', 50, 0.7, 0.2, 'T', 'S', 'v1', ${t1}, ${t2})`,
+          owner`insert into behavioral_insights (fingerprint, source, subject_kind, subject_id, pattern_class, severity, anomaly_score, ml_confidence, autoencoder_error, markov_surprise, title, summary, model_version, first_seen_at, last_seen_at)
+            values ('f2', 's1', 'user', 'u1', 'webhook_replay_flood', 'medium', 50, 0.7, 0.2, 1.5, 'T', 'S', 'v1', ${t1}, ${t2})`,
+          owner`insert into behavioral_insights (fingerprint, source, subject_kind, subject_id, pattern_class, severity, anomaly_score, ml_confidence, autoencoder_error, beaconing_score, title, summary, model_version, first_seen_at, last_seen_at)
+            values ('f3', 's1', 'user', 'u1', 'webhook_replay_flood', 'medium', 50, 0.7, 0.2, -0.1, 'T', 'S', 'v1', ${t1}, ${t2})`,
+          owner`insert into behavioral_insights (fingerprint, source, subject_kind, subject_id, pattern_class, severity, anomaly_score, ml_confidence, autoencoder_error, title, summary, model_version, first_seen_at, last_seen_at, review_note)
+            values ('f4', 's1', 'user', 'u1', 'webhook_replay_flood', 'medium', 50, 0.7, 0.2, 'T', 'S', 'v1', ${t1}, ${t2}, '   ')`,
+          owner`insert into behavioral_insights (fingerprint, source, subject_kind, subject_id, pattern_class, severity, anomaly_score, ml_confidence, autoencoder_error, title, summary, model_version, first_seen_at, last_seen_at)
+            values ('f5', 's1', 'user', 'u1', 'webhook_replay_flood', 'medium', 50, 0.7, 0.2, 'T', 'S', 'v1', ${t2}, ${tBefore})`,
+          owner`insert into behavioral_insights (fingerprint, source, subject_kind, subject_id, pattern_class, severity, anomaly_score, ml_confidence, autoencoder_error, epistemic_uncertainty, title, summary, model_version, first_seen_at, last_seen_at)
+            values ('f6', 's1', 'user', 'u1', 'ai_agent_mcp_abuse', 'high', 80, 0.85, 0.9, -0.05, 'T', 'S', 'v2', ${t1}, ${t2})`,
+          owner`insert into behavioral_insights (fingerprint, source, subject_kind, subject_id, pattern_class, severity, anomaly_score, ml_confidence, autoencoder_error, epistemic_uncertainty, title, summary, model_version, first_seen_at, last_seen_at)
+            values ('f7', 's1', 'user', 'u1', 'ai_agent_mcp_abuse', 'high', 80, 0.85, 0.9, 1.05, 'T', 'S', 'v2', ${t1}, ${t2})`,
+          owner`insert into behavioral_insights (fingerprint, source, subject_kind, subject_id, pattern_class, severity, anomaly_score, ml_confidence, autoencoder_error, epistemic_uncertainty, title, summary, model_version, first_seen_at, last_seen_at)
+            values ('f8', 's1', 'user', 'u1', 'ai_agent_mcp_abuse', 'high', 80, 0.85, 0.9, 'NaN'::double precision, 'T', 'S', 'v2', ${t1}, ${t2})`,
+          owner`insert into behavioral_insights (fingerprint, source, subject_kind, subject_id, pattern_class, severity, anomaly_score, ml_confidence, autoencoder_error, mahalanobis_distance, title, summary, model_version, first_seen_at, last_seen_at)
+            values ('f9', 's1', 'user', 'u1', 'container_runtime_escape', 'high', 80, 0.85, 0.9, -0.1, 'T', 'S', 'v2', ${t1}, ${t2})`,
+          owner`insert into behavioral_insights (fingerprint, source, subject_kind, subject_id, pattern_class, severity, anomaly_score, ml_confidence, autoencoder_error, mahalanobis_distance, title, summary, model_version, first_seen_at, last_seen_at)
+            values ('f10', 's1', 'user', 'u1', 'container_runtime_escape', 'high', 80, 0.85, 0.9, 'NaN'::double precision, 'T', 'S', 'v2', ${t1}, ${t2})`,
+          owner`insert into behavioral_insights (fingerprint, source, subject_kind, subject_id, pattern_class, severity, anomaly_score, ml_confidence, autoencoder_error, mahalanobis_distance, title, summary, model_version, first_seen_at, last_seen_at)
+            values ('f11', 's1', 'user', 'u1', 'container_runtime_escape', 'high', 80, 0.85, 0.9, 'Infinity'::double precision, 'T', 'S', 'v2', ${t1}, ${t2})`,
+          owner`insert into behavioral_insights (fingerprint, source, subject_kind, subject_id, pattern_class, severity, anomaly_score, ml_confidence, autoencoder_error, counterfactuals, title, summary, model_version, first_seen_at, last_seen_at)
+            values ('f12', 's1', 'user', 'u1', 'waf_evasion_origin_probe', 'high', 80, 0.85, 0.9, '{}'::jsonb, 'T', 'S', 'v2', ${t1}, ${t2})`,
+        ]) {
+          await expect(badWrite).rejects.toMatchObject({ code: '23514' });
+        }
+
+        // Verify expected indexes exist on all three tables.
+        const indexes = await owner<{ indexname: string }[]>`
+          select indexname from pg_indexes
+          where schemaname = 'public'
+            and tablename in ('behavioral_profiles', 'behavioral_campaigns', 'behavioral_insights')
+            and indexname like 'behavioral_%_idx'
+          order by indexname`;
+        expect(indexes.map((r) => r.indexname)).toEqual([
+          'behavioral_campaigns_status_sev_idx',
+          'behavioral_insights_campaign_idx',
+          'behavioral_insights_case_idx',
+          'behavioral_insights_status_score_idx',
+          'behavioral_insights_subject_idx',
+          'behavioral_profiles_class_score_idx',
+          'behavioral_profiles_score_idx',
+        ]);
+
+        // Least-privilege grants: panoptes_app has SELECT, INSERT, UPDATE (NO DELETE/TRUNCATE);
+        // panoptes_scanner has zero privileges across all three behavioral tables.
+        for (const table of [
+          'public.behavioral_profiles',
+          'public.behavioral_campaigns',
+          'public.behavioral_insights',
+        ]) {
+          expect(
+            await owner`
+              select
+                has_table_privilege('panoptes_app', ${table}, 'SELECT') as app_sel,
+                has_table_privilege('panoptes_app', ${table}, 'INSERT') as app_ins,
+                has_table_privilege('panoptes_app', ${table}, 'UPDATE') as app_upd,
+                has_table_privilege('panoptes_app', ${table}, 'DELETE') as app_del,
+                has_table_privilege('panoptes_app', ${table}, 'TRUNCATE') as app_trunc,
+                has_table_privilege('panoptes_scanner', ${table}, 'SELECT') as sc_sel,
+                has_table_privilege('panoptes_scanner', ${table}, 'INSERT') as sc_ins,
+                has_table_privilege('panoptes_scanner', ${table}, 'UPDATE') as sc_upd,
+                has_table_privilege('panoptes_scanner', ${table}, 'DELETE') as sc_del,
+                has_table_privilege('panoptes_scanner', ${table}, 'TRUNCATE') as sc_trunc`,
+            table
+          ).toEqual([
+            {
+              app_sel: true,
+              app_ins: true,
+              app_upd: true,
+              app_del: false,
+              app_trunc: false,
+              sc_sel: false,
+              sc_ins: false,
+              sc_upd: false,
+              sc_del: false,
+              sc_trunc: false,
+            },
+          ]);
+        }
+      });
+    }));
+
+  it('upgrades to 0088_waf_mitigations_and_remediation_followups atomically with TTL/retirement/verification checks and least-privilege grants', () =>
+    withEmptyTestDb(async (owner) => {
+      await temporaryDirectory(async (dir) => {
+        const step = '0088_waf_mitigations_and_remediation_followups.sql';
+        for (const name of await readdir(MIGRATIONS_DIR)) {
+          if (name.endsWith('.sql') && name < '0088_')
+            await writeFile(join(dir, name), await readFile(join(MIGRATIONS_DIR, name)));
+        }
+        await migrate(owner, dir);
+        expect(
+          await owner`
+            select
+              to_regclass('public.finding_mitigations') as mitigations,
+              to_regclass('public.remediation_followups') as followups`
+        ).toEqual([{ mitigations: null, followups: null }]);
+
+        // Atomic rollback test: a broken migration after 0088 rolls back 0088 completely.
+        await writeFile(join(dir, step), await readFile(join(MIGRATIONS_DIR, step)));
+        const bad = join(dir, '0089_rollback_test.sql');
+        await writeFile(bad, 'select 1/0;');
+        await expect(migrate(owner, dir)).rejects.toThrow('Failed to apply 0089_rollback_test.sql');
+        expect(
+          await owner`
+            select
+              to_regclass('public.finding_mitigations') as mitigations,
+              to_regclass('public.remediation_followups') as followups`
+        ).toEqual([{ mitigations: null, followups: null }]);
+        await rm(bad);
+
+        expect(await migrate(owner, dir)).toEqual([step]);
+        expect(await migrate(owner, dir)).toEqual([]);
+
+        const [admin] = await owner<{ id: string }[]>`
+          insert into accounts (role, email, display_name)
+          values ('admin', 'waf-admin@example.test', 'WAF Admin')
+          returning id`;
+        const [asset] = await owner<{ id: string }[]>`
+          insert into assets (kind, key, name)
+          values ('repo', 'repo:demo/api-service', 'demo/api-service')
+          returning id`;
+        const [finding] = await owner<{ id: string }[]>`
+          insert into findings (asset_id, fingerprint, source, rule_id, severity, title)
+          values (${asset!.id}, 'fp-sqli-0088', 'scanner', 'opengrep:sql-injection', 'critical', 'SQL injection on /api/v1/orders')
+          returning id`;
+        const [caseRow] = await owner<{ id: string }[]>`
+          insert into cases (title, severity, written_by_kind)
+          values ('Order endpoint exposure', 'critical', 'system')
+          returning id`;
+
+        const createdAt = new Date('2026-03-01T00:00:00.000Z');
+        const validExpiry7d = new Date(createdAt.getTime() + 7 * 86_400_000);
+        const validExpiry90d = new Date(createdAt.getTime() + 90 * 86_400_000);
+        const invalidExpiryOver90d = new Date(createdAt.getTime() + 90 * 86_400_000 + 1_000);
+
+        // Valid temporary WAF mitigation (up to exact 90d = 2160h ceiling, including across DST).
+        const [mitigation] = await owner<{ id: string }[]>`
+          insert into finding_mitigations (
+            finding_id, case_id, mitigation_kind, provider, rule_name, rule_expression,
+            rule_mode, target_scope, false_positive_risk, coverage_gaps, rollout_notes,
+            deployed_reference, deployed_at, expires_at, created_by_kind, created_by_id,
+            created_at, updated_at
+          )
+          values (
+            ${finding!.id}, ${caseRow!.id}, 'waf_rule', 'cloudflare',
+            'Block SQLi payload on /api/v1/orders',
+            '(http.request.uri.path eq "/api/v1/orders" and http.request.uri.query contains "UNION SELECT")',
+            'audit_only', '/api/v1/orders', 'low',
+            '["Does not block encoded JSON body variants"]'::jsonb,
+            'Start in log mode for 24h before enforcing.',
+            'cf-ruleset:northwind-edge:rule-42', ${createdAt}, ${validExpiry7d},
+            'account', ${admin!.id}, ${createdAt}, ${createdAt}
+          )
+          returning id`;
+        expect(mitigation?.id).toBeTruthy();
+
+        // Exact 90-day boundary (2160 hours) is allowed.
+        const [boundaryMit] = await owner<{ id: string }[]>`
+          insert into finding_mitigations (
+            finding_id, mitigation_kind, provider, rule_name, rule_expression,
+            target_scope, false_positive_risk, expires_at, created_by_kind, created_at
+          )
+          values (
+            ${finding!.id}, 'rate_limit', 'nginx', 'Rate limit login',
+            'limit_req zone=login burst=10 nodelay;', '/auth/login', 'medium',
+            ${validExpiry90d}, 'system', ${createdAt}
+          )
+          returning id`;
+        expect(boundaryMit?.id).toBeTruthy();
+
+        // Retiring with both retired_at and retirement_reason succeeds.
+        await owner`
+          update finding_mitigations
+          set rule_mode = 'retired',
+              retired_at = ${validExpiry7d},
+              retirement_reason = 'Parameterized SQL fix verified in production.'
+          where id = ${boundaryMit!.id}`;
+
+        // Paired root-cause remediation follow-up succeeds and transitions to verified_fixed.
+        const [followup] = await owner<{ id: string }[]>`
+          insert into remediation_followups (
+            finding_id, mitigation_id, title, root_cause_summary, fix_plan,
+            verification_criteria, remediation_kind, status, priority,
+            owner_account_id, due_at, tracking_ref, waf_cleanup_required,
+            created_by_kind, created_by_id
+          )
+          values (
+            ${finding!.id}, ${mitigation!.id},
+            'Replace concatenated SQL in order search with parameterized query',
+            'Raw string interpolation in /api/v1/orders allows SQL injection.',
+            'Use bound query parameters and add regression test coverage.',
+            'Scanner opengrep:sql-injection reports zero matches on main.',
+            'code_fix', 'in_progress', 'p0_immediate',
+            ${admin!.id}, ${validExpiry7d}, 'https://github.com/demo/api-service/pull/42', true,
+            'account', ${admin!.id}
+          )
+          returning id`;
+        expect(followup?.id).toBeTruthy();
+
+        await owner`
+          update remediation_followups
+          set status = 'verified_fixed',
+              verification_evidence = '{"commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}'::jsonb,
+              completed_at = ${validExpiry7d},
+              verified_at = ${validExpiry7d},
+              verified_by_account_id = ${admin!.id}
+          where id = ${followup!.id}`;
+
+        // CHECK constraints reject TTL <= 0, TTL > 90 days, retiring without metadata,
+        // verified_fixed without verified_at, invalid enums, control characters, and malformed JSONB.
+        for (const badWrite of [
+          owner`insert into finding_mitigations (finding_id, mitigation_kind, provider, rule_name, rule_expression, target_scope, false_positive_risk, expires_at, created_by_kind, created_at)
+            values (${finding!.id}, 'waf_rule', 'cloudflare', 'Expired', 'expr', '/a', 'low', ${createdAt}, 'system', ${createdAt})`,
+          owner`insert into finding_mitigations (finding_id, mitigation_kind, provider, rule_name, rule_expression, target_scope, false_positive_risk, expires_at, created_by_kind, created_at)
+            values (${finding!.id}, 'waf_rule', 'cloudflare', 'Over 90d', 'expr', '/a', 'low', ${invalidExpiryOver90d}, 'system', ${createdAt})`,
+          owner`update finding_mitigations set rule_mode = 'retired', retired_at = now(), retirement_reason = null where id = ${mitigation!.id}`,
+          owner`update finding_mitigations set rule_mode = 'retired', retired_at = null, retirement_reason = 'Done' where id = ${mitigation!.id}`,
+          owner`insert into finding_mitigations (finding_id, mitigation_kind, provider, rule_name, rule_expression, target_scope, false_positive_risk, expires_at, created_by_kind, created_at)
+            values (${finding!.id}, 'permanent_patch', 'cloudflare', 'Bad kind', 'expr', '/a', 'low', ${validExpiry7d}, 'system', ${createdAt})`,
+          owner`insert into finding_mitigations (finding_id, mitigation_kind, provider, rule_name, rule_expression, target_scope, false_positive_risk, expires_at, created_by_kind, created_at)
+            values (${finding!.id}, 'waf_rule', 'unknown_waf', 'Bad provider', 'expr', '/a', 'low', ${validExpiry7d}, 'system', ${createdAt})`,
+          owner`insert into finding_mitigations (finding_id, mitigation_kind, provider, rule_name, rule_expression, rule_mode, target_scope, false_positive_risk, expires_at, created_by_kind, created_at)
+            values (${finding!.id}, 'waf_rule', 'aws_waf', 'Bad mode', 'expr', 'permanent', '/a', 'low', ${validExpiry7d}, 'system', ${createdAt})`,
+          owner`insert into finding_mitigations (finding_id, mitigation_kind, provider, rule_name, rule_expression, target_scope, false_positive_risk, coverage_gaps, expires_at, created_by_kind, created_at)
+            values (${finding!.id}, 'waf_rule', 'modsecurity', 'Bad gaps', 'expr', '/a', 'low', '{}'::jsonb, ${validExpiry7d}, 'system', ${createdAt})`,
+          owner`insert into finding_mitigations (finding_id, mitigation_kind, provider, rule_name, rule_expression, target_scope, false_positive_risk, expires_at, created_by_kind, created_at)
+            values (${finding!.id}, 'waf_rule', 'cloud_armor', 'Line\nbreak', 'expr', '/a', 'low', ${validExpiry7d}, 'system', ${createdAt})`,
+          owner`insert into remediation_followups (finding_id, title, root_cause_summary, fix_plan, verification_criteria, remediation_kind, status, due_at, created_by_kind)
+            values (${finding!.id}, 'Missing verified_at', 'Root', 'Plan', 'Verify', 'code_fix', 'verified_fixed', ${validExpiry7d}, 'system')`,
+          owner`insert into remediation_followups (finding_id, title, root_cause_summary, fix_plan, verification_criteria, remediation_kind, due_at, created_by_kind)
+            values (${finding!.id}, 'Bad kind', 'Root', 'Plan', 'Verify', 'waf_only', ${validExpiry7d}, 'system')`,
+          owner`insert into remediation_followups (finding_id, title, root_cause_summary, fix_plan, verification_criteria, remediation_kind, priority, due_at, created_by_kind)
+            values (${finding!.id}, 'Bad priority', 'Root', 'Plan', 'Verify', 'code_fix', 'p9_never', ${validExpiry7d}, 'system')`,
+          owner`insert into remediation_followups (finding_id, title, root_cause_summary, fix_plan, verification_criteria, remediation_kind, due_at, verification_evidence, created_by_kind)
+            values (${finding!.id}, 'Bad evidence', 'Root', 'Plan', 'Verify', 'code_fix', ${validExpiry7d}, '[]'::jsonb, 'system')`,
+          owner`insert into remediation_followups (finding_id, title, root_cause_summary, fix_plan, verification_criteria, remediation_kind, due_at, tracking_ref, created_by_kind)
+            values (${finding!.id}, 'Bad ref', 'Root', 'Plan', 'Verify', 'code_fix', ${validExpiry7d}, 'https://example.com/\nref', 'system')`,
+        ]) {
+          await expect(badWrite).rejects.toMatchObject({ code: '23514' });
+        }
+
+        // Verify expected indexes exist on both tables.
+        const indexes = await owner<{ indexname: string }[]>`
+          select indexname from pg_indexes
+          where schemaname = 'public'
+            and tablename in ('finding_mitigations', 'remediation_followups')
+            and (indexname like 'finding_mitigations_%_idx' or indexname like 'remediation_followups_%_idx')
+          order by indexname`;
+        expect(indexes.map((r) => r.indexname)).toEqual([
+          'finding_mitigations_active_expiry_idx',
+          'finding_mitigations_finding_mode_idx',
+          'remediation_followups_active_due_idx',
+          'remediation_followups_finding_status_idx',
+          'remediation_followups_mitigation_idx',
+          'remediation_followups_owner_status_idx',
+        ]);
+
+        // Least-privilege grants: panoptes_app has SELECT, INSERT, UPDATE (NO DELETE/TRUNCATE);
+        // panoptes_scanner has zero privileges on both tables.
+        for (const table of ['public.finding_mitigations', 'public.remediation_followups']) {
+          expect(
+            await owner`
+              select
+                has_table_privilege('panoptes_app', ${table}, 'SELECT') as app_sel,
+                has_table_privilege('panoptes_app', ${table}, 'INSERT') as app_ins,
+                has_table_privilege('panoptes_app', ${table}, 'UPDATE') as app_upd,
+                has_table_privilege('panoptes_app', ${table}, 'DELETE') as app_del,
+                has_table_privilege('panoptes_app', ${table}, 'TRUNCATE') as app_trunc,
+                has_table_privilege('panoptes_scanner', ${table}, 'SELECT') as sc_sel,
+                has_table_privilege('panoptes_scanner', ${table}, 'INSERT') as sc_ins,
+                has_table_privilege('panoptes_scanner', ${table}, 'UPDATE') as sc_upd,
+                has_table_privilege('panoptes_scanner', ${table}, 'DELETE') as sc_del,
+                has_table_privilege('panoptes_scanner', ${table}, 'TRUNCATE') as sc_trunc`,
+            table
+          ).toEqual([
+            {
+              app_sel: true,
+              app_ins: true,
+              app_upd: true,
+              app_del: false,
+              app_trunc: false,
+              sc_sel: false,
+              sc_ins: false,
+              sc_upd: false,
+              sc_del: false,
+              sc_trunc: false,
+            },
+          ]);
+        }
+      });
+    }));
+
+  it('enforces runtime panoptes_app select/insert/update without delete/truncate on behavioral and mitigation tables', () =>
+    withRuntimeTestDb(async (app) => {
+      const [asset] = await app<{ id: string }[]>`
+        insert into assets (kind, key, name)
+        values ('repo', 'repo:northwind/ledger-api', 'northwind/ledger-api')
+        returning id`;
+      const [finding] = await app<{ id: string }[]>`
+        insert into findings (asset_id, fingerprint, source, rule_id, severity, title)
+        values (${asset!.id}, 'fp-runtime-0083', 'scanner', 'opengrep:xss', 'high', 'Reflected XSS')
+        returning id`;
+
+      const now = new Date('2026-12-22T12:00:00.000Z');
+      const expiry = new Date(now.getTime() + 14 * 86_400_000);
+
+      // panoptes_app can INSERT, SELECT, and UPDATE on all 5 new tables.
+      const [profile] = await app<{ id: string }[]>`
+        insert into behavioral_profiles (
+          source, subject_kind, subject_id, window_name, anomaly_score,
+          ml_pattern_class, ml_confidence, autoencoder_error, feature_vector,
+          model_version, event_count
+        )
+        values (
+          'northwind-api', 'user', 'user:ops@example.com', '7d', 25,
+          'benign_routine', 0.96, 0.08, '{}'::jsonb, 'behavioral-v1.0.0', 12
+        )
+        returning id`;
+      await app`update behavioral_profiles set anomaly_score = 30 where id = ${profile!.id}`;
+
+      const [campaign] = await app<{ id: string }[]>`
+        insert into behavioral_campaigns (
+          campaign_key, source, pattern_class, severity, title, summary,
+          confidence, first_seen_at, last_seen_at
+        )
+        values (
+          'camp:runtime:1', 'northwind-api', 'automated_scraping_beaconing', 'medium',
+          'Steady API polling', 'Periodic scraping detected.', 0.77, ${now}, ${now}
+        )
+        returning id`;
+      await app`update behavioral_campaigns set status = 'monitoring' where id = ${campaign!.id}`;
+
+      const [insight] = await app<{ id: string }[]>`
+        insert into behavioral_insights (
+          fingerprint, source, subject_kind, subject_id, pattern_class,
+          severity, anomaly_score, ml_confidence, autoencoder_error,
+          title, summary, model_version, campaign_id, first_seen_at, last_seen_at
+        )
+        values (
+          'beh:runtime:1', 'northwind-api', 'network', '198.51.100.0/24',
+          'automated_scraping_beaconing', 'medium', 64, 0.81, 0.9,
+          'Regular cadence probing', 'Uniform 30s request cadence.', 'behavioral-v1.0.0',
+          ${campaign!.id}, ${now}, ${now}
+        )
+        returning id`;
+      await app`update behavioral_insights set status = 'acknowledged' where id = ${insight!.id}`;
+
+      const [mit] = await app<{ id: string }[]>`
+        insert into finding_mitigations (
+          finding_id, mitigation_kind, provider, rule_name, rule_expression,
+          target_scope, false_positive_risk, expires_at, created_by_kind, created_at
+        )
+        values (
+          ${finding!.id}, 'waf_rule', 'cloudflare', 'Audit XSS query filter',
+          '(http.request.uri.query contains "<script")', '/search', 'low',
+          ${expiry}, 'system', ${now}
+        )
+        returning id`;
+      await app`update finding_mitigations set rule_mode = 'audit_only' where id = ${mit!.id}`;
+
+      const [followup] = await app<{ id: string }[]>`
+        insert into remediation_followups (
+          finding_id, mitigation_id, title, root_cause_summary, fix_plan,
+          verification_criteria, remediation_kind, due_at, waf_cleanup_required,
+          created_by_kind
+        )
+        values (
+          ${finding!.id}, ${mit!.id}, 'Escape search output in template',
+          'Unescaped query echoed into HTML.', 'Use strict context escaping.',
+          'Scanner XSS check passes and integration test verifies encoding.',
+          'code_fix', ${expiry}, true, 'system'
+        )
+        returning id`;
+      await app`update remediation_followups set status = 'in_progress' where id = ${followup!.id}`;
+
+      // panoptes_app cannot DELETE or TRUNCATE any of the 5 tables.
+      for (const table of [
+        'behavioral_profiles',
+        'behavioral_campaigns',
+        'behavioral_insights',
+        'finding_mitigations',
+        'remediation_followups',
+      ]) {
+        await expect(
+          app`delete from ${app(table)} where false`,
+          `${table} delete`
+        ).rejects.toMatchObject({
+          code: '42501',
+        });
+        await expect(app`truncate ${app(table)}`, `${table} truncate`).rejects.toMatchObject({
+          code: '42501',
+        });
+      }
     }));
 
   it('removes a failed isolated database and preserves the original callback error', async () => {

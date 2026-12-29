@@ -125,6 +125,18 @@ Scanner container image reference (supports optional immutable digest).
 {{- end }}
 
 {{/*
+EDR sensor container image reference (supports optional immutable digest).
+*/}}
+{{- define "panoptes.edrImage" -}}
+{{- if .Values.edr.image.digest }}
+{{- printf "%s@%s" .Values.edr.image.repository .Values.edr.image.digest }}
+{{- else }}
+{{- $tag := default (printf "v%s" .Chart.AppVersion) .Values.edr.image.tag }}
+{{- printf "%s:%s" .Values.edr.image.repository $tag }}
+{{- end }}
+{{- end }}
+
+{{/*
 Database secret name (defaults to <fullname>-db; plaintext passwords are never stored in values.yaml).
 */}}
 {{- define "panoptes.databaseSecretName" -}}
@@ -259,6 +271,11 @@ Fail-fast values validation run during helm lint, template, install, and upgrade
 {{- $requiresPublicMcpOptIn := or .Values.config.access.enabled .Values.config.trustedProxy.enabled .Values.config.gatewayJwt.enabled (and .Values.config.oidc.enabled .Values.api.mcpPort.enabled) -}}
 {{- if and $requiresPublicMcpOptIn (not .Values.config.publicMcp.enabled) -}}
 {{- fail "ingress.mcp.enabled with an active access gateway or separated OIDC client port requires config.publicMcp.enabled=true (otherwise the API rejects /mcp on the public listener with 403)." -}}
+{{- end -}}
+{{- end -}}
+{{- if .Values.edr.enabled -}}
+{{- if not (trim (default "" .Values.edr.tokenExistingSecret)) -}}
+{{- fail "edr.enabled=true requires edr.tokenExistingSecret referencing a pre-created Kubernetes Secret holding the EDR collector bearer token." -}}
 {{- end -}}
 {{- end -}}
 {{- end }}

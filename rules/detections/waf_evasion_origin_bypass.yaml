@@ -1,0 +1,112 @@
+key: 'waf_evasion_origin_bypass'
+title: 'WAF evasion and origin bypass chain'
+description: 'One source network triggered edge throttling or share verification failures and then performed at least two successful sensitive origin reads, exports, or administrative actions within 15 minutes.'
+severity: 'high'
+events:
+  {
+    'actions': ['rate_limit_counted', 'share_verify_failed', 'bulk_read', 'export', 'admin_action'],
+    'where': [{ 'field': 'ip', 'exists': true }],
+  }
+match:
+  {
+    'sequence':
+      {
+        'by': 'network',
+        'window': '15m',
+        'steps':
+          [
+            { 'name': 'waf_edge_block', 'actions': ['rate_limit_counted', 'share_verify_failed'] },
+            {
+              'name': 'origin_bypass_access',
+              'actions': ['bulk_read', 'export', 'admin_action'],
+              'count': 2,
+              'where': [{ 'field': 'outcome', 'equals': 'success' }],
+            },
+          ],
+      },
+  }
+alert: { 'title': 'WAF evasion and origin bypass chain ({count} records)', 'subject': ['network'] }
+tests:
+  [
+    {
+      'name': 'Review needed',
+      'expect': 'fire',
+      'events':
+        [
+          {
+            'at': '0s',
+            'action': 'rate_limit_counted',
+            'outcome': 'denied',
+            'actor': { 'kind': 'anonymous' },
+            'ip': '198.51.100.42',
+            'target': { 'kind': 'edge_function', 'id': 'northwind-waf-gateway' },
+            'repeat': 3,
+            'every': '20s',
+          },
+          {
+            'at': '3m',
+            'action': 'bulk_read',
+            'outcome': 'success',
+            'actor': { 'kind': 'user', 'id': 'acme-probe-user' },
+            'ip': '198.51.100.42',
+            'target': { 'kind': 'record', 'id': 'origin-ledger-export' },
+            'repeat': 2,
+            'every': '30s',
+          },
+        ],
+    },
+    {
+      'name': 'Ordinary activity',
+      'expect': 'no_fire',
+      'events':
+        [
+          {
+            'at': '0s',
+            'action': 'rate_limit_counted',
+            'outcome': 'denied',
+            'actor': { 'kind': 'anonymous' },
+            'ip': '198.51.100.42',
+            'target': { 'kind': 'edge_function', 'id': 'northwind-waf-gateway' },
+            'repeat': 3,
+            'every': '20s',
+          },
+          {
+            'at': '3m',
+            'action': 'bulk_read',
+            'outcome': 'success',
+            'actor': { 'kind': 'user', 'id': 'northwind-analyst' },
+            'ip': '203.0.113.20',
+            'target': { 'kind': 'record', 'id': 'origin-ledger-export' },
+            'repeat': 2,
+            'every': '30s',
+          },
+        ],
+    },
+    {
+      'name': 'Origin requests also denied',
+      'expect': 'no_fire',
+      'events':
+        [
+          {
+            'at': '0s',
+            'action': 'rate_limit_counted',
+            'outcome': 'denied',
+            'actor': { 'kind': 'anonymous' },
+            'ip': '198.51.100.42',
+            'target': { 'kind': 'edge_function', 'id': 'northwind-waf-gateway' },
+            'repeat': 3,
+            'every': '20s',
+          },
+          {
+            'at': '3m',
+            'action': 'bulk_read',
+            'outcome': 'denied',
+            'actor': { 'kind': 'user', 'id': 'acme-probe-user' },
+            'ip': '198.51.100.42',
+            'target': { 'kind': 'record', 'id': 'origin-ledger-export' },
+            'repeat': 2,
+            'every': '30s',
+          },
+        ],
+    },
+  ]

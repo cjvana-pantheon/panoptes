@@ -1,0 +1,61 @@
+key: 'off_hours_bulk_exfiltration'
+title: 'Off-hours bulk read or export burst'
+description: 'At least five successful bulk reads, exports, or share creations by one identity during off-hours UTC (22:00-05:59) within 30 minutes.'
+severity: 'high'
+events:
+  {
+    'actions': ['bulk_read', 'export', 'share_created'],
+    'where':
+      [
+        { 'field': 'outcome', 'equals': 'success' },
+        { 'field': 'hour_utc', 'in': [0, 1, 2, 3, 4, 5, 22, 23] },
+      ],
+  }
+match: { 'threshold': { 'window': '30m', 'group_by': ['identity'], 'count': 5 } }
+alert:
+  {
+    'title': 'Off-hours bulk read or export burst ({count} records)',
+    'subject': ['identity'],
+    'severity_for_team_admins': 'critical',
+  }
+tests:
+  [
+    {
+      'name': 'Review needed',
+      'expect': 'fire',
+      'events':
+        [
+          {
+            'at': '14h',
+            'action': 'bulk_read',
+            'outcome': 'success',
+            'actor': { 'kind': 'user', 'id': 'acme-analyst' },
+            'repeat': 3,
+            'every': '2m',
+          },
+          {
+            'at': '14h',
+            'action': 'export',
+            'outcome': 'success',
+            'actor': { 'kind': 'user', 'id': 'acme-analyst' },
+            'repeat': 2,
+            'every': '3m',
+          },
+        ],
+    },
+    {
+      'name': 'Ordinary activity',
+      'expect': 'no_fire',
+      'events':
+        [
+          {
+            'at': '0s',
+            'action': 'bulk_read',
+            'outcome': 'success',
+            'actor': { 'kind': 'user', 'id': 'acme-analyst' },
+            'repeat': 5,
+            'every': '2m',
+          },
+        ],
+    },
+  ]

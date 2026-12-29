@@ -1,0 +1,15 @@
+key: persistence_key_after_role_change
+version: 1
+title: Post-escalation persistence credential review
+trigger: alert
+steps:
+  - kind: gather
+  - kind: checklist
+    tasks:
+      - Audit the newly created API key scopes or modified cron job definitions alongside the preceding role or IAM policy change.
+      - Verify change-ticket authorization for both the privilege grant and the persistence artifact.
+      - Revoke unauthorized keys, revert unapproved scheduled jobs, and restore least-privilege role bindings.
+  - kind: analysis
+  - kind: due
+    days: 1
+  - kind: notify
