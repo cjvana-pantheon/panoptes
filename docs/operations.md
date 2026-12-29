@@ -1,6 +1,6 @@
 # Operation reference
 
-Find the scope and tool name for each of the 359 operations in this checkout. Check `GET /api/v1/capabilities` or MCP `tools/list` to see which ones your account or token can discover.
+Find the scope and tool name for each of the 376 operations in this checkout. Check `GET /api/v1/capabilities` or MCP `tools/list` to see which ones your account or token can discover.
 
 See [API access and permissions](api.md) for authentication and requests, [the agent guide](agents.md) for tool use and [the JSON reference](operations.json) for descriptions and schemas.
 
@@ -32,7 +32,7 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 
 ## Browse by area
 
-[Accounts](#accounts) | [Advisories](#advisories) | [Alerts](#alerts) | [Architecture](#architecture) | [Assets](#assets) | [Audit](#audit) | [Behavior](#behavior) | [Cases](#cases) | [Chains](#chains) | [Ci gate](#ci-gate) | [Ciem](#ciem) | [Cloudposture](#cloudposture) | [Compliance](#compliance) | [Controls](#controls) | [Ctem](#ctem) | [Deep audit](#deep-audit) | [Dependabot](#dependabot) | [Desktop feeds](#desktop-feeds) | [Detections](#detections) | [Domains](#domains) | [Dspm](#dspm) | [Edr](#edr) | [Events](#events) | [Exploitability](#exploitability) | [Findings](#findings) | [Followups](#followups) | [Governance](#governance) | [Graph](#graph) | [Guardrails](#guardrails) | [Health](#health) | [Hosted](#hosted) | [Hosts](#hosts) | [Hunts](#hunts) | [Identities](#identities) | [Images](#images) | [Intake](#intake) | [Intel](#intel) | [Inventory](#inventory) | [Investigator](#investigator) | [Jobs](#jobs) | [Licenses](#licenses) | [Lists](#lists) | [Mitigations](#mitigations) | [Mitre](#mitre) | [Models](#models) | [Notifications](#notifications) | [Oidc](#oidc) | [Overview](#overview) | [People](#people) | [Playbooks](#playbooks) | [Posture](#posture) | [Pqc](#pqc) | [Providers](#providers) | [Ptaas](#ptaas) | [Pulls](#pulls) | [Releases](#releases) | [Reports](#reports) | [Repos](#repos) | [Response](#response) | [Retention](#retention) | [Rundown](#rundown) | [Sbom](#sbom) | [Scans](#scans) | [Search](#search) | [Services](#services) | [Sharing](#sharing) | [Siem](#siem) | [Sinks](#sinks) | [Sources](#sources) | [Supply](#supply) | [Suppressions](#suppressions) | [Threatmodel](#threatmodel) | [Ticketing](#ticketing) | [Timeline](#timeline) | [Tokens](#tokens) | [Vex](#vex) | [Views](#views) | [Workflow](#workflow) | [Workspaces](#workspaces)
+[Accounts](#accounts) | [Advisories](#advisories) | [Alerts](#alerts) | [Architecture](#architecture) | [Assets](#assets) | [Audit](#audit) | [Behavior](#behavior) | [Cases](#cases) | [Chains](#chains) | [Ci gate](#ci-gate) | [Ciem](#ciem) | [Cloudposture](#cloudposture) | [Compliance](#compliance) | [Controls](#controls) | [Ctem](#ctem) | [Deep audit](#deep-audit) | [Dependabot](#dependabot) | [Desktop feeds](#desktop-feeds) | [Detections](#detections) | [Domains](#domains) | [Dspm](#dspm) | [Edr](#edr) | [Events](#events) | [Exploitability](#exploitability) | [Findings](#findings) | [Followups](#followups) | [Governance](#governance) | [Graph](#graph) | [Guardrails](#guardrails) | [Health](#health) | [Hosted](#hosted) | [Hosts](#hosts) | [Hunts](#hunts) | [Identities](#identities) | [Images](#images) | [Intake](#intake) | [Intel](#intel) | [Inventory](#inventory) | [Investigator](#investigator) | [Jobs](#jobs) | [Licenses](#licenses) | [Lists](#lists) | [Mitigations](#mitigations) | [Mitre](#mitre) | [Models](#models) | [Notifications](#notifications) | [Oidc](#oidc) | [Overview](#overview) | [People](#people) | [Playbooks](#playbooks) | [Posture](#posture) | [Pqc](#pqc) | [Providers](#providers) | [Ptaas](#ptaas) | [Pulls](#pulls) | [Redteam](#redteam) | [Releases](#releases) | [Reports](#reports) | [Repos](#repos) | [Response](#response) | [Retention](#retention) | [Rundown](#rundown) | [Sbom](#sbom) | [Scans](#scans) | [Search](#search) | [Services](#services) | [Sharing](#sharing) | [Siem](#siem) | [Sinks](#sinks) | [Sources](#sources) | [Supply](#supply) | [Suppressions](#suppressions) | [Threatmodel](#threatmodel) | [Ticketing](#ticketing) | [Timeline](#timeline) | [Tokens](#tokens) | [Vex](#vex) | [Views](#views) | [Workflow](#workflow) | [Workspaces](#workspaces)
 
 ## Accounts
 
@@ -548,6 +548,28 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 | ------------ | ------------------ | ------ | ------ | ------------ | ------------ |
 | `pulls.get`  | Get a pull request | `read` | No     | No           | `pulls_get`  |
 | `pulls.list` | List pull requests | `read` | No     | No           | `pulls_list` |
+
+## Redteam
+
+| Operation                     | Purpose                                     | Scope    | Writes | Account only | MCP tool                  |
+| ----------------------------- | ------------------------------------------- | -------- | ------ | ------------ | ------------------------- |
+| `redteam.agent_queue`         | Queue a red-team agent draft                | `run`    | Yes    | Yes          | None                      |
+| `redteam.agent_review`        | Review an agent draft                       | `triage` | Yes    | Yes          | None                      |
+| `redteam.artifact_create`     | Record a red-team test artifact             | `triage` | Yes    | Yes          | None                      |
+| `redteam.artifact_update`     | Record red-team artifact cleanup            | `triage` | Yes    | Yes          | None                      |
+| `redteam.check_update`        | Review a red-team check outcome             | `triage` | Yes    | Yes          | None                      |
+| `redteam.finding_create`      | Record a manually reviewed red-team finding | `triage` | Yes    | Yes          | None                      |
+| `redteam.principal_upsert`    | Save a red-team test principal              | `triage` | Yes    | Yes          | None                      |
+| `redteam.surface_create`      | Add a red-team surface manually             | `triage` | Yes    | No           | `redteam_surface_create`  |
+| `redteam.surface_review`      | Review a red-team surface                   | `triage` | Yes    | Yes          | None                      |
+| `redteam.workflow_create`     | Create an authorized red-team workflow      | `triage` | Yes    | Yes          | None                      |
+| `redteam.workflow_get`        | Get a red-team workflow and coverage ledger | `read`   | No     | No           | `redteam_workflow_get`    |
+| `redteam.workflow_list`       | List red-team workflows                     | `read`   | No     | No           | `redteam_workflow_list`   |
+| `redteam.workflow_report`     | Generate a red-team coverage report         | `triage` | Yes    | No           | `redteam_workflow_report` |
+| `redteam.workflow_scopes_set` | Replace red-team scope rules                | `triage` | Yes    | Yes          | None                      |
+| `redteam.workflow_start`      | Start an authorized red-team workflow       | `run`    | Yes    | Yes          | None                      |
+| `redteam.workflow_test`       | Queue safe red-team probes                  | `run`    | Yes    | Yes          | None                      |
+| `redteam.workflow_update`     | Update red-team workflow rules              | `triage` | Yes    | Yes          | None                      |
 
 ## Releases
 

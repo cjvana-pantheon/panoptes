@@ -45,6 +45,8 @@ import { behavioralRecords } from './behavioral-patterns.js';
 import { findingMitigationRecords, remediationFollowupRecords } from './remediation-followups.js';
 import { edrRecords } from './edr.js';
 import { siemRecords } from './siem.js';
+import { redteamRecords } from './redteam-records.js';
+export { redteamRecords } from './redteam-records.js';
 
 export { IDENTIFIER_PATTERN } from './enums.js';
 export const COUNTRY_CODE_PATTERN = /^[A-Z]{2}$/;
@@ -1017,6 +1019,7 @@ export const TABLE_RECORDS = {
   siem_rollups_hourly: siemRollupHourlyV2Record,
   siem_iocs: siemRecords.siem_iocs,
   siem_correlation_rules: siemRecords.siem_correlation_rules,
+  ...redteamRecords,
 } as const;
 
 export type TableName = keyof typeof TABLE_RECORDS;

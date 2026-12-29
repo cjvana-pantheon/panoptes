@@ -46,6 +46,10 @@ Each capability declaration specifies:
 
 After adding or changing any capability, ALWAYS run `pnpm run docs:generate` and `pnpm run docs:check` in the same PR.
 
+### Authorized red-team lifecycle
+
+The [authorized internal red-team workflow](../redteam.md) is a PTaaS-linked, scope-first extension of the same capability and scanner queues. `packages/core/src/redteam.ts` owns deterministic scope parsing, surface/check planning, and report semantics; `packages/capabilities/src/redteam.ts` owns durable workflow, principal, evidence, finding, review, and report operations; `packages/db/migrations/0092_internal_red_team.sql` owns the forward-only tables and explicit app/scanner grants. `apps/scanner/src/redteam/` registers `redteam.map`, `redteam.test`, and `redteam.agent` handlers only when `PANOPTES_SCANNER_REDTEAM_ENABLED=true`. Mapping reads only an enabled watched repository and verifies any pinned commit. Probes recheck scope and workflow acknowledgement around DNS and immediately before sending, use GET or explicit HEAD only, pin DNS answers, and share a transactional rolling rate ledger. Model agents reuse the existing provider, ZDR, redaction, and spend-ledger path and never accept output without human review. Workflow creation and execution-rule changes, start/probe/agent queue operations are active-administrator account-only operations; review actions remain signed-in human operations and are excluded from MCP. Durable rows are backed up, ephemeral request slots are not, and restore reconciles interrupted model bounds before failing the runs. There is no worker auto-advance beyond the mapping job's configured follow-up queue; later review and closure are explicit operator actions.
+
 ## Request lifecycle
 
 Trace any browser, REST, or MCP call through these exact layers:

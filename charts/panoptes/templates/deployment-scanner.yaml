@@ -107,6 +107,8 @@ spec:
               value: {{ .Values.scanner.engines.monitor | quote }}
             - name: PANOPTES_SCANNER_DEEP_AUDIT_ENABLED
               value: {{ .Values.scanner.engines.deepAudit | quote }}
+            - name: PANOPTES_SCANNER_REDTEAM_ENABLED
+              value: {{ .Values.scanner.engines.redteam | quote }}
             - name: PANOPTES_SCANNER_CIEM_ENABLED
               value: {{ .Values.scanner.engines.ciem | quote }}
             - name: PANOPTES_SCANNER_DSPM_ENABLED

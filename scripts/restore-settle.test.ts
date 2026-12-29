@@ -101,3 +101,56 @@ it('ends in-flight work in an archive from before the fleet inventory, and in a 
       { state: 'open', last_synced_at: null },
     ]);
   }));
+
+it('reconciles interrupted red-team model bounds without double-charging a workflow', () =>
+  withEmptyTestDb(async (owner) => {
+    await migrate(owner);
+    const [engagement] = await owner<{ id: string }[]>`
+      insert into pentest_engagements (title, vendor_or_team, methodology, scope_summary)
+      values ('Synthetic restore', 'Example', 'gray_box', 'example.test') returning id`;
+    const [workflow] = await owner<{ id: string }[]>`
+      insert into redteam_workflows (engagement_id, name, mode, environment, spent_micros)
+      values (${engagement!.id}, 'Restore workflow', 'internal', 'local', 300) returning id`;
+    const runs: Record<string, string> = {};
+    for (const [role, bound] of [
+      ['recon', 100],
+      ['hunt', 50],
+      ['verify', 75],
+    ] as const) {
+      const [run] = await owner<{ id: string }[]>`
+        insert into redteam_agent_runs
+          (workflow_id, role, state, budget_bound_micros, billed_micros, started_at)
+        values (${workflow!.id}, ${role}, 'running', ${bound}, ${bound}, now() - interval '1 hour')
+        returning id`;
+      runs[role] = run!.id;
+    }
+    for (const [role, state, cost] of [
+      ['recon', 'reserved', null],
+      ['verify', 'settled', 25],
+    ] as const) {
+      await owner`
+        insert into model_calls
+          (profile, purpose, router, requested_models, provider, state, reserved_micros,
+           cost_micros, cost_source, actor_kind, reserved_at, finished_at)
+        values ('investigation', ${`redteam:${runs[role]}`}, 'pinned', array['ollama/llama3.2'],
+          'ollama', ${state}, ${role === 'recon' ? 100 : 75}, ${cost},
+          ${cost === null ? null : 'bound'}, 'system', now() - interval '1 hour',
+          ${state === 'settled' ? new Date() : null})`;
+    }
+    await owner.unsafe(settle).simple();
+    expect(
+      await owner`select role, state, billed_micros from redteam_agent_runs
+        where workflow_id = ${workflow!.id} order by role`
+    ).toEqual([
+      { role: 'hunt', state: 'failed', billed_micros: 0 },
+      { role: 'recon', state: 'failed', billed_micros: 100 },
+      { role: 'verify', state: 'failed', billed_micros: 25 },
+    ]);
+    expect(
+      await owner`select spent_micros from redteam_workflows where id = ${workflow!.id}`
+    ).toEqual([{ spent_micros: 200 }]);
+    expect(
+      await owner`select state, cost_micros from model_calls
+        where purpose = ${`redteam:${runs.recon}`}`
+    ).toEqual([{ state: 'settled', cost_micros: 100 }]);
+  }));

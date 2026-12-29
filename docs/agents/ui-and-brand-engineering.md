@@ -58,6 +58,8 @@ Check these invariants on every frontend PR:
 26. **Gateway and license results:** Keep saved model overrides distinct from inherited defaults. Discard discovery results after a connection change. Show license decisions only for the submitted inputs and keep partial SBOM results separate from a pass.
 27. **Fleet, advisory and Jira forms:** Protect edits while a save is pending. Retain the draft after a failed save. Show fleet coverage beside counts and distinguish a Jira preview from a confirmed write. Verify administrator actions and read-only views separately.
 
+28. **Authorized red-team panel (`apps/site/src/screens/redteam.tsx`):** Keep the panel inside **Pentests -> Red team**, using the existing brand tokens and shared controls. Hide workflow creation, execution-rule changes, start, probe, and agent-queue actions from non-administrators and explain who can perform them. Keep principal authorization fields in `.ph-no-capture`, render all workflow/source/model/evidence text as untrusted, show queued/running/failed agent states as well as pending drafts, and never offer `finding` for a check without a linked finding. `todo`, `blocked`, and unrun work must remain distinct from `pass`; draft findings and recheck state stay separate in reports. Verify empty, populated, modal, narrow, keyboard, and print states with synthetic `Northwind Ledger` / `example.test` fixtures.
+
 ## Playwright viewport, accessibility, and handbook verification
 
 Run these exact checks whenever changing `apps/site/`, `brand/`, `docs/BRAND_GUIDE.md`, or `docs/DESIGN_GUIDE.md`:

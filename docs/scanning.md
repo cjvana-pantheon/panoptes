@@ -31,6 +31,10 @@ Nothing here runs by default. A standard installation starts no scanner, fetches
 
 All engines are strictly read-only and **off by default**. None changes a repository, a setting, a pull request, a review comment, a registry, an alert, a website or the monitored database. See [Deep audit](deep-audit.md) before enabling `PANOPTES_SCANNER_DEEP_AUDIT_ENABLED` (which also requires `model_settings.enabled = true`).
 
+### Authorized internal red team
+
+The scanner also handles the explicitly queued operations in [Authorized internal red-team workflows](redteam.md) when `PANOPTES_SCANNER_REDTEAM_ENABLED=true`. The switch is off by default, and no target request occurs until a signed-in administrator acknowledges the workflow and its exact scope. Mapping reads only an enabled watched repository and verifies a pinned commit; probes use GET or explicit HEAD, DNS pinning, scope checks, and a rolling rate limit. Local Ollama/llama.cpp and cloud model agents reuse the [model provider](models.md) controls and remain draft-only until a person reviews them. The red-team workflow is the operator entry point; the other scanner engines above keep their own settings.
+
 The scanner never executes code from a repository. Inventory reads lockfiles, manifests, workflow files and container files directly from git's object store. Code, git-history and pull request scans extract bounded working copies under the scratch volume, run static analysis (`opengrep`, `gitleaks` and built-in `panoptes:` checks) without invoking repository build tools or hooks, and delete the scratch folder as soon as the job finishes.
 
 ## Before you start

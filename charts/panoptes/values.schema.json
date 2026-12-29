@@ -590,6 +590,7 @@
             "discovery": { "type": "boolean" },
             "monitor": { "type": "boolean" },
             "deepAudit": { "type": "boolean" },
+            "redteam": { "type": "boolean" },
             "ciem": { "type": "boolean" },
             "dspm": { "type": "boolean" },
             "probe": { "type": "boolean" },

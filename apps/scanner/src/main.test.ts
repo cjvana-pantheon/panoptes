@@ -29,6 +29,12 @@ const kinds = (env: Record<string, string>): string[] =>
 describe('engine registration', () => {
   it('registers no handler by default, and the exact kinds for each engine switched on', () => {
     expect(kinds({})).toEqual([]);
+    expect(kinds({ PANOPTES_SCANNER_REDTEAM_ENABLED: 'true' })).toEqual([
+      'redteam.agent',
+      'redteam.map',
+      'redteam.test',
+    ]);
+    expect(kinds({ PANOPTES_SCANNER_REDTEAM_ENABLED: '1' })).toEqual([]);
     expect(kinds({ PANOPTES_SCANNER_POSTURE_ENABLED: 'true' })).toEqual(['dependabot.check']);
     expect(kinds({ PANOPTES_SCANNER_INVENTORY_ENABLED: 'true' })).toEqual(['inventory.sync']);
     expect(kinds({ PANOPTES_SCANNER_INTEL_ENABLED: 'true' })).toEqual([

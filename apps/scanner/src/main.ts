@@ -32,6 +32,9 @@ import {
   INVENTORY_SYNC,
   K8S_POSTURE_SCAN,
   NUCLEI_PASSIVE_SCAN,
+  REDTEAM_AGENT,
+  REDTEAM_MAP,
+  REDTEAM_TEST,
   PQC_SCAN,
   PQC_TLS_PROBE,
   PROBE_FUNCTIONS,
@@ -91,6 +94,9 @@ import {
   registryUserAgent,
 } from './supply/registry.js';
 import { surfaceCheck } from './surface/check.js';
+import { redteamAgent } from './redteam/agent.js';
+import { redteamMap } from './redteam/map.js';
+import { redteamProbe } from './redteam/probe.js';
 import { nucleiPassiveScan } from './thirdparty/nuclei-passive.js';
 import { sbomGenerate } from './thirdparty/syft.js';
 import { type TokenSource, tokenSource } from './token.js';
@@ -114,6 +120,7 @@ export const SCRATCH_PREFIXES = [
   'pqc-',
   'kspm-',
   'nuclei-',
+  'redteam-',
 ] as const;
 
 // Log only fixed application messages. A driver or provider exception can
@@ -599,6 +606,23 @@ export function handlersFor(
         ...(settings.nucleiBin === undefined ? {} : { nucleiBin: settings.nucleiBin }),
       })
     );
+  // Red-team jobs are claimable only when their own engine is explicitly enabled. No handler
+  // sends target traffic without a workflow's explicit acknowledgement and a fresh scope check.
+  // Model calls additionally require a queued agent run and the shared provider/ZDR/spend controls.
+  if (settings.engines.redteam === true) {
+    handlers.set(
+      REDTEAM_MAP,
+      redteamMap({
+        scratchDir: settings.scratchDir,
+        ...(settings.checkoutMaxBytes === undefined
+          ? {}
+          : { checkoutMaxBytes: settings.checkoutMaxBytes }),
+        token: () => token.read(),
+      })
+    );
+    handlers.set(REDTEAM_TEST, redteamProbe());
+    handlers.set(REDTEAM_AGENT, redteamAgent({ modelEnv: settings.modelEnv }));
+  }
   return handlers;
 }
 
@@ -671,6 +695,8 @@ export function startupBanner(settings: Settings): string {
     flag(settings.engines.actionlint) +
     ', nuclei passive ' +
     flag(settings.engines.nucleiPassive) +
+    ', red team ' +
+    flag(settings.engines.redteam) +
     ', pqc ' +
     flag(settings.engines.pqc) +
     ', cloud posture ' +

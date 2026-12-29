@@ -477,6 +477,7 @@ describe('database contract', () => {
         'oidc_client_secrets',
         'oidc_settings',
         'pqc_crypto_assets',
+        'redteam_scope_rules',
         'reference_list_entries',
         'repos',
         'saved_event_views',
