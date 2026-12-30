@@ -129,7 +129,7 @@ export const inboxRecords = {
 const destinations: Record<InboxNotice['subject'], string> = {
   alert: '/alerts',
   case: '/cases',
-  detection: '/cloud-posture',
+  detection: '/cloud-posture/runtime',
   job: '/jobs',
   summary: '/reports',
   finding: '/findings',
