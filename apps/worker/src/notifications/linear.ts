@@ -165,27 +165,23 @@ export async function sendLinearNotification(
       try {
         parsedBody = JSON.parse(res.body);
       } catch {
+        parsedBody = null;
+      }
+      const reply = linearResponseSchema.safeParse(parsedBody).data;
+      const created = reply?.data?.issueCreate;
+      if (created?.success !== true) {
+        const refused = created?.success === false || Boolean(reply?.errors?.length);
         return {
           status: 'failed',
           httpStatus: 200,
           externalRef: null,
           retryAfterMs: null,
-          errorClass: 'malformed',
+          // Without a clear refusal the issue may exist, and later cycles don't retry `malformed`.
+          errorClass: refused ? 'graphql_error' : 'malformed',
           retryable: false,
         };
       }
-      const parsed = linearResponseSchema.safeParse(parsedBody);
-      if (!parsed.success || parsed.data.data?.issueCreate?.success !== true) {
-        return {
-          status: 'failed',
-          httpStatus: 200,
-          externalRef: null,
-          retryAfterMs: null,
-          errorClass: 'graphql_error',
-          retryable: false,
-        };
-      }
-      const issue = parsed.data.data.issueCreate.issue;
+      const issue = created.issue;
       const ref = issue?.url ?? issue?.identifier ?? issue?.id ?? null;
       return {
         status: 'sent',
