@@ -261,7 +261,7 @@
     },
     {
       "name": "redteam",
-      "description": "Redteam capability operations (17 REST operations, 4 exposed over MCP)."
+      "description": "Redteam capability operations (18 REST operations, 4 exposed over MCP)."
     },
     {
       "name": "releases",
@@ -13127,7 +13127,8 @@
                                   "surface.nuclei_passive",
                                   "redteam.map",
                                   "redteam.test",
-                                  "redteam.agent"
+                                  "redteam.agent",
+                                  "redteam.offensive"
                                 ],
                                 "type": "string"
                               },
@@ -18196,7 +18197,8 @@
                                 "surface.nuclei_passive",
                                 "redteam.map",
                                 "redteam.test",
-                                "redteam.agent"
+                                "redteam.agent",
+                                "redteam.offensive"
                               ],
                               "type": "string"
                             },
@@ -19112,7 +19114,8 @@
                                 "surface.nuclei_passive",
                                 "redteam.map",
                                 "redteam.test",
-                                "redteam.agent"
+                                "redteam.agent",
+                                "redteam.offensive"
                               ],
                               "type": "string"
                             },
@@ -27472,7 +27475,8 @@
                                   "surface.nuclei_passive",
                                   "redteam.map",
                                   "redteam.test",
-                                  "redteam.agent"
+                                  "redteam.agent",
+                                  "redteam.offensive"
                                 ],
                                 "type": "string"
                               },
@@ -53695,7 +53699,8 @@
                                   "surface.nuclei_passive",
                                   "redteam.map",
                                   "redteam.test",
-                                  "redteam.agent"
+                                  "redteam.agent",
+                                  "redteam.offensive"
                                 ],
                                 "type": "string"
                               },
@@ -57958,6 +57963,122 @@
                                       "required": ["untrusted", "text"],
                                       "type": "object"
                                     },
+                                    "offensive_actions": {
+                                      "default": [],
+                                      "items": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "action": {
+                                            "enum": [
+                                              "exploit_chain",
+                                              "brute_force",
+                                              "credential_stuffing",
+                                              "repository_build"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          "attempts": {
+                                            "maximum": 100,
+                                            "minimum": 1,
+                                            "type": "integer"
+                                          },
+                                          "body_template": {
+                                            "additionalProperties": false,
+                                            "properties": {
+                                              "text": { "type": "string" },
+                                              "untrusted": { "const": true, "type": "boolean" }
+                                            },
+                                            "readOnly": true,
+                                            "required": ["untrusted", "text"],
+                                            "type": "object"
+                                          },
+                                          "command": {
+                                            "enum": ["pnpm build", "npm run build", "yarn build"],
+                                            "type": "string"
+                                          },
+                                          "content_type": {
+                                            "enum": [
+                                              "application/json",
+                                              "application/x-www-form-urlencoded",
+                                              "text/plain"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          "principal_ids": {
+                                            "items": {
+                                              "format": "uuid",
+                                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                              "type": "string"
+                                            },
+                                            "maxItems": 20,
+                                            "type": "array"
+                                          },
+                                          "steps": {
+                                            "items": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "body_template": {
+                                                  "additionalProperties": false,
+                                                  "properties": {
+                                                    "text": { "type": "string" },
+                                                    "untrusted": {
+                                                      "const": true,
+                                                      "type": "boolean"
+                                                    }
+                                                  },
+                                                  "readOnly": true,
+                                                  "required": ["untrusted", "text"],
+                                                  "type": "object"
+                                                },
+                                                "content_type": {
+                                                  "enum": [
+                                                    "application/json",
+                                                    "application/x-www-form-urlencoded",
+                                                    "text/plain"
+                                                  ],
+                                                  "type": "string"
+                                                },
+                                                "method": {
+                                                  "enum": [
+                                                    "GET",
+                                                    "HEAD",
+                                                    "POST",
+                                                    "PUT",
+                                                    "PATCH",
+                                                    "DELETE"
+                                                  ],
+                                                  "type": "string"
+                                                },
+                                                "path": {
+                                                  "additionalProperties": false,
+                                                  "properties": {
+                                                    "text": { "type": "string" },
+                                                    "untrusted": {
+                                                      "const": true,
+                                                      "type": "boolean"
+                                                    }
+                                                  },
+                                                  "readOnly": true,
+                                                  "required": ["untrusted", "text"],
+                                                  "type": "object"
+                                                }
+                                              },
+                                              "required": ["method", "path"],
+                                              "type": "object"
+                                            },
+                                            "type": "array"
+                                          },
+                                          "surface_id": {
+                                            "format": "uuid",
+                                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                            "type": "string"
+                                          }
+                                        },
+                                        "required": ["action"],
+                                        "type": "object"
+                                      },
+                                      "type": "array"
+                                    },
                                     "summary": {
                                       "additionalProperties": false,
                                       "properties": {
@@ -57969,7 +58090,13 @@
                                       "type": "object"
                                     }
                                   },
-                                  "required": ["assessment", "summary", "note", "new_surfaces"],
+                                  "required": [
+                                    "assessment",
+                                    "summary",
+                                    "note",
+                                    "new_surfaces",
+                                    "offensive_actions"
+                                  ],
                                   "type": "object"
                                 },
                                 { "type": "null" }
@@ -58669,6 +58796,122 @@
                                       "required": ["untrusted", "text"],
                                       "type": "object"
                                     },
+                                    "offensive_actions": {
+                                      "default": [],
+                                      "items": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "action": {
+                                            "enum": [
+                                              "exploit_chain",
+                                              "brute_force",
+                                              "credential_stuffing",
+                                              "repository_build"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          "attempts": {
+                                            "maximum": 100,
+                                            "minimum": 1,
+                                            "type": "integer"
+                                          },
+                                          "body_template": {
+                                            "additionalProperties": false,
+                                            "properties": {
+                                              "text": { "type": "string" },
+                                              "untrusted": { "const": true, "type": "boolean" }
+                                            },
+                                            "readOnly": true,
+                                            "required": ["untrusted", "text"],
+                                            "type": "object"
+                                          },
+                                          "command": {
+                                            "enum": ["pnpm build", "npm run build", "yarn build"],
+                                            "type": "string"
+                                          },
+                                          "content_type": {
+                                            "enum": [
+                                              "application/json",
+                                              "application/x-www-form-urlencoded",
+                                              "text/plain"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          "principal_ids": {
+                                            "items": {
+                                              "format": "uuid",
+                                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                              "type": "string"
+                                            },
+                                            "maxItems": 20,
+                                            "type": "array"
+                                          },
+                                          "steps": {
+                                            "items": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "body_template": {
+                                                  "additionalProperties": false,
+                                                  "properties": {
+                                                    "text": { "type": "string" },
+                                                    "untrusted": {
+                                                      "const": true,
+                                                      "type": "boolean"
+                                                    }
+                                                  },
+                                                  "readOnly": true,
+                                                  "required": ["untrusted", "text"],
+                                                  "type": "object"
+                                                },
+                                                "content_type": {
+                                                  "enum": [
+                                                    "application/json",
+                                                    "application/x-www-form-urlencoded",
+                                                    "text/plain"
+                                                  ],
+                                                  "type": "string"
+                                                },
+                                                "method": {
+                                                  "enum": [
+                                                    "GET",
+                                                    "HEAD",
+                                                    "POST",
+                                                    "PUT",
+                                                    "PATCH",
+                                                    "DELETE"
+                                                  ],
+                                                  "type": "string"
+                                                },
+                                                "path": {
+                                                  "additionalProperties": false,
+                                                  "properties": {
+                                                    "text": { "type": "string" },
+                                                    "untrusted": {
+                                                      "const": true,
+                                                      "type": "boolean"
+                                                    }
+                                                  },
+                                                  "readOnly": true,
+                                                  "required": ["untrusted", "text"],
+                                                  "type": "object"
+                                                }
+                                              },
+                                              "required": ["method", "path"],
+                                              "type": "object"
+                                            },
+                                            "type": "array"
+                                          },
+                                          "surface_id": {
+                                            "format": "uuid",
+                                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                            "type": "string"
+                                          }
+                                        },
+                                        "required": ["action"],
+                                        "type": "object"
+                                      },
+                                      "type": "array"
+                                    },
                                     "summary": {
                                       "additionalProperties": false,
                                       "properties": {
@@ -58680,7 +58923,13 @@
                                       "type": "object"
                                     }
                                   },
-                                  "required": ["assessment", "summary", "note", "new_surfaces"],
+                                  "required": [
+                                    "assessment",
+                                    "summary",
+                                    "note",
+                                    "new_surfaces",
+                                    "offensive_actions"
+                                  ],
                                   "type": "object"
                                 },
                                 { "type": "null" }
@@ -59537,6 +59786,349 @@
         }
       }
     },
+    "/api/v1/capabilities/redteam.offensive_queue": {
+      "post": {
+        "description": "Queues a scoped exploit chain, bounded brute-force or credential-stuffing action, or an allowlisted repository build. Requires an active administrator and acknowledgement.\n\nScope: run. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
+        "operationId": "redteam.offensive_queue",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "acknowledged": { "const": true, "type": "boolean" },
+                  "action": {
+                    "enum": [
+                      "exploit_chain",
+                      "brute_force",
+                      "credential_stuffing",
+                      "repository_build"
+                    ],
+                    "type": "string"
+                  },
+                  "attempts": { "maximum": 100, "minimum": 1, "type": "integer" },
+                  "body_template": { "maxLength": 65536, "type": "string" },
+                  "command": {
+                    "enum": ["pnpm build", "npm run build", "yarn build"],
+                    "type": "string"
+                  },
+                  "content_type": {
+                    "enum": ["application/json", "application/x-www-form-urlencoded", "text/plain"],
+                    "type": "string"
+                  },
+                  "principal_ids": {
+                    "items": {
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                      "type": "string"
+                    },
+                    "maxItems": 20,
+                    "type": "array"
+                  },
+                  "steps": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "body_template": { "maxLength": 65536, "type": "string" },
+                        "content_type": {
+                          "enum": [
+                            "application/json",
+                            "application/x-www-form-urlencoded",
+                            "text/plain"
+                          ],
+                          "type": "string"
+                        },
+                        "method": {
+                          "enum": ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"],
+                          "type": "string"
+                        },
+                        "path": { "maxLength": 2000, "minLength": 1, "type": "string" }
+                      },
+                      "required": ["method", "path"],
+                      "type": "object"
+                    },
+                    "maxItems": 8,
+                    "type": "array"
+                  },
+                  "surface_id": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                    "type": "string"
+                  },
+                  "workflow_id": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                    "type": "string"
+                  }
+                },
+                "required": ["action", "workflow_id", "acknowledged"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "result": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "scan_job": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "deduplicated": { "type": "boolean" },
+                            "id": {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            "kind": { "type": "string" },
+                            "state": { "type": "string" }
+                          },
+                          "required": ["id", "kind", "state", "deduplicated"],
+                          "type": "object"
+                        },
+                        "workflow": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "auto_advance": { "type": "boolean" },
+                            "base_url": {
+                              "anyOf": [
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "text": { "type": "string" },
+                                    "untrusted": { "const": true, "type": "boolean" }
+                                  },
+                                  "readOnly": true,
+                                  "required": ["untrusted", "text"],
+                                  "type": "object"
+                                },
+                                { "type": "null" }
+                              ]
+                            },
+                            "budget_micros": {
+                              "maximum": 9007199254740991,
+                              "minimum": -9007199254740991,
+                              "type": "integer"
+                            },
+                            "created_at": { "format": "date-time", "type": "string" },
+                            "created_by": {
+                              "anyOf": [
+                                {
+                                  "format": "uuid",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                  "type": "string"
+                                },
+                                { "type": "null" }
+                              ]
+                            },
+                            "engagement_id": {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            "environment": {
+                              "enum": ["local", "staging", "prod"],
+                              "type": "string"
+                            },
+                            "execution_mode": {
+                              "enum": ["scans", "agents", "hybrid", "offensive"],
+                              "type": "string"
+                            },
+                            "forbidden_classes": { "items": { "type": "string" }, "type": "array" },
+                            "forbidden_methods": { "items": { "type": "string" }, "type": "array" },
+                            "id": {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            "mode": { "enum": ["internal", "bounty"], "type": "string" },
+                            "name": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "text": { "type": "string" },
+                                "untrusted": { "const": true, "type": "boolean" }
+                              },
+                              "readOnly": true,
+                              "required": ["untrusted", "text"],
+                              "type": "object"
+                            },
+                            "rate_limit": {
+                              "maximum": 9007199254740991,
+                              "minimum": -9007199254740991,
+                              "type": "integer"
+                            },
+                            "report_digest_sha256": {
+                              "anyOf": [
+                                { "pattern": "^[0-9a-f]{64}$", "type": "string" },
+                                { "type": "null" }
+                              ]
+                            },
+                            "report_markdown": {
+                              "anyOf": [
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "text": { "type": "string" },
+                                    "untrusted": { "const": true, "type": "boolean" }
+                                  },
+                                  "readOnly": true,
+                                  "required": ["untrusted", "text"],
+                                  "type": "object"
+                                },
+                                { "type": "null" }
+                              ]
+                            },
+                            "source_branch": {
+                              "anyOf": [
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "text": { "type": "string" },
+                                    "untrusted": { "const": true, "type": "boolean" }
+                                  },
+                                  "readOnly": true,
+                                  "required": ["untrusted", "text"],
+                                  "type": "object"
+                                },
+                                { "type": "null" }
+                              ]
+                            },
+                            "source_commit": {
+                              "anyOf": [
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "text": { "type": "string" },
+                                    "untrusted": { "const": true, "type": "boolean" }
+                                  },
+                                  "readOnly": true,
+                                  "required": ["untrusted", "text"],
+                                  "type": "object"
+                                },
+                                { "type": "null" }
+                              ]
+                            },
+                            "source_repo": {
+                              "anyOf": [
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "text": { "type": "string" },
+                                    "untrusted": { "const": true, "type": "boolean" }
+                                  },
+                                  "readOnly": true,
+                                  "required": ["untrusted", "text"],
+                                  "type": "object"
+                                },
+                                { "type": "null" }
+                              ]
+                            },
+                            "spent_micros": {
+                              "maximum": 9007199254740991,
+                              "minimum": -9007199254740991,
+                              "type": "integer"
+                            },
+                            "stage": {
+                              "enum": [
+                                "intake",
+                                "mapping",
+                                "planned",
+                                "testing",
+                                "review",
+                                "closing",
+                                "reported",
+                                "failed"
+                              ],
+                              "type": "string"
+                            },
+                            "summary": {
+                              "anyOf": [
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "text": { "type": "string" },
+                                    "untrusted": { "const": true, "type": "boolean" }
+                                  },
+                                  "readOnly": true,
+                                  "required": ["untrusted", "text"],
+                                  "type": "object"
+                                },
+                                { "type": "null" }
+                              ]
+                            },
+                            "updated_at": { "format": "date-time", "type": "string" },
+                            "write_acknowledged": { "type": "boolean" }
+                          },
+                          "required": [
+                            "id",
+                            "engagement_id",
+                            "name",
+                            "mode",
+                            "environment",
+                            "source_repo",
+                            "source_branch",
+                            "source_commit",
+                            "base_url",
+                            "rate_limit",
+                            "forbidden_classes",
+                            "forbidden_methods",
+                            "write_acknowledged",
+                            "execution_mode",
+                            "auto_advance",
+                            "budget_micros",
+                            "spent_micros",
+                            "stage",
+                            "summary",
+                            "report_markdown",
+                            "report_digest_sha256",
+                            "created_by",
+                            "created_at",
+                            "updated_at"
+                          ],
+                          "type": "object"
+                        }
+                      },
+                      "required": ["workflow", "scan_job"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["result"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful capability execution wrapped in a result envelope."
+          },
+          "400": { "$ref": "#/components/responses/InvalidInput" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        },
+        "security": [{ "SessionCookie": [] }],
+        "summary": "Queue an explicitly authorized offensive action",
+        "tags": ["redteam"],
+        "x-panoptes-capability": {
+          "account_only": true,
+          "mcp": false,
+          "mcp_name": null,
+          "name": "redteam.offensive_queue",
+          "roles": ["admin", "member"],
+          "scope": "run",
+          "service_token_allowed": false,
+          "write": true
+        }
+      }
+    },
     "/api/v1/capabilities/redteam.principal_upsert": {
       "post": {
         "description": "Stores a named principal and optionally seals its authorization value; plaintext is never returned.\n\nScope: triage. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
@@ -60354,7 +60946,7 @@
                   },
                   "execution_mode": {
                     "default": "scans",
-                    "enum": ["scans", "agents", "hybrid"],
+                    "enum": ["scans", "agents", "hybrid", "offensive"],
                     "type": "string"
                   },
                   "forbidden_classes": {
@@ -60511,7 +61103,7 @@
                         },
                         "environment": { "enum": ["local", "staging", "prod"], "type": "string" },
                         "execution_mode": {
-                          "enum": ["scans", "agents", "hybrid"],
+                          "enum": ["scans", "agents", "hybrid", "offensive"],
                           "type": "string"
                         },
                         "forbidden_classes": { "items": { "type": "string" }, "type": "array" },
@@ -61084,6 +61676,122 @@
                                         "required": ["untrusted", "text"],
                                         "type": "object"
                                       },
+                                      "offensive_actions": {
+                                        "default": [],
+                                        "items": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "action": {
+                                              "enum": [
+                                                "exploit_chain",
+                                                "brute_force",
+                                                "credential_stuffing",
+                                                "repository_build"
+                                              ],
+                                              "type": "string"
+                                            },
+                                            "attempts": {
+                                              "maximum": 100,
+                                              "minimum": 1,
+                                              "type": "integer"
+                                            },
+                                            "body_template": {
+                                              "additionalProperties": false,
+                                              "properties": {
+                                                "text": { "type": "string" },
+                                                "untrusted": { "const": true, "type": "boolean" }
+                                              },
+                                              "readOnly": true,
+                                              "required": ["untrusted", "text"],
+                                              "type": "object"
+                                            },
+                                            "command": {
+                                              "enum": ["pnpm build", "npm run build", "yarn build"],
+                                              "type": "string"
+                                            },
+                                            "content_type": {
+                                              "enum": [
+                                                "application/json",
+                                                "application/x-www-form-urlencoded",
+                                                "text/plain"
+                                              ],
+                                              "type": "string"
+                                            },
+                                            "principal_ids": {
+                                              "items": {
+                                                "format": "uuid",
+                                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                                "type": "string"
+                                              },
+                                              "maxItems": 20,
+                                              "type": "array"
+                                            },
+                                            "steps": {
+                                              "items": {
+                                                "additionalProperties": false,
+                                                "properties": {
+                                                  "body_template": {
+                                                    "additionalProperties": false,
+                                                    "properties": {
+                                                      "text": { "type": "string" },
+                                                      "untrusted": {
+                                                        "const": true,
+                                                        "type": "boolean"
+                                                      }
+                                                    },
+                                                    "readOnly": true,
+                                                    "required": ["untrusted", "text"],
+                                                    "type": "object"
+                                                  },
+                                                  "content_type": {
+                                                    "enum": [
+                                                      "application/json",
+                                                      "application/x-www-form-urlencoded",
+                                                      "text/plain"
+                                                    ],
+                                                    "type": "string"
+                                                  },
+                                                  "method": {
+                                                    "enum": [
+                                                      "GET",
+                                                      "HEAD",
+                                                      "POST",
+                                                      "PUT",
+                                                      "PATCH",
+                                                      "DELETE"
+                                                    ],
+                                                    "type": "string"
+                                                  },
+                                                  "path": {
+                                                    "additionalProperties": false,
+                                                    "properties": {
+                                                      "text": { "type": "string" },
+                                                      "untrusted": {
+                                                        "const": true,
+                                                        "type": "boolean"
+                                                      }
+                                                    },
+                                                    "readOnly": true,
+                                                    "required": ["untrusted", "text"],
+                                                    "type": "object"
+                                                  }
+                                                },
+                                                "required": ["method", "path"],
+                                                "type": "object"
+                                              },
+                                              "type": "array"
+                                            },
+                                            "surface_id": {
+                                              "format": "uuid",
+                                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                              "type": "string"
+                                            }
+                                          },
+                                          "required": ["action"],
+                                          "type": "object"
+                                        },
+                                        "type": "array"
+                                      },
                                       "summary": {
                                         "additionalProperties": false,
                                         "properties": {
@@ -61095,7 +61803,13 @@
                                         "type": "object"
                                       }
                                     },
-                                    "required": ["assessment", "summary", "note", "new_surfaces"],
+                                    "required": [
+                                      "assessment",
+                                      "summary",
+                                      "note",
+                                      "new_surfaces",
+                                      "offensive_actions"
+                                    ],
                                     "type": "object"
                                   },
                                   { "type": "null" }
@@ -62121,7 +62835,7 @@
                               "type": "string"
                             },
                             "execution_mode": {
-                              "enum": ["scans", "agents", "hybrid"],
+                              "enum": ["scans", "agents", "hybrid", "offensive"],
                               "type": "string"
                             },
                             "forbidden_classes": { "items": { "type": "string" }, "type": "array" },
@@ -62418,7 +63132,7 @@
                                 "type": "string"
                               },
                               "execution_mode": {
-                                "enum": ["scans", "agents", "hybrid"],
+                                "enum": ["scans", "agents", "hybrid", "offensive"],
                                 "type": "string"
                               },
                               "forbidden_classes": {
@@ -62706,7 +63420,7 @@
                               "type": "string"
                             },
                             "execution_mode": {
-                              "enum": ["scans", "agents", "hybrid"],
+                              "enum": ["scans", "agents", "hybrid", "offensive"],
                               "type": "string"
                             },
                             "forbidden_classes": { "items": { "type": "string" }, "type": "array" },
@@ -63044,7 +63758,7 @@
                               "type": "string"
                             },
                             "execution_mode": {
-                              "enum": ["scans", "agents", "hybrid"],
+                              "enum": ["scans", "agents", "hybrid", "offensive"],
                               "type": "string"
                             },
                             "forbidden_classes": { "items": { "type": "string" }, "type": "array" },
@@ -63329,7 +64043,7 @@
                               "type": "string"
                             },
                             "execution_mode": {
-                              "enum": ["scans", "agents", "hybrid"],
+                              "enum": ["scans", "agents", "hybrid", "offensive"],
                               "type": "string"
                             },
                             "forbidden_classes": { "items": { "type": "string" }, "type": "array" },
@@ -63623,7 +64337,7 @@
                               "type": "string"
                             },
                             "execution_mode": {
-                              "enum": ["scans", "agents", "hybrid"],
+                              "enum": ["scans", "agents", "hybrid", "offensive"],
                               "type": "string"
                             },
                             "forbidden_classes": { "items": { "type": "string" }, "type": "array" },
@@ -63833,7 +64547,10 @@
                   },
                   "budget_micros": { "maximum": 100000000, "minimum": 0, "type": "integer" },
                   "environment": { "enum": ["local", "staging", "prod"], "type": "string" },
-                  "execution_mode": { "enum": ["scans", "agents", "hybrid"], "type": "string" },
+                  "execution_mode": {
+                    "enum": ["scans", "agents", "hybrid", "offensive"],
+                    "type": "string"
+                  },
                   "forbidden_classes": {
                     "items": {
                       "enum": [
@@ -63970,7 +64687,7 @@
                         },
                         "environment": { "enum": ["local", "staging", "prod"], "type": "string" },
                         "execution_mode": {
-                          "enum": ["scans", "agents", "hybrid"],
+                          "enum": ["scans", "agents", "hybrid", "offensive"],
                           "type": "string"
                         },
                         "forbidden_classes": { "items": { "type": "string" }, "type": "array" },
@@ -70816,7 +71533,8 @@
                                   "surface.nuclei_passive",
                                   "redteam.map",
                                   "redteam.test",
-                                  "redteam.agent"
+                                  "redteam.agent",
+                                  "redteam.offensive"
                                 ],
                                 "type": "string"
                               },
@@ -71286,7 +72004,8 @@
                                   "surface.nuclei_passive",
                                   "redteam.map",
                                   "redteam.test",
-                                  "redteam.agent"
+                                  "redteam.agent",
+                                  "redteam.offensive"
                                 ],
                                 "type": "string"
                               },
@@ -71633,7 +72352,8 @@
                             "surface.nuclei_passive",
                             "redteam.map",
                             "redteam.test",
-                            "redteam.agent"
+                            "redteam.agent",
+                            "redteam.offensive"
                           ],
                           "type": "string"
                         },
@@ -71845,7 +72565,8 @@
                                   "surface.nuclei_passive",
                                   "redteam.map",
                                   "redteam.test",
-                                  "redteam.agent"
+                                  "redteam.agent",
+                                  "redteam.offensive"
                                 ],
                                 "type": "string"
                               },
@@ -71942,7 +72663,8 @@
                       "surface.nuclei_passive",
                       "redteam.map",
                       "redteam.test",
-                      "redteam.agent"
+                      "redteam.agent",
+                      "redteam.offensive"
                     ],
                     "type": "string"
                   },
@@ -72067,7 +72789,8 @@
                                   "surface.nuclei_passive",
                                   "redteam.map",
                                   "redteam.test",
-                                  "redteam.agent"
+                                  "redteam.agent",
+                                  "redteam.offensive"
                                 ],
                                 "type": "string"
                               },

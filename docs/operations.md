@@ -1,6 +1,6 @@
 # Operation reference
 
-Find the scope and tool name for each of the 376 operations in this checkout. Check `GET /api/v1/capabilities` or MCP `tools/list` to see which ones your account or token can discover.
+Find the scope and tool name for each of the 377 operations in this checkout. Check `GET /api/v1/capabilities` or MCP `tools/list` to see which ones your account or token can discover.
 
 See [API access and permissions](api.md) for authentication and requests, [the agent guide](agents.md) for tool use and [the JSON reference](operations.json) for descriptions and schemas.
 
@@ -551,25 +551,26 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 
 ## Redteam
 
-| Operation                     | Purpose                                     | Scope    | Writes | Account only | MCP tool                  |
-| ----------------------------- | ------------------------------------------- | -------- | ------ | ------------ | ------------------------- |
-| `redteam.agent_queue`         | Queue a red-team agent draft                | `run`    | Yes    | Yes          | None                      |
-| `redteam.agent_review`        | Review an agent draft                       | `triage` | Yes    | Yes          | None                      |
-| `redteam.artifact_create`     | Record a red-team test artifact             | `triage` | Yes    | Yes          | None                      |
-| `redteam.artifact_update`     | Record red-team artifact cleanup            | `triage` | Yes    | Yes          | None                      |
-| `redteam.check_update`        | Review a red-team check outcome             | `triage` | Yes    | Yes          | None                      |
-| `redteam.finding_create`      | Record a manually reviewed red-team finding | `triage` | Yes    | Yes          | None                      |
-| `redteam.principal_upsert`    | Save a red-team test principal              | `triage` | Yes    | Yes          | None                      |
-| `redteam.surface_create`      | Add a red-team surface manually             | `triage` | Yes    | No           | `redteam_surface_create`  |
-| `redteam.surface_review`      | Review a red-team surface                   | `triage` | Yes    | Yes          | None                      |
-| `redteam.workflow_create`     | Create an authorized red-team workflow      | `triage` | Yes    | Yes          | None                      |
-| `redteam.workflow_get`        | Get a red-team workflow and coverage ledger | `read`   | No     | No           | `redteam_workflow_get`    |
-| `redteam.workflow_list`       | List red-team workflows                     | `read`   | No     | No           | `redteam_workflow_list`   |
-| `redteam.workflow_report`     | Generate a red-team coverage report         | `triage` | Yes    | No           | `redteam_workflow_report` |
-| `redteam.workflow_scopes_set` | Replace red-team scope rules                | `triage` | Yes    | Yes          | None                      |
-| `redteam.workflow_start`      | Start an authorized red-team workflow       | `run`    | Yes    | Yes          | None                      |
-| `redteam.workflow_test`       | Queue safe red-team probes                  | `run`    | Yes    | Yes          | None                      |
-| `redteam.workflow_update`     | Update red-team workflow rules              | `triage` | Yes    | Yes          | None                      |
+| Operation                     | Purpose                                         | Scope    | Writes | Account only | MCP tool                  |
+| ----------------------------- | ----------------------------------------------- | -------- | ------ | ------------ | ------------------------- |
+| `redteam.agent_queue`         | Queue a red-team agent draft                    | `run`    | Yes    | Yes          | None                      |
+| `redteam.agent_review`        | Review an agent draft                           | `triage` | Yes    | Yes          | None                      |
+| `redteam.artifact_create`     | Record a red-team test artifact                 | `triage` | Yes    | Yes          | None                      |
+| `redteam.artifact_update`     | Record red-team artifact cleanup                | `triage` | Yes    | Yes          | None                      |
+| `redteam.check_update`        | Review a red-team check outcome                 | `triage` | Yes    | Yes          | None                      |
+| `redteam.finding_create`      | Record a manually reviewed red-team finding     | `triage` | Yes    | Yes          | None                      |
+| `redteam.offensive_queue`     | Queue an explicitly authorized offensive action | `run`    | Yes    | Yes          | None                      |
+| `redteam.principal_upsert`    | Save a red-team test principal                  | `triage` | Yes    | Yes          | None                      |
+| `redteam.surface_create`      | Add a red-team surface manually                 | `triage` | Yes    | No           | `redteam_surface_create`  |
+| `redteam.surface_review`      | Review a red-team surface                       | `triage` | Yes    | Yes          | None                      |
+| `redteam.workflow_create`     | Create an authorized red-team workflow          | `triage` | Yes    | Yes          | None                      |
+| `redteam.workflow_get`        | Get a red-team workflow and coverage ledger     | `read`   | No     | No           | `redteam_workflow_get`    |
+| `redteam.workflow_list`       | List red-team workflows                         | `read`   | No     | No           | `redteam_workflow_list`   |
+| `redteam.workflow_report`     | Generate a red-team coverage report             | `triage` | Yes    | No           | `redteam_workflow_report` |
+| `redteam.workflow_scopes_set` | Replace red-team scope rules                    | `triage` | Yes    | Yes          | None                      |
+| `redteam.workflow_start`      | Start an authorized red-team workflow           | `run`    | Yes    | Yes          | None                      |
+| `redteam.workflow_test`       | Queue safe red-team probes                      | `run`    | Yes    | Yes          | None                      |
+| `redteam.workflow_update`     | Update red-team workflow rules                  | `triage` | Yes    | Yes          | None                      |
 
 ## Releases
 

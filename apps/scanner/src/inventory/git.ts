@@ -62,6 +62,8 @@ export interface FetchedBranch {
     maxBytes: number,
     onBlob: (oid: string, data: Buffer) => Promise<void>
   ) => Promise<void>;
+  /** Materializes the fetched commit in a separate worktree for an explicitly authorized build. */
+  checkout: (destination: string) => Promise<void>;
   cleanup: () => Promise<void>;
 }
 
@@ -621,6 +623,8 @@ export async function fetchBranch(options: FetchOptions): Promise<FetchedBranch>
       read: (oid) => run(['cat-file', 'blob', oid], 'cat-file', BLOB_MAX_BYTES),
       readBlobs: (oids, maxBytes, onBlob) =>
         catFileBatch(dir, env, oids, maxBytes, onBlob, options.signal),
+      checkout: (destination) =>
+        run(['worktree', 'add', '--detach', destination, commit], 'checkout').then(() => undefined),
       cleanup,
     };
   } catch (error) {

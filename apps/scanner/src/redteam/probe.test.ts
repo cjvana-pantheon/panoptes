@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { withScannerTestDb, type Sql } from '@panoptes/db';
 import type { Job } from '@panoptes/core';
-import { redteamProbe } from './probe.js';
+import { redteamProbe, redteamProbeInternals } from './probe.js';
 import type { JobContext } from '../loop.js';
 
 const NOW = new Date('2026-12-05T12:00:00.000Z');
@@ -200,6 +200,165 @@ describe('red-team scoped probes', () => {
       expect(check).toMatchObject({ status: 'blocked' });
       expect(check?.unblock_reason).toContain('sealed authorization');
     }));
+
+  it('does not send principal authorization over HTTP', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      const workflowId = await seed(owner);
+      await oneRoute(owner, workflowId, { classes: ['authn'] });
+      await owner`update redteam_checks set required_principals = 'one' where workflow_id = ${workflowId}`;
+      await owner`
+        insert into redteam_principals
+          (workflow_id, name, role, tenant, authorization_iv, authorization_ciphertext,
+           authorization_auth_tag, authorization_masked, authorization_fingerprint)
+        values (${workflowId}, 'user-a', 'user', 'tenant-a', decode('01', 'hex'), decode('02', 'hex'),
+          decode('03', 'hex'), 'mask', repeat('0', 64))`;
+      await owner`update redteam_surfaces set location = 'http://example.test/probe' where workflow_id = ${workflowId}`;
+      let requests = 0;
+      const handler = redteamProbe({
+        now: () => NOW,
+        sleep: async () => {},
+        resolve: () => Promise.resolve([{ address: '93.184.216.34', family: 4 }]),
+        request: () => {
+          requests += 1;
+          return Promise.resolve({ status: 200, headers: {}, body: new Uint8Array() });
+        },
+      });
+      await handler(probeJob(workflowId), probeContext(scanner));
+      expect(requests).toBe(0);
+      const [check] =
+        await scanner`select status from redteam_checks where workflow_id = ${workflowId}`;
+      expect(check?.status).toBe('blocked');
+    }));
+
+  it('refreshes the rolling rate window while reservation retries wait', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      const workflowId = await seed(owner);
+      let current = NOW;
+      const sleep = () => {
+        current = new Date(current.getTime() + 1001);
+        return Promise.resolve();
+      };
+      const first = await redteamProbeInternals.reserveSlot(
+        scanner,
+        workflowId,
+        'example.test',
+        1,
+        () => current,
+        sleep
+      );
+      const second = await redteamProbeInternals.reserveSlot(
+        scanner,
+        workflowId,
+        'example.test',
+        1,
+        () => current,
+        sleep
+      );
+      expect(first).not.toBeNull();
+      expect(second).not.toBeNull();
+    }));
+
+  it('applies current forbidden classes without sending target traffic', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      const workflowId = await seed(owner);
+      await oneRoute(owner, workflowId, { classes: ['exposure'] });
+      await owner`update redteam_workflows set forbidden_classes = array['exposure'] where id = ${workflowId}`;
+      let requests = 0;
+      const handler = redteamProbe({
+        now: () => NOW,
+        sleep: async () => {},
+        resolve: () => Promise.resolve([{ address: '93.184.216.34', family: 4 }]),
+        request: () => {
+          requests += 1;
+          return Promise.resolve({ status: 200, headers: {}, body: new Uint8Array() });
+        },
+      });
+      await handler(probeJob(workflowId), probeContext(scanner));
+      expect(requests).toBe(0);
+      expect(
+        await scanner`select status from redteam_checks where workflow_id = ${workflowId}`
+      ).toEqual([{ status: 'na' }]);
+    }));
+
+  it('rechecks scope after the reservation wait and sends no request', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      const workflowId = await seed(owner);
+      await oneRoute(owner, workflowId, { rate: 1 });
+      await owner`insert into redteam_request_slots (workflow_id, host, slot) values (${workflowId}, 'example.test', ${NOW})`;
+      let current = NOW;
+      let requests = 0;
+      const handler = redteamProbe({
+        now: () => current,
+        sleep: async () => {
+          current = new Date(current.getTime() + 1001);
+          await owner`delete from redteam_scope_rules where workflow_id = ${workflowId}`;
+        },
+        resolve: () => Promise.resolve([{ address: '93.184.216.34', family: 4 }]),
+        request: () => {
+          requests += 1;
+          return Promise.resolve({ status: 200, headers: {}, body: new Uint8Array() });
+        },
+      });
+      await handler(probeJob(workflowId), probeContext(scanner));
+      expect(requests).toBe(0);
+      const [check] =
+        await scanner`select status, unblock_reason from redteam_checks where workflow_id = ${workflowId}`;
+      expect(check?.status).toBe('blocked');
+      expect(check?.unblock_reason).toContain('outside_scope');
+    }));
+
+  it('preserves a human decision made while a request is running', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      const workflowId = await seed(owner);
+      await oneRoute(owner, workflowId, { classes: ['exposure'] });
+      const handler = redteamProbe({
+        now: () => NOW,
+        sleep: async () => {},
+        resolve: () => Promise.resolve([{ address: '93.184.216.34', family: 4 }]),
+        request: async () => {
+          await owner`update redteam_checks set status = 'na', review_status = 'rejected' where workflow_id = ${workflowId}`;
+          return { status: 200, headers: {}, body: new Uint8Array() };
+        },
+      });
+      await handler(probeJob(workflowId), probeContext(scanner));
+      expect(
+        await scanner`select status, review_status from redteam_checks where workflow_id = ${workflowId}`
+      ).toEqual([{ status: 'na', review_status: 'rejected' }]);
+    }));
+
+  it('clears a blocked state after a successful non-transport retry', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      const workflowId = await seed(owner);
+      await oneRoute(owner, workflowId, { classes: ['authn'] });
+      await owner`update redteam_checks set status = 'blocked', unblock_reason = 'old block' where workflow_id = ${workflowId}`;
+      const handler = redteamProbe({
+        now: () => NOW,
+        sleep: async () => {},
+        resolve: () => Promise.resolve([{ address: '93.184.216.34', family: 4 }]),
+        request: () => Promise.resolve({ status: 200, headers: {}, body: new Uint8Array() }),
+      });
+      await handler(probeJob(workflowId), probeContext(scanner));
+      expect(
+        await scanner`select status, unblock_reason from redteam_checks where workflow_id = ${workflowId}`
+      ).toEqual([{ status: 'todo', unblock_reason: null }]);
+    }));
+
+  it('redacts URL and credential values from stored response metadata', () => {
+    const meta = redteamProbeInternals.responseMeta({
+      status: 302,
+      headers: {
+        location: 'https://example.test/callback?code=secret#fragment',
+        'www-authenticate': 'Bearer token=secret',
+        authorization: 'Bearer secret',
+      },
+      body: new Uint8Array(),
+    });
+    expect(meta.headers).toEqual({
+      location: 'https://example.test/callback',
+      'www-authenticate': 'Bearer token=[redacted]',
+      authorization: '[redacted]',
+    });
+  });
 
   it('rechecks replaced scope after DNS and sends no request', () =>
     withScannerTestDb(async (scanner, owner) => {

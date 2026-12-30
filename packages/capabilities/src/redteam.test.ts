@@ -24,6 +24,16 @@ function call(
   );
 }
 
+async function seedWorkflow(owner: Sql): Promise<string> {
+  const [engagement] = await owner<{ id: string }[]>`
+    insert into pentest_engagements (title, vendor_or_team, methodology, scope_summary)
+    values ('Synthetic red-team capability', 'Example', 'gray_box', 'example.test') returning id`;
+  const [workflow] = await owner<{ id: string }[]>`
+    insert into redteam_workflows (engagement_id, name, mode, environment, write_acknowledged)
+    values (${engagement!.id}, 'Synthetic workflow', 'internal', 'local', true) returning id`;
+  return workflow!.id;
+}
+
 describe('authorized red-team capabilities', () => {
   it('uses valid capability names', () => {
     const names = redteamCapabilities.map((capability) => capability.name);
@@ -174,6 +184,24 @@ describe('authorized red-team capabilities', () => {
         expect(linked[0]?.source).toBe('pentest');
         const run = await app`select review_note from redteam_agent_runs where id = ${runId}`;
         expect(run[0]?.review_note).toBe('Reviewed synthetic draft');
+        const linkedEvidence = await app`
+          select evidence->>'engagement_id' as engagement_id from findings where id = ${finding.finding_id}`;
+        expect(linkedEvidence[0]?.engagement_id).toBe(engagementId);
+        const retried = await call(
+          app,
+          admin,
+          'redteam.agent_review',
+          { id: runId, decision: 'accepted' },
+          env
+        );
+        expect(retried).toMatchObject({ finding: { id: finding.id } });
+        await expectCode(
+          call(app, admin, 'redteam.agent_review', { id: runId, decision: 'rejected' }, env),
+          'conflict'
+        );
+        expect(
+          await app`select count(*)::int as count from redteam_findings where agent_run_id = ${runId}`
+        ).toEqual([{ count: 1 }]);
 
         const report = await call(app, triage, 'redteam.workflow_report', { id: workflow.id }, env);
         expect((report as { report: { text: string } }).report.text).toContain('Red team report');
@@ -192,5 +220,67 @@ describe('authorized red-team capabilities', () => {
       } finally {
         await rm(directory, { recursive: true, force: true });
       }
+    }));
+
+  it('keeps a linked check pending until the last pending draft is rejected', () =>
+    withRuntimeTestDb(async (app, owner) => {
+      const workflowId = await seedWorkflow(owner);
+      const [surface] = await owner<{ id: string }[]>`
+        insert into redteam_surfaces (workflow_id, dedupe_key, kind, location, method, reach, source)
+        values (${workflowId}, ${`redteam:review:${workflowId}`}, 'route',
+          'https://example.test/probe', 'GET', 'user', 'test') returning id`;
+      const [check] = await owner<{ id: string }[]>`
+        insert into redteam_checks
+          (workflow_id, surface_id, check_class, risk_score, priority, rationale,
+           required_principals, auto_probe, review_status)
+        values (${workflowId}, ${surface!.id}, 'exposure', 80, 'high', 'Synthetic review',
+          'none', 'http', 'pending') returning id`;
+      const output = {
+        assessment: 'needs_evidence',
+        summary: 'Synthetic draft',
+        note: 'No finding is supported.',
+        new_surfaces: [],
+      };
+      const runs = await owner<{ id: string }[]>`
+        insert into redteam_agent_runs
+          (workflow_id, check_id, surface_id, role, state, output, review_status)
+        values
+          (${workflowId}, ${check!.id}, ${surface!.id}, 'hunt', 'done', ${owner.json(output)}, 'pending'),
+          (${workflowId}, ${check!.id}, ${surface!.id}, 'hunt', 'done', ${owner.json(output)}, 'pending')
+        returning id`;
+      const admin: Actor = { kind: 'account', id: await insertAccount(owner), scopes: ['admin'] };
+      await call(app, admin, 'redteam.agent_review', {
+        id: runs[0]!.id,
+        decision: 'rejected',
+      });
+      expect(
+        await app`select review_status, status from redteam_checks where id = ${check!.id}`
+      ).toEqual([{ review_status: 'pending', status: 'todo' }]);
+      await call(app, admin, 'redteam.agent_review', {
+        id: runs[1]!.id,
+        decision: 'rejected',
+      });
+      expect(
+        await app`select review_status, status from redteam_checks where id = ${check!.id}`
+      ).toEqual([{ review_status: 'not_required', status: 'todo' }]);
+    }));
+
+  it('persists a complete report beyond the former column limit', () =>
+    withRuntimeTestDb(async (app, owner) => {
+      const workflowId = await seedWorkflow(owner);
+      await owner`
+        insert into redteam_findings
+          (workflow_id, title, severity, confidence, reproduction, impact, remediation, review_status)
+        select ${workflowId}, 'Synthetic finding ' || i, 'low', 'likely',
+          repeat('x', 10000), repeat('y', 10000), repeat('z', 10000), 'accepted'
+        from generate_series(1, 40) as i`;
+      const triage = tokenActor(randomUUID(), ['read', 'triage']);
+      const result = (await call(app, triage, 'redteam.workflow_report', {
+        id: workflowId,
+      })) as { report: { text: string } };
+      expect(result.report.text).toContain('Red team report');
+      const [stored] = await app<{ length: number }[]>`
+        select length(report_markdown) as length from redteam_workflows where id = ${workflowId}`;
+      expect(stored?.length).toBeGreaterThan(1_000_000);
     }));
 });

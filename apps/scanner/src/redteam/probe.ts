@@ -6,7 +6,12 @@ import http, { type IncomingMessage } from 'node:http';
 import https from 'node:https';
 import { isIP } from 'node:net';
 import type { LookupAddress } from 'node:dns';
-import { redteamRecords, redteamScopeAllows, parseRedteamScope } from '@panoptes/core';
+import {
+  redteamRecords,
+  redteamScopeAllows,
+  parseRedteamScope,
+  type RedteamHttpMethod,
+} from '@panoptes/core';
 import { openOpaqueSecret, readModelKeyEncryptionKey } from '@panoptes/models';
 import type { Sql } from '@panoptes/db';
 import { z } from 'zod';
@@ -45,8 +50,11 @@ export interface RedteamResponse {
 export interface RedteamRequestOptions {
   readonly url: URL;
   readonly addresses: readonly LookupAddress[];
-  readonly method: 'GET' | 'HEAD';
+  readonly method: RedteamHttpMethod;
   readonly authorization?: string;
+  readonly body?: Uint8Array;
+  readonly contentType?: string;
+  readonly userAgent?: string;
   readonly signal: AbortSignal;
   readonly timeoutMs: number;
 }
@@ -152,10 +160,14 @@ async function validatedAddresses(
 async function defaultRequest(options: RedteamRequestOptions): Promise<RedteamResponse> {
   const secure = options.url.protocol === 'https:';
   const host = bareHost(options.url.hostname);
+  if (!secure && options.authorization !== undefined)
+    throw new Error('Credentialed probes require HTTPS.');
   const headers: Record<string, string> = {
     host: options.url.host,
-    'user-agent': USER_AGENT,
+    'user-agent': options.userAgent ?? USER_AGENT,
     accept: '*/*',
+    ...(options.contentType === undefined ? {} : { 'content-type': options.contentType }),
+    ...(options.body === undefined ? {} : { 'content-length': String(options.body.byteLength) }),
     ...(options.authorization === undefined ? {} : { authorization: options.authorization }),
   };
   return new Promise((resolve, reject) => {
@@ -223,7 +235,7 @@ async function defaultRequest(options: RedteamRequestOptions): Promise<RedteamRe
       : http.request(common, collectResponse);
     request.on('timeout', () => request.destroy(new Error('probe timeout')));
     request.on('error', fail);
-    request.end();
+    request.end(options.body);
   });
 }
 
@@ -258,12 +270,13 @@ async function reserveSlot(
   workflowId: string,
   host: string,
   rateLimit: number,
-  now: Date,
+  now: () => Date,
   sleep: (ms: number) => Promise<void>
 ): Promise<Date | null> {
-  const windowStart = new Date(now.getTime() - 1000);
-  const oldest = new Date(now.getTime() - 60_000);
   for (let attempt = 0; attempt < 40; attempt += 1) {
+    const current = now();
+    const windowStart = new Date(current.getTime() - 1000);
+    const oldest = new Date(current.getTime() - 60_000);
     // The transaction lock serializes replicas for one workflow/host. The row id, rather than
     // a second-resolution timestamp, lets several requests share a slot without losing the cap.
     const reserved = await db.begin('isolation level read committed', async (tx) => {
@@ -272,11 +285,11 @@ async function reserveSlot(
       const [used] = await tx<{ count: number }[]>`
         select count(*)::int as count from redteam_request_slots
         where workflow_id = ${workflowId} and host = ${host}
-          and slot > ${windowStart} and slot <= ${now}`;
+          and slot > ${windowStart} and slot <= ${current}`;
       if ((used?.count ?? 0) >= rateLimit) return null;
       const [row] = await tx<{ slot: Date }[]>`
         insert into redteam_request_slots (workflow_id, host, slot)
-        values (${workflowId}, ${host}, ${now}) returning slot`;
+        values (${workflowId}, ${host}, ${current}) returning slot`;
       return row?.slot ?? null;
     });
     if (reserved) return reserved;
@@ -285,13 +298,43 @@ async function reserveSlot(
   return null;
 }
 
+async function updateCheckOutcome(
+  db: Sql,
+  check: Check,
+  status: 'todo' | 'pass' | 'blocked' | 'na',
+  note: string,
+  unblockReason: string | null,
+  now: Date
+): Promise<string> {
+  const [updated] = await db<{ status: string }[]>`
+    update redteam_checks set status = ${status}, note = ${note}, unblock_reason = ${unblockReason},
+      updated_at = ${now}
+    where id = ${check.id} and status = ${check.status} and review_status = ${check.review_status}
+    returning status`;
+  if (updated) return updated.status;
+  const [current] = await db<{ status: string }[]>`
+    select status from redteam_checks where id = ${check.id}`;
+  return current?.status ?? 'blocked';
+}
+
+async function excludeCheck(db: Sql, check: Check, now: Date): Promise<string> {
+  return updateCheckOutcome(
+    db,
+    check,
+    'na',
+    'Excluded by the current engagement rules.',
+    null,
+    now
+  );
+}
+
 async function blockCheck(
   db: Sql,
   check: Check,
   reason: string,
   now: Date,
   requestMeta: Record<string, unknown> = {}
-): Promise<void> {
+): Promise<string> {
   const summary = `Probe blocked: ${reason}`;
   await db`
     insert into redteam_evidence
@@ -299,9 +342,7 @@ async function blockCheck(
     values
       (${check.workflow_id}, ${check.id}, 'probe', ${summary}, ${db.json(requestMeta)}, '{}'::jsonb,
        ${sha256(summary)}, ${now})`;
-  await db`
-    update redteam_checks set status = 'blocked', unblock_reason = ${reason}, note = ${summary},
-      updated_at = ${now} where id = ${check.id}`;
+  return updateCheckOutcome(db, check, 'blocked', summary, reason, now);
 }
 
 function decryptAuthorization(
@@ -332,10 +373,48 @@ function decryptAuthorization(
   }
 }
 
+function sanitizeResponseHeader(name: string, value: string): string {
+  const lower = name.toLowerCase();
+  if (
+    [
+      'authorization',
+      'proxy-authorization',
+      'cookie',
+      'set-cookie',
+      'x-api-key',
+      'x-auth-token',
+    ].includes(lower)
+  )
+    return '[redacted]';
+  if (lower === 'location') {
+    try {
+      const url = new URL(value, 'https://redteam.invalid');
+      url.username = '';
+      url.password = '';
+      url.search = '';
+      url.hash = '';
+      return /^[a-z][a-z0-9+.-]*:/i.test(value) || value.startsWith('//')
+        ? `${url.origin}${url.pathname}`
+        : url.pathname;
+    } catch {
+      return '[redacted]';
+    }
+  }
+  return value.replace(
+    /\b((?:token|secret|credential|authorization|code|key|password|passwd|signature|nonce)\s*=\s*)[^\s,;]+/gi,
+    '$1[redacted]'
+  );
+}
+
 function responseMeta(response: RedteamResponse): Record<string, unknown> {
   return {
     status: response.status,
-    headers: response.headers,
+    headers: Object.fromEntries(
+      Object.entries(response.headers).map(([name, value]) => [
+        name,
+        sanitizeResponseHeader(name, value),
+      ])
+    ),
     body_bytes: response.body.byteLength,
     body_sha256: sha256(response.body),
     body_truncated: response.truncated === true,
@@ -390,16 +469,30 @@ export function redteamProbe(config: RedteamProbeConfig = {}): JobHandler {
     const results: { check_id: string; status: string }[] = [];
     for (const check of checks) {
       if (check.auto_probe === 'none' || check.review_status === 'pending') continue;
-      const surface = surfaces.get(check.surface_id);
-      if (!surface) {
-        await blockCheck(ctx.db, check, 'Surface is missing.', now(), {
+      const [currentWorkflow] = await ctx.db<{ forbidden_classes: string[] }[]>`
+        select forbidden_classes from redteam_workflows where id = ${workflow.id}`;
+      if (!currentWorkflow) {
+        const status = await blockCheck(ctx.db, check, 'Workflow is missing.', now(), {
           check_class: check.check_class,
         });
-        results.push({ check_id: check.id, status: 'blocked' });
+        results.push({ check_id: check.id, status });
+        continue;
+      }
+      if (currentWorkflow.forbidden_classes.includes(check.check_class)) {
+        const status = await excludeCheck(ctx.db, check, now());
+        results.push({ check_id: check.id, status });
+        continue;
+      }
+      const surface = surfaces.get(check.surface_id);
+      if (!surface) {
+        const status = await blockCheck(ctx.db, check, 'Surface is missing.', now(), {
+          check_class: check.check_class,
+        });
+        results.push({ check_id: check.id, status });
         continue;
       }
       if (surface.method !== null && surface.method !== 'GET' && surface.method !== 'HEAD') {
-        await blockCheck(
+        const status = await blockCheck(
           ctx.db,
           check,
           'Write methods require manual review; automatic probes are GET or HEAD only.',
@@ -409,7 +502,7 @@ export function redteamProbe(config: RedteamProbeConfig = {}): JobHandler {
             method: surface.method,
           }
         );
-        results.push({ check_id: check.id, status: 'blocked' });
+        results.push({ check_id: check.id, status });
         continue;
       }
       const selected = choosePrincipals(principals, check.required_principals);
@@ -420,13 +513,15 @@ export function redteamProbe(config: RedteamProbeConfig = {}): JobHandler {
             : check.required_principals === 'roles'
               ? 'Two distinct roles with sealed authorization are required.'
               : 'A sealed principal authorization is required.';
-        await blockCheck(ctx.db, check, reason, now(), { check_class: check.check_class });
-        results.push({ check_id: check.id, status: 'blocked' });
+        const status = await blockCheck(ctx.db, check, reason, now(), {
+          check_class: check.check_class,
+        });
+        results.push({ check_id: check.id, status });
         continue;
       }
       const target = targetFor(surface, workflow.base_url);
       if (target === null) {
-        await blockCheck(
+        const status = await blockCheck(
           ctx.db,
           check,
           'An absolute HTTP(S) target or workflow base URL is required.',
@@ -435,11 +530,25 @@ export function redteamProbe(config: RedteamProbeConfig = {}): JobHandler {
             check_class: check.check_class,
           }
         );
-        results.push({ check_id: check.id, status: 'blocked' });
+        results.push({ check_id: check.id, status });
+        continue;
+      }
+      if (
+        target.protocol === 'http:' &&
+        selected.some((principal) => principal?.authorization_ciphertext != null)
+      ) {
+        const status = await blockCheck(
+          ctx.db,
+          check,
+          'Credentialed probes require HTTPS; no request was sent.',
+          now(),
+          { check_class: check.check_class, target: `${target.origin}${target.pathname}` }
+        );
+        results.push({ check_id: check.id, status });
         continue;
       }
       if (check.auto_probe === 'tls' && target.protocol !== 'https:') {
-        await blockCheck(
+        const status = await blockCheck(
           ctx.db,
           check,
           'TLS probes require an HTTPS target; no request was sent.',
@@ -449,12 +558,12 @@ export function redteamProbe(config: RedteamProbeConfig = {}): JobHandler {
             target: `${target.origin}${target.pathname}`,
           }
         );
-        results.push({ check_id: check.id, status: 'blocked' });
+        results.push({ check_id: check.id, status });
         continue;
       }
       const admission = redteamScopeAllows(scopes, target.toString());
       if (!admission.allowed) {
-        await blockCheck(
+        const status = await blockCheck(
           ctx.db,
           check,
           `Target is ${admission.reason}; no request was sent.`,
@@ -464,12 +573,13 @@ export function redteamProbe(config: RedteamProbeConfig = {}): JobHandler {
             target: `${target.origin}${target.pathname}`,
           }
         );
-        results.push({ check_id: check.id, status: 'blocked' });
+        results.push({ check_id: check.id, status });
         continue;
       }
       let addresses: readonly LookupAddress[];
       const responses: RedteamResponse[] = [];
       let blockedReason: string | null = null;
+      let excluded = false;
       const method = surface.method ?? 'GET';
       const requestMeta: Record<string, unknown> = {
         check_class: check.check_class,
@@ -535,12 +645,44 @@ export function redteamProbe(config: RedteamProbeConfig = {}): JobHandler {
           workflow.id,
           target.host,
           freshWorkflow.rate_limit,
-          now(),
+          now,
           sleep
         );
         if (slot === null) {
           blockedReason =
             'The shared per-host request rate limit was exhausted; no request was sent.';
+          break;
+        }
+        const [finalWorkflowRows, finalScopeRows] = await Promise.all([
+          ctx.db<z.output<typeof workflowRow>[]>`
+            select * from redteam_workflows where id = ${workflow.id}`,
+          ctx.db<z.output<typeof scopeRow>[]>`
+            select * from redteam_scope_rules where workflow_id = ${workflow.id}`,
+        ]);
+        const finalRawWorkflow = finalWorkflowRows[0];
+        if (!finalRawWorkflow) {
+          blockedReason = 'The workflow changed before the request; no request was sent.';
+          break;
+        }
+        const finalWorkflow = workflowRow.parse(finalRawWorkflow);
+        if (
+          !finalWorkflow.write_acknowledged ||
+          (finalWorkflow.execution_mode === 'agents' && input.manual !== true) ||
+          finalWorkflow.base_url !== workflow.base_url
+        ) {
+          blockedReason = 'The workflow authorization or target changed; no request was sent.';
+          break;
+        }
+        if (finalWorkflow.forbidden_classes.includes(check.check_class)) {
+          excluded = true;
+          break;
+        }
+        const finalAdmission = redteamScopeAllows(
+          finalScopeRows.map((row) => scopeRow.parse(row)),
+          target.toString()
+        );
+        if (!finalAdmission.allowed) {
+          blockedReason = `Target is ${finalAdmission.reason}; no request was sent.`;
           break;
         }
         try {
@@ -571,14 +713,25 @@ export function redteamProbe(config: RedteamProbeConfig = {}): JobHandler {
           break;
         }
       }
+      if (excluded) {
+        const status = await excludeCheck(ctx.db, check, now());
+        results.push({ check_id: check.id, status });
+        continue;
+      }
       if (blockedReason !== null) {
-        await blockCheck(ctx.db, check, blockedReason, now(), requestMeta);
-        results.push({ check_id: check.id, status: 'blocked' });
+        const status = await blockCheck(ctx.db, check, blockedReason, now(), requestMeta);
+        results.push({ check_id: check.id, status });
         continue;
       }
       if (responses.length === 0) {
-        await blockCheck(ctx.db, check, 'No probe response was recorded.', now(), requestMeta);
-        results.push({ check_id: check.id, status: 'blocked' });
+        const status = await blockCheck(
+          ctx.db,
+          check,
+          'No probe response was recorded.',
+          now(),
+          requestMeta
+        );
+        results.push({ check_id: check.id, status });
         continue;
       }
       if (check.check_class === 'transport' || check.check_class === 'exposure') {
@@ -586,16 +739,14 @@ export function redteamProbe(config: RedteamProbeConfig = {}): JobHandler {
           check.check_class === 'transport'
             ? 'TLS connection and HTTP response observed; this is not a certificate-policy verdict.'
             : 'HTTP endpoint exposure observed; this is not an authorization verdict.';
-        await ctx.db`
-          update redteam_checks set status = 'pass', note = ${note}, unblock_reason = null, updated_at = ${now()}
-          where id = ${check.id}`;
-        results.push({ check_id: check.id, status: 'pass' });
+        const status = await updateCheckOutcome(ctx.db, check, 'pass', note, null, now());
+        results.push({ check_id: check.id, status });
       } else {
         const note = responses.some((response) => response.truncated === true)
           ? 'Probe evidence recorded with a truncated body; human or agent review is required before a pass or finding.'
           : 'Probe evidence recorded; human or agent review is required before a pass or finding.';
-        await ctx.db`update redteam_checks set note = ${note}, updated_at = ${now()} where id = ${check.id}`;
-        results.push({ check_id: check.id, status: 'todo' });
+        const status = await updateCheckOutcome(ctx.db, check, 'todo', note, null, now());
+        results.push({ check_id: check.id, status });
       }
     }
     key?.fill(0);
@@ -604,4 +755,13 @@ export function redteamProbe(config: RedteamProbeConfig = {}): JobHandler {
 }
 
 // Exported for focused synthetic tests; no network is opened by these helpers.
-export const redteamProbeInternals = { choosePrincipals, targetFor, explicitPrivateScope };
+export const redteamProbeInternals = {
+  choosePrincipals,
+  targetFor,
+  explicitPrivateScope,
+  validatedAddresses,
+  decryptAuthorization,
+  defaultRequest,
+  responseMeta,
+  reserveSlot,
+};

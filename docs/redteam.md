@@ -4,7 +4,7 @@
 
 Panoptes can run an authorized internal red-team workflow beside an existing PTaaS engagement. The workflow maps attack surface, derives a risk-ordered coverage ledger, runs safe probes, and optionally asks local or cloud-hosted model agents for draft analysis. A person reviews agent output and findings before they become confirmed records.
 
-This is a defensive, authorized, non-destructive workflow. It does not run offensive exploit chains, brute-force attacks, credential stuffing, or repository build scripts. The optional scanner service must be running to execute queued work. Set `PANOPTES_SCANNER_REDTEAM_ENABLED=true` to register the red-team handlers; it is off by default, like the other scanner engines.
+The default `scans`, `agents`, and `hybrid` modes are defensive and non-destructive. The `offensive` mode adds explicitly acknowledged, admin-only exploit chains, bounded brute-force or credential stuffing, and allowlisted repository build scripts. Automatic probes remain GET/HEAD-only, and agents still return drafts rather than sending target traffic themselves. The optional scanner service must be running to execute queued work. Set `PANOPTES_SCANNER_REDTEAM_ENABLED=true` to register the red-team handlers; it is off by default, like the other scanner engines.
 
 ## Before you start
 
@@ -23,8 +23,9 @@ Choose an engagement, a name, a mode (`internal` or `bounty`), and an environmen
 - `scans`: deterministic mapping and safe probes.
 - `agents`: model-backed draft work; automatic safe-probe jobs are not queued.
 - `hybrid`: both safe probes and model agents.
+- `offensive`: safe probes and model agents, plus separately acknowledged offensive action jobs.
 
-`auto_advance` queues the appropriate follow-up work after mapping: safe probes for `scans` or `hybrid`, and one recon draft for `agents` or `hybrid`. Later review and closure steps remain explicit human actions. You can always queue safe probes or a recon, hunt, or verify agent manually; manual safe probes also work in `agents` mode. The default agent profile is `investigation`; another existing profile can be selected for a run. A blank provider selection uses the active provider.
+`auto_advance` queues safe probes for `scans`, `hybrid`, or `offensive`, and one recon draft for `agents`, `hybrid`, or `offensive`. Later review and closure steps remain explicit human actions. You can always queue safe probes or a recon, hunt, or verify agent manually; manual safe probes also work in `agents` mode. Offensive actions always require a separate administrator action and acknowledgement, even in `offensive` mode. The default agent profile is `investigation`; another existing profile can be selected for a run. A blank provider selection uses the active provider.
 
 ### Scope rules
 
@@ -61,7 +62,7 @@ The lifecycle is `intake`, `mapping`, `planned`, `testing`, `review`, `closing`,
 
 1. **Start:** the administrator explicitly acknowledges active testing. At least one non-local include rule and the acknowledgement are required. Start queues `redteam.map`.
 2. **Map:** the scanner fetches a bounded tree from an enabled watched repository and branch without executing it, imports supported source surfaces and OpenAPI JSON/YAML documents, and can also use a base URL or manually added surfaces. A pinned `source_commit` must match the fetched branch tip; otherwise mapping stops. The fetched commit and any truncation or skipped input are recorded. It derives checks by surface kind, method, reachability, parameters, and tags. Existing pass, finding, and blocked outcomes are not overwritten by a replan.
-3. **Test or agent:** automatic work follows the execution mode. Manual **Safe probes** and agent actions are also available. A route with a relative location needs a base URL before it can be probed.
+3. **Test or agent:** automatic work follows the execution mode. Manual **Safe probes**, **Offensive action**, and agent actions are also available. A route with a relative location needs a base URL before it can be probed. In `offensive` mode, agents can propose structured `offensive_actions`; accept the draft first, then an administrator can queue each proposed action explicitly.
 4. **Review:** accept or reject agent-suggested surfaces, review check outcomes, and accept or reject agent drafts. A confirmed agent assessment requires a finding draft. Accepted findings are filed into PTaaS; rejected drafts do not create findings.
 5. **Artifacts and report:** record any test artifact with explicit cleanup instructions, mark cleanup complete after verification, then generate a Markdown report with scope, findings, surface coverage, blocked and not-done checks, and artifact cleanup. The report is SHA-256 digest-stamped. The detail screen caps large lists at 500 rows and says when it is truncated; the durable report contains the full record.
 
@@ -73,7 +74,20 @@ A hostname that resolves to a private, loopback, link-local, metadata, or reserv
 
 Scope and workflow authorization are read again after DNS and immediately before reservation/send, so a concurrent scope replacement cannot authorize a stale request. Evidence stores the check, target path, selected response headers, status, byte count, truncation flag, and body SHA-256. It does not store response bodies or authorization headers. A transport or exposure observation can be marked as an observed pass with a limited note. Authentication, authorization, injection, and other checks remain `todo` until a person or an agent reviews the evidence; one HTTP status is not a pass verdict.
 
-Model agents have no tool loop and cannot send target requests themselves. They receive fixed instructions plus untrusted, redacted context. `sanitizeRedteamAgentOutput` scrubs model prose and source-like fields before storage or human review. Provider selection, ZDR enforcement, provider keys, output validation, and the global micro-dollar ledger are shared with the rest of Panoptes. The workflow also reserves its own exact bound before a call and reconciles it afterward. Stale reservations from interrupted runs are recovered once. If a model call reserved or settled, its charge remains counted (a reserved call is settled at its bound); only a call that never reserved is released. Restore applies the same rule and marks interrupted model runs failed without accepting their output.
+Model agents have no tool loop and cannot send target requests themselves. They receive fixed instructions plus untrusted, redacted context. `sanitizeRedteamAgentOutput` scrubs model prose, source-like fields, and offensive action drafts before storage or human review. Provider selection, ZDR enforcement, provider keys, output validation, and the global micro-dollar ledger are shared with the rest of Panoptes. The workflow also reserves its own exact bound before a call and reconciles it afterward. Stale reservations from interrupted runs are recovered once. If a model call reserved or settled, its charge remains counted (a reserved call is settled at its bound); only a call that never reserved is released. Restore applies the same rule and marks interrupted model runs failed without accepting their output.
+
+### Offensive actions
+
+`redteam.offensive_queue` supports four explicit action types:
+
+- `exploit_chain`: up to eight scoped HTTP steps with explicit methods, paths, and optional body templates.
+- `brute_force`: one to one hundred bounded attempts using sealed principals and numeric candidate suffixes after the first attempt for each principal.
+- `credential_stuffing`: one attempt for each selected sealed principal, with distinct tenant or role metadata retained in the workflow.
+- `repository_build`: `pnpm build`, `npm run build`, or `yarn build` in a disposable checkout of the watched repository and branch. A pinned `source_commit` must match the fetched tip.
+
+Every action requires an active signed-in administrator, the workflow's active-testing acknowledgement, and a new action acknowledgement. For HTTP actions, the scanner checks the current workflow, surface identity, location, method, review state, forbidden methods, scope, DNS/private-address policy, and shared rate limit again before sending. Policy changes restart DNS validation and reservation; another change blocks the request. For repository builds, it checks write acknowledgement and the source repository, branch, and commit again after fetch and before execution. Aborted builds are marked unsuccessful and their process groups are killed. Offensive jobs have one attempt so a retry cannot repeat write requests or a build. Evidence contains target paths, methods, principal fingerprints, response metadata, and hashes, never request bodies, response bodies, or authorization values.
+
+Repository build scripts are arbitrary code. Panoptes uses a separate checkout, a scrubbed environment without scanner credentials, bounded output, a timeout, and process-group cleanup, but it is not a hermetic sandbox. Run them only for a trusted, explicitly authorized repository. Agent-proposed actions remain drafts until a person accepts the draft and an administrator queues them; model output never executes a shell command or write request by itself.
 
 If a provider is disabled, unconfigured, held, over budget, or returns an invalid answer, the agent run fails with a sanitized reason. It never turns that failure into a pass or a confirmed finding.
 
@@ -91,9 +105,9 @@ Agent output is always a draft until human review. `not_run`, `blocked`, and `to
 
 ## API and MCP boundaries
 
-The capability registry includes `redteam.workflow_create`, `redteam.workflow_update`, `redteam.workflow_scopes_set`, `redteam.principal_upsert`, `redteam.workflow_start`, `redteam.workflow_test`, `redteam.agent_queue`, `redteam.surface_create`, `redteam.surface_review`, `redteam.check_update`, `redteam.finding_create`, `redteam.agent_review`, `redteam.artifact_create`, `redteam.artifact_update`, `redteam.workflow_report`, `redteam.workflow_get`, and `redteam.workflow_list`.
+The capability registry includes `redteam.workflow_create`, `redteam.workflow_update`, `redteam.workflow_scopes_set`, `redteam.principal_upsert`, `redteam.workflow_start`, `redteam.workflow_test`, `redteam.offensive_queue`, `redteam.agent_queue`, `redteam.surface_create`, `redteam.surface_review`, `redteam.check_update`, `redteam.finding_create`, `redteam.agent_review`, `redteam.artifact_create`, `redteam.artifact_update`, `redteam.workflow_report`, `redteam.workflow_get`, and `redteam.workflow_list`.
 
-Read operations are available with `read` scope. Draft surface creation and report generation use `triage`. Workflow creation and execution-rule updates, execution start, probe, and agent queue operations require an active signed-in administrator and are account-only. Principal-secret writes, surface/check decisions, finding creation, agent review, and artifact creation/cleanup are account-only and excluded from MCP; a signed-in member can perform the human review actions with `triage`. Use the signed-in Pentests screen for those actions. REST clients must not put principal authorization values in logs or shell history.
+Read operations are available with `read` scope. Draft surface creation and report generation use `triage`. Workflow creation and execution-rule updates, execution start, safe-probe, offensive-action, and agent queue operations require an active signed-in administrator and are account-only. Principal-secret writes, surface/check decisions, finding creation, agent review, and artifact creation/cleanup are account-only and excluded from MCP; a signed-in member can perform the human review actions with `triage`. Use the signed-in Pentests screen for those actions. REST clients must not put principal authorization values in logs or shell history.
 
 ## Backup and recovery
 

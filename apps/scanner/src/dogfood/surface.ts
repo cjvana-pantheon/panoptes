@@ -631,6 +631,7 @@ export function importOpenApiSurface(
         };
         if (srv.host !== undefined) entry.host = srv.host;
         if (srv.port !== undefined) entry.port = srv.port;
+        if (srv.protocol !== undefined) entry.protocol = srv.protocol;
         if (typeof op.summary === 'string' && op.summary.trim().length > 0) {
           entry.description = op.summary.trim();
         } else if (typeof op.operationId === 'string' && op.operationId.trim().length > 0) {

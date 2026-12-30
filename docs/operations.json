@@ -9763,7 +9763,8 @@
                     "surface.nuclei_passive",
                     "redteam.map",
                     "redteam.test",
-                    "redteam.agent"
+                    "redteam.agent",
+                    "redteam.offensive"
                   ]
                 },
                 "state": { "type": "string", "enum": ["queued", "claimed", "done", "failed"] },
@@ -13683,7 +13684,8 @@
                   "surface.nuclei_passive",
                   "redteam.map",
                   "redteam.test",
-                  "redteam.agent"
+                  "redteam.agent",
+                  "redteam.offensive"
                 ]
               },
               "state": { "type": "string", "enum": ["queued", "claimed", "done", "failed"] },
@@ -14215,7 +14217,8 @@
                   "surface.nuclei_passive",
                   "redteam.map",
                   "redteam.test",
-                  "redteam.agent"
+                  "redteam.agent",
+                  "redteam.offensive"
                 ]
               },
               "state": { "type": "string", "enum": ["queued", "claimed", "done", "failed"] },
@@ -20536,7 +20539,8 @@
                     "surface.nuclei_passive",
                     "redteam.map",
                     "redteam.test",
-                    "redteam.agent"
+                    "redteam.agent",
+                    "redteam.offensive"
                   ]
                 },
                 "repo": { "type": ["string", "null"] },
@@ -40435,7 +40439,8 @@
                     "surface.nuclei_passive",
                     "redteam.map",
                     "redteam.test",
-                    "redteam.agent"
+                    "redteam.agent",
+                    "redteam.offensive"
                   ]
                 },
                 "state": { "type": "string", "enum": ["queued", "claimed", "done", "failed"] },
@@ -43762,9 +43767,114 @@
                           ],
                           "additionalProperties": false
                         }
+                      },
+                      "offensive_actions": {
+                        "default": [],
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "action": {
+                              "type": "string",
+                              "enum": [
+                                "exploit_chain",
+                                "brute_force",
+                                "credential_stuffing",
+                                "repository_build"
+                              ]
+                            },
+                            "surface_id": {
+                              "type": "string",
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                            },
+                            "steps": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "method": {
+                                    "type": "string",
+                                    "enum": ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]
+                                  },
+                                  "path": {
+                                    "readOnly": true,
+                                    "type": "object",
+                                    "properties": {
+                                      "untrusted": { "type": "boolean", "const": true },
+                                      "text": { "type": "string" }
+                                    },
+                                    "required": ["untrusted", "text"],
+                                    "additionalProperties": false
+                                  },
+                                  "body_template": {
+                                    "readOnly": true,
+                                    "type": "object",
+                                    "properties": {
+                                      "untrusted": { "type": "boolean", "const": true },
+                                      "text": { "type": "string" }
+                                    },
+                                    "required": ["untrusted", "text"],
+                                    "additionalProperties": false
+                                  },
+                                  "content_type": {
+                                    "type": "string",
+                                    "enum": [
+                                      "application/json",
+                                      "application/x-www-form-urlencoded",
+                                      "text/plain"
+                                    ]
+                                  }
+                                },
+                                "required": ["method", "path"],
+                                "additionalProperties": false
+                              }
+                            },
+                            "attempts": { "type": "integer", "minimum": 1, "maximum": 100 },
+                            "principal_ids": {
+                              "maxItems": 20,
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                              }
+                            },
+                            "body_template": {
+                              "readOnly": true,
+                              "type": "object",
+                              "properties": {
+                                "untrusted": { "type": "boolean", "const": true },
+                                "text": { "type": "string" }
+                              },
+                              "required": ["untrusted", "text"],
+                              "additionalProperties": false
+                            },
+                            "content_type": {
+                              "type": "string",
+                              "enum": [
+                                "application/json",
+                                "application/x-www-form-urlencoded",
+                                "text/plain"
+                              ]
+                            },
+                            "command": {
+                              "type": "string",
+                              "enum": ["pnpm build", "npm run build", "yarn build"]
+                            }
+                          },
+                          "required": ["action"],
+                          "additionalProperties": false
+                        }
                       }
                     },
-                    "required": ["assessment", "summary", "note", "new_surfaces"],
+                    "required": [
+                      "assessment",
+                      "summary",
+                      "note",
+                      "new_surfaces",
+                      "offensive_actions"
+                    ],
                     "additionalProperties": false
                   },
                   { "type": "null" }
@@ -44257,9 +44367,114 @@
                           ],
                           "additionalProperties": false
                         }
+                      },
+                      "offensive_actions": {
+                        "default": [],
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "action": {
+                              "type": "string",
+                              "enum": [
+                                "exploit_chain",
+                                "brute_force",
+                                "credential_stuffing",
+                                "repository_build"
+                              ]
+                            },
+                            "surface_id": {
+                              "type": "string",
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                            },
+                            "steps": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "method": {
+                                    "type": "string",
+                                    "enum": ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]
+                                  },
+                                  "path": {
+                                    "readOnly": true,
+                                    "type": "object",
+                                    "properties": {
+                                      "untrusted": { "type": "boolean", "const": true },
+                                      "text": { "type": "string" }
+                                    },
+                                    "required": ["untrusted", "text"],
+                                    "additionalProperties": false
+                                  },
+                                  "body_template": {
+                                    "readOnly": true,
+                                    "type": "object",
+                                    "properties": {
+                                      "untrusted": { "type": "boolean", "const": true },
+                                      "text": { "type": "string" }
+                                    },
+                                    "required": ["untrusted", "text"],
+                                    "additionalProperties": false
+                                  },
+                                  "content_type": {
+                                    "type": "string",
+                                    "enum": [
+                                      "application/json",
+                                      "application/x-www-form-urlencoded",
+                                      "text/plain"
+                                    ]
+                                  }
+                                },
+                                "required": ["method", "path"],
+                                "additionalProperties": false
+                              }
+                            },
+                            "attempts": { "type": "integer", "minimum": 1, "maximum": 100 },
+                            "principal_ids": {
+                              "maxItems": 20,
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                              }
+                            },
+                            "body_template": {
+                              "readOnly": true,
+                              "type": "object",
+                              "properties": {
+                                "untrusted": { "type": "boolean", "const": true },
+                                "text": { "type": "string" }
+                              },
+                              "required": ["untrusted", "text"],
+                              "additionalProperties": false
+                            },
+                            "content_type": {
+                              "type": "string",
+                              "enum": [
+                                "application/json",
+                                "application/x-www-form-urlencoded",
+                                "text/plain"
+                              ]
+                            },
+                            "command": {
+                              "type": "string",
+                              "enum": ["pnpm build", "npm run build", "yarn build"]
+                            }
+                          },
+                          "required": ["action"],
+                          "additionalProperties": false
+                        }
                       }
                     },
-                    "required": ["assessment", "summary", "note", "new_surfaces"],
+                    "required": [
+                      "assessment",
+                      "summary",
+                      "note",
+                      "new_surfaces",
+                      "offensive_actions"
+                    ],
                     "additionalProperties": false
                   },
                   { "type": "null" }
@@ -44979,6 +45194,295 @@
           }
         },
         "required": ["finding"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "redteam.offensive_queue",
+      "title": "Queue an explicitly authorized offensive action",
+      "description": "Queues a scoped exploit chain, bounded brute-force or credential-stuffing action, or an allowlisted repository build. Requires an active administrator and acknowledgement.",
+      "scope": "run",
+      "write": true,
+      "account_only": true,
+      "roles": ["admin", "member"],
+      "mcp": false,
+      "mcp_name": null,
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": ["exploit_chain", "brute_force", "credential_stuffing", "repository_build"]
+          },
+          "surface_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+          },
+          "steps": {
+            "maxItems": 8,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "method": {
+                  "type": "string",
+                  "enum": ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]
+                },
+                "path": { "type": "string", "minLength": 1, "maxLength": 2000 },
+                "body_template": { "type": "string", "maxLength": 65536 },
+                "content_type": {
+                  "type": "string",
+                  "enum": ["application/json", "application/x-www-form-urlencoded", "text/plain"]
+                }
+              },
+              "required": ["method", "path"],
+              "additionalProperties": false
+            }
+          },
+          "attempts": { "type": "integer", "minimum": 1, "maximum": 100 },
+          "principal_ids": {
+            "maxItems": 20,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+            }
+          },
+          "body_template": { "type": "string", "maxLength": 65536 },
+          "content_type": {
+            "type": "string",
+            "enum": ["application/json", "application/x-www-form-urlencoded", "text/plain"]
+          },
+          "command": { "type": "string", "enum": ["pnpm build", "npm run build", "yarn build"] },
+          "workflow_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+          },
+          "acknowledged": { "type": "boolean", "const": true }
+        },
+        "required": ["action", "workflow_id", "acknowledged"],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "workflow": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              "engagement_id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              "name": {
+                "readOnly": true,
+                "type": "object",
+                "properties": {
+                  "untrusted": { "type": "boolean", "const": true },
+                  "text": { "type": "string" }
+                },
+                "required": ["untrusted", "text"],
+                "additionalProperties": false
+              },
+              "mode": { "type": "string", "enum": ["internal", "bounty"] },
+              "environment": { "type": "string", "enum": ["local", "staging", "prod"] },
+              "source_repo": {
+                "anyOf": [
+                  {
+                    "readOnly": true,
+                    "type": "object",
+                    "properties": {
+                      "untrusted": { "type": "boolean", "const": true },
+                      "text": { "type": "string" }
+                    },
+                    "required": ["untrusted", "text"],
+                    "additionalProperties": false
+                  },
+                  { "type": "null" }
+                ]
+              },
+              "source_branch": {
+                "anyOf": [
+                  {
+                    "readOnly": true,
+                    "type": "object",
+                    "properties": {
+                      "untrusted": { "type": "boolean", "const": true },
+                      "text": { "type": "string" }
+                    },
+                    "required": ["untrusted", "text"],
+                    "additionalProperties": false
+                  },
+                  { "type": "null" }
+                ]
+              },
+              "source_commit": {
+                "anyOf": [
+                  {
+                    "readOnly": true,
+                    "type": "object",
+                    "properties": {
+                      "untrusted": { "type": "boolean", "const": true },
+                      "text": { "type": "string" }
+                    },
+                    "required": ["untrusted", "text"],
+                    "additionalProperties": false
+                  },
+                  { "type": "null" }
+                ]
+              },
+              "base_url": {
+                "anyOf": [
+                  {
+                    "readOnly": true,
+                    "type": "object",
+                    "properties": {
+                      "untrusted": { "type": "boolean", "const": true },
+                      "text": { "type": "string" }
+                    },
+                    "required": ["untrusted", "text"],
+                    "additionalProperties": false
+                  },
+                  { "type": "null" }
+                ]
+              },
+              "rate_limit": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "forbidden_classes": { "type": "array", "items": { "type": "string" } },
+              "forbidden_methods": { "type": "array", "items": { "type": "string" } },
+              "write_acknowledged": { "type": "boolean" },
+              "execution_mode": {
+                "type": "string",
+                "enum": ["scans", "agents", "hybrid", "offensive"]
+              },
+              "auto_advance": { "type": "boolean" },
+              "budget_micros": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "spent_micros": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "stage": {
+                "type": "string",
+                "enum": [
+                  "intake",
+                  "mapping",
+                  "planned",
+                  "testing",
+                  "review",
+                  "closing",
+                  "reported",
+                  "failed"
+                ]
+              },
+              "summary": {
+                "anyOf": [
+                  {
+                    "readOnly": true,
+                    "type": "object",
+                    "properties": {
+                      "untrusted": { "type": "boolean", "const": true },
+                      "text": { "type": "string" }
+                    },
+                    "required": ["untrusted", "text"],
+                    "additionalProperties": false
+                  },
+                  { "type": "null" }
+                ]
+              },
+              "report_markdown": {
+                "anyOf": [
+                  {
+                    "readOnly": true,
+                    "type": "object",
+                    "properties": {
+                      "untrusted": { "type": "boolean", "const": true },
+                      "text": { "type": "string" }
+                    },
+                    "required": ["untrusted", "text"],
+                    "additionalProperties": false
+                  },
+                  { "type": "null" }
+                ]
+              },
+              "report_digest_sha256": {
+                "anyOf": [{ "type": "string", "pattern": "^[0-9a-f]{64}$" }, { "type": "null" }]
+              },
+              "created_by": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                  },
+                  { "type": "null" }
+                ]
+              },
+              "created_at": { "type": "string", "format": "date-time" },
+              "updated_at": { "type": "string", "format": "date-time" }
+            },
+            "required": [
+              "id",
+              "engagement_id",
+              "name",
+              "mode",
+              "environment",
+              "source_repo",
+              "source_branch",
+              "source_commit",
+              "base_url",
+              "rate_limit",
+              "forbidden_classes",
+              "forbidden_methods",
+              "write_acknowledged",
+              "execution_mode",
+              "auto_advance",
+              "budget_micros",
+              "spent_micros",
+              "stage",
+              "summary",
+              "report_markdown",
+              "report_digest_sha256",
+              "created_by",
+              "created_at",
+              "updated_at"
+            ],
+            "additionalProperties": false
+          },
+          "scan_job": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              "kind": { "type": "string" },
+              "state": { "type": "string" },
+              "deduplicated": { "type": "boolean" }
+            },
+            "required": ["id", "kind", "state", "deduplicated"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["workflow", "scan_job"],
         "additionalProperties": false
       }
     },
@@ -45724,7 +46228,7 @@
           "execution_mode": {
             "default": "scans",
             "type": "string",
-            "enum": ["scans", "agents", "hybrid"]
+            "enum": ["scans", "agents", "hybrid", "offensive"]
           },
           "auto_advance": { "default": true, "type": "boolean" },
           "budget_micros": {
@@ -45863,7 +46367,10 @@
           "forbidden_classes": { "type": "array", "items": { "type": "string" } },
           "forbidden_methods": { "type": "array", "items": { "type": "string" } },
           "write_acknowledged": { "type": "boolean" },
-          "execution_mode": { "type": "string", "enum": ["scans", "agents", "hybrid"] },
+          "execution_mode": {
+            "type": "string",
+            "enum": ["scans", "agents", "hybrid", "offensive"]
+          },
           "auto_advance": { "type": "boolean" },
           "budget_micros": {
             "type": "integer",
@@ -46083,7 +46590,10 @@
               "forbidden_classes": { "type": "array", "items": { "type": "string" } },
               "forbidden_methods": { "type": "array", "items": { "type": "string" } },
               "write_acknowledged": { "type": "boolean" },
-              "execution_mode": { "type": "string", "enum": ["scans", "agents", "hybrid"] },
+              "execution_mode": {
+                "type": "string",
+                "enum": ["scans", "agents", "hybrid", "offensive"]
+              },
               "auto_advance": { "type": "boolean" },
               "budget_micros": {
                 "type": "integer",
@@ -47153,9 +47663,114 @@
                             ],
                             "additionalProperties": false
                           }
+                        },
+                        "offensive_actions": {
+                          "default": [],
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "action": {
+                                "type": "string",
+                                "enum": [
+                                  "exploit_chain",
+                                  "brute_force",
+                                  "credential_stuffing",
+                                  "repository_build"
+                                ]
+                              },
+                              "surface_id": {
+                                "type": "string",
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                              },
+                              "steps": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "method": {
+                                      "type": "string",
+                                      "enum": ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]
+                                    },
+                                    "path": {
+                                      "readOnly": true,
+                                      "type": "object",
+                                      "properties": {
+                                        "untrusted": { "type": "boolean", "const": true },
+                                        "text": { "type": "string" }
+                                      },
+                                      "required": ["untrusted", "text"],
+                                      "additionalProperties": false
+                                    },
+                                    "body_template": {
+                                      "readOnly": true,
+                                      "type": "object",
+                                      "properties": {
+                                        "untrusted": { "type": "boolean", "const": true },
+                                        "text": { "type": "string" }
+                                      },
+                                      "required": ["untrusted", "text"],
+                                      "additionalProperties": false
+                                    },
+                                    "content_type": {
+                                      "type": "string",
+                                      "enum": [
+                                        "application/json",
+                                        "application/x-www-form-urlencoded",
+                                        "text/plain"
+                                      ]
+                                    }
+                                  },
+                                  "required": ["method", "path"],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "attempts": { "type": "integer", "minimum": 1, "maximum": 100 },
+                              "principal_ids": {
+                                "maxItems": 20,
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "format": "uuid",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                                }
+                              },
+                              "body_template": {
+                                "readOnly": true,
+                                "type": "object",
+                                "properties": {
+                                  "untrusted": { "type": "boolean", "const": true },
+                                  "text": { "type": "string" }
+                                },
+                                "required": ["untrusted", "text"],
+                                "additionalProperties": false
+                              },
+                              "content_type": {
+                                "type": "string",
+                                "enum": [
+                                  "application/json",
+                                  "application/x-www-form-urlencoded",
+                                  "text/plain"
+                                ]
+                              },
+                              "command": {
+                                "type": "string",
+                                "enum": ["pnpm build", "npm run build", "yarn build"]
+                              }
+                            },
+                            "required": ["action"],
+                            "additionalProperties": false
+                          }
                         }
                       },
-                      "required": ["assessment", "summary", "note", "new_surfaces"],
+                      "required": [
+                        "assessment",
+                        "summary",
+                        "note",
+                        "new_surfaces",
+                        "offensive_actions"
+                      ],
                       "additionalProperties": false
                     },
                     { "type": "null" }
@@ -47570,7 +48185,10 @@
                 "forbidden_classes": { "type": "array", "items": { "type": "string" } },
                 "forbidden_methods": { "type": "array", "items": { "type": "string" } },
                 "write_acknowledged": { "type": "boolean" },
-                "execution_mode": { "type": "string", "enum": ["scans", "agents", "hybrid"] },
+                "execution_mode": {
+                  "type": "string",
+                  "enum": ["scans", "agents", "hybrid", "offensive"]
+                },
                 "auto_advance": { "type": "boolean" },
                 "budget_micros": {
                   "type": "integer",
@@ -47796,7 +48414,10 @@
               "forbidden_classes": { "type": "array", "items": { "type": "string" } },
               "forbidden_methods": { "type": "array", "items": { "type": "string" } },
               "write_acknowledged": { "type": "boolean" },
-              "execution_mode": { "type": "string", "enum": ["scans", "agents", "hybrid"] },
+              "execution_mode": {
+                "type": "string",
+                "enum": ["scans", "agents", "hybrid", "offensive"]
+              },
               "auto_advance": { "type": "boolean" },
               "budget_micros": {
                 "type": "integer",
@@ -48045,7 +48666,10 @@
               "forbidden_classes": { "type": "array", "items": { "type": "string" } },
               "forbidden_methods": { "type": "array", "items": { "type": "string" } },
               "write_acknowledged": { "type": "boolean" },
-              "execution_mode": { "type": "string", "enum": ["scans", "agents", "hybrid"] },
+              "execution_mode": {
+                "type": "string",
+                "enum": ["scans", "agents", "hybrid", "offensive"]
+              },
               "auto_advance": { "type": "boolean" },
               "budget_micros": {
                 "type": "integer",
@@ -48317,7 +48941,10 @@
               "forbidden_classes": { "type": "array", "items": { "type": "string" } },
               "forbidden_methods": { "type": "array", "items": { "type": "string" } },
               "write_acknowledged": { "type": "boolean" },
-              "execution_mode": { "type": "string", "enum": ["scans", "agents", "hybrid"] },
+              "execution_mode": {
+                "type": "string",
+                "enum": ["scans", "agents", "hybrid", "offensive"]
+              },
               "auto_advance": { "type": "boolean" },
               "budget_micros": {
                 "type": "integer",
@@ -48566,7 +49193,10 @@
               "forbidden_classes": { "type": "array", "items": { "type": "string" } },
               "forbidden_methods": { "type": "array", "items": { "type": "string" } },
               "write_acknowledged": { "type": "boolean" },
-              "execution_mode": { "type": "string", "enum": ["scans", "agents", "hybrid"] },
+              "execution_mode": {
+                "type": "string",
+                "enum": ["scans", "agents", "hybrid", "offensive"]
+              },
               "auto_advance": { "type": "boolean" },
               "budget_micros": {
                 "type": "integer",
@@ -48773,7 +49403,10 @@
             "items": { "type": "string", "enum": ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] }
           },
           "write_acknowledged": { "type": "boolean" },
-          "execution_mode": { "type": "string", "enum": ["scans", "agents", "hybrid"] },
+          "execution_mode": {
+            "type": "string",
+            "enum": ["scans", "agents", "hybrid", "offensive"]
+          },
           "auto_advance": { "type": "boolean" },
           "budget_micros": { "type": "integer", "minimum": 0, "maximum": 100000000 }
         },
@@ -48874,7 +49507,10 @@
           "forbidden_classes": { "type": "array", "items": { "type": "string" } },
           "forbidden_methods": { "type": "array", "items": { "type": "string" } },
           "write_acknowledged": { "type": "boolean" },
-          "execution_mode": { "type": "string", "enum": ["scans", "agents", "hybrid"] },
+          "execution_mode": {
+            "type": "string",
+            "enum": ["scans", "agents", "hybrid", "offensive"]
+          },
           "auto_advance": { "type": "boolean" },
           "budget_micros": {
             "type": "integer",
@@ -54065,7 +54701,8 @@
                     "surface.nuclei_passive",
                     "redteam.map",
                     "redteam.test",
-                    "redteam.agent"
+                    "redteam.agent",
+                    "redteam.offensive"
                   ]
                 },
                 "state": { "type": "string", "enum": ["queued", "claimed", "done", "failed"] },
@@ -54413,7 +55050,8 @@
                     "surface.nuclei_passive",
                     "redteam.map",
                     "redteam.test",
-                    "redteam.agent"
+                    "redteam.agent",
+                    "redteam.offensive"
                   ]
                 },
                 "status": { "type": "string", "enum": ["ok", "partial", "failing", "not_run"] },
@@ -54582,7 +55220,8 @@
               "surface.nuclei_passive",
               "redteam.map",
               "redteam.test",
-              "redteam.agent"
+              "redteam.agent",
+              "redteam.offensive"
             ]
           },
           "state": { "type": "string", "enum": ["queued", "claimed", "done", "failed"] },
@@ -54845,7 +55484,8 @@
                     "surface.nuclei_passive",
                     "redteam.map",
                     "redteam.test",
-                    "redteam.agent"
+                    "redteam.agent",
+                    "redteam.offensive"
                   ]
                 },
                 "state": { "type": "string", "enum": ["queued", "claimed", "done", "failed"] },
@@ -54911,7 +55551,8 @@
               "surface.nuclei_passive",
               "redteam.map",
               "redteam.test",
-              "redteam.agent"
+              "redteam.agent",
+              "redteam.offensive"
             ]
           },
           "state": { "type": "string", "enum": ["queued", "claimed", "done", "failed"] },
@@ -54972,7 +55613,8 @@
                     "surface.nuclei_passive",
                     "redteam.map",
                     "redteam.test",
-                    "redteam.agent"
+                    "redteam.agent",
+                    "redteam.offensive"
                   ]
                 },
                 "state": { "type": "string", "enum": ["queued", "claimed", "done", "failed"] },

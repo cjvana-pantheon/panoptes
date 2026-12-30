@@ -22,7 +22,7 @@ export const redteamWorkflowItemSchema = z.object({
   base_url: nullableOutside,
   rate_limit: z.number(),
   write_acknowledged: z.boolean(),
-  execution_mode: z.enum(['scans', 'agents', 'hybrid']),
+  execution_mode: z.enum(['scans', 'agents', 'hybrid', 'offensive']),
   auto_advance: z.boolean(),
   budget_micros: z.number(),
   spent_micros: z.number(),
@@ -134,6 +134,28 @@ export const redteamArtifactItemSchema = z.object({
   created_at: time,
   done_at: time.nullable(),
 });
+export const redteamOffensiveDraftItemSchema = z
+  .object({
+    action: z.enum(['exploit_chain', 'brute_force', 'credential_stuffing', 'repository_build']),
+    surface_id: id.optional(),
+    steps: z
+      .array(
+        z.object({
+          method: z.string(),
+          path: outside,
+          body_template: outside.optional(),
+          content_type: z.string().optional(),
+        })
+      )
+      .optional(),
+    attempts: z.number().optional(),
+    principal_ids: z.array(id).optional(),
+    body_template: outside.optional(),
+    content_type: z.string().optional(),
+    command: z.string().optional(),
+  })
+  .passthrough();
+export type RedteamOffensiveDraftItem = z.infer<typeof redteamOffensiveDraftItemSchema>;
 export const redteamAgentOutputItemSchema = z.object({
   assessment: z.string(),
   summary: outside,
@@ -149,6 +171,7 @@ export const redteamAgentOutputItemSchema = z.object({
     })
     .optional(),
   new_surfaces: z.array(z.object({ location: outside, kind: z.string() })),
+  offensive_actions: z.array(redteamOffensiveDraftItemSchema).default([]),
 });
 export const redteamAgentRunItemSchema = z.object({
   id,

@@ -3,6 +3,9 @@ import {
   deriveRedteamPlan,
   parseRedteamScope,
   redteamReportMarkdown,
+  REDTEAM_EXECUTION_MODES,
+  redteamAgentOutputSchema,
+  redteamOffensiveInputSchema,
   redteamScopeAllows,
   redteamScopeAllowsUrl,
 } from './redteam.js';
@@ -101,6 +104,42 @@ describe('red team scope language', () => {
       )
     ).toBe(true);
   });
+
+  it('fails closed for malformed IPv6, literal IP aliases, decoding errors and wildcard paths', () => {
+    expect(() => parseRedteamScope('192.0.2.1::/0')).toThrow();
+    expect(parseRedteamScope('::ffff:192.0.2.1/128').cidr).toBeDefined();
+    expect(
+      redteamScopeAllowsUrl(
+        [
+          { pattern: '[::1]:8080', exclude: false },
+          { pattern: '[0:0:0:0:0:0:0:1]:8080', exclude: true },
+        ],
+        'http://[::1]:8080/'
+      )
+    ).toBe(false);
+    expect(
+      redteamScopeAllowsUrl(
+        [{ pattern: '127.0.0.1:8000/api/*', exclude: false }],
+        'http://127.0.0.1:8000/api/%ff%2f..%2f..%2fadmin/secret'
+      )
+    ).toBe(false);
+    const starRules = [
+      { pattern: 'example.test', exclude: false },
+      { pattern: 'example.test/admin/*', exclude: true },
+    ];
+    expect(redteamScopeAllowsUrl(starRules, 'https://example.test/admin/*/users')).toBe(false);
+    expect(redteamScopeAllowsUrl(starRules, 'https://example.test/admin/users')).toBe(false);
+    expect(redteamScopeAllowsUrl(starRules, 'https://example.test/api/users')).toBe(true);
+  });
+
+  it('requires URL scopes to retain their declared scheme', () => {
+    const secure = [{ pattern: 'https://example.test', exclude: false }];
+    expect(redteamScopeAllowsUrl(secure, 'https://example.test/')).toBe(true);
+    expect(redteamScopeAllowsUrl(secure, 'http://example.test:443/')).toBe(false);
+    expect(
+      redteamScopeAllowsUrl([{ pattern: 'example.test', exclude: false }], 'http://example.test/')
+    ).toBe(true);
+  });
 });
 
 describe('red team planner and report', () => {
@@ -179,6 +218,26 @@ describe('red team planner and report', () => {
     expect(report).not.toContain('No checks remain');
   });
 
+  it('applies forbidden methods to every check class', () => {
+    const plans = deriveRedteamPlan(
+      [
+        {
+          id: 'surface-1',
+          kind: 'route',
+          location: 'https://example.test/api/users',
+          method: 'GET',
+          reach: 'user',
+          params: [],
+          tags: [],
+          source: 'manual',
+        },
+      ],
+      { forbiddenMethods: ['GET'] }
+    );
+    expect(plans.length).toBeGreaterThan(0);
+    expect(plans.every((plan) => plan.status === 'na')).toBe(true);
+  });
+
   it('redacts key blocks without a backtracking regular expression', () => {
     const report = redteamReportMarkdown({
       name: 'Northwind Ledger keys',
@@ -203,5 +262,69 @@ describe('red team planner and report', () => {
     expect(report).toContain('[redacted key]');
     expect(report).not.toContain('secret-key-material');
     expect(report).not.toContain('PRIVATE KEY-----');
+  });
+});
+
+describe('offensive red-team contracts', () => {
+  it('offers offensive mode and validates each executable action shape', () => {
+    expect(REDTEAM_EXECUTION_MODES).toContain('offensive');
+    const base = {
+      workflow_id: '00000000-0000-4000-8000-000000000001',
+      acknowledged: true as const,
+    };
+    expect(
+      redteamOffensiveInputSchema.safeParse({
+        ...base,
+        action: 'exploit_chain',
+        surface_id: '00000000-0000-4000-8000-000000000002',
+        steps: [{ method: 'POST', path: '/api/login' }],
+      }).success
+    ).toBe(true);
+    expect(
+      redteamOffensiveInputSchema.safeParse({
+        ...base,
+        action: 'repository_build',
+        command: 'pnpm build',
+      }).success
+    ).toBe(true);
+    expect(
+      redteamOffensiveInputSchema.safeParse({
+        ...base,
+        action: 'brute_force',
+        surface_id: '00000000-0000-4000-8000-000000000002',
+        principal_ids: [],
+      }).success
+    ).toBe(false);
+    expect(
+      redteamOffensiveInputSchema.safeParse({
+        ...base,
+        acknowledged: false,
+        action: 'repository_build',
+        command: 'pnpm build',
+      }).success
+    ).toBe(false);
+  });
+
+  it('keeps agent offensive actions as structured drafts and defaults old outputs safely', () => {
+    const output = redteamAgentOutputSchema.parse({
+      assessment: 'needs_evidence',
+      summary: 'Synthetic offensive draft',
+      note: 'Human review required.',
+      offensive_actions: [
+        {
+          action: 'exploit_chain',
+          surface_id: '00000000-0000-4000-8000-000000000002',
+          steps: [{ method: 'POST', path: '/api/login' }],
+        },
+      ],
+    });
+    expect(output.offensive_actions).toHaveLength(1);
+    expect(
+      redteamAgentOutputSchema.parse({
+        assessment: 'needs_evidence',
+        summary: 'Synthetic draft',
+        note: 'Human review required.',
+      }).offensive_actions
+    ).toEqual([]);
   });
 });

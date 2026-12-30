@@ -51,6 +51,7 @@ export const NUCLEI_PASSIVE_SCAN = 'surface.nuclei_passive';
 export const REDTEAM_MAP = 'redteam.map';
 export const REDTEAM_TEST = 'redteam.test';
 export const REDTEAM_AGENT = 'redteam.agent';
+export const REDTEAM_OFFENSIVE = 'redteam.offensive';
 export const SCAN_KINDS = [
   INVENTORY_SYNC,
   INTEL_MATCH,
@@ -87,6 +88,7 @@ export const SCAN_KINDS = [
   REDTEAM_MAP,
   REDTEAM_TEST,
   REDTEAM_AGENT,
+  REDTEAM_OFFENSIVE,
 ] as const;
 export type ScanKind = (typeof SCAN_KINDS)[number];
 

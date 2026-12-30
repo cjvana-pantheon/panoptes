@@ -5,16 +5,23 @@ import { useLoad } from '../load.js';
 import { Button, Dialog, Field, INPUT, ScreenHeader, TableFrame, TD, TH, useApp } from '../ui.js';
 import { ErrorLine, useAction } from './workflow-ui.js';
 import { KpiStrip, StatusPill, downloadTextFile, type Tone } from './parity-ui.js';
-import { PARITY_V2_CAPABILITIES, pentestEngagementsListSchema } from './parity-v2-api.js';
+import {
+  PARITY_V2_CAPABILITIES,
+  pentestEngagementsListSchema,
+  type PentestEngagementItem,
+} from './parity-v2-api.js';
 import {
   redteamActionResultSchema,
   redteamArtifactItemSchema,
   redteamReportResultSchema,
+  redteamOffensiveDraftItemSchema,
   redteamSurfaceItemSchema,
   redteamWorkflowDetailSchema,
   redteamWorkflowItemSchema,
   redteamWorkflowsListSchema,
+  type RedteamOffensiveDraftItem,
   type RedteamWorkflowDetail,
+  type RedteamWorkflowItem,
 } from './redteam-api.js';
 
 const actionSchema = redteamActionResultSchema;
@@ -34,6 +41,10 @@ function text(value: { text: string } | string | null | undefined): string {
   return typeof value === 'string' ? value : (value?.text ?? '');
 }
 
+function parseOffensiveSteps(raw: string): RedteamOffensiveDraftItem[] {
+  return redteamOffensiveDraftItemSchema.array().parse(JSON.parse(raw));
+}
+
 function parseScopes(raw: string): { pattern: string; exclude: boolean }[] {
   return raw
     .split('\n')
@@ -47,23 +58,30 @@ function parseScopes(raw: string): { pattern: string; exclude: boolean }[] {
     });
 }
 
+interface PrincipalForm {
+  name: string;
+  role: string;
+  tenant: string;
+  authorization: string;
+}
+
 function parsePrincipals(
-  raw: string
+  raw: readonly PrincipalForm[]
 ): { name: string; role: string; tenant: string; authorization?: string }[] {
   return raw
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line) => {
-      const parts = line.split('|').map((part) => part.trim());
-      if (parts.length < 3 || parts.length > 4 || parts.slice(0, 3).some((part) => !part))
-        throw new Error('Use "name | role | tenant | authorization (optional)" per principal.');
-      return {
-        name: parts[0] ?? '',
-        role: parts[1] ?? '',
-        tenant: parts[2] ?? '',
-        ...(parts[3] ? { authorization: parts[3] } : {}),
-      };
+    .filter((principal) =>
+      [principal.name, principal.role, principal.tenant, principal.authorization].some((value) =>
+        Boolean(value.trim())
+      )
+    )
+    .map((principal) => {
+      const name = principal.name.trim();
+      const role = principal.role.trim();
+      const tenant = principal.tenant.trim();
+      if (!name || !role || !tenant)
+        throw new Error('Every principal needs a name, role, and tenant.');
+      const authorization = principal.authorization.trim();
+      return { name, role, tenant, ...(authorization ? { authorization } : {}) };
     });
 }
 
@@ -101,6 +119,7 @@ function CheckTable({
       <tbody>
         {detail.checks.map((check) => {
           const surface = detail.surfaces.find((item) => item.id === check.surface_id);
+          const evidence = detail.evidence.filter((item) => item.check_id === check.id);
           return (
             <tr key={check.id}>
               <td className={TD}>
@@ -127,6 +146,28 @@ function CheckTable({
                 {check.unblock_reason ? (
                   <p className="text-xs text-muted">{text(check.unblock_reason)}</p>
                 ) : null}
+                {check.note ? <p className="text-xs text-muted">{text(check.note)}</p> : null}
+                <details className="mt-2">
+                  <summary className="text-xs">Evidence ({evidence.length})</summary>
+                  {evidence.length === 0 ? (
+                    <p className="text-xs text-muted">No evidence recorded.</p>
+                  ) : (
+                    evidence.map((item) => (
+                      <div key={item.id} className="mt-2 text-xs">
+                        <p>{text(item.summary)}</p>
+                        <pre className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+                          Request: {text(item.request_meta)}
+                        </pre>
+                        <pre className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+                          Response: {text(item.response_meta)}
+                        </pre>
+                        <p>
+                          Digest: <code>{item.digest_sha256}</code>
+                        </p>
+                      </div>
+                    ))
+                  )}
+                </details>
               </td>
               <td className={TD}>{check.required_principals}</td>
               <td className={TD}>
@@ -177,6 +218,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
   const [createOpen, setCreateOpen] = useState(false);
   const [surfaceOpen, setSurfaceOpen] = useState(false);
   const [artifactOpen, setArtifactOpen] = useState(false);
+  const [acceptCandidate, setAcceptCandidate] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState('');
   const [agentProvider, setAgentProvider] = useState<(typeof providerOptions)[number]>('');
   const [agentProfile, setAgentProfile] =
@@ -190,7 +232,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
     source_branch: 'main',
     base_url: 'https://example.test',
     scopes: 'include example.test',
-    principals: 'user-a | user | tenant-a | ',
+    principals: [{ name: 'user-a', role: 'user', tenant: 'tenant-a', authorization: '' }],
     execution_mode: 'hybrid',
     rate_limit: '5',
     budget_micros: '1000000',
@@ -207,16 +249,53 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
     description: 'Synthetic probe artifact',
     cleanup: 'Remove the synthetic artifact.',
   });
+  const [offensiveOpen, setOffensiveOpen] = useState(false);
+  const [offensiveForm, setOffensiveForm] = useState({
+    action: 'exploit_chain' as
+      'exploit_chain' | 'brute_force' | 'credential_stuffing' | 'repository_build',
+    surface_id: '',
+    principal_ids: [] as string[],
+    attempts: '10',
+    command: 'pnpm build' as 'pnpm build' | 'npm run build' | 'yarn build',
+    steps: '[{"method":"POST","path":"/api/login"}]',
+    body_template: '{"username":"{{principal}}","password":"{{authorization}}"}',
+    content_type: 'application/json' as
+      'application/json' | 'application/x-www-form-urlencoded' | 'text/plain',
+    acknowledge: false,
+  });
   const [formError, setFormError] = useState<string | null>(null);
 
-  const workflowsLoad = useLoad(
-    () => api.call('redteam.workflow_list', { limit: 50 }, redteamWorkflowsListSchema),
-    account.id
-  );
-  const engagementsLoad = useLoad(
-    () => api.call(PARITY_V2_CAPABILITIES.ptaasEngagementsList, {}, pentestEngagementsListSchema),
-    account.id
-  );
+  const workflowsLoad = useLoad(async () => {
+    const items: RedteamWorkflowItem[] = [];
+    let cursor: string | null = null;
+    do {
+      const page: { items: RedteamWorkflowItem[]; next_cursor: string | null } = await api.call(
+        'redteam.workflow_list',
+        { limit: 50, ...(cursor === null ? {} : { cursor }) },
+        redteamWorkflowsListSchema
+      );
+      items.push(...page.items);
+      cursor = page.next_cursor;
+    } while (cursor !== null);
+    return { items, next_cursor: null };
+  }, account.id);
+  const engagementsLoad = useLoad(async () => {
+    const items: PentestEngagementItem[] = [];
+    let cursor: string | null = null;
+    do {
+      const page: {
+        items: PentestEngagementItem[];
+        next_cursor?: string | null | undefined;
+      } = await api.call(
+        PARITY_V2_CAPABILITIES.ptaasEngagementsList,
+        { limit: 50, ...(cursor === null ? {} : { cursor }) },
+        pentestEngagementsListSchema
+      );
+      items.push(...page.items);
+      cursor = page.next_cursor ?? null;
+    } while (cursor !== null);
+    return { items, next_cursor: null };
+  }, account.id);
   const workflows = workflowsLoad.data?.items ?? [];
   const engagements = engagementsLoad.data?.items ?? [];
   const active = workflows.find((workflow) => workflow.id === selectedId) ?? workflows[0] ?? null;
@@ -232,6 +311,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
 
   function reload(): void {
     workflowsLoad.reload();
+    engagementsLoad.reload();
     detailLoad.reload();
   }
   function perform(task: () => Promise<string | void>): void {
@@ -288,10 +368,94 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
       return `Queued ${role} agent draft on ${agentProvider || 'the active'} ${agentProfile} profile.`;
     });
   }
+  function queueOffensiveDraft(draft: RedteamOffensiveDraftItem): void {
+    if (!active) return;
+    const payload = {
+      ...draft,
+      ...(draft.steps === undefined
+        ? {}
+        : {
+            steps: draft.steps.map((step) => ({
+              ...step,
+              path: text(step.path),
+              ...(step.body_template === undefined
+                ? {}
+                : { body_template: text(step.body_template) }),
+            })),
+          }),
+      ...(draft.body_template === undefined ? {} : { body_template: text(draft.body_template) }),
+      workflow_id: active.id,
+      acknowledged: true,
+    };
+    perform(async () => {
+      await api.call('redteam.offensive_queue', payload, actionSchema);
+      return `Queued ${draft.action} for authorized execution.`;
+    });
+  }
+  function submitOffensive(event: FormEvent): void {
+    event.preventDefault();
+    if (!active) return;
+    setFormError(null);
+    try {
+      if (!offensiveForm.acknowledge)
+        throw new Error('Acknowledge this offensive action before queueing it.');
+      if (offensiveForm.action !== 'repository_build' && !offensiveForm.surface_id)
+        throw new Error('Choose a reviewed surface.');
+      if (
+        (offensiveForm.action === 'brute_force' ||
+          offensiveForm.action === 'credential_stuffing') &&
+        offensiveForm.principal_ids.length === 0
+      )
+        throw new Error('Choose at least one sealed principal.');
+      const payload = {
+        workflow_id: active.id,
+        action: offensiveForm.action,
+        acknowledged: true,
+        ...(offensiveForm.action === 'repository_build'
+          ? { command: offensiveForm.command }
+          : { surface_id: offensiveForm.surface_id }),
+        ...(offensiveForm.action === 'exploit_chain'
+          ? { steps: parseOffensiveSteps(offensiveForm.steps) }
+          : {}),
+        ...(offensiveForm.action === 'brute_force'
+          ? { attempts: Number(offensiveForm.attempts) }
+          : {}),
+        ...(offensiveForm.action !== 'repository_build' && offensiveForm.principal_ids.length > 0
+          ? { principal_ids: offensiveForm.principal_ids }
+          : {}),
+        ...(offensiveForm.action === 'brute_force' || offensiveForm.action === 'credential_stuffing'
+          ? {
+              body_template: offensiveForm.body_template || undefined,
+              content_type: offensiveForm.content_type,
+            }
+          : {}),
+      };
+      perform(async () => {
+        await api.call('redteam.offensive_queue', payload, actionSchema);
+        setOffensiveOpen(false);
+        return `Queued ${offensiveForm.action}.`;
+      });
+    } catch (error) {
+      setFormError(error instanceof Error ? error.message : 'Check the offensive action fields.');
+    }
+  }
   function reviewAgent(id: string, decision: 'accepted' | 'rejected'): void {
+    if (decision === 'accepted') {
+      setAcceptCandidate(id);
+      return;
+    }
     perform(async () => {
       await api.call('redteam.agent_review', { id, decision }, actionSchema);
-      return `${decision === 'accepted' ? 'Accepted' : 'Rejected'} agent draft.`;
+      return 'Rejected agent draft.';
+    });
+  }
+  function confirmAccept(): void {
+    if (acceptCandidate === null) return;
+    const id = acceptCandidate;
+    setAcceptCandidate(null);
+    perform(async () => {
+      await api.call('redteam.agent_review', { id, decision: 'accepted' }, actionSchema);
+      return 'Accepted agent draft.';
     });
   }
   function reviewSurface(id: string, decision: 'accepted' | 'rejected'): void {
@@ -334,6 +498,26 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
       return 'Marked artifact cleanup complete.';
     });
   }
+  function updatePrincipal(index: number, patch: Partial<PrincipalForm>): void {
+    setCreateForm((current) => ({
+      ...current,
+      principals: current.principals.map((principal, currentIndex) =>
+        currentIndex === index ? { ...principal, ...patch } : principal
+      ),
+    }));
+  }
+  function addPrincipal(): void {
+    setCreateForm((current) => ({
+      ...current,
+      principals: [...current.principals, { name: '', role: '', tenant: '', authorization: '' }],
+    }));
+  }
+  function removePrincipal(index: number): void {
+    setCreateForm((current) => ({
+      ...current,
+      principals: current.principals.filter((_, currentIndex) => currentIndex !== index),
+    }));
+  }
   function submitCreate(event: FormEvent): void {
     event.preventDefault();
     setFormError(null);
@@ -365,6 +549,13 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
           redteamWorkflowItemSchema
         );
         setSelectedId(created.id);
+        setCreateForm((current) => ({
+          ...current,
+          principals: current.principals.map((principal) => ({
+            ...principal,
+            authorization: '',
+          })),
+        }));
         setCreateOpen(false);
         workflowsLoad.reload();
         return `Created red-team workflow ${created.name.text}.`;
@@ -452,8 +643,9 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
       <div className="v2-callout" data-tone="neutral">
         <span>
           Start requires an active administrator and explicit acknowledgement. Automatic probes are
-          GET/HEAD only; write methods and unsafe targets are blocked. Manual safe probes remain
-          available in agents-only mode.
+          GET/HEAD only. Offensive actions are separate opt-in jobs with their own acknowledgement,
+          scope checks, and one-attempt queues. Manual safe probes remain available in agents-only
+          mode.
         </span>
       </div>
       {!isAdmin ? (
@@ -496,6 +688,15 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
                   Start
                 </Button>
                 <Button onClick={test}>Safe probes</Button>
+                <Button
+                  onClick={() => {
+                    setFormError(null);
+                    setOffensiveOpen(true);
+                  }}
+                  disabled={!active.write_acknowledged}
+                >
+                  Offensive action
+                </Button>
                 <Button onClick={() => queueAgent('recon')}>Recon agent</Button>
               </>
             ) : null}
@@ -642,21 +843,14 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
                 <div key={run.id} className="border-b border-line py-3">
                   <div className="flex flex-wrap items-center gap-2">
                     <StatusPill tone={toneForStatus(run.state)}>{run.state}</StatusPill>
+                    <StatusPill tone={toneForStatus(run.review_status)}>
+                      {run.review_status}
+                    </StatusPill>
                     <strong>{run.role}</strong>
                     <span className="text-xs text-muted">
                       {run.provider ? text(run.provider) : 'provider not recorded'} /{' '}
                       {run.requested_profile}
                     </span>
-                    {run.review_status === 'pending' ? (
-                      <>
-                        <Button onClick={() => reviewAgent(run.id, 'accepted')}>
-                          Accept draft
-                        </Button>
-                        <Button onClick={() => reviewAgent(run.id, 'rejected')}>
-                          Reject draft
-                        </Button>
-                      </>
-                    ) : null}
                     {isAdmin && run.check_id ? (
                       <Button
                         onClick={() =>
@@ -671,9 +865,80 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
                       </Button>
                     ) : null}
                   </div>
-                  <p className="mt-2 text-sm">
-                    {run.output ? text(run.output.summary) : text(run.error)}
-                  </p>
+                  {run.review_note ? (
+                    <p className="mt-2 text-xs text-muted">Review note: {text(run.review_note)}</p>
+                  ) : null}
+                  {run.output ? (
+                    <details className="mt-2">
+                      <summary className="text-sm font-medium">Review complete draft</summary>
+                      <div className="mt-2 flex flex-col gap-2 text-sm">
+                        <p>Assessment: {run.output.assessment}</p>
+                        <p>{text(run.output.summary)}</p>
+                        <p>{text(run.output.note)}</p>
+                        {run.output.finding ? (
+                          <dl className="flex flex-col gap-1">
+                            <dt className="font-medium">
+                              Finding: {text(run.output.finding.title)}
+                            </dt>
+                            <dd>
+                              Severity: {run.output.finding.severity}; confidence:{' '}
+                              {run.output.finding.confidence}
+                            </dd>
+                            <dd>Reproduction: {text(run.output.finding.reproduction)}</dd>
+                            <dd>Impact: {text(run.output.finding.impact)}</dd>
+                            <dd>Remediation: {text(run.output.finding.remediation)}</dd>
+                          </dl>
+                        ) : null}
+                        {run.output.new_surfaces.length > 0 ? (
+                          <div>
+                            <strong>Proposed surfaces</strong>
+                            <ul>
+                              {run.output.new_surfaces.map((surface, index) => (
+                                <li key={`${surface.kind}:${text(surface.location)}:${index}`}>
+                                  {surface.kind} {text(surface.location)}
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        ) : null}
+                        {run.output.offensive_actions.length > 0 ? (
+                          <div>
+                            <strong>Proposed offensive actions</strong>
+                            <ul>
+                              {run.output.offensive_actions.map((draft, index) => (
+                                <li
+                                  key={`${draft.action}:${index}`}
+                                  className="flex flex-wrap items-center gap-2 py-1"
+                                >
+                                  <span>
+                                    {draft.action} {draft.command ?? draft.surface_id ?? ''}
+                                  </span>
+                                  {isAdmin && run.review_status === 'accepted' ? (
+                                    <Button onClick={() => queueOffensiveDraft(draft)}>
+                                      Queue action
+                                    </Button>
+                                  ) : null}
+                                </li>
+                              ))}
+                            </ul>
+                            {run.review_status !== 'accepted' ? (
+                              <p className="text-xs text-muted">
+                                Accept this draft before an administrator can queue its actions.
+                              </p>
+                            ) : null}
+                          </div>
+                        ) : null}
+                      </div>
+                    </details>
+                  ) : (
+                    <p className="mt-2 text-sm">{text(run.error)}</p>
+                  )}
+                  {run.review_status === 'pending' ? (
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <Button onClick={() => reviewAgent(run.id, 'accepted')}>Accept draft</Button>
+                      <Button onClick={() => reviewAgent(run.id, 'rejected')}>Reject draft</Button>
+                    </div>
+                  ) : null}
                 </div>
               ))
             )}
@@ -694,11 +959,16 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
               </ul>
             )}
             {detail.artifacts.map((artifact) => (
-              <div key={artifact.id} className="flex flex-wrap items-center gap-2 py-2">
-                <span>{text(artifact.description)}</span>
-                <StatusPill tone={toneForStatus(artifact.status)}>{artifact.status}</StatusPill>
+              <div key={artifact.id} className="border-b border-line py-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span>{text(artifact.description)}</span>
+                  <StatusPill tone={toneForStatus(artifact.status)}>{artifact.status}</StatusPill>
+                </div>
+                <p className="text-xs text-muted">Cleanup: {text(artifact.cleanup)}</p>
                 {artifact.status === 'open' ? (
-                  <Button onClick={() => cleanupArtifact(artifact.id)}>Mark cleaned</Button>
+                  <Button className="mt-2" onClick={() => cleanupArtifact(artifact.id)}>
+                    Mark cleaned
+                  </Button>
                 ) : null}
               </div>
             ))}
@@ -823,19 +1093,66 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
               onChange={(event) => setCreateForm({ ...createForm, scopes: event.target.value })}
             />
           </Field>
-          <Field
-            label="Principals"
-            htmlFor={`${createId}-principals`}
-            hint="One per line: name | role | tenant | authorization (optional). Use two tenants or roles for object/role checks."
-          >
-            <textarea
-              id={`${createId}-principals`}
-              className={`${INPUT} ph-no-capture`}
-              rows={4}
-              value={createForm.principals}
-              onChange={(event) => setCreateForm({ ...createForm, principals: event.target.value })}
-            />
-          </Field>
+          <div className="flex flex-col gap-3">
+            <span className="text-sm font-medium">Principals</span>
+            {createForm.principals.map((principal, index) => (
+              <div
+                key={index}
+                className="grid gap-2 rounded-[var(--radius-control)] border border-line p-3 md:grid-cols-2"
+              >
+                <Field
+                  label={`Principal ${index + 1} name`}
+                  htmlFor={`${createId}-principal-${index}-name`}
+                >
+                  <input
+                    id={`${createId}-principal-${index}-name`}
+                    className={INPUT}
+                    value={principal.name}
+                    onChange={(event) => updatePrincipal(index, { name: event.target.value })}
+                  />
+                </Field>
+                <Field label="Role" htmlFor={`${createId}-principal-${index}-role`}>
+                  <input
+                    id={`${createId}-principal-${index}-role`}
+                    className={INPUT}
+                    value={principal.role}
+                    onChange={(event) => updatePrincipal(index, { role: event.target.value })}
+                  />
+                </Field>
+                <Field label="Tenant" htmlFor={`${createId}-principal-${index}-tenant`}>
+                  <input
+                    id={`${createId}-principal-${index}-tenant`}
+                    className={INPUT}
+                    value={principal.tenant}
+                    onChange={(event) => updatePrincipal(index, { tenant: event.target.value })}
+                  />
+                </Field>
+                <Field
+                  label="Authorization (optional)"
+                  htmlFor={`${createId}-principal-${index}-authorization`}
+                >
+                  <input
+                    id={`${createId}-principal-${index}-authorization`}
+                    type="password"
+                    autoComplete="new-password"
+                    className={`${INPUT} ph-no-capture`}
+                    value={principal.authorization}
+                    onChange={(event) =>
+                      updatePrincipal(index, { authorization: event.target.value })
+                    }
+                  />
+                </Field>
+                <div className="flex items-end">
+                  <Button onClick={() => removePrincipal(index)}>Remove principal</Button>
+                </div>
+              </div>
+            ))}
+            <Button onClick={addPrincipal}>Add principal</Button>
+            <p className="text-xs text-muted">
+              Authorization values are masked and cleared after successful creation. Use two tenants
+              or roles for object/role checks.
+            </p>
+          </div>
           <div className="grid gap-3 md:grid-cols-3">
             <Field label="Execution" htmlFor={`${createId}-execution`}>
               <select
@@ -849,6 +1166,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
                 <option value="scans">scans</option>
                 <option value="agents">agents</option>
                 <option value="hybrid">hybrid</option>
+                <option value="offensive">offensive</option>
               </select>
             </Field>
             <Field label="Requests / second / host" htmlFor={`${createId}-rate`}>
@@ -932,6 +1250,7 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
               }
             />
           </Field>
+          {action.feedback}
           <div className="flex justify-end gap-2">
             <Button onClick={() => setArtifactOpen(false)}>Cancel</Button>
             <Button type="submit" variant="primary" busy={action.busy}>
@@ -1045,6 +1364,214 @@ export function RedteamPanel({ onClose }: { onClose: () => void }): ReactNode {
             </Button>
           </div>
         </form>
+      </Dialog>
+      <Dialog
+        open={offensiveOpen}
+        title="Queue an offensive action"
+        onClose={() => {
+          if (!action.busy) setOffensiveOpen(false);
+        }}
+      >
+        <form className="flex flex-col gap-3" onSubmit={submitOffensive}>
+          <Field label="Action" htmlFor={`${createId}-offensive-action`}>
+            <select
+              id={`${createId}-offensive-action`}
+              className={INPUT}
+              value={offensiveForm.action}
+              onChange={(event) =>
+                setOffensiveForm({
+                  ...offensiveForm,
+                  action: event.target.value as typeof offensiveForm.action,
+                })
+              }
+            >
+              <option value="exploit_chain">Exploit chain</option>
+              <option value="brute_force">Brute force</option>
+              <option value="credential_stuffing">Credential stuffing</option>
+              <option value="repository_build">Repository build</option>
+            </select>
+          </Field>
+          {offensiveForm.action === 'repository_build' ? (
+            <Field label="Allowlisted build command" htmlFor={`${createId}-offensive-command`}>
+              <select
+                id={`${createId}-offensive-command`}
+                className={INPUT}
+                value={offensiveForm.command}
+                onChange={(event) =>
+                  setOffensiveForm({
+                    ...offensiveForm,
+                    command: event.target.value as typeof offensiveForm.command,
+                  })
+                }
+              >
+                <option value="pnpm build">pnpm build</option>
+                <option value="npm run build">npm run build</option>
+                <option value="yarn build">yarn build</option>
+              </select>
+            </Field>
+          ) : (
+            <Field label="Reviewed surface" htmlFor={`${createId}-offensive-surface`}>
+              <select
+                id={`${createId}-offensive-surface`}
+                className={INPUT}
+                required
+                value={offensiveForm.surface_id}
+                onChange={(event) =>
+                  setOffensiveForm({ ...offensiveForm, surface_id: event.target.value })
+                }
+              >
+                <option value="">Choose a surface</option>
+                {(detail?.surfaces ?? [])
+                  .filter(
+                    (surface) =>
+                      surface.review_status !== 'pending' && surface.review_status !== 'rejected'
+                  )
+                  .map((surface) => (
+                    <option key={surface.id} value={surface.id}>
+                      {surface.kind} {text(surface.location)} ({surface.method ?? 'any method'})
+                    </option>
+                  ))}
+              </select>
+            </Field>
+          )}
+          {offensiveForm.action === 'exploit_chain' ? (
+            <Field
+              label="Steps (JSON)"
+              htmlFor={`${createId}-offensive-steps`}
+              hint="Up to eight steps. Each step needs method, path, and optional body_template/content_type."
+            >
+              <textarea
+                id={`${createId}-offensive-steps`}
+                className={`${INPUT} ph-no-capture`}
+                rows={6}
+                required
+                value={offensiveForm.steps}
+                onChange={(event) =>
+                  setOffensiveForm({ ...offensiveForm, steps: event.target.value })
+                }
+              />
+            </Field>
+          ) : null}
+          {offensiveForm.action === 'brute_force' ? (
+            <Field label="Attempts (1-100)" htmlFor={`${createId}-offensive-attempts`}>
+              <input
+                id={`${createId}-offensive-attempts`}
+                className={INPUT}
+                type="number"
+                min={1}
+                max={100}
+                required
+                value={offensiveForm.attempts}
+                onChange={(event) =>
+                  setOffensiveForm({ ...offensiveForm, attempts: event.target.value })
+                }
+              />
+            </Field>
+          ) : null}
+          {offensiveForm.action !== 'repository_build' ? (
+            <fieldset className="flex flex-col gap-2">
+              <legend className="text-sm font-medium">Sealed principals</legend>
+              {(detail?.principals ?? [])
+                .filter((principal) => principal.authorization_masked !== null)
+                .map((principal) => (
+                  <label key={principal.id} className="flex items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={offensiveForm.principal_ids.includes(principal.id)}
+                      onChange={(event) =>
+                        setOffensiveForm({
+                          ...offensiveForm,
+                          principal_ids: event.target.checked
+                            ? [...offensiveForm.principal_ids, principal.id]
+                            : offensiveForm.principal_ids.filter((id) => id !== principal.id),
+                        })
+                      }
+                    />
+                    {text(principal.name)} - {text(principal.role)} / {text(principal.tenant)}
+                  </label>
+                ))}
+            </fieldset>
+          ) : null}
+          {offensiveForm.action === 'brute_force' ||
+          offensiveForm.action === 'credential_stuffing' ? (
+            <>
+              <Field
+                label="Body template"
+                htmlFor={`${createId}-offensive-body`}
+                hint="Optional placeholders: {{authorization}}, {{principal}}, {{role}}, {{tenant}}."
+              >
+                <textarea
+                  id={`${createId}-offensive-body`}
+                  className={`${INPUT} ph-no-capture`}
+                  rows={3}
+                  value={offensiveForm.body_template}
+                  onChange={(event) =>
+                    setOffensiveForm({ ...offensiveForm, body_template: event.target.value })
+                  }
+                />
+              </Field>
+              <Field label="Content type" htmlFor={`${createId}-offensive-content-type`}>
+                <select
+                  id={`${createId}-offensive-content-type`}
+                  className={INPUT}
+                  value={offensiveForm.content_type}
+                  onChange={(event) =>
+                    setOffensiveForm({
+                      ...offensiveForm,
+                      content_type: event.target.value as typeof offensiveForm.content_type,
+                    })
+                  }
+                >
+                  <option value="application/json">application/json</option>
+                  <option value="application/x-www-form-urlencoded">
+                    application/x-www-form-urlencoded
+                  </option>
+                  <option value="text/plain">text/plain</option>
+                </select>
+              </Field>
+            </>
+          ) : null}
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={offensiveForm.acknowledge}
+              onChange={(event) =>
+                setOffensiveForm({ ...offensiveForm, acknowledge: event.target.checked })
+              }
+            />
+            I authorize these write requests or build scripts within the workflow scope.
+          </label>
+          {formError ? (
+            <p className="text-sm text-danger" role="alert">
+              {formError}
+            </p>
+          ) : null}
+          {action.feedback}
+          <div className="flex justify-end gap-2">
+            <Button onClick={() => setOffensiveOpen(false)}>Cancel</Button>
+            <Button type="submit" variant="primary" busy={action.busy}>
+              Queue offensive action
+            </Button>
+          </div>
+        </form>
+      </Dialog>
+      <Dialog
+        open={acceptCandidate !== null}
+        title="Accept agent draft?"
+        onClose={() => {
+          if (!action.busy) setAcceptCandidate(null);
+        }}
+      >
+        <p className="text-sm">
+          Acceptance files a global pentest finding when the draft contains one and updates the
+          linked check. This records a human review decision.
+        </p>
+        <div className="flex justify-end gap-2">
+          <Button onClick={() => setAcceptCandidate(null)}>Cancel</Button>
+          <Button variant="primary" onClick={confirmAccept} busy={action.busy}>
+            Accept draft
+          </Button>
+        </div>
       </Dialog>
     </div>
   );

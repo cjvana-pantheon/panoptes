@@ -154,3 +154,35 @@ it('reconciles interrupted red-team model bounds without double-charging a workf
         where purpose = ${`redteam:${runs.recon}`}`
     ).toEqual([{ state: 'settled', cost_micros: 100 }]);
   }));
+
+it('preserves large shared-ledger charges during restore without charging twice', () =>
+  withEmptyTestDb(async (owner) => {
+    await migrate(owner);
+    const [engagement] = await owner<{ id: string }[]>`
+      insert into pentest_engagements (title, vendor_or_team, methodology, scope_summary)
+      values ('Synthetic large restore', 'Example', 'gray_box', 'example.test') returning id`;
+    const [workflow] = await owner<{ id: string }[]>`
+      insert into redteam_workflows (engagement_id, name, mode, environment, spent_micros)
+      values (${engagement!.id}, 'Large restore workflow', 'internal', 'local', 100) returning id`;
+    const [run] = await owner<{ id: string }[]>`
+      insert into redteam_agent_runs
+        (workflow_id, role, state, budget_bound_micros, billed_micros, started_at)
+      values (${workflow!.id}, 'recon', 'running', 100, 100, now() - interval '1 hour') returning id`;
+    await owner`
+      insert into model_calls
+        (profile, purpose, router, requested_models, provider, state, reserved_micros,
+         cost_micros, cost_source, actor_kind, reserved_at, finished_at)
+      values ('investigation', ${`redteam:${run!.id}`}, 'pinned', array['ollama/llama3.2'],
+        'ollama', 'settled', 100, 100000001, 'reported', 'system', now() - interval '1 hour', now())`;
+    await owner.unsafe(settle).simple();
+    await owner.unsafe(settle).simple();
+    expect(
+      await owner`select state, billed_micros from redteam_agent_runs where id = ${run!.id}`
+    ).toEqual([{ state: 'failed', billed_micros: 100_000_001 }]);
+    expect(
+      await owner`select spent_micros from redteam_workflows where id = ${workflow!.id}`
+    ).toEqual([{ spent_micros: 100_000_001 }]);
+    expect(
+      await owner`select state, cost_micros from model_calls where purpose = ${`redteam:${run!.id}`}`
+    ).toEqual([{ state: 'settled', cost_micros: 100_000_001 }]);
+  }));

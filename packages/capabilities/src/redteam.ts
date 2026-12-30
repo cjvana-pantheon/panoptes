@@ -22,6 +22,9 @@ import {
   redteamFindingInputSchema,
   redteamRecords,
   redteamReportMarkdown,
+  redteamOffensiveDraftSchema,
+  redteamOffensiveInputSchema,
+  redteamOffensiveStepSchema,
   redteamScopeInputSchema,
   redteamSurfaceInputSchema,
   redteamSurfaceParamSchema,
@@ -30,6 +33,7 @@ import {
   untrustedJson,
   untrustedTextSchema,
   type RedteamFindingInput,
+  type RedteamHttpMethod,
   type RedteamReviewStatus,
   type RedteamSurface,
 } from '@panoptes/core';
@@ -99,11 +103,20 @@ const findingDraftOutputSchema = redteamFindingInputSchema.extend({
   impact: outside,
   remediation: outside,
 });
+const offensiveStepOutputSchema = redteamOffensiveStepSchema.extend({
+  path: outside,
+  body_template: outside.optional(),
+});
+const offensiveDraftOutputSchema = redteamOffensiveDraftSchema.extend({
+  steps: z.array(offensiveStepOutputSchema).optional(),
+  body_template: outside.optional(),
+});
 const agentOutputOutputSchema = redteamAgentOutputSchema.extend({
   summary: outside,
   note: outside,
   finding: findingDraftOutputSchema.optional(),
   new_surfaces: z.array(surfaceDraftOutputSchema),
+  offensive_actions: z.array(offensiveDraftOutputSchema).default([]),
 });
 
 export const redteamWorkflowSchema = workflowRow.extend({
@@ -293,6 +306,28 @@ function surfaceDraftFromValue(
   };
 }
 
+function offensiveDraftFromValue(
+  action: z.output<typeof redteamOffensiveDraftSchema>
+): z.output<typeof offensiveDraftOutputSchema> {
+  const { steps, body_template, ...base } = action;
+  return {
+    ...base,
+    ...(steps === undefined
+      ? {}
+      : {
+          steps: steps.map((step) => {
+            const { body_template: stepBody, path, ...stepBase } = step;
+            return {
+              ...stepBase,
+              path: untrusted(path),
+              ...(stepBody === undefined ? {} : { body_template: untrusted(stepBody) }),
+            };
+          }),
+        }),
+    ...(body_template === undefined ? {} : { body_template: untrusted(body_template) }),
+  };
+}
+
 function agentOutputFromValue(input: unknown): z.output<typeof agentOutputOutputSchema> {
   const output = redteamAgentOutputSchema.parse(input);
   return {
@@ -301,6 +336,7 @@ function agentOutputFromValue(input: unknown): z.output<typeof agentOutputOutput
     note: untrusted(output.note),
     finding: output.finding === undefined ? undefined : findingDraftFromValue(output.finding),
     new_surfaces: output.new_surfaces.map(surfaceDraftFromValue),
+    offensive_actions: output.offensive_actions.map(offensiveDraftFromValue),
   };
 }
 
@@ -432,16 +468,22 @@ async function requireActiveAdmin(ctx: HandlerCtx): Promise<void> {
 async function queueExecutionJob(
   ctx: HandlerCtx,
   input: {
-    kind: 'redteam.map' | 'redteam.test' | 'redteam.agent';
+    kind: 'redteam.map' | 'redteam.test' | 'redteam.agent' | 'redteam.offensive';
     payload: Record<string, unknown>;
     dedupe_key: string;
     priority?: number;
+    max_attempts?: number;
+    lease_seconds?: number;
   }
 ) {
   await requireActiveAdmin(ctx);
   return enqueueScanJob(
     { db: ctx.db, actor: ctx.actor, now: ctx.now() },
-    { ...input, max_attempts: 2, lease_seconds: 300 }
+    {
+      ...input,
+      max_attempts: input.max_attempts ?? 2,
+      lease_seconds: input.lease_seconds ?? 300,
+    }
   );
 }
 
@@ -540,7 +582,7 @@ export const redteamWorkflowCreate = defineCapability({
       const sealed =
         principal.authorization === undefined
           ? null
-          : await sealPrincipal(ctx, workflow.id, principal.name, principal.authorization);
+          : await sealPrincipal(ctx, workflow.id, principal.name.trim(), principal.authorization);
       await ctx.db`
         insert into redteam_principals
           (workflow_id, name, role, tenant, description, authorization_iv,
@@ -787,6 +829,84 @@ export const redteamWorkflowTest = defineCapability({
   },
 });
 
+export const redteamOffensiveQueue = defineCapability({
+  name: 'redteam.offensive_queue',
+  title: 'Queue an explicitly authorized offensive action',
+  description:
+    'Queues a scoped exploit chain, bounded brute-force or credential-stuffing action, or an allowlisted repository build. Requires an active administrator and acknowledgement.',
+  scope: 'run',
+  write: true,
+  accountOnly: true,
+  input: redteamOffensiveInputSchema,
+  output: z.object({
+    workflow: redteamWorkflowSchema,
+    scan_job: z.object({
+      id: uuid,
+      kind: z.string(),
+      state: z.string(),
+      deduplicated: z.boolean(),
+    }),
+  }),
+  async handler(ctx, input) {
+    await requireActiveAdmin(ctx);
+    const workflow = await loadWorkflowForUpdate(ctx.db, input.workflow_id);
+    if (!workflow.write_acknowledged)
+      throw new PanoptesError('invalid_input', 'Active offensive actions are not acknowledged.');
+    if (input.action === 'repository_build') {
+      if (workflow.source_repo === null || workflow.source_branch === null)
+        throw new PanoptesError(
+          'invalid_input',
+          'A repository build needs a source repository and branch.'
+        );
+    } else {
+      if (input.surface_id === undefined)
+        throw new PanoptesError('invalid_input', 'An offensive request needs a surface.');
+      const [surface] = await ctx.db<{ method: RedteamHttpMethod | null }[]>`
+        select id, method from redteam_surfaces
+        where id = ${input.surface_id} and workflow_id = ${input.workflow_id}
+          and review_status not in ('pending', 'rejected')`;
+      if (!surface)
+        throw new PanoptesError('not_found', 'The requested red-team surface was not found.');
+      const methods =
+        input.action === 'exploit_chain'
+          ? (input.steps ?? []).map((step) => step.method)
+          : [surface.method ?? 'POST'];
+      if (
+        input.action !== 'exploit_chain' &&
+        (surface.method === 'GET' || surface.method === 'HEAD')
+      )
+        throw new PanoptesError(
+          'invalid_input',
+          'Brute-force and credential-stuffing actions need a write-method surface.'
+        );
+      if (methods.some((method) => workflow.forbidden_methods.includes(method)))
+        throw new PanoptesError('invalid_input', 'The workflow forbids one of these methods.');
+    }
+    if (input.principal_ids !== undefined && input.principal_ids.length > 0) {
+      const rows = await ctx.db<{ count: number }[]>`
+        select count(*)::int as count from redteam_principals
+        where workflow_id = ${input.workflow_id} and id = any(${input.principal_ids}::uuid[])
+          and authorization_ciphertext is not null`;
+      if (rows[0]?.count !== input.principal_ids.length)
+        throw new PanoptesError(
+          'invalid_input',
+          'Every selected principal must belong to the workflow and hold a sealed authorization.'
+        );
+    }
+    const job = await queueExecutionJob(ctx, {
+      kind: 'redteam.offensive',
+      payload: input,
+      dedupe_key: `redteam:offensive:${input.workflow_id}:${randomUUID()}`,
+      priority: 10,
+      max_attempts: 1,
+      lease_seconds: 1800,
+    });
+    const [saved] = await ctx.db`
+      update redteam_workflows set stage = case when stage = 'planned' then 'testing' else stage end,
+        updated_at = ${ctx.now()} where id = ${input.workflow_id} returning *`;
+    return { workflow: redteamWorkflowFromRow(saved), scan_job: job };
+  },
+});
 export const redteamAgentQueue = defineCapability({
   name: 'redteam.agent_queue',
   title: 'Queue a red-team agent draft',
@@ -1110,6 +1230,7 @@ export async function fileRedteamFinding(
         },
         evidence: {
           redteam_workflow_id: input.workflowId,
+          engagement_id: wf.engagement_id,
           ...(input.checkId === undefined ? {} : { redteam_check_id: input.checkId }),
           ...(input.surfaceId === undefined ? {} : { redteam_surface_id: input.surfaceId }),
           ...(input.agentRunId === undefined ? {} : { redteam_agent_run_id: input.agentRunId }),
@@ -1199,67 +1320,106 @@ export const redteamAgentReview = defineCapability({
   }),
   output: z.object({ run: redteamAgentRunSchema, finding: redteamFindingSchema.nullable() }),
   async handler(ctx, input) {
-    const [existing] =
-      await ctx.db`select * from redteam_agent_runs where id = ${input.id} for update`;
-    if (!existing) throw new PanoptesError('not_found', 'No red-team agent run has this ID.');
-    const run = agentRunRow.parse(existing);
-    if (run.state !== 'done')
-      throw new PanoptesError('conflict', 'Only a finished agent draft can be reviewed.');
-    const output = run.output === null ? null : sanitizeRedteamAgentOutput(run.output);
-    await ctx.db`
-      update redteam_agent_runs set review_status = ${input.decision},
-        review_note = ${input.note ?? run.review_note}, updated_at = ${ctx.now()} where id = ${input.id} returning *`;
-    let finding: z.output<typeof redteamFindingSchema> | null = null;
-    if (input.decision === 'accepted' && output !== null) {
-      if (output.finding !== undefined && output.assessment !== 'confirmed') {
-        throw new PanoptesError(
-          'invalid_input',
-          'A finding draft requires a confirmed agent assessment.'
-        );
+    return ctx.db.begin(async (tx) => {
+      const [existing] =
+        await tx`select * from redteam_agent_runs where id = ${input.id} for update`;
+      if (!existing) throw new PanoptesError('not_found', 'No red-team agent run has this ID.');
+      const run = agentRunRow.parse(existing);
+      if (run.state !== 'done')
+        throw new PanoptesError('conflict', 'Only a finished agent draft can be reviewed.');
+      if (run.review_status !== 'pending') {
+        if (run.review_status !== input.decision)
+          throw new PanoptesError('conflict', 'Only a pending agent draft can be reviewed.');
+        const [savedFinding] =
+          input.decision === 'accepted'
+            ? await tx`select * from redteam_findings where agent_run_id = ${run.id} limit 1`
+            : [];
+        return {
+          run: redteamAgentRunFromRow(existing),
+          finding: savedFinding === undefined ? null : redteamFindingFromRow(savedFinding),
+        };
       }
-      if (output.assessment === 'confirmed' && output.finding === undefined) {
-        throw new PanoptesError(
-          'invalid_input',
-          'A confirmed agent assessment requires a finding draft.'
-        );
+      const output = run.output === null ? null : sanitizeRedteamAgentOutput(run.output);
+      const now = ctx.now();
+      let finding: z.output<typeof redteamFindingSchema> | null = null;
+      if (input.decision === 'accepted' && output !== null) {
+        for (const action of output.offensive_actions) {
+          try {
+            redteamOffensiveInputSchema.parse({
+              ...action,
+              workflow_id: run.workflow_id,
+              acknowledged: true,
+            });
+          } catch {
+            throw new PanoptesError('invalid_input', 'An agent offensive action draft is invalid.');
+          }
+        }
+        if (output.finding !== undefined && output.assessment !== 'confirmed') {
+          throw new PanoptesError(
+            'invalid_input',
+            'A finding draft requires a confirmed agent assessment.'
+          );
+        }
+        if (output.assessment === 'confirmed' && output.finding === undefined) {
+          throw new PanoptesError(
+            'invalid_input',
+            'A confirmed agent assessment requires a finding draft.'
+          );
+        }
+        if (output.finding !== undefined) {
+          const filed = await fileRedteamFinding(tx, {
+            workflowId: run.workflow_id,
+            ...(run.check_id === null ? {} : { checkId: run.check_id }),
+            ...(run.surface_id === null ? {} : { surfaceId: run.surface_id }),
+            agentRunId: run.id,
+            finding: output.finding,
+            reviewStatus: 'accepted',
+            actorId: ctx.actor.kind === 'account' ? ctx.actor.id : null,
+            now,
+          });
+          const [row] = await tx`select * from redteam_findings where id = ${filed.id}`;
+          finding = redteamFindingFromRow(row);
+        }
       }
-      if (output.finding !== undefined) {
-        const filed = await fileRedteamFinding(ctx.db, {
-          workflowId: run.workflow_id,
-          ...(run.check_id === null ? {} : { checkId: run.check_id }),
-          ...(run.surface_id === null ? {} : { surfaceId: run.surface_id }),
-          agentRunId: run.id,
-          finding: output.finding,
-          reviewStatus: 'accepted',
-          actorId: ctx.actor.kind === 'account' ? ctx.actor.id : null,
-          now: ctx.now(),
-        });
-        const [row] = await ctx.db`select * from redteam_findings where id = ${filed.id}`;
-        finding = redteamFindingFromRow(row);
+      const [runSaved] = await tx`
+        update redteam_agent_runs set review_status = ${input.decision},
+          review_note = ${input.note ?? run.review_note}, updated_at = ${now}
+        where id = ${input.id} and review_status = 'pending' returning *`;
+      if (!runSaved) throw new PanoptesError('conflict', 'The agent review state changed.');
+      if (input.decision === 'accepted' && output !== null) {
+        if (run.check_id !== null) {
+          await tx`
+            update redteam_checks set review_status = 'accepted',
+              status = ${input.check_status ?? (output.finding === undefined ? 'todo' : 'finding')},
+              note = ${input.note ?? output.summary}, updated_at = ${now} where id = ${run.check_id}`;
+        }
+        for (const surface of output.new_surfaces) {
+          const domain = redteamSurfaceInputSchema.parse(surface);
+          const dedupeKey = `redteam-agent:${run.workflow_id}:${run.id}:${createHash('sha256').update(JSON.stringify(domain)).digest('hex')}`;
+          await tx`
+            insert into redteam_surfaces
+              (workflow_id, dedupe_key, kind, location, method, reach, params, tags, note, source,
+               source_path, source_line, origin, review_status, created_at, updated_at)
+            values
+              (${run.workflow_id}, ${dedupeKey}, ${domain.kind}, ${domain.location}, ${domain.method ?? null},
+               ${domain.reach}, ${tx.json(domain.params)}, ${domain.tags}::text[], ${domain.note ?? null},
+               'agent', ${domain.source_path ?? null}, ${domain.source_line ?? null}, 'agent', 'pending',
+               ${now}, ${now})
+            on conflict (dedupe_key) do nothing`;
+        }
       }
-      if (run.check_id !== null) {
-        await ctx.db`
-          update redteam_checks set review_status = 'accepted',
-            status = ${input.check_status ?? (output.finding === undefined ? 'todo' : 'finding')},
-            note = ${input.note ?? output.summary}, updated_at = ${ctx.now()} where id = ${run.check_id}`;
+      if (input.decision === 'rejected' && run.check_id !== null) {
+        const [other] = await tx<{ id: string }[]>`
+          select id from redteam_agent_runs
+          where workflow_id = ${run.workflow_id} and check_id = ${run.check_id}
+            and id <> ${run.id} and review_status = 'pending' limit 1`;
+        await tx`
+          update redteam_checks set review_status = ${other === undefined ? 'not_required' : 'pending'},
+            updated_at = ${now}
+          where id = ${run.check_id} and review_status = 'pending'`;
       }
-      for (const surface of output.new_surfaces) {
-        const domain = redteamSurfaceInputSchema.parse(surface);
-        const dedupeKey = `redteam-agent:${run.workflow_id}:${run.id}:${createHash('sha256').update(JSON.stringify(domain)).digest('hex')}`;
-        await ctx.db`
-          insert into redteam_surfaces
-            (workflow_id, dedupe_key, kind, location, method, reach, params, tags, note, source,
-             source_path, source_line, origin, review_status, created_at, updated_at)
-          values
-            (${run.workflow_id}, ${dedupeKey}, ${domain.kind}, ${domain.location}, ${domain.method ?? null},
-             ${domain.reach}, ${ctx.db.json(domain.params)}, ${domain.tags}::text[], ${domain.note ?? null},
-             'agent', ${domain.source_path ?? null}, ${domain.source_line ?? null}, 'agent', 'pending',
-             ${ctx.now()}, ${ctx.now()})
-          on conflict (dedupe_key) do nothing`;
-      }
-    }
-    const [runSaved] = await ctx.db`select * from redteam_agent_runs where id = ${input.id}`;
-    return { run: redteamAgentRunFromRow(runSaved), finding };
+      return { run: redteamAgentRunFromRow(runSaved), finding };
+    });
   },
 });
 
@@ -1543,6 +1703,7 @@ export const redteamCapabilities = [
   redteamPrincipalUpsert,
   redteamWorkflowStart,
   redteamWorkflowTest,
+  redteamOffensiveQueue,
   redteamAgentQueue,
   redteamSurfaceCreate,
   redteamSurfaceReview,

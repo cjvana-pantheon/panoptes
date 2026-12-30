@@ -341,6 +341,7 @@ export interface SurfaceEntry {
   path?: string;
   host?: string;
   port?: number;
+  protocol?: 'http:' | 'https:';
   reach: ReachabilityLevel;
   authDeclared: boolean;
   securitySchemes?: string[];

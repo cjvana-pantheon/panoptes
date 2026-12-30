@@ -24,6 +24,7 @@ import {
   type ModelProvider,
   type ModelProviderName,
   type ModelRefusal,
+  type PreparedModelCall,
   type ModelSettingsRow,
   PanoptesError,
   defaultProviderZdrEnforced,
@@ -384,13 +385,19 @@ function refusalError(refusal: ModelRefusal): ModelCallError {
       : refusal.kind;
 }
 
+/** A workflow-specific reservation made in the same transaction as the shared-ledger reservation. */
+export interface MultiModelCallInput<T> extends ModelCallInput<T> {
+  /** Throw to abort before send; the transaction rolls back every reservation write. */
+  readonly reserve?: (tx: TransactionSql, call: PreparedModelCall<T>) => Promise<void>;
+}
+
 /**
  * Transactional spend-ledger execution wrapper supporting all 7 LLM providers and recording
  * the exact `model_calls.provider` column under the same advisory spend lock, profile holds,
  * daily/monthly caps, and anomaly enforcement as `runModelCallTracked`.
  */
 export async function runMultiModelCallTracked<T>(
-  input: ModelCallInput<T>
+  input: MultiModelCallInput<T>
 ): Promise<TrackedModelOutcome<T>> {
   const { db, provider, request, actor } = input;
   const unsent = (
@@ -527,6 +534,8 @@ export async function runMultiModelCallTracked<T>(
           return recordRefusal('day');
         }
       }
+
+      if (input.reserve) await input.reserve(tx, call);
 
       const [created] = await tx<{ id: string }[]>`
         insert into model_calls ${tx({

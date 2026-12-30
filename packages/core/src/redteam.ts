@@ -8,7 +8,7 @@ import { z } from 'zod';
 
 export const REDTEAM_MODES = ['internal', 'bounty'] as const;
 export const REDTEAM_ENVIRONMENTS = ['local', 'staging', 'prod'] as const;
-export const REDTEAM_EXECUTION_MODES = ['scans', 'agents', 'hybrid'] as const;
+export const REDTEAM_EXECUTION_MODES = ['scans', 'agents', 'hybrid', 'offensive'] as const;
 export const REDTEAM_STAGES = [
   'intake',
   'mapping',
@@ -65,6 +65,22 @@ export const REDTEAM_INPUT_LOCATIONS = [
   'message',
 ] as const;
 export const REDTEAM_HTTP_METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'] as const;
+export const REDTEAM_OFFENSIVE_ACTIONS = [
+  'exploit_chain',
+  'brute_force',
+  'credential_stuffing',
+  'repository_build',
+] as const;
+export const REDTEAM_OFFENSIVE_BUILD_COMMANDS = [
+  'pnpm build',
+  'npm run build',
+  'yarn build',
+] as const;
+export const REDTEAM_OFFENSIVE_CONTENT_TYPES = [
+  'application/json',
+  'application/x-www-form-urlencoded',
+  'text/plain',
+] as const;
 export const REDTEAM_CHECK_CLASSES = [
   'authn',
   'authz-function',
@@ -207,6 +223,82 @@ export const redteamSurfaceInputSchema = z.strictObject({
 });
 export type RedteamSurfaceInput = z.output<typeof redteamSurfaceInputSchema>;
 
+export const redteamOffensiveStepSchema = z.strictObject({
+  method: z.enum(REDTEAM_HTTP_METHODS),
+  path: text(2000).min(1),
+  body_template: text(65_536).optional(),
+  content_type: z.enum(REDTEAM_OFFENSIVE_CONTENT_TYPES).optional(),
+});
+export type RedteamOffensiveStep = z.output<typeof redteamOffensiveStepSchema>;
+
+const offensiveFields = {
+  action: z.enum(REDTEAM_OFFENSIVE_ACTIONS),
+  surface_id: z.guid().optional(),
+  steps: z.array(redteamOffensiveStepSchema).max(8).optional(),
+  attempts: z.int().min(1).max(100).optional(),
+  principal_ids: z.array(z.guid()).max(20).optional(),
+  body_template: text(65_536).optional(),
+  content_type: z.enum(REDTEAM_OFFENSIVE_CONTENT_TYPES).optional(),
+  command: z.enum(REDTEAM_OFFENSIVE_BUILD_COMMANDS).optional(),
+};
+type OffensiveFields = z.output<z.ZodObject<typeof offensiveFields>>;
+
+function validateOffensive(input: OffensiveFields, context: z.RefinementCtx): void {
+  const refuse = (message: string): void => {
+    context.addIssue({ code: 'custom', message });
+  };
+  if (input.action === 'repository_build') {
+    if (
+      input.surface_id !== undefined ||
+      input.steps !== undefined ||
+      input.attempts !== undefined ||
+      input.principal_ids !== undefined ||
+      input.body_template !== undefined ||
+      input.content_type !== undefined
+    )
+      refuse('A repository build does not take a surface, steps, principals or request body.');
+    if (input.command === undefined) refuse('Choose an allowlisted repository build command.');
+    return;
+  }
+  if (input.surface_id === undefined) refuse('An offensive request needs a surface.');
+  if (input.command !== undefined) refuse('Only a repository build takes a command.');
+  if (input.action === 'exploit_chain') {
+    if (input.steps === undefined || input.steps.length === 0)
+      refuse('An exploit chain needs at least one step.');
+    if (
+      input.attempts !== undefined ||
+      input.body_template !== undefined ||
+      input.content_type !== undefined
+    )
+      refuse('Exploit chain request bodies belong to individual steps.');
+    return;
+  }
+  if (input.steps !== undefined) refuse('Only an exploit chain takes steps.');
+  if (input.principal_ids === undefined || input.principal_ids.length === 0) {
+    refuse('Brute-force and credential-stuffing actions need sealed principals.');
+    return;
+  }
+  if (new Set(input.principal_ids).size !== input.principal_ids.length)
+    refuse('A principal may be selected only once.');
+  if (
+    input.action === 'credential_stuffing' &&
+    input.attempts !== undefined &&
+    input.attempts !== 1
+  )
+    refuse('Credential stuffing selects each principal once.');
+}
+
+export const redteamOffensiveDraftSchema = z.strictObject(offensiveFields);
+export type RedteamOffensiveDraft = z.output<typeof redteamOffensiveDraftSchema>;
+
+export const redteamOffensiveInputSchema = z
+  .strictObject({
+    ...offensiveFields,
+    workflow_id: z.guid(),
+    acknowledged: z.literal(true),
+  })
+  .superRefine(validateOffensive);
+export type RedteamOffensiveInput = z.output<typeof redteamOffensiveInputSchema>;
 export interface RedteamSurface extends RedteamSurfaceInput {
   readonly id: string;
   readonly origin?: 'deterministic' | 'manual' | 'agent';
@@ -229,6 +321,7 @@ export const redteamAgentOutputSchema = z.strictObject({
   note: text(10_000).min(1),
   finding: redteamFindingInputSchema.optional(),
   new_surfaces: z.array(redteamSurfaceInputSchema).max(50).default([]),
+  offensive_actions: z.array(redteamOffensiveDraftSchema).max(20).default([]),
 });
 export type RedteamAgentOutput = z.output<typeof redteamAgentOutputSchema>;
 
@@ -249,13 +342,6 @@ export interface RedteamPlanOptions {
   readonly forbiddenMethods?: readonly string[];
 }
 
-const WRITE_CLASSES = new Set<RedteamCheckClass>([
-  'mass-assignment',
-  'business-logic',
-  'webhook-auth',
-  'upload',
-  'auth-flow',
-]);
 const MUTATING_METHODS = new Set<string>(['POST', 'PUT', 'PATCH', 'DELETE']);
 const TEXT_PARAM =
   /(?:^|[_-])(?:text|query|search|message|body|note|comment|title|name)(?:$|[_-])/i;
@@ -412,11 +498,7 @@ export function deriveRedteamPlan(
     const classes = classesForSurface(surface);
     for (const checkClass of classes) {
       const method = surface.method ?? 'GET';
-      const forbidden =
-        forbiddenClasses.has(checkClass) ||
-        (forbiddenMethods.has(method) &&
-          WRITE_CLASSES.has(checkClass) &&
-          MUTATING_METHODS.has(method));
+      const forbidden = forbiddenClasses.has(checkClass) || forbiddenMethods.has(method);
       const reachBonus =
         surface.reach === 'anyone'
           ? 16
@@ -463,12 +545,14 @@ export interface RedteamTarget {
   readonly host?: string;
   readonly port?: number;
   readonly path?: string;
+  readonly protocol?: 'http:' | 'https:' | undefined;
 }
 
 export interface ParsedRedteamScope {
   readonly raw: string;
   readonly kind:
     'host' | 'host_port' | 'port_range' | 'cidr' | 'path_prefix' | 'glob' | 'url' | 'local';
+  readonly protocol?: 'http:' | 'https:' | undefined;
   readonly host?: string | undefined;
   readonly ports?:
     | { readonly any: true }
@@ -512,13 +596,13 @@ function parseIpv6(raw: string): IpAddress | null {
   const halves = raw.split('::');
   const left = halves[0] === '' ? [] : halves[0]!.split(':');
   const right = halves.length === 1 || halves[1] === '' ? [] : halves[1]!.split(':');
-  const expand = (parts: readonly string[]): number[] | null => {
+  const expand = (parts: readonly string[], allowIpv4: boolean): number[] | null => {
     const result: number[] = [];
     for (let index = 0; index < parts.length; index += 1) {
       const part = parts[index];
       if (part === undefined || part === '') return null;
       if (part.includes('.')) {
-        if (index !== parts.length - 1) return null;
+        if (!allowIpv4 || index !== parts.length - 1) return null;
         const ipv4 = parseIpv4(part);
         if (ipv4 === null) return null;
         result.push(
@@ -532,8 +616,8 @@ function parseIpv6(raw: string): IpAddress | null {
     }
     return result;
   };
-  const leftParts = expand(left);
-  const rightParts = expand(right);
+  const leftParts = expand(left, halves.length === 1);
+  const rightParts = expand(right, halves.length === 2);
   if (leftParts === null || rightParts === null) return null;
   const missing = halves.length === 2 ? 8 - leftParts.length - rightParts.length : 0;
   if (
@@ -640,6 +724,7 @@ export function parseRedteamScope(pattern: string): ParsedRedteamScope {
     return {
       raw,
       kind: 'url',
+      protocol: url.protocol,
       host,
       ports: { values: [port] },
       path: normalizeRulePath(url.pathname),
@@ -734,6 +819,14 @@ function ipInCidr(ip: IpAddress, cidr: NonNullable<ParsedRedteamScope['cidr']>):
   return true;
 }
 
+function ipEquals(left: IpAddress, right: IpAddress): boolean {
+  return (
+    left.family === right.family &&
+    left.bytes.length === right.bytes.length &&
+    left.bytes.every((byte, index) => byte === right.bytes[index])
+  );
+}
+
 function hostMatches(rule: ParsedRedteamScope, host: string): boolean {
   const normalized = normalizeHost(host);
   if (rule.cidr !== undefined) {
@@ -741,6 +834,10 @@ function hostMatches(rule: ParsedRedteamScope, host: string): boolean {
     return ip !== null && ipInCidr(ip, rule.cidr);
   }
   const expected = rule.host ?? '';
+  const expectedIp = parseIp(expected);
+  const targetIp = parseIp(normalized);
+  if (expectedIp !== null || targetIp !== null)
+    return expectedIp !== null && targetIp !== null && ipEquals(expectedIp, targetIp);
   if (expected.startsWith('*.')) {
     const suffix = expected.slice(1);
     return normalized.endsWith(suffix) && normalized.length > suffix.length;
@@ -755,11 +852,11 @@ function portMatches(rule: ParsedRedteamScope, port: number): boolean {
   return port >= rule.ports.range[0] && port <= rule.ports.range[1];
 }
 
-function decodePath(raw: string): string {
+function decodePath(raw: string): string | null {
   try {
     return decodeURIComponent(raw);
   } catch {
-    return raw;
+    return null;
   }
 }
 
@@ -789,6 +886,7 @@ function pathVariants(raw: string): readonly string[] | null {
     variants.add(normalizeDotSegments(current));
     variants.add(current.replaceAll('\\', '/').replace(/\/{2,}/g, '/'));
     const decoded = decodePath(current);
+    if (decoded === null) return null;
     if (decoded === current) return [...variants].slice(0, 64);
     current = decoded;
   }
@@ -801,13 +899,13 @@ function pathGlobMatches(pattern: string, value: string): boolean {
   let starIndex = -1;
   let starValueIndex = 0;
   while (valueIndex < value.length) {
-    if (patternIndex < pattern.length && pattern[patternIndex] === value[valueIndex]) {
-      patternIndex += 1;
-      valueIndex += 1;
-    } else if (patternIndex < pattern.length && pattern[patternIndex] === '*') {
+    if (patternIndex < pattern.length && pattern[patternIndex] === '*') {
       starIndex = patternIndex;
       patternIndex += 1;
       starValueIndex = valueIndex;
+    } else if (patternIndex < pattern.length && pattern[patternIndex] === value[valueIndex]) {
+      patternIndex += 1;
+      valueIndex += 1;
     } else if (starIndex >= 0) {
       patternIndex = starIndex + 1;
       valueIndex = ++starValueIndex;
@@ -833,15 +931,19 @@ function pathMatches(rule: ParsedRedteamScope, targetPath: string, exclude: bool
     : targetVariants.every((target) => ruleVariants.some((pattern) => matches(target, pattern)));
 }
 
-function targetOf(
-  target: RedteamTarget | string
-): { host: string; port: number; path: string } | null {
+function targetOf(target: RedteamTarget | string): {
+  host: string;
+  port: number;
+  path: string;
+  protocol?: 'http:' | 'https:' | undefined;
+} | null {
   if (typeof target !== 'string' && target.url === undefined) {
     if (target.host === undefined || target.port === undefined) return null;
     return {
       host: normalizeHost(target.host),
       port: target.port,
       path: target.path ?? '/',
+      protocol: target.protocol,
     };
   }
   const raw = typeof target === 'string' ? target : target.url;
@@ -859,6 +961,7 @@ function targetOf(
     port: url.port === '' ? (url.protocol === 'https:' ? 443 : 80) : Number(url.port),
     // Scope rules deliberately have no query component. A query is input data, not a new path.
     path: url.pathname,
+    protocol: url.protocol,
   };
 }
 
@@ -869,6 +972,7 @@ function ruleMatches(
 ): boolean {
   if (rule.kind === 'local' || (rule.host === undefined && rule.cidr === undefined)) return false;
   if (!hostMatches(rule, target.host) || !portMatches(rule, target.port)) return false;
+  if (rule.protocol !== undefined && rule.protocol !== target.protocol) return false;
   return pathMatches(rule, target.path, exclude);
 }
 

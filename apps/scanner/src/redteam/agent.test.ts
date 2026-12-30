@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { withScannerTestDb, type Sql } from '@panoptes/db';
 import type { LoadedModelProvider } from '@panoptes/capabilities';
 import {
+  DEFAULT_MODEL_PROFILES,
   untrustedModelObject,
   type Job,
   type ModelOutcome,
@@ -22,7 +23,13 @@ const OUTPUT = {
   new_surfaces: [],
 };
 
-function fakeProvider(boundMicros: number, onSend: () => void = () => {}): ModelProvider {
+function fakeProvider(
+  boundMicros: number | ((profile: ModelProfileSettings) => number),
+  onSend: () => void | Promise<void> = () => {},
+  onRequest: (request: ModelRequest<unknown>) => void = () => {},
+  reportedCostMicros?: number,
+  unsent = false
+): ModelProvider {
   return {
     name: 'ollama',
     keyPresent: () => Promise.resolve(true),
@@ -35,6 +42,8 @@ function fakeProvider(boundMicros: number, onSend: () => void = () => {}): Model
         usageDayMicros: null,
       }),
     prepare<T>(request: ModelRequest<T>, profile: ModelProfileSettings): ModelPreparation<T> {
+      const bound = typeof boundMicros === 'function' ? boundMicros(profile) : boundMicros;
+      onRequest(request);
       return {
         ok: true,
         call: {
@@ -42,11 +51,17 @@ function fakeProvider(boundMicros: number, onSend: () => void = () => {}): Model
           purpose: request.purpose,
           router: profile.router,
           requestedModels: profile.models,
-          boundMicros,
+          boundMicros: bound,
           redactions: 0,
           send: async (): Promise<ModelOutcome<T>> => {
             await Promise.resolve();
-            onSend();
+            await onSend();
+            if (unsent)
+              return {
+                ok: false,
+                refusal: { kind: 'disabled', reason: 'switched_off' },
+                charge: { sent: false },
+              };
             const data = request.output?.schema.parse(OUTPUT) as T;
             return {
               ok: true,
@@ -55,7 +70,7 @@ function fakeProvider(boundMicros: number, onSend: () => void = () => {}): Model
                 tokensIn: 1,
                 tokensOut: 1,
                 tokensCached: null,
-                costMicros: boundMicros,
+                costMicros: reportedCostMicros ?? bound,
                 providerRequestId: null,
                 output: { kind: 'object', value: untrustedModelObject(data) },
                 finishReason: 'stop',
@@ -84,8 +99,8 @@ async function seed(owner: Sql, budgetMicros = 1000) {
   return { workflowId: workflow!.id, runId: run!.id };
 }
 
-function context(db: Sql): JobContext {
-  return { db, signal: new AbortController().signal, heartbeat: () => Promise.resolve() };
+function context(db: Sql, signal = new AbortController().signal): JobContext {
+  return { db, signal, heartbeat: () => Promise.resolve() };
 }
 
 function job(workflowId: string, runId: string): Job {
@@ -226,5 +241,280 @@ describe('red-team model agents', () => {
       const [workflow] =
         await scanner`select spent_micros from redteam_workflows where id = ${workflowId}`;
       expect(workflow?.spent_micros).toBe(0);
+    }));
+
+  it('retains useful context while redacting credential-bearing fields', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      const { workflowId, runId } = await seed(owner);
+      await owner`
+        insert into redteam_scope_rules (workflow_id, pattern, note)
+        values (${workflowId}, 'example.test', 'Useful scope note')`;
+      await owner`
+        insert into redteam_evidence
+          (workflow_id, kind, summary, request_meta, response_meta, digest_sha256)
+        values
+          (${workflowId}, 'manual', 'Evidence summary',
+           ${owner.json({ authorization: 'synthetic-secret', id: 'metadata-secret', safe: 'visible metadata' })},
+           '{}'::jsonb, ${'a'.repeat(64)})`;
+      let serialized = '';
+      const handler = redteamAgent({
+        modelEnv: process.env,
+        now: () => NOW,
+        loadProvider: () =>
+          loaded(
+            fakeProvider(
+              100,
+              () => {},
+              (request) => {
+                const part = request.messages[1]?.content[0];
+                if (typeof part === 'object' && part !== null && 'text' in part)
+                  serialized = part.text;
+              }
+            )
+          ),
+      });
+      expect(await handler(job(workflowId, runId), context(scanner))).toMatchObject({
+        state: 'done',
+      });
+      expect(serialized).toContain('Agent workflow');
+      expect(serialized).toContain('example.test');
+      expect(serialized).toContain('Useful scope note');
+      expect(serialized).toContain('visible metadata');
+      expect(serialized).not.toContain('synthetic-secret');
+      expect(serialized).not.toContain('metadata-secret');
+      expect(serialized).not.toBe('[redacted]');
+    }));
+
+  it('uses the current workflow budget when reserving', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      const { workflowId, runId } = await seed(owner, 1000);
+      let sends = 0;
+      const handler = redteamAgent({
+        modelEnv: process.env,
+        now: () => NOW,
+        loadProvider: async () => {
+          await owner`update redteam_workflows set budget_micros = 0 where id = ${workflowId}`;
+          return loaded(
+            fakeProvider(100, () => {
+              sends += 1;
+            })
+          );
+        },
+      });
+      expect(await handler(job(workflowId, runId), context(scanner))).toMatchObject({
+        state: 'failed',
+        reason: 'workflow_budget_exceeded',
+      });
+      expect(sends).toBe(0);
+      const [workflow] =
+        await scanner`select spent_micros from redteam_workflows where id = ${workflowId}`;
+      expect(workflow?.spent_micros).toBe(0);
+      expect(await scanner`select id from model_calls`).toEqual([]);
+    }));
+
+  it('reserves the bound from the preparation that is actually sent', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      const { workflowId, runId } = await seed(owner, 100);
+      const initialProfiles = {
+        investigation: { ...DEFAULT_MODEL_PROFILES.investigation, call_cap_micros: 50 },
+      };
+      await owner`update model_settings set profiles = ${owner.json(initialProfiles)}`;
+      let sends = 0;
+      const handler = redteamAgent({
+        modelEnv: process.env,
+        now: () => NOW,
+        loadProvider: async () => {
+          const changedProfiles = {
+            investigation: { ...DEFAULT_MODEL_PROFILES.investigation, call_cap_micros: 200 },
+          };
+          await owner`update model_settings set profiles = ${owner.json(changedProfiles)}`;
+          return loaded(
+            fakeProvider(
+              (profile) => profile.call_cap_micros,
+              () => {
+                sends += 1;
+              }
+            )
+          );
+        },
+      });
+      expect(await handler(job(workflowId, runId), context(scanner))).toMatchObject({
+        state: 'failed',
+        reason: 'workflow_budget_exceeded',
+      });
+      expect(sends).toBe(0);
+      const [workflow] =
+        await scanner`select spent_micros from redteam_workflows where id = ${workflowId}`;
+      expect(workflow?.spent_micros).toBe(0);
+      expect(await scanner`select id from model_calls`).toEqual([]);
+    }));
+
+  it('preserves a reported charge above the old red-team ceiling', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      const { workflowId, runId } = await seed(owner);
+      const handler = redteamAgent({
+        modelEnv: process.env,
+        now: () => NOW,
+        loadProvider: () =>
+          loaded(
+            fakeProvider(
+              100,
+              () => {},
+              () => {},
+              100_000_001
+            )
+          ),
+      });
+      expect(await handler(job(workflowId, runId), context(scanner))).toMatchObject({
+        state: 'done',
+        billed_micros: 100_000_001,
+      });
+      const [run] =
+        await scanner`select state, billed_micros from redteam_agent_runs where id = ${runId}`;
+      expect(run).toEqual({ state: 'done', billed_micros: 100_000_001 });
+      const [workflow] =
+        await scanner`select spent_micros from redteam_workflows where id = ${workflowId}`;
+      expect(workflow?.spent_micros).toBe(100_000_001);
+      const [call] =
+        await scanner`select state, cost_micros from model_calls where purpose = ${`redteam:${runId}`}`;
+      expect(call).toEqual({ state: 'settled', cost_micros: 100_000_001 });
+    }));
+
+  it('recovers a large settled charge only once', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      const { workflowId, runId } = await seed(owner);
+      await owner`
+        update redteam_agent_runs set state = 'running', started_at = ${OLD}, created_at = ${OLD},
+          updated_at = ${OLD}, budget_bound_micros = 100, billed_micros = 100 where id = ${runId}`;
+      await owner`update redteam_workflows set spent_micros = 100 where id = ${workflowId}`;
+      await owner`
+        insert into model_calls
+          (profile, purpose, router, requested_models, provider, state, reserved_micros,
+           cost_micros, cost_source, actor_kind, reserved_at, finished_at)
+        values ('investigation', ${`redteam:${runId}`}, 'pinned', array['ollama/llama3.2'],
+          'ollama', 'settled', 100, 100000001, 'reported', 'system', ${OLD}, ${NOW})`;
+      const handler = redteamAgent({ modelEnv: process.env, now: () => NOW });
+      expect(await handler(job(workflowId, runId), context(scanner))).toMatchObject({ skipped: 1 });
+      expect(await handler(job(workflowId, runId), context(scanner))).toMatchObject({ skipped: 1 });
+      const [run] =
+        await scanner`select state, billed_micros from redteam_agent_runs where id = ${runId}`;
+      expect(run).toEqual({ state: 'failed', billed_micros: 100_000_001 });
+      const [workflow] =
+        await scanner`select spent_micros from redteam_workflows where id = ${workflowId}`;
+      expect(workflow?.spent_micros).toBe(100_000_001);
+      const [call] =
+        await scanner`select state, cost_micros from model_calls where purpose = ${`redteam:${runId}`}`;
+      expect(call).toEqual({ state: 'settled', cost_micros: 100_000_001 });
+    }));
+
+  it('reconciles the ledger and spend without publishing after cancellation', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      const { workflowId, runId } = await seed(owner);
+      const controller = new AbortController();
+      let sends = 0;
+      const handler = redteamAgent({
+        modelEnv: process.env,
+        now: () => NOW,
+        loadProvider: () =>
+          loaded(
+            fakeProvider(100, () => {
+              sends += 1;
+              controller.abort();
+            })
+          ),
+      });
+      expect(
+        await handler(job(workflowId, runId), context(scanner, controller.signal))
+      ).toMatchObject({ state: 'failed', reason: 'cancelled', billed_micros: 100 });
+      expect(sends).toBe(1);
+      const [run] = await scanner`
+        select state, output, review_status, billed_micros
+        from redteam_agent_runs where id = ${runId}`;
+      expect(run).toMatchObject({
+        state: 'failed',
+        output: null,
+        review_status: 'not_required',
+        billed_micros: 100,
+      });
+      expect(
+        await scanner`select id from redteam_evidence where workflow_id = ${workflowId}`
+      ).toEqual([]);
+      const [workflow] =
+        await scanner`select spent_micros, stage from redteam_workflows where id = ${workflowId}`;
+      expect(workflow).toEqual({ spent_micros: 100, stage: 'intake' });
+      const [call] =
+        await scanner`select state, cost_micros from model_calls where purpose = ${`redteam:${runId}`}`;
+      expect(call).toEqual({ state: 'settled', cost_micros: 100 });
+    }));
+
+  it('does not overwrite claim loss or apply its spend adjustment twice', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      const { workflowId, runId } = await seed(owner);
+      const handler = redteamAgent({
+        modelEnv: process.env,
+        now: () => NOW,
+        loadProvider: () =>
+          loaded(
+            fakeProvider(
+              100,
+              async () => {
+                await owner`
+                  update redteam_agent_runs set state = 'failed', billed_micros = 25,
+                    error = 'recovered', finished_at = ${NOW} where id = ${runId}`;
+                await owner`update redteam_workflows set spent_micros = 25 where id = ${workflowId}`;
+              },
+              () => {},
+              25
+            )
+          ),
+      });
+      expect(await handler(job(workflowId, runId), context(scanner))).toMatchObject({
+        state: 'failed',
+        reason: 'claim_lost',
+      });
+      const [run] = await scanner`
+        select state, output, billed_micros, error from redteam_agent_runs where id = ${runId}`;
+      expect(run).toEqual({ state: 'failed', output: null, billed_micros: 25, error: 'recovered' });
+      const [workflow] =
+        await scanner`select spent_micros from redteam_workflows where id = ${workflowId}`;
+      expect(workflow?.spent_micros).toBe(25);
+      expect(
+        await scanner`select id from redteam_evidence where workflow_id = ${workflowId}`
+      ).toEqual([]);
+      const [call] =
+        await scanner`select state, cost_micros from model_calls where purpose = ${`redteam:${runId}`}`;
+      expect(call).toEqual({ state: 'settled', cost_micros: 25 });
+    }));
+
+  it('refunds the workflow reservation when the prepared call is unsent', () =>
+    withScannerTestDb(async (scanner, owner) => {
+      const { workflowId, runId } = await seed(owner);
+      const handler = redteamAgent({
+        modelEnv: process.env,
+        now: () => NOW,
+        loadProvider: () =>
+          loaded(
+            fakeProvider(
+              100,
+              () => {},
+              () => {},
+              undefined,
+              true
+            )
+          ),
+      });
+      expect(await handler(job(workflowId, runId), context(scanner))).toMatchObject({
+        state: 'failed',
+        reason: 'disabled',
+      });
+      const [workflow] =
+        await scanner`select spent_micros from redteam_workflows where id = ${workflowId}`;
+      expect(workflow?.spent_micros).toBe(0);
+      const [run] =
+        await scanner`select state, billed_micros from redteam_agent_runs where id = ${runId}`;
+      expect(run).toEqual({ state: 'failed', billed_micros: 0 });
+      const [call] =
+        await scanner`select state from model_calls where purpose = ${`redteam:${runId}`}`;
+      expect(call).toEqual({ state: 'released' });
     }));
 });

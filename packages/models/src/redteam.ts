@@ -7,6 +7,8 @@ import {
   redteamAgentOutputSchema,
   type RedteamAgentOutput,
   type RedteamFindingInput,
+  type RedteamOffensiveDraft,
+  type RedteamOffensiveStep,
   type RedteamSurfaceInput,
 } from '@panoptes/core';
 import { redactSourceForAudit } from './redact.js';
@@ -47,6 +49,28 @@ function finding(input: RedteamFindingInput): RedteamFindingInput {
   };
 }
 
+function offensiveStep(input: RedteamOffensiveStep): RedteamOffensiveStep {
+  const bodyTemplate = optionalStructured(input.body_template);
+  const base = { ...input };
+  delete base.body_template;
+  return {
+    ...base,
+    path: requiredStructured(input.path),
+    ...(bodyTemplate === undefined ? {} : { body_template: bodyTemplate }),
+  };
+}
+
+function offensiveAction(input: RedteamOffensiveDraft): RedteamOffensiveDraft {
+  const bodyTemplate = optionalStructured(input.body_template);
+  const base = { ...input };
+  delete base.body_template;
+  return {
+    ...base,
+    ...(input.steps === undefined ? {} : { steps: input.steps.map(offensiveStep) }),
+    ...(bodyTemplate === undefined ? {} : { body_template: bodyTemplate }),
+  };
+}
+
 function surface(input: RedteamSurfaceInput): RedteamSurfaceInput {
   const base = { ...input };
   delete base.note;
@@ -77,5 +101,6 @@ export function sanitizeRedteamAgentOutput(input: unknown): RedteamAgentOutput {
     note: prose(output.note),
     ...(output.finding === undefined ? {} : { finding: finding(output.finding) }),
     new_surfaces: output.new_surfaces.map(surface),
+    offensive_actions: output.offensive_actions.map(offensiveAction),
   });
 }

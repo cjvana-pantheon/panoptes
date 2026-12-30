@@ -902,6 +902,7 @@ export type PentestEngagementItem = z.output<typeof pentestEngagementItemSchema>
 
 export const pentestEngagementsListSchema = z.object({
   items: z.array(pentestEngagementItemSchema),
+  next_cursor: z.string().nullable().optional(),
 });
 
 export const pentestRetestItemSchema = z.object({

@@ -186,7 +186,7 @@ Semantic HTML controls guarantee predictable keyboard, screen-reader, and mobile
 
 <!-- page:dialogs chapter:Controls tone:night -->
 
-Use native `<dialog>` modals for irreversible or high-impact decisions (revoking API tokens, removing watched repositories, clearing UI provider keys, releasing held model profiles, closing cases with linked alerts).
+Use native `<dialog>` modals for irreversible or high-impact decisions (revoking API tokens, removing watched repositories, clearing UI provider keys, releasing held model profiles, closing cases with linked alerts, and acknowledged offensive red-team actions). State the exact requests or build command, scope, and one-attempt behavior before confirmation; preserve focus and unsaved input on failure.
 
 <!-- example:dialog -->
 

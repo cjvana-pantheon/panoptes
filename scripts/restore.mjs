@@ -93,26 +93,27 @@ export const settle = `
           cost_source='bound',error_class='abandoned',finished_at=now()
         from call_state i where c.id=i.call_id and i.prior_call_state='reserved'
         returning c.id
+      ), terminal as (
+        update public.redteam_agent_runs r set state='failed',
+          billed_micros=case when i.prior_call_state='reserved' then i.reserved_micros
+                             when i.prior_call_state='settled' then coalesce(i.cost_micros,i.reserved_micros)
+                             else 0 end,
+          model_call_id=coalesce(r.model_call_id,i.call_id),
+          error='Interrupted model call on restore; the run was not accepted.',
+          finished_at=coalesce(r.finished_at,now()),updated_at=now()
+        from call_state i where r.id=i.id and r.state='running'
+        returning r.id,r.workflow_id,r.budget_bound_micros,
+          case when i.prior_call_state='reserved' then i.reserved_micros
+               when i.prior_call_state='settled' then coalesce(i.cost_micros,i.reserved_micros)
+               else 0 end as charge
       ), totals as (
-        select workflow_id,sum(budget_bound_micros) as bounds,
-          sum(case when prior_call_state='reserved' then reserved_micros
-                   when prior_call_state='settled' then coalesce(cost_micros,reserved_micros)
-                   else 0 end) as charges
-        from call_state group by workflow_id
-      ), reconciled as (
-        update public.redteam_workflows w
-        set spent_micros=greatest(0,w.spent_micros-totals.bounds+totals.charges)::int,
-          updated_at=now()
-        from totals where w.id=totals.workflow_id
+        select workflow_id,sum(budget_bound_micros) as bounds,sum(charge) as charges
+        from terminal group by workflow_id
       )
-      update public.redteam_agent_runs r set state='failed',
-        billed_micros=case when i.prior_call_state='reserved' then i.reserved_micros
-                           when i.prior_call_state='settled' then coalesce(i.cost_micros,i.reserved_micros)
-                           else 0 end,
-        model_call_id=coalesce(r.model_call_id,i.call_id),
-        error='Interrupted model call on restore; the run was not accepted.',
-        finished_at=coalesce(r.finished_at,now()),updated_at=now()
-      from call_state i where r.id=i.id;
+      update public.redteam_workflows w
+      set spent_micros=greatest(0,w.spent_micros-totals.bounds+totals.charges)::int,
+        updated_at=now()
+      from totals where w.id=totals.workflow_id;
     end if;
   end $$;
   -- An archive from a release before the fleet inventory has none of its tables.

@@ -63,3 +63,24 @@ describe('red-team agent output sanitization', () => {
     ).toThrow();
   });
 });
+
+describe('offensive action sanitization', () => {
+  it('redacts secrets from structured offensive action drafts', () => {
+    const secret = 'Bearer synthetic-principal-secret';
+    const cleaned = sanitizeRedteamAgentOutput({
+      ...draft,
+      offensive_actions: [
+        {
+          action: 'brute_force',
+          surface_id: '00000000-0000-4000-8000-000000000002',
+          principal_ids: ['00000000-0000-4000-8000-000000000003'],
+          attempts: 2,
+          body_template: `{"password":"${secret}","next":"{{authorization}}"}`,
+          content_type: 'application/json',
+        },
+      ],
+    });
+    expect(cleaned.offensive_actions).toHaveLength(1);
+    expect(JSON.stringify(cleaned)).not.toContain(secret);
+  });
+});

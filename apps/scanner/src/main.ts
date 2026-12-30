@@ -33,6 +33,7 @@ import {
   K8S_POSTURE_SCAN,
   NUCLEI_PASSIVE_SCAN,
   REDTEAM_AGENT,
+  REDTEAM_OFFENSIVE,
   REDTEAM_MAP,
   REDTEAM_TEST,
   PQC_SCAN,
@@ -96,6 +97,7 @@ import {
 import { surfaceCheck } from './surface/check.js';
 import { redteamAgent } from './redteam/agent.js';
 import { redteamMap } from './redteam/map.js';
+import { redteamOffensive } from './redteam/offensive.js';
 import { redteamProbe } from './redteam/probe.js';
 import { nucleiPassiveScan } from './thirdparty/nuclei-passive.js';
 import { sbomGenerate } from './thirdparty/syft.js';
@@ -622,6 +624,16 @@ export function handlersFor(
     );
     handlers.set(REDTEAM_TEST, redteamProbe());
     handlers.set(REDTEAM_AGENT, redteamAgent({ modelEnv: settings.modelEnv }));
+    handlers.set(
+      REDTEAM_OFFENSIVE,
+      redteamOffensive({
+        scratchDir: settings.scratchDir,
+        ...(settings.checkoutMaxBytes === undefined
+          ? {}
+          : { checkoutMaxBytes: settings.checkoutMaxBytes }),
+        token: () => token.read(),
+      })
+    );
   }
   return handlers;
 }

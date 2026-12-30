@@ -20,7 +20,7 @@ Runs a deterministic, multi-engine scanning and posture pipeline across code, se
 
 ### Where it stops
 
-Panoptes is strictly defensive, authorized, and non-destructive. It ships zero offensive exploit payloads or automated exploitation tools. A scan, control check, or report describes a specific revision at a specific time. A check that did not run is never a pass, and a draft never replaces a human decision. State the evidence, the timestamp, and the gaps.
+Panoptes is defensive by default, authorized, and non-destructive outside the explicitly acknowledged red-team `offensive` mode. That mode requires scoped, admin-only, one-attempt actions and human review; it does not make other scans or agents offensive. A scan, control check, or report describes a specific revision at a specific time. A check that did not run is never a pass, and a draft never replaces a human decision. State the evidence, the timestamp, and the gaps.
 
 ## Lead with the operator decision.
 
@@ -58,11 +58,11 @@ Keep every claim small enough to verify in the running software. Lead with concr
 
 ### What Panoptes is
 
-A transparent, MIT-licensed, 100% defensive self-hosted security operations console and scanner suite built on PostgreSQL, deterministic rulepacks, pinned open-source engines, cloud/Kubernetes posture checks, compliance control mapping, purple-team detection validation, pentest retest tracking, and auditable human approvals.
+A transparent, MIT-licensed, defensive-by-default self-hosted security operations console and scanner suite built on PostgreSQL, deterministic rulepacks, pinned open-source engines, cloud/Kubernetes posture checks, compliance control mapping, purple-team detection validation, pentest retest tracking, and auditable human approvals. Its explicitly authorized red-team mode adds scoped offensive actions without removing human review.
 
 ### What Panoptes is not
 
-Not an offensive exploitation harness or automated pentest attack framework, not a black-box SaaS threat score, not an autonomous remediation bot that pushes unreviewed code, and not a substitute for release engineering or incident command.
+Not a general offensive exploitation harness or autonomous pentest attack framework, not a black-box SaaS threat score, not an autonomous remediation bot that pushes unreviewed code, and not a substitute for release engineering or incident command. The red team's narrow, acknowledged action lanes are not autonomous exploitation.
 
 ### Context adaptation
 
@@ -333,6 +333,8 @@ Public screenshots, demo videos, test fixtures, and documentation examples MUST 
 | Synthetic IPs and secrets | RFC 5737 (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`) and clearly synthetic markers (`sk-or-v1-...demo`)                 | Live or rotated keys, real hashes, bearer tokens, or private IPs from production logs. |
 | Privacy capture hygiene   | Apply `.ph-no-capture` on any sensitive pane, secret form, evidence drawer, or operator detail when optional analytics is enabled | Allowing session replay or capture tools to record evidence text or secret inputs.     |
 
+Offensive red-team forms use the same tokens, labels, shared controls, and privacy-capture rules as every other form. Do not add a new color, icon, or warning treatment for offensive actions; make the acknowledgement and consequences visible in the existing dialog.
+
 Capture release screenshots from an isolated disposable database seeded solely with synthetic fixtures at `2x` Retina (`1440 px` desktop, plus `375 px` mobile when documenting responsive views) with zero loading spinners, zero error banners, and zero clipped text.
 
 ## Calm, factual, evidence-first voice.
@@ -375,23 +377,23 @@ Pair every destructive confirmation verb with a clear neutral **Cancel** button 
 
 Use the same domain noun across the web console, REST capabilities, MCP tools, CLI output, alerts, and documentation. Preserve exact casing and punctuation of user-supplied paths, repositories, and identifiers.
 
-| Term                | Definition                                                                                                                                         | Keep distinct from                                                                                               |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| Repository          | Named code repository (`owner/repo`) watched or reported to Panoptes.                                                                              | The host installation or organization account.                                                                   |
-| Workspace           | Specific app, package, or directory inside a repository.                                                                                           | A runtime service owned by a team.                                                                               |
-| Service             | Named operational responsibility with team ownership and workspace mapping rules.                                                                  | A single folder or cloud account.                                                                                |
-| Scan                | Execution of one or more Panoptes scanner engines against a repository, image, or domain.                                                          | An external CI report upload.                                                                                    |
-| Report              | External CI artifact imported via intake (SARIF, CycloneDX, OpenGrep JSON, issues JSON).                                                           | The immutable receipt created on import.                                                                         |
-| Finding             | Static, dependency, posture, IaC, secret, or PQC issue tied to an asset and rule ID.                                                               | A runtime activity alert.                                                                                        |
-| Alert               | Runtime or provider activity signal queued for analyst review.                                                                                     | A case that groups one or more alerts.                                                                           |
-| Case                | Coordinated investigation record holding owner, timeline, evidence, notes, and decisions.                                                          | An unreviewed AI draft.                                                                                          |
-| Attack path         | Multi-hop graph chain linking an entry surface through code or privileges to a crown-jewel target with blast-radius scoring.                       | A standalone isolated finding.                                                                                   |
-| Compliance control  | Mapped requirement across SOC 2, ISO 27001, NIST CSF 2.0, CIS, OWASP ASVS, OWASP LLM Top 10, or NIST PQC / CNSA 2.0 linked to verifiable evidence. | A legal certification or external auditor sign-off.                                                              |
-| Threat model        | Defensive STRIDE or purple-team control validation brief and MITRE ATT&CK detection coverage map highlighting blind spots.                         | An offensive exploit chain or automated attack script.                                                           |
-| Pentest retest      | Structured proof-of-fix verification of an imported pentest or audit finding using safe static/passive checks and SLA tracking.                    | Unauthenticated active exploitation against production hosts.                                                    |
-| Authorized red team | Scope-first mapping, safe GET/HEAD probes, encrypted principals, and draft-only local/cloud agents with human review.                              | Unacknowledged production traffic, automatic exploitation, or a model decision presented as a confirmed finding. |
-| Release check       | Recorded comparison of a candidate commit against a pinned baseline and policy version.                                                            | Production deployment approval.                                                                                  |
-| Draft               | Read-only AI-generated brief or search plan awaiting human inspection.                                                                             | A human-verified conclusion or closed ticket.                                                                    |
+| Term                | Definition                                                                                                                                                            | Keep distinct from                                                                                               |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| Repository          | Named code repository (`owner/repo`) watched or reported to Panoptes.                                                                                                 | The host installation or organization account.                                                                   |
+| Workspace           | Specific app, package, or directory inside a repository.                                                                                                              | A runtime service owned by a team.                                                                               |
+| Service             | Named operational responsibility with team ownership and workspace mapping rules.                                                                                     | A single folder or cloud account.                                                                                |
+| Scan                | Execution of one or more Panoptes scanner engines against a repository, image, or domain.                                                                             | An external CI report upload.                                                                                    |
+| Report              | External CI artifact imported via intake (SARIF, CycloneDX, OpenGrep JSON, issues JSON).                                                                              | The immutable receipt created on import.                                                                         |
+| Finding             | Static, dependency, posture, IaC, secret, or PQC issue tied to an asset and rule ID.                                                                                  | A runtime activity alert.                                                                                        |
+| Alert               | Runtime or provider activity signal queued for analyst review.                                                                                                        | A case that groups one or more alerts.                                                                           |
+| Case                | Coordinated investigation record holding owner, timeline, evidence, notes, and decisions.                                                                             | An unreviewed AI draft.                                                                                          |
+| Attack path         | Multi-hop graph chain linking an entry surface through code or privileges to a crown-jewel target with blast-radius scoring.                                          | A standalone isolated finding.                                                                                   |
+| Compliance control  | Mapped requirement across SOC 2, ISO 27001, NIST CSF 2.0, CIS, OWASP ASVS, OWASP LLM Top 10, or NIST PQC / CNSA 2.0 linked to verifiable evidence.                    | A legal certification or external auditor sign-off.                                                              |
+| Threat model        | Defensive STRIDE or purple-team control validation brief and MITRE ATT&CK detection coverage map highlighting blind spots.                                            | An offensive exploit chain or automated attack script outside the authorized red-team boundary.                  |
+| Pentest retest      | Structured proof-of-fix verification of an imported pentest or audit finding using safe static/passive checks and SLA tracking.                                       | Unauthenticated active exploitation against production hosts.                                                    |
+| Authorized red team | Scope-first mapping, safe GET/HEAD probes, encrypted principals, draft-only local/cloud agents, and explicitly acknowledged offensive action lanes with human review. | Unacknowledged production traffic, automatic exploitation, or a model decision presented as a confirmed finding. |
+| Release check       | Recorded comparison of a candidate commit against a pinned baseline and policy version.                                                                               | Production deployment approval.                                                                                  |
+| Draft               | Read-only AI-generated brief or search plan awaiting human inspection.                                                                                                | A human-verified conclusion or closed ticket.                                                                    |
 
 ## Writing mechanics and honest states.
 

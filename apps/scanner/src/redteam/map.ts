@@ -77,8 +77,9 @@ function surfaceLocation(entry: SurfaceEntry, baseUrl: string | null): string {
   if (/^https?:\/\//i.test(identifier)) return cut(identifier, 2000);
   if (entry.path !== undefined) {
     if (entry.host !== undefined) {
-      const protocol = baseUrl === null ? 'https:' : new URL(baseUrl).protocol;
-      const port = entry.port === undefined || entry.port === 443 ? '' : `:${entry.port}`;
+      const protocol = entry.protocol ?? (baseUrl === null ? 'https:' : new URL(baseUrl).protocol);
+      const defaultPort = protocol === 'https:' ? 443 : 80;
+      const port = entry.port === undefined || entry.port === defaultPort ? '' : `:${entry.port}`;
       return cut(`${protocol}//${entry.host}${port}${entry.path}`, 2000);
     }
     if (baseUrl !== null) {
@@ -242,10 +243,10 @@ async function insertSurface(db: Sql, value: Record<string, unknown>): Promise<v
       updated_at = now()`;
 }
 
-async function queueAutomaticWork(
+export async function queueAutomaticWork(
   db: Sql,
   workflowId: string,
-  executionMode: 'scans' | 'agents' | 'hybrid',
+  executionMode: 'scans' | 'agents' | 'hybrid' | 'offensive',
   now: Date
 ): Promise<{ test: boolean; agent: boolean }> {
   let test = false;
@@ -265,21 +266,26 @@ async function queueAutomaticWork(
     test = job.deduplicated === false;
   }
   if (executionMode !== 'scans') {
-    const [existing] = await db<{ id: string }[]>`
-      select id from redteam_agent_runs where workflow_id = ${workflowId} and role = 'recon'
-        and state in ('queued', 'running', 'done') limit 1`;
-    const [run] =
-      existing === undefined
-        ? await db<{ id: string }[]>`
-      insert into redteam_agent_runs
-        (workflow_id, role, state, requested_profile, review_status, budget_bound_micros,
-         billed_micros, created_at, updated_at)
-      values (${workflowId}, 'recon', 'queued', 'investigation', 'not_required', 0, 0, ${now}, ${now})
-      on conflict do nothing returning id`
-        : await db<{ id: string }[]>`select id from redteam_agent_runs where id = ${existing.id}`;
-    if (run && existing === undefined) {
-      await enqueueScanJob(
-        { db, actor: { kind: 'system' }, now },
+    agent = await db.begin('isolation level read committed', async (tx) => {
+      await tx`select id from redteam_workflows where id = ${workflowId} for update`;
+      const findRun = () =>
+        tx<{ id: string; state: string }[]>`
+          select id, state from redteam_agent_runs where workflow_id = ${workflowId} and role = 'recon'
+            and state in ('queued', 'running', 'done') limit 1`;
+      const [existing] = await findRun();
+      let run = existing;
+      if (run === undefined) {
+        [run] = await tx<{ id: string; state: string }[]>`
+          insert into redteam_agent_runs
+            (workflow_id, role, state, requested_profile, review_status, budget_bound_micros,
+             billed_micros, created_at, updated_at)
+          values (${workflowId}, 'recon', 'queued', 'investigation', 'not_required', 0, 0, ${now}, ${now})
+          on conflict do nothing returning id, state`;
+        if (run === undefined) [run] = await findRun();
+      }
+      if (run === undefined || run.state !== 'queued') return false;
+      const job = await enqueueScanJob(
+        { db: tx, actor: { kind: 'system' }, now },
         {
           kind: REDTEAM_AGENT,
           payload: { workflow_id: workflowId, agent_run_id: run.id },
@@ -289,8 +295,8 @@ async function queueAutomaticWork(
           lease_seconds: 300,
         }
       );
-      agent = true;
-    }
+      return job.deduplicated === false;
+    });
   }
   return { test, agent };
 }
