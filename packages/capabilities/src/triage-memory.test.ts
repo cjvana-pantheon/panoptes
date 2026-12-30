@@ -1,5 +1,5 @@
 // Institutional triage memory (`findings.precedents`) and compensating-control drift
-// (`workflow.exceptions_drift`) tests against real PostgreSQL 17 via runtime role `panoptes_app`.
+// (`workflow.exceptions_drift`) tests against real PostgreSQL via runtime role `panoptes_app`.
 
 import { randomUUID } from 'node:crypto';
 import { TRIAGE_MEMORY_ADVISORY_NOTE } from '@panoptes/core';

@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { createDb, migrate, prepareDatabase, RUNTIME_ROLE } from '@panoptes/db';
 import { expect, it } from 'vitest';
+import { SOURCE_IMAGE } from './db-upgrade.mjs';
 
 async function readFileAndMode(filePath: string): Promise<{ mode: number; data: Buffer }> {
   const handle = await open(filePath, 'r');
@@ -91,11 +92,12 @@ it.runIf(process.env.PANOPTES_TEST_RECOVERY === '1')(
   }
 );
 
-// Opt-in because this test needs a locally available PostgreSQL 17 Docker image.
+// Opt-in because this test needs both pinned PostgreSQL images locally. Existing, external and Helm
+// databases can still run PostgreSQL 17.
 // The project, port, settings, storage and generated records are independent.
-it.runIf(process.env.PANOPTES_TEST_RECOVERY === '1')(
-  'backs up and safely restores a disposable Compose project',
-  async () => {
+it.runIf(process.env.PANOPTES_TEST_RECOVERY === '1').each([19, 17])(
+  'backs up and safely restores a disposable Compose project on PostgreSQL %i',
+  async (major) => {
     const dir = await mkdtemp(join(tmpdir(), 'desk-recovery-compose-'));
     const password = randomBytes(24).toString('hex');
     const runtime = randomBytes(24).toString('hex');
@@ -109,9 +111,12 @@ it.runIf(process.env.PANOPTES_TEST_RECOVERY === '1')(
     const compose = (...args: string[]) => run('docker', ['compose', ...args], env, dir);
     const command = (name: string, args: string[], status = 0) =>
       run(process.execPath, [join(root, 'scripts', name + '.mjs'), ...args], env, dir, status);
-    const postgres = (await readFile(join(root, 'compose.yaml'), 'utf8')).match(
-      /image: (postgres:17@sha256:[0-9a-f]{64})\s/
-    )?.[1];
+    const postgres =
+      major === 17
+        ? SOURCE_IMAGE
+        : (await readFile(join(root, 'compose.yaml'), 'utf8')).match(
+            /image: (postgres:19@sha256:[0-9a-f]{64})\s/
+          )?.[1];
     if (!postgres) throw new Error('Expected the PostgreSQL image used by the application.');
     const start = async () => {
       await writeFile(
@@ -121,7 +126,7 @@ it.runIf(process.env.PANOPTES_TEST_RECOVERY === '1')(
     image: ${postgres}
     pull_policy: never
     tmpfs:
-      - /var/lib/postgresql/data
+      - ${major === 17 ? '/var/lib/postgresql/data' : '/var/lib/postgresql'}
     environment:
       POSTGRES_USER: postgres
       POSTGRES_DB: sample

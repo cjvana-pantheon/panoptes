@@ -1,4 +1,4 @@
-// Starts a disposable Panoptes API server backed by an isolated migrated PostgreSQL 17
+// Starts a disposable Panoptes API server backed by an isolated migrated PostgreSQL
 // database seeded with synthetic Northwind Ledger / acme.example operational data, and
 // issues an authenticated Playwright storageState file (mode 0600) for Buttonmash.
 import { randomBytes } from 'node:crypto';

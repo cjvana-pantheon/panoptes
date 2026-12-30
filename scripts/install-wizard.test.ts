@@ -494,6 +494,35 @@ describe('non-interactive flows, security invariants, and real compose validatio
     expect(cmds.some((c) => c.includes('pull'))).toBe(true);
     expect(cmds.some((c) => c.includes('up -d --wait'))).toBe(true);
 
+    // Data from an earlier PostgreSQL major must be moved before anything is restarted.
+    const oldDir = makeTempDir('panoptes-old-data-');
+    stageComposeFiles(oldDir);
+    const oldCmds: string[] = [];
+    await expect(
+      runWizard(
+        parseWizardArgs([
+          '--non-interactive',
+          '--yes',
+          '--no-service-enable',
+          '--dir',
+          oldDir,
+          '--mode',
+          'docker',
+        ]),
+        {
+          output: captureOutput().stream,
+          env: { NO_COLOR: '1' },
+          exec: (file, args) => {
+            oldCmds.push(`${file} ${args.join(' ')}`);
+            return okExec(args.includes('run') ? 'database-upgrade-needed' : 'ok');
+          },
+          fetch: okFetch,
+          sleep: () => Promise.resolve(),
+        }
+      )
+    ).rejects.toThrow('scripts/db-upgrade.mjs');
+    expect(oldCmds.some((c) => c.includes(' up -d'))).toBe(false);
+
     const failDir = makeTempDir('panoptes-fail-');
     stageComposeFiles(failDir);
     let clock = 0;
@@ -2185,6 +2214,7 @@ describe('install.sh syntax, shellcheck, end-to-end dry-run, and hygiene', () =>
     expect(existsSync(join(dir, 'scripts', 'autoupdate.mjs'))).toBe(true);
     expect(existsSync(join(dir, 'scripts', 'backup.mjs'))).toBe(true);
     expect(existsSync(join(dir, 'scripts', 'restore.mjs'))).toBe(true);
+    expect(existsSync(join(dir, 'scripts', 'db-upgrade.mjs'))).toBe(true);
     expect(existsSync(join(dir, 'scripts', 'demo-seed.mjs'))).toBe(true);
     expect(existsSync(join(dir, 'scripts', 'panoptes-cli.mjs'))).toBe(true);
     expect(existsSync(join(dir, 'scripts', 'panoptes-dogfood.mjs'))).toBe(true);

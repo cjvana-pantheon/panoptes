@@ -50,6 +50,7 @@
     "benchmark:triage": "tsx scripts/benchmark-triage.ts",
     "backup": "node scripts/backup.mjs",
     "restore": "node scripts/restore.mjs",
+    "db:upgrade": "node scripts/db-upgrade.mjs",
     "autoupdate": "node scripts/autoupdate.mjs",
     "release:check": "tsx scripts/release-check.ts"
   },

@@ -86521,7 +86521,7 @@
     },
     "/v1/edr/ingest": {
       "post": {
-        "description": "Ingests up to 5,000 kernel and container runtime telemetry events from Panoptes eBPF CO-RE, Cilium Tetragon, Falco, Linux auditd, or osquery sensors (uncompressed, gzip, or zstd, max 5 MiB before and after decompression; runtimes without Zstandard support return HTTP 415), stores deduplicated rows in daily-partitioned PostgreSQL 17 tables, evaluates 16 deterministic kernel rules with process lineage reconstruction, and correlates hits with open findings. Requires a collector or run-scoped non-CI Bearer token.",
+        "description": "Ingests up to 5,000 kernel and container runtime telemetry events from Panoptes eBPF CO-RE, Cilium Tetragon, Falco, Linux auditd, or osquery sensors (uncompressed, gzip, or zstd, max 5 MiB before and after decompression; runtimes without Zstandard support return HTTP 415), stores deduplicated rows in daily-partitioned PostgreSQL tables, evaluates 16 deterministic kernel rules with process lineage reconstruction, and correlates hits with open findings. Requires a collector or run-scoped non-CI Bearer token.",
         "operationId": "edrIngest",
         "parameters": [
           {
@@ -86749,7 +86749,7 @@
     },
     "/v1/siem/ingest": {
       "post": {
-        "description": "Ingests up to 10,000 OCSF, CEF, Syslog, Cloud Audit, WAF/HTTP, Kubernetes Audit, DNS Query, or SCM Audit telemetry records (uncompressed, gzip, or zstd, max 10 MiB before and after decompression; runtimes without Zstandard support return HTTP 415) into daily-partitioned PostgreSQL 17 SIEM storage, updates hourly rollups atomically, matches active IOCs, and evaluates declarative zero-regex correlation rules. Requires a collector or run-scoped non-CI Bearer token.",
+        "description": "Ingests up to 10,000 OCSF, CEF, Syslog, Cloud Audit, WAF/HTTP, Kubernetes Audit, DNS Query, or SCM Audit telemetry records (uncompressed, gzip, or zstd, max 10 MiB before and after decompression; runtimes without Zstandard support return HTTP 415) into daily-partitioned PostgreSQL SIEM storage, updates hourly rollups atomically, matches active IOCs, and evaluates declarative zero-regex correlation rules. Requires a collector or run-scoped non-CI Bearer token.",
         "operationId": "siemIngest",
         "parameters": [
           {

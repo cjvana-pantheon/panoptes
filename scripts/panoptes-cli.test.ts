@@ -263,6 +263,7 @@ describe('panoptes CLI help, version, and entrypoint safety', () => {
         'autoupdate',
         'backup',
         'restore',
+        'db-upgrade',
         'demo',
         'scan',
         'sarif',
@@ -951,6 +952,7 @@ describe('subcommand dispatch argv safety and env key parsing', () => {
     const checks: Array<[string, string]> = [
       ['backup', 'pnpm backup'],
       ['restore', 'pnpm restore'],
+      ['db-upgrade', 'pnpm db:upgrade'],
       ['autoupdate', 'scripts/autoupdate.mjs'],
       ['install', 'install-wizard.mjs'],
       ['sarif', 'panoptes-sarif-gate'],

@@ -2,7 +2,7 @@
 
 [Documentation](./README.md) / [Configuration](./configuration.md) / [Operations runbook](./operations-runbook.md)
 
-Run these commands from the project root on a trusted host with Node.js 24, pnpm and Docker Compose. They use the running PostgreSQL 17 `db` service in the selected Compose project. Verify the intended project with `docker compose ps -a` before you start. The [backup helper](../scripts/backup.mjs) reads the database name inside the running `db` service. Editing host URLs alone does not change its target. Keep a copy of the matching application release. Recovery checks the names and SHA-256 digests of all its migrations.
+Run these commands from the project root on a trusted host with Node.js 24, pnpm and Docker Compose. They use the running PostgreSQL 19 or 17 `db` service in the selected Compose project. Verify the intended project with `docker compose ps -a` before you start. The [backup helper](../scripts/backup.mjs) reads the database name inside the running `db` service. Editing host URLs alone does not change its target. Keep a copy of the matching application release. Recovery checks the names and SHA-256 digests of all its migrations.
 
 ## Save a snapshot
 
@@ -87,4 +87,4 @@ pnpm admin:create --email owner@example.test --name "Desk owner" --out "$HOME/re
 
 ## Run a disposable drill
 
-With the pinned PostgreSQL image available locally (`docker compose pull db`), run `PANOPTES_TEST_RECOVERY=1 pnpm exec vitest run scripts/recovery.test.ts`. The test uses two isolated Compose projects with synthetic records and temporary storage. It restores beside the original and on a fresh cluster, then checks the recovery configuration for separate ChatGPT volumes. It checks restricted role access, evidence readback, interrupted work, corrupt archive handling and refusal to overwrite files or databases.
+With both pinned PostgreSQL images available locally (`docker compose pull db`, and the PostgreSQL 17 image named in [the upgrade tool](../scripts/db-upgrade.mjs)), run `PANOPTES_TEST_RECOVERY=1 pnpm exec vitest run scripts/recovery.test.ts`. On each version, the test uses two isolated Compose projects with synthetic records and temporary storage. It restores beside the original and on a fresh cluster, then checks the recovery configuration for separate ChatGPT volumes. It checks restricted role access, evidence readback, interrupted work, corrupt archive handling and refusal to overwrite files or databases.

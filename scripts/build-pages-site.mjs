@@ -41,7 +41,7 @@ export const PORTAL_GUIDES = [
     section: 'Deployment',
     group: 'Start here and deployment',
     summary:
-      'Install with internal-only Compose PostgreSQL 17 (opt-in compose.db-loopback.yaml), container-first admin bootstrap, and safe upgrades.',
+      'Install with internal-only Compose PostgreSQL 19 (opt-in compose.db-loopback.yaml), container-first admin bootstrap, and safe upgrades.',
   },
   {
     source: 'docs/configuration.md',
@@ -371,7 +371,7 @@ export const PORTAL_GUIDES = [
     section: 'Incident response',
     group: 'Triage, intake, and incidents',
     summary:
-      'Local zero-egress behavioral ML (panoptes-behavioral-v2.0.0), temporary WAF mitigations with paired root-cause follow-ups, opt-in Linux eBPF CO-RE EDR, and partitioned PostgreSQL 17 SIEM.',
+      'Local zero-egress behavioral ML (panoptes-behavioral-v2.0.0), temporary WAF mitigations with paired root-cause follow-ups, opt-in Linux eBPF CO-RE EDR, and partitioned PostgreSQL SIEM.',
   },
   {
     source: 'docs/timeline.md',
@@ -508,7 +508,7 @@ export const PORTAL_GUIDES = [
     section: 'Operations',
     group: 'Operations, compliance, and governance',
     summary:
-      'Take verified logical PostgreSQL 17 backups, rehearse side-by-side restores, and validate least-privilege role separation.',
+      'Take verified logical PostgreSQL backups, rehearse side-by-side restores, and validate least-privilege role separation.',
   },
   {
     source: 'docs/usage.md',
@@ -3023,7 +3023,7 @@ function renderIndexPage(apiStats) {
       </div>
       <div class="status-row">
         <span class="pill pill-go">MIT License</span>
-        <span class="pill">PostgreSQL 17</span>
+        <span class="pill">PostgreSQL 19</span>
         <span class="pill">OpenAPI ${escapeHtml(apiStats.openapiVersion)} (${apiStats.endpoints} endpoints)</span>
         <span class="pill">${apiStats.mcpToolsCount} MCP tools</span>
         <span class="pill">SARIF 2.1.0 + PR Gate</span>
