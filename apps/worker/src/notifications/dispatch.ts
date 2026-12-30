@@ -618,7 +618,7 @@ async function sendOnce(
 
 /**
  * Identifies one event in the delivery ledger. `dedupKey` can't: it stays the same for later
- * events on a record, so that PagerDuty and Opsgenie update the incident they already have.
+ * events of one kind on a record, so PagerDuty and Opsgenie update the incident they have.
  */
 function ledgerKey(message: SinkMessage): string {
   return message.noticeId === null ? message.dedupKey : `panoptes:notice:${message.noticeId}`;
@@ -821,7 +821,7 @@ async function pendingMessages(
           where d.sink_id = s.id and d.notice_id = n.id
             and (d.status = 'sent'
               -- The ticket may exist, and these two would open a second one.
-              or (s.kind in ('jira', 'linear') and d.error_class = 'unreachable'))
+              or (s.kind in ('jira', 'linear') and d.error_class in ('unreachable', 'malformed')))
         )
         and ${noticeStillOpen(db, now)}
       order by rank desc, n.created_at, n.id

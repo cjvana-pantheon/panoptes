@@ -400,4 +400,31 @@ describe('alert sink delivery', () => {
       expect(attempts.filter((url) => url.includes('atlassian'))).toHaveLength(1);
       expect(attempts.filter((url) => url.includes('linear'))).toHaveLength(1);
     }));
+
+  const issue = (fields: object) => JSON.stringify({ data: { issueCreate: fields } });
+  it.each([
+    ['a reply that was cut off', issue({ success: true }).slice(0, -4), 1],
+    ['an empty reply', '', 1],
+    ['a reply without a result', '{"data":{}}', 1],
+    [
+      'a created issue with an unusable link',
+      issue({ success: true, issue: { url: 'a'.repeat(301) } }),
+      1,
+    ],
+    ['a refusal', issue({ success: false }), 3],
+    ['an error', '{"data":null,"errors":[{"message":"Entity not found"}]}', 3],
+  ])('after %s from Linear, sends the right number of requests', (_name, reply, requests) =>
+    withRuntimeTestDb(async (db) => {
+      await addSink(db, 'linear');
+      const { run } = sender();
+      await openCases(db, 1, 'critical', START);
+      let sent = 0;
+      const fetcher = () => {
+        sent += 1;
+        return Promise.resolve(new Response(reply, { status: 200 }));
+      };
+      for (const minute of [1, 4, 20]) await run(db, at(minute), { fetcher });
+      expect(sent).toBe(requests);
+    })
+  );
 });
