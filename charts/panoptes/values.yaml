@@ -444,6 +444,73 @@ scanner:
   tolerations: []
   affinity: {}
 
+# Optional strictly defensive, read-only Linux eBPF CO-RE Kernel EDR DaemonSet.
+# Disabled by default; requires Linux kernel >= 5.8 with BTF when mode is "ebpf".
+edr:
+  enabled: false
+  # Collector mode: ebpf, tetragon, falco, auditd, proc, or auto.
+  mode: ebpf
+  image:
+    repository: ghcr.io/eventools-io/panoptes/edr-sensor
+    # Defaults to v<Chart.appVersion> when empty.
+    tag: ''
+    digest: ''
+    pullPolicy: IfNotPresent
+  # Optional API endpoint override (defaults to the in-cluster release API Service).
+  # Plaintext http:// endpoints require explicit edr.allowInsecureHttp=true (use https:// whenever possible).
+  endpoint: ''
+  allowPrivateEndpoint: false
+  # Explicit opt-in for plaintext http:// over non-loopback (for example inside an mTLS service mesh).
+  allowInsecureHttp: false
+  allowedHosts: ''
+  # Required existing Secret when edr.enabled is true (least-privilege EDR collector token).
+  tokenExistingSecret: ''
+  tokenKey: token
+  # Optional stream source path ("-" for stdin, FIFO/file, or unix:///path) for adapter modes.
+  inputPath: ''
+  # Host PID namespace allows correlating host/container process lineage and /proc metadata.
+  hostPID: true
+  flushIntervalMs: 2000
+  heartbeatIntervalMs: 30000
+  queueCapacity: 4096
+  # In-agent burst deduplication window in milliseconds (0 disables deduplication).
+  dedupWindowMs: 2000
+  # Maximum normalized events sent per outbound ingest batch (1..500).
+  maxBatchEvents: 200
+  gzip: true
+  terminationGracePeriodSeconds: 20
+  tmpSizeLimit: 16Mi
+  # Hardened non-privileged container settings: drop ALL; add only CAP_BPF + CAP_PERFMON in ebpf mode.
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    privileged: false
+    seccompProfile:
+      type: RuntimeDefault
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 250m
+      memory: 256Mi
+  livenessProbe:
+    initialDelaySeconds: 15
+    periodSeconds: 15
+    timeoutSeconds: 5
+    failureThreshold: 3
+  readinessProbe:
+    initialDelaySeconds: 5
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 3
+  extraEnv: []
+  podAnnotations: {}
+  nodeSelector:
+    kubernetes.io/os: linux
+  tolerations: []
+  affinity: {}
+
 # Pre-install / pre-upgrade forward-only database migration hook.
 migrate:
   enabled: true

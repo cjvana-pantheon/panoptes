@@ -111,7 +111,7 @@ case "$mode" in
         printf 'dependencies\n' >&3
         as_runner node --input-type=module -e 'import {chromium} from "@playwright/test";let b=await chromium.launch();const p=await b.newPage(); await p.setContent("<h1>OK</h1>");if(await p.locator("h1").innerText()!=="OK")process.exit(1);await b.close()'
         printf 'browser\n' >&3
-        as_runner docker run --rm --pull=never node:24-bookworm-slim node -e 'process.exit(0)'
+        as_runner docker run --rm --pull=never node:26-bookworm-slim node -e 'process.exit(0)'
         as_runner docker run -d --name postgres-check --network none --pull=never -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17
         for _ in {1..100}; do
             if docker exec postgres-check pg_isready -h 127.0.0.1 -U postgres >/dev/null;then break; fi

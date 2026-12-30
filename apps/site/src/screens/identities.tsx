@@ -18,6 +18,7 @@ import {
   Text,
   useApp,
 } from '../ui.js';
+import { IdentityBehavioralCard } from './behavioral-intelligence-panel.js';
 
 const card = 'min-w-0 rounded-[var(--radius-control)] border border-line bg-surface text-sm';
 const link = 'text-accent underline-offset-2 hover:underline';
@@ -359,6 +360,7 @@ function Profile({ identity }: { identity: IdentityRef }) {
               <p className="text-muted">No open cases.</p>
             )}
           </section>
+          <IdentityBehavioralCard kind={data.kind} externalId={data.external_id.text} />
         </div>
       )}
     </div>

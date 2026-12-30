@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS dependencies
+FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS dependencies
 WORKDIR /src
 ARG TARGETARCH
 ARG PNPM_VERSION=12.3.4
@@ -76,7 +76,7 @@ RUN pnpm --filter @panoptes/api --filter @panoptes/scanner --filter @panoptes/wo
 # the release asset's live SHA-256 digest before extracting to /engines/ and writing
 # /engines/versions.json. Only the optional scanner stage copies them; the default runtime
 # image for the API and worker never includes them.
-FROM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS engines
+FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS engines
 ARG TARGETARCH
 ARG SCANNER_CACHE_BUST=
 ARG OPENGREP_VERSION=latest
@@ -120,7 +120,7 @@ RUN --mount=type=secret,id=github_token,required=false set -eu; \
 # The optional scanner. Only this image holds git and the code scan engines; the API and worker
 # image below does not. The package index is one dated Debian snapshot, so a rebuild installs the
 # same git, and the check fails the build if that ever changes.
-FROM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS scanner
+FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS scanner
 ENV NODE_ENV=production
 WORKDIR /opt/desk
 RUN set -eu; \
@@ -159,7 +159,7 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
 USER node
 CMD ["node", "/opt/desk/scanner/bin/main.js"]
 
-FROM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS runtime
+FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS runtime
 ENV NODE_ENV=production
 WORKDIR /opt/desk
 COPY --from=dependencies /usr/local/bin/codex /usr/local/bin/codex

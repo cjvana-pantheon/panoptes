@@ -28,6 +28,7 @@ import {
 } from './define.js';
 import { applyRouting, routingTools } from './workflow-routing.js';
 import { endReviews, reviewTools } from './workflow-review.js';
+import { processMitigationLifecycle } from './remediation-followups.js';
 import { checkOwnerStatus } from './ticket-owner.js';
 import { repoScopeSql } from './repo-scope.js';
 import { repoNameSchema } from './repos.js';
@@ -377,6 +378,7 @@ export async function processWorkflow(db: Sql, now: Date): Promise<void> {
   for (const [key, run] of [
     ['review', endReviews],
     ['routing', applyRouting],
+    ['mitigations', processMitigationLifecycle],
   ] as const) {
     await db.begin(async (tx) => {
       await tx`set local statement_timeout='12s'`;

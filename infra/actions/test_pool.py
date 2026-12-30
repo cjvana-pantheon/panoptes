@@ -66,7 +66,7 @@ class ImageTests(TempCase):
         version, values = build.read_versions()
         self.assertEqual(len(version), 64)
         self.assertTrue(values["PACKAGE_MANAGER"].startswith("pnpm@"))
-        self.assertTrue(values["NODE_VERSION"].startswith("24."))
+        self.assertTrue(values["NODE_VERSION"].startswith("26."))
         for key in ["NODE_IMAGE", "POSTGRES_IMAGE"]:
             self.assertRegex(values[key], r"@sha256:[0-9a-f]{64}$")
 

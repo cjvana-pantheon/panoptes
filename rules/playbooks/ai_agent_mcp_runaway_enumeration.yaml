@@ -1,0 +1,15 @@
+key: ai_agent_mcp_runaway_enumeration
+version: 1
+title: AI agent and MCP runaway enumeration review
+trigger: alert
+steps:
+  - kind: gather
+  - kind: checklist
+    tasks:
+      - Review the API key identity, invoked MCP tools or endpoints, and prompt or workflow context that triggered the high-entropy target sweep.
+      - Verify whether the enumerated targets included sensitive records or secret stores and check for prompt-injection indicators in untrusted inputs.
+      - Throttle or rotate the affected agent API key, tighten least-privilege scopes, and confirm human-approval gates on write capabilities.
+  - kind: analysis
+  - kind: due
+    days: 1
+  - kind: notify

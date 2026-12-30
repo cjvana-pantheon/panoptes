@@ -631,6 +631,87 @@
         "affinity": { "type": "object" }
       }
     },
+    "edr": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "mode": {
+          "type": "string",
+          "enum": ["ebpf", "tetragon", "falco", "auditd", "proc", "auto"]
+        },
+        "image": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "repository": { "type": "string", "minLength": 1 },
+            "tag": { "type": "string" },
+            "digest": { "$ref": "#/definitions/imageDigest" },
+            "pullPolicy": { "$ref": "#/definitions/imagePullPolicy" }
+          }
+        },
+        "endpoint": { "type": "string" },
+        "allowPrivateEndpoint": { "type": "boolean" },
+        "allowInsecureHttp": { "type": "boolean" },
+        "allowedHosts": { "type": "string" },
+        "tokenExistingSecret": { "type": "string" },
+        "tokenKey": { "type": "string", "minLength": 1 },
+        "inputPath": { "type": "string" },
+        "hostPID": { "type": "boolean" },
+        "flushIntervalMs": {
+          "type": "integer",
+          "minimum": 200,
+          "maximum": 60000
+        },
+        "heartbeatIntervalMs": {
+          "type": "integer",
+          "minimum": 5000,
+          "maximum": 300000
+        },
+        "queueCapacity": {
+          "type": "integer",
+          "minimum": 64,
+          "maximum": 65536
+        },
+        "dedupWindowMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 60000
+        },
+        "maxBatchEvents": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500
+        },
+        "gzip": { "type": "boolean" },
+        "terminationGracePeriodSeconds": { "$ref": "#/definitions/nonNegativeInt" },
+        "tmpSizeLimit": { "type": "string", "minLength": 1 },
+        "securityContext": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "allowPrivilegeEscalation": { "const": false },
+            "readOnlyRootFilesystem": { "const": true },
+            "privileged": { "const": false },
+            "seccompProfile": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "type": { "const": "RuntimeDefault" }
+              }
+            }
+          }
+        },
+        "resources": { "$ref": "#/definitions/resourceSpec" },
+        "livenessProbe": { "$ref": "#/definitions/probeTimings" },
+        "readinessProbe": { "$ref": "#/definitions/probeTimings" },
+        "extraEnv": { "type": "array", "items": { "type": "object" } },
+        "podAnnotations": { "$ref": "#/definitions/stringMap" },
+        "nodeSelector": { "$ref": "#/definitions/stringMap" },
+        "tolerations": { "type": "array", "items": { "type": "object" } },
+        "affinity": { "type": "object" }
+      }
+    },
     "migrate": {
       "type": "object",
       "additionalProperties": false,

@@ -1,7 +1,13 @@
 // The API can inspect the queue. Only the scheduler and the handlers for a
 // validated rerun or saved activity query can add work.
 import { randomUUID } from 'node:crypto';
-import { PanoptesError, JOB_STATES, jobSchema, untrusted } from '@panoptes/core';
+import {
+  BEHAVIORAL_WINDOWS,
+  PanoptesError,
+  JOB_STATES,
+  jobSchema,
+  untrusted,
+} from '@panoptes/core';
 import type { Sql, TransactionSql } from '@panoptes/db';
 import { z } from 'zod';
 import {
@@ -15,13 +21,21 @@ import {
   pageFrom,
   pageLimitSchema,
   pageSchema,
+  storedTextSchema,
 } from './define.js';
+export {
+  runBehavioralAnalysis,
+  type BehavioralAnalysisCtx,
+  type BehavioralAnalysisOptions,
+  type BehavioralAnalysisResult,
+} from './behavior.js';
 
 export const JOB_KINDS = [
   'detections.evaluate',
   'detections.rerun',
   'baselines.refresh',
   'hunts.run',
+  'behavior.analyze',
 ] as const;
 export type JobKind = (typeof JOB_KINDS)[number];
 
@@ -30,6 +44,13 @@ export const activityJob = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('detections.evaluate'), payload: z.strictObject({}) }),
   z.object({ kind: z.literal('baselines.refresh'), payload: z.strictObject({}) }),
   z.object({ kind: z.literal('hunts.run'), payload: z.strictObject({ hunt: z.guid() }) }),
+  z.object({
+    kind: z.literal('behavior.analyze'),
+    payload: z.strictObject({
+      window: z.enum(BEHAVIORAL_WINDOWS).default('24h'),
+      source: storedTextSchema(1, 100).optional(),
+    }),
+  }),
   z.object({
     kind: z.literal('detections.rerun'),
     payload: z

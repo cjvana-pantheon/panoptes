@@ -174,6 +174,7 @@ describe('public advisory drafts', () => {
     ],
     'Cloud resource path': [
       '//compute.googleapis.com/projects/acme-prod/zones/z/instances/app-01',
+      'Seen on //storage.googleapis.com/projects/_/buckets/acme-logs today',
       'projects/acme-prod/locations/us-central1',
       '_projects/acme-prod/zones/us-central1-a/instances/app_',
       '_arn:aws:iam::123456789012:role/admin_',
