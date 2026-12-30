@@ -285,6 +285,10 @@ it.runIf(process.env.PANOPTES_TEST_RECOVERY === '1')(
         await owner`update inbox_notices set delivery='posting',attempts=1 where kind='alert'`;
         await owner`insert into inbox_attempts(notice_id,attempt,started_at,result)
         select id,1,now(),'posting' from inbox_notices where delivery='posting'`;
+        // Its notice is gone, so one more after the restore means the trigger ran again.
+        await owner`insert into edr_detections(fingerprint,rule_id,hostname,severity,title,summary,first_seen_at,last_seen_at)
+          values('example','edr:example','api.example.test','critical','Example','Example',now(),now())`;
+        await owner`delete from inbox_notices where subject='detection'`;
         const counts = await owner`select (select count(*) from inbox_notices) as notices,
         (select count(*) from report_finding_history) as history`;
         const output = command('backup', []);

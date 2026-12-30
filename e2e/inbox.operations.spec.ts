@@ -285,8 +285,11 @@ test('the badge polls without disturbing the list and new notices open the corre
     select id,'medium',now(),now(),2 from detections limit 1`;
   await desk.app`select inbox_publish('provider_stale',gen_random_uuid(),'provider',gen_random_uuid(),null,now())`;
   await desk.app`select inbox_publish('digest',gen_random_uuid(),'summary',null,null,now(),null,1,0,0)`;
+  await desk.app`insert into edr_detections(fingerprint,rule_id,hostname,severity,title,summary,first_seen_at,last_seen_at)
+    values('sample','edr:sample','ledger-api.example.com','critical','Sample detection','Sample',now(),now())`;
+  await desk.app`select inbox_publish('unanswered',gen_random_uuid(),'summary',null,'critical',now(),null,3,2)`;
   await page.clock.fastForward(61_000);
-  await expect(c.count(6)).toBeVisible();
+  await expect(c.count(8)).toBeVisible();
   await expect(page.getByText('New notifications will appear here.')).toBeVisible();
   await c.refresh.click();
   const destinations = [
@@ -296,14 +299,16 @@ test('the badge polls without disturbing the list and new notices open the corre
     [/New alert with 2 events/, /\/alerts$/],
     [/A provider feed/, /\/providers$/],
     [/Daily summary/, /\/reports$/],
+    [/New runtime detection with 1 event/, /\/cloud-posture$/],
+    [/Nobody has picked up 3 high or critical items, including 2 open cases/, /\/cases$/],
   ] as const;
   for (const [name, url] of destinations) {
     await page.getByRole('link', { name }).click();
     await expect(page).toHaveURL(url);
-    await c.count(6).click();
+    await c.count(8).click();
     await expect(page).toHaveURL(desk.origin + '/inbox');
   }
-  await expect(c.one).toHaveCount(6);
+  await expect(c.one).toHaveCount(8);
 });
 
 test('locks the controls during a save and an acknowledgement', async ({ page, desk }) => {

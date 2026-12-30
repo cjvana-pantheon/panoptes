@@ -738,7 +738,7 @@ export async function deliverToSink(
 function noticeSubjectKind(notice: InboxNotice): AlertSinkSubjectKind {
   if (notice.kind === 'test') return 'test';
   if (notice.subject === 'finding') return 'finding';
-  if (notice.subject === 'alert') return 'alert';
+  if (notice.subject === 'alert' || notice.subject === 'detection') return 'alert';
   if (notice.subject === 'case') return 'case';
   return 'notice';
 }
@@ -757,7 +757,9 @@ export function noticeToSinkMessage(
   const dedupKey =
     parsed.subject_id !== null
       ? `panoptes:${subjectKind}:${parsed.subject_id}:${parsed.kind}`
-      : `panoptes:notice:${parsed.id}`;
+      : parsed.kind === 'unanswered'
+        ? 'panoptes:unanswered'
+        : `panoptes:notice:${parsed.id}`;
   return {
     subjectKind,
     subjectId: parsed.subject_id,

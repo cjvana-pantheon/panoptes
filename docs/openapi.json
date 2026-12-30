@@ -50576,6 +50576,7 @@
                       "proposal",
                       "provider_stale",
                       "response",
+                      "unanswered",
                       "workflow"
                     ],
                     "type": "string"
@@ -50651,6 +50652,7 @@
                                   "proposal",
                                   "provider_stale",
                                   "response",
+                                  "unanswered",
                                   "workflow",
                                   "test"
                                 ],
@@ -50895,6 +50897,7 @@
                                   "proposal",
                                   "provider_stale",
                                   "response",
+                                  "unanswered",
                                   "workflow"
                                 ],
                                 "type": "string"
@@ -50979,6 +50982,7 @@
                       "proposal",
                       "provider_stale",
                       "response",
+                      "unanswered",
                       "workflow"
                     ],
                     "type": "string"
@@ -51063,6 +51067,7 @@
                                   "proposal",
                                   "provider_stale",
                                   "response",
+                                  "unanswered",
                                   "workflow"
                                 ],
                                 "type": "string"
@@ -72277,7 +72282,7 @@
                     "type": "object"
                   },
                   "topics": {
-                    "default": ["finding", "alert", "case_opened", "overdue"],
+                    "default": ["finding", "alert", "case_opened", "overdue", "unanswered"],
                     "items": {
                       "enum": [
                         "finding",
@@ -72290,11 +72295,12 @@
                         "provider_stale",
                         "job_failed",
                         "digest",
+                        "unanswered",
                         "autoupdate"
                       ],
                       "type": "string"
                     },
-                    "maxItems": 11,
+                    "maxItems": 12,
                     "minItems": 1,
                     "type": "array"
                   }

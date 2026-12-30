@@ -7,7 +7,7 @@ import { env } from 'node:process';
 import { promisify } from 'node:util';
 import { inboxNoticeSchema, inboxSummary, type InboxNotice } from '@panoptes/core';
 import { withRuntimeTestDb, type Sql } from '@panoptes/db';
-import { expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   MAX_DISCORD_PAUSE_SECONDS,
   discordPayload,
@@ -341,6 +341,79 @@ it('uses only active deadlines, deduplicates daily digests and separates enabled
     expect(await db`select 1 from inbox_notices where kind='provider_stale'`).toHaveLength(2);
     expect(await db`select 1 from inbox_notices where kind='digest'`).toHaveLength(2);
   }));
+
+describe('reminders about work nobody picked up', () => {
+  const minute = (n: number) => when(n * 60);
+  const reminders = (db: Sql) => db<{ severity: string; total: number; cases: number }[]>`
+    select severity,total,cases from inbox_notices where kind='unanswered' order by created_at`;
+  async function openCase(db: Sql, severity: string, opened: Date) {
+    const [row] = await db<{ id: string }[]>`
+      insert into cases(title,written_by_kind,severity,opened_at,last_alert_at)
+      values ('Northwind Ledger review','system',${severity},${opened},${opened}) returning id`;
+    return row!.id;
+  }
+  const detections = (db: Sql, count: number, seen: Date) => db`
+    insert into edr_detections(fingerprint,rule_id,hostname,severity,title,summary,
+        first_seen_at,last_seen_at,created_at,updated_at)
+      select 'fixture-'||n,'edr:fixture','ledger-api.example.com','high','Fixture','Fixture',
+        ${seen}::timestamptz,${seen}::timestamptz,${seen}::timestamptz,${seen}::timestamptz
+      from generate_series(1,${count}::int) n`;
+
+  it('waits an hour, then repeats every 4 hours while something critical is active', () =>
+    withRuntimeTestDb(async (db) => {
+      await openCase(db, 'critical', minute(0));
+      await openCase(db, 'medium', minute(0));
+      for (let n = 0; n < 60; n += 5) await runInboxCycle(db, minute(n), off);
+      expect(await reminders(db)).toHaveLength(0);
+      for (let n = 60; n < 60 + 24 * 60; n += 10) await runInboxCycle(db, minute(n), off);
+      expect(await reminders(db)).toHaveLength(6);
+      expect((await reminders(db))[0]).toEqual({ severity: 'critical', total: 1, cases: 1 });
+    }));
+
+  it('drops to once a day when the critical work has gone quiet', () =>
+    withRuntimeTestDb(async (db) => {
+      await openCase(db, 'critical', minute(-3 * 24 * 60));
+      for (let n = 0; n < 48 * 60; n += 30) await runInboxCycle(db, minute(n), off);
+      expect(await reminders(db)).toHaveLength(2);
+    }));
+
+  it('covers a large backlog with one notice', () =>
+    withRuntimeTestDb(async (db) => {
+      await detections(db, 5000, minute(-10 * 24 * 60));
+      for (let n = 0; n < 30; n += 5) await runInboxCycle(db, minute(n), off);
+      expect(await reminders(db)).toEqual([{ severity: 'high', total: 5000, cases: 0 }]);
+    }));
+
+  it('stops when everything has an owner or an answer, and resumes when an owner is disabled', () =>
+    withRuntimeTestDb(async (db) => {
+      const id = await openCase(db, 'high', minute(-120));
+      await detections(db, 1, minute(-120));
+      const [owner] = await db<{ id: string }[]>`
+        insert into accounts(display_name,email,role) values ('Fixture','owner@example.test','member')
+        returning id`;
+      const day = (n: number) => minute(n * 25 * 60);
+      await runInboxCycle(db, day(0), off);
+      expect(await reminders(db)).toHaveLength(1);
+      await db`update cases set assignee_account_id=${owner!.id} where id=${id}`;
+      await runInboxCycle(db, day(1), off);
+      expect(await reminders(db)).toHaveLength(2);
+      await db`update edr_detections set status='investigating'`;
+      await runInboxCycle(db, day(2), off);
+      expect(await reminders(db)).toHaveLength(2);
+      await db`update accounts set disabled_at=now() where id=${owner!.id}`;
+      await runInboxCycle(db, day(3), off);
+      expect(await reminders(db)).toHaveLength(3);
+    }));
+
+  it('leaves out a detection that an open case already covers', () =>
+    withRuntimeTestDb(async (db) => {
+      const id = await openCase(db, 'high', minute(-120));
+      await detections(db, 1, minute(-120));
+      await db`update edr_detections set case_id=${id}`;
+      await runInboxCycle(db, minute(0), off);
+      expect(await reminders(db)).toEqual([{ severity: 'high', total: 1, cases: 1 }]);
+    }));
+});
 
 it('skips outdated deadlines, feed recoveries and proposals already approved before dispatch', () =>
   withRuntimeTestDb(async (db) => {

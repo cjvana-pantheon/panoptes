@@ -48,6 +48,7 @@ import {
   type SiemOutcome,
   type SiemParserFormat,
   type SiemQueryClause,
+  type SiemRuleMatch,
   type SiemSourceType,
   type SiemWafAction,
 } from '@panoptes/core';
@@ -667,6 +668,105 @@ async function loadActiveCompiledRules(db: TransactionSql): Promise<{
   return { compiled, dbRuleKeys };
 }
 
+const RULE_CASE_GROUPS_MAX = 50;
+
+/**
+ * Puts high and critical matches in front of a person. A rule has no owner or status of its own,
+ * so its matches share one open case. Once someone owns that case, a new group (another host,
+ * actor or address) opens the next one, at most hourly. The caller holds the rule's row lock.
+ */
+async function openRuleCase(
+  db: TransactionSql,
+  matches: readonly SiemRuleMatch[],
+  now: Date
+): Promise<void> {
+  const cutoff = now.getTime() - 24 * 60 * 60_000;
+  const recent = matches
+    .filter(
+      (match) =>
+        (match.severity === 'high' || match.severity === 'critical') &&
+        Date.parse(match.last_seen_at) >= cutoff
+    )
+    .map((match) => ({ ...match, group: stripControlChars(match.group_key, 300) }));
+  const [first] = recent;
+  if (!first) return;
+  const lastSeen = new Date(
+    Math.min(now.getTime(), Math.max(...recent.map((match) => Date.parse(match.last_seen_at))))
+  );
+
+  const open = await db<{ id: string; owned: boolean; young: boolean; groups: string[] }[]>`
+    select c.id, coalesce(e.item->'group_keys', '[]'::jsonb) as groups,
+           c.opened_at > ${now}::timestamptz - interval '1 hour' as young,
+           exists (select 1 from public.accounts a
+             where a.id = c.assignee_account_id and a.disabled_at is null) as owned
+    from public.cases c
+    cross join lateral jsonb_array_elements(c.evidence) as e(item)
+    where c.status = 'open'
+      and e.item->>'kind' = 'siem_rule' and e.item->>'rule_key' = ${first.rule_key}
+    order by c.opened_at desc, c.id
+    for update of c`;
+  const known = new Set(open.flatMap((entry) => entry.groups));
+  const groups = new Set(recent.map((match) => match.group));
+  const added = [...groups].filter((group) => !known.has(group)).slice(0, RULE_CASE_GROUPS_MAX);
+  const home =
+    added.length > 0
+      ? (open.find((entry) => !entry.owned) ?? open.find((entry) => entry.young))
+      : undefined;
+
+  const active = open.filter(
+    (entry) => entry === home || entry.groups.some((group) => groups.has(group))
+  );
+  if (active.length > 0) {
+    await db`
+      update public.cases
+      set last_alert_at = greatest(last_alert_at, ${lastSeen}), updated_at = ${now},
+          severity = case
+            when array_position(${[...SEVERITIES]}::text[], severity)
+              < array_position(${[...SEVERITIES]}::text[], ${first.severity})
+            then ${first.severity} else severity end
+      where id = any(${active.map((entry) => entry.id)}::uuid[])`;
+  }
+  if (added.length === 0) return;
+  if (home) {
+    const merged = [...home.groups, ...added].slice(0, RULE_CASE_GROUPS_MAX);
+    await db`
+      update public.cases
+      set evidence = (
+        select jsonb_agg(case when item->>'kind' = 'siem_rule'
+          then jsonb_set(item, '{group_keys}', ${db.json(merged)}) else item end order by n)
+        from jsonb_array_elements(evidence) with ordinality as e(item, n))
+      where id = ${home.id}`;
+    return;
+  }
+
+  await db`
+    insert into public.cases
+      (title, severity, written_by_kind, opened_at, updated_at, last_alert_at, evidence, timeline)
+    values (
+      ${stripControlChars(`[Log rule] ${first.title}`, 300)}, ${first.severity}, 'system',
+      ${now}, ${now}, ${lastSeen},
+      ${db.json([
+        {
+          kind: 'siem_rule',
+          rule_key: first.rule_key,
+          group_keys: added,
+          mitre_techniques: [...first.mitre_techniques],
+        },
+      ])},
+      ${db.json(
+        recent
+          .filter((match) => added.includes(match.group))
+          .slice(0, RULE_CASE_GROUPS_MAX)
+          .map((match) => ({
+            at: match.last_seen_at,
+            kind: 'siem',
+            title: stripControlChars(match.title, 200),
+            summary: stripControlChars(match.summary, 1000),
+          }))
+      )}
+    )`;
+}
+
 export async function ingestSiemRecords(
   db: TransactionSql,
   input: SiemIngestInput,
@@ -1090,6 +1190,11 @@ export async function ingestSiemRecords(
                 last_run_at = greatest(coalesce(last_run_at, ${now}), ${now}),
                 updated_at = ${now}
             where rule_key = ${ruleKey}`;
+          await openRuleCase(
+            db,
+            ruleMatches.filter((match) => match.rule_key === ruleKey),
+            now
+          );
         }
       }
     }

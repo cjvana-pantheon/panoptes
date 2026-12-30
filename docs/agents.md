@@ -226,6 +226,7 @@ An administrator can check **Audit log** by actor, capability, time and outcome.
 - For completed and failed historical reviews, use `finished_at` in `hunts.get` for the 90-day retention window. Time spent waiting or processing does not count. The worker removes expired runs and their matches in batches. A failed or limited read cannot rule out matches beyond the events checked. Open a case before expiry to keep cited samples. Held events survive expiry and case closure. Saved filters remain independent. Administrators can check `audit.search` for removal counts under `retention.hunts`.
 - A cleanup warning can affect one local Codex profile while the API stays available. Keep profile contents out of agent context. Report persistent storage errors to the installation operator.
 - Exercise [team delivery](inbox.md) through a synthetic receiver. Test a grouped 429 response, resolve or mute one member, then confirm the retry counts only eligible notices. An unknown acknowledgement ends automatic retries.
+- An **Unanswered work** notice means no person has taken high or critical work. Report the oldest and most severe items to the operator. Don't assign a case or change a detection's status only to stop the reminder.
 
 ## Change Panoptes
 
