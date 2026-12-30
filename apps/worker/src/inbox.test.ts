@@ -153,6 +153,19 @@ it('reserves the last hourly slot for one group and resumes after a full hour', 
     expect(await db`select 1 from inbox_recipients`).toHaveLength(23);
   }));
 
+it('sends a critical notice ahead of an older backlog', () =>
+  withRuntimeTestDb(async (db) => {
+    const { relay, calls } = destination();
+    await active(db, relay);
+    await cases(db, 30);
+    await db`insert into cases(title,written_by_kind,severity) values (${outside},'system','critical')`;
+    await runInboxCycle(db, when(1), relay);
+    expect(await db`select severity from inbox_notices where delivery='sent'`).toEqual([
+      { severity: 'critical' },
+    ]);
+    expect(calls).toHaveLength(1);
+  }));
+
 async function lastSlot(db: Sql, size: number) {
   const { relay, calls } = destination();
   await active(db, relay);

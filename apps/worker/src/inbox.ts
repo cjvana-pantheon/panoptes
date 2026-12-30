@@ -3,6 +3,7 @@ import { inboxNoticeSchema, inboxRecords, type InboxNotice } from '@panoptes/cor
 import type { Sql, TransactionSql as Tx } from '@panoptes/db';
 import { discordRelay, type Delivery, type Relay } from './inbox-discord.js';
 import { runAlertSinksCycle, type SinkDispatchOptions } from './notifications/dispatch.js';
+import { noticeRank, noticeStillOpen } from './notifications/notices.js';
 
 const capacity = 20;
 const batch = 250;
@@ -83,31 +84,13 @@ async function record(tx: Tx, notice: InboxNotice, result: Delivery, now: Date) 
 // Check the current state at send time and on every retry.
 async function candidates(tx: Tx, now: Date) {
   const rows = await tx`with samples as (
-      select * from inbox_notices where delivery='queued' and (retry_at is null or retry_at<=${now})
-      order by created_at,id limit ${batch} for update
+      select n.* from inbox_notices n where delivery='queued' and (retry_at is null or retry_at<=${now})
+      order by ${noticeRank(tx)} desc,created_at,id limit ${batch} for update
     ) select n.*,
     (n.created_at>=${now}::timestamptz-interval '24 hours'
       and (n.kind='test' or exists(select 1 from inbox_topics t where t.kind=n.kind and t.discord))
-      and case
-        when n.kind='overdue' then exists(select 1 from workflow_tickets t
-          where (t.kind,t.id)=(n.subject,n.subject_id) and t.due_at<=${now}
-            and md5(t.kind||t.id::text||extract(epoch from t.due_at)::text)::uuid=n.event_key)
-        when n.kind='proposal' then exists(select 1 from response_actions a
-          where a.id=n.subject_id and a.state='proposed' and a.expires_at>${now})
-        when n.kind='response' then exists(select 1 from response_actions a
-          where a.id=n.subject_id and a.state=n.outcome)
-        when n.kind='provider_stale' then exists(select 1 from inbox_health h join provider_feeds p
-          on md5(p.source)::uuid=h.fingerprint where h.id=n.event_key and p.configured and p.current_scope
-            and coalesce(p.last_ok_at,p.created_at)<=h.since_at)
-        when n.kind='job_failed' then exists(select 1 from inbox_health h where h.id=n.event_key)
-        when n.subject='alert' then exists(select 1 from alerts a where a.id=n.subject_id and a.state<>'closed')
-        when n.subject='case' then exists(select 1 from cases c where c.id=n.subject_id and c.status='open'
-          and (n.kind<>'case_raised' or n.severity=c.severity))
-        when n.subject='finding' then exists(select 1 from findings f where f.id=n.subject_id
-          and f.status in ('open','triaged','awaiting_promotion')
-          and (n.kind<>'finding' or f.severity in ('critical','high')))
-        else n.kind in ('test','digest') end) as relevant
-    from samples n order by n.created_at,n.id`;
+      and ${noticeStillOpen(tx, now)}) as relevant
+    from samples n order by ${noticeRank(tx)} desc,n.created_at,n.id`;
   const send: InboxNotice[] = [],
     skip: string[] = [];
   for (const row of rows) {

@@ -222,7 +222,8 @@ export async function sendLinearNotification(
       externalRef: null,
       retryAfterMs: null,
       errorClass: 'unreachable',
-      retryable: true,
+      // Linear may have created the issue before the connection broke.
+      retryable: false,
     };
   }
 }

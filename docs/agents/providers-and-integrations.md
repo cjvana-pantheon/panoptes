@@ -73,9 +73,19 @@ Outbound notifications and ticket creation live in `apps/worker/src/inbox*` and 
 | **Discord**         | HTTPS webhook (`PANOPTES_DISCORD_WEBHOOK_URL`) to an approved channel.                                                                                   | Strict origin allowlist (`https://discord.com/api/webhooks/`), grouped 429 backoff honoring `Retry-After`, mute/resolve re-check before retry.                                                                |
 | **Slack**           | Incoming webhook or scoped Bot token (`chat:write` on approved channel IDs only).                                                                        | Strict `https://hooks.slack.com/` or `https://slack.com/api/` host allowlist, zero interactive secret echoes.                                                                                                 |
 | **PagerDuty**       | Events API v2 (`https://events.pagerduty.com/v2/enqueue`) with routing key.                                                                              | Deterministic `dedup_key` per case/alert so retries never page twice; supports `trigger`, `acknowledge`, and `resolve`.                                                                                       |
-| **Linear**          | GraphQL issue creation/sync scoped to one approved team/project.                                                                                         | Scoped API key stored worker-side only; idempotent external-ID mapping prevents duplicate issues on retry.                                                                                                    |
-| **Jira**            | REST v3 one-way notification sink (`alert_sinks`, `notifications/jira.ts`). The two-way inventory ticketing sync is separate (`ticketing.*`), see below. | HTTPS-only configured Jira site URL (DNS-pinned SSRF via `pinnedSinkRequest`), idempotent issue-key tracking, bounded retries on `429`/`5xx`.                                                                 |
+| **Linear**          | GraphQL issue creation/sync scoped to one approved team/project.                                                                                         | Scoped API key stored worker-side only; not retried after a lost connection, because issue creation has no idempotency key.                                                                                   |
+| **Jira**            | REST v3 one-way notification sink (`alert_sinks`, `notifications/jira.ts`). The two-way inventory ticketing sync is separate (`ticketing.*`), see below. | HTTPS-only configured Jira site URL (DNS-pinned SSRF via `pinnedSinkRequest`), bounded retries on `429`/`5xx`, none after a lost connection.                                                                  |
 | **Generic Webhook** | HTTPS `POST` JSON envelope to administrator-allowlisted URLs.                                                                                            | Mandatory **HMAC-SHA256** signature header (`X-Panoptes-Signature-256: sha256=<hex>`) over timestamp + raw body (`X-Panoptes-Timestamp`), strict SSRF/DNS/redirect blocking, `10 s` timeout, bounded retries. |
+
+### Delivery rules for alert sinks
+
+`runAlertSinksCycle` (`apps/worker/src/notifications/dispatch.ts`) decides what is pending from `alert_sink_deliveries`. The table is append-only, and every row also writes an audit entry.
+
+- Write a row only when something was attempted. A notice held by the hourly cap or an open circuit stays pending without one, or the ledger grows every minute.
+- The ledger identifies a delivery by notice (`panoptes:notice:<id>`). `dedupKey` identifies the incident in PagerDuty, Opsgenie and webhook receivers, and stays the same when a case gets worse. Using it for the ledger drops the second notice.
+- Filter by topic, severity and earlier deliveries in SQL, before the limit. Filtering afterwards lets notices that nobody wants push out the ones that matter.
+- `noticeStillOpen` and `noticeRank` (`notices.ts`) are shared with the legacy Discord relay. A new notice subject needs a branch there, or it is never sent.
+- Never retry Jira or Linear after `unreachable`. The first request may have created the ticket.
 
 ### Jira ticketing sync
 
