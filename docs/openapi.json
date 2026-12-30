@@ -70472,6 +70472,66 @@
                             "maxItems": 12,
                             "type": "array"
                           },
+                          "except": {
+                            "items": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "case_insensitive": { "type": "boolean" },
+                                  "cidr": {
+                                    "anyOf": [
+                                      { "type": "string" },
+                                      {
+                                        "items": { "type": "string" },
+                                        "maxItems": 32,
+                                        "minItems": 1,
+                                        "type": "array"
+                                      }
+                                    ]
+                                  },
+                                  "contains": {
+                                    "maxLength": 300,
+                                    "minLength": 1,
+                                    "type": "string"
+                                  },
+                                  "equals": {
+                                    "anyOf": [
+                                      { "maxLength": 300, "type": "string" },
+                                      { "type": "number" },
+                                      { "type": "boolean" }
+                                    ]
+                                  },
+                                  "exists": { "type": "boolean" },
+                                  "field": { "type": "string" },
+                                  "gt": { "type": "number" },
+                                  "gte": { "type": "number" },
+                                  "in": {
+                                    "items": {
+                                      "anyOf": [
+                                        { "maxLength": 300, "type": "string" },
+                                        { "type": "number" }
+                                      ]
+                                    },
+                                    "maxItems": 100,
+                                    "minItems": 1,
+                                    "type": "array"
+                                  },
+                                  "lt": { "type": "number" },
+                                  "lte": { "type": "number" },
+                                  "negate": { "type": "boolean" },
+                                  "prefix": { "maxLength": 300, "minLength": 1, "type": "string" },
+                                  "suffix": { "maxLength": 300, "minLength": 1, "type": "string" }
+                                },
+                                "required": ["field"],
+                                "type": "object"
+                              },
+                              "maxItems": 12,
+                              "minItems": 1,
+                              "type": "array"
+                            },
+                            "maxItems": 100,
+                            "type": "array"
+                          },
                           "mode": { "const": "single", "type": "string" },
                           "where": {
                             "items": {
@@ -70597,6 +70657,66 @@
                             "maximum": 100000,
                             "minimum": 1,
                             "type": "integer"
+                          },
+                          "except": {
+                            "items": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "case_insensitive": { "type": "boolean" },
+                                  "cidr": {
+                                    "anyOf": [
+                                      { "type": "string" },
+                                      {
+                                        "items": { "type": "string" },
+                                        "maxItems": 32,
+                                        "minItems": 1,
+                                        "type": "array"
+                                      }
+                                    ]
+                                  },
+                                  "contains": {
+                                    "maxLength": 300,
+                                    "minLength": 1,
+                                    "type": "string"
+                                  },
+                                  "equals": {
+                                    "anyOf": [
+                                      { "maxLength": 300, "type": "string" },
+                                      { "type": "number" },
+                                      { "type": "boolean" }
+                                    ]
+                                  },
+                                  "exists": { "type": "boolean" },
+                                  "field": { "type": "string" },
+                                  "gt": { "type": "number" },
+                                  "gte": { "type": "number" },
+                                  "in": {
+                                    "items": {
+                                      "anyOf": [
+                                        { "maxLength": 300, "type": "string" },
+                                        { "type": "number" }
+                                      ]
+                                    },
+                                    "maxItems": 100,
+                                    "minItems": 1,
+                                    "type": "array"
+                                  },
+                                  "lt": { "type": "number" },
+                                  "lte": { "type": "number" },
+                                  "negate": { "type": "boolean" },
+                                  "prefix": { "maxLength": 300, "minLength": 1, "type": "string" },
+                                  "suffix": { "maxLength": 300, "minLength": 1, "type": "string" }
+                                },
+                                "required": ["field"],
+                                "type": "object"
+                              },
+                              "maxItems": 12,
+                              "minItems": 1,
+                              "type": "array"
+                            },
+                            "maxItems": 100,
+                            "type": "array"
                           },
                           "group_by": {
                             "items": { "type": "string" },
