@@ -221,10 +221,11 @@ What to know before you use them:
 
 - **Turn on the logs first.** GKE doesn't record secret reads until you turn on [Data Access audit logs](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/audit-logging) for Kubernetes Engine. On other clusters, the audit policy must record `get`, `list` and `watch` on `secrets` at the `Metadata` level. Don't use a higher level: it puts the secret values in the log.
 - **Expect some matches on the first day.** cert-manager, External Secrets, monitoring tools, ingress controllers, Argo CD and `helm list` all read secrets this way. Check each account in the case, then add the ones you expect to the rule's exclusions. Only an administrator can do this.
-- **Give each exclusion a program.** Select **Exclusions** on the rule and enter one per line: the account, a space, then how its user agent starts, such as `system:serviceaccount:cert-manager:* cert-manager/`. With the program on the line, the same account used from another program still matches.
+- **Give each exclusion a program.** Select **Exclusions** on the rule and enter one per line: the account, a space, then how its user agent starts, such as `system:serviceaccount:cert-manager:* cert-manager/`. With the program on the line, the same account used from another program still matches. Write the account exactly as the event shows it, because letter case counts. If a name contains a space, set the exclusion with `siem.rule_save` instead.
 - **A user agent can be faked.** Someone who copies the program's name isn't caught by that rule. Limit which secrets each account can read as well.
 - **Impersonated requests always match.** The event names both accounts.
-- **A saved rule keeps your version.** Later Panoptes releases won't change its conditions.
+- **Two people can't overwrite each other.** If someone changes the rule while you have it open, your save is refused. API callers get the same check when they pass the rule they read as `expected_rule`.
+- **A saved rule keeps its version, and so does a built-in rule that has matched.** Later Panoptes releases won't change its conditions.
 
 #### Add a canary
 

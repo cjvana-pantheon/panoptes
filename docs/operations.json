@@ -53144,7 +53144,7 @@
     {
       "name": "siem.rule_save",
       "title": "Save a SIEM correlation rule",
-      "description": "Validates, compiles, and saves a declarative zero-regex SIEM correlation rule or updates an existing rule configuration. Admin only.",
+      "description": "Validates, compiles, and saves a declarative zero-regex SIEM correlation rule or updates an existing rule configuration. Pass expected_rule, the rule as you last read it, to reject the save if someone changed it since. Admin only.",
       "scope": "admin",
       "write": true,
       "account_only": false,
@@ -53657,6 +53657,33 @@
                 "additionalProperties": false
               }
             ]
+          },
+          "expected_rule": {
+            "type": "object",
+            "properties": {
+              "title": { "type": "string" },
+              "description": { "type": "string" },
+              "severity": {
+                "type": "string",
+                "enum": ["info", "low", "medium", "high", "critical"]
+              },
+              "enabled": { "type": "boolean" },
+              "mitre_techniques": { "type": "array", "items": { "type": "string" } },
+              "definition": {
+                "type": "object",
+                "propertyNames": { "type": "string" },
+                "additionalProperties": {}
+              }
+            },
+            "required": [
+              "title",
+              "description",
+              "severity",
+              "enabled",
+              "mitre_techniques",
+              "definition"
+            ],
+            "additionalProperties": false
           }
         },
         "required": ["rule_key", "title", "description", "severity", "definition"],

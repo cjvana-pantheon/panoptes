@@ -55,7 +55,7 @@ import {
 } from '@panoptes/core';
 import type { TransactionSql } from '@panoptes/db';
 import { z } from 'zod';
-import { type Capability, defineCapability, storedTextSchema } from './define.js';
+import { type Capability, defineCapability, jsonObjectSchema, storedTextSchema } from './define.js';
 
 export const SIEM_INGEST_BATCH_MAX = 10_000;
 const SIEM_INSERT_CHUNK_SIZE = 400;
@@ -1977,7 +1977,8 @@ export const siemRuleSave = defineCapability({
   title: 'Save a SIEM correlation rule',
   description:
     'Validates, compiles, and saves a declarative zero-regex SIEM correlation rule or updates ' +
-    'an existing rule configuration. Admin only.',
+    'an existing rule configuration. Pass expected_rule, the rule as you last read it, to reject ' +
+    'the save if someone changed it since. Admin only.',
   scope: 'admin',
   write: true,
   mcp: false,
@@ -1992,6 +1993,16 @@ export const siemRuleSave = defineCapability({
     enabled: z.boolean().default(true),
     mitre_techniques: z.array(dbSingleLineTextSchema(1, 32)).max(16).default([]),
     definition: siemRuleDefinitionSchema,
+    expected_rule: z
+      .strictObject({
+        title: z.string(),
+        description: z.string(),
+        severity: z.enum(SEVERITIES),
+        enabled: z.boolean(),
+        mitre_techniques: z.array(z.string()),
+        definition: jsonObjectSchema,
+      })
+      .optional(),
   }),
   output: siemRuleSaveOutputSchema,
   async handler(ctx, input) {
@@ -2015,8 +2026,17 @@ export const siemRuleSave = defineCapability({
     }
 
     const now = ctx.now();
+    const expected = input.expected_rule;
+    // Every match moves updated_at, so it can't tell whether a person changed the rule.
+    const unchanged = expected
+      ? ctx.db`
+        where r.title = ${expected.title} and r.description = ${expected.description}
+          and r.severity = ${expected.severity} and r.enabled = ${expected.enabled}
+          and r.mitre_techniques = ${expected.mitre_techniques}::text[]
+          and r.definition = ${ctx.db.json(expected.definition)}`
+      : ctx.db``;
     const [row] = await ctx.db`
-      insert into public.siem_correlation_rules (
+      insert into public.siem_correlation_rules as r (
         rule_key, title, description, severity, enabled, builtin,
         definition, mitre_techniques, updated_at
       )
@@ -2033,9 +2053,12 @@ export const siemRuleSave = defineCapability({
         definition = excluded.definition,
         mitre_techniques = excluded.mitre_techniques,
         updated_at = excluded.updated_at
+      ${unchanged}
       returning id, rule_key, title, description, severity, enabled, builtin, definition,
                 mitre_techniques, last_run_at, hits_24h, hit_buckets, created_at, updated_at`;
 
+    if (!row && expected)
+      throw new PanoptesError('conflict', 'this rule changed since it was read');
     if (!row) throw new Error('Failed to save SIEM correlation rule.');
     const typedRow = row as unknown as StoredRuleRow;
     const record = siemCorrelationRuleFromRow({

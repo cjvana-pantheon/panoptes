@@ -3982,13 +3982,14 @@ export function evaluateSiemRules(
 
 /**
  * One `except` group for an expected account. With a program, the same account still matches when
- * another program uses it. `*` at the end of the account matches a prefix.
+ * another program uses it. `*` at the end of the account matches a prefix. Letter case counts,
+ * because Kubernetes treats `Reports` and `reports` as two accounts.
  */
 export function siemAccountExclusion(account: string, program?: string): SiemRuleCondition[] {
   return [
     account.endsWith('*')
-      ? { field: 'actor', prefix: account.slice(0, -1) }
-      : { field: 'actor', equals: account },
+      ? { field: 'actor', prefix: account.slice(0, -1), case_insensitive: false }
+      : { field: 'actor', equals: account, case_insensitive: false },
     ...(program ? [{ field: 'user_agent', prefix: program }] : []),
     { field: 'tags', equals: 'k8s_impersonated', negate: true },
   ];

@@ -77,6 +77,10 @@ describe('one request that reads many Kubernetes secrets', () => {
     ['a system account outside the exclusions', native({ user: 'system:anonymous' })],
     ['a longer name than an excluded one', native({ user: `${controller}-2`, agent })],
     ['an excluded account in another program', native({ user: controller })],
+    [
+      'an account that differs from an excluded one by letter case',
+      native({ user: 'system:Kube-controller-manager', agent }),
+    ],
     ['an excluded program under another account', native({ agent })],
     ['an impersonated controller', native({ user: API_SERVICE, as: controller, agent })],
     [

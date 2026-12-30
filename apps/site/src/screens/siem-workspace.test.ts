@@ -870,6 +870,13 @@ describe('High-Volume Partitioned SIEM Workspace schemas, validators, and views'
       { ...plain, except: [[{ field: 'src_ip', cidr: '192.0.2.0/24' }]] },
       { ...plain, except: [[{ field: 'actor', equals: 'ci' }]] },
       { ...plain, except: [[...siemAccountExclusion('ci'), { field: 'host', equals: 'a' }]] },
+      { ...plain, except: [siemAccountExclusion('NT AUTHORITY\\SYSTEM')] },
+      { ...plain, except: [siemAccountExclusion('NT AUTHORITY\\SYSTEM', 'client/')] },
+      { ...plain, except: [siemAccountExclusion(' ci', 'client/')] },
+      { ...plain, except: [siemAccountExclusion('ci', 'client/ ')] },
+      { ...plain, except: [siemAccountExclusion('ci', ' client/')] },
+      { ...plain, except: [siemAccountExclusion('ci', 'client/\nadmin')] },
+      { ...plain, except: [siemAccountExclusion('ci'), siemAccountExclusion('')] },
     ]) {
       expect(linesOf(unclear)).toBeNull();
       expect(withExclusionLines(JSON.stringify(unclear), 'three').ok).toBe(false);

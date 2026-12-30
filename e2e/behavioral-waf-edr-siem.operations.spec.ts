@@ -707,3 +707,56 @@ test('SIEM tab on /events renders seeded SIEM events, hourly rollups, IOCs, corr
 
   assertCleanBrowser();
 });
+
+test('a rule changed by someone else is not overwritten from an open page', async ({
+  page,
+  desk,
+}) => {
+  await page.goto(desk.origin + '/events');
+  await page
+    .getByRole('group', { name: 'Event view' })
+    .getByRole('button', { name: 'SIEM', exact: true })
+    .click();
+  await page.getByRole('button', { name: /Correlation rules/i }).click();
+  const rule = page.getByRole('row').filter({ hasText: 'siem:k8s_secret_list_read' });
+  const open = rule.getByRole('button', { name: 'Exclusions' });
+  const dialog = page.getByRole('dialog', { name: 'Exclusions' });
+  const accounts = dialog.getByLabel('Accounts and programs');
+  const save = dialog.getByRole('button', { name: 'Save exclusions' });
+  const enabled = async () =>
+    (
+      await desk.app<{ enabled: boolean }[]>`
+        select enabled from siem_correlation_rules where rule_key = 'siem:k8s_secret_list_read'`
+    )[0]?.enabled;
+  const setEnabled = (value: boolean) =>
+    desk.app`update siem_correlation_rules set enabled = ${value}
+             where rule_key = 'siem:k8s_secret_list_read'`;
+
+  await open.click();
+  await accounts.fill('one a/');
+  await save.click();
+  await expect(dialog).toBeHidden();
+
+  await open.click();
+  await setEnabled(false);
+  await accounts.fill('two b/');
+  await save.click();
+  await expect(dialog.getByRole('alert')).toContainText('Someone changed this rule');
+  await expect(accounts).toHaveValue('two b/');
+  await expect(save).toBeDisabled();
+  expect(await enabled()).toBe(false);
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(rule.getByText('Paused', { exact: true })).toBeVisible();
+
+  await open.click();
+  await expect(accounts).toHaveValue('one a/');
+  await accounts.fill('two b/');
+  await save.click();
+  await expect(dialog).toBeHidden();
+  expect(await enabled()).toBe(false);
+
+  await setEnabled(true);
+  await rule.getByRole('button', { name: 'Enable' }).click();
+  await expect(page.getByText('This changed while you were working.')).toBeVisible();
+  await expect(rule.getByText('Enabled', { exact: true })).toBeVisible();
+});

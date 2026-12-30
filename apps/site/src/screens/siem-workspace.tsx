@@ -30,6 +30,7 @@ import {
 } from '@panoptes/core/siem';
 import { type FormEvent, type ReactNode, useId, useMemo, useRef, useState } from 'react';
 import { z } from 'zod';
+import { errorCodeOf } from '../api.js';
 import { SEVERITIES, type Severity, label } from '../enums.js';
 import { formatTime, isoFromLocal, prettyJson } from '../format.js';
 import { useLoad } from '../load.js';
@@ -786,7 +787,15 @@ function sameConditions(
   );
 }
 
-/** One line per exclusion, or null when one of them says more than an account and a program. */
+function readExclusionLine(line: string): { account: string; program: string | undefined } {
+  const text = line.trim().replace(/\s+/, ' ');
+  const space = text.indexOf(' ');
+  return space < 0
+    ? { account: text, program: undefined }
+    : { account: text.slice(0, space), program: text.slice(space + 1) };
+}
+
+/** One line per exclusion, or null when a line can't say exactly what one of them does. */
 export function ruleExclusionLines(definitionText: string): string[] | null {
   const rule = parseExcludableRule(definitionText);
   if (!rule) return null;
@@ -799,8 +808,16 @@ export function ruleExclusionLines(definitionText: string): string[] | null {
     if (typeof account !== 'string' || (program !== undefined && typeof program !== 'string')) {
       return null;
     }
-    if (!sameConditions(group, siemAccountExclusion(account, program))) return null;
-    lines.push(program === undefined ? account : `${account} ${program}`);
+    const line = program === undefined ? account : `${account} ${program}`;
+    const read = readExclusionLine(line);
+    if (
+      !read.account ||
+      /[\r\n]/.test(line) ||
+      !sameConditions(group, siemAccountExclusion(read.account, read.program))
+    ) {
+      return null;
+    }
+    lines.push(line);
   }
   return lines;
 }
@@ -814,21 +831,14 @@ export function withExclusionLines(
     return { ok: false, error: 'These exclusions can not be edited here.' };
   }
   const lines = [
-    ...new Set(
-      text
-        .split('\n')
-        .map((line) => line.trim().replace(/\s+/, ' '))
-        .filter(Boolean)
-    ),
-  ];
+    ...new Set(text.split('\n').map((line) => line.trim().replace(/\s+/, ' '))),
+  ].filter(Boolean);
   if (lines.length > RULE_EXCLUSIONS_MAX) {
     return { ok: false, error: `Enter at most ${RULE_EXCLUSIONS_MAX} exclusions.` };
   }
   const except: SiemRuleCondition[][] = [];
   for (const line of lines) {
-    const space = line.indexOf(' ');
-    const account = space < 0 ? line : line.slice(0, space);
-    const program = space < 0 ? undefined : line.slice(space + 1);
+    const { account, program } = readExclusionLine(line);
     if (account === '*' || account.length > 300 || (program?.length ?? 0) > 300) {
       return { ok: false, error: `Check this line: ${line.slice(0, 80)}` };
     }
@@ -2971,6 +2981,31 @@ export function SiemWorkspace(): ReactNode {
     });
   }
 
+  /** Changes a rule only if it is still the one on screen. */
+  async function changeRule(
+    rule: SiemRuleView,
+    change: { enabled: boolean } | { definition: Record<string, unknown> }
+  ): Promise<void> {
+    const shown = {
+      title: rule.title.text,
+      description: rule.description.text,
+      severity: rule.severity,
+      enabled: rule.enabled,
+      mitre_techniques: rule.mitre_techniques,
+      definition: JSON.parse(rule.definition.text) as unknown,
+    };
+    try {
+      await api.call(
+        'siem.rule_save',
+        { rule_key: rule.rule_key, ...shown, ...change, expected_rule: shown },
+        siemRuleViewSchema
+      );
+    } catch (error) {
+      if (errorCodeOf(error) === 'conflict') rulesLoad.reload();
+      throw error;
+    }
+  }
+
   function toggleRuleEnabled(rule: SiemRuleView): void {
     let parsedDefinition: unknown;
     try {
@@ -2985,19 +3020,7 @@ export function SiemWorkspace(): ReactNode {
     }
     const nextEnabled = !rule.enabled;
     action.run(async () => {
-      await api.call(
-        'siem.rule_save',
-        {
-          rule_key: rule.rule_key,
-          title: rule.title.text,
-          description: rule.description.text,
-          severity: rule.severity,
-          enabled: nextEnabled,
-          mitre_techniques: rule.mitre_techniques,
-          definition: parsedDefinition,
-        },
-        siemRuleViewSchema
-      );
+      await changeRule(rule, { enabled: nextEnabled });
       rulesLoad.reload();
       return nextEnabled
         ? `Enabled correlation rule ${rule.rule_key}.`
@@ -3016,19 +3039,7 @@ export function SiemWorkspace(): ReactNode {
     }
     setExclusionError(null);
     exclusionAction.run(async () => {
-      await api.call(
-        'siem.rule_save',
-        {
-          rule_key: rule.rule_key,
-          title: rule.title.text,
-          description: rule.description.text,
-          severity: rule.severity,
-          enabled: rule.enabled,
-          mitre_techniques: rule.mitre_techniques,
-          definition: built.definition,
-        },
-        siemRuleViewSchema
-      );
+      await changeRule(rule, { definition: built.definition });
       setExcludingRule(null);
       rulesLoad.reload();
       action.announce(`Saved exclusions for ${rule.rule_key}.`);
@@ -3316,14 +3327,14 @@ export function SiemWorkspace(): ReactNode {
                 <Text value={excludingRule.title} />
               </p>
               <p className="text-xs text-muted">
-                This rule ignores an account only when it uses the program next to it, so a stolen
-                token used from another program still matches. Without a program, the rule ignores
+                This rule ignores an account only when it uses the program next to it. The same
+                account used from another program still matches. Without a program, the rule ignores
                 everything the account does.
               </p>
               <Field
                 label="Accounts and programs"
                 htmlFor={exclusionLinesId}
-                hint="One per line: the account, a space, then how its user agent starts. End an account with * to match every account that starts that way."
+                hint="One per line: the account as the event shows it, a space, then how its user agent starts. End an account with * to match every account that starts that way."
               >
                 <textarea
                   id={exclusionLinesId}
@@ -3342,7 +3353,14 @@ export function SiemWorkspace(): ReactNode {
                   {exclusionError}
                 </p>
               ) : null}
-              {exclusionAction.feedback}
+              {exclusionAction.error === 'conflict' ? (
+                <p role="alert" className="text-xs text-danger">
+                  Someone changed this rule while it was open. Copy your changes, then close this
+                  and open Exclusions again.
+                </p>
+              ) : (
+                exclusionAction.feedback
+              )}
               <div className="flex justify-end gap-2 pt-2">
                 <Button disabled={exclusionAction.busy} onClick={() => setExcludingRule(null)}>
                   Cancel
@@ -3350,6 +3368,7 @@ export function SiemWorkspace(): ReactNode {
                 <Button
                   type="submit"
                   variant="primary"
+                  disabled={exclusionAction.error === 'conflict'}
                   busy={exclusionAction.busy}
                   busyLabel="Saving..."
                 >
