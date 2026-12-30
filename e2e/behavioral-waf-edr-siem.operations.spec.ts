@@ -672,6 +672,28 @@ test('SIEM tab on /events renders seeded SIEM events, hourly rollups, IOCs, corr
   await expectNoAxeViolations(page, 'events-siem-rules');
   await fits(page);
 
+  const secretRule = rulesBody.getByRole('row').filter({ hasText: 'siem:k8s_secret_list_read' });
+  const openExclusions = secretRule.getByRole('button', { name: 'Exclusions' });
+  const exclusions = page.getByRole('dialog', { name: 'Exclusions' });
+  const accounts = exclusions.getByLabel('Accounts and programs');
+  const saveExclusions = exclusions.getByRole('button', { name: 'Save exclusions' });
+  const kept = 'system:apiserver kube-apiserver/';
+  const added = 'system:serviceaccount:cert-manager:* cert-manager/';
+  await openExclusions.click();
+  await expect(accounts).toHaveValue(/^system:apiserver kube-apiserver\/\n/);
+  await expectNoAxeViolations(page, 'events-siem-rule-exclusions');
+  await accounts.fill('* curl/');
+  await saveExclusions.click();
+  await expect(exclusions.getByRole('alert')).toHaveText('Check this line: * curl/');
+  await accounts.fill(`${kept}\n${added}`);
+  await saveExclusions.click();
+  await expect(exclusions).toBeHidden();
+  await openExclusions.click();
+  await expect(accounts).toHaveValue(`${kept}\n${added}`);
+  await exclusions.getByRole('button', { name: 'Cancel' }).click();
+  await expect(openExclusions).toBeFocused();
+  await expect(secretRule.getByText('Enabled', { exact: true })).toBeVisible();
+
   // 5. Cross-layer attack stories: verify unified SIEM + eBPF EDR kill-chain story renders.
   await siem.getByRole('button', { name: /Attack stories/i }).click();
   const story = siem.locator('article[aria-label="Correlated attack story"]').first();

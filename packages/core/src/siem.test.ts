@@ -453,13 +453,11 @@ describe('8 zero-ReDoS linear-time SIEM parsers', () => {
   });
 });
 
-describe('declarative Sigma-style SIEM correlation engine & 20 built-in rules', () => {
-  it('compiles all 20 built-in rules cleanly with unique rule keys', () => {
-    expect(BUILTIN_SIEM_RULES).toHaveLength(20);
+describe('declarative Sigma-style SIEM correlation engine and built-in rules', () => {
+  it('compiles every built-in rule cleanly with a unique rule key', () => {
     const uniqueKeys = new Set(BUILTIN_SIEM_RULES.map((r) => r.rule_key));
-    expect(uniqueKeys.size).toBe(20);
-    const compiled = BUILTIN_SIEM_RULES.map(compileSiemRule);
-    expect(compiled).toHaveLength(20);
+    expect(uniqueKeys.size).toBe(BUILTIN_SIEM_RULES.length);
+    expect(() => BUILTIN_SIEM_RULES.map(compileSiemRule)).not.toThrow();
   });
 
   it('correlates WAF probe wave -> origin 5xx spike sequence and CloudTrail escalation -> StopLogging sequence', () => {

@@ -19,10 +19,12 @@ import {
 } from '@phosphor-icons/react';
 import {
   parseSiemQuery,
+  siemAccountExclusion,
   type SiemIocType,
   type SiemOutcome,
   type SiemQueryClause,
   type SiemRuleBaseField,
+  type SiemRuleCondition,
   type SiemSourceType,
   type SiemWafAction,
 } from '@panoptes/core/siem';
@@ -749,6 +751,94 @@ export function buildCorrelationRuleDefinition(input: {
   };
 }
 
+const RULE_EXCLUSIONS_MAX = 100;
+const ruleConditionSchema = z.looseObject({ field: z.string() });
+const excludableRuleSchema = z.looseObject({
+  mode: z.enum(['single', 'threshold']),
+  except: z.array(z.array(ruleConditionSchema)).optional(),
+});
+
+function parseExcludableRule(definitionText: string) {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(definitionText) as unknown;
+  } catch {
+    return null;
+  }
+  const parsed = excludableRuleSchema.safeParse(raw);
+  return parsed.success ? parsed.data : null;
+}
+
+function sameConditions(
+  group: readonly Record<string, unknown>[],
+  expected: readonly SiemRuleCondition[]
+): boolean {
+  return (
+    group.length === expected.length &&
+    expected.every((condition, i) => {
+      const actual = group[i] ?? {};
+      const entries = Object.entries(condition);
+      return (
+        Object.keys(actual).length === entries.length &&
+        entries.every(([key, value]) => actual[key] === value)
+      );
+    })
+  );
+}
+
+/** One line per exclusion, or null when one of them says more than an account and a program. */
+export function ruleExclusionLines(definitionText: string): string[] | null {
+  const rule = parseExcludableRule(definitionText);
+  if (!rule) return null;
+  const lines: string[] = [];
+  for (const group of rule.except ?? []) {
+    const actor = group.find((c) => c.field === 'actor');
+    const program = group.find((c) => c.field === 'user_agent')?.prefix;
+    const account =
+      typeof actor?.prefix === 'string' ? `${actor.prefix}*` : (actor?.equals ?? undefined);
+    if (typeof account !== 'string' || (program !== undefined && typeof program !== 'string')) {
+      return null;
+    }
+    if (!sameConditions(group, siemAccountExclusion(account, program))) return null;
+    lines.push(program === undefined ? account : `${account} ${program}`);
+  }
+  return lines;
+}
+
+export function withExclusionLines(
+  definitionText: string,
+  text: string
+): { ok: true; definition: Record<string, unknown> } | { ok: false; error: string } {
+  const rule = parseExcludableRule(definitionText);
+  if (!rule || ruleExclusionLines(definitionText) === null) {
+    return { ok: false, error: 'These exclusions can not be edited here.' };
+  }
+  const lines = [
+    ...new Set(
+      text
+        .split('\n')
+        .map((line) => line.trim().replace(/\s+/, ' '))
+        .filter(Boolean)
+    ),
+  ];
+  if (lines.length > RULE_EXCLUSIONS_MAX) {
+    return { ok: false, error: `Enter at most ${RULE_EXCLUSIONS_MAX} exclusions.` };
+  }
+  const except: SiemRuleCondition[][] = [];
+  for (const line of lines) {
+    const space = line.indexOf(' ');
+    const account = space < 0 ? line : line.slice(0, space);
+    const program = space < 0 ? undefined : line.slice(space + 1);
+    if (account === '*' || account.length > 300 || (program?.length ?? 0) > 300) {
+      return { ok: false, error: `Check this line: ${line.slice(0, 80)}` };
+    }
+    except.push(siemAccountExclusion(account, program));
+  }
+  const { except: _previous, ...rest } = rule;
+  void _previous;
+  return { ok: true, definition: except.length > 0 ? { ...rest, except } : rest };
+}
+
 export function validateCorrelationRuleForm(input: {
   ruleKey: string;
   title: string;
@@ -1298,6 +1388,7 @@ export interface SiemWorkspaceViewProps {
   // Rule actions
   onOpenAddRule: () => void;
   onToggleRuleEnabled: (rule: SiemRuleView) => void;
+  onEditExclusions: (rule: SiemRuleView) => void;
   // Workspace toolbar
   onRefreshAll: () => void;
   onCopySummary: () => void;
@@ -1366,8 +1457,8 @@ export function SiemWorkspaceView(props: SiemWorkspaceViewProps): ReactNode {
           </div>
           <span>
             Partition-pruned PostgreSQL 17 SIEM ingestion for OCSF, CEF, Syslog, CloudTrail, WAF,
-            Kubernetes audit, DNS query, SCM audit, and eBPF EDR streams with 20 zero-regex
-            correlation rules and deterministic IOC matching.
+            Kubernetes audit, DNS query, SCM audit, and eBPF EDR streams with zero-regex correlation
+            rules and deterministic IOC matching.
           </span>
         </div>
         <div className="flex min-w-0 max-w-full flex-wrap items-end gap-2">
@@ -2523,12 +2614,22 @@ export function SiemWorkspaceView(props: SiemWorkspaceViewProps): ReactNode {
                   </DataCell>
                   {props.isAdmin ? (
                     <DataCell label="Action" className={TD}>
-                      <Button
-                        busy={props.actionBusy}
-                        onClick={() => props.onToggleRuleEnabled(rule)}
-                      >
-                        {rule.enabled ? 'Pause' : 'Enable'}
-                      </Button>
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          busy={props.actionBusy || props.rulesLoading}
+                          onClick={() => props.onToggleRuleEnabled(rule)}
+                        >
+                          {rule.enabled ? 'Pause' : 'Enable'}
+                        </Button>
+                        {ruleExclusionLines(rule.definition.text) === null ? null : (
+                          <Button
+                            busy={props.actionBusy || props.rulesLoading}
+                            onClick={() => props.onEditExclusions(rule)}
+                          >
+                            Exclusions
+                          </Button>
+                        )}
+                      </div>
                     </DataCell>
                   ) : null}
                 </tr>
@@ -2604,11 +2705,17 @@ export function SiemWorkspace(): ReactNode {
   const [ruleEnabled, setRuleEnabled] = useState(true);
   const [ruleFormError, setRuleFormError] = useState<string | null>(null);
 
+  const [excludingRule, setExcludingRule] = useState<SiemRuleView | null>(null);
+  const [exclusionLines, setExclusionLines] = useState('');
+  const [exclusionError, setExclusionError] = useState<string | null>(null);
+
   const action = useAction();
   const iocAction = useAction();
   const ruleAction = useAction();
+  const exclusionAction = useAction();
 
   // Form field IDs
+  const exclusionLinesId = useId();
   const iocTypeFieldId = useId();
   const iocValFieldId = useId();
   const iocSevFieldId = useId();
@@ -2898,6 +3005,36 @@ export function SiemWorkspace(): ReactNode {
     });
   }
 
+  function saveExclusions(event: FormEvent): void {
+    event.preventDefault();
+    const rule = excludingRule;
+    if (!rule) return;
+    const built = withExclusionLines(rule.definition.text, exclusionLines);
+    if (!built.ok) {
+      setExclusionError(built.error);
+      return;
+    }
+    setExclusionError(null);
+    exclusionAction.run(async () => {
+      await api.call(
+        'siem.rule_save',
+        {
+          rule_key: rule.rule_key,
+          title: rule.title.text,
+          description: rule.description.text,
+          severity: rule.severity,
+          enabled: rule.enabled,
+          mitre_techniques: rule.mitre_techniques,
+          definition: built.definition,
+        },
+        siemRuleViewSchema
+      );
+      setExcludingRule(null);
+      rulesLoad.reload();
+      action.announce(`Saved exclusions for ${rule.rule_key}.`);
+    });
+  }
+
   return (
     <>
       <SiemWorkspaceView
@@ -2975,6 +3112,12 @@ export function SiemWorkspace(): ReactNode {
           setAddRuleOpen(true);
         }}
         onToggleRuleEnabled={toggleRuleEnabled}
+        onEditExclusions={(rule) => {
+          exclusionAction.reset();
+          setExclusionError(null);
+          setExclusionLines((ruleExclusionLines(rule.definition.text) ?? []).join('\n'));
+          setExcludingRule(rule);
+        }}
         onRefreshAll={refreshAll}
         onCopySummary={copySummary}
         actionBusy={action.busy}
@@ -3155,6 +3298,65 @@ export function SiemWorkspace(): ReactNode {
                 </Button>
               </div>
             </div>
+          ) : null}
+        </Dialog>
+      ) : null}
+
+      {isAdmin ? (
+        <Dialog
+          open={excludingRule !== null}
+          title="Exclusions"
+          onClose={() => {
+            if (!exclusionAction.busy) setExcludingRule(null);
+          }}
+        >
+          {excludingRule ? (
+            <form className="flex flex-col gap-3 ph-no-capture" onSubmit={saveExclusions}>
+              <p className="text-sm font-medium [overflow-wrap:anywhere]">
+                <Text value={excludingRule.title} />
+              </p>
+              <p className="text-xs text-muted">
+                This rule ignores an account only when it uses the program next to it, so a stolen
+                token used from another program still matches. Without a program, the rule ignores
+                everything the account does.
+              </p>
+              <Field
+                label="Accounts and programs"
+                htmlFor={exclusionLinesId}
+                hint="One per line: the account, a space, then how its user agent starts. End an account with * to match every account that starts that way."
+              >
+                <textarea
+                  id={exclusionLinesId}
+                  rows={8}
+                  className={INPUT + ' ph-no-capture py-2 font-mono'}
+                  disabled={exclusionAction.busy}
+                  value={exclusionLines}
+                  onChange={(e) => {
+                    setExclusionLines(e.target.value);
+                    if (exclusionError) setExclusionError(null);
+                  }}
+                />
+              </Field>
+              {exclusionError ? (
+                <p role="alert" className="text-xs text-danger">
+                  {exclusionError}
+                </p>
+              ) : null}
+              {exclusionAction.feedback}
+              <div className="flex justify-end gap-2 pt-2">
+                <Button disabled={exclusionAction.busy} onClick={() => setExcludingRule(null)}>
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  variant="primary"
+                  busy={exclusionAction.busy}
+                  busyLabel="Saving..."
+                >
+                  Save exclusions
+                </Button>
+              </div>
+            </form>
           ) : null}
         </Dialog>
       ) : null}
