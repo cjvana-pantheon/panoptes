@@ -292,7 +292,7 @@ function Screen({ route }: { route: Route }): ReactNode {
     case 'fleet':
       return <Fleet />;
     case 'cloud-posture':
-      return <CloudPosture />;
+      return <CloudPosture key={route.view} runtime={route.view === 'runtime'} />;
     case 'pqc':
       return <PqcReadiness />;
     case 'threat-model':
@@ -561,7 +561,7 @@ function Shell({
   };
 
   const main = useRef<HTMLElement>(null);
-  const current = route.name + '/' + (route.id ?? '');
+  const current = route.name + '/' + (route.id ?? route.view ?? '');
   const openFinder = () => {
     setFinder(true);
   };

@@ -205,12 +205,22 @@ export function searchMenu(admin: boolean, query: string) {
 }
 const details = new Set(['findings', 'cases', 'response', 'hunts']);
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+/** Views inside a screen that a notice links to, so they need an address of their own. */
+const views: Record<string, true> = { 'cloud-posture/runtime': true };
 export function resolveRoute(path: string, admin: boolean) {
   const [name = '', id, ...extra] = path.split('/').filter(Boolean);
   const section = name === 'identity' ? 'identities' : name;
   const current = items.find((item) => item.name === section);
-  if (!current || extra.length || (id && (!details.has(name) || !uuid.test(id))))
-    return { name: 'missing', title: 'Page not found', section: '', area: '', id: null };
+  const view = id && views[`${name}/${id}`] ? id : null;
+  if (!current || extra.length || (id && !view && (!details.has(name) || !uuid.test(id))))
+    return {
+      name: 'missing',
+      title: 'Page not found',
+      section: '',
+      area: '',
+      id: null,
+      view: null,
+    };
   if (!admin && current.admin)
     return {
       name: 'denied',
@@ -218,12 +228,14 @@ export function resolveRoute(path: string, admin: boolean) {
       section: '',
       area: '',
       id: null,
+      view: null,
     };
   return {
     name,
     title: current.title,
     section: current.name,
     area: areaOf(current.name)?.key ?? '',
-    id: id?.toLowerCase() ?? null,
+    id: view ? null : (id?.toLowerCase() ?? null),
+    view,
   };
 }

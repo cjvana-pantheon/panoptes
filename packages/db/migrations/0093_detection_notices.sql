@@ -29,6 +29,7 @@ create function public.inbox_on_runtime_detection() returns trigger language plp
 set search_path = pg_catalog as $$
 declare
   levels text[] := array['info', 'low', 'medium', 'high', 'critical'];
+  returned boolean := tg_op = 'UPDATE' and old.status in ('resolved', 'mitigated', 'false_positive');
 begin
   -- A sensor that delivers an old backlog must not page anyone about it.
   if new.severity not in ('high', 'critical')
@@ -39,8 +40,7 @@ begin
   if tg_op = 'UPDATE'
      and array_position(levels, new.severity) <= array_position(levels, old.severity)
      -- Returning activity reopens a detection. A person who reopens one also moves triaged_at.
-     and (old.status not in ('resolved', 'mitigated', 'false_positive')
-       or new.triaged_at is distinct from old.triaged_at) then
+     and (not returned or new.triaged_at is distinct from old.triaged_at) then
     return null;
   end if;
   -- A fingerprint includes the container, so a crash loop makes a detection per restart.
@@ -49,7 +49,7 @@ begin
   perform public.inbox_publish(
     'alert',
     md5(concat_ws('|', new.rule_id, lower(new.hostname), new.severity,
-      floor(extract(epoch from new.updated_at) / 3600), new.triaged_at is not null))::uuid,
+      floor(extract(epoch from new.updated_at) / 3600), returned))::uuid,
     'detection', new.id, new.severity, new.updated_at, null, new.event_count);
   return null;
 end $$;

@@ -299,12 +299,14 @@ test('the badge polls without disturbing the list and new notices open the corre
     [/New alert with 2 events/, /\/alerts$/],
     [/A provider feed/, /\/providers$/],
     [/Daily summary/, /\/reports$/],
-    [/New runtime detection with 1 event/, /\/cloud-posture$/],
+    [/New runtime detection with 1 event/, /\/cloud-posture\/runtime$/],
     [/Nobody has picked up 3 high or critical items, including 2 open cases/, /\/cases$/],
   ] as const;
   for (const [name, url] of destinations) {
     await page.getByRole('link', { name }).click();
     await expect(page).toHaveURL(url);
+    if (page.url().endsWith('/runtime'))
+      await expect(page.getByText('Sample detection').first()).toBeVisible();
     await c.count(8).click();
     await expect(page).toHaveURL(desk.origin + '/inbox');
   }

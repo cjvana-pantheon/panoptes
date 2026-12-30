@@ -1,5 +1,7 @@
 import { withRuntimeTestDb, type Sql } from '@panoptes/db';
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import { casesGet } from './cases.js';
 import { edrCapabilities } from './edr.js';
 import { inboxCapabilities } from './inbox.js';
 import { invokeWith } from './invoke.js';
@@ -92,7 +94,7 @@ describe('runtime detections reach the inbox', () => {
             kind: 'alert',
             severity: 'high',
             message: 'New runtime detection with 1 event.',
-            href: '/cloud-posture',
+            href: '/cloud-posture/runtime',
             context: { text: detection!.title },
           },
         ],
@@ -117,6 +119,16 @@ describe('runtime detections reach the inbox', () => {
       await ingestEdr(db, at(11), readShadow(at(10)));
       await ingestEdr(db, at(13), readShadow(at(12)));
       expect(await severities(db)).toEqual(['high', 'high']);
+    }));
+
+  it('publishes the return of a detection that got worse earlier in the same hour', () =>
+    withRuntimeTestDb(async (db) => {
+      await ingestEdr(db, NOW, readShadow(at(-1)));
+      await triage(db, at(5), 'investigating');
+      await ingestEdr(db, at(11), readShadow(at(10), { web: true }));
+      await triage(db, at(15), 'resolved');
+      await ingestEdr(db, at(21), readShadow(at(20), { web: true }));
+      expect(await severities(db)).toEqual(['high', 'critical', 'critical']);
     }));
 
   it('stays quiet about a false positive until it gets worse', () =>
@@ -296,6 +308,105 @@ describe('log rule matches open a case', () => {
       ]);
       expect(await openCases(db)).toEqual(before);
       expect(await db`select 1 from cases where last_alert_at = ${at(199)}`).toHaveLength(2);
+    }));
+
+  it('dates each case by its own matches', () =>
+    withRuntimeTestDb(async (db) => {
+      const owner = await insertAccount(db);
+      await ingestSiem(db, NOW, [adminBinding(at(-1), 'one', 'first')]);
+      await db`update cases set assignee_account_id = ${owner}`;
+      await ingestSiem(db, at(90), [adminBinding(at(89), 'two', 'second')]);
+      await db`update cases set assignee_account_id = ${owner}`;
+      await ingestSiem(db, at(200), [
+        adminBinding(at(120), 'three', 'first'),
+        adminBinding(at(199), 'four', 'second'),
+      ]);
+      expect(await db`select last_alert_at from cases order by opened_at`).toEqual([
+        { last_alert_at: at(120) },
+        { last_alert_at: at(199) },
+      ]);
+    }));
+
+  it('tells apart two long names that differ only at the end', () =>
+    withRuntimeTestDb(async (db) => {
+      const owner = await insertAccount(db);
+      await invokeWith(
+        siemCapabilities,
+        ctxFor(db, { kind: 'account', id: owner, scopes: ['read', 'admin'] }, NOW),
+        'siem.rule_save',
+        {
+          rule_key: 'custom:bindings',
+          title: 'Repeated bindings by one account',
+          description: 'Counts role bindings by account.',
+          severity: 'high',
+          definition: {
+            mode: 'threshold',
+            where: [{ field: 'source_type', equals: 'k8s_audit' }],
+            group_by: ['actor'],
+            threshold: 2,
+            window_seconds: 300,
+          },
+        }
+      );
+      const pair = (minutes: number, end: string) =>
+        [1, 2].map((n) => adminBinding(at(minutes), `${end}-${n}`, 'a'.repeat(270) + end));
+      const groups = async () =>
+        (
+          await db<{ keys: string[] }[]>`
+            select evidence->0->'group_keys' as keys from cases
+            where evidence->0->>'rule_key' = 'custom:bindings' order by opened_at`
+        ).map((row) => row.keys);
+      await ingestSiem(db, NOW, pair(-1, 'x'));
+      await db`update cases set assignee_account_id = ${owner}`;
+      await ingestSiem(db, at(90), pair(89, 'y'));
+      const keys = await groups();
+      expect(keys.map((row) => row.map((key) => key.length))).toEqual([[300], [300]]);
+      await ingestSiem(db, at(180), [...pair(178, 'x'), ...pair(179, 'y')]);
+      expect(await groups()).toEqual(keys);
+    }));
+
+  it('lists what matched on the case page, once for each account', () =>
+    withRuntimeTestDb(async (db) => {
+      const reader = await insertAccount(db);
+      await ingestSiem(db, NOW, [
+        adminBinding(at(-2), 'one', 'first'),
+        adminBinding(at(-1), 'two', 'first'),
+      ]);
+      await ingestSiem(db, at(2), [
+        adminBinding(at(1), 'three', 'first'),
+        adminBinding(at(1), 'four', 'second'),
+      ]);
+      const [row] = await openCases(db);
+      const page = await invokeWith(
+        [casesGet],
+        ctxFor(db, { kind: 'account', id: reader, scopes: ['read'] }, at(3)),
+        'cases.get',
+        { id: row!.id }
+      );
+      const notes = z
+        .object({ notes: z.array(z.object({ body: z.object({ text: z.string() }) })) })
+        .parse(page)
+        .notes.map((note) => note.body.text);
+      expect(notes).toHaveLength(2);
+      expect(notes[0]).toContain(`- [${at(-1).toISOString()}]`);
+      expect(notes[0]!.match(/demo:first/g)).toHaveLength(1);
+      expect(notes[1]).toContain('demo:second');
+      expect(notes[1]).not.toContain('demo:first');
+    }));
+
+  it('keeps the note within its limit when many long names match at once', () =>
+    withRuntimeTestDb(async (db) => {
+      const names = Array.from({ length: 60 }, (_, i) => `${i}-`.padEnd(270, 'b'));
+      await ingestSiem(
+        db,
+        NOW,
+        names.map((name, i) => adminBinding(at(-1), `long-${i}`, name))
+      );
+      const notes = () => db<{ body: string }[]>`select body from case_notes`;
+      expect((await notes())[0]!.body.split('\n')).toHaveLength(51);
+      await ingestSiem(db, at(2), [adminBinding(at(1), 'late', 'one-more')]);
+      expect(await notes()).toHaveLength(1);
+      expect(await openCases(db)).toHaveLength(1);
     }));
 
   it('raises the open case when the rule becomes more severe', () =>

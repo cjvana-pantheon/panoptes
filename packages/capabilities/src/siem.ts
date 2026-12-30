@@ -30,6 +30,7 @@ import {
   siemIocFromRow,
   siemIocRecordSchema,
   siemRuleDefinitionSchema,
+  sha256LengthPrefixed,
   stripControlChars,
   untrusted,
   untrustedJson,
@@ -670,6 +671,29 @@ async function loadActiveCompiledRules(db: TransactionSql): Promise<{
 
 const RULE_CASE_GROUPS_MAX = 50;
 
+/** A bounded name for a group. A shortened or cleaned one ends in a hash, so it stays distinct. */
+function ruleCaseGroup(key: string): string {
+  const clean = stripControlChars(key, 300);
+  if (clean === key) return clean;
+  return `${stripControlChars(key, 283)}~${sha256LengthPrefixed([key]).slice(0, 16)}`;
+}
+
+/** The case page shows notes, not `evidence`, so the matches go into one. */
+async function noteRuleMatches(
+  db: TransactionSql,
+  caseId: string,
+  matches: readonly SiemRuleMatch[],
+  now: Date
+): Promise<void> {
+  const lines = matches.map(
+    (match) => `- [${match.last_seen_at}] ${stripControlChars(match.summary, 360)}`
+  );
+  const body = ['Matched by this log rule:', ...lines].join('\n').slice(0, 20_000);
+  await db`
+    insert into public.case_notes (case_id, author_kind, body, created_at)
+    values (${caseId}::uuid, 'system', ${body}, ${now})`;
+}
+
 /**
  * Puts high and critical matches in front of a person. A rule has no owner or status of its own,
  * so its matches share one open case. Once someone owns that case, a new group (another host,
@@ -681,18 +705,23 @@ async function openRuleCase(
   now: Date
 ): Promise<void> {
   const cutoff = now.getTime() - 24 * 60 * 60_000;
-  const recent = matches
-    .filter(
-      (match) =>
-        (match.severity === 'high' || match.severity === 'critical') &&
-        Date.parse(match.last_seen_at) >= cutoff
-    )
-    .map((match) => ({ ...match, group: stripControlChars(match.group_key, 300) }));
-  const [first] = recent;
+  const latest = new Map<string, { match: SiemRuleMatch; seen: number }>();
+  for (const match of matches) {
+    const seen = Date.parse(match.last_seen_at);
+    if (!(match.severity === 'high' || match.severity === 'critical') || !(seen >= cutoff))
+      continue;
+    const group = ruleCaseGroup(match.group_key);
+    const known = latest.get(group);
+    if (!known || known.seen < seen) latest.set(group, { match, seen });
+  }
+  const first = latest.values().next().value?.match;
   if (!first) return;
-  const lastSeen = new Date(
-    Math.min(now.getTime(), Math.max(...recent.map((match) => Date.parse(match.last_seen_at))))
-  );
+  const matchesOf = (groups: readonly string[]) =>
+    groups.flatMap((group) => latest.get(group) ?? []);
+  const lastSeen = (groups: readonly string[]) =>
+    new Date(
+      Math.min(now.getTime(), Math.max(...matchesOf(groups).map((entry) => entry.seen)))
+    ).toISOString();
 
   const open = await db<{ id: string; owned: boolean; young: boolean; groups: string[] }[]>`
     select c.id, coalesce(e.item->'group_keys', '[]'::jsonb) as groups,
@@ -706,29 +735,37 @@ async function openRuleCase(
     order by c.opened_at desc, c.id
     for update of c`;
   const known = new Set(open.flatMap((entry) => entry.groups));
-  const groups = new Set(recent.map((match) => match.group));
-  const added = [...groups].filter((group) => !known.has(group)).slice(0, RULE_CASE_GROUPS_MAX);
+  const added = [...latest.keys()]
+    .filter((group) => !known.has(group))
+    .slice(0, RULE_CASE_GROUPS_MAX);
   const home =
     added.length > 0
       ? (open.find((entry) => !entry.owned) ?? open.find((entry) => entry.young))
       : undefined;
 
-  const active = open.filter(
-    (entry) => entry === home || entry.groups.some((group) => groups.has(group))
-  );
+  const active = open.flatMap((entry) => {
+    const groups = entry === home ? [...entry.groups, ...added] : entry.groups;
+    return groups.some((group) => latest.has(group))
+      ? [{ id: entry.id, seen: lastSeen(groups) }]
+      : [];
+  });
   if (active.length > 0) {
     await db`
-      update public.cases
-      set last_alert_at = greatest(last_alert_at, ${lastSeen}), updated_at = ${now},
+      update public.cases as c
+      set last_alert_at = greatest(c.last_alert_at, a.seen), updated_at = ${now},
           severity = case
-            when array_position(${[...SEVERITIES]}::text[], severity)
+            when array_position(${[...SEVERITIES]}::text[], c.severity)
               < array_position(${[...SEVERITIES]}::text[], ${first.severity})
-            then ${first.severity} else severity end
-      where id = any(${active.map((entry) => entry.id)}::uuid[])`;
+            then ${first.severity} else c.severity end
+      from unnest(${active.map((entry) => entry.id)}::uuid[],
+                  ${active.map((entry) => entry.seen)}::timestamptz[]) as a(id, seen)
+      where c.id = a.id`;
   }
   if (added.length === 0) return;
   if (home) {
-    const merged = [...home.groups, ...added].slice(0, RULE_CASE_GROUPS_MAX);
+    const joining = added.slice(0, Math.max(0, RULE_CASE_GROUPS_MAX - home.groups.length));
+    if (joining.length === 0) return;
+    const merged = [...home.groups, ...joining];
     await db`
       update public.cases
       set evidence = (
@@ -736,15 +773,21 @@ async function openRuleCase(
           then jsonb_set(item, '{group_keys}', ${db.json(merged)}) else item end order by n)
         from jsonb_array_elements(evidence) with ordinality as e(item, n))
       where id = ${home.id}`;
+    await noteRuleMatches(
+      db,
+      home.id,
+      matchesOf(joining).map((entry) => entry.match),
+      now
+    );
     return;
   }
 
-  await db`
+  const [opened] = await db<{ id: string }[]>`
     insert into public.cases
-      (title, severity, written_by_kind, opened_at, updated_at, last_alert_at, evidence, timeline)
+      (title, severity, written_by_kind, opened_at, updated_at, last_alert_at, evidence)
     values (
       ${stripControlChars(`[Log rule] ${first.title}`, 300)}, ${first.severity}, 'system',
-      ${now}, ${now}, ${lastSeen},
+      ${now}, ${now}, ${lastSeen(added)},
       ${db.json([
         {
           kind: 'siem_rule',
@@ -752,19 +795,16 @@ async function openRuleCase(
           group_keys: added,
           mitre_techniques: [...first.mitre_techniques],
         },
-      ])},
-      ${db.json(
-        recent
-          .filter((match) => added.includes(match.group))
-          .slice(0, RULE_CASE_GROUPS_MAX)
-          .map((match) => ({
-            at: match.last_seen_at,
-            kind: 'siem',
-            title: stripControlChars(match.title, 200),
-            summary: stripControlChars(match.summary, 1000),
-          }))
-      )}
-    )`;
+      ])}
+    )
+    returning id`;
+  if (!opened) throw new Error('Failed to open a case for the log rule.');
+  await noteRuleMatches(
+    db,
+    opened.id,
+    matchesOf(added).map((entry) => entry.match),
+    now
+  );
 }
 
 export async function ingestSiemRecords(
