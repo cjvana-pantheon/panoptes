@@ -82,10 +82,10 @@ Outbound notifications and ticket creation live in `apps/worker/src/inbox*` and 
 `runAlertSinksCycle` (`apps/worker/src/notifications/dispatch.ts`) decides what is pending from `alert_sink_deliveries`. The table is append-only, and every row also writes an audit entry.
 
 - Write a row only when something was attempted. A notice held by the hourly cap or an open circuit stays pending without one, or the ledger grows every minute.
-- The ledger identifies a delivery by notice (`panoptes:notice:<id>`). `dedupKey` identifies the incident in PagerDuty, Opsgenie and webhook receivers, and stays the same when a case gets worse. Using it for the ledger drops the second notice.
+- The ledger identifies a delivery by notice (`panoptes:notice:<id>`). `dedupKey` identifies the incident in PagerDuty, Opsgenie and webhook receivers. It stays the same each time a case gets worse, so using it for the ledger drops the second escalation. It includes the notice kind, so a new case (`case_opened`) and its escalations (`case_raised`) are two incidents.
 - Filter by topic, severity and earlier deliveries in SQL, before the limit. Filtering afterwards lets notices that nobody wants push out the ones that matter.
 - `noticeStillOpen` and `noticeRank` (`notices.ts`) are shared with the legacy Discord relay. A new notice subject needs a branch there, or it is never sent.
-- Never retry Jira or Linear after `unreachable`. The first request may have created the ticket.
+- Never retry Jira or Linear after `unreachable`, or Linear after `malformed` (a `200` that neither confirms nor refuses). The first request may have created the ticket.
 
 ### Jira ticketing sync
 
