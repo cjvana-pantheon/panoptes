@@ -1,10 +1,10 @@
 key: 'signup_bot_burst'
 title: 'Automated account signup burst'
-description: 'At least twenty account creation events sharing one user agent within an hour, indicating automated account registration abuse.'
+description: 'At least twenty successful or failed signup attempts sharing one user agent within 15 minutes, indicating automated account registration abuse.'
 severity: 'medium'
 events: { 'actions': ['account_created'], 'where': [{ 'field': 'user_agent', 'exists': true }] }
-match: { 'threshold': { 'window': '1h', 'group_by': ['user_agent'], 'count': 20 } }
-alert: { 'title': 'Automated account signup burst ({count} accounts)', 'subject': ['user_agent'] }
+match: { 'threshold': { 'window': '15m', 'group_by': ['user_agent'], 'count': 20 } }
+alert: { 'title': 'Automated account signup burst ({count} attempts)', 'subject': ['user_agent'] }
 tests:
   [
     {

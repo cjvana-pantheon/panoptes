@@ -10,7 +10,7 @@ The desk evaluates events already stored by an installation. The external event 
 4. For a preview on stored events, open **Hunts**. A review can cover up to 92 days. It reads up to 20,000 matching-action events, saves up to 500 groups and keeps at most 10 sample event IDs per group. Check the result for missing context, row limits and timeouts. Creating a case from a match takes a separate action.
 5. An administrator can select **Enable rule** after the examples pass. The worker starts with newly ingested activity dated after activation. **Pause rule** stops new automatic evaluation. **Evaluate stored activity** queues a check of the current saved rule over a time range of up to 92 days. This can create alerts and cases even when automatic evaluation is paused. Times in the browser use the operator's time zone. The interval includes the start and excludes the end.
 
-The worker evaluates up to 500 new records per transaction. A page requiring more than 50,000 context records fails without advancing that page's cursor. Check **Jobs** and narrow the range or the rule's actions if needed. Existing case evidence is preserved. When selecting time ranges, consider the installation's retention policy.
+The worker evaluates up to 500 new records per transaction. A page requiring more than 50,000 context records fails without advancing that page's cursor. The run stops there, so rules later in key order are not evaluated until that rule is paused or changed. The user agent rules `distributed_credential_stuffing` and `signup_bot_burst` use a 15-minute window, which stays within the limit up to about 55 matching records a second. Check **Jobs** and narrow the range or the rule's actions if needed. Existing case evidence is preserved. When selecting time ranges, consider the installation's retention policy.
 
 ## Writing and testing a rule
 
@@ -25,7 +25,7 @@ The [rule schema](../packages/core/src/rules.ts) defines the allowed actions, fi
 
 Records in a multi-event match share a source. Conditions in `events.where` must all match. Any matching `events.unless` condition excludes a record. A rule uses a single match type. Windows use seconds, minutes, hours or days, such as `10m`, and can span up to 90 days. Summaries support `{count}` and `{minutes}`. A rule has no facility for scripts, arbitrary queries, network calls or approvals.
 
-`alert.subject` names what an alert is about: `identity`, `network`, `target` or `user_agent`. A rule cannot use `target` and `user_agent` together, and a threshold must group by its subject. User agents that differ only in surrounding spaces count as one subject.
+`alert.subject` names what an alert is about: `identity`, `network`, `target` or `user_agent`. A rule cannot use `target` and `user_agent` together, and a threshold must group by its subject. User agents that differ only in surrounding whitespace, including tabs and no-break spaces, count as one subject.
 
 For example, [role change followed by export](../rules/detections/role_then_export.yaml) groups two different activity types by identity within one hour. A role change alone is the ordinary example. This pairing prompts a review and does not establish that the activity was improper.
 

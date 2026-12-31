@@ -6,7 +6,12 @@ import { alertsSearch, readCase } from '../cases.js';
 import { invokeWith } from '../invoke.js';
 import { ctxFor, SYSTEM } from '../test-support.js';
 import { platformRules } from './registry.js';
-import { asEvent, targetSubjectKeyOf, userAgentSubjectKeyOf } from './engine.js';
+import {
+  asEvent,
+  targetSubjectKeyOf,
+  TRIMMED_CHARACTERS,
+  userAgentSubjectKeyOf,
+} from './engine.js';
 import { readsAddressData, runHunt } from './hunt.js';
 import { compileRule, evaluateRule, runRuleTests } from './language.js';
 import { addressInBlock, isAddress, isAddressOrBlock, networkOf } from './net.js';
@@ -458,6 +463,97 @@ describe('application events', () => {
       expect(alert?.subject_key).toBe('ua=SyntheticBrowser/10.0');
     }));
 
+  it.each([
+    ['a tab', '\t'],
+    ['a no-break space', '\u00a0'],
+  ])('alerts on a flood whose user agent ends in %s', (_name, pad) =>
+    withRuntimeTestDb(async (db) => {
+      await ensureDetectionRows(db);
+      const now = new Date('2026-12-20T12:00:00.000Z');
+      await db`
+        update detections set enabled = true, enabled_at = ${new Date(now.getTime() - 7200_000)}
+        where key = 'distributed_credential_stuffing'`;
+      await db`
+        insert into events (source, ingest_key, at, actor_kind, action, outcome, ip, user_agent)
+        select 'northwind-prod', 'pad-' || g, ${now}::timestamptz - g * interval '1 second',
+          'anonymous', 'sign_in_failed', 'failure', ('198.51.100.' || (1 + g % 20))::inet,
+          ${'SyntheticBrowser/10.0' + pad}
+        from generate_series(1, 60) as g`;
+      expect((await evaluateNewEvents({ db, now: () => now })).alerts_opened).toBe(1);
+      expect(await db`select subject_key, event_count from alerts`).toEqual([
+        { subject_key: 'ua=SyntheticBrowser/10.0', event_count: 60 },
+      ]);
+    })
+  );
+
+  it('trims in SQL exactly the characters that trim() removes', () => {
+    const trimmed = Array.from({ length: 0x10000 }, (_, code) => String.fromCharCode(code)).filter(
+      (char) => char.trim() === ''
+    );
+    expect([...TRIMMED_CHARACTERS].sort()).toEqual(trimmed.sort());
+  });
+
+  it('keeps the user agent rules under the context limit through a flood of 50 records a second', () =>
+    withRuntimeTestDb(async (db) => {
+      await ensureDetectionRows(db);
+      const now = new Date('2026-12-20T12:00:00.000Z');
+      // 20 minutes of each action. Only the last page of each is unread, so all of it is context.
+      for (const [key, action] of [
+        ['distributed_credential_stuffing', 'sign_in_failed'],
+        ['signup_bot_burst', 'account_created'],
+      ] as const) {
+        await db`
+          insert into events (source, ingest_key, at, actor_kind, action, outcome, ip, user_agent)
+          select 'northwind-prod', ${action} || g,
+            ${now}::timestamptz - (60000 - g) * interval '20 milliseconds',
+            'anonymous', ${action}, 'failure', ('198.51.100.' || (1 + g % 20))::inet,
+            'SyntheticBrowser/10.0'
+          from generate_series(1, 60000) as g`;
+        await db`
+          update detections set enabled = true, enabled_at = ${new Date(now.getTime() - 7200_000)},
+            cursor_event_id = (select max(id) - 500 from events)
+          where key = ${key}`;
+      }
+      // Rules run in key order, so the second alert also shows that the first rule did not stop the run.
+      const result = await evaluateNewEvents({ db, now: () => now });
+      expect(result).toMatchObject({ detections: 2, alerts_opened: 2 });
+      expect(
+        await db`select d.key from alerts a join detections d on d.id = a.detection_id order by d.key`
+      ).toEqual([{ key: 'distributed_credential_stuffing' }, { key: 'signup_bot_burst' }]);
+    }));
+
+  it('describes refused signups as attempts, not accounts', () => {
+    const rule = platformRules().find((r) => r.key === 'signup_bot_burst');
+    if (!rule) throw new Error('Missing signup rule');
+    const start = Date.parse('2026-12-20T12:00:00.000Z');
+    const events = Array.from({ length: 20 }, (_, i) =>
+      asEvent({
+        id: String(i + 1),
+        at: new Date(start + i * 1000),
+        action: 'account_created',
+        outcome: 'failure',
+        source: 'northwind-prod',
+        actor_kind: 'anonymous',
+        actor_id: null,
+        target_kind: null,
+        target_id: null,
+        ip: '198.51.100.40',
+        country: null,
+        asn: null,
+        user_agent: 'SyntheticSignupBot/1.0',
+        address_lists: [],
+      })
+    );
+    const { alerts } = evaluateRule(rule, events, {
+      accepted: new Set(events.map((event) => event.id)),
+      lists: () => false,
+      admins: new Set(),
+    });
+    expect(alerts.map((alert) => alert.summary)).toEqual([
+      'Automated account signup burst (20 attempts)',
+    ]);
+  });
+
   it('scales sub-hour anomaly baselines to the actual window duration rather than flooring at 1h', () => {
     const checked = validateRuleDocument({
       key: 'short_window_velocity_anomaly',
@@ -796,7 +892,11 @@ describe('application events', () => {
       expect(tgtRes.skipped).toBeGreaterThanOrEqual(1);
     }));
 
-  it('compares a user_agent anomaly with the history of the same normalized user agent only', () =>
+  it.each([
+    ['spaces', '  '],
+    ['a tab', '\t'],
+    ['a no-break space', '\u00a0'],
+  ])('compares a user_agent anomaly with its own history when that is padded with %s', (_n, pad) =>
     withRuntimeTestDb(async (db) => {
       const now = new Date('2026-05-15T14:30:00Z');
       const checked = validateRuleDocument({
@@ -828,7 +928,7 @@ describe('application events', () => {
         await add(
           'hist-' + String(day),
           new Date(now.getTime() - day * 86_400_000),
-          '  SyntheticBrowser/10.0  '
+          `${pad}SyntheticBrowser/10.0${pad}`
         );
       for (let i = 1; i <= 4; i += 1) {
         const at = new Date(now.getTime() - (10 - i) * 60_000);
@@ -850,7 +950,8 @@ describe('application events', () => {
       ]);
       // The second user agent has no history of its own and must not borrow the first one's.
       expect(page.skippedNoHistory).toBe(1);
-    }));
+    })
+  );
 
   it('scopes target-context SQL loading by exact (target_kind, target_id) pairs and isolates kind-only and id-only subjects', () =>
     withRuntimeTestDb(async (db) => {

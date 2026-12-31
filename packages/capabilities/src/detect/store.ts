@@ -9,6 +9,7 @@ import {
   identityKeyOf,
   maxSeverity,
   parseIdentityKey,
+  TRIMMED_CHARACTERS,
 } from './engine.js';
 import { listNames, loadLists } from './lists.js';
 import {
@@ -228,7 +229,7 @@ export async function evaluatePage(
             : tx`and false`
           : rule.document.alert.subject.includes('user_agent')
             ? userAgents.length > 0
-              ? tx`and btrim(e.user_agent)=any(${userAgents}::text[])`
+              ? tx`and btrim(e.user_agent,${TRIMMED_CHARACTERS})=any(${userAgents}::text[])`
               : tx`and false`
             : tx``;
   const records = await tx`
@@ -291,7 +292,7 @@ export async function evaluatePage(
       }
     } else if (by === 'user_agent') {
       if (userAgents.length > 0) {
-        historyScope = tx`and btrim(e.user_agent)=any(${userAgents}::text[])`;
+        historyScope = tx`and btrim(e.user_agent,${TRIMMED_CHARACTERS})=any(${userAgents}::text[])`;
       }
     } else if (targetScope.hasSubjects) {
       historyScope = targetScope.fragment;
