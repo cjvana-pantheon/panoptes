@@ -10545,7 +10545,7 @@
     },
     "/api/v1/capabilities/cases.preservation_upsert": {
       "post": {
-        "description": "Records an evidence source (CDN logs, IdP logs, cloud audit logs, VM disk snapshots, or database backups) with its retention expiry deadline, archive reference, and SHA-256 digest for an open incident case. Verifying an item, or changing a verified one, requires a signed-in account; omitting optional fields on update, status included, preserves stored values while passing null clears them. A new item starts as requested.\n\nScope: triage. Write operation (audited on success). Callable with a scoped Bearer API token or signed-in browser session. Not exposed as an MCP tool.",
+        "description": "Records an evidence source (CDN logs, IdP logs, cloud audit logs, VM disk snapshots, or database backups) with its retention expiry deadline, archive reference, and SHA-256 digest for an open incident case. Verifying an item, or changing a verified one, requires a signed-in account; omitting optional fields on update, status included, preserves stored values while passing null clears them. Changing the archive, digest or time window of a verified item also requires a status. A new item starts as requested.\n\nScope: triage. Write operation (audited on success). Callable with a scoped Bearer API token or signed-in browser session. Not exposed as an MCP tool.",
         "operationId": "cases.preservation_upsert",
         "requestBody": {
           "content": {

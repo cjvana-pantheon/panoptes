@@ -761,6 +761,59 @@ describe('forensic evidence preservation, asset maintenance holds, and ordered c
       ).toMatchObject({ status: 'requested', verified_by: null, verified_at: null });
     }));
 
+  it('refuses to change verified evidence unless someone states its status again', () =>
+    withRuntimeTestDb(async (db) => {
+      const { caseId, member, memberId, admin } = await openCase(db);
+      const item = {
+        case_id: caseId,
+        source_kind: 'cdn_logs',
+        source_ref: 'edge.example.com',
+        retention_expires_at: new Date(NOW.getTime() + 48 * HOUR).toISOString(),
+      };
+      const evidence = {
+        archive_ref: 'gs://acme-evidence/edge.tar.gz',
+        sha256_digest: 'a'.repeat(64),
+        window_start: new Date(NOW.getTime() - 4 * HOUR).toISOString(),
+        window_end: new Date(NOW.getTime() - 2 * HOUR).toISOString(),
+      };
+      const save = (actor: Actor, change: object, now = NOW) =>
+        call<{ status: string; verified_by: string | null; verified_at: Date | null }>(
+          db,
+          actor,
+          'cases.preservation_upsert',
+          { ...item, ...change },
+          now
+        );
+      await save(member, { ...evidence, status: 'verified' });
+      const stored = await db`select * from case_evidence_preservations`;
+      const later = new Date(NOW.getTime() + HOUR);
+
+      for (const change of [
+        { archive_ref: 'gs://acme-evidence/other.tar.gz' },
+        { archive_ref: null },
+        { sha256_digest: 'b'.repeat(64) },
+        { sha256_digest: null },
+        { window_start: new Date(NOW.getTime() - 3 * HOUR).toISOString() },
+        { window_end: null },
+      ])
+        await expectCode(save(admin, change, later), 'conflict');
+      expect(await db`select * from case_evidence_preservations`).toEqual(stored);
+
+      // The same values and a new deadline are not a change to what was verified.
+      const deadline = new Date(NOW.getTime() + 72 * HOUR).toISOString();
+      expect(
+        await save(admin, { ...evidence, retention_expires_at: deadline }, later)
+      ).toMatchObject({ status: 'verified', verified_by: memberId, verified_at: NOW });
+
+      const adminId = admin.kind === 'account' ? admin.id : '';
+      expect(
+        await save(admin, { sha256_digest: 'b'.repeat(64), status: 'verified' }, later)
+      ).toMatchObject({ verified_by: adminId, verified_at: later });
+      expect(
+        await save(member, { sha256_digest: 'c'.repeat(64), status: 'preserved' }, later)
+      ).toMatchObject({ status: 'preserved', verified_by: null, verified_at: null });
+    }));
+
   it('keeps omitted containment fields and refuses a non-administrator prerequisite change', () =>
     withRuntimeTestDb(async (db) => {
       const { caseId, member, admin } = await openCase(db);

@@ -101,7 +101,8 @@ export const casesPreservationUpsert = defineCapability({
     'database backups) with its retention expiry deadline, archive reference, and SHA-256 digest ' +
     'for an open incident case. Verifying an item, or changing a verified one, requires a ' +
     'signed-in account; omitting optional fields on update, status included, preserves stored ' +
-    'values while passing null clears them. A new item starts as requested.',
+    'values while passing null clears them. Changing the archive, digest or time window of a ' +
+    'verified item also requires a status. A new item starts as requested.',
   scope: 'triage',
   write: true,
   mcp: false,
@@ -223,6 +224,21 @@ export const casesPreservationUpsert = defineCapability({
       input.sha256_digest !== undefined ? input.sha256_digest : (existing?.sha256_digest ?? null);
     const notes =
       input.notes !== undefined ? (input.notes?.trim() ?? null) : (existing?.notes ?? null);
+
+    // The stored verifier only vouches for the evidence they saw.
+    if (
+      existing?.status === 'verified' &&
+      input.status === undefined &&
+      (archiveRef !== existing.archive_ref ||
+        sha256Digest !== existing.sha256_digest ||
+        windowStart?.getTime() !== existing.window_start?.getTime() ||
+        windowEnd?.getTime() !== existing.window_end?.getTime())
+    ) {
+      throw new PanoptesError(
+        'conflict',
+        'this evidence is verified; send a status to change its archive, digest or time window'
+      );
+    }
 
     if (existing) {
       const [updated] = await ctx.db`

@@ -7803,7 +7803,7 @@
     {
       "name": "cases.preservation_upsert",
       "title": "Track or update a forensic evidence preservation item",
-      "description": "Records an evidence source (CDN logs, IdP logs, cloud audit logs, VM disk snapshots, or database backups) with its retention expiry deadline, archive reference, and SHA-256 digest for an open incident case. Verifying an item, or changing a verified one, requires a signed-in account; omitting optional fields on update, status included, preserves stored values while passing null clears them. A new item starts as requested.",
+      "description": "Records an evidence source (CDN logs, IdP logs, cloud audit logs, VM disk snapshots, or database backups) with its retention expiry deadline, archive reference, and SHA-256 digest for an open incident case. Verifying an item, or changing a verified one, requires a signed-in account; omitting optional fields on update, status included, preserves stored values while passing null clears them. Changing the archive, digest or time window of a verified item also requires a status. A new item starts as requested.",
       "scope": "triage",
       "write": true,
       "account_only": false,
