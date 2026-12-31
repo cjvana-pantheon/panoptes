@@ -276,6 +276,7 @@ type Batch<Events = Snapshot['events']> = {
   deployment?: Snapshot['deployment'];
   alerts?: DependabotAlert[];
   cloudSnapshot?: CloudAccountSnapshot;
+  retryAfterMs?: number;
 };
 
 async function collect(
@@ -485,7 +486,13 @@ async function poll(
     let inserted = 0;
     let received = 0;
     let change = false;
-    const issue = result instanceof ReadError ? result.kind : null;
+    // A provider that refused part of a read is shown as rate limited, also when rows were stored.
+    const issue =
+      result instanceof ReadError
+        ? result.kind
+        : result.retryAfterMs !== undefined
+          ? 'rate_limited'
+          : null;
     if (result instanceof ReadError) {
       // Failed or partial reads cannot replace a previously known revision,
       // cursor, or last successful counts.
@@ -521,8 +528,14 @@ async function poll(
         )
           usable = event.at;
       }
-      const next = now.getTime() - result.through.getTime() > 10 * MINUTE ? MINUTE : POLL;
-      await tx`update provider_feeds set lease_id=null,last_error=null,last_ok_at=${checkedAt},
+      const behind = now.getTime() - result.through.getTime() > 10 * MINUTE;
+      const next =
+        result.retryAfterMs !== undefined
+          ? Math.max(POLL, result.retryAfterMs)
+          : behind
+            ? MINUTE
+            : POLL;
+      await tx`update provider_feeds set lease_id=null,last_error=${issue},last_ok_at=${checkedAt},
         last_snapshot_at=${lastSnapshotAt},
         next_attempt_at=${after(now, next)}, collected_through=${result.through},
         last_usable_at=${usable},last_received=${received},last_inserted=${inserted},

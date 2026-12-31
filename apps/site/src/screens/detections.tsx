@@ -44,18 +44,20 @@ const savedSchema = z.object({
 const validation = z.object({ valid: z.boolean(), issues: z.array(outside) });
 const jobSchema = z.object({ job_id: z.guid(), deduplicated: z.boolean() });
 const json = z.record(z.string(), z.unknown());
+type RuleSubject = 'identity' | 'network' | 'target' | 'user_agent';
 const ruleSubjectSchema = z.object({
   alert: z.object({
-    subject: z.array(z.enum(['identity', 'network', 'target'])),
+    subject: z.array(z.enum(['identity', 'network', 'target', 'user_agent'])),
   }),
 });
-const SUBJECT_LABELS: Record<'identity' | 'network' | 'target', string> = {
+const SUBJECT_LABELS: Record<RuleSubject, string> = {
   identity: 'Identity',
   network: 'Network',
   target: 'Target (target_kind:target_id)',
+  user_agent: 'User-Agent',
 };
 
-export function ruleSubjectsOf(documentText: string): ('identity' | 'network' | 'target')[] {
+export function ruleSubjectsOf(documentText: string): RuleSubject[] {
   try {
     const parsed = ruleSubjectSchema.safeParse(JSON.parse(documentText) as unknown);
     return parsed.success ? parsed.data.alert.subject : [];
@@ -64,9 +66,7 @@ export function ruleSubjectsOf(documentText: string): ('identity' | 'network' | 
   }
 }
 
-export function formatRuleSubjects(
-  subjects: readonly ('identity' | 'network' | 'target')[]
-): string {
+export function formatRuleSubjects(subjects: readonly RuleSubject[]): string {
   return subjects.map((subject) => SUBJECT_LABELS[subject]).join(', ');
 }
 const day = 86400000;

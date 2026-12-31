@@ -51,7 +51,7 @@ Head A classifies 48-feature subject windows (`24h`, `7d`, `30d`, `90d`) across 
 
 All metrics reported in the [Model Card](../scripts/ml/MODEL_CARD.md) (leak-free held-out synthetic Macro-F1 `0.9997`, temperature-scaled ECE `0.00011`, hard-negative benign classifier FPR `0.000%` across 14 operational benign archetypes / `0.198%` composite `>= 50`, and unseen synthetic OOD AUROC `1.00000` with latent Mahalanobis AUROC `0.99998`) are measured on synthetic behavioral distributions; operators should always review behavioral insights alongside deterministic alerts, epistemic uncertainty bands (`low`, `medium`, `high`), and organizational context.
 
-### Statistical engine, live cross-layer fusion, 35 detection rules, and 36 playbooks
+### Statistical engine, live cross-layer fusion, 39 detection rules, and 40 playbooks
 
 `packages/core/src/behavioral-patterns.ts` computes 48 statistical, spectral, sequence, and cross-layer features per subject (`user`, `api_key`, `share_link`, `network`, `target`), including:
 
@@ -62,7 +62,7 @@ All metrics reported in the [Model Card](../scripts/ml/MODEL_CARD.md) (leak-free
 - **Multi-actor campaign correlation (`behavioral_campaigns`):** Links coordinated actors sharing source infrastructure, user agents, or targets inside a source.
 - **Operator feedback calibration precision scorecard (`behavior.model_info`):** Tracks live precision across operator-reviewed behavioral insights (`acknowledged` vs `dismissed`) per pattern class and overall so teams can inspect real-world signal quality directly in the console or over MCP.
 
-Panoptes ships **35 built-in YAML detection rules** (`rules/detections/*.yaml`, including 12 behavioral and cross-layer rules: `api_key_multi_network_abuse`, `automated_target_enumeration`, `credential_stuffing_spray`, `defense_evasion_rls_and_mfa`, `impossible_travel_session_jump`, `off_hours_bulk_exfiltration`, `persistence_key_after_role_change`, `privilege_to_delete_destructive_chain`, `waf_evasion_origin_bypass`, `edr_container_escape_with_siem_exfil`, `cloud_iam_audit_tamper_chain`, and `ai_agent_mcp_runaway_enumeration`) paired with **36 playbooks** (`rules/playbooks/*.yaml`).
+Panoptes ships **39 built-in YAML detection rules** (`rules/detections/*.yaml`, including 12 behavioral and cross-layer rules: `api_key_multi_network_abuse`, `automated_target_enumeration`, `credential_stuffing_spray`, `defense_evasion_rls_and_mfa`, `impossible_travel_session_jump`, `off_hours_bulk_exfiltration`, `persistence_key_after_role_change`, `privilege_to_delete_destructive_chain`, `waf_evasion_origin_bypass`, `edr_container_escape_with_siem_exfil`, `cloud_iam_audit_tamper_chain`, and `ai_agent_mcp_runaway_enumeration`) paired with **40 playbooks** (`rules/playbooks/*.yaml`).
 
 ### Deterministic purple-team cross-layer detection replay (`panoptes replay`)
 

@@ -6,7 +6,12 @@ import { alertsSearch, readCase } from '../cases.js';
 import { invokeWith } from '../invoke.js';
 import { ctxFor, SYSTEM } from '../test-support.js';
 import { platformRules } from './registry.js';
-import { asEvent, targetSubjectKeyOf } from './engine.js';
+import {
+  asEvent,
+  targetSubjectKeyOf,
+  TRIMMED_CHARACTERS,
+  userAgentSubjectKeyOf,
+} from './engine.js';
 import { readsAddressData, runHunt } from './hunt.js';
 import { compileRule, evaluateRule, runRuleTests } from './language.js';
 import { addressInBlock, isAddress, isAddressOrBlock, networkOf } from './net.js';
@@ -21,8 +26,8 @@ import {
 describe('application events', () => {
   it('ships passing positive and ordinary examples for each installed rule', () => {
     const installed = platformRules();
-    expect(installed.length).toBe(35);
-    expect(new Set(installed.map((r) => r.key)).size).toBe(35);
+    expect(installed.length).toBe(39);
+    expect(new Set(installed.map((r) => r.key)).size).toBe(39);
     for (const rule of installed) {
       const results = runRuleTests(rule.document);
       expect(
@@ -174,7 +179,7 @@ describe('application events', () => {
       });
       expect(closed.alerts_opened).toBe(0);
       expect(await db`select status from cases`).toEqual([{ status: 'closed' }]);
-      expect(await db`select count(*)::int n from detection_versions`).toEqual([{ n: 35 }]);
+      expect(await db`select count(*)::int n from detection_versions`).toEqual([{ n: 39 }]);
       expect(await refreshBaselines(db, now)).toEqual({ events: 3, identities: 1 });
     }));
 
@@ -413,6 +418,141 @@ describe('application events', () => {
         },
       ]);
     }));
+
+  it('hashes long user_agent subject keys without collision and evaluates distributed credential stuffing in Postgres', () =>
+    withRuntimeTestDb(async (db) => {
+      const longA = 'SyntheticClient/1.0 ' + 'x'.repeat(280) + '-alpha';
+      const longB = 'SyntheticClient/1.0 ' + 'x'.repeat(280) + '-beta';
+      const keyA = userAgentSubjectKeyOf(longA);
+      const keyB = userAgentSubjectKeyOf(longB);
+      expect(keyA).not.toBeNull();
+      expect(keyB).not.toBeNull();
+      expect(keyA!.startsWith('ua#=')).toBe(true);
+      expect(keyA!.length).toBeLessThanOrEqual(300);
+      expect(keyB!.length).toBeLessThanOrEqual(300);
+      expect(keyA).not.toBe(keyB);
+      // Distinct prefixes prevent raw values from colliding with hashed tails or target keys.
+      expect(userAgentSubjectKeyOf(keyA!.slice(4))).not.toBe(keyA);
+      expect(userAgentSubjectKeyOf('SyntheticBrowser/10.0')).toBe('ua=SyntheticBrowser/10.0');
+      expect(userAgentSubjectKeyOf('SyntheticBrowser/10.0')).not.toBe(
+        targetSubjectKeyOf('user_agent', 'SyntheticBrowser/10.0')
+      );
+      expect(userAgentSubjectKeyOf('   ')).toBeNull();
+
+      await ensureDetectionRows(db);
+      const now = new Date('2026-12-20T12:00:00.000Z');
+      await db`
+        update detections set enabled = true, enabled_at = ${new Date(now.getTime() - 7200_000)}
+        where key = 'distributed_credential_stuffing'`;
+      for (let i = 0; i < 60; i += 1) {
+        const ip = `198.51.100.${(i % 20) + 1}`;
+        // Alternate padded and unpadded user_agent values to confirm they pool into one subject.
+        const ua = i % 2 === 0 ? 'SyntheticBrowser/10.0' : '  SyntheticBrowser/10.0  ';
+        await db`
+          insert into events (
+            source, ingest_key, at, actor_kind, action, outcome, ip, user_agent
+          )
+          values (
+            'provider-auth0-0123456789abcdef', ${'ua-ev-' + i}, ${new Date(now.getTime() - (60 - i) * 1000)},
+            'anonymous', 'sign_in_failed', 'failure', ${ip}::inet, ${ua}
+          )`;
+      }
+      const res = await evaluateNewEvents({ db, now: () => now });
+      expect(res.alerts_opened).toBe(1);
+      const [alert] = await db<{ subject_key: string | null }[]>`select subject_key from alerts`;
+      expect(alert?.subject_key).toBe('ua=SyntheticBrowser/10.0');
+    }));
+
+  it.each([
+    ['a tab', '\t'],
+    ['a no-break space', '\u00a0'],
+  ])('alerts on a flood whose user agent ends in %s', (_name, pad) =>
+    withRuntimeTestDb(async (db) => {
+      await ensureDetectionRows(db);
+      const now = new Date('2026-12-20T12:00:00.000Z');
+      await db`
+        update detections set enabled = true, enabled_at = ${new Date(now.getTime() - 7200_000)}
+        where key = 'distributed_credential_stuffing'`;
+      await db`
+        insert into events (source, ingest_key, at, actor_kind, action, outcome, ip, user_agent)
+        select 'northwind-prod', 'pad-' || g, ${now}::timestamptz - g * interval '1 second',
+          'anonymous', 'sign_in_failed', 'failure', ('198.51.100.' || (1 + g % 20))::inet,
+          ${'SyntheticBrowser/10.0' + pad}
+        from generate_series(1, 60) as g`;
+      expect((await evaluateNewEvents({ db, now: () => now })).alerts_opened).toBe(1);
+      expect(await db`select subject_key, event_count from alerts`).toEqual([
+        { subject_key: 'ua=SyntheticBrowser/10.0', event_count: 60 },
+      ]);
+    })
+  );
+
+  it('trims in SQL exactly the characters that trim() removes', () => {
+    const trimmed = Array.from({ length: 0x10000 }, (_, code) => String.fromCharCode(code)).filter(
+      (char) => char.trim() === ''
+    );
+    expect([...TRIMMED_CHARACTERS].sort()).toEqual(trimmed.sort());
+  });
+
+  it('keeps the user agent rules under the context limit through a flood of 50 records a second', () =>
+    withRuntimeTestDb(async (db) => {
+      await ensureDetectionRows(db);
+      const now = new Date('2026-12-20T12:00:00.000Z');
+      // 20 minutes of each action. Only the last page of each is unread, so all of it is context.
+      for (const [key, action] of [
+        ['distributed_credential_stuffing', 'sign_in_failed'],
+        ['signup_bot_burst', 'account_created'],
+      ] as const) {
+        await db`
+          insert into events (source, ingest_key, at, actor_kind, action, outcome, ip, user_agent)
+          select 'northwind-prod', ${action} || g,
+            ${now}::timestamptz - (60000 - g) * interval '20 milliseconds',
+            'anonymous', ${action}, 'failure', ('198.51.100.' || (1 + g % 20))::inet,
+            'SyntheticBrowser/10.0'
+          from generate_series(1, 60000) as g`;
+        await db`
+          update detections set enabled = true, enabled_at = ${new Date(now.getTime() - 7200_000)},
+            cursor_event_id = (select max(id) - 500 from events)
+          where key = ${key}`;
+      }
+      // Rules run in key order, so the second alert also shows that the first rule did not stop the run.
+      const result = await evaluateNewEvents({ db, now: () => now });
+      expect(result).toMatchObject({ detections: 2, alerts_opened: 2 });
+      expect(
+        await db`select d.key from alerts a join detections d on d.id = a.detection_id order by d.key`
+      ).toEqual([{ key: 'distributed_credential_stuffing' }, { key: 'signup_bot_burst' }]);
+    }));
+
+  it('describes refused signups as attempts, not accounts', () => {
+    const rule = platformRules().find((r) => r.key === 'signup_bot_burst');
+    if (!rule) throw new Error('Missing signup rule');
+    const start = Date.parse('2026-12-20T12:00:00.000Z');
+    const events = Array.from({ length: 20 }, (_, i) =>
+      asEvent({
+        id: String(i + 1),
+        at: new Date(start + i * 1000),
+        action: 'account_created',
+        outcome: 'failure',
+        source: 'northwind-prod',
+        actor_kind: 'anonymous',
+        actor_id: null,
+        target_kind: null,
+        target_id: null,
+        ip: '198.51.100.40',
+        country: null,
+        asn: null,
+        user_agent: 'SyntheticSignupBot/1.0',
+        address_lists: [],
+      })
+    );
+    const { alerts } = evaluateRule(rule, events, {
+      accepted: new Set(events.map((event) => event.id)),
+      lists: () => false,
+      admins: new Set(),
+    });
+    expect(alerts.map((alert) => alert.summary)).toEqual([
+      'Automated account signup burst (20 attempts)',
+    ]);
+  });
 
   it('scales sub-hour anomaly baselines to the actual window duration rather than flooring at 1h', () => {
     const checked = validateRuleDocument({
@@ -751,6 +891,67 @@ describe('application events', () => {
       expect(tgtRes.firedSubjects).toEqual(['storage_bucket:ledger-a']);
       expect(tgtRes.skipped).toBeGreaterThanOrEqual(1);
     }));
+
+  it.each([
+    ['spaces', '  '],
+    ['a tab', '\t'],
+    ['a no-break space', '\u00a0'],
+  ])('compares a user_agent anomaly with its own history when that is padded with %s', (_n, pad) =>
+    withRuntimeTestDb(async (db) => {
+      const now = new Date('2026-05-15T14:30:00Z');
+      const checked = validateRuleDocument({
+        key: 'user_agent_velocity_anomaly_pg',
+        title: 'User agent velocity anomaly',
+        description: 'Fires when a user agent surges 4x above its prior baseline.',
+        severity: 'high',
+        events: { actions: ['read'] },
+        match: {
+          anomaly: {
+            window: '1h',
+            by: 'user_agent',
+            min_events: 4,
+            baseline_multiplier: 4,
+            needs_history: true,
+          },
+        },
+        alert: { subject: ['user_agent'], title: 'User agent surge ({count} records)' },
+      });
+      if (!checked.ok) throw new Error('Anomaly rule invalid');
+      const compiled = compileRule(checked.document, { knownLists: new Set() });
+      if (!compiled.ok) throw new Error('Anomaly rule compile failed');
+
+      // Both user agents share one target, so a target-scoped history would mix them.
+      const add = (key: string, at: Date, userAgent: string) => db`
+        insert into events (source, actor_kind, target_kind, target_id, at, action, outcome, user_agent, ingest_key)
+        values ('northwind-prod', 'anonymous', 'site', 'northwind-portal', ${at}, 'read', 'success', ${userAgent}, ${key})`;
+      for (const day of [3, 2, 1])
+        await add(
+          'hist-' + String(day),
+          new Date(now.getTime() - day * 86_400_000),
+          `${pad}SyntheticBrowser/10.0${pad}`
+        );
+      for (let i = 1; i <= 4; i += 1) {
+        const at = new Date(now.getTime() - (10 - i) * 60_000);
+        await add('live-' + String(i), at, 'SyntheticBrowser/10.0');
+        await add('new-' + String(i), at, 'SyntheticClient/1.0');
+      }
+
+      const page = await db.begin((tx) =>
+        evaluatePage(tx, compiled.rule, {
+          after: '0',
+          through: '1000',
+          limit: 500,
+          now,
+          enabledAt: new Date(now.getTime() - 2 * 3_600_000),
+        })
+      );
+      expect(page.alerts.map((alert) => [alert.subjectKey, alert.eventIds.length])).toEqual([
+        ['ua=SyntheticBrowser/10.0', 4],
+      ]);
+      // The second user agent has no history of its own and must not borrow the first one's.
+      expect(page.skippedNoHistory).toBe(1);
+    })
+  );
 
   it('scopes target-context SQL loading by exact (target_kind, target_id) pairs and isolates kind-only and id-only subjects', () =>
     withRuntimeTestDb(async (db) => {
