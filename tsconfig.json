@@ -3,6 +3,6 @@
   "compilerOptions": {
     "lib": ["es2024", "dom", "dom.iterable"]
   },
-  "include": ["scripts", "e2e", "vitest.config.ts"],
+  "include": ["scripts", "e2e", "sensor", "vitest.config.ts"],
   "files": []
 }

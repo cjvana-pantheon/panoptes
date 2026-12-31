@@ -67,7 +67,7 @@ describe.runIf(process.platform !== 'win32')('Codex notices', () => {
     return { run, file, packages, cli };
   }
 
-  it.each(['0.162.0', '0.175.0', '0.177.1'])('verifies one full notice for %s', (release) => {
+  it.each(['0.162.0', '0.175.0', '0.177.1', '0.180.0'])('verifies one notice for %s', (release) => {
     const { run } = example(release);
     expect(run('--check').status).toBe(0);
     const output = join(root, 'apps/site/dist/NOTICE.txt');

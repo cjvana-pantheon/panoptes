@@ -24,6 +24,7 @@ jobs:
       contents: read
     services:
       postgres:
+        # Existing, external and Helm databases can still run PostgreSQL 17, so this crawl keeps using it.
         image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
         env:
           POSTGRES_USER: postgres
@@ -45,10 +46,10 @@ jobs:
       - name: Set up pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - name: Set up Node.js 24
+      - name: Set up Node.js 26
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24'
+          node-version: '26'
           cache: pnpm
 
       - name: Install dependencies

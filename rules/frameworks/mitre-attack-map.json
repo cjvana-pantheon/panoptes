@@ -20,9 +20,9 @@
       "id": "T1078",
       "name": "Valid Accounts",
       "tactics": ["TA0001", "TA0004"],
-      "detection_rules": ["unfamiliar_region"],
+      "detection_rules": ["impossible_travel_session_jump", "unfamiliar_region"],
       "posture_prefixes": ["hosted_drift:supabase_auth", "hosted_drift:cloudflare_access"],
-      "recommendation": "Enable unfamiliar_region and collect identity provider sign-in telemetry (Okta, Auth0, Google Workspace, Azure Entra ID)."
+      "recommendation": "Enable unfamiliar_region and impossible_travel_session_jump and collect identity provider sign-in telemetry (Okta, Auth0, Google Workspace, Azure Entra ID)."
     },
     {
       "id": "T1078.004",
@@ -30,19 +30,21 @@
       "tactics": ["TA0001", "TA0003"],
       "detection_rules": [
         "agent_key_anomaly_burst",
+        "ai_agent_mcp_runaway_enumeration",
+        "api_key_multi_network_abuse",
         "cloud_iam_privilege_escalation",
         "unfamiliar_region"
       ],
       "posture_prefixes": ["cspm:aws:iam", "cspm:gcp:iam", "cspm:azure:iam"],
-      "recommendation": "Enable agent_key_anomaly_burst and cloud_iam_privilege_escalation alongside agentless cloud IAM posture scanning for root MFA and stale access keys."
+      "recommendation": "Enable agent_key_anomaly_burst, ai_agent_mcp_runaway_enumeration, and cloud_iam_privilege_escalation alongside agentless cloud IAM posture scanning for root MFA and stale access keys."
     },
     {
       "id": "T1190",
       "name": "Exploit Public-Facing Application",
       "tactics": ["TA0001"],
-      "detection_rules": [],
+      "detection_rules": ["waf_evasion_origin_bypass"],
       "posture_prefixes": ["opengrep:", "probe:", "surface:", "nuclei_passive:", "pentest:"],
-      "recommendation": "Enable runtime WAF/edge anomaly telemetry and pair with OpenGrep OWASP web rules, passive surface checks, and PTaaS pentest tracking."
+      "recommendation": "Enable waf_evasion_origin_bypass and runtime WAF/edge anomaly telemetry paired with OpenGrep OWASP web rules, passive surface checks, and PTaaS pentest tracking."
     },
     {
       "id": "T1195.002",
@@ -71,33 +73,41 @@
       "id": "T1610",
       "name": "Deploy Container",
       "tactics": ["TA0002", "TA0005"],
-      "detection_rules": ["kubernetes_privileged_workload_drift"],
+      "detection_rules": [
+        "edr_container_escape_with_siem_exfil",
+        "kubernetes_privileged_workload_drift"
+      ],
       "posture_prefixes": ["kspm:", "trivy_config:"],
-      "recommendation": "Enable kubernetes_privileged_workload_drift for unexpected cluster workload changes and enforce KSPM pod-security and image-digest posture checks."
+      "recommendation": "Enable kubernetes_privileged_workload_drift and edr_container_escape_with_siem_exfil for unexpected cluster workload changes and enforce KSPM pod-security and image-digest posture checks."
     },
     {
       "id": "T1053.003",
       "name": "Scheduled Task/Job: Cron",
       "tactics": ["TA0003", "TA0002"],
-      "detection_rules": ["cron_job_modified"],
+      "detection_rules": ["cron_job_modified", "persistence_key_after_role_change"],
       "posture_prefixes": ["host_cis:"],
-      "recommendation": "Enable cron_job_modified detection rule and collect database pg_cron and host systemd timer posture checks."
+      "recommendation": "Enable cron_job_modified and persistence_key_after_role_change detection rules and collect database pg_cron and host systemd timer posture checks."
     },
     {
       "id": "T1098",
       "name": "Account Manipulation",
       "tactics": ["TA0003", "TA0004"],
-      "detection_rules": ["cloud_iam_privilege_escalation", "member_changes", "role_then_export"],
+      "detection_rules": [
+        "cloud_iam_audit_tamper_chain",
+        "cloud_iam_privilege_escalation",
+        "member_changes",
+        "role_then_export"
+      ],
       "posture_prefixes": ["ciem:", "cspm:aws:iam", "kspm:rbac"],
-      "recommendation": "Enable cloud_iam_privilege_escalation, member_changes, and role_then_export rules and ingest cloud IAM/K8s RBAC policy change feeds."
+      "recommendation": "Enable cloud_iam_audit_tamper_chain, cloud_iam_privilege_escalation, member_changes, and role_then_export rules and ingest cloud IAM/K8s RBAC policy change feeds."
     },
     {
       "id": "T1098.001",
       "name": "Account Manipulation: Additional Cloud Credentials",
       "tactics": ["TA0003"],
-      "detection_rules": ["integration_change"],
+      "detection_rules": ["integration_change", "persistence_key_after_role_change"],
       "posture_prefixes": ["cspm:aws:iam", "hosted_drift:"],
-      "recommendation": "Enable integration_change and connect AWS CloudTrail / GCP Audit / GitHub provider feeds for API key and integration updates."
+      "recommendation": "Enable integration_change and persistence_key_after_role_change and connect AWS CloudTrail / GCP Audit / GitHub provider feeds for API key and integration updates."
     },
     {
       "id": "T1136.003",
@@ -111,43 +121,54 @@
       "id": "T1548",
       "name": "Abuse Elevation Control Mechanism",
       "tactics": ["TA0004", "TA0005"],
-      "detection_rules": ["cloud_iam_privilege_escalation", "kubernetes_privileged_workload_drift"],
+      "detection_rules": [
+        "cloud_iam_audit_tamper_chain",
+        "cloud_iam_privilege_escalation",
+        "kubernetes_privileged_workload_drift"
+      ],
       "posture_prefixes": [
         "ciem:",
         "kspm:privileged",
         "kspm:privilege_escalation",
         "host_cis:sshd_root"
       ],
-      "recommendation": "Enable cloud_iam_privilege_escalation and kubernetes_privileged_workload_drift and remediate privileged Kubernetes pods and unpinned SECURITY DEFINER functions."
+      "recommendation": "Enable cloud_iam_audit_tamper_chain, cloud_iam_privilege_escalation, and kubernetes_privileged_workload_drift and remediate privileged Kubernetes pods and unpinned SECURITY DEFINER functions."
     },
     {
       "id": "T1611",
       "name": "Escape to Host",
       "tactics": ["TA0004"],
-      "detection_rules": ["kubernetes_privileged_workload_drift"],
+      "detection_rules": [
+        "edr_container_escape_with_siem_exfil",
+        "kubernetes_privileged_workload_drift"
+      ],
       "posture_prefixes": [
         "kspm:privileged_container",
         "kspm:host_namespace",
         "kspm:host_path_mount",
         "host_cis:docker"
       ],
-      "recommendation": "Enable kubernetes_privileged_workload_drift and enforce KSPM Pod Security Restricted controls plus Docker rootless/userns-remap hardening."
+      "recommendation": "Enable edr_container_escape_with_siem_exfil and kubernetes_privileged_workload_drift and enforce KSPM Pod Security Restricted controls plus Docker rootless/userns-remap hardening."
     },
     {
       "id": "T1562.001",
       "name": "Impair Defenses: Disable or Modify Tools",
       "tactics": ["TA0005"],
-      "detection_rules": ["live_catalog_posture_drift"],
+      "detection_rules": [
+        "cloud_iam_audit_tamper_chain",
+        "defense_evasion_rls_and_mfa",
+        "live_catalog_posture_drift"
+      ],
       "posture_prefixes": ["drift:", "hosted_drift:github_branch_protection"],
-      "recommendation": "Enable live_catalog_posture_drift and hosted baseline checks to catch RLS disabling or branch-protection removal."
+      "recommendation": "Enable cloud_iam_audit_tamper_chain, defense_evasion_rls_and_mfa, live_catalog_posture_drift, and hosted baseline checks to catch RLS disabling, MFA bypasses, or branch-protection removal."
     },
     {
       "id": "T1562.008",
       "name": "Impair Defenses: Disable or Modify Cloud Logs",
       "tactics": ["TA0005"],
-      "detection_rules": ["webhook_failure_burst"],
+      "detection_rules": ["cloud_iam_audit_tamper_chain", "webhook_failure_burst"],
       "posture_prefixes": ["cspm:aws:cloudtrail", "cspm:"],
-      "recommendation": "Enable webhook_failure_burst and verify CloudTrail multi-region and log-file validation integrity through CSPM posture checks."
+      "recommendation": "Enable cloud_iam_audit_tamper_chain and webhook_failure_burst and verify CloudTrail multi-region and log-file validation integrity through CSPM posture checks."
     },
     {
       "id": "T1600",
@@ -166,9 +187,9 @@
       "id": "T1110",
       "name": "Brute Force",
       "tactics": ["TA0006"],
-      "detection_rules": ["agent_key_anomaly_burst"],
+      "detection_rules": ["agent_key_anomaly_burst", "credential_stuffing_spray"],
       "posture_prefixes": ["host_cis:sshd"],
-      "recommendation": "Enable agent_key_anomaly_burst and add failed sign-in threshold rules fed by Okta/Auth0/application auth logs."
+      "recommendation": "Enable agent_key_anomaly_burst and credential_stuffing_spray fed by Okta/Auth0/application auth logs."
     },
     {
       "id": "T1528",
@@ -176,11 +197,13 @@
       "tactics": ["TA0006"],
       "detection_rules": [
         "agent_key_anomaly_burst",
+        "ai_agent_mcp_runaway_enumeration",
+        "api_key_multi_network_abuse",
         "secret_leak_to_deploy_chain",
         "share_token_probing"
       ],
       "posture_prefixes": ["gitleaks:", "kingfisher:", "mcp_guard:mcp01"],
-      "recommendation": "Enable agent_key_anomaly_burst, secret_leak_to_deploy_chain, and share_token_probing alongside Gitleaks/Kingfisher secret scanning and short-lived scoped tokens."
+      "recommendation": "Enable agent_key_anomaly_burst, ai_agent_mcp_runaway_enumeration, secret_leak_to_deploy_chain, and share_token_probing alongside Gitleaks/Kingfisher secret scanning and short-lived scoped tokens."
     },
     {
       "id": "T1552.001",
@@ -223,17 +246,25 @@
       "id": "T1087",
       "name": "Account Discovery",
       "tactics": ["TA0007"],
-      "detection_rules": ["share_token_probing"],
+      "detection_rules": [
+        "ai_agent_mcp_runaway_enumeration",
+        "automated_target_enumeration",
+        "share_token_probing"
+      ],
       "posture_prefixes": ["ciem:"],
-      "recommendation": "Enable share_token_probing and restrict anonymous directory/table enumeration via row-level security."
+      "recommendation": "Enable ai_agent_mcp_runaway_enumeration, automated_target_enumeration, and share_token_probing and restrict anonymous directory/table enumeration via row-level security."
     },
     {
       "id": "T1580",
       "name": "Cloud Infrastructure Discovery",
       "tactics": ["TA0007"],
-      "detection_rules": ["share_token_probing"],
+      "detection_rules": [
+        "ai_agent_mcp_runaway_enumeration",
+        "automated_target_enumeration",
+        "share_token_probing"
+      ],
       "posture_prefixes": ["cspm:", "nuclei_passive:"],
-      "recommendation": "Enable cloud API enumeration telemetry (CloudTrail Describe/List anomaly rules) alongside share_token_probing."
+      "recommendation": "Enable ai_agent_mcp_runaway_enumeration, automated_target_enumeration, and cloud API enumeration telemetry alongside share_token_probing."
     },
     {
       "id": "T1021",
@@ -255,7 +286,14 @@
       "id": "T1530",
       "name": "Data from Cloud Storage",
       "tactics": ["TA0009"],
-      "detection_rules": ["large_reads", "public_storage_exposure", "review_priority"],
+      "detection_rules": [
+        "edr_container_escape_with_siem_exfil",
+        "large_reads",
+        "off_hours_bulk_exfiltration",
+        "public_storage_exposure",
+        "review_priority",
+        "waf_evasion_origin_bypass"
+      ],
       "posture_prefixes": [
         "dspm:",
         "cspm:aws:s3_public",
@@ -265,7 +303,7 @@
         "cspm:gcp:sql_public_network",
         "ciem:public_storage_bucket"
       ],
-      "recommendation": "Enable public_storage_exposure, large_reads, and review_priority rules and enforce DSPM/CSPM public-bucket and database-exposure blocking."
+      "recommendation": "Enable edr_container_escape_with_siem_exfil, public_storage_exposure, large_reads, waf_evasion_origin_bypass, and review_priority rules and enforce DSPM/CSPM public-bucket and database-exposure blocking."
     },
     {
       "id": "T1537",
@@ -279,9 +317,15 @@
       "id": "T1567",
       "name": "Exfiltration Over Web Service",
       "tactics": ["TA0010"],
-      "detection_rules": ["repeated_exports", "role_then_export", "review_priority"],
+      "detection_rules": [
+        "edr_container_escape_with_siem_exfil",
+        "off_hours_bulk_exfiltration",
+        "repeated_exports",
+        "role_then_export",
+        "review_priority"
+      ],
       "posture_prefixes": ["dspm:"],
-      "recommendation": "Enable repeated_exports, role_then_export, and review_priority to detect unauthorized bulk exports."
+      "recommendation": "Enable edr_container_escape_with_siem_exfil, repeated_exports, role_then_export, and review_priority to detect unauthorized bulk exports."
     },
     {
       "id": "T1071",
@@ -295,9 +339,9 @@
       "id": "T1485",
       "name": "Data Destruction",
       "tactics": ["TA0040"],
-      "detection_rules": ["rapid_deletions"],
+      "detection_rules": ["privilege_to_delete_destructive_chain", "rapid_deletions"],
       "posture_prefixes": ["cspm:aws:backup", "cspm:azure:key_vault"],
-      "recommendation": "Enable rapid_deletions and verify backup immutability, Key Vault soft-delete/purge protection, and restoration drills."
+      "recommendation": "Enable rapid_deletions and privilege_to_delete_destructive_chain and verify backup immutability, Key Vault soft-delete/purge protection, and restoration drills."
     },
     {
       "id": "T1495",

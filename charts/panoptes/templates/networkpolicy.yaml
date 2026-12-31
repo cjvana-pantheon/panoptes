@@ -18,7 +18,7 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: {{ include "panoptes.fullname" . }}-dns-and-db
+  name: {{ include "panoptes.fullname" . }}-dns-egress
   labels:
     {{- include "panoptes.labels" . | nindent 4 }}
 spec:
@@ -37,6 +37,31 @@ spec:
           port: 5353
         - protocol: TCP
           port: 5353
+    {{- with .Values.networkPolicy.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "panoptes.fullname" . }}-db-egress
+  labels:
+    {{- include "panoptes.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "panoptes.selectorLabels" . | nindent 6 }}
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values:
+          - api
+          - worker
+          - scanner
+          - migrate
+  policyTypes:
+    - Egress
+  egress:
     {{- if .Values.postgresql.enabled }}
     - ports:
         - protocol: TCP
@@ -72,9 +97,6 @@ spec:
         - {{ toYaml $peer | nindent 10 | trim }}
         {{- end }}
       {{- end }}
-    {{- end }}
-    {{- with .Values.networkPolicy.extraEgress }}
-    {{- toYaml . | nindent 4 }}
     {{- end }}
 ---
 apiVersion: networking.k8s.io/v1
@@ -122,6 +144,11 @@ spec:
               {{- toYaml .Values.networkPolicy.mcpClientNamespaceSelector | nindent 14 }}
         {{- else }}
         - podSelector: {}
+        {{- end }}
+        {{- if .Values.edr.enabled }}
+        - podSelector:
+            matchLabels:
+              {{- include "panoptes.componentSelectorLabels" (dict "root" . "component" "edr") | nindent 14 }}
         {{- end }}
     {{- end }}
 {{- if .Values.postgresql.enabled }}
@@ -205,6 +232,29 @@ spec:
     - Egress
   egress:
     {{- include "panoptes.externalHttpsEgressRules" . | nindent 4 }}
+{{- end }}
+{{- if .Values.edr.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "panoptes.fullname" . }}-edr-egress
+  labels:
+    {{- include "panoptes.componentLabels" (dict "root" . "component" "edr") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "panoptes.componentSelectorLabels" (dict "root" . "component" "edr") | nindent 6 }}
+  policyTypes:
+    - Egress
+  egress:
+    - ports:
+        - protocol: TCP
+          port: {{ if .Values.api.mcpPort.enabled }}{{ .Values.api.mcpPort.port }}{{ else }}{{ .Values.api.port }}{{ end }}
+      to:
+        - podSelector:
+            matchLabels:
+              {{- include "panoptes.componentSelectorLabels" (dict "root" . "component" "api") | nindent 14 }}
 {{- end }}
 {{- if eq .Values.secrets.modelProviders.litellm.oidc.source "gcp_metadata" }}
 ---

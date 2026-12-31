@@ -110,6 +110,12 @@ const auditStatusOutputSchema = z.object({
   run_id: z.guid(),
   repo: repoNameSchema,
   branch: z.string(),
+  commit: z
+    .string()
+    .nullable()
+    .describe(
+      'The commit recorded for this run: the requested one until the scanner records its checkout. A failed run may not have reviewed it.'
+    ),
   pr_number: z.int().min(1).nullable(),
   state: z.enum(DEEP_AUDIT_RUN_STATES),
   trigger_source: z.enum(DEEP_AUDIT_TRIGGER_SOURCES),
@@ -233,34 +239,106 @@ async function readDeskModelSummary(
   };
 }
 
+/**
+ * What the CI audits of `repo` have spent this month, and what live runs may still spend. The
+ * scanner ends a queued run without a model call once its branch has moved on, so of the queued runs
+ * of a branch only those for one commit can spend: a burst of pushes reserves one run, not all.
+ * `next` is the commit about to be queued, which makes every other queued commit of its branch stale.
+ */
 async function readRepoMonthlyUsage(
   db: Db,
   repo: string,
-  now: Date
+  now: Date,
+  next?: { branch: string; headSha: string }
 ): Promise<{ spentMicros: number; committedMicros: number; runCount: number }> {
   const monthStart = utcMonthStart(now);
   const [row] = await db<{ spent_micros: string; committed_micros: string; run_count: number }[]>`
+    with runs as (
+      select state, branch, spent_micros, budget_micros,
+        case when state = 'queued' then ci_context ->> 'head_sha' end as queued_for
+      from deep_audit_runs
+      where repo = ${repo}
+        and trigger_source = 'ci_gate'
+        and created_at >= ${monthStart}::timestamptz
+    ),
+    queued_commits as (
+      select branch, sum(budget_micros) as reserved_micros
+      from runs
+      where queued_for is not null
+        and (
+          branch is distinct from ${next?.branch ?? null}::text
+          or queued_for = ${next?.headSha ?? null}::text
+        )
+      group by branch, queued_for
+    ),
+    queued_branches as (
+      select max(reserved_micros) as reserved_micros from queued_commits group by branch
+    )
     select
       coalesce(sum(spent_micros), 0)::bigint as spent_micros,
-      coalesce(
-        sum(
-          case
-            when state in ('queued', 'running') then greatest(spent_micros, budget_micros)
-            else spent_micros
-          end
-        ),
-        0
+      (
+        coalesce(
+          sum(
+            case
+              when queued_for is not null then 0
+              when state in ('queued', 'running') then greatest(spent_micros, budget_micros)
+              else spent_micros
+            end
+          ),
+          0
+        ) + (select coalesce(sum(reserved_micros), 0) from queued_branches)
       )::bigint as committed_micros,
       count(*)::int as run_count
-    from deep_audit_runs
-    where repo = ${repo}
-      and trigger_source = 'ci_gate'
-      and created_at >= ${monthStart}::timestamptz`;
+    from runs`;
   return {
     spentMicros: Number(row?.spent_micros ?? 0),
     committedMicros: Number(row?.committed_micros ?? 0),
     runCount: row?.run_count ?? 0,
   };
+}
+
+/** Held while a CI audit of `repo` reserves or claims part of its monthly cap. */
+async function lockCiAuditBudget(tx: Db, repo: string): Promise<void> {
+  await tx`select pg_advisory_xact_lock(hashtextextended(${'ci_gate:audit:' + repo}::text, 0))`;
+}
+
+/**
+ * What is left of the monthly cap for a CI audit about to make its first model call, or null for a
+ * run the CI gate did not ask for. Queued runs share a reservation, so this is where the cap is
+ * enforced: call it in the transaction that moves the run's units out of `planned`. Of the other
+ * runs, those that have started to spend hold their whole budget and the rest hold nothing.
+ */
+export async function ciAuditBudgetLeft(
+  tx: TransactionSql,
+  runId: string,
+  now: Date
+): Promise<number | null> {
+  const [run] = await tx<{ repo: string }[]>`
+    select repo from deep_audit_runs where id = ${runId}::uuid and trigger_source = 'ci_gate'`;
+  if (run === undefined) return null;
+  await lockCiAuditBudget(tx, run.repo);
+  const { row: policy } = await resolvePolicyForRepo(tx, run.repo, now);
+  const [usage] = await tx<{ claimed_micros: string }[]>`
+    select coalesce(
+      sum(
+        case
+          when other.state = 'running' and exists (
+            select from deep_audit_units unit
+            where unit.run_id = other.id and unit.status not in ('planned', 'skipped_budget')
+          ) then greatest(other.spent_micros, other.budget_micros)
+          else other.spent_micros
+        end
+      ),
+      0
+    )::bigint as claimed_micros
+    from deep_audit_runs this
+    join deep_audit_runs other
+      on other.repo = this.repo
+      and other.trigger_source = 'ci_gate'
+      and other.id <> this.id
+      and date_trunc('month', other.created_at, 'UTC') = date_trunc('month', this.created_at, 'UTC')
+    where this.id = ${runId}::uuid`;
+  return Math.max(0, policy.llm_audit_monthly_budget_micros - Number(usage?.claimed_micros ?? 0));
 }
 
 async function readAllMonthlyUsage(
@@ -760,7 +838,7 @@ export const ciGateAuditRequest = defineCapability({
   name: 'ci_gate.audit_request',
   title: 'Request budgeted CI PR security audit',
   description:
-    'Evaluates the repository CI gate policy, enforces fork-PR safety, checks the diff-hash cache at zero cost, enforces 3-tier spend caps (per-PR, repo monthly, and desk monthly), deduplicates in-flight runs, and queues a budgeted cloudflare/security-audit-skill PR diff review job on the Panoptes scanner. No LLM API keys are needed in CI and no model call runs during this request.',
+    'Evaluates the repository CI gate policy, enforces fork-PR safety, checks the diff-hash cache at zero cost, enforces 3-tier spend caps (per-PR, repo monthly, and desk monthly), deduplicates in-flight runs, and queues a budgeted cloudflare/security-audit-skill PR diff review job on the Panoptes scanner. Send head_sha: a live or cached run is then shared only for that commit and base branch. No LLM API keys are needed in CI and no model call runs during this request.',
   scope: 'run',
   write: true,
   input: z.strictObject({
@@ -787,13 +865,18 @@ export const ciGateAuditRequest = defineCapability({
         : `${AUDIT_DIFF_REVIEW}:${input.repo}:pr-${String(input.pr_number)}`;
 
     // Serialize per-repo budget and dedupe checks atomically inside this transaction.
-    await ctx.db`select pg_advisory_xact_lock(hashtextextended(${'ci_gate:audit:' + input.repo}::text, 0))`;
+    await lockCiAuditBudget(ctx.db, input.repo);
     await ctx.db`select pg_advisory_xact_lock(hashtextextended(${'deep_audit:' + dedupeKey}::text, 0))`;
 
     // 1. Resolve policy for repo (or '*' default) and current repo monthly usage.
     const [{ row: policy }, repoUsage] = await Promise.all([
       resolvePolicyForRepo(ctx.db, input.repo, now),
-      readRepoMonthlyUsage(ctx.db, input.repo, now),
+      readRepoMonthlyUsage(
+        ctx.db,
+        input.repo,
+        now,
+        input.head_sha === undefined ? undefined : { branch: input.branch, headSha: input.head_sha }
+      ),
     ]);
 
     const skipped = (reason: string, matchedPaths: string[]) => ({
@@ -832,7 +915,8 @@ export const ciGateAuditRequest = defineCapability({
       triggerReason = 'explicit_request';
     }
 
-    // 3. Check diff-hash cache for an already-completed audit at $0.
+    // 3. Check diff-hash cache for an already-completed audit at $0. The caller computes diff_hash,
+    // so a hit also needs the commit the scanner recorded and the base branch it compared with.
     if (input.diff_hash !== undefined) {
       const [cachedRun] = await ctx.db<{ id: string; budget_micros: number }[]>`
         select id, budget_micros
@@ -841,6 +925,8 @@ export const ciGateAuditRequest = defineCapability({
           and diff_hash = ${input.diff_hash}
           and skill_version = ${DEEP_AUDIT_SKILL_VERSION}
           and state = 'done'
+          and commit = coalesce(${input.head_sha ?? null}::text, ci_context ->> 'head_sha')
+          and ci_context ->> 'base_branch' = ${input.base_branch}
         order by created_at desc, id desc
         limit 1`;
       if (cachedRun) {
@@ -873,7 +959,8 @@ export const ciGateAuditRequest = defineCapability({
       return skipped('model_disabled', trigger.matched_paths);
     }
 
-    // 5. Deduplicate in-flight runs (by diff_hash, branch/head_sha, or active scan_job dedupe_key).
+    // 5. Deduplicate in-flight runs. A request that names its head commit shares only a run for that
+    // commit and base branch. One that does not falls back to the diff_hash, the branch and the job.
     const inFlightRows = await ctx.db<
       {
         id: string;
@@ -886,17 +973,13 @@ export const ciGateAuditRequest = defineCapability({
       where repo = ${input.repo}
         and state in ('queued', 'running')
         and skill_version = ${DEEP_AUDIT_SKILL_VERSION}
-        and (
-          (${input.diff_hash ?? null}::text is not null and diff_hash = ${input.diff_hash ?? null})
-          or (
-            branch = ${input.branch}
-            and (
-              ${input.head_sha ?? null}::text is null
-              or commit = ${input.head_sha ?? null}
-              or ci_context ->> 'head_sha' = ${input.head_sha ?? null}
-            )
-          )
-        )
+        and case
+          when ${input.head_sha ?? null}::text is null
+            then branch = ${input.branch} or coalesce(diff_hash = ${input.diff_hash ?? null}, false)
+          else branch = ${input.branch}
+            and ci_context ->> 'head_sha' = ${input.head_sha ?? null}
+            and ci_context ->> 'base_branch' = ${input.base_branch}
+        end
       order by created_at desc, id desc
       limit 1`;
     if (inFlightRows[0]) {
@@ -915,12 +998,15 @@ export const ciGateAuditRequest = defineCapability({
       };
     }
 
-    const [liveJob] = await ctx.db<{ payload: Record<string, unknown> }[]>`
-      select payload
-      from scan_jobs
-      where dedupe_key = ${dedupeKey}
-        and state in ('queued', 'claimed')
-      limit 1`;
+    const [liveJob] =
+      input.head_sha === undefined
+        ? await ctx.db<{ payload: Record<string, unknown> }[]>`
+            select payload
+            from scan_jobs
+            where dedupe_key = ${dedupeKey}
+              and state in ('queued', 'claimed')
+            limit 1`
+        : [];
     if (liveJob) {
       const liveRunId = typeof liveJob.payload.run_id === 'string' ? liveJob.payload.run_id : null;
       if (liveRunId !== null && z.guid().safeParse(liveRunId).success) {
@@ -1058,6 +1144,7 @@ export const ciGateAuditRequest = defineCapability({
       repo: repoRow.name,
       branch: input.branch,
       base_branch: input.base_branch,
+      ...(input.head_sha === undefined ? {} : { head_sha: input.head_sha }),
       ...(input.pr_number === undefined ? {} : { pr_number: input.pr_number }),
       budget_micros: effectiveBudgetMicros,
       ...(input.diff_hash === undefined ? {} : { diff_hash: input.diff_hash }),
@@ -1096,7 +1183,7 @@ export const ciGateAuditStatus = defineCapability({
   name: 'ci_gate.audit_status',
   title: 'Get CI PR security audit status',
   description:
-    'Polls the status, spend, findings, and confirmed-only blocking verdict of a budgeted deep security audit run. Callable with a run-scoped CI token or signed-in session.',
+    'Polls the status, recorded commit, spend, findings, and confirmed-only blocking verdict of a budgeted deep security audit run. Callable with a run-scoped CI token or signed-in session.',
   scope: 'run',
   write: false,
   repeatableRead: true,
@@ -1111,6 +1198,7 @@ export const ciGateAuditStatus = defineCapability({
         id: string;
         repo: string;
         branch: string;
+        commit: string | null;
         pr_number: number | null;
         state: z.output<typeof auditStatusOutputSchema>['state'];
         trigger_source: z.output<typeof auditStatusOutputSchema>['trigger_source'];
@@ -1127,6 +1215,7 @@ export const ciGateAuditStatus = defineCapability({
         id,
         repo,
         branch,
+        commit,
         pr_number,
         state,
         trigger_source,
@@ -1170,6 +1259,7 @@ export const ciGateAuditStatus = defineCapability({
       run_id: run.id,
       repo: run.repo,
       branch: run.branch,
+      commit: run.commit,
       pr_number: run.pr_number,
       state: run.state,
       trigger_source: run.trigger_source,

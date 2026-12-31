@@ -1,0 +1,15 @@
+key: off_hours_bulk_exfiltration
+version: 1
+title: Off-hours bulk exfiltration review
+trigger: alert
+steps:
+  - kind: gather
+  - kind: checklist
+    tasks:
+      - Inspect the exported datasets, bulk read targets, and any newly created external shares to determine data sensitivity.
+      - Confirm with the identity owner and team lead whether the off-hours extraction matched an approved job or incident response task.
+      - Revoke unauthorized share links, suspend compromised sessions, and preserve audit logs for scope assessment.
+  - kind: analysis
+  - kind: due
+    days: 1
+  - kind: notify

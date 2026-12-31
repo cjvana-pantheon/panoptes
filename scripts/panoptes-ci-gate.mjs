@@ -1487,6 +1487,30 @@ export async function runBudgetedLlmAudit(
       .trim()
       .toLowerCase();
     if (state === 'done' || state === 'budget_capped' || state === 'failed') {
+      // An older desk does not report the commit, so there is nothing to compare.
+      const auditedCommit =
+        typeof statusData.commit === 'string'
+          ? reconstructHexLower(statusData.commit, [40, 64])
+          : '';
+      if (safeHeadSha && auditedCommit && auditedCommit !== safeHeadSha) {
+        return normalizeAuditResponse(
+          'failed',
+          {
+            run_id: runId,
+            block_on: statusData.block_on,
+            spent_micros: statusData.spent_micros,
+            budget_micros: statusData.budget_micros,
+            monthly_spent_micros: statusData.monthly_spent_micros,
+            monthly_budget_micros: statusData.monthly_budget_micros,
+          },
+          {
+            verdict: 'advisory',
+            reason: reqData.reason ?? null,
+            matched_paths: reqData.matched_paths ?? [],
+            warning: `Deep security audit checked out ${auditedCommit.slice(0, 12)}, not the requested ${safeHeadSha.slice(0, 12)}; its verdict is set aside and deterministic gate results are preserved.`,
+          }
+        );
+      }
       return normalizeAuditResponse(state, statusData, {
         run_id: runId,
         reason: reqData.reason ?? null,
@@ -1697,6 +1721,33 @@ const UNREADABLE_SARIF_FINDING = Object.freeze({
   properties: {},
 });
 
+/** Stands in for the attack-delta and partial-engine blockers of a gate summary nobody could read. */
+const UNREADABLE_SUMMARY_FINDING = Object.freeze({
+  engine: 'panoptes',
+  ruleId: 'panoptes:summary-unreadable',
+  severity: 'critical',
+  path: 'repository',
+  startLine: 1,
+  title: 'The gate summary could not be read',
+  message:
+    'The gate summary of this run is missing, over 32 MiB or malformed, so its attack-delta and partial-engine results are not known.',
+  remediation: 'Read the job log for the step that failed, then run the gate again.',
+  properties: {},
+});
+
+/** The gate summary, or null when a named one can't be read. No name means no summary to miss. */
+function readGateSummary(summaryPath) {
+  if (!summaryPath) return {};
+  const fileRes = readBoundedRegularFile(summaryPath, MAX_LOCAL_JSON_FILE_BYTES, 'summary JSON');
+  if (!fileRes.ok) return null;
+  try {
+    const parsed = JSON.parse(fileRes.text);
+    return isObject(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 function resolveBearerToken(tokenFile, env) {
   if (tokenFile && tokenFile.trim()) {
     const absPath = resolve(tokenFile.trim());
@@ -1808,7 +1859,7 @@ export function usageText() {
     '  --branch <head>              Head branch name (required)',
     '  --base-branch <base>         Base branch name (required)',
     '  --base-sha <sha>             Optional base commit SHA',
-    '  --head-sha <sha>             Optional head commit SHA',
+    '  --head-sha <sha>             Head commit the verdict must be for (recommended)',
     '  --diff-base <git-ref>        Optional git ref to resolve changed files and canonical diff hash',
     '  --git-root <dir>             Git repository root for --diff-base (default: cwd)',
     '  --pr <number>                Optional pull request number',
@@ -2139,10 +2190,9 @@ function parseActionFinalizeArgs(argv) {
 async function runActionFinalize(opts, deps = {}) {
   const env = deps.env ?? process.env;
   const stdout = deps.stdout ?? process.stdout;
-  const summaryRead = opts.summaryJson
-    ? readBoundedRegularFile(opts.summaryJson, MAX_LOCAL_JSON_FILE_BYTES, 'summary JSON')
-    : { ok: false, text: '' };
-  const summary = summaryRead.ok ? JSON.parse(summaryRead.text) : {};
+  const readSummary = readGateSummary(opts.summaryJson);
+  const summaryGap = readSummary === null;
+  const summary = readSummary ?? {};
   const remotePolicyRead = opts.remotePolicyJson
     ? readBoundedRegularFile(opts.remotePolicyJson, MAX_LOCAL_JSON_FILE_BYTES, 'remote policy JSON')
     : { ok: false, text: '' };
@@ -2169,6 +2219,12 @@ async function runActionFinalize(opts, deps = {}) {
     now: typeof deps.now === 'function' ? deps.now() : deps.now,
   });
 
+  if (summaryGap) {
+    // Added after the policy, so no risk exception or severity threshold waives it.
+    adjusted.findings.push(UNREADABLE_SUMMARY_FINDING);
+    adjusted.totalCount += 1;
+  }
+
   let licenseGate = { ...(summaryLicenseGate ?? {}), enabled: licenseGateOn };
   if (licenseGateOn) {
     const denied = adjusted.findings.filter((item) => item.properties?.licenseAction === 'deny');
@@ -2194,7 +2250,7 @@ async function runActionFinalize(opts, deps = {}) {
   }
   const licenseGap = licenseGateOn && licenseGate.status !== 'evaluated';
 
-  // Combine adjusted severity blockers with attack-delta, partial-engine and license blockers
+  // Combine adjusted severity blockers with attack-delta, partial-engine, license and summary blockers
   const partialEngineBlocked = Boolean(summary.partialEngineBlocked);
   const partialEngineCount = nonNegInt(summary.partialEngineCount, 0);
   const attackDeltaPassed = summary.attackDelta ? summary.attackDelta.passed !== false : true;
@@ -2210,9 +2266,10 @@ async function runActionFinalize(opts, deps = {}) {
     adjusted.blockingCount +
     attackDeltaBlockingCount +
     (partialEngineBlocked ? partialEngineCount : 0) +
-    (licenseGap ? 1 : 0);
+    (licenseGap ? 1 : 0) +
+    (summaryGap ? 1 : 0);
   const deterministicPassed =
-    adjusted.passed && attackDeltaPassed && !partialEngineBlocked && !licenseGap;
+    adjusted.passed && attackDeltaPassed && !partialEngineBlocked && !licenseGap && !summaryGap;
 
   let attackDeltaMarkdown = '';
   const attackDeltaRead = opts.attackDelta
@@ -2310,8 +2367,10 @@ async function runActionFinalize(opts, deps = {}) {
     }
 
     const deterministicSummary = extractDeterministicSummary(adjusted.findings, 40);
+    // An unreadable summary already fails the gate, but it says nothing about the code, so it must not
+    // make a risk_triggered policy send the diff to a model.
     const hasRiskSignal = detectRiskSignal({
-      findings: adjusted.findings,
+      findings: adjusted.findings.filter((finding) => finding !== UNREADABLE_SUMMARY_FINDING),
       attackDelta: summary.attackDelta ?? null,
     });
 

@@ -2,6 +2,8 @@
 
 Self-hosted Panoptes installations can track signed multi-arch images published to GitHub Container Registry (`ghcr.io/eventools-io/panoptes/desk` and `ghcr.io/eventools-io/panoptes/scanner`) using `scripts/autoupdate.mjs` and the hardened systemd timer under `infra/systemd/`.
 
+The updater does not touch the optional EDR sensor. Compose builds that image from your checkout, and the Helm chart pulls the version that matches the chart.
+
 Auto-updates are opt-in and off by default. Every run is single-flight locked, verifies a pre-update backup before mutating the installation, preserves all host-local configuration overlays, and rolls back automatically if post-update healthchecks fail.
 
 ## Channels and immutable digests
@@ -43,7 +45,7 @@ When a newer immutable digest exists on GHCR, `scripts/autoupdate.mjs` executes 
 
 1. **Exclusive lock:** Acquires an atomic `O_EXCL` lockfile (`mode 0600`) recording the active PID and unique token. Concurrent runs exit `0` cleanly without colliding. Stale lockfiles left by a dead PID are reclaimed safely.
 2. **Digest comparison:** Inspects running `api`, `worker`, and (when active) `scanner` containers against the remote channel digest. Exits `0` with no restart when already current.
-3. **Pre-flight disk check, pre-pull, and optional provenance gate:** Verifies available free disk space on the backup/install volume (`--min-disk-mb`, default `1024` MiB, and `--min-disk-pct`, default `5%`) BEFORE pulling images or writing a pre-update backup. If free disk space is critically low, the updater refuses the upgrade (`status: "insufficient_disk"`, exit `1`) with zero disruption. Otherwise it pulls `<image>@sha256:...` first. If `docker pull` fails, the script aborts with zero service disruption. When `--require-attestation` (or `PANOPTES_AUTOUPDATE_REQUIRE_ATTESTATION=true`) is enabled, it verifies SLSA build provenance with `gh attestation verify` before touching the database or containers.
+3. **Pre-flight disk check, pre-pull, and optional provenance gate:** Verifies available free disk space on the backup/install volume (`--min-disk-mb`, default `1024` MiB, and `--min-disk-pct`, default `5%`) BEFORE pulling images or writing a pre-update backup. If free disk space is critically low, the updater refuses the upgrade (`status: "insufficient_disk"`, exit `1`) with zero disruption. If the Compose file selects PostgreSQL 19 while the volume still holds PostgreSQL 17 data, it stops the same way (`status: "database_upgrade_required"`) until you [move the data](operations-runbook.md#move-compose-data-to-postgresql-19). If that check cannot run, the updater stops with `status: "database_check_failed"`. It never changes the PostgreSQL version itself. Otherwise it pulls `<image>@sha256:...` first. If `docker pull` fails, the script aborts with zero service disruption. When `--require-attestation` (or `PANOPTES_AUTOUPDATE_REQUIRE_ATTESTATION=true`) is enabled, it verifies SLSA build provenance with `gh attestation verify` before touching the database or containers.
 4. **Verified pre-update backup:** Invokes [the recovery backup tool](recovery.md) (`scripts/backup.mjs`), verifies gzip integrity, `desk-data-v1` header/trailer markers, and writes a `mode 0600` `.sha256` sidecar. Records previous image digests, active services, and backup checksum in `rollback-state.json`. If backup or verification fails, the run aborts before migrations.
 5. **Forward database migrations:** Writes a managed `compose.autoupdate.override.yaml` pinning only the `image:` fields and runs `docker compose ... run --rm --no-deps migrate`. If migrations fail, the prior override is restored, running containers stay untouched, and the command exits `1`.
 6. **Clean service swap and health verification:** Runs `docker compose ... up -d --no-build --wait` for `api`, `worker`, and active `scanner`, then polls `/healthz` (`ok === true` with non-empty `migrations`) and verifies Docker container health within `--health-timeout` seconds.
@@ -140,7 +142,7 @@ For rootless Docker installations, place both unit files under `~/.config/system
 
 ## Verify image provenance and CycloneDX SBOMs
 
-Every published `ghcr.io/eventools-io/panoptes/desk` and `ghcr.io/eventools-io/panoptes/scanner` digest carries SLSA Build Provenance and CycloneDX SBOM attestations verifiable with the GitHub CLI:
+Every published `ghcr.io/eventools-io/panoptes/desk`, `ghcr.io/eventools-io/panoptes/scanner` and `ghcr.io/eventools-io/panoptes/edr-sensor` digest carries SLSA Build Provenance and CycloneDX SBOM attestations verifiable with the GitHub CLI:
 
 ```sh
 gh attestation verify oci://ghcr.io/eventools-io/panoptes/desk:latest --owner eventools-io

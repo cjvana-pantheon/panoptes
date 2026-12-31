@@ -42,6 +42,10 @@ import { advisoryRecords } from './advisories.js';
 import { exploitabilityRecords } from './exploitability.js';
 import { forensicsRecords } from './forensics.js';
 import { ticketingSyncRecords } from './ticketing-records.js';
+import { behavioralRecords } from './behavioral-patterns.js';
+import { findingMitigationRecords, remediationFollowupRecords } from './remediation-followups.js';
+import { edrRecords } from './edr.js';
+import { siemRecords } from './siem.js';
 
 export { IDENTIFIER_PATTERN } from './enums.js';
 export const COUNTRY_CODE_PATTERN = /^[A-Z]{2}$/;
@@ -97,6 +101,182 @@ function projected<
   };
   return { row, schema, fromRow, untrusted: keys } satisfies TableRecord<typeof schema>;
 }
+
+function extendProjected<
+  BaseRow extends z.ZodObject,
+  Extra extends Record<string, z.ZodType>,
+  Marked extends Record<string, typeof outside | typeof optionalOutside>,
+>(baseRow: BaseRow, extra: Extra, marked: Marked) {
+  const row = baseRow.extend(extra);
+  const schema = row.extend(marked);
+  const keys = Object.keys(marked) as (keyof z.output<typeof schema> & string)[];
+  const fromRow = (input: unknown) => {
+    const record: Record<string, unknown> = row.parse(input);
+    for (const key of keys) {
+      const value = record[key];
+      if (value !== null)
+        record[key] = typeof value === 'string' ? untrusted(value) : untrustedJson(value);
+    }
+    return schema.parse(record);
+  };
+  return { row, schema, fromRow, untrusted: keys } satisfies TableRecord<typeof schema>;
+}
+
+const BEHAVIORAL_PATTERN_CLASSES_V2 = [
+  'benign_routine',
+  'credential_stuffing_spray',
+  'impossible_travel_hijack',
+  'privilege_escalation_chain',
+  'data_exfiltration_staging',
+  'lateral_token_abuse',
+  'persistence_backdoor_install',
+  'defense_evasion_tamper',
+  'automated_scraping_beaconing',
+  'supply_chain_deploy_abuse',
+  'webhook_replay_flood',
+  'insider_slow_burn_drift',
+  'waf_evasion_origin_probe',
+  'container_runtime_escape',
+  'cloud_iam_control_plane_takeover',
+  'ai_agent_mcp_abuse',
+] as const;
+
+const WAF_PROVIDERS_V2 = [
+  'cloudflare',
+  'aws_waf',
+  'modsecurity',
+  'nginx',
+  'cloud_armor',
+  'fastly',
+  'envoy',
+  'other',
+] as const;
+
+const EDR_EVENT_KINDS_V2 = [
+  'process_exec',
+  'file_access',
+  'network_connect',
+  'ptrace',
+  'namespace_escape',
+  'mount_op',
+  'memfd_exec',
+  'kernel_module',
+  'privilege_change',
+  'container_drift',
+  'bpf_load',
+  'io_uring_setup',
+  'userfaultfd',
+] as const;
+
+const SIEM_SOURCE_TYPES_V2 = [
+  'ocsf',
+  'cef',
+  'syslog',
+  'cloud_audit',
+  'waf_http',
+  'k8s_audit',
+  'ebpf_edr',
+  'app_activity',
+  'dns_query',
+  'scm_audit',
+  'custom',
+] as const;
+
+const behavioralPatternClassV2 = z.enum(BEHAVIORAL_PATTERN_CLASSES_V2);
+
+const behavioralProfileV2Record = extendProjected(
+  behavioralRecords.behavioral_profiles.row,
+  {
+    ml_pattern_class: behavioralPatternClassV2,
+    epistemic_uncertainty: z.number().min(0).max(1),
+    mahalanobis_distance: z.number().min(0),
+    counterfactuals: array,
+  },
+  { subject_id: outside }
+);
+
+const behavioralCampaignV2Record = extendProjected(
+  behavioralRecords.behavioral_campaigns.row,
+  { pattern_class: behavioralPatternClassV2 },
+  {
+    title: outside,
+    summary: outside,
+    shared_indicators: outside,
+    actor_keys: outside,
+  }
+);
+
+const behavioralInsightV2Record = extendProjected(
+  behavioralRecords.behavioral_insights.row,
+  {
+    pattern_class: behavioralPatternClassV2,
+    epistemic_uncertainty: z.number().min(0).max(1),
+    mahalanobis_distance: z.number().min(0),
+    counterfactuals: array,
+  },
+  {
+    subject_id: outside,
+    title: outside,
+    summary: outside,
+    evidence: outside,
+    review_note: optionalOutside,
+  }
+);
+
+const findingMitigationV2Record = extendProjected(
+  findingMitigationRecords.finding_mitigations.row,
+  { provider: z.enum(WAF_PROVIDERS_V2) },
+  {
+    rule_name: outside,
+    rule_expression: outside,
+    target_scope: outside,
+    coverage_gaps: outside,
+    rollout_notes: optionalOutside,
+    deployed_reference: optionalOutside,
+    retirement_reason: optionalOutside,
+  }
+);
+
+const edrEventV2Record = extendProjected(
+  edrRecords.edr_events.row,
+  { event_kind: z.enum(EDR_EVENT_KINDS_V2) },
+  {
+    hostname: outside,
+    comm: outside,
+    exe: optionalOutside,
+    cmdline: optionalOutside,
+    cgroup_id: optionalOutside,
+    container_id: optionalOutside,
+    image_digest: optionalOutside,
+    k8s_namespace: optionalOutside,
+    k8s_pod: optionalOutside,
+    target_path: optionalOutside,
+    attrs: outside,
+  }
+);
+
+const siemEventV2Record = extendProjected(
+  siemRecords.siem_events.row,
+  { source_type: z.enum(SIEM_SOURCE_TYPES_V2) },
+  {
+    source_name: outside,
+    host: optionalOutside,
+    actor: optionalOutside,
+    target: optionalOutside,
+    http_path: optionalOutside,
+    waf_rule_id: optionalOutside,
+    user_agent: optionalOutside,
+    message: optionalOutside,
+    indicators: outside,
+    attrs: outside,
+  }
+);
+
+const siemRollupHourlyV2Record = extendProjected(
+  siemRecords.siem_rollups_hourly.row,
+  { source_type: z.enum(SIEM_SOURCE_TYPES_V2) },
+  { source_name: outside }
+);
 
 const accountRecord = direct(
   z.object({
@@ -826,6 +1006,18 @@ export const TABLE_RECORDS = {
   ...exploitabilityRecords,
   ...advisoryRecords,
   ...ticketingSyncRecords,
+  behavioral_profiles: behavioralProfileV2Record,
+  behavioral_campaigns: behavioralCampaignV2Record,
+  behavioral_insights: behavioralInsightV2Record,
+  finding_mitigations: findingMitigationV2Record,
+  ...remediationFollowupRecords,
+  edr_sensors: edrRecords.edr_sensors,
+  edr_events: edrEventV2Record,
+  edr_detections: edrRecords.edr_detections,
+  siem_events: siemEventV2Record,
+  siem_rollups_hourly: siemRollupHourlyV2Record,
+  siem_iocs: siemRecords.siem_iocs,
+  siem_correlation_rules: siemRecords.siem_correlation_rules,
   ...forensicsRecords,
 } as const;
 

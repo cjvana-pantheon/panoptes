@@ -865,7 +865,29 @@ export const findingsTriage = defineCapability({
       if (current.severity !== expected_severity)
         throw new PanoptesError('conflict', 'refresh the finding and review its severity');
     }
-    await setStatus(db, [id], status, reason.trim(), actor, now());
+    const at = now();
+    await setStatus(db, [id], status, reason.trim(), actor, at);
+    // Only sync remediation_followups here (never inside setStatus) because panoptes_scanner
+    // invokes setStatus and intentionally has zero DB privileges on mitigation/follow-up tables.
+    if (status === 'fixed') {
+      const [active] = await db<{ has_active: boolean }[]>`
+        select exists (
+          select 1
+          from finding_mitigations
+          where finding_id = ${id}::uuid
+            and rule_mode in ('audit_only', 'enforcing')
+        ) as has_active`;
+      if (active?.has_active === true) {
+        await db`
+          update remediation_followups
+          set waf_cleanup_required = true,
+              waf_retired_at = null,
+              updated_at = ${at}::timestamptz
+          where finding_id = ${id}::uuid
+            and status <> 'cancelled'
+            and (waf_cleanup_required = false or waf_retired_at is not null)`;
+      }
+    }
     return { id, status };
   },
 });
