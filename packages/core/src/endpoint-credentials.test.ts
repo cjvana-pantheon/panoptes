@@ -3,6 +3,7 @@ import {
   classifyEndpointCredentialPath,
   hashNormalizedEndpointPath,
   normalizeEndpointPath,
+  resolveEndpointPath,
 } from './endpoint-credentials.js';
 
 describe('endpoint credential path normalization and classifier', () => {
@@ -53,5 +54,15 @@ describe('endpoint credential path normalization and classifier', () => {
     const longEmojiPath = '/' + 'a'.repeat(498) + '\u{1f511}';
     expect(normalizeEndpointPath(longEmojiPath).isWellFormed()).toBe(true);
     expect(normalizeEndpointPath(longEmojiPath).length).toBeLessThanOrEqual(500);
+  });
+
+  it('classifies and tells apart paths that only differ past the stored length', () => {
+    const deep = `/home/dev/${'nested/'.repeat(150)}`;
+    const [one, two] = [`${deep}one/.ssh/id_rsa`, `${deep}two/.ssh/id_rsa`];
+    expect(classifyEndpointCredentialPath(one)).toBe('ssh_private_key');
+    expect(normalizeEndpointPath(one)).toBe(normalizeEndpointPath(two));
+    expect(hashNormalizedEndpointPath(resolveEndpointPath(one), 'linux')).not.toBe(
+      hashNormalizedEndpointPath(resolveEndpointPath(two), 'linux')
+    );
   });
 });

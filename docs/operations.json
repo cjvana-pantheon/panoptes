@@ -18210,7 +18210,7 @@
     {
       "name": "endpointcreds.cases_list",
       "title": "List endpoint plaintext credential-file cases",
-      "description": "Lists endpoint credential-file remediation cases filtered by status, credential class, owner handle, machine key, or overdue state.",
+      "description": "Lists endpoint credential-file remediation cases filtered by status, credential class, owner handle, machine key, or overdue state, open cases first and then by earliest due date. overdue_count covers every case the filters match, not only the returned page.",
       "scope": "read",
       "write": false,
       "account_only": false,
@@ -18407,7 +18407,7 @@
     {
       "name": "endpointcreds.events_ingest",
       "title": "Ingest endpoint plaintext credential-file events",
-      "description": "Idempotently ingests metadata-only endpoint file creation, modification, and deletion events (from EDR, MDM, or osquery collectors). Opens or refreshes per-host remediation cases on writes and automatically closes open cases when a matching deletion arrives. Never accepts file contents or raw secrets; never exposed over MCP.",
+      "description": "Idempotently ingests metadata-only endpoint file creation, modification, and deletion events (from EDR, MDM, or osquery collectors). Opens or refreshes per-host remediation cases on writes and automatically closes open cases when a matching deletion arrives. A disabled class skips writes only, so a deletion still closes its open case. Never accepts file contents or raw secrets; never exposed over MCP.",
       "scope": "run",
       "write": true,
       "account_only": false,
@@ -18457,7 +18457,7 @@
                     "cli_token"
                   ]
                 },
-                "path": { "type": "string", "minLength": 1, "maxLength": 500 },
+                "path": { "type": "string", "minLength": 1, "maxLength": 4096 },
                 "process_name": {
                   "anyOf": [
                     { "type": "string", "minLength": 1, "maxLength": 160 },
@@ -18599,7 +18599,7 @@
     {
       "name": "endpointcreds.policy_upsert",
       "title": "Configure an endpoint credential-file hygiene policy",
-      "description": "Sets report_only, enforce_notify, or disabled mode, due-date days, reminder lead days, remediation summary, and optional HTTPS guide URL for one endpoint credential class. Omitted optional fields inherit the saved override or built-in class default; pass guide_url: null to clear a saved link. Signed-in administrators only; never exposed over MCP.",
+      "description": "Sets report_only, enforce_notify, or disabled mode, due-date days, reminder lead days, remediation summary, and optional HTTPS guide URL for one endpoint credential class. enforce_notify only sets due dates: no notification is sent and reminder_days is stored but not acted on. An open case takes a changed mode at its next created or modified event. Omitted optional fields inherit the saved override or built-in class default; pass guide_url: null to clear a saved link. Signed-in administrators only; never exposed over MCP.",
       "scope": "admin",
       "write": true,
       "account_only": true,

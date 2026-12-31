@@ -4950,6 +4950,22 @@ describe('database contract', () => {
         });
     }));
 
+  it('keeps an account that a manually closed endpoint credential case names', () =>
+    withTestDb(async (owner) => {
+      const [closer] = await owner<{ id: string }[]>`
+        insert into accounts (email, display_name, role)
+        values ('closer@example.test', 'Closer', 'admin') returning id`;
+      await owner`
+        insert into endpoint_credential_cases
+          (machine_key, credential_class, normalized_path, path_hash, status, policy_mode,
+           first_seen_at, last_write_at, last_event_at, closed_at, closed_by, close_reason)
+        values ('laptop-01', 'netrc', '~/.netrc', ${'a'.repeat(64)}, 'closed_manual',
+                'report_only', now(), now(), now(), now(), ${closer!.id}, 'Laptop wiped')`;
+      await expect(owner`delete from accounts where id = ${closer!.id}`).rejects.toMatchObject({
+        code: '23503',
+      });
+    }));
+
   it('removes a failed isolated database and preserves the original callback error', async () => {
     let name = '';
     await expect(

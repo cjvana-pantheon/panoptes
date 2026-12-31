@@ -172,8 +172,8 @@ function stripControlChars(raw: string): string {
   return out;
 }
 
-/** Normalizes an endpoint filesystem path for deterministic deduplication and hashing. */
-export function normalizeEndpointPath(raw: string): string {
+/** Resolves an endpoint filesystem path in full, for classification and hashing. */
+export function resolveEndpointPath(raw: string): string {
   const clean = stripControlChars(raw)
     .toWellFormed()
     .trim()
@@ -200,8 +200,13 @@ export function normalizeEndpointPath(raw: string): string {
     }
   }
 
-  let normalized = `${drivePrefix}${isAbsolute ? '/' : ''}${stack.join('/')}`;
-  if (normalized === '' && isAbsolute) normalized = `${drivePrefix}/`;
+  const resolved = `${drivePrefix}${isAbsolute ? '/' : ''}${stack.join('/')}`;
+  return resolved === '' && isAbsolute ? `${drivePrefix}/` : resolved;
+}
+
+/** The path as stored and shown: resolved, then cut to 500. Different long paths can share it. */
+export function normalizeEndpointPath(raw: string): string {
+  let normalized = resolveEndpointPath(raw);
   if (normalized.length > 500) {
     normalized = normalized.slice(0, 500);
     const last = normalized.charCodeAt(normalized.length - 1);
@@ -210,18 +215,19 @@ export function normalizeEndpointPath(raw: string): string {
   return normalized;
 }
 
+/** Hashes a path from `resolveEndpointPath`, never the stored cut, which long paths can share. */
 export function hashNormalizedEndpointPath(
-  normalizedPath: string,
+  resolvedPath: string,
   osFamily: EndpointOsFamily = 'unknown'
 ): string {
   // Linux filesystems are case-sensitive; macOS/Windows default to case-insensitive matching.
-  const key = osFamily === 'linux' ? normalizedPath : normalizedPath.toLowerCase();
+  const key = osFamily === 'linux' ? resolvedPath : resolvedPath.toLowerCase();
   return createHash('sha256').update(key, 'utf8').digest('hex');
 }
 
 /** Deterministic path-based classifier when an endpoint collector omits an explicit class. */
 export function classifyEndpointCredentialPath(rawPath: string): EndpointCredentialClass | null {
-  const p = normalizeEndpointPath(rawPath).toLowerCase();
+  const p = resolveEndpointPath(rawPath).toLowerCase();
   if (p === '') return null;
   if (
     /(?:^|\/)\.ssh\/(?:id_(?:rsa|dsa|ecdsa|ed25519)|[^/]+\.(?:pem|key))$/.test(p) &&

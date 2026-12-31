@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { withRuntimeTestDb } from '@panoptes/db';
+import { type Sql, withRuntimeTestDb } from '@panoptes/db';
 import { describe, expect, it } from 'vitest';
 import { type Actor, exposedOverMcp } from './define.js';
 import {
@@ -15,6 +15,49 @@ import { invokeWith } from './invoke.js';
 import { ctxFor, expectCode, insertAccount, tokenActor } from './test-support.js';
 
 const NOW = new Date('2026-12-28T12:00:00.000Z');
+const DAY = 24 * 60 * 60 * 1000;
+/** A time `days` before NOW. */
+const ago = (days: number) => new Date(NOW.getTime() - days * DAY);
+
+interface Ingested {
+  inserted: number;
+  disabled_skipped: number;
+  unclassified_skipped: number;
+  cases_opened: number;
+  cases_closed_deleted: number;
+}
+interface Case {
+  credential_class: string;
+  status: string;
+  policy_mode: string;
+  due_at: Date | null;
+  normalized_path: { text: string };
+}
+
+/** The capabilities these tests drive, each as an actor that may call it. */
+async function desk(db: Sql) {
+  const adminId = await insertAccount(db, { role: 'admin', email: 'desk-admin@example.test' });
+  const admin: Actor = { kind: 'account', id: adminId, scopes: ['admin', 'run', 'read'] };
+  const runner = tokenActor(randomUUID(), ['run', 'read']);
+  const call = <T>(actor: Actor, name: string, input: unknown) =>
+    invokeWith(endpointCredentialCapabilities, ctxFor(db, actor, NOW), name, input) as Promise<T>;
+  return {
+    policy: (credential_class: string, mode: string, due_days?: number) =>
+      call(admin, 'endpointcreds.policy_upsert', { credential_class, mode, due_days }),
+    ingest: (...events: { event_kind: string; path: string; at: Date; [key: string]: unknown }[]) =>
+      call<Ingested>(runner, 'endpointcreds.events_ingest', {
+        source: 'edr:northwind',
+        events: events.map(({ at, ...event }) => ({
+          event_id: randomUUID(),
+          machine_key: 'laptop-01',
+          observed_at: at.toISOString(),
+          ...event,
+        })),
+      }),
+    cases: (input: object = {}) =>
+      call<{ overdue_count: number; items: Case[] }>(runner, 'endpointcreds.cases_list', input),
+  };
+}
 
 describe('endpoint plaintext credential-file hygiene capabilities', () => {
   it('enforces MCP/admin boundaries, idempotent ingest, out-of-order delete safety, manual close, and weekly deltas', () =>
@@ -442,5 +485,149 @@ describe('endpoint plaintext credential-file hygiene capabilities', () => {
         expect(skewFinal!.closed_by).toBe(adminId);
         expect(raceClose.status).toBe('fulfilled');
       }
+    }));
+
+  it('closes an open case on deletion after its class is disabled', () =>
+    withRuntimeTestDb(async (db) => {
+      const { policy, ingest, cases } = await desk(db);
+      const path = '/Users/dev/.npmrc';
+      await ingest({ event_kind: 'created', path, at: ago(5) });
+      await policy('npmrc', 'disabled');
+      expect(await ingest({ event_kind: 'modified', path, at: ago(4) })).toMatchObject({
+        inserted: 0,
+        disabled_skipped: 1,
+      });
+      expect(await ingest({ event_kind: 'deleted', path, at: ago(3) })).toMatchObject({
+        inserted: 1,
+        disabled_skipped: 0,
+        cases_closed_deleted: 1,
+      });
+      expect((await cases()).items.map((item) => item.status)).toEqual(['closed_deleted']);
+    }));
+
+  it('applies a changed class mode to an open case on its next write and leaves the rest alone', () =>
+    withRuntimeTestDb(async (db) => {
+      const { policy, ingest, cases } = await desk(db);
+      const write = { event_kind: 'modified', path: '/Users/dev/.kube/config' };
+      const current = async () => {
+        const [item] = (await cases()).items;
+        return [item?.policy_mode, item?.due_at];
+      };
+      const dueFrom = (from: Date, days: number) => new Date(from.getTime() + days * DAY);
+      await ingest({ ...write, at: ago(9) });
+      expect(await current()).toEqual(['report_only', null]);
+
+      // The policy change alone does nothing. The next write picks up the mode and a due date.
+      await policy('kubeconfig', 'enforce_notify', 10);
+      expect(await current()).toEqual(['report_only', null]);
+      await ingest({ ...write, at: ago(6) });
+      expect(await current()).toEqual(['enforce_notify', dueFrom(ago(6), 10)]);
+
+      // The same mode with another due_days does not move the date of an open case.
+      await policy('kubeconfig', 'enforce_notify', 20);
+      await ingest({ ...write, at: ago(5) });
+      expect(await current()).toEqual(['enforce_notify', dueFrom(ago(6), 10)]);
+
+      // The mode comes from the class of the case, not from a class the later event claims.
+      await ingest({ ...write, at: ago(4), credential_class: 'dotenv' });
+      expect(await current()).toEqual(['enforce_notify', dueFrom(ago(6), 10)]);
+
+      await policy('kubeconfig', 'report_only');
+      await ingest({ ...write, at: ago(3) });
+      expect(await current()).toEqual(['report_only', null]);
+
+      // A delayed write does not make the case overdue by its own old date.
+      await policy('kubeconfig', 'enforce_notify', 8);
+      await ingest({ ...write, at: ago(8) });
+      expect(await current()).toEqual(['enforce_notify', dueFrom(ago(3), 8)]);
+    }));
+
+  it('counts every overdue case beyond the page and lists open cases before closed ones', () =>
+    withRuntimeTestDb(async (db) => {
+      const { ingest, cases } = await desk(db);
+      const path = '/home/dev/.aws/credentials';
+      const write = { event_kind: 'created', path };
+      await ingest(
+        { ...write, machine_key: 'closed-old', at: ago(60) },
+        { ...write, machine_key: 'closed-old', event_kind: 'deleted', at: ago(50) },
+        { ...write, machine_key: 'late-01', at: ago(40) },
+        { ...write, machine_key: 'late-02', at: ago(30) },
+        { ...write, machine_key: 'on-time', at: ago(1) }
+      );
+      const page = await cases({ limit: 1 });
+      expect([page.overdue_count, page.items.map((item) => item.status)]).toEqual([2, ['open']]);
+      const all = await cases();
+      expect(all.items.map((item) => item.status)).toEqual([
+        'open',
+        'open',
+        'open',
+        'closed_deleted',
+      ]);
+      expect(all.overdue_count).toBe(2);
+      expect((await cases({ machine_key: 'late-01' })).overdue_count).toBe(1);
+      expect((await cases({ status: 'closed_deleted' })).overdue_count).toBe(0);
+    }));
+
+  it('matches a deletion without an OS family to the open case on that machine', () =>
+    withRuntimeTestDb(async (db) => {
+      const { ingest, cases } = await desk(db);
+      const linux = { os_family: 'linux', at: ago(5) };
+      await ingest({ ...linux, event_kind: 'created', path: '/home/Dev/.aws/credentials' });
+      expect(
+        await ingest({ event_kind: 'deleted', path: '/home/Dev/.aws/credentials', at: ago(4) })
+      ).toMatchObject({ cases_closed_deleted: 1 });
+
+      // In one batch, each deletion still follows the write it belongs to, whatever the hashes are.
+      const paths = Array.from({ length: 8 }, (_, i) => `/home/Dev/App-${i}/.env`);
+      expect(
+        await ingest(
+          ...paths.map((path) => ({ event_kind: 'deleted', path, at: ago(2) })),
+          ...paths.map((path) => ({ ...linux, event_kind: 'created', path, at: ago(3) }))
+        )
+      ).toMatchObject({ cases_opened: 8, cases_closed_deleted: 8 });
+
+      // Linux paths stay case sensitive, and a case stored under another family still matches.
+      await ingest(
+        { ...linux, event_kind: 'created', path: '/srv/App/.env' },
+        { event_kind: 'created', path: '/srv/Other/.env', at: ago(5) }
+      );
+      expect(
+        await ingest(
+          { event_kind: 'deleted', path: '/srv/app/.env', at: ago(1) },
+          { event_kind: 'deleted', path: '/srv/Other/.env', at: ago(1) }
+        )
+      ).toMatchObject({ cases_closed_deleted: 1 });
+      expect(
+        (await cases({ status: 'open' })).items.map((item) => item.normalized_path.text)
+      ).toEqual(['/srv/App/.env']);
+    }));
+
+  it('accepts a long path in a batch and keeps two long paths in separate cases', () =>
+    withRuntimeTestDb(async (db) => {
+      const { ingest, cases } = await desk(db);
+      const deep = `/home/dev/${'nested/'.repeat(150)}`;
+      const paths = [`${deep}one/.ssh/id_ed25519`, `${deep}two/.ssh/id_ed25519`];
+      // The 500 character cut would fall between the two halves of this character.
+      const split = `/${'a'.repeat(498)}\u{1f511}/.netrc`;
+      const write = { event_kind: 'created', os_family: 'linux', at: ago(2) };
+      expect(
+        await ingest(...[...paths, split, '/home/dev/.npmrc'].map((path) => ({ ...write, path })))
+      ).toMatchObject({ inserted: 4, unclassified_skipped: 0, cases_opened: 4 });
+      const stored = (await cases()).items;
+      expect(stored.map((item) => item.credential_class).sort()).toEqual([
+        'netrc',
+        'npmrc',
+        'ssh_private_key',
+        'ssh_private_key',
+      ]);
+      for (const { normalized_path } of stored) {
+        expect(normalized_path.text.length).toBeLessThanOrEqual(500);
+        expect(normalized_path.text.isWellFormed()).toBe(true);
+      }
+      expect(await ingest({ event_kind: 'deleted', path: paths[0]!, at: ago(1) })).toMatchObject({
+        cases_closed_deleted: 1,
+      });
+      expect((await cases({ status: 'open' })).items).toHaveLength(3);
+      await expectCode(ingest({ ...write, path: `/${'a'.repeat(4096)}` }), 'invalid_input');
     }));
 });

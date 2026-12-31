@@ -73,7 +73,8 @@ create table endpoint_credential_cases (
   last_event_at timestamptz not null,
   due_at timestamptz,
   closed_at timestamptz,
-  closed_by uuid references accounts (id) on delete set null,
+  -- A CHECK below needs this account on a manual close, so deleting it is refused.
+  closed_by uuid references accounts (id),
   close_reason text check (
     close_reason is null or (length(btrim(close_reason)) between 3 and 1000 and length(close_reason) <= 1000)
   ),
