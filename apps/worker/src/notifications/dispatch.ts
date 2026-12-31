@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import {
   type AlertSinkSubjectKind,
   type InboxNotice,
-  type Severity,
+  SEVERITIES,
   alertSinkRow,
   alertSinkSecretRow,
   inboxNoticeSchema,
@@ -17,6 +17,7 @@ import { alertSinkSecretAad, openOpaqueSecret, readModelKeyEncryptionKey } from 
 import { discordPayload } from '../inbox-discord.js';
 import { sendJiraNotification } from './jira.js';
 import { sendLinearNotification } from './linear.js';
+import { noticeRank, noticeSeverity, noticeStillOpen } from './notices.js';
 import { sendOpsgenieNotification } from './opsgenie.js';
 import { sendPagerDutyNotification } from './pagerduty.js';
 import { sendSiemNotification } from './siem.js';
@@ -35,11 +36,13 @@ import {
   type SinkSendResult,
   type SinkTransportOptions,
   buildSafeDeepLink,
-  severityMeetsMinimum,
 } from './types.js';
 import { sendGenericWebhookNotification } from './webhook.js';
 
 const DEFAULT_HOURLY_CAP = 60;
+const MAX_WORK_PER_CYCLE = 25;
+// Wait after the first, second, ... cycle that failed to deliver a notice.
+const RETRY_AFTER = ['2 minutes', '10 minutes', '1 hour', '4 hours', '12 hours'];
 const MAX_ATTEMPTS = 3;
 const BASE_RETRY_BACKOFF_MS = 500;
 const MAX_RETRY_BACKOFF_MS = 5_000;
@@ -87,7 +90,7 @@ interface FlapEntry {
 
 /**
  * Deterministic in-memory flapping and duplicate alert suppressor keyed by
- * `(sinkId, action, dedupKey)` with configurable cooldown and bounded memory.
+ * `(sinkId, action, key)` with configurable cooldown and bounded memory.
  *
  * Distinguishes `trigger` from `resolve` actions so incident resolution events
  * are never blocked by a recent trigger cooldown while repeated triggers or
@@ -614,6 +617,14 @@ async function sendOnce(
 }
 
 /**
+ * Identifies one event in the delivery ledger. `dedupKey` can't: it stays the same for later
+ * events of one kind on a record, so PagerDuty and Opsgenie update the incident they have.
+ */
+function ledgerKey(message: SinkMessage): string {
+  return message.noticeId === null ? message.dedupKey : `panoptes:notice:${message.noticeId}`;
+}
+
+/**
  * Dispatches one message to one sink with optional flapping/duplicate suppression,
  * per-sink circuit breaking, and bounded exponential backoff retries on transient
  * 429 / 5xx / network errors.
@@ -629,7 +640,7 @@ export async function deliverToSink(
   const action = message.action ?? 'trigger';
 
   if (options.flapSuppressor && message.subjectKind !== 'test') {
-    const flap = options.flapSuppressor.check(sink.id, message.dedupKey, nowMs, action);
+    const flap = options.flapSuppressor.check(sink.id, ledgerKey(message), nowMs, action);
     if (flap.suppressed) {
       return {
         status: 'skipped',
@@ -707,7 +718,7 @@ export async function deliverToSink(
       options.circuitBreaker?.recordSuccess(sink.id, nowMs);
       circuitSettled = true;
       if (message.subjectKind !== 'test') {
-        options.flapSuppressor?.recordSent(sink.id, message.dedupKey, nowMs, action);
+        options.flapSuppressor?.recordSent(sink.id, ledgerKey(message), nowMs, action);
       }
     } else if (attempts > 0) {
       options.circuitBreaker?.recordFailure(sink.id, nowMs, {
@@ -730,18 +741,6 @@ function noticeSubjectKind(notice: InboxNotice): AlertSinkSubjectKind {
   if (notice.subject === 'alert') return 'alert';
   if (notice.subject === 'case') return 'case';
   return 'notice';
-}
-
-function noticeSeverity(notice: InboxNotice): Severity {
-  if (notice.severity) return notice.severity;
-  if (
-    notice.kind === 'overdue' ||
-    notice.kind === 'provider_stale' ||
-    notice.kind === 'job_failed'
-  ) {
-    return 'medium';
-  }
-  return 'info';
 }
 
 /** Converts an InboxNotice into a closed-vocabulary SinkMessage safe for external delivery. */
@@ -782,11 +781,69 @@ interface PendingDeliveryWork {
 }
 
 /**
+ * Loads what each sink still has to send, most severe first. A notice stays pending until it is
+ * sent, its record no longer needs anyone, its retries run out, or it is a day old.
+ */
+async function pendingMessages(
+  db: Sql,
+  sinkIds: readonly string[],
+  now: Date,
+  publicUrl: string | undefined
+): Promise<Map<string, SinkMessage[]>> {
+  const pending = new Map<string, SinkMessage[]>();
+  if (sinkIds.length === 0) return pending;
+  const rows = await db`
+    select s.id as sink_id, p.*
+    from alert_sinks s
+    left join alert_sink_secrets secret on secret.sink_id = s.id
+    cross join lateral (
+      select n.*, ${noticeRank(db)} as rank
+      from inbox_notices n
+      cross join lateral (
+        -- A new credential deserves a fresh start, so earlier failures don't count.
+        select count(*)::int as failures, max(d.delivered_at) as last_at
+        from alert_sink_deliveries d
+        where d.sink_id = s.id and d.notice_id = n.id
+          and d.status in ('failed', 'rate_limited')
+          and d.error_class is distinct from 'hourly_cap_exceeded'
+          and d.delivered_at >= coalesce(secret.updated_at, '-infinity')
+      ) tried
+      where n.created_at >= greatest(${now}::timestamptz - interval '24 hours', s.created_at)
+        and n.kind <> 'test'
+        and n.kind = any(s.topics)
+        and ${noticeRank(db)} >= array_position(${[...SEVERITIES]}::text[], s.min_severity)
+        and (tried.failures = 0
+          or tried.last_at + (${RETRY_AFTER}::interval[])[tried.failures] <= ${now})
+        and not exists (
+          select 1 from alert_sink_deliveries d
+          where d.sink_id = s.id and d.notice_id = n.id
+            and (d.status = 'sent'
+              -- The ticket may exist, and these two would open a second one.
+              or (s.kind in ('jira', 'linear') and d.error_class in ('unreachable', 'malformed')))
+        )
+        and ${noticeStillOpen(db, now)}
+      order by rank desc, n.created_at, n.id
+      limit ${MAX_WORK_PER_CYCLE}
+    ) p
+    where s.id = any(${[...sinkIds]}::uuid[])
+    order by p.rank desc, p.created_at, p.id`;
+  for (const row of rows) {
+    const sinkId = String(row.sink_id);
+    const message = noticeToSinkMessage(inboxNoticeSchema.parse(row), publicUrl);
+    const queue = pending.get(sinkId);
+    if (queue) queue.push(message);
+    else pending.set(sinkId, [message]);
+  }
+  return pending;
+}
+
+/**
  * Runs one pass of the multi-channel alert sink dispatcher:
  * 1. Acquires a session-level PostgreSQL advisory lock so concurrent worker replicas never
  *    double-dispatch the same notice or queued test.
  * 2. Processes queued `sinks.test` rows for enabled or test-requested sinks.
- * 3. Fans out eligible recent inbox notices to all enabled `alert_sinks` matching topic & severity.
+ * 3. Sends pending inbox notices to the enabled `alert_sinks` that match on topic & severity, taking
+ *    turns between sinks. Notices over the hourly cap wait without a ledger row.
  * Keeps DB transactions short and never holds an open transaction across outbound HTTP calls.
  */
 export async function runAlertSinksCycle(
@@ -815,6 +872,16 @@ export async function runAlertSinksCycle(
     }
     lockConn.release();
   }
+}
+
+/** Marks sinks that hold notices for the hourly cap. A real delivery error stays visible. */
+async function showCappedSinks(db: Sql, sinkIds: readonly string[]): Promise<void> {
+  await db`
+    update alert_sinks
+    set last_error = case when id = any(${[...sinkIds]}::uuid[]) then 'hourly_cap_exceeded' end
+    where case when id = any(${[...sinkIds]}::uuid[])
+      then last_error is null
+      else last_error = 'hourly_cap_exceeded' end`;
 }
 
 async function runAlertSinksCycleLocked(
@@ -864,50 +931,6 @@ async function runAlertSinksCycleLocked(
     order by d.delivered_at asc, d.id asc
     limit 10`;
 
-  const enabledSinks = sinks.filter((s) => s.enabled);
-  if (enabledSinks.length === 0 && queuedTests.length === 0) return 0;
-
-  // Load recent notices eligible for enabled sinks (within 24h, excluding test notices handled per-sink).
-  const recentNotices =
-    enabledSinks.length === 0
-      ? []
-      : (
-          await db`
-            select * from inbox_notices
-            where created_at >= ${now}::timestamptz - interval '24 hours'
-              and kind <> 'test'
-            order by created_at asc, id asc
-            limit 50`
-        ).map((row) => inboxNoticeSchema.parse(row));
-
-  const hourlyCap = options.hourlyCap ?? Number(env.PANOPTES_SINK_HOURLY_CAP || DEFAULT_HOURLY_CAP);
-  const effectiveCap =
-    Number.isFinite(hourlyCap) && hourlyCap > 0 ? Math.floor(hourlyCap) : DEFAULT_HOURLY_CAP;
-
-  const hourCounts = await db<{ sink_id: string; used: number }[]>`
-    select sink_id, count(*)::int as used
-    from alert_sink_deliveries
-    where sink_id = any(${sinkIds}::uuid[])
-      and status in ('sent', 'failed')
-      and delivered_at >= ${now}::timestamptz - interval '1 hour'
-    group by sink_id`;
-  const usedBySink = new Map(hourCounts.map((row) => [row.sink_id, row.used] as const));
-
-  const noticeMessages = recentNotices.map((notice) =>
-    noticeToSinkMessage(notice, env.PANOPTES_PUBLIC_URL)
-  );
-  const candidateDedupKeys = [...new Set(noticeMessages.map((msg) => msg.dedupKey))];
-  const existingDeliveries =
-    candidateDedupKeys.length === 0
-      ? []
-      : await db<{ sink_id: string; dedup_key: string }[]>`
-          select sink_id, dedup_key
-          from alert_sink_deliveries
-          where sink_id = any(${sinkIds}::uuid[])
-            and dedup_key = any(${candidateDedupKeys}::text[])
-            and status <> 'queued'`;
-  const sentSet = new Set(existingDeliveries.map((r) => `${r.sink_id}:${r.dedup_key}`));
-
   const secretRows = await db`
     select * from alert_sink_secrets where sink_id = any(${sinkIds}::uuid[])`;
   const secretsBySink = new Map(
@@ -917,8 +940,47 @@ async function runAlertSinksCycleLocked(
     })
   );
 
+  const flapSuppressor = options.flapSuppressor ?? defaultAlertFlapSuppressor;
+  const circuitBreaker = options.circuitBreaker ?? defaultSinkCircuitBreaker;
+  for (const [sinkId, secret] of secretsBySink) {
+    const { lastFailureAtMs } = circuitBreaker.getState(sinkId);
+    if (lastFailureAtMs !== null && secret.updated_at.getTime() > lastFailureAtMs) {
+      circuitBreaker.reset(sinkId);
+    }
+  }
+  const readySinks = sinks.filter(
+    (s) => s.enabled && circuitBreaker.getState(s.id, now.getTime()).state !== 'open'
+  );
+  const pending = await pendingMessages(
+    db,
+    readySinks.map((s) => s.id),
+    now,
+    env.PANOPTES_PUBLIC_URL
+  );
+  if (pending.size === 0 && queuedTests.length === 0) {
+    await showCappedSinks(db, []);
+    return 0;
+  }
+
+  const hourlyCap = options.hourlyCap ?? Number(env.PANOPTES_SINK_HOURLY_CAP || DEFAULT_HOURLY_CAP);
+  const effectiveCap =
+    Number.isFinite(hourlyCap) && hourlyCap > 0 ? Math.floor(hourlyCap) : DEFAULT_HOURLY_CAP;
+  // Routine notices can't use up the last quarter, so a critical one doesn't wait for the hour.
+  const routineCap = effectiveCap - Math.floor(effectiveCap / 4);
+
+  const hourCounts = await db<{ sink_id: string; used: number }[]>`
+    select sink_id, count(*)::int as used
+    from alert_sink_deliveries
+    where sink_id = any(${sinkIds}::uuid[])
+      and status in ('sent', 'failed', 'rate_limited')
+      and error_class is distinct from 'hourly_cap_exceeded'
+      and delivered_at >= ${now}::timestamptz - interval '1 hour'
+    group by sink_id`;
+  const usedBySink = new Map(hourCounts.map((row) => [row.sink_id, row.used] as const));
+
   const masterKey = await readModelKeyEncryptionKey(env);
   const work: PendingDeliveryWork[] = [];
+  const cappedSinks = new Set<string>();
   const sinkById = new Map(sinks.map((s) => [s.id, s] as const));
 
   function decryptFor(sink: SinkDeliveryRecord): { secret: string | null; error: string | null } {
@@ -970,34 +1032,35 @@ async function runAlertSinksCycleLocked(
       usedBySink.set(sink.id, used + 1);
     }
 
-    // 2. Eligible notices for enabled sinks
-    for (const sink of enabledSinks) {
-      for (const msg of noticeMessages) {
-        if (!sink.topics.includes(msg.topic)) continue;
-        if (!severityMeetsMinimum(msg.severity, sink.minSeverity)) continue;
-        const key = `${sink.id}:${msg.dedupKey}`;
-        if (sentSet.has(key)) continue;
-        sentSet.add(key);
-
+    // 2. Pending notices, one per sink in turn so a long backlog can't crowd out another sink
+    const queues = readySinks.flatMap((sink) => {
+      const messages = pending.get(sink.id);
+      return messages ? [{ sink, messages, credential: decryptFor(sink) }] : [];
+    });
+    // The first turn always completes, so every sink gets at least its most severe notice.
+    const workLimit = work.length + Math.max(MAX_WORK_PER_CYCLE, queues.length);
+    for (let turn = 0; turn < MAX_WORK_PER_CYCLE; turn += 1) {
+      for (const { sink, messages, credential } of queues) {
+        const message = messages[turn];
+        if (!message || work.length >= workLimit) continue;
         const used = usedBySink.get(sink.id) ?? 0;
-        const decrypted = decryptFor(sink);
+        if (used >= (message.severity === 'critical' ? effectiveCap : routineCap)) {
+          cappedSinks.add(sink.id);
+          continue;
+        }
         work.push({
           sink,
-          secret: decrypted.secret,
-          secretError: decrypted.error,
-          rateLimited: used >= effectiveCap,
-          message: msg,
+          secret: credential.secret,
+          secretError: credential.error,
+          rateLimited: false,
+          message,
         });
         usedBySink.set(sink.id, used + 1);
-        if (work.length >= 25) break;
       }
-      if (work.length >= 25) break;
     }
   } finally {
     masterKey?.fill(0);
   }
-
-  if (work.length === 0) return 0;
 
   let webhookAllowedHosts = options.webhookAllowedHosts;
   let webhookAllowlistInvalid = false;
@@ -1009,9 +1072,6 @@ async function runAlertSinksCycleLocked(
       webhookAllowlistInvalid = true;
     }
   }
-
-  const flapSuppressor = options.flapSuppressor ?? defaultAlertFlapSuppressor;
-  const circuitBreaker = options.circuitBreaker ?? defaultSinkCircuitBreaker;
 
   let processed = 0;
   for (const item of work) {
@@ -1058,6 +1118,8 @@ async function runAlertSinksCycleLocked(
         circuitBreaker,
         ...(webhookAllowedHosts ? { webhookAllowedHosts } : {}),
       });
+      // Nothing was sent, so the notice is still pending. A test is not: it gets one answer.
+      if (item.message.subjectKind !== 'test' && delivered.status === 'skipped') continue;
       outcome = {
         status: delivered.status,
         httpStatus: delivered.httpStatus,
@@ -1076,7 +1138,7 @@ async function runAlertSinksCycleLocked(
                  http_status, external_ref, attempts, error_class, delivered_at)
               values
                 (${item.sink.id}, ${item.message.noticeId}, ${item.message.subjectKind},
-                 ${item.message.subjectId}, ${item.message.dedupKey}, ${outcome.status},
+                 ${item.message.subjectId}, ${ledgerKey(item.message)}, ${outcome.status},
                  ${outcome.httpStatus}, ${outcome.externalRef}, ${outcome.attempts},
                  ${outcome.errorClass}, ${now})
               on conflict (sink_id, dedup_key) where status = 'sent' do nothing
@@ -1087,7 +1149,7 @@ async function runAlertSinksCycleLocked(
                  http_status, external_ref, attempts, error_class, delivered_at)
               values
                 (${item.sink.id}, ${item.message.noticeId}, ${item.message.subjectKind},
-                 ${item.message.subjectId}, ${item.message.dedupKey}, ${outcome.status},
+                 ${item.message.subjectId}, ${ledgerKey(item.message)}, ${outcome.status},
                  ${outcome.httpStatus}, ${outcome.externalRef}, ${outcome.attempts},
                  ${outcome.errorClass}, ${now})
               returning id`;
@@ -1096,11 +1158,7 @@ async function runAlertSinksCycleLocked(
         update alert_sinks
         set last_delivery_at = ${outcome.status === 'sent' ? now : tx`last_delivery_at`},
             last_error = ${
-              outcome.status === 'sent'
-                ? null
-                : outcome.errorClass === 'flap_suppressed'
-                  ? tx`last_error`
-                  : (outcome.errorClass ?? 'delivery_failed')
+              outcome.status === 'sent' ? null : (outcome.errorClass ?? 'delivery_failed')
             },
             updated_at = ${now}
         where id = ${item.sink.id}`;
@@ -1108,7 +1166,7 @@ async function runAlertSinksCycleLocked(
         insert into audit_log (at, actor_kind, capability, target_kind, target_id, outcome, args)
         values (
           ${now}, 'system', 'notifications.sink_delivery', 'alert_sink', ${item.sink.id},
-          ${outcome.status === 'sent' || outcome.errorClass === 'flap_suppressed' ? 'ok' : 'error'},
+          ${outcome.status === 'sent' ? 'ok' : 'error'},
           ${tx.json({
             kind: item.sink.kind,
             subject_kind: item.message.subjectKind,
@@ -1123,5 +1181,6 @@ async function runAlertSinksCycleLocked(
     if (inserted) processed += 1;
   }
 
+  await showCappedSinks(db, [...cappedSinks]);
   return processed;
 }
