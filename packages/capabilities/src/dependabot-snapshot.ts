@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
   type DependabotAlert,
+  type FindingStatus,
   PanoptesError,
   SEVERITIES,
   type Severity,
@@ -8,7 +9,7 @@ import {
   providerSnapshotSchema,
 } from '@panoptes/core';
 import type { TransactionSql } from '@panoptes/db';
-import { DEPENDABOT_RULE, setStatus } from './findings.js';
+import { acceptedSeverity, DEPENDABOT_RULE, reviewAcceptance, setStatus } from './findings.js';
 import { repositoryAsset } from './intake.js';
 import {
   type ActiveSuppressionRule,
@@ -143,6 +144,19 @@ async function syncFindings(
   }
 
   if (items.length > 0) {
+    const accepted = await db<{ id: string; severity: Severity }[]>`select id,severity from findings
+      where id=any(${items.map((item) => item.id)}::uuid[]) and status='accepted_risk'`;
+    const byId = new Map(items.map((item) => [item.id, item]));
+    for (const { id, severity: before } of accepted) {
+      const item = byId.get(id);
+      if (!item) continue;
+      // A closed alert can carry another severity, such as the raw one of an alert that a rule had
+      // lowered. Only an open alert says something about the risk that was accepted.
+      item.severity =
+        item.evidence.state === 'open'
+          ? await acceptedSeverity(db, { id, before, after: item.severity })
+          : before;
+    }
     const updated = await db`insert into findings as f
         (id,asset_id,fingerprint,source,rule_id,title,severity,location,evidence,first_seen_at,last_seen_at)
       select id,${asset.id},key,'scanner',${DEPENDABOT_RULE},title,severity,location,evidence,${checkedAt},${checkedAt}
@@ -155,6 +169,16 @@ async function syncFindings(
         and f.rule_id=excluded.rule_id and f.source=excluded.source`;
     if (updated.count !== items.length)
       throw new PanoptesError('conflict', 'Dependabot finding identity changed.');
+    for (const { id, severity: before } of accepted) {
+      const [stored] = await db<{ status: FindingStatus; severity: Severity }[]>`
+        select status,severity from findings where id=${id}`;
+      if (!stored) continue;
+      await reviewAcceptance(
+        db,
+        { id, status: stored.status, before, after: stored.severity },
+        checkedAt
+      );
+    }
   }
   if (autoFalsePositives.length > 0) {
     for (const entry of autoFalsePositives) {
@@ -347,21 +371,25 @@ export async function saveDependabotSnapshot(db: TransactionSql, input: Snapshot
       if (matched?.action === 'lower_severity' && matched.target_severity !== null) {
         targetSeverity = loweredSeverity(targetSeverity, matched.target_severity);
       }
-      const needsFixtureDemotion =
-        fixture &&
-        (row.fixture_manifest !== 'true' ||
-          SEVERITIES.indexOf(targetSeverity) < SEVERITIES.indexOf(row.finding_severity));
+      // Also true after an acceptance held the severity while GitHub reported a lower one.
+      const needsLowerSeverity =
+        SEVERITIES.indexOf(targetSeverity) < SEVERITIES.indexOf(row.finding_severity);
+      const needsFixtureDemotion = fixture && row.fixture_manifest !== 'true';
       const needsAutoFalsePositive =
         matched !== null &&
         (matched.action === 'auto_false_positive' || matched.action === 'suppress_at_scan') &&
         !row.has_human_comment;
-      const needsLowerSeverity =
+      const needsLoweringRule =
         matched !== null &&
         matched.action === 'lower_severity' &&
         matched.target_severity !== null &&
-        (SEVERITIES.indexOf(targetSeverity) < SEVERITIES.indexOf(row.finding_severity) ||
-          row.suppression_rule_id !== matched.id);
-      if (needsFixtureDemotion || needsAutoFalsePositive || needsLowerSeverity) {
+        row.suppression_rule_id !== matched.id;
+      if (
+        needsLowerSeverity ||
+        needsFixtureDemotion ||
+        needsAutoFalsePositive ||
+        needsLoweringRule
+      ) {
         reconcile.push({ ...alert, prior_state: 'open', finding_id: row.finding_id });
       }
     }

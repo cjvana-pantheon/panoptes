@@ -2,6 +2,7 @@
 // under them, the platform itself can, and every other rule of the posture source is still open.
 
 import { randomUUID } from 'node:crypto';
+import { FINDING_FAMILIES, findingFamilyOf } from '@panoptes/core';
 import { type Sql, withRuntimeTestDb, withScannerTestDb } from '@panoptes/db';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -9,6 +10,7 @@ import { type Actor, exposedOverMcp } from './define.js';
 import {
   DEEP_AUDIT_RULE_KEPT,
   SCANNER_RULE_KEPT,
+  fileFinding,
   findingsBulkTriage,
   findingsGet,
   findingsSearch,
@@ -16,6 +18,7 @@ import {
   setStatus,
 } from './findings.js';
 import { invoke } from './index.js';
+import { findingsGroups } from './refined.js';
 import {
   NOW,
   SYSTEM,
@@ -749,6 +752,211 @@ describe('findings.bulk_triage reviewed per-record bulk triage', () => {
         }),
         'forbidden'
       );
+    }));
+});
+
+describe('accepted risk and a later report at another severity', () => {
+  const later = new Date(NOW.getTime() + 86_400_000);
+  const rule = 'manual:review';
+
+  async function accepted(db: Sql, admin: Actor, severity: string, how: 'bulk' | 'exception') {
+    const { id } = filed.parse(
+      await invoke(ctxFor(db, SYSTEM), 'findings.file', item(rule, { severity }))
+    );
+    if (how === 'bulk')
+      await invoke(ctxFor(db, admin), 'findings.bulk_triage', {
+        items: [{ finding_id: id, status: 'accepted_risk', reason: 'Accepted in review' }],
+      });
+    else
+      await invoke(ctxFor(db, admin), 'workflow.exceptions_accept', {
+        finding_id: id,
+        days: 30,
+        reason: 'Accepted in review',
+      });
+    return id;
+  }
+  const report = async (db: Sql, severity: string) =>
+    filed.parse(await invoke(ctxFor(db, SYSTEM, later), 'findings.file', item(rule, { severity })));
+  const read = async (db: Sql, admin: Actor, id: string) =>
+    findingsGet.output.parse(await invoke(ctxFor(db, admin, later), 'findings.get', { id }));
+
+  it('reopens a bulk-accepted finding when a later report raises its severity', () =>
+    withRuntimeTestDb(async (db) => {
+      const { admin } = await actors(db);
+      const id = await accepted(db, admin, 'low', 'bulk');
+      // The scanner branches on the status that filing returns, so it must be the new one.
+      expect(await report(db, 'critical')).toEqual({ id, created: false, status: 'open' });
+      const found = await read(db, admin, id);
+      expect(found).toMatchObject({
+        status: 'open',
+        severity: 'critical',
+        resolved_at: null,
+        reopened_at: later,
+        suppressed_reason: null,
+        comments_total: 2,
+      });
+      expect(found.due_at).not.toBeNull();
+      expect(found.comments[0]).toMatchObject({ author_kind: 'system' });
+      expect(found.comments[0]?.body.text).toBe(
+        'open - Risk acceptance ended: severity was low and is now critical.'
+      );
+      const open = findingsSearch.output.parse(
+        await invoke(ctxFor(db, admin, later), 'findings.search', { status: 'open' })
+      );
+      expect(open.items.map((row) => row.id)).toEqual([id]);
+    }));
+
+  it('keeps a bulk acceptance until a report exceeds the severity that was accepted', () =>
+    withRuntimeTestDb(async (db) => {
+      const { admin } = await actors(db);
+      const id = await accepted(db, admin, 'high', 'bulk');
+      // Two branches can report the same finding at different severities on every upload.
+      for (const next of ['high', 'medium', 'high', 'low', 'high']) {
+        expect((await report(db, next)).status, next).toBe('accepted_risk');
+        const found = await read(db, admin, id);
+        // The accepted severity stays on record, because the next report is compared with it.
+        expect(found, next).toMatchObject({ severity: 'high', comments_total: 1 });
+        expect(found.suppressed_reason?.text).toBe('Accepted in review');
+      }
+      expect((await report(db, 'low')).status).toBe('accepted_risk');
+      expect((await report(db, 'critical')).status).toBe('open');
+      const found = await read(db, admin, id);
+      expect(found).toMatchObject({ severity: 'critical', comments_total: 2 });
+      expect(found.comments[0]?.body.text).toBe(
+        'open - Risk acceptance ended: severity was high and is now critical.'
+      );
+      // Once the acceptance is over, a lower report counts again.
+      await report(db, 'low');
+      expect(await read(db, admin, id)).toMatchObject({ status: 'open', severity: 'low' });
+    }));
+
+  it.each(['high', 'low'])('says why a formal exception at medium ended at %s', (next) =>
+    withRuntimeTestDb(async (db) => {
+      const { admin } = await actors(db);
+      const { id } = filed.parse(
+        await invoke(ctxFor(db, SYSTEM), 'findings.file', item(rule, { severity: 'medium' }))
+      );
+      await invoke(ctxFor(db, admin), 'findings.triage', {
+        id,
+        status: 'triaged',
+        reason: 'Working on it',
+      });
+      await accepted(db, admin, 'medium', 'exception');
+      // The database ends the exception and restores the status the finding had before it.
+      expect((await report(db, next)).status).toBe('triaged');
+      const found = await read(db, admin, id);
+      expect(found).toMatchObject({ status: 'triaged', request_state: null, comments_total: 3 });
+      expect(found.comments[0]).toMatchObject({ author_kind: 'system' });
+      expect(found.comments[0]?.body.text).toBe(
+        `Risk exception ended: severity was medium and is now ${next}.`
+      );
+    })
+  );
+
+  it('leaves the end of a license policy waiver to its own comment', () =>
+    withRuntimeTestDb(async (db) => {
+      const { admin } = await actors(db);
+      const { id } = filed.parse(
+        await invoke(ctxFor(db, SYSTEM), 'findings.file', item(rule, { severity: 'low' }))
+      );
+      await db`update findings set status='accepted_risk',resolved_at=${NOW},
+        evidence='{"suppressed_by":"license_policy"}'::jsonb where id=${id}`;
+      expect((await report(db, 'high')).status).toBe('open');
+      const found = await read(db, admin, id);
+      expect(found.comments_total).toBe(1);
+      expect(found.comments[0]?.body.text).not.toContain('Risk');
+    }));
+
+  it.each([
+    ['bulk', 'critical', 'open', 'critical'],
+    ['bulk', 'info', 'accepted_risk', 'low'],
+    ['exception', 'critical', 'open', 'critical'],
+    ['exception', 'info', 'open', 'info'],
+  ] as const)(
+    'settles a low %s acceptance under the scanner role when it reports %s',
+    (how, next, status, severity) =>
+      withScannerTestDb(async (scanner, owner) => {
+        const { admin } = await actors(owner);
+        const id = await accepted(owner, admin, 'low', how);
+        const result = await scanner.begin((tx) =>
+          fileFinding(tx, later, item(rule, { severity: next }), true)
+        );
+        expect(result.filed).toMatchObject({ id, status });
+        expect(await read(owner, admin, id)).toMatchObject({ status, severity });
+      })
+  );
+});
+
+describe('scanner family filter', () => {
+  const rules = {
+    'agent-guard': [
+      'panoptes:agent-guardrail-bypass-directive',
+      'panoptes:mcp-cross-tool-poisoning',
+      'ci:ide-vscode-folder-open-exec',
+    ],
+    'intent-drift': ['supply:intent-drift-patch-install-script'],
+    'auth-parity': ['panoptes:auth-parity-sibling-outlier', 'ci:auth-parity-sibling-outlier'],
+    'attack-delta': ['ci:panoptes-attack-delta:new-attack-path', 'ci:attack-delta:new-route'],
+    'hndl-pqc': ['pqc_tls:no_pqc_kex', 'ci:pqc_hndl:long-lived-data', 'pqc:classical_rsa_key'],
+    dogfood: ['pentest:panoptes-dogfood-headers', 'ci:panoptes-dogfood-headers'],
+  };
+  const others = [
+    'panoptes:mcp-tool-poisoning-pattern',
+    'host_cis:sshd_pqc_kex',
+    'opengrep:sql-injection',
+  ];
+
+  it('returns exactly the findings of the family it names', () =>
+    withRuntimeTestDb(async (db) => {
+      const { admin } = await actors(db);
+      for (const rule of [...Object.values(rules).flat(), ...others])
+        await invoke(ctxFor(db, SYSTEM), 'findings.file', item(rule, { title: `Seen by ${rule}` }));
+      const search = async (args: object) =>
+        findingsSearch.output
+          .parse(await invoke(ctxFor(db, admin), 'findings.search', args))
+          .items.map((row) => row.rule_id)
+          .sort();
+      const groups = async (args: object) =>
+        findingsGroups.output.parse(await invoke(ctxFor(db, admin), 'findings.groups', args));
+
+      expect(Object.keys(rules)).toEqual([...FINDING_FAMILIES]);
+      for (const family of FINDING_FAMILIES) {
+        const expected = [...rules[family]].sort();
+        expect(await search({ family }), family).toEqual(expected);
+        const grouped = await groups({ family });
+        expect(grouped.items.map((row) => row.rule_id).sort(), family).toEqual(expected);
+        expect(grouped.total_findings, family).toBe(expected.length);
+        // The badge and the filter read the same pattern.
+        for (const rule of expected) expect(findingFamilyOf(rule), rule).toBe(family);
+      }
+      for (const rule of others) expect(findingFamilyOf(rule), rule).toBeNull();
+
+      // Search text narrows the family instead of replacing it.
+      expect(await search({ family: 'agent-guard', q: 'poisoning' })).toEqual([
+        'panoptes:mcp-cross-tool-poisoning',
+      ]);
+      expect(await search({ family: 'intent-drift', q: 'poisoning' })).toEqual([]);
+      await expectCode(search({ family: 'unknown' }), 'invalid_input');
+    }));
+
+  it('changes a group that was opened through the family filter', () =>
+    withRuntimeTestDb(async (db) => {
+      const { admin } = await actors(db);
+      const rule = rules['agent-guard'][0] ?? '';
+      const { id } = filed.parse(await invoke(ctxFor(db, SYSTEM), 'findings.file', item(rule, {})));
+      const filters = { family: 'agent-guard' } as const;
+      const [group] = findingsGroups.output.parse(
+        await invoke(ctxFor(db, admin), 'findings.groups', filters)
+      ).items;
+      await invoke(ctxFor(db, admin), 'findings.group_action', {
+        key: group?.key,
+        revision: group?.revision,
+        filters,
+        change: { action: 'status', status: 'triaged', reason: 'Working on it' },
+      });
+      expect(
+        findingsGet.output.parse(await invoke(ctxFor(db, admin), 'findings.get', { id })).status
+      ).toBe('triaged');
     }));
 });
 

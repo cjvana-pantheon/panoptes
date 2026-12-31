@@ -40,7 +40,7 @@ import {
   storedTextSchema,
 } from './define.js';
 import { domainNameSchema } from './domains.js';
-import { fileFinding } from './findings.js';
+import { addComment, fileFinding, setStatus } from './findings.js';
 import { inspectDocument, reportInput, reportKey } from './intake-document.js';
 import { parseExtendedReportDocument } from './intake-parsers-v2.js';
 import { repositoryAsset } from './intake.js';
@@ -973,23 +973,29 @@ export const ptaasRetestRecord = defineCapability({
       throw new PanoptesError('internal', 'Failed to update retest result.');
     }
 
-    let findingStatus: (typeof FINDING_STATUSES)[number];
+    let findingStatus = linkedFinding.status;
+    const receipt = `Evidence digest sha256:${digest}.`;
     if (input.status === 'verified_fixed') {
-      const [f] = await db<{ status: (typeof FINDING_STATUSES)[number] }[]>`
-        update findings set status = 'fixed', resolved_at = ${now}
-        where id = ${current.finding_id}
-        returning status`;
-      if (!f) throw new PanoptesError('not_found', 'Linked finding not found.');
-      findingStatus = f.status;
+      findingStatus = 'fixed';
+      await setStatus(
+        db,
+        [linkedFinding.id],
+        findingStatus,
+        `Proof-of-fix retest ${current.id} verified the fix. ${receipt}`,
+        actor,
+        now,
+        { verifiedAbsentAt: now }
+      );
     } else if (input.status === 'still_vulnerable') {
-      const [f] = await db<{ status: (typeof FINDING_STATUSES)[number] }[]>`
-        update findings set status = 'open', resolved_at = null
-        where id = ${current.finding_id}
-        returning status`;
-      if (!f) throw new PanoptesError('not_found', 'Linked finding not found.');
-      findingStatus = f.status;
-    } else {
-      findingStatus = linkedFinding.status;
+      const result = `Proof-of-fix retest ${current.id} found the issue still present. ${receipt}`;
+      if (linkedFinding.status === 'fixed' || linkedFinding.status === 'awaiting_promotion') {
+        findingStatus = 'open';
+        await setStatus(db, [linkedFinding.id], findingStatus, result, actor, now);
+      } else {
+        // Triage, an acceptance and a retirement already assume the issue is there. The retest adds
+        // evidence to them. It does not undo them or end an exception as a side effect.
+        await addComment(db, linkedFinding.id, actor, result, now);
+      }
     }
 
     return {

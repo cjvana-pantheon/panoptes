@@ -106,7 +106,7 @@ export const overviewGet = defineCapability({
  dates as (select today-i as day from span,generate_series(0,${span}::int) as i),
  stats as (select (at at time zone 'UTC')::date as day,
  count(*) filter(where transition in ('opened','reopened'))::int as opened,
- count(*) filter(where transition in ('fixed','false_positive','accepted_risk'))::int as closed from report_finding_history
+ count(*) filter(where transition in ('fixed','false_positive','accepted_risk','retired'))::int as closed from report_finding_history
  where at>=((select today-${span}::int from span)::timestamp at time zone 'UTC') and at<=${at} group by 1)
  select to_char(d.day,'YYYY-MM-DD') as day,coalesce(s.opened,0) as opened,coalesce(s.closed,0) as closed
  from dates d left join stats s using(day) order by d.day`;

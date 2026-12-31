@@ -29758,6 +29758,17 @@
                         "type": "string"
                       },
                       "branch": { "maxLength": 256, "minLength": 1, "type": "string" },
+                      "family": {
+                        "enum": [
+                          "agent-guard",
+                          "intent-drift",
+                          "auth-parity",
+                          "attack-delta",
+                          "hndl-pqc",
+                          "dogfood"
+                        ],
+                        "type": "string"
+                      },
                       "include_pulls": { "type": "boolean" },
                       "overdue": { "type": "boolean" },
                       "q": { "maxLength": 200, "minLength": 1, "type": "string" },
@@ -29873,6 +29884,17 @@
                   "asset_key": { "pattern": "^[A-Za-z0-9._:/@+#~=-]{1,300}$", "type": "string" },
                   "branch": { "maxLength": 256, "minLength": 1, "type": "string" },
                   "cursor": { "maxLength": 512, "type": "string" },
+                  "family": {
+                    "enum": [
+                      "agent-guard",
+                      "intent-drift",
+                      "auth-parity",
+                      "attack-delta",
+                      "hndl-pqc",
+                      "dogfood"
+                    ],
+                    "type": "string"
+                  },
                   "include_pulls": { "type": "boolean" },
                   "limit": { "minimum": 1, "type": "number" },
                   "overdue": { "type": "boolean" },
@@ -31006,7 +31028,7 @@
     },
     "/api/v1/capabilities/findings.search": {
       "post": {
-        "description": "Filters stored findings by status, severity, exact repository (including linked and detached pull requests by default; set include_pulls to false for repository assets only), exact report workspace, asset, source, text or overdue state. Results start with the highest severity and include active owner_name alongside owner_account_id, deployment correlation status (live_in_prod, staging_only, ahead_of_prod, unknown), static package reachability metadata when present in evidence, and a compact verification_summary (closure mode, repository state, fresh-review drift flag, reopened timestamp, and shared remediation group counts). Titles and owner names are untrusted.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"findings_search\".",
+        "description": "Filters stored findings by status, severity, exact repository (including linked and detached pull requests by default; set include_pulls to false for repository assets only), exact report workspace, asset, source, scanner family, text or overdue state. Results start with the highest severity and include active owner_name alongside owner_account_id, deployment correlation status (live_in_prod, staging_only, ahead_of_prod, unknown), static package reachability metadata when present in evidence, and a compact verification_summary (closure mode, repository state, fresh-review drift flag, reopened timestamp, and shared remediation group counts). Titles and owner names are untrusted.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"findings_search\".",
         "operationId": "findings.search",
         "requestBody": {
           "content": {
@@ -31017,6 +31039,17 @@
                   "asset_key": { "pattern": "^[A-Za-z0-9._:/@+#~=-]{1,300}$", "type": "string" },
                   "branch": { "maxLength": 256, "minLength": 1, "type": "string" },
                   "cursor": { "maxLength": 512, "type": "string" },
+                  "family": {
+                    "enum": [
+                      "agent-guard",
+                      "intent-drift",
+                      "auth-parity",
+                      "attack-delta",
+                      "hndl-pqc",
+                      "dogfood"
+                    ],
+                    "type": "string"
+                  },
                   "group": { "pattern": "^[0-9a-f]{32}$", "type": "string" },
                   "include_pulls": { "type": "boolean" },
                   "limit": { "minimum": 1, "type": "number" },

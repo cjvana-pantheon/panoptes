@@ -84,6 +84,7 @@ import {
 import {
   BulkTriageDialog,
   SCANNER_FAMILIES,
+  findingsQuery,
   applyBaseReasonToBlankRows,
   scannerFamilyOf,
   validateBulkTriageDrafts,
@@ -993,14 +994,61 @@ describe('Upgraded screens: 14 scanner engines, HNDL-PQC, 7 frameworks, 5 LLMs, 
       'hndl-pqc',
       'dogfood',
     ]);
-    expect(scannerFamilyOf('agent-guard:mcp-tool-poisoning')?.id).toBe('agent-guard');
-    expect(scannerFamilyOf('intent_drift:policy-bypass')?.id).toBe('intent-drift');
-    expect(scannerFamilyOf('auth-parity:missing-tenant-guard')?.id).toBe('auth-parity');
-    expect(scannerFamilyOf('attack_delta:new-public-endpoint')?.id).toBe('attack-delta');
-    expect(scannerFamilyOf('pqc:rsa-2048')?.id).toBe('hndl-pqc');
-    expect(scannerFamilyOf('hndl:long-shelf-life-tls')?.id).toBe('hndl-pqc');
-    expect(scannerFamilyOf('pentest:panoptes-dogfood:headers')?.id).toBe('dogfood');
-    expect(scannerFamilyOf('opengrep:sql-injection')).toBeNull();
+  });
+
+  it.each([
+    ['agent-guard', 'panoptes:agent-guardrail-bypass-directive'],
+    ['agent-guard', 'panoptes:mcp-rug-pull-schema-drift'],
+    ['agent-guard', 'panoptes:ide-devcontainer-unsafe-hook'],
+    ['agent-guard', 'ci:agent-unicode-tag-smuggling'],
+    ['intent-drift', 'supply:intent-drift-patch-install-script'],
+    ['intent-drift', 'ci:intent-drift-patch-install-script'],
+    ['auth-parity', 'panoptes:auth-parity-sibling-outlier'],
+    ['attack-delta', 'ci:panoptes-attack-delta:new-attack-path'],
+    ['attack-delta', 'ci:attack-delta:new-public-route'],
+    ['hndl-pqc', 'pqc_tls:no_pqc_kex'],
+    ['hndl-pqc', 'ci:pqc_hndl:long-lived-data'],
+    ['hndl-pqc', 'pqc:classical_rsa_key'],
+    ['dogfood', 'pentest:panoptes-dogfood-headers'],
+    ['dogfood', 'ci:panoptes-dogfood-headers'],
+    // Older spellings that a report may still use.
+    ['agent-guard', 'agent_guard:tool-poisoning'],
+    ['intent-drift', 'intent_drift:policy-bypass'],
+    ['auth-parity', 'auth_parity:missing-tenant-guard'],
+  ])('labels a %s finding by its stored rule ID %s', (family, rule) => {
+    expect(scannerFamilyOf(rule)?.id).toBe(family);
+  });
+
+  it.each([
+    'opengrep:sql-injection',
+    'panoptes:mcp-tool-poisoning-pattern',
+    'panoptes:mcp-write-tool-unconfirmed',
+    'host_cis:sshd_pqc_kex',
+    'supply:new-dependency',
+  ])('leaves %s without a scanner family', (rule) => {
+    expect(scannerFamilyOf(rule)).toBeNull();
+  });
+
+  it('asks the server for the selected family and keeps the search text', () => {
+    const none = {
+      q: '',
+      severity: '',
+      source: '',
+      family: '',
+      repo: '',
+      branch: '',
+      workspace: '',
+      status: '',
+      overdue: false,
+    };
+    expect(findingsQuery({ ...none, family: 'agent-guard' }, false)).toEqual({
+      family: 'agent-guard',
+    });
+    expect(
+      findingsQuery({ ...none, family: 'hndl-pqc', q: 'gateway', status: 'open' }, true)
+    ).toEqual({ family: 'hndl-pqc', q: 'gateway', status: 'open' });
+    // Groups hold open records only, and a repository name with a space is not sent.
+    expect(findingsQuery({ ...none, status: 'open', repo: 'acme cloud' }, false)).toEqual({});
   });
 
   it('surfaces all 7 compliance frameworks with SHA-256 audit evidence bundles', async () => {
