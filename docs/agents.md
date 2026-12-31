@@ -145,7 +145,7 @@ When editing a filter, keep [focus handling](../apps/site/src/screens/filter-res
 
 For [queue filters](../apps/site/src/queue-filters.css), keep native selects. Check the closed field in Chromium, Firefox and WebKit at 320 px and above. Allow for a scrollbar that leaves 305 px usable. The caption, longest option and arrow need separate space. The caption and arrow must leave the select clickable. Cover My work, both Findings views, both Workspaces views, Alerts and Cases in the [filter tests](../e2e/filter-focus.operations.spec.ts).
 
-When changing [activity collection](providers.md), test a multi-hour backlog and both page orders with the real reader and fictional pages. Check that lag falls during continuous arrivals, short pages stay within the request budget and denied or incomplete reads leave the checkpoint unchanged.
+When changing [activity collection](providers.md), test a multi-hour backlog and both page orders with the real reader and fictional pages. Check that lag falls during continuous arrivals, short pages stay within the request budget and denied or incomplete reads leave the checkpoint unchanged. Some feeds move on after an incomplete read and store a log gap. The [checkpoint rules](agents/providers-and-integrations.md#rate-limits-pagination-and-checkpoint-semantics) name them.
 
 Keep the unread link in the shared header and load [Inbox](inbox.md) on demand. Verify that an unavailable Inbox page can be reloaded without changing a receipt. Preserve the scope of each count. The inbox badge covers the current account. Wait for the initial list before testing a badge update. A new count must leave that list intact. **Mark page read** affects only unread items shown on that page.
 
