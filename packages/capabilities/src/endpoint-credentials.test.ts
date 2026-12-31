@@ -809,6 +809,11 @@ describe('endpoint plaintext credential-file hygiene capabilities', () => {
           { ...write, path: '/home/dev/.netrc' }
         )
       ).toMatchObject({ inserted: 1, unclassified_skipped: 10, cases_opened: 1 });
+      // The same when nothing else is in the batch.
+      expect(await ingest({ ...write, path: '\u0007' })).toMatchObject({
+        inserted: 0,
+        unclassified_skipped: 1,
+      });
     }));
 
   it('keeps the order of a deletion and a new write that both lie in the future', () =>
