@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { withRuntimeTestDb } from '@panoptes/db';
+import { type Sql, withRuntimeTestDb } from '@panoptes/db';
 import { describe, expect, it } from 'vitest';
 import { type Actor, exposedOverMcp } from './define.js';
 import { fleetInventoryCapabilities } from './fleet-inventory.js';
@@ -19,6 +19,26 @@ import { ctxFor, expectCode, insertAccount, tokenActor } from './test-support.js
 
 const ALL = [...forensicsCapabilities, ...fleetInventoryCapabilities] as const;
 const NOW = new Date('2026-12-28T12:00:00.000Z');
+const HOUR = 3600_000;
+
+const call = <T = unknown>(db: Sql, actor: Actor, name: string, input: unknown, now = NOW) =>
+  invokeWith(ALL, ctxFor(db, actor, now), name, input) as Promise<T>;
+
+async function openCase(db: Sql) {
+  const adminId = await insertAccount(db, { role: 'admin', email: 'lead@example.test' });
+  const memberId = await insertAccount(db, { role: 'member', email: 'analyst@example.test' });
+  const [row] = await db<{ id: string }[]>`
+    insert into cases (title, severity, status, written_by_kind)
+    values ('Northwind Ledger host review', 'high', 'open', 'system')
+    returning id`;
+  return {
+    caseId: row!.id,
+    adminId,
+    memberId,
+    admin: { kind: 'account', id: adminId, scopes: ['admin', 'triage', 'read'] } as Actor,
+    member: { kind: 'account', id: memberId, scopes: ['triage', 'read'] } as Actor,
+  };
+}
 
 describe('forensic evidence preservation, asset maintenance holds, and ordered containment', () => {
   it('enforces MCP boundaries, retention countdowns, fleet hold surfacing, closed-case release, and dependency-ordered containment', () =>
@@ -627,5 +647,228 @@ describe('forensic evidence preservation, asset maintenance holds, and ordered c
       ]);
       const unexpectedFailures = settled.filter((r) => r.status === 'rejected');
       expect(unexpectedFailures).toEqual([]);
+    }));
+
+  it('keeps a held group out of the window when owner_team is set and the resource is not tagged with it', () =>
+    withRuntimeTestDb(async (db) => {
+      const { caseId, member } = await openCase(db);
+      const [acct] = await db<{ id: string }[]>`
+        insert into cloud_accounts (provider, account_key, display_name, environment, enabled)
+        values ('gcp', 'acme-prod', 'Acme Cloud', 'production', true) returning id`;
+      const [other] = await db<{ id: string }[]>`
+        insert into cloud_resources (cloud_account_id, provider, resource_kind, resource_uid, name)
+        values (${acct!.id}::uuid, 'gcp', 'vm_instance', 'ledger-api-01', 'ledger-api-01')
+        returning id`;
+      await db`
+        insert into cloud_resource_metadata (cloud_resource_id, cloud_project, owner_team, resource_group)
+        values (${other!.id}::uuid, 'acme-prod', 'data-eng', 'ledger-api')`;
+      await db`
+        insert into rollout_profiles (group_key, owner_team, update_mechanism, unit_duration_minutes)
+        values ('ledger-web', 'platform-eng', 'cos_inplace_reboot', 10),
+               ('ledger-api', 'platform-eng', 'cos_inplace_reboot', 10),
+               ('ledger-batch', 'platform-eng', 'cos_inplace_reboot', 10),
+               ('billing', 'data-eng', 'cos_inplace_reboot', 10)`;
+      // One host the inventory does not know, one tagged with another team, one in another team's group.
+      for (const hold of [
+        { resource_uid: 'ledger-web-01', resource_group: 'ledger-web' },
+        { cloud_resource_id: other!.id },
+        { resource_uid: 'billing-01', resource_group: 'billing' },
+      ])
+        await call(db, member, 'cases.asset_hold_place', {
+          case_id: caseId,
+          reason: 'Disk capture in progress',
+          ...hold,
+        });
+
+      const sim = await call<{
+        held_resources_count: number;
+        held_resource_uids: { text: string }[];
+        held_groups: { text: string }[];
+        scenarios: { services_fit: number; total_services: number; unpatched_groups: string[] }[];
+      }>(db, member, 'inventory.maintenance_window_simulate', {
+        window_minutes: [60],
+        owner_team: 'platform-eng',
+      });
+      expect(sim.scenarios[0]).toMatchObject({
+        services_fit: 1,
+        total_services: 3,
+        unpatched_groups: ['ledger-api', 'ledger-web'],
+      });
+      expect(sim.held_groups.map((g) => g.text)).toEqual(['ledger-api', 'ledger-web']);
+      expect(sim.held_resource_uids.map((u) => u.text)).toEqual(['ledger-api-01', 'ledger-web-01']);
+      expect(sim.held_resources_count).toBe(2);
+
+      // fleet_patch_status counts held resources among the resources it counts, filter or not.
+      const status = (input: object) =>
+        call<{ held_resources: number; total_resources: number }>(
+          db,
+          member,
+          'inventory.fleet_patch_status',
+          input
+        );
+      expect(await status({})).toMatchObject({ held_resources: 1, total_resources: 1 });
+      expect(await status({ owner_team: 'data-eng' })).toMatchObject({
+        held_resources: 1,
+        total_resources: 1,
+      });
+      expect(await status({ owner_team: 'platform-eng' })).toMatchObject({
+        held_resources: 0,
+        total_resources: 0,
+      });
+    }));
+
+  it('keeps the stored status and verifier when a preservation update omits status', () =>
+    withRuntimeTestDb(async (db) => {
+      const { caseId, member, memberId, admin } = await openCase(db);
+      const token = tokenActor(randomUUID(), ['triage', 'read']);
+      const item = {
+        case_id: caseId,
+        source_kind: 'cdn_logs',
+        source_ref: 'edge.example.com',
+        retention_expires_at: new Date(NOW.getTime() + 48 * HOUR).toISOString(),
+      };
+      type Saved = { status: string; verified_by: string | null; verified_at: Date | null };
+      expect(await call<Saved>(db, member, 'cases.preservation_upsert', item)).toMatchObject({
+        status: 'requested',
+        verified_by: null,
+      });
+      expect(
+        await call<Saved>(db, token, 'cases.preservation_upsert', { ...item, status: 'preserved' })
+      ).toMatchObject({ status: 'preserved' });
+      expect(
+        await call<Saved>(db, token, 'cases.preservation_upsert', { ...item, notes: 'Copied' })
+      ).toMatchObject({ status: 'preserved', verified_by: null });
+
+      await call(db, member, 'cases.preservation_upsert', { ...item, status: 'verified' });
+      const later = new Date(NOW.getTime() + HOUR);
+      expect(
+        await call<Saved>(
+          db,
+          admin,
+          'cases.preservation_upsert',
+          { ...item, notes: 'Second copy' },
+          later
+        )
+      ).toMatchObject({ status: 'verified', verified_by: memberId, verified_at: NOW });
+
+      // Keeping the verifier must not let a token rewrite what that person verified.
+      await expectCode(
+        call(db, token, 'cases.preservation_upsert', { ...item, archive_ref: 'gs://other/copy' }),
+        'forbidden'
+      );
+      expect(
+        await call<Saved>(db, member, 'cases.preservation_upsert', { ...item, status: 'requested' })
+      ).toMatchObject({ status: 'requested', verified_by: null, verified_at: null });
+    }));
+
+  it('keeps omitted containment fields and refuses a non-administrator prerequisite change', () =>
+    withRuntimeTestDb(async (db) => {
+      const { caseId, member, admin } = await openCase(db);
+      type Step = {
+        id: string;
+        title: { text: string };
+        target_ref: { text: string } | null;
+        credential_expires_at: Date | null;
+        depends_on_step_id: string | null;
+      };
+      const upsert = (actor: Actor, step: object) =>
+        call<Step>(db, actor, 'cases.containment_step_upsert', { case_id: caseId, ...step });
+      const first = await upsert(member, {
+        step_order: 1,
+        phase: 'preserve_evidence',
+        title: 'Snapshot disks',
+      });
+      const other = await upsert(member, {
+        step_order: 2,
+        phase: 'preserve_evidence',
+        title: 'Export audit logs',
+      });
+      const root = { step_order: 3, phase: 'revoke_root_identity', title: 'Revoke node cert' };
+      const second = await upsert(member, {
+        ...root,
+        target_ref: 'cert:ledger-01',
+        credential_expires_at: '2027-06-01T00:00:00.000Z',
+        depends_on_step_id: first.id,
+      });
+
+      // Fixing a title keeps the prerequisite, so the step still cannot be completed early.
+      const retitled = await upsert(member, { ...root, title: 'Revoke node certificate' });
+      await expectCode(
+        call(db, member, 'cases.containment_step_complete', { id: second.id }),
+        'conflict'
+      );
+      expect(retitled).toMatchObject({
+        id: second.id,
+        title: { text: 'Revoke node certificate' },
+        target_ref: { text: 'cert:ledger-01' },
+        credential_expires_at: new Date('2027-06-01T00:00:00.000Z'),
+        depends_on_step_id: first.id,
+      });
+
+      // Neither can the prerequisite be removed or swapped, while restating it changes nothing.
+      await expectCode(upsert(member, { ...root, depends_on_step_id: null }), 'conflict');
+      await expectCode(upsert(member, { ...root, depends_on_step_id: other.id }), 'conflict');
+      await upsert(member, { ...root, depends_on_step_id: first.id });
+      expect(await upsert(admin, { ...root, depends_on_step_id: other.id })).toMatchObject({
+        depends_on_step_id: other.id,
+      });
+
+      // A skipped prerequisite is not complete either. A completed one no longer gates anything.
+      await call(db, admin, 'cases.containment_step_complete', {
+        id: other.id,
+        status: 'skipped',
+        override_reason: 'Logs already archived',
+      });
+      await expectCode(upsert(member, { ...root, depends_on_step_id: null }), 'conflict');
+      await call(db, member, 'cases.containment_step_complete', { id: first.id });
+      await upsert(admin, { ...root, depends_on_step_id: first.id });
+      expect(
+        await upsert(member, {
+          ...root,
+          target_ref: null,
+          credential_expires_at: null,
+          depends_on_step_id: null,
+        })
+      ).toMatchObject({ target_ref: null, credential_expires_at: null, depends_on_step_id: null });
+    }));
+
+  it('counts every expiring preservation item and lists open requests before finished ones', () =>
+    withRuntimeTestDb(async (db) => {
+      const { caseId, member } = await openCase(db);
+      const add = (ref: string, status: string, hours: number) => db`
+        insert into case_evidence_preservations
+          (case_id, source_kind, source_ref, retention_expires_at, status, created_at)
+        values (${caseId}::uuid, 'other', ${ref}, ${new Date(NOW.getTime() + hours * HOUR)},
+                ${status}, ${new Date(NOW.getTime() - 90 * 24 * HOUR)})`;
+      await add('finished-old', 'preserved', -48);
+      await add('finished-older', 'expired', -72);
+      await add('open-first', 'requested', 10);
+      await add('open-second', 'requested', 71);
+      // Two minutes past the 72 hour line: rounding to a tenth of an hour must not count it.
+      await add('open-later', 'requested', 72 + 2 / 60);
+      type List = {
+        expiring_soon_count: number;
+        items: { source_ref: { text: string }; expiring_soon: boolean }[];
+      };
+      const list = (input: object) =>
+        call<List>(db, member, 'cases.preservation_list', { case_id: caseId, ...input });
+
+      const page = await list({ limit: 1 });
+      expect([page.expiring_soon_count, page.items.map((i) => i.source_ref.text)]).toEqual([
+        2,
+        ['open-first'],
+      ]);
+
+      const all = await list({});
+      expect(all.items.map((i) => [i.source_ref.text, i.expiring_soon])).toEqual([
+        ['open-first', true],
+        ['open-second', true],
+        ['open-later', false],
+        ['finished-older', false],
+        ['finished-old', false],
+      ]);
+      expect(all.expiring_soon_count).toBe(2);
+      expect((await list({ status: 'preserved' })).expiring_soon_count).toBe(0);
+      expect((await list({ expiring_within_hours: 24 })).expiring_soon_count).toBe(1);
     }));
 });

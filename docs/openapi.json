@@ -8952,7 +8952,7 @@
     },
     "/api/v1/capabilities/cases.containment_step_upsert": {
       "post": {
-        "description": "Adds or updates a pending dependency-ordered containment step on an open incident case (evidence preservation, root identity/certificate revocation, derived token revocation, key disable, entry-vector closure, secret rotation, verification). Finalized steps cannot be modified. Signed-in accounts only; never over MCP.\n\nScope: triage. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
+        "description": "Adds or updates a pending dependency-ordered containment step on an open incident case (evidence preservation, root identity/certificate revocation, derived token revocation, key disable, entry-vector closure, secret rotation, verification). Omitting target_ref, credential_expires_at, or depends_on_step_id keeps the stored value and null clears it. Removing or changing a prerequisite that is not completed requires an active administrator. Finalized steps cannot be modified. Signed-in accounts only; never over MCP.\n\nScope: triage. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
         "operationId": "cases.containment_step_upsert",
         "requestBody": {
           "content": {
@@ -10314,7 +10314,7 @@
     },
     "/api/v1/capabilities/cases.preservation_list": {
       "post": {
-        "description": "Lists tracked evidence preservation records sorted by earliest retention expiry, flagging requested items expiring within 72 hours so logs and backups are exported before loss.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"cases_preservation_list\".",
+        "description": "Lists tracked evidence preservation records, open requested items first and then by earliest retention expiry, flagging requested items expiring within 72 hours so logs and backups are exported before loss. expiring_soon_count covers every record the filters match, not only the returned page.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"cases_preservation_list\".",
         "operationId": "cases.preservation_list",
         "requestBody": {
           "content": {
@@ -10549,7 +10549,7 @@
     },
     "/api/v1/capabilities/cases.preservation_upsert": {
       "post": {
-        "description": "Records an evidence source (CDN logs, IdP logs, cloud audit logs, VM disk snapshots, or database backups) with its retention expiry deadline, archive reference, and SHA-256 digest for an open incident case. Verifying or un-verifying an item requires a signed-in account; omitting optional fields on update preserves stored values while passing null clears them.\n\nScope: triage. Write operation (audited on success). Callable with a scoped Bearer API token or signed-in browser session. Not exposed as an MCP tool.",
+        "description": "Records an evidence source (CDN logs, IdP logs, cloud audit logs, VM disk snapshots, or database backups) with its retention expiry deadline, archive reference, and SHA-256 digest for an open incident case. Verifying an item, or changing a verified one, requires a signed-in account; omitting optional fields on update, status included, preserves stored values while passing null clears them. A new item starts as requested.\n\nScope: triage. Write operation (audited on success). Callable with a scoped Bearer API token or signed-in browser session. Not exposed as an MCP tool.",
         "operationId": "cases.preservation_upsert",
         "requestBody": {
           "content": {
@@ -10606,7 +10606,6 @@
                   },
                   "source_ref": { "maxLength": 300, "minLength": 1, "type": "string" },
                   "status": {
-                    "default": "requested",
                     "enum": ["requested", "preserved", "verified", "expired", "not_needed"],
                     "type": "string"
                   },
@@ -41895,7 +41894,7 @@
     },
     "/api/v1/capabilities/inventory.maintenance_window_simulate": {
       "post": {
-        "description": "Calculates what percentage of services, TL1/TL2 critical groups, and open patchable CVEs can be patched across candidate maintenance window lengths (in minutes). It works only from the rollout profiles an administrator typed in, including their CVE counts. A group fits whole or not at all, a group that needs no window always fits unless held, and dependencies are not modeled. Active forensic asset holds surface in held_resources_count, held_resource_uids, and held_groups, and held groups are withheld from fitting in scenarios and included in unpatched_groups. A percentage is null when there is nothing to measure.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"inventory_maintenance_window_simulate\".",
+        "description": "Calculates what percentage of services, TL1/TL2 critical groups, and open patchable CVEs can be patched across candidate maintenance window lengths (in minutes). It works only from the rollout profiles an administrator typed in, including their CVE counts. A group fits whole or not at all, a group that needs no window always fits unless held, and dependencies are not modeled. Active forensic asset holds surface in held_resources_count, held_resource_uids, and held_groups, and held groups are withheld from fitting in scenarios and included in unpatched_groups. owner_team never hides a hold on a group it selects. A percentage is null when there is nothing to measure.\n\nScope: read. Read-only operation. Callable with a scoped Bearer API token or signed-in browser session. Exposed as MCP tool \"inventory_maintenance_window_simulate\".",
         "operationId": "inventory.maintenance_window_simulate",
         "requestBody": {
           "content": {
