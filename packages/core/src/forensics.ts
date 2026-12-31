@@ -162,6 +162,8 @@ const caseEvidencePreservationRow = z.object({
   created_by: uuid.nullable(),
   created_at: time,
   updated_at: time,
+  /** The deadline that the last reminder on the case was about. */
+  reminded_for: time.nullable(),
 });
 export const caseEvidencePreservationSchema = caseEvidencePreservationRow.extend({
   source_ref: outside,

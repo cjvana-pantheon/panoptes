@@ -12,21 +12,21 @@ An administrator signed in through the site can change inbox and Discord topic t
 
 These settings apply to the whole team. Muting a topic leaves existing inbox receipts intact. Turning Discord off for a topic also skips its queued deliveries. It cannot recall a message already in flight.
 
-| Topic                      | When it appears                                                                                                                  |
-| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| High and critical findings | First qualifying open finding or escalation into the high or critical range. Later imports of the same finding do not repeat it. |
-| New alerts                 | A new active alert, or a high or critical [runtime detection](#serious-detections).                                              |
-| New cases                  | The first time a case opens. Reopening the same case does not duplicate the original notice.                                     |
-| Case escalations           | Once per higher severity reached while a case is open.                                                                           |
-| Approval requests          | A new proposed manual response.                                                                                                  |
-| Response outcomes          | A recorded completion, refusal, failure, missing target, or unchanged result.                                                    |
-| Workflow notices           | A rule application requests a notification.                                                                                      |
-| Playbook notices           | A playbook step requests a notification.                                                                                         |
-| Repeated job failures      | Three consecutive failures of the same job type. A successful run starts a new streak.                                           |
-| Stale provider feeds       | After 30 minutes without a successful refresh of a configured feed in scope. A fresh checkpoint resets the timer.                |
-| Missed deadlines           | An active case or finding passes its due time. A different deadline can create a new notice.                                     |
-| Unanswered work            | High or critical cases and runtime detections that nobody has picked up. See [reminders](#reminders-for-unanswered-work).        |
-| Daily summary              | At the first worker check after 08:00 UTC, counts of open high or critical findings, open cases, and overdue work.               |
+| Topic                      | When it appears                                                                                                                        |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| High and critical findings | First qualifying open finding or escalation into the high or critical range. Later imports of the same finding do not repeat it.       |
+| New alerts                 | A new active alert, or a high or critical [runtime detection](#serious-detections).                                                    |
+| New cases                  | The first time a case opens. Reopening the same case does not duplicate the original notice.                                           |
+| Case escalations           | Once per higher severity reached while a case is open.                                                                                 |
+| Approval requests          | A new proposed manual response.                                                                                                        |
+| Response outcomes          | A recorded completion, refusal, failure, missing target, or unchanged result.                                                          |
+| Workflow notices           | A rule application requests a notification, a temporary mitigation or its fix is due, or evidence for an open case is about to expire. |
+| Playbook notices           | A playbook step requests a notification.                                                                                               |
+| Repeated job failures      | Three consecutive failures of the same job type. A successful run starts a new streak.                                                 |
+| Stale provider feeds       | After 30 minutes without a successful refresh of a configured feed in scope. A fresh checkpoint resets the timer.                      |
+| Missed deadlines           | An active case or finding passes its due time. A different deadline can create a new notice.                                           |
+| Unanswered work            | High or critical cases and runtime detections that nobody has picked up. See [reminders](#reminders-for-unanswered-work).              |
+| Daily summary              | At the first worker check after 08:00 UTC, counts of open high or critical findings, open cases, and overdue work.                     |
 
 The initial worker check establishes a baseline. The inbox skips historical events and deadlines before installation. The summary counts all currently active work, including older overdue items. A late worker check creates at most the current day's summary.
 

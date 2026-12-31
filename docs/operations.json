@@ -7771,6 +7771,9 @@
                 },
                 "created_at": { "type": "string", "format": "date-time" },
                 "updated_at": { "type": "string", "format": "date-time" },
+                "reminded_for": {
+                  "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+                },
                 "hours_until_expiry": { "type": "number" },
                 "expiring_soon": { "type": "boolean" }
               },
@@ -7792,6 +7795,7 @@
                 "created_by",
                 "created_at",
                 "updated_at",
+                "reminded_for",
                 "hours_until_expiry",
                 "expiring_soon"
               ],
@@ -7999,7 +8003,10 @@
             ]
           },
           "created_at": { "type": "string", "format": "date-time" },
-          "updated_at": { "type": "string", "format": "date-time" }
+          "updated_at": { "type": "string", "format": "date-time" },
+          "reminded_for": {
+            "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+          }
         },
         "required": [
           "id",
@@ -8018,7 +8025,8 @@
           "notes",
           "created_by",
           "created_at",
-          "updated_at"
+          "updated_at",
+          "reminded_for"
         ],
         "additionalProperties": false
       }

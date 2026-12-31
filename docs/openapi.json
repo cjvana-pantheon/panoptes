@@ -10430,6 +10430,12 @@
                                   { "type": "null" }
                                 ]
                               },
+                              "reminded_for": {
+                                "anyOf": [
+                                  { "format": "date-time", "type": "string" },
+                                  { "type": "null" }
+                                ]
+                              },
                               "retention_expires_at": { "format": "date-time", "type": "string" },
                               "sha256_digest": { "type": ["string", "null"] },
                               "source_kind": {
@@ -10512,6 +10518,7 @@
                               "created_by",
                               "created_at",
                               "updated_at",
+                              "reminded_for",
                               "hours_until_expiry",
                               "expiring_soon"
                             ],
@@ -10715,6 +10722,9 @@
                             { "type": "null" }
                           ]
                         },
+                        "reminded_for": {
+                          "anyOf": [{ "format": "date-time", "type": "string" }, { "type": "null" }]
+                        },
                         "retention_expires_at": { "format": "date-time", "type": "string" },
                         "sha256_digest": { "type": ["string", "null"] },
                         "source_kind": {
@@ -10781,7 +10791,8 @@
                         "notes",
                         "created_by",
                         "created_at",
-                        "updated_at"
+                        "updated_at",
+                        "reminded_for"
                       ],
                       "type": "object"
                     }
