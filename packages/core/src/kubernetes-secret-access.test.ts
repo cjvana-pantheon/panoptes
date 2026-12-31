@@ -202,6 +202,7 @@ describe('one account that reads several Kubernetes secrets', () => {
     expect(bulkHits({ user: node, agent: kubelet, verb: 'watch' })).toBe(0);
     expect(bulkHits({ user: node })).toBe(1);
     expect(bulkHits({ as: node, agent: kubelet })).toBe(1);
+    expect(bulkHits({ user: 'system:Node:pool-1-a1b2', agent: kubelet })).toBe(1);
   });
 });
 

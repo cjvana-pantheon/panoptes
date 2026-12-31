@@ -3977,7 +3977,7 @@ export function evaluateSiemRules(
 }
 
 // ---------------------------------------------------------------------------
-// 5. 20 Built-in High-Volume SIEM Correlation Rules
+// 5. Built-in High-Volume SIEM Correlation Rules
 // ---------------------------------------------------------------------------
 
 /**
