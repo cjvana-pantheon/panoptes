@@ -64,7 +64,7 @@ Read the relevant subsystem guide under [docs/agents/README.md](docs/agents/READ
 Panoptes is a TypeScript ESM monorepo that ships and tests on Node.js 26 (host tools support Node.js 24 or newer) and uses the exact pnpm version pinned in [package.json](package.json). Keep dependencies declared in the consuming workspace and preserve strict dependency direction:
 
 - `packages/core` (`@panoptes/core`): Shared domain schemas, Zod contracts, redaction (`redactCaseText`, `redactBriefProse`), prompt builders, fingerprinting, intake parsers, pure-TypeScript local zero-egress behavioral ML (`behavioral-ml.ts`, `behavioral-model-weights.json`, `behavioral-patterns.ts` for `panoptes-behavioral-v2.0.0`), deterministic temporary WAF mitigation, dry-run simulator, consolidation, and remediation follow-up engines (`waf-mitigations.ts`, `remediation-followups.ts`), eBPF kernel EDR and zero-ReDoS high-volume SIEM cores (`edr.ts`, `siem.ts`), deterministic cross-layer purple-team detection replay harness (`detection-replay.ts`), `fast-check` security fuzzing, and error taxonomy. Zero database or network side effects.
-- `packages/db` (`@panoptes/db`): PostgreSQL 17 client, forward-only migration runner (`public.schema_migrations` SHA-256 check), SCRAM-SHA-256 role bootstrap, and isolated test harness.
+- `packages/db` (`@panoptes/db`): PostgreSQL client (19 in Compose, 17 also supported), forward-only migration runner (`public.schema_migrations` SHA-256 check), SCRAM-SHA-256 role bootstrap, and isolated test harness.
 - `packages/models` (`@panoptes/models`): Multi-LLM provider adapters (OpenRouter, Anthropic, OpenAI, Google Gemini, local Ollama, local llama.cpp, LiteLLM AI gateway), AES-256-GCM secret box, ZDR/parameter routing guards, and source redaction.
 - `packages/capabilities` (`@panoptes/capabilities`): Single authoritative capability registry (`packages/capabilities/src/index.ts`). Every operation declares its Zod input/output schemas, scope (`read`, `triage`, `run`, `admin`), `account_only` flag, `write` flag, MCP exposure, transaction boundary, and audit behavior.
 - `packages/analytics` (`@panoptes/analytics`): Opt-in, allowlisted product usage vocabulary with strict privacy stripping (off by default).
@@ -90,7 +90,7 @@ Panoptes is a TypeScript ESM monorepo that ships and tests on Node.js 26 (host t
 1. Inspect `git status --short --branch`, the active branch, and local changes. Preserve unrelated work.
 2. Read the nearest implementation, tests, [CONTRIBUTING.md](CONTRIBUTING.md), and the matching guide in `docs/agents/`.
 3. Check [docs/BRAND_GUIDE.md](docs/BRAND_GUIDE.md) and [docs/DESIGN_GUIDE.md](docs/DESIGN_GUIDE.md) before touching any UI, copy, icon, or documentation surface.
-4. Use Node.js 26 (24 is the minimum for host tools), the exact pnpm version from [package.json](package.json), and an isolated disposable PostgreSQL 17 instance for database and browser tests.
+4. Use Node.js 26 (24 is the minimum for host tools), the exact pnpm version from [package.json](package.json), and an isolated disposable PostgreSQL 19 instance for database and browser tests.
 
 ## Verification and handoff checklist
 

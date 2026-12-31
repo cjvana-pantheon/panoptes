@@ -182,7 +182,7 @@ describe('admin-create CLI argument and secret-file validation', () => {
   });
 });
 
-describe('adminCreate execution against PostgreSQL 17', () => {
+describe('adminCreate execution against PostgreSQL', () => {
   it('supports legacy --out, --password-stdin, --password-file, and combined modes safely', () =>
     withRuntimeTestDb(async (db, _owner, url) => {
       const dir = await mkdtemp(join(tmpdir(), 'panoptes-admin-create-'));

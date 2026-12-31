@@ -142,7 +142,7 @@ export function buildPromotionPrBody({
     '',
     '| Gate | Result |',
     '| --- | --- |',
-    '| Static, lint, typecheck, docs, brand, build, and Postgres 17 tests | PASS |',
+    '| Static, lint, typecheck, docs, brand, build, and Postgres 19 tests | PASS |',
     '| Playwright E2E, WCAG 2.2 AA accessibility, and backup/recovery proof | PASS |',
     `| Buttonmash UI chaos crawl (\`--fail-on info\`) | ${bmSummary} |`,
     `| Live 9-binary scanner compatibility & parser contracts | ${scannerSummary} |`,

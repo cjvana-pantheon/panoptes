@@ -1,4 +1,4 @@
-// Living Architecture Security Diff & Continuous Threat-Model Changelog capability tests (Postgres 17).
+// Living Architecture Security Diff & Continuous Threat-Model Changelog capability tests (Postgres).
 
 import { randomUUID } from 'node:crypto';
 import { type ArchSnapshotData, summarizeArchitectureSnapshot } from '@panoptes/core';

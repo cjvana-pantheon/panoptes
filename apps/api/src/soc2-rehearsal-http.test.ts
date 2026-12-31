@@ -1,6 +1,6 @@
 // Live HTTP REST + Streamable HTTP `/mcp` SOC 2 evidence reconciliation test.
 //
-// Boots a real loopback HTTP server (`startServer`) backed by an isolated PostgreSQL 17
+// Boots a real loopback HTTP server (`startServer`) backed by an isolated PostgreSQL
 // database (`withRuntimeTestDb`), connects a real MCP `Client` over
 // `StreamableHTTPClientTransport`, and verifies 1:1 parity between REST endpoints
 // (`/api/v1/capabilities/*`), live read-only MCP tool calls (`POST /mcp`), and SHA-256

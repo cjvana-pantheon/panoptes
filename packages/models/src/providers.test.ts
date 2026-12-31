@@ -37,6 +37,7 @@ import {
 } from './index.js';
 
 // Synthetic test credentials constructed from parts (never live keys).
+const FAKE_OPENROUTER_KEY = ['sk', 'or', 'v1', 'A1B2C3D4E5F6G7H8I9J0K1L2M3N4O5P6'].join('-');
 const FAKE_ANTHROPIC_KEY = ['sk', 'ant', 'api03', 'A1B2C3D4E5F6G7H8I9J0K1L2M3N4'].join('-');
 const FAKE_OPENAI_KEY = ['sk', 'proj', 'Z9Y8X7W6V5U4T3S2R1Q0P9O8N7M6'].join('-');
 const FAKE_GEMINI_KEY = 'AIza' + 'SyD1234567890abcdefghijklmnopqrstuvwx';
@@ -76,9 +77,10 @@ afterEach(async () => {
 });
 
 describe('multi-provider secret box and opaque secret box', () => {
-  it('validates, masks, seals, and opens keys for all 6 LLM providers with distinct AADs', () => {
+  it('validates, masks, seals, and opens keys for all 7 LLM providers with distinct AADs', () => {
     const master = randomBytes(32);
     const cases = [
+      ['openrouter', FAKE_OPENROUTER_KEY, 'sk-or-v1-...O5P6'],
       ['anthropic', FAKE_ANTHROPIC_KEY, 'sk-ant-...M3N4'],
       ['openai', FAKE_OPENAI_KEY, 'sk-proj-...N7M6'],
       ['gemini', FAKE_GEMINI_KEY, 'AIza...uvwx'],
