@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # Multi-arch (linux/amd64 + linux/arm64) Panoptes Linux eBPF CO-RE EDR Sensor image.
 
-FROM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS builder
+FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS builder
 ARG TARGETARCH
 WORKDIR /src
 RUN set -eu; \
@@ -29,7 +29,7 @@ RUN set -eu; \
   test -f build/panoptes_edr.bpf.o; \
   test -x build/panoptes-ebpf-loader
 
-FROM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS runtime
+FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS runtime
 ENV NODE_ENV=production
 WORKDIR /opt/panoptes-edr
 RUN set -eu; \

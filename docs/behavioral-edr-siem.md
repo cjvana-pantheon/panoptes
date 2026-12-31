@@ -125,7 +125,7 @@ Panoptes generates deterministic, copy-ready temporary WAF and edge rule suggest
 
 ## Opt-in Linux eBPF CO-RE kernel EDR
 
-Panoptes includes an optional, MIT-licensed, strictly defensive, read-only Linux eBPF CO-RE kernel sensor and Node.js 24 streaming userspace collector under [sensor/ebpf/](../sensor/ebpf/README.md). It is **off by default** in Docker Compose and Kubernetes.
+Panoptes includes an optional, MIT-licensed, strictly defensive, read-only Linux eBPF CO-RE kernel sensor and Node.js 26 streaming userspace collector under [sensor/ebpf/](../sensor/ebpf/README.md). It is **off by default** in Docker Compose and Kubernetes.
 
 ### Kernel tracepoints, adapters, and license discipline
 
