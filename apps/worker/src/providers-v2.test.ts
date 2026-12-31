@@ -1069,39 +1069,170 @@ describe('Auth0 log reads that stop early', () => {
     ]);
   const isReplay = (u: URL) => u.searchParams.get('sort') === 'date:-1';
 
-  it.each(stops)('keeps new entries when the replay is stopped by %s', async (_name, stop) => {
-    for (const readable of [0, 2]) {
-      const asked: string[] = [];
-      const result = await collectAuth0(
+  const unavailable = () => Promise.resolve(new Response(null, { status: 503 }));
+
+  it.each([...stops, ['a 503', unavailable, 'http_error'] as const])(
+    'keeps new entries and repeats the replay when it is stopped by %s',
+    async (_name, stop, kind) => {
+      for (const [minutesBehind, readable, repeated] of [
+        [7, 0, true],
+        [29, 2, true],
+        // A tenant that never answers in full must not hold the checkpoint for good.
+        [30, 2, false],
+      ] as const) {
+        const from = new Date(NOW.getTime() - minutesBehind * 60_000);
+        const asked: string[] = [];
+        const result = await collectAuth0(
+          feed,
+          NOW,
+          from,
+          createdAt,
+          (input) => {
+            const u = urlOf(input);
+            const page = Number(u.searchParams.get('page') ?? '0');
+            asked.push(isReplay(u) ? `replay#${page}` : `${u.pathname}#${page}`);
+            if (!isReplay(u)) return Promise.resolve(shortPage(from.getTime() + 1_000, 'new'));
+            return page < readable
+              ? Promise.resolve(fullPage(from.getTime() - 9 * 60_000, page))
+              : stop();
+          },
+          undefined,
+          fakeClock()
+        );
+        expect(result.through).toEqual(repeated ? from : new Date(NOW.getTime() - 2 * 60_000));
+        expect(result.events).toHaveLength(1 + readable * 100);
+        expect(result.retryAfterMs).toBe(kind === 'rate_limited' ? 600_000 : undefined);
+        // The settings are not read in a poll that the tenant has cut short.
+        expect(asked).toEqual([
+          '/api/v2/logs#0',
+          ...Array.from({ length: readable + 1 }, (_, page) => `replay#${page}`),
+        ]);
+      }
+    }
+  );
+
+  it('reads a skipped replay after the time the tenant asked for', () =>
+    withRuntimeTestDb(async (db) => {
+      const env = {
+        PANOPTES_PROVIDER_AUTH0_DOMAIN: 'Auth=acme.us.auth0.com',
+        PANOPTES_PROVIDER_AUTH0_TOKEN: 'synthetic-auth0-token-1234567890',
+      };
+      const minute = (n: number) => new Date(NOW.getTime() + n * 60_000);
+      let readable = [minute(-20)];
+      let limited = false;
+      const poll = async (at: Date) => {
+        await collectProviders(db, at, env, (input) => {
+          const u = urlOf(input);
+          if (limited && isReplay(u))
+            return Promise.resolve(
+              new Response(null, { status: 429, headers: { 'retry-after': '3600' } })
+            );
+          const [from = 0, to = 0] = [
+            ...(u.searchParams.get('q') ?? '').matchAll(/\d{4}-[^ \]]+Z/g),
+          ].map((match) => Date.parse(match[0]));
+          return Promise.resolve(
+            Response.json(
+              u.pathname === '/api/v2/logs'
+                ? readable
+                    .filter((date) => date.getTime() >= from && date.getTime() <= to)
+                    .map((date) => ({
+                      log_id: `log-${date.toISOString()}`,
+                      date: date.toISOString(),
+                      type: 'fp',
+                    }))
+                : []
+            )
+          );
+        });
+        const [state] = await db`
+          select last_error, collected_through, next_attempt_at,
+                 (select count(*)::int from events where source = provider_feeds.source) as stored
+          from provider_feeds where provider = 'auth0'`;
+        return state;
+      };
+
+      expect(await poll(NOW)).toMatchObject({ stored: 1, collected_through: minute(-2) });
+      readable = [...readable, minute(1)];
+      limited = true;
+      expect(await poll(minute(5))).toEqual({
+        last_error: null,
+        stored: 2,
+        collected_through: minute(-2),
+        next_attempt_at: minute(65),
+      });
+      // This entry was written before the first checkpoint and became readable after it.
+      readable = [...readable, minute(-8)];
+      limited = false;
+      expect(await poll(minute(64))).toMatchObject({ stored: 2 });
+      expect(await poll(minute(65))).toEqual({
+        last_error: null,
+        stored: 3,
+        collected_through: minute(63),
+        next_attempt_at: minute(70),
+      });
+    }));
+
+  it('reads the settings of a tenant with more entries than one poll can hold', async () => {
+    const asked: string[] = [];
+    const result = await collectAuth0(
+      feed,
+      NOW,
+      cursor,
+      createdAt,
+      (input) => {
+        const u = urlOf(input);
+        asked.push(u.pathname);
+        if (u.pathname === '/api/v2/guardian/factors')
+          return Promise.resolve(Response.json([{ name: 'otp', enabled: false }]));
+        if (u.pathname !== '/api/v2/logs') return Promise.resolve(Response.json([]));
+        return Promise.resolve(
+          fullPage(cursor.getTime() + 1_000, Number(u.searchParams.get('page') ?? '0'))
+        );
+      },
+      undefined,
+      fakeClock()
+    );
+    expect(asked.slice(10)).toEqual(['/api/v2/guardian/factors', '/api/v2/connections']);
+    expect(result.through.getTime()).toBe(cursor.getTime() + 1_000 + 999 * 100 - 1);
+    expect(result.events).toHaveLength(999 + 1);
+    expect(result.events.at(-1)?.action).toBe('idp_mfa_bypassed');
+  });
+
+  it('never moves the checkpoint past the range it asked for', async () => {
+    const result = await collectAuth0(
+      feed,
+      NOW,
+      cursor,
+      createdAt,
+      (input) => {
+        const page = Number(urlOf(input).searchParams.get('page') ?? '0');
+        return page === 0
+          ? Promise.resolve(fullPage(NOW.getTime() - 2 * 60_000 - 5_000, 0))
+          : stops[0]![1]();
+      },
+      undefined,
+      fakeClock()
+    );
+    expect(result.through).toEqual(new Date(NOW.getTime() - 2 * 60_000));
+  });
+
+  it('still reports a broken row in the replay', async () => {
+    await expect(
+      collectAuth0(
         feed,
         NOW,
         cursor,
         createdAt,
-        (input) => {
-          const u = urlOf(input);
-          const page = Number(u.searchParams.get('page') ?? '0');
-          if (u.pathname !== '/api/v2/logs') {
-            asked.push(u.pathname);
-            return Promise.resolve(Response.json([]));
-          }
-          asked.push(isReplay(u) ? `replay#${page}` : `new#${page}`);
-          if (!isReplay(u)) return Promise.resolve(shortPage(cursor.getTime() + 1_000, 'new'));
-          return page < readable
-            ? Promise.resolve(fullPage(cursor.getTime() - 9 * 60_000, page))
-            : stop();
-        },
+        (input) =>
+          Promise.resolve(
+            isReplay(urlOf(input))
+              ? Response.json([{ log_id: 'broken', date: 'yesterday', type: 'fp' }])
+              : shortPage(cursor.getTime() + 1_000, 'new')
+          ),
         undefined,
         fakeClock()
-      );
-      expect(result.through).toEqual(new Date(NOW.getTime() - 2 * 60_000));
-      expect(result.events).toHaveLength(1 + readable * 100);
-      expect(asked).toEqual([
-        'new#0',
-        '/api/v2/guardian/factors',
-        '/api/v2/connections',
-        ...Array.from({ length: readable + 1 }, (_, page) => `replay#${page}`),
-      ]);
-    }
+      )
+    ).rejects.toMatchObject({ kind: 'malformed' });
   });
 
   it.each(['/api/v2/guardian/factors', '/api/v2/connections'])(
@@ -1131,6 +1262,7 @@ describe('Auth0 log reads that stop early', () => {
       );
       expect(result.events).toHaveLength(1);
       expect(result.through).toEqual(new Date(NOW.getTime() - 2 * 60_000));
+      expect(result.retryAfterMs).toBe(600_000);
       // The tenant is not asked again in a poll that it has refused.
       expect(asked.at(-1)).toBe(limited);
     }
@@ -1236,7 +1368,10 @@ describe('Auth0 log reads that stop early', () => {
           createdAt,
           (input) => {
             asked += 1;
-            if (asked > allowed) return stops[0]![1]();
+            if (asked > allowed)
+              return Promise.resolve(
+                new Response(null, { status: 429, headers: { 'retry-after': '60' } })
+              );
             clock.advance(latency);
             if (clock.now() > 20_000) return stops[1]![1]();
             const u = urlOf(input);
@@ -1259,7 +1394,8 @@ describe('Auth0 log reads that stop early', () => {
         );
         for (const event of result.events) stored.add(event.event_id ?? '');
         through = result.through;
-        at += at - through.getTime() > 10 * 60_000 ? 60_000 : 5 * 60_000;
+        const normal = at - through.getTime() > 10 * 60_000 ? 60_000 : 5 * 60_000;
+        at += Math.max(normal, result.retryAfterMs ?? 0);
       }
       expect(at - through.getTime()).toBeLessThan(15 * 60_000);
       // Nothing between the first checkpoint and the last one is missing.

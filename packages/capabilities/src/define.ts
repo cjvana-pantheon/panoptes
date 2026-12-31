@@ -283,17 +283,18 @@ function isStorableJson(value: unknown, level: number): boolean {
  * Anything else is `invalid_input`, so no input can make the insert fail. A top-level `__proto__`
  * key is dropped by zod's record parsing, so it can never replace the object's prototype.
  */
-export const jsonObjectSchema = z
-  .record(z.string(), z.unknown())
-  .refine(
-    (value) =>
-      isStorableJson(value, 1) && JSON.stringify(value).length <= JSON_OBJECT_MAX_CHARACTERS,
-    {
+export const jsonObjectSchema = jsonObjectUpTo(JSON_OBJECT_MAX_CHARACTERS);
+
+/** `jsonObjectSchema` with another length limit. */
+export function jsonObjectUpTo(maxCharacters: number) {
+  return z
+    .record(z.string(), z.unknown())
+    .refine((value) => isStorableJson(value, 1) && JSON.stringify(value).length <= maxCharacters, {
       message:
-        'the object must be plain JSON of at most 32 levels and 100000 characters, with no NUL ' +
-        'character or unpaired surrogate',
-    }
-  );
+        `the object must be plain JSON of at most 32 levels and ${maxCharacters} characters, ` +
+        'with no NUL character or unpaired surrogate',
+    });
+}
 
 // Pagination. Every list capability, in this package and later ones, takes
 // `{ limit?: number, cursor?: string }` and returns `{ items, next_cursor: string | null }`.
