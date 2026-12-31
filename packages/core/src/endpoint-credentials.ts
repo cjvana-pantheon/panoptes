@@ -172,13 +172,9 @@ function stripControlChars(raw: string): string {
   return out;
 }
 
-/** Resolves an endpoint filesystem path in full, for classification and hashing. */
-export function resolveEndpointPath(raw: string): string {
-  const clean = stripControlChars(raw)
-    .toWellFormed()
-    .trim()
-    .replaceAll('\\', '/')
-    .replace(/\/{2,}/g, '/');
+/** Resolves dot segments, repeated slashes and a drive prefix in a path that uses forward slashes. */
+function resolveSegments(path: string): string {
+  const clean = path.trim().replace(/\/{2,}/g, '/');
   if (clean === '') return '';
 
   const driveMatch = /^([a-zA-Z]:)(\/.*)?$/.exec(clean);
@@ -204,6 +200,28 @@ export function resolveEndpointPath(raw: string): string {
   return resolved === '' && isAbsolute ? `${drivePrefix}/` : resolved;
 }
 
+/** Resolves an endpoint filesystem path in full, for classification and display. */
+export function resolveEndpointPath(raw: string): string {
+  return resolveSegments(stripControlChars(raw).toWellFormed().replaceAll('\\', '/'));
+}
+
+/**
+ * The text that tells one file from another, for hashing. It is the resolved path, but a control
+ * character or unpaired surrogate becomes an escape where `resolveEndpointPath` drops or replaces
+ * it, so two raw paths never share a case. A resolved path holds no backslash, so none can spell
+ * an escape.
+ */
+export function endpointPathKey(raw: string): string {
+  return resolveSegments(
+    raw
+      .replaceAll('\\', '/')
+      .replace(
+        /[\p{Cc}\p{Cs}]/gu,
+        (char) => `\\${char.charCodeAt(0).toString(16).padStart(4, '0')}`
+      )
+  );
+}
+
 /** The path as stored and shown: resolved, then cut to 500. Different long paths can share it. */
 export function normalizeEndpointPath(raw: string): string {
   let normalized = resolveEndpointPath(raw);
@@ -215,13 +233,13 @@ export function normalizeEndpointPath(raw: string): string {
   return normalized;
 }
 
-/** Hashes a path from `resolveEndpointPath`, never the stored cut, which long paths can share. */
+/** Hashes a key from `endpointPathKey`, never the stored path, which different files can share. */
 export function hashNormalizedEndpointPath(
-  resolvedPath: string,
+  pathKey: string,
   osFamily: EndpointOsFamily = 'unknown'
 ): string {
   // Linux filesystems are case-sensitive; macOS/Windows default to case-insensitive matching.
-  const key = osFamily === 'linux' ? resolvedPath : resolvedPath.toLowerCase();
+  const key = osFamily === 'linux' ? pathKey : pathKey.toLowerCase();
   return createHash('sha256').update(key, 'utf8').digest('hex');
 }
 

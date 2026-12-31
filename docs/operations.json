@@ -18407,7 +18407,7 @@
     {
       "name": "endpointcreds.events_ingest",
       "title": "Ingest endpoint plaintext credential-file events",
-      "description": "Idempotently ingests metadata-only endpoint file creation, modification, and deletion events (from EDR, MDM, or osquery collectors). Opens or refreshes per-host remediation cases on writes and automatically closes open cases when a matching deletion arrives. A disabled class skips writes only, so a deletion still closes its open case. Never accepts file contents or raw secrets; never exposed over MCP.",
+      "description": "Idempotently ingests metadata-only endpoint file creation, modification, and deletion events (from EDR, MDM, or osquery collectors). Opens or refreshes per-host remediation cases on writes and automatically closes open cases when a matching deletion arrives. A disabled class skips writes only, so a deletion still closes its open case. A deletion without a class takes the one of its open case. unclassified_skipped counts events left without a class and paths that are blank once cleaned. Never accepts file contents or raw secrets; never exposed over MCP.",
       "scope": "run",
       "write": true,
       "account_only": false,
@@ -18457,7 +18457,7 @@
                     "cli_token"
                   ]
                 },
-                "path": { "type": "string", "minLength": 1, "maxLength": 4096 },
+                "path": { "type": "string", "maxLength": 4096 },
                 "process_name": {
                   "anyOf": [
                     { "type": "string", "minLength": 1, "maxLength": 160 },

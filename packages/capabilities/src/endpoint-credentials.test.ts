@@ -21,12 +21,15 @@ const ago = (days: number) => new Date(NOW.getTime() - days * DAY);
 
 interface Ingested {
   inserted: number;
+  duplicates_skipped: number;
   disabled_skipped: number;
   unclassified_skipped: number;
   cases_opened: number;
   cases_closed_deleted: number;
 }
 interface Case {
+  id: string;
+  os_family: string;
   credential_class: string;
   status: string;
   policy_mode: string;
@@ -56,6 +59,8 @@ async function desk(db: Sql) {
       }),
     cases: (input: object = {}) =>
       call<{ overdue_count: number; items: Case[] }>(runner, 'endpointcreds.cases_list', input),
+    close: (id: string) =>
+      call(admin, 'endpointcreds.case_close', { id, close_reason: 'Laptop wiped and returned' }),
   };
 }
 
@@ -629,5 +634,208 @@ describe('endpoint plaintext credential-file hygiene capabilities', () => {
       });
       expect((await cases({ status: 'open' })).items).toHaveLength(3);
       await expectCode(ingest({ ...write, path: `/${'a'.repeat(4096)}` }), 'invalid_input');
+    }));
+
+  it('closes a case on a deletion that names no class when its path names none either', () =>
+    withRuntimeTestDb(async (db) => {
+      const { ingest, cases } = await desk(db);
+      const path = '/srv/northwind/deploy-token.txt';
+      const write = { event_kind: 'created', path, credential_class: 'cli_token' };
+      const gone = { event_kind: 'deleted', path, event_id: 'gone-1', at: ago(4) };
+      await ingest({ ...write, at: ago(5) });
+      expect(await ingest(gone)).toMatchObject({
+        inserted: 1,
+        unclassified_skipped: 0,
+        cases_closed_deleted: 1,
+      });
+      expect([
+        ...(await db`
+          select credential_class from endpoint_credential_events where event_kind = 'deleted'`),
+      ]).toEqual([{ credential_class: 'cli_token' }]);
+
+      // A replay is a duplicate, though its case is closed by now.
+      expect(await ingest(gone)).toMatchObject({ duplicates_skipped: 1, unclassified_skipped: 0 });
+
+      // The write can be in the same batch. Another path, machine or closed case gives no class.
+      expect(
+        await ingest(
+          { event_kind: 'deleted', path, at: ago(2) },
+          { ...write, at: ago(3) },
+          { event_kind: 'deleted', path, at: ago(1) },
+          { event_kind: 'deleted', path: '/srv/northwind/notes.txt', at: ago(1) },
+          { event_kind: 'deleted', path, machine_key: 'laptop-02', at: ago(1) }
+        )
+      ).toMatchObject({
+        inserted: 2,
+        unclassified_skipped: 3,
+        cases_opened: 1,
+        cases_closed_deleted: 1,
+      });
+      expect((await cases({ status: 'open' })).items).toEqual([]);
+    }));
+
+  it('keeps one case for one file when only some events name the OS family', () =>
+    withRuntimeTestDb(async (db) => {
+      const { ingest, cases, close } = await desk(db);
+      const path = '/home/Dev/App/.env';
+      const linux = { os_family: 'linux' };
+      const outcomes = [];
+      for (const [i, [first, second]] of [
+        [{}, linux],
+        [linux, {}],
+      ].entries()) {
+        const on = (suffix: string) => ({ path, machine_key: `host-${i}-${suffix}` });
+        // A write by one collector, a write by the other, then a deletion by the second.
+        outcomes.push(
+          await ingest({ ...on('write'), ...first, event_kind: 'created', at: ago(5) }),
+          await ingest({ ...on('write'), ...second, event_kind: 'modified', at: ago(4) }),
+          await ingest({ ...on('write'), ...second, event_kind: 'deleted', at: ago(3) }),
+          // The same without the write in between.
+          await ingest({ ...on('gone'), ...first, event_kind: 'created', at: ago(5) }),
+          await ingest({ ...on('gone'), ...second, event_kind: 'deleted', at: ago(3) }),
+          // A deletion without a case still turns a late write away.
+          await ingest({ ...on('late'), ...first, event_kind: 'deleted', at: ago(3) }),
+          await ingest({ ...on('late'), ...second, event_kind: 'created', at: ago(4) }),
+          await ingest({ ...on('manual'), ...first, event_kind: 'created', at: ago(5) })
+        );
+        // So does a case that somebody closed.
+        await close((await cases({ machine_key: `host-${i}-manual` })).items[0]!.id);
+        outcomes.push(
+          await ingest({ ...on('manual'), ...second, event_kind: 'modified', at: ago(4) })
+        );
+      }
+      const seen = outcomes.map((o) => [o.cases_opened, o.cases_closed_deleted]);
+      const expected = [
+        [1, 0],
+        [0, 0],
+        [0, 1],
+        [1, 0],
+        [0, 1],
+        [0, 0],
+        [0, 0],
+        [1, 0],
+        [0, 0],
+      ];
+      expect(seen).toEqual([...expected, ...expected]);
+      expect((await cases({ status: 'open' })).items).toEqual([]);
+    }));
+
+  it('keeps two files that differ only in letter case apart on a machine that reports linux', () =>
+    withRuntimeTestDb(async (db) => {
+      const { ingest, cases } = await desk(db);
+      const [lower, upper] = ['/srv/app/.env', '/srv/App/.env'];
+      const linux = { os_family: 'linux' };
+      const open = async (machine_key: string) =>
+        (await cases({ status: 'open', machine_key })).items
+          .map((item) => `${item.os_family} ${item.normalized_path.text}`)
+          .sort();
+      const at = (days: number, machine_key: string) => ({ at: ago(days), machine_key });
+
+      // The second collector never names the family, but the machine is known to run linux.
+      const known = 'host-known';
+      await ingest({ ...linux, ...at(9, known), event_kind: 'created', path: lower });
+      expect(await ingest({ ...at(8, known), event_kind: 'created', path: upper })).toMatchObject({
+        cases_opened: 1,
+      });
+      expect(await open(known)).toEqual([`linux ${upper}`, `linux ${lower}`]);
+      await ingest({ ...linux, ...at(7, known), event_kind: 'deleted', path: upper });
+      expect(await open(known)).toEqual([`linux ${lower}`]);
+      // Its report of the same deletion leaves the other file alone.
+      expect(await ingest({ ...at(7, known), event_kind: 'deleted', path: upper })).toMatchObject({
+        cases_closed_deleted: 0,
+      });
+      expect(await open(known)).toEqual([`linux ${lower}`]);
+
+      // A case opened before the family was known takes it, so the other file gets its own.
+      const learned = 'host-learned';
+      await ingest({ ...at(9, learned), event_kind: 'created', path: upper });
+      expect(await open(learned)).toEqual([`unknown ${upper}`]);
+      await ingest({ ...linux, ...at(8, learned), event_kind: 'modified', path: upper });
+      expect(await open(learned)).toEqual([`linux ${upper}`]);
+      await ingest({ ...linux, ...at(7, learned), event_kind: 'created', path: lower });
+      expect(await open(learned)).toEqual([`linux ${upper}`, `linux ${lower}`]);
+      await ingest({ ...linux, ...at(6, learned), event_kind: 'deleted', path: lower });
+      expect(await open(learned)).toEqual([`linux ${upper}`]);
+
+      // macOS and an unknown family fold case.
+      expect(
+        await ingest(
+          { ...at(9, 'mac'), event_kind: 'created', path: upper },
+          { ...at(8, 'mac'), event_kind: 'modified', path: lower, os_family: 'macos' },
+          { ...at(7, 'mac'), event_kind: 'modified', path: upper }
+        )
+      ).toMatchObject({ inserted: 3, cases_opened: 1 });
+    }));
+
+  it('takes paths with control characters or broken text without merging them', () =>
+    withRuntimeTestDb(async (db) => {
+      const { ingest, cases } = await desk(db);
+      const write = { event_kind: 'created', os_family: 'linux', at: ago(2) };
+      const paths = [
+        '/home/dev/.npmrc',
+        '/home/dev/.npm\u0007rc',
+        '/home/dev/.npm\u0000rc',
+        '/home/dev/.npmrc\n',
+        '/home/dev/\ud800/.npmrc',
+        '/home/dev/\ud801/.npmrc',
+        '/home/dev/\ufffd/.npmrc',
+      ];
+      expect(await ingest(...paths.map((path) => ({ ...write, path })))).toMatchObject({
+        inserted: 7,
+        unclassified_skipped: 0,
+        cases_opened: 7,
+      });
+      const names = async () =>
+        (await cases({ status: 'open' })).items.map((item) => item.normalized_path.text).sort();
+      const plain = '/home/dev/.npmrc';
+      const replaced = '/home/dev/\ufffd/.npmrc';
+      expect(await names()).toEqual([plain, plain, plain, plain, replaced, replaced, replaced]);
+
+      // Each deletion closes the case of its own raw path, however the path is spelled otherwise.
+      expect(
+        await ingest(
+          { event_kind: 'deleted', path: '/home/dev/x/..//.npm\u0007rc', at: ago(1) },
+          { event_kind: 'deleted', path: '/home/dev/\ud801/.npmrc', at: ago(1) }
+        )
+      ).toMatchObject({ cases_closed_deleted: 2 });
+      expect(await names()).toEqual([plain, plain, plain, replaced, replaced]);
+
+      // Nothing is left of these paths, so they are counted and the rest of the batch goes in.
+      const blank = ['', '  ', '\u0007\n', './ /', `./${' '.repeat(600)}x`];
+      expect(
+        await ingest(
+          ...blank.map((path) => ({ ...write, path, credential_class: 'dotenv' })),
+          ...blank.map((path) => ({ event_kind: 'deleted', path, at: ago(1) })),
+          { ...write, path: '/home/dev/.netrc' }
+        )
+      ).toMatchObject({ inserted: 1, unclassified_skipped: 10, cases_opened: 1 });
+    }));
+
+  it('keeps the order of a deletion and a new write that both lie in the future', () =>
+    withRuntimeTestDb(async (db) => {
+      const { ingest, cases } = await desk(db);
+      const path = '/Users/dev/.netrc';
+      const at = (seconds: number) => new Date(NOW.getTime() + seconds * 1000);
+      const status = async (machine_key: string) =>
+        (await cases({ machine_key })).items.map((item) => item.status);
+
+      const again = { path, machine_key: 'host-again' };
+      await ingest({ ...again, event_kind: 'created', at: ago(1) });
+      expect(
+        await ingest(
+          { ...again, event_kind: 'created', at: at(120) },
+          { ...again, event_kind: 'deleted', at: at(60) }
+        )
+      ).toMatchObject({ cases_opened: 1, cases_closed_deleted: 1 });
+      expect(await status('host-again')).toEqual(['open', 'closed_deleted']);
+
+      const gone = { path, machine_key: 'host-gone' };
+      expect(
+        await ingest(
+          { ...gone, event_kind: 'deleted', at: at(120) },
+          { ...gone, event_kind: 'created', at: at(60) }
+        )
+      ).toMatchObject({ cases_opened: 1, cases_closed_deleted: 1 });
+      expect(await status('host-gone')).toEqual(['closed_deleted']);
     }));
 });

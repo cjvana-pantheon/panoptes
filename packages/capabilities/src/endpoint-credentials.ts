@@ -19,9 +19,9 @@ import {
   endpointCredentialCaseSchema,
   endpointCredentialPolicyFromRow,
   endpointCredentialPolicySchema,
+  endpointPathKey,
   hashNormalizedEndpointPath,
   normalizeEndpointPath,
-  resolveEndpointPath,
   untrusted,
   untrustedTextSchema,
 } from '@panoptes/core';
@@ -148,26 +148,30 @@ async function loadEffectivePolicies(
 const dueAfter = (policy: EffectivePolicy, write: Date): Date | null =>
   policy.mode === 'enforce_notify' ? new Date(write.getTime() + policy.due_days * DAY_MS) : null;
 
-/**
- * The family to hash a deletion under when its collector did not name one: that of the open case
- * for this path, else of any open case on the machine. Read under the machine lock.
- */
-async function openCaseOsFamily(
-  db: TransactionSql,
-  machineKey: string,
-  resolvedPath: string
-): Promise<(typeof ENDPOINT_OS_FAMILIES)[number]> {
-  const [match] = await db<{ os_family: (typeof ENDPOINT_OS_FAMILIES)[number] }[]>`
-    select os_family from endpoint_credential_cases
-    where machine_key = ${machineKey} and status = 'open'
-    order by path_hash = case os_family
-        when 'linux' then ${hashNormalizedEndpointPath(resolvedPath, 'linux')}
-        else ${hashNormalizedEndpointPath(resolvedPath)}
-      end desc,
-      os_family = 'unknown', last_event_at desc, id
-    limit 1`;
-  return match?.os_family ?? 'unknown';
+type EndpointOsFamily = (typeof ENDPOINT_OS_FAMILIES)[number];
+
+/** The machine and path of an event: the hash linux uses, and the case-folded one of the others. */
+interface EventFile {
+  readonly machine_key: string;
+  readonly os_family: EndpointOsFamily;
+  readonly exact_hash: string;
+  readonly folded_hash: string;
 }
+
+/**
+ * The rows of the case or event table about the file of an event. A row stores the hash of its own
+ * family, so when either side's family is unknown this compares the hash the row would have stored
+ * for this path. Rows of a machine that reports linux therefore stay case sensitive.
+ */
+const sameFile = (db: TransactionSql, file: EventFile) => db`
+  machine_key = ${file.machine_key}
+  and path_hash in (${file.exact_hash}, ${file.folded_hash})
+  and path_hash = ${
+    file.os_family === 'unknown'
+      ? db`case os_family when 'linux' then ${file.exact_hash} else ${file.folded_hash} end`
+      : db`case os_family when 'unknown' then ${file.folded_hash}
+             else ${file.os_family === 'linux' ? file.exact_hash : file.folded_hash} end`
+  }`;
 
 const effectivePolicyOutputSchema = z.object({
   credential_class: z.enum(ENDPOINT_CREDENTIAL_CLASSES),
@@ -293,7 +297,8 @@ const ingestEventItemSchema = z.strictObject({
   owner_handle: singleLineText(1, 160).nullable().optional(),
   os_family: z.enum(ENDPOINT_OS_FAMILIES).default('unknown'),
   credential_class: z.enum(ENDPOINT_CREDENTIAL_CLASSES).optional(),
-  path: singleLineText(1, MAX_RAW_PATH),
+  // Any text: resolveEndpointPath cleans it, so one odd path cannot reject the whole batch.
+  path: z.string().max(MAX_RAW_PATH),
   process_name: singleLineText(1, 160).nullable().optional(),
   observed_at: isoTimeSchema,
 });
@@ -305,8 +310,10 @@ export const endpointCredsEventsIngest = defineCapability({
     'Idempotently ingests metadata-only endpoint file creation, modification, and deletion ' +
     'events (from EDR, MDM, or osquery collectors). Opens or refreshes per-host remediation cases ' +
     'on writes and automatically closes open cases when a matching deletion arrives. A disabled ' +
-    'class skips writes only, so a deletion still closes its open case. Never accepts file ' +
-    'contents or raw secrets; never exposed over MCP.',
+    'class skips writes only, so a deletion still closes its open case. A deletion without a class ' +
+    'takes the one of its open case. unclassified_skipped counts events left without a class and ' +
+    'paths that are blank once cleaned. Never accepts file contents or raw secrets; never exposed ' +
+    'over MCP.',
   scope: 'run',
   write: true,
   mcp: false,
@@ -328,16 +335,16 @@ export const endpointCredsEventsIngest = defineCapability({
     const now = ctx.now();
     const policies = await loadEffectivePolicies(ctx.db);
 
-    interface PreparedEvent {
+    interface PreparedEvent extends EventFile {
       readonly event_id: string;
       readonly event_kind: (typeof ENDPOINT_CREDENTIAL_EVENT_KINDS)[number];
-      readonly machine_key: string;
       readonly owner_handle: string | null;
-      readonly os_family: (typeof ENDPOINT_OS_FAMILIES)[number];
-      readonly credential_class: EndpointCredentialClass;
-      readonly resolved_path: string;
+      /** Null only on a deletion, which then takes the class of its open case. */
+      readonly credential_class: EndpointCredentialClass | null;
       readonly normalized_path: string;
       readonly process_name: string | null;
+      /** The reported time, which orders the batch, and the time stored, never later than now. */
+      readonly reported_at: Date;
       readonly observed_at: Date;
     }
 
@@ -348,17 +355,13 @@ export const endpointCredsEventsIngest = defineCapability({
       if (raw.observed_at.getUTCFullYear() < 1970) {
         throw new PanoptesError('invalid_input', 'observed_at must be in or after 1970 UTC');
       }
-      const resolvedPath = resolveEndpointPath(raw.path);
-      if (resolvedPath === '') {
+      const normalizedPath = normalizeEndpointPath(raw.path);
+      const cls = raw.credential_class ?? classifyEndpointCredentialPath(raw.path);
+      if (normalizedPath.trim() === '' || (cls === null && raw.event_kind !== 'deleted')) {
         unclassified += 1;
         continue;
       }
-      const cls = raw.credential_class ?? classifyEndpointCredentialPath(resolvedPath);
-      if (cls === null) {
-        unclassified += 1;
-        continue;
-      }
-      const observedAt = raw.observed_at.getTime() > now.getTime() ? now : raw.observed_at;
+      const pathKey = endpointPathKey(raw.path);
       prepared.push({
         event_id: raw.event_id.trim(),
         event_kind: raw.event_kind,
@@ -366,25 +369,40 @@ export const endpointCredsEventsIngest = defineCapability({
         owner_handle: raw.owner_handle?.trim() ?? null,
         os_family: raw.os_family,
         credential_class: cls,
-        resolved_path: resolvedPath,
-        normalized_path: normalizeEndpointPath(raw.path),
+        normalized_path: normalizedPath,
+        exact_hash: hashNormalizedEndpointPath(pathKey, 'linux'),
+        folded_hash: hashNormalizedEndpointPath(pathKey),
         process_name: raw.process_name?.trim() ?? null,
-        observed_at: observedAt,
+        reported_at: raw.observed_at,
+        observed_at: raw.observed_at > now ? now : raw.observed_at,
       });
     }
 
-    // Sort by (machine_key, observed_at, created->modified->deleted), so a deletion is read after
+    // Sort by (machine_key, reported_at, created->modified->deleted), so a deletion is read after
     // the write it follows, and acquire per-machine advisory locks in sorted order.
     prepared.sort(
       (a, b) =>
         a.machine_key.localeCompare(b.machine_key) ||
-        a.observed_at.getTime() - b.observed_at.getTime() ||
+        a.reported_at.getTime() - b.reported_at.getTime() ||
         EVENT_KIND_ORDER[a.event_kind] - EVENT_KIND_ORDER[b.event_kind]
     );
     const machines = [...new Set(prepared.map((p) => p.machine_key))].sort();
     for (const machine of machines) {
       await ctx.db`select pg_advisory_xact_lock(hashtextextended(${'panoptes:endpointcreds:' + machine}::text, 0))`;
     }
+
+    // On a machine that reports linux, an event whose collector names no family is one of linux too.
+    const linuxMachines = new Set(
+      prepared.filter((p) => p.os_family === 'linux').map((p) => p.machine_key)
+    );
+    for (const row of await ctx.db<{ machine_key: string }[]>`
+      select machine_key from endpoint_credential_cases
+      where machine_key = any(${machines}::text[]) and os_family = 'linux'
+      union
+      select machine_key from endpoint_credential_events
+      where machine_key = any(${machines}::text[]) and event_kind = 'deleted'
+        and os_family = 'linux'`)
+      linuxMachines.add(row.machine_key);
 
     let inserted = 0;
     let duplicates = 0;
@@ -393,8 +411,11 @@ export const endpointCredsEventsIngest = defineCapability({
     let casesClosedDeleted = 0;
 
     for (const ev of prepared) {
-      const policy = policies.get(ev.credential_class)!;
-      if (policy.mode === 'disabled' && ev.event_kind !== 'deleted') {
+      if (
+        ev.event_kind !== 'deleted' &&
+        ev.credential_class !== null &&
+        policies.get(ev.credential_class)!.mode === 'disabled'
+      ) {
         disabledSkipped += 1;
         continue;
       }
@@ -408,10 +429,8 @@ export const endpointCredsEventsIngest = defineCapability({
       }
 
       const osFamily =
-        ev.event_kind === 'deleted' && ev.os_family === 'unknown'
-          ? await openCaseOsFamily(ctx.db, ev.machine_key, ev.resolved_path)
-          : ev.os_family;
-      const pathHash = hashNormalizedEndpointPath(ev.resolved_path, osFamily);
+        ev.os_family === 'unknown' && linuxMachines.has(ev.machine_key) ? 'linux' : ev.os_family;
+      const pathHash = osFamily === 'linux' ? ev.exact_hash : ev.folded_hash;
 
       // Isolate each event's case mutation + append-only event insert inside a savepoint so a
       // concurrent duplicate (source, event_id) on another machine rolls back cleanly without
@@ -421,6 +440,7 @@ export const endpointCredsEventsIngest = defineCapability({
           const [openCase] = await sp<
             {
               id: string;
+              os_family: EndpointOsFamily;
               credential_class: EndpointCredentialClass;
               policy_mode: EndpointCredentialPolicyMode;
               last_write_at: Date;
@@ -428,12 +448,24 @@ export const endpointCredsEventsIngest = defineCapability({
               due_at: Date | null;
             }[]
           >`
-            select id, credential_class, policy_mode, last_write_at, last_event_at, due_at
+            select id, os_family, credential_class, policy_mode, last_write_at, last_event_at,
+                   due_at
             from endpoint_credential_cases
-            where machine_key = ${ev.machine_key}
-              and path_hash = ${pathHash}
-              and status = 'open'
+            where ${sameFile(sp, ev)} and status = 'open'
+            order by path_hash = ${ev.exact_hash} desc
+            limit 1
             for update`;
+          const credentialClass = ev.credential_class ?? openCase?.credential_class;
+          if (credentialClass === undefined) return null;
+          if (openCase?.os_family === 'unknown' && osFamily !== 'unknown') {
+            // The case takes the family once it is known, so another file on linux whose path
+            // differs only in letter case gets its own.
+            await sp`
+              update endpoint_credential_cases
+              set os_family = ${osFamily}, path_hash = ${pathHash},
+                  normalized_path = ${ev.normalized_path}, updated_at = ${now}
+              where id = ${openCase.id}::uuid`;
+          }
 
           let linkedCaseId: string | null = null;
           let opened = 0;
@@ -456,22 +488,23 @@ export const endpointCredsEventsIngest = defineCapability({
               }
             }
           } else {
-            // Ignore delayed writes older than any closure or prior deletion event for this file.
+            // Ignore delayed writes older than any closure or prior deletion event for this file. A
+            // write reported in the future is stored as now, like the deletion it may follow in this
+            // batch, so an equal time does not make it late.
+            const newer = ev.reported_at > now ? sp`>` : sp`>=`;
             const [[newerClosed], [newerDeleteEvent]] = await Promise.all([
               sp<{ closed_at: Date }[]>`
                 select closed_at from endpoint_credential_cases
-                where machine_key = ${ev.machine_key}
-                  and path_hash = ${pathHash}
+                where ${sameFile(sp, ev)}
                   and status <> 'open'
-                  and closed_at >= ${ev.observed_at}
+                  and closed_at ${newer} ${ev.observed_at}
                 order by closed_at desc
                 limit 1`,
               sp<{ observed_at: Date }[]>`
                 select observed_at from endpoint_credential_events
-                where machine_key = ${ev.machine_key}
-                  and path_hash = ${pathHash}
+                where ${sameFile(sp, ev)}
                   and event_kind = 'deleted'
-                  and observed_at >= ${ev.observed_at}
+                  and observed_at ${newer} ${ev.observed_at}
                 order by observed_at desc
                 limit 1`,
             ]);
@@ -495,6 +528,7 @@ export const endpointCredsEventsIngest = defineCapability({
                 where id = ${openCase.id}::uuid and status = 'open'`;
               linkedCaseId = openCase.id;
             } else if (!newerClosed && !newerDeleteEvent) {
+              const policy = policies.get(credentialClass)!;
               const [created] = await sp<{ id: string }[]>`
                 insert into endpoint_credential_cases (
                   machine_key, owner_handle, os_family, credential_class, normalized_path, path_hash,
@@ -502,7 +536,7 @@ export const endpointCredsEventsIngest = defineCapability({
                   due_at, created_at, updated_at
                 )
                 values (
-                  ${ev.machine_key}, ${ev.owner_handle}, ${osFamily}, ${ev.credential_class},
+                  ${ev.machine_key}, ${ev.owner_handle}, ${osFamily}, ${credentialClass},
                   ${ev.normalized_path}, ${pathHash}, ${ev.process_name}, 'open', ${policy.mode},
                   ${ev.observed_at}, ${ev.observed_at}, ${ev.observed_at},
                   ${dueAfter(policy, ev.observed_at)}, ${now}, ${now}
@@ -523,7 +557,7 @@ export const endpointCredsEventsIngest = defineCapability({
             )
             values (
               ${input.source}, ${ev.event_id}, ${ev.event_kind}, ${ev.machine_key},
-              ${ev.owner_handle}, ${osFamily}, ${ev.credential_class},
+              ${ev.owner_handle}, ${osFamily}, ${credentialClass},
               ${ev.normalized_path}, ${pathHash}, ${ev.process_name}, ${linkedCaseId}::uuid,
               ${ev.observed_at}, ${now}
             )
@@ -534,6 +568,10 @@ export const endpointCredsEventsIngest = defineCapability({
           }
           return { opened, closedDeleted };
         });
+        if (outcome === null) {
+          unclassified += 1;
+          continue;
+        }
         inserted += 1;
         casesOpened += outcome.opened;
         casesClosedDeleted += outcome.closedDeleted;
