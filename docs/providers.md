@@ -93,20 +93,22 @@ The [local reader](provider-sync.md#storage-and-recovery) has separate limits. T
 - Auth0 has 20 seconds and up to 22 requests, and starts at most two requests a second. Each poll
   reads up to 1,000 entries after the checkpoint, then up to 1,000 from the ten minutes before it,
   then the MFA and connection settings. About once an hour it reads the settings first, so that a
-  slow or limited tenant gets them checked too.
+  slow or limited tenant gets them checked too. It skips that turn while the checkpoint is more
+  than 65 minutes old.
   - If a tenant has more new entries, or stops answering partway, the worker stores what it read,
     moves the checkpoint to just before the last entry and continues on the next poll.
   - If a tenant refuses a request with a 429, the worker also keeps what it read before that. The
     feed shows **Needs attention** until a poll is not refused.
-  - The ten minutes before the checkpoint are for entries that arrived late. If they could not be
-    read in full, the checkpoint stays where it is and the next poll tries again, until the
-    checkpoint is 30 minutes old. Slow, limited or very busy tenants can still miss some late
-    entries. Entries that arrive on time are not affected.
+  - The ten minutes before the checkpoint are for entries that arrived late. If the tenant
+    stops answering before they are read, the checkpoint stays where it is and the next poll tries
+    again, until the checkpoint is 30 minutes old. More than 1,000 entries in those ten minutes are
+    not retried, so slow, limited or very busy tenants can still miss some late entries. Entries
+    that arrive on time are not affected.
   - An entry whose `user_name` or `user_agent` is not text is stored without that value.
 - While the checkpoint is more than ten minutes behind, a successful feed is eligible again
-  in one minute, unless the provider refused a request. Compare the checkpoint with the current time across polls. If the gap stays
-  level or grows, check the feed volume, retention and provider limits. A full one-minute
-  window leaves the checkpoint in place and records a capacity error.
+  in one minute, unless the provider refused a request. Compare the checkpoint with the current
+  time across polls. If the gap stays level or grows, check the feed volume, retention and provider
+  limits. A full one-minute window leaves the checkpoint in place and records a capacity error.
 - A GitHub status is the provider's report about a request. Netlify supplies a snapshot of the
   current published deployment. A rollback can restore an earlier commit. The observed owner
   of the deployment may differ from the person selecting the rollback. Changes between snapshots

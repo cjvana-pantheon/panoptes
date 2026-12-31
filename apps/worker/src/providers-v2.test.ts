@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { eventInputSchema } from '@panoptes/capabilities';
 import { withRuntimeTestDb } from '@panoptes/db';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { collectProviders } from './providers.js';
 import { checkAuth0Health, collectAuth0 } from './providers/auth0.js';
 import { checkAwsHealth, signAwsV4Request } from './providers/aws.js';
@@ -1226,10 +1226,11 @@ describe('Auth0 log reads that stop early', () => {
       );
       return { asked, failed: await result.then(() => false).catch(() => true) };
     };
-    // Whatever the time between two polls, some poll of the day starts with the settings.
+    // Whatever the time between two polls, some poll of the day starts with the settings. The
+    // checkpoint is two minutes older than that time.
     for (const every of [1, 3, 12]) {
       const polls = await Promise.all(
-        day.filter((_, i) => i % every === 0).map((at) => read(at, 7, 3))
+        day.filter((_, i) => i % every === 0).map((at) => read(at, every * 5 + 2, 3))
       );
       const first = polls.filter(({ asked }) => asked[0] === 'factors');
       expect(first.length).toBeGreaterThan(0);
@@ -1239,8 +1240,104 @@ describe('Auth0 log reads that stop early', () => {
       expect(polls.every(({ failed }) => !failed)).toBe(true);
     }
     // A tenant that allows a single request still gets its logs read once the checkpoint is old.
-    const slow = await Promise.all(day.map((at) => read(at, 20, 1)));
+    const slow = await Promise.all(day.map((at) => read(at, 66, 1)));
     expect(slow.every(({ asked, failed }) => asked[0] === 'logs' && !failed)).toBe(true);
+  });
+
+  describe('in a poll that starts with the settings', () => {
+    const slot = 5 * 60_000;
+    const at = new Date(Math.ceil(NOW.getTime() / (13 * slot)) * 13 * slot);
+    const from = new Date(at.getTime() - 7 * 60_000);
+    const weak = {
+      factors: [{ name: 'otp', enabled: false }],
+      connections: [
+        {
+          id: 'con_1',
+          name: 'Users',
+          strategy: 'auth0',
+          options: { brute_force_protection: false },
+        },
+      ],
+    };
+    const poll = async (answer: (path: string) => Promise<Response> | undefined) => {
+      const asked: string[] = [];
+      const result = collectAuth0(
+        feed,
+        at,
+        from,
+        createdAt,
+        (input) => {
+          const path = urlOf(input).pathname.split('/').at(-1)!;
+          asked.push(path);
+          return (
+            answer(path) ??
+            Promise.resolve(
+              path === 'logs'
+                ? shortPage(from.getTime() + 1_000, 'new')
+                : Response.json(weak[path as keyof typeof weak])
+            )
+          );
+        },
+        undefined,
+        fakeClock()
+      );
+      return { asked, result: await result.catch((error: unknown) => error) };
+    };
+    const refuse = stops[0]![1];
+
+    it.each([
+      ['connections', ['factors', 'connections'], ['idp_mfa_bypassed']],
+      ['logs', ['factors', 'connections', 'logs'], ['idp_mfa_bypassed', 'iam_policy_changed']],
+    ])('keeps the settings it read when %s are refused', async (refused, requests, actions) => {
+      const { asked, result } = await poll((path) => (path === refused ? refuse() : undefined));
+      expect(asked).toEqual(requests);
+      expect(result).toMatchObject({
+        through: from,
+        retryAfterMs: 600_000,
+        events: actions.map((action) => ({ action })),
+      });
+    });
+
+    it('fails when the first request is refused, and asks for nothing else', async () => {
+      const { asked, result } = await poll(refuse);
+      expect(asked).toEqual(['factors']);
+      expect(result).toMatchObject({ kind: 'rate_limited', retryMs: 600_000 });
+    });
+
+    it('still reads the logs when the settings do not answer in their share of the time', async () => {
+      const timeout = vi
+        .spyOn(AbortSignal, 'timeout')
+        .mockImplementation((ms) =>
+          ms < 20_000 ? AbortSignal.abort() : new AbortController().signal
+        );
+      try {
+        const { asked, result } = await poll(() => undefined);
+        expect(asked).toEqual(['logs', 'logs']);
+        expect(result).toMatchObject({ through: new Date(at.getTime() - 2 * 60_000) });
+      } finally {
+        timeout.mockRestore();
+      }
+    });
+  });
+
+  it('moves on when the replay is refused and a poll cannot hold all new entries', async () => {
+    const result = await collectAuth0(
+      feed,
+      NOW,
+      new Date(NOW.getTime() - 7 * 60_000),
+      createdAt,
+      (input) => {
+        const u = urlOf(input);
+        const page = Number(u.searchParams.get('page') ?? '0');
+        return isReplay(u)
+          ? stops[0]![1]()
+          : Promise.resolve(fullPage(NOW.getTime() - 7 * 60_000 + 1_000, page));
+      },
+      undefined,
+      fakeClock()
+    );
+    expect(result.through.getTime()).toBe(NOW.getTime() - 7 * 60_000 + 1_000 + 999 * 100 - 1);
+    expect(result.retryAfterMs).toBe(600_000);
   });
 
   it('never moves the checkpoint past the range it asked for', async () => {

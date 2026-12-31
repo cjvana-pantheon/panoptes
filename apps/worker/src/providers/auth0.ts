@@ -19,6 +19,8 @@ const AUTH0_REPLAY_HOLD_MS = 30 * 60_000;
 // five-minute slots. Polls 5, 15 or 60 minutes apart all reach that slot within a day.
 const AUTH0_SETTINGS_SLOT_MS = 5 * 60_000;
 const AUTH0_SETTINGS_SLOTS = 13;
+// They then get part of the 20 seconds, so that the logs are still read when they do not answer.
+const AUTH0_SETTINGS_TIMEOUT_MS = 8_000;
 // Answers that end a read early without making the pages before them wrong.
 const TEMPORARY: ReadonlySet<ProviderError> = new Set([
   'rate_limited',
@@ -169,23 +171,24 @@ export async function collectAuth0(
   if (range.empty) return { events: [], through: range.until };
 
   const headers = { Authorization: 'Bearer ' + feed.credential };
+  const connect = (maxRequests: number, timeoutMs: number) =>
+    createProviderHttpClient({
+      allowedOrigins: [origin],
+      now,
+      fetcher,
+      maxRequests,
+      timeoutMs,
+      ...(signal ? { signal } : {}),
+    });
   // New entries, the replay and two settings checks.
-  const maxRequests = AUTH0_MAX_LOG_PAGES * 2 + 2;
-  const client = createProviderHttpClient({
-    allowedOrigins: [origin],
-    now,
-    fetcher,
-    maxRequests,
-    timeoutMs: AUTH0_TIMEOUT_MS,
-    ...(signal ? { signal } : {}),
-  });
+  const client = connect(AUTH0_MAX_LOG_PAGES * 2 + 2, AUTH0_TIMEOUT_MS);
 
   let nextRequestAt = clock.now();
-  const request = async <S extends z.ZodType>(path: string, schema: S) => {
+  const request = async <S extends z.ZodType>(path: string, schema: S, via = client) => {
     const wait = nextRequestAt - clock.now();
     if (wait > 0) await clock.sleep(wait);
     nextRequestAt = clock.now() + AUTH0_REQUEST_INTERVAL_MS;
-    return client.requestJson(`${origin}/api/v2/${path}`, { method: 'GET', headers }, schema);
+    return via.requestJson(`${origin}/api/v2/${path}`, { method: 'GET', headers }, schema);
   };
 
   const seenLogIds = new Set<string>();
@@ -217,14 +220,20 @@ export async function collectAuth0(
   };
 
   const settings: EventInput[] = [];
-  // Not while the checkpoint is old, or a tenant that allows very little could hold it for good.
+  // Ends a poll that read no log entries. Settings that were read before a refusal are kept.
+  const withoutLogs = (error: ReadError): ProviderCollectionResult => {
+    if (cursor === null || settings.length === 0 || error.kind !== 'rate_limited') throw error;
+    return { events: settings, through: cursor, retryAfterMs: error.retryMs };
+  };
+  // Not once the checkpoint is older than all the slots together, or a tenant that allows very
+  // little and is always polled in this slot would never get its logs read.
   const settingsFirst =
     cursor !== null &&
-    now.getTime() - cursor.getTime() < AUTH0_REPLAY_HOLD_MS / 2 &&
+    now.getTime() - cursor.getTime() < AUTH0_SETTINGS_SLOT_MS * AUTH0_SETTINGS_SLOTS &&
     Math.floor(now.getTime() / AUTH0_SETTINGS_SLOT_MS) % AUTH0_SETTINGS_SLOTS === 0;
   if (settingsFirst) {
-    const refused = await checkSettings();
-    if (refused) throw refused;
+    const refused = await checkSettings(connect(2, AUTH0_SETTINGS_TIMEOUT_MS));
+    if (refused) return withoutLogs(refused);
   }
 
   // New entries before the replay. A slow or limited tenant would otherwise only get the replay.
@@ -237,7 +246,7 @@ export async function collectAuth0(
     // Stop 1 ms before the last entry, so the next poll reads all of that millisecond.
     const throughMs = Math.min(Math.max(...times) - 1, range.until.getTime());
     if (times.length === 0 || throughMs < firstMs || throughMs <= (cursor?.getTime() ?? 0))
-      throw stopped ?? new ReadError('window_full');
+      return withoutLogs(stopped ?? new ReadError('window_full'));
     rows = rows.filter((row) => Date.parse(row.date) <= throughMs);
     through = new Date(throughMs);
   }
@@ -261,10 +270,10 @@ export async function collectAuth0(
   };
 
   /** Adds what the tenant settings show to `settings`. Returns the 429 that cut it short. */
-  async function checkSettings(): Promise<ReadError | undefined> {
+  async function checkSettings(via = client): Promise<ReadError | undefined> {
     // Guardian MFA factors
     try {
-      const factors = await request('guardian/factors', auth0FactorsSchema);
+      const factors = await request('guardian/factors', auth0FactorsSchema, via);
       const enabledCount = factors.filter((f) => f.enabled).length;
       if (factors.length > 0 && enabledCount === 0) {
         settings.push({
@@ -286,7 +295,7 @@ export async function collectAuth0(
 
     // Database connections without brute-force protection
     try {
-      const connections = await request('connections?per_page=25', auth0ConnectionsSchema);
+      const connections = await request('connections?per_page=25', auth0ConnectionsSchema, via);
       for (const conn of connections) {
         if (conn.strategy === 'auth0' && conn.options?.brute_force_protection === false) {
           settings.push({
