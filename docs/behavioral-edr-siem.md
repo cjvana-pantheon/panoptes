@@ -101,9 +101,12 @@ Panoptes generates deterministic, copy-ready temporary WAF and edge rule suggest
    - `mitigations.telemetry` (`mitigations_telemetry`) analyzes live `waf_http` SIEM events for a recorded rule over a bounded window to report scoped traffic volume, rule hits, estimated false positives, top source IPs, and promotion/retirement readiness.
    - When a finding is triaged to `fixed` while an `audit_only` or `enforcing` WAF mitigation remains active, Panoptes automatically flags `waf_cleanup_required = true` on linked `remediation_followups` records so operators remember to retire the temporary edge rule (`mitigations.update_mode` -> `retired` with a required `retirement_reason`) after the root-cause fix is verified in production.
 
+7. **Controls outside the WAF:** `mitigations.create` also records a `seccomp_profile`, `host_firewall` or `k8s_network_policy`, on any finding, including one that no WAF rule fits. They use provider `other`, follow the same expiry limits and need the same paired follow-up. Panoptes doesn't deploy or remove them. `mitigations.telemetry` refuses them because web logs can't show them.
+8. **Checks:** A signed-in person tests an active control and records the result with `mitigations.record_check`. Panoptes keeps who recorded the last check, when, and what the test showed. A mode change removes it, because the check was about the earlier mode, and the finding comments keep every check. API tokens can't record one. A check never closes the finding.
+
 ### Supported WAF providers and attack classes
 
-- **7 native WAF rule generators:** **Cloudflare** (`cloudflare`), **AWS WAFv2** (`aws_waf`), **ModSecurity / OWASP CRS** (`modsecurity`), **NGINX** (`nginx`), **Google Cloud Armor** (`cloud_armor`), **Fastly VCL** (`fastly`), and **Envoy / Istio** (`envoy`), plus `other` when recording custom edge controls (`waf_rule`, `rate_limit`, `edge_block`, `feature_flag`, `network_acl`).
+- **7 native WAF rule generators:** **Cloudflare** (`cloudflare`), **AWS WAFv2** (`aws_waf`), **ModSecurity / OWASP CRS** (`modsecurity`), **NGINX** (`nginx`), **Google Cloud Armor** (`cloud_armor`), **Fastly VCL** (`fastly`), and **Envoy / Istio** (`envoy`), plus `other` when recording custom edge controls (`waf_rule`, `rate_limit`, `edge_block`, `feature_flag`, `network_acl`) or a control outside the WAF.
 - **15 HTTP attack classes:** `sql_injection`, `cross_site_scripting`, `ssrf`, `path_traversal`, `command_injection_rce`, `xxe_xml_injection`, `auth_bypass_missing_auth`, `credential_stuffing_rate_abuse`, `open_redirect`, `graphql_abuse`, `sensitive_endpoint_exposure`, `deserialization_prototype_pollution`, `crlf_header_smuggling`, `cors_csrf_guard`, and `cve_http_virtual_patch`.
 
 ### Dry-run simulator, rule consolidation, and remediation ticket runbooks
@@ -120,7 +123,7 @@ Panoptes generates deterministic, copy-ready temporary WAF and edge rule suggest
   pnpm panoptes waf-simulate --input panoptes-native.sarif --provider envoy --format markdown
   ```
 - **Read-only REST and MCP tools:** `findings.waf_suggest` (`findings_waf_suggest`), `findings.waf_simulate` (`findings_waf_simulate`), `mitigations.consolidate_preview` (`mitigations_consolidate_preview`), `mitigations.list` (`mitigations_list`), `mitigations.telemetry` (`mitigations_telemetry`), and `followups.list` (`followups_list`).
-- **Triage actions (REST and browser only, `mcp: false`):** `mitigations.create`, `mitigations.update_mode`, `followups.create`, and `followups.update`.
+- **Triage actions (REST and browser only, `mcp: false`):** `mitigations.create`, `mitigations.update_mode`, `mitigations.record_check` (signed-in people only), `followups.create`, and `followups.update`.
 - **Web console:** Rendered on every finding detail screen (`/findings/:id` with **Temporary WAF mitigation**, dry-run simulator, and **Root-cause remediation follow-up** cards including copyable ticket/retirement runbooks) and tracked queue-wide under **My work -> Follow-ups** (`/work`).
 
 ## Opt-in Linux eBPF CO-RE kernel EDR

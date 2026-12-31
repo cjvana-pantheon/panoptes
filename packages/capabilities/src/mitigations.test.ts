@@ -14,6 +14,7 @@ import {
   mitigationsConsolidatePreview,
   mitigationsCreate,
   mitigationsList,
+  mitigationsRecordCheck,
   mitigationsTelemetry,
   mitigationsUpdateMode,
 } from './mitigations.js';
@@ -794,6 +795,83 @@ describe('mitigations.create, mitigations.list, and mitigations.update_mode', ()
     }));
 });
 
+describe('controls outside the WAF and their checks', () => {
+  const control = {
+    mitigation_kind: 'host_firewall',
+    provider: 'other',
+    rule_name: 'block-metadata-from-build-hosts',
+    rule_expression: 'nft add rule inet filter output ip daddr 192.0.2.254 drop',
+    target_scope: 'host=build-01.example.com',
+    ttl_days: 14,
+  };
+  const mitigationSchema = z.object({ mitigation: z.looseObject({ id: z.guid() }) });
+
+  it('records a host control on a finding that no WAF rule fits, with no WAF vendor or telemetry', () =>
+    withRuntimeTestDb(async (db) => {
+      const { member, viewer, call, leakedSecretId } = await setupFixture(db);
+      const create = (more: object) =>
+        call('mitigations.create', { finding_id: leakedSecretId, ...control, ...more }, member);
+      await expectCode(create({ provider: 'cloudflare' }), 'invalid_input');
+      for (const mitigation_kind of ['seccomp_profile', 'host_firewall', 'k8s_network_policy']) {
+        const { mitigation } = mitigationSchema.parse(await create({ mitigation_kind }));
+        expect(mitigation).toMatchObject({ mitigation_kind, provider: 'other', checked_at: null });
+        await expectCode(call('mitigations.telemetry', { id: mitigation.id }, viewer), 'conflict');
+      }
+      const { items } = z
+        .object({ items: z.array(z.looseObject({})) })
+        .parse(await call('followups.list', { finding_id: leakedSecretId }, viewer));
+      expect(items.map((item) => item.mitigation_kind).sort()).toEqual([
+        'host_firewall',
+        'k8s_network_policy',
+        'seccomp_profile',
+      ]);
+    }));
+
+  it('keeps who checked an active control, when and how, until its mode changes', () =>
+    withRuntimeTestDb(async (db) => {
+      const { admin, member, viewer, call, leakedSecretId } = await setupFixture(db);
+      const { mitigation } = mitigationSchema.parse(
+        await call('mitigations.create', { finding_id: leakedSecretId, ...control }, member)
+      );
+      const { id } = mitigation;
+      const evidence = 'curl from build-01 to 192.0.2.254 timed out.';
+      const check = (actor: Actor, at?: Date) =>
+        call('mitigations.record_check', { id, evidence }, actor, at);
+      const [before] = await db`
+        select status, resolved_at from findings where id = ${leakedSecretId}::uuid`;
+
+      await expectCode(check(viewer), 'forbidden');
+      await expectCode(check(tokenActor(randomUUID(), ['triage'])), 'forbidden');
+      expect(mitigationSchema.parse(await check(admin, hoursFromNow(1))).mitigation).toMatchObject({
+        id,
+        checked_at: hoursFromNow(1),
+        checked_by_account_id: admin.id,
+        check_evidence: { untrusted: true, text: evidence },
+      });
+      const [after] = await db`
+        select status, resolved_at from findings where id = ${leakedSecretId}::uuid`;
+      expect(after).toEqual(before);
+
+      // The check was about the old mode. The comment keeps it.
+      const mode = (rule_mode: string, more: object = {}) =>
+        call('mitigations.update_mode', { id, rule_mode, ...more }, member, hoursFromNow(2));
+      expect(mitigationSchema.parse(await mode('enforcing')).mitigation).toMatchObject({
+        checked_at: null,
+        checked_by_account_id: null,
+        check_evidence: null,
+      });
+      const [comment] = await db`
+        select count(*)::int as total from finding_comments
+        where finding_id = ${leakedSecretId}::uuid and body like ${`%${evidence}%`}`;
+      expect(comment).toEqual({ total: 1 });
+
+      // An expired or retired control has nothing to check.
+      await expectCode(check(member, daysFromNow(15)), 'conflict');
+      await mode('retired', { retirement_reason: 'The key was rotated.' });
+      await expectCode(check(member, hoursFromNow(3)), 'conflict');
+    }));
+});
+
 describe('mitigations.telemetry', () => {
   it('analyzes live waf_http SIEM events for ready_for_enforcing, needs_tuning, insufficient_traffic, and ready_for_retirement_after_fix', () =>
     withRuntimeTestDb(async (db) => {
@@ -1222,6 +1300,7 @@ describe('mitigations capability contract & reference hygiene', () => {
     expect(exposedOverMcp(mitigationsConsolidatePreview)).toBe(true);
     expect(exposedOverMcp(mitigationsCreate)).toBe(false);
     expect(exposedOverMcp(mitigationsUpdateMode)).toBe(false);
+    expect(exposedOverMcp(mitigationsRecordCheck)).toBe(false);
 
     expect(registry).toContain(findingsWafSimulate);
     expect(registry).toContain(mitigationsConsolidatePreview);

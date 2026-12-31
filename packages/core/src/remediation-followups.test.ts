@@ -27,6 +27,7 @@ import {
   evaluateMitigationLifecycleAlerts,
   findingMitigationFromRow,
   findingMitigationRecords,
+  isHostMitigationKind,
   mitigationCreateSchema,
   remediationFollowupCreateSchema,
   remediationFollowupFromRow,
@@ -74,6 +75,9 @@ describe('remediation-followups: TableRecord schemas & SQL contract alignment', 
       'expires_at',
       'retired_at',
       'retirement_reason',
+      'checked_at',
+      'checked_by_account_id',
+      'check_evidence',
       'created_by_kind',
       'created_by_id',
       'created_at',
@@ -89,6 +93,9 @@ describe('remediation-followups: TableRecord schemas & SQL contract alignment', 
     expect(mitNullable).toEqual(
       [
         'case_id',
+        'check_evidence',
+        'checked_at',
+        'checked_by_account_id',
         'created_by_id',
         'deployed_at',
         'deployed_reference',
@@ -174,6 +181,9 @@ describe('remediation-followups: TableRecord schemas & SQL contract alignment', 
       expires_at: expires,
       retired_at: null,
       retirement_reason: null,
+      checked_at: now,
+      checked_by_account_id: randomUUID(),
+      check_evidence: 'A probe from the staging host was refused.',
       created_by_kind: 'account',
       created_by_id: randomUUID(),
       created_at: now,
@@ -194,6 +204,10 @@ describe('remediation-followups: TableRecord schemas & SQL contract alignment', 
     expect(parsedMit.target_scope).toEqual({
       untrusted: true,
       text: rawMitigation.target_scope,
+    });
+    expect(parsedMit.check_evidence).toEqual({
+      untrusted: true,
+      text: rawMitigation.check_evidence,
     });
     expect(parsedMit.coverage_gaps).toEqual({
       untrusted: true,
@@ -272,6 +286,43 @@ describe('remediation-followups: TableRecord schemas & SQL contract alignment', 
     ).toThrow();
   });
 
+  it('names the control instead of a WAF rule in the ticket and the cleanup alert', () => {
+    const ticket = (mitigation_kind?: 'host_firewall' | 'waf_rule') =>
+      buildRemediationTicketMarkdown({
+        title: 'Metadata service reachable from build hosts',
+        remediation_kind: 'config_hardening',
+        root_cause_summary: 'Build hosts can reach the metadata service.',
+        fix_plan: 'Require signed metadata requests.',
+        verification_criteria: 'A build host cannot read the credentials.',
+        mitigation: { provider: 'other', rule_name: 'block-metadata', mitigation_kind },
+      });
+    const runbook = ticket('host_firewall').split('## 4.')[1]!;
+    expect(runbook).toContain('| Control | Host firewall |');
+    expect(runbook).toContain('Remove `block-metadata`');
+    expect(runbook).not.toMatch(/WAF (?:Rule|Retirement|Mitigation|\/ Edge)/);
+    expect(ticket('waf_rule')).toBe(ticket());
+
+    const now = new Date('2026-06-01T12:00:00.000Z');
+    const action = (mitigation_kind: 'seccomp_profile' | 'waf_rule') =>
+      evaluateMitigationLifecycleAlerts(
+        [
+          {
+            id: randomUUID(),
+            finding_id: randomUUID(),
+            mitigation_kind,
+            rule_mode: 'enforcing',
+            expires_at: new Date(now.getTime() + DAY_MS),
+            finding_status: 'fixed',
+          },
+        ],
+        [],
+        now
+      ).alerts.find((alert) => alert.kind === 'waf_cleanup_needed')?.recommended_action;
+    expect(action('waf_rule')).toContain('WAF provider');
+    expect(action('seccomp_profile')).toContain('host or cluster');
+    expect(action('seccomp_profile')).not.toContain('WAF');
+  });
+
   it('exports pure ASCII framing disclaimer and exact closed enum sets', () => {
     expect(MITIGATION_CLASSIFICATION).toBe('temporary_mitigation');
     assertPureAscii(MITIGATION_DISCLAIMER, 'MITIGATION_DISCLAIMER');
@@ -285,6 +336,14 @@ describe('remediation-followups: TableRecord schemas & SQL contract alignment', 
       'edge_block',
       'feature_flag',
       'network_acl',
+      'seccomp_profile',
+      'host_firewall',
+      'k8s_network_policy',
+    ]);
+    expect(MITIGATION_KINDS.filter(isHostMitigationKind)).toEqual([
+      'seccomp_profile',
+      'host_firewall',
+      'k8s_network_policy',
     ]);
     expect(NATIVE_WAF_PROVIDERS).toEqual([
       'cloudflare',

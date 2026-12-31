@@ -213,7 +213,7 @@
     },
     {
       "name": "mitigations",
-      "description": "Mitigations capability operations (5 REST operations, 3 exposed over MCP)."
+      "description": "Mitigations capability operations (6 REST operations, 3 exposed over MCP)."
     },
     {
       "name": "mitre",
@@ -32347,6 +32347,24 @@
                                 { "type": "null" }
                               ]
                             },
+                            "mitigation_kind": {
+                              "anyOf": [
+                                {
+                                  "enum": [
+                                    "waf_rule",
+                                    "rate_limit",
+                                    "edge_block",
+                                    "feature_flag",
+                                    "network_acl",
+                                    "seccomp_profile",
+                                    "host_firewall",
+                                    "k8s_network_policy"
+                                  ],
+                                  "type": "string"
+                                },
+                                { "type": "null" }
+                              ]
+                            },
                             "mitigation_provider": {
                               "anyOf": [
                                 {
@@ -32516,6 +32534,7 @@
                             "finding_severity",
                             "mitigation_id",
                             "mitigation_provider",
+                            "mitigation_kind",
                             "mitigation_rule_mode",
                             "mitigation_expires_at",
                             "title",
@@ -32702,6 +32721,24 @@
                                   { "type": "null" }
                                 ]
                               },
+                              "mitigation_kind": {
+                                "anyOf": [
+                                  {
+                                    "enum": [
+                                      "waf_rule",
+                                      "rate_limit",
+                                      "edge_block",
+                                      "feature_flag",
+                                      "network_acl",
+                                      "seccomp_profile",
+                                      "host_firewall",
+                                      "k8s_network_policy"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
                               "mitigation_provider": {
                                 "anyOf": [
                                   {
@@ -32871,6 +32908,7 @@
                               "finding_severity",
                               "mitigation_id",
                               "mitigation_provider",
+                              "mitigation_kind",
                               "mitigation_rule_mode",
                               "mitigation_expires_at",
                               "title",
@@ -33103,6 +33141,24 @@
                                 { "type": "null" }
                               ]
                             },
+                            "mitigation_kind": {
+                              "anyOf": [
+                                {
+                                  "enum": [
+                                    "waf_rule",
+                                    "rate_limit",
+                                    "edge_block",
+                                    "feature_flag",
+                                    "network_acl",
+                                    "seccomp_profile",
+                                    "host_firewall",
+                                    "k8s_network_policy"
+                                  ],
+                                  "type": "string"
+                                },
+                                { "type": "null" }
+                              ]
+                            },
                             "mitigation_provider": {
                               "anyOf": [
                                 {
@@ -33272,6 +33328,7 @@
                             "finding_severity",
                             "mitigation_id",
                             "mitigation_provider",
+                            "mitigation_kind",
                             "mitigation_rule_mode",
                             "mitigation_expires_at",
                             "title",
@@ -48653,7 +48710,7 @@
     },
     "/api/v1/capabilities/mitigations.create": {
       "post": {
-        "description": "Records a bounded temporary WAF or edge mitigation on a finding and atomically pairs it with either an existing open remediation follow-up on the same finding or a newly created root-cause remediation follow-up inside the same transaction. Enforces severity TTL ceilings (30 days for critical, 60 days for high, 90 days otherwise). Temporary mitigations never change finding status, resolved_at, or remediation SLA deadlines.\n\nScope: triage. Write operation (audited on success). Callable with a scoped Bearer API token or signed-in browser session. Not exposed as an MCP tool.",
+        "description": "Records a bounded temporary mitigation on a finding, such as a WAF rule, a host firewall rule, a seccomp profile or a Kubernetes network policy, and atomically pairs it with either an existing open remediation follow-up on the same finding or a newly created root-cause remediation follow-up inside the same transaction. Enforces severity TTL ceilings (30 days for critical, 60 days for high, 90 days otherwise). Temporary mitigations never change finding status, resolved_at, or remediation SLA deadlines.\n\nScope: triage. Write operation (audited on success). Callable with a scoped Bearer API token or signed-in browser session. Not exposed as an MCP tool.",
         "operationId": "mitigations.create",
         "requestBody": {
           "content": {
@@ -48725,7 +48782,16 @@
                   },
                   "mitigation_kind": {
                     "default": "waf_rule",
-                    "enum": ["waf_rule", "rate_limit", "edge_block", "feature_flag", "network_acl"],
+                    "enum": [
+                      "waf_rule",
+                      "rate_limit",
+                      "edge_block",
+                      "feature_flag",
+                      "network_acl",
+                      "seccomp_profile",
+                      "host_firewall",
+                      "k8s_network_policy"
+                    ],
                     "type": "string"
                   },
                   "provider": {
@@ -48788,6 +48854,37 @@
                           "additionalProperties": false,
                           "properties": {
                             "case_id": {
+                              "anyOf": [
+                                {
+                                  "format": "uuid",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                  "type": "string"
+                                },
+                                { "type": "null" }
+                              ]
+                            },
+                            "check_evidence": {
+                              "anyOf": [
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "text": { "type": "string" },
+                                    "untrusted": { "const": true, "type": "boolean" }
+                                  },
+                                  "readOnly": true,
+                                  "required": ["untrusted", "text"],
+                                  "type": "object"
+                                },
+                                { "type": "null" }
+                              ]
+                            },
+                            "checked_at": {
+                              "anyOf": [
+                                { "format": "date-time", "type": "string" },
+                                { "type": "null" }
+                              ]
+                            },
+                            "checked_by_account_id": {
                               "anyOf": [
                                 {
                                   "format": "uuid",
@@ -48881,7 +48978,10 @@
                                 "rate_limit",
                                 "edge_block",
                                 "feature_flag",
-                                "network_acl"
+                                "network_acl",
+                                "seccomp_profile",
+                                "host_firewall",
+                                "k8s_network_policy"
                               ],
                               "type": "string"
                             },
@@ -49025,6 +49125,9 @@
                             "expires_at",
                             "retired_at",
                             "retirement_reason",
+                            "checked_at",
+                            "checked_by_account_id",
+                            "check_evidence",
                             "expiring_soon",
                             "expired",
                             "waf_cleanup_needed",
@@ -49156,6 +49259,37 @@
                                   { "type": "null" }
                                 ]
                               },
+                              "check_evidence": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": { "type": "string" },
+                                      "untrusted": { "const": true, "type": "boolean" }
+                                    },
+                                    "readOnly": true,
+                                    "required": ["untrusted", "text"],
+                                    "type": "object"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "checked_at": {
+                                "anyOf": [
+                                  { "format": "date-time", "type": "string" },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "checked_by_account_id": {
+                                "anyOf": [
+                                  {
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                    "type": "string"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
                               "coverage_gaps": {
                                 "items": {
                                   "additionalProperties": false,
@@ -49240,7 +49374,10 @@
                                   "rate_limit",
                                   "edge_block",
                                   "feature_flag",
-                                  "network_acl"
+                                  "network_acl",
+                                  "seccomp_profile",
+                                  "host_firewall",
+                                  "k8s_network_policy"
                                 ],
                                 "type": "string"
                               },
@@ -49384,6 +49521,9 @@
                               "expires_at",
                               "retired_at",
                               "retirement_reason",
+                              "checked_at",
+                              "checked_by_account_id",
+                              "check_evidence",
                               "expiring_soon",
                               "expired",
                               "waf_cleanup_needed",
@@ -49433,6 +49573,363 @@
           "scope": "read",
           "service_token_allowed": true,
           "write": false
+        }
+      }
+    },
+    "/api/v1/capabilities/mitigations.record_check": {
+      "post": {
+        "description": "Records that the signed-in person tested an audit_only or enforcing mitigation before it expires, with the time and what the test showed. A new check replaces the last one, and a mode change removes it. The finding comments keep every check. Never changes finding status or remediation SLA clocks. API tokens cannot record a check.\n\nScope: triage. Write operation (audited on success). Account-only (requires a signed-in browser session; API tokens cannot call this operation). Not exposed as an MCP tool.",
+        "operationId": "mitigations.record_check",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "evidence": { "maxLength": 2000, "minLength": 1, "type": "string" },
+                  "id": {
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                    "type": "string"
+                  }
+                },
+                "required": ["id", "evidence"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "result": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "mitigation": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "case_id": {
+                              "anyOf": [
+                                {
+                                  "format": "uuid",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                  "type": "string"
+                                },
+                                { "type": "null" }
+                              ]
+                            },
+                            "check_evidence": {
+                              "anyOf": [
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "text": { "type": "string" },
+                                    "untrusted": { "const": true, "type": "boolean" }
+                                  },
+                                  "readOnly": true,
+                                  "required": ["untrusted", "text"],
+                                  "type": "object"
+                                },
+                                { "type": "null" }
+                              ]
+                            },
+                            "checked_at": {
+                              "anyOf": [
+                                { "format": "date-time", "type": "string" },
+                                { "type": "null" }
+                              ]
+                            },
+                            "checked_by_account_id": {
+                              "anyOf": [
+                                {
+                                  "format": "uuid",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                  "type": "string"
+                                },
+                                { "type": "null" }
+                              ]
+                            },
+                            "coverage_gaps": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "text": { "type": "string" },
+                                  "untrusted": { "const": true, "type": "boolean" }
+                                },
+                                "readOnly": true,
+                                "required": ["untrusted", "text"],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "created_at": { "format": "date-time", "type": "string" },
+                            "deployed_at": {
+                              "anyOf": [
+                                { "format": "date-time", "type": "string" },
+                                { "type": "null" }
+                              ]
+                            },
+                            "deployed_reference": {
+                              "anyOf": [
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "text": { "type": "string" },
+                                    "untrusted": { "const": true, "type": "boolean" }
+                                  },
+                                  "readOnly": true,
+                                  "required": ["untrusted", "text"],
+                                  "type": "object"
+                                },
+                                { "type": "null" }
+                              ]
+                            },
+                            "expired": { "type": "boolean" },
+                            "expires_at": { "format": "date-time", "type": "string" },
+                            "expiring_soon": { "type": "boolean" },
+                            "false_positive_risk": {
+                              "enum": ["low", "medium", "high"],
+                              "type": "string"
+                            },
+                            "finding_id": {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            "finding_severity": {
+                              "enum": ["info", "low", "medium", "high", "critical"],
+                              "type": "string"
+                            },
+                            "finding_status": {
+                              "enum": [
+                                "open",
+                                "triaged",
+                                "accepted_risk",
+                                "false_positive",
+                                "awaiting_promotion",
+                                "fixed",
+                                "retired"
+                              ],
+                              "type": "string"
+                            },
+                            "finding_title": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "text": { "type": "string" },
+                                "untrusted": { "const": true, "type": "boolean" }
+                              },
+                              "readOnly": true,
+                              "required": ["untrusted", "text"],
+                              "type": "object"
+                            },
+                            "id": {
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                              "type": "string"
+                            },
+                            "mitigation_kind": {
+                              "enum": [
+                                "waf_rule",
+                                "rate_limit",
+                                "edge_block",
+                                "feature_flag",
+                                "network_acl",
+                                "seccomp_profile",
+                                "host_firewall",
+                                "k8s_network_policy"
+                              ],
+                              "type": "string"
+                            },
+                            "paired_followup_id": {
+                              "anyOf": [
+                                {
+                                  "format": "uuid",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                  "type": "string"
+                                },
+                                { "type": "null" }
+                              ]
+                            },
+                            "paired_followup_status": {
+                              "anyOf": [
+                                {
+                                  "enum": [
+                                    "open",
+                                    "in_progress",
+                                    "pr_opened",
+                                    "awaiting_verification",
+                                    "verified_fixed",
+                                    "blocked",
+                                    "cancelled"
+                                  ],
+                                  "type": "string"
+                                },
+                                { "type": "null" }
+                              ]
+                            },
+                            "provider": {
+                              "enum": [
+                                "cloudflare",
+                                "aws_waf",
+                                "modsecurity",
+                                "nginx",
+                                "cloud_armor",
+                                "fastly",
+                                "envoy",
+                                "other"
+                              ],
+                              "type": "string"
+                            },
+                            "retired_at": {
+                              "anyOf": [
+                                { "format": "date-time", "type": "string" },
+                                { "type": "null" }
+                              ]
+                            },
+                            "retirement_reason": {
+                              "anyOf": [
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "text": { "type": "string" },
+                                    "untrusted": { "const": true, "type": "boolean" }
+                                  },
+                                  "readOnly": true,
+                                  "required": ["untrusted", "text"],
+                                  "type": "object"
+                                },
+                                { "type": "null" }
+                              ]
+                            },
+                            "rollout_notes": {
+                              "anyOf": [
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "text": { "type": "string" },
+                                    "untrusted": { "const": true, "type": "boolean" }
+                                  },
+                                  "readOnly": true,
+                                  "required": ["untrusted", "text"],
+                                  "type": "object"
+                                },
+                                { "type": "null" }
+                              ]
+                            },
+                            "rule_expression": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "text": { "type": "string" },
+                                "untrusted": { "const": true, "type": "boolean" }
+                              },
+                              "readOnly": true,
+                              "required": ["untrusted", "text"],
+                              "type": "object"
+                            },
+                            "rule_mode": {
+                              "enum": [
+                                "suggested",
+                                "audit_only",
+                                "enforcing",
+                                "retired",
+                                "rejected"
+                              ],
+                              "type": "string"
+                            },
+                            "rule_name": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "text": { "type": "string" },
+                                "untrusted": { "const": true, "type": "boolean" }
+                              },
+                              "readOnly": true,
+                              "required": ["untrusted", "text"],
+                              "type": "object"
+                            },
+                            "target_scope": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "text": { "type": "string" },
+                                "untrusted": { "const": true, "type": "boolean" }
+                              },
+                              "readOnly": true,
+                              "required": ["untrusted", "text"],
+                              "type": "object"
+                            },
+                            "updated_at": { "format": "date-time", "type": "string" },
+                            "waf_cleanup_needed": { "type": "boolean" }
+                          },
+                          "required": [
+                            "id",
+                            "finding_id",
+                            "finding_title",
+                            "finding_status",
+                            "finding_severity",
+                            "case_id",
+                            "mitigation_kind",
+                            "provider",
+                            "rule_name",
+                            "rule_expression",
+                            "rule_mode",
+                            "target_scope",
+                            "false_positive_risk",
+                            "coverage_gaps",
+                            "rollout_notes",
+                            "deployed_reference",
+                            "deployed_at",
+                            "expires_at",
+                            "retired_at",
+                            "retirement_reason",
+                            "checked_at",
+                            "checked_by_account_id",
+                            "check_evidence",
+                            "expiring_soon",
+                            "expired",
+                            "waf_cleanup_needed",
+                            "paired_followup_id",
+                            "paired_followup_status",
+                            "created_at",
+                            "updated_at"
+                          ],
+                          "type": "object"
+                        }
+                      },
+                      "required": ["mitigation"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["result"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful capability execution wrapped in a result envelope."
+          },
+          "400": { "$ref": "#/components/responses/InvalidInput" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        },
+        "security": [{ "SessionCookie": [] }],
+        "summary": "Record a check of a temporary mitigation",
+        "tags": ["mitigations"],
+        "x-panoptes-capability": {
+          "account_only": true,
+          "mcp": false,
+          "mcp_name": null,
+          "name": "mitigations.record_check",
+          "roles": ["admin", "member"],
+          "scope": "triage",
+          "service_token_allowed": false,
+          "write": true
         }
       }
     },
@@ -49636,7 +50133,7 @@
     },
     "/api/v1/capabilities/mitigations.update_mode": {
       "post": {
-        "description": "Transitions a recorded temporary mitigation through valid lifecycle modes (suggested, audit_only, enforcing, retired, rejected). Requires retirement_reason when retiring a rule and clears waf_cleanup_required on linked follow-ups when no active mitigations remain on the finding. Never changes finding status or remediation SLA clocks.\n\nScope: triage. Write operation (audited on success). Callable with a scoped Bearer API token or signed-in browser session. Not exposed as an MCP tool.",
+        "description": "Transitions a recorded temporary mitigation through valid lifecycle modes (suggested, audit_only, enforcing, retired, rejected). Requires retirement_reason when retiring a rule, removes the last recorded check because it was about the earlier mode, and clears waf_cleanup_required on linked follow-ups when no active mitigations remain on the finding. Never changes finding status or remediation SLA clocks.\n\nScope: triage. Write operation (audited on success). Callable with a scoped Bearer API token or signed-in browser session. Not exposed as an MCP tool.",
         "operationId": "mitigations.update_mode",
         "requestBody": {
           "content": {
@@ -49677,6 +50174,37 @@
                           "additionalProperties": false,
                           "properties": {
                             "case_id": {
+                              "anyOf": [
+                                {
+                                  "format": "uuid",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+                                  "type": "string"
+                                },
+                                { "type": "null" }
+                              ]
+                            },
+                            "check_evidence": {
+                              "anyOf": [
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "text": { "type": "string" },
+                                    "untrusted": { "const": true, "type": "boolean" }
+                                  },
+                                  "readOnly": true,
+                                  "required": ["untrusted", "text"],
+                                  "type": "object"
+                                },
+                                { "type": "null" }
+                              ]
+                            },
+                            "checked_at": {
+                              "anyOf": [
+                                { "format": "date-time", "type": "string" },
+                                { "type": "null" }
+                              ]
+                            },
+                            "checked_by_account_id": {
                               "anyOf": [
                                 {
                                   "format": "uuid",
@@ -49770,7 +50298,10 @@
                                 "rate_limit",
                                 "edge_block",
                                 "feature_flag",
-                                "network_acl"
+                                "network_acl",
+                                "seccomp_profile",
+                                "host_firewall",
+                                "k8s_network_policy"
                               ],
                               "type": "string"
                             },
@@ -49914,6 +50445,9 @@
                             "expires_at",
                             "retired_at",
                             "retirement_reason",
+                            "checked_at",
+                            "checked_by_account_id",
+                            "check_evidence",
                             "expiring_soon",
                             "expired",
                             "waf_cleanup_needed",

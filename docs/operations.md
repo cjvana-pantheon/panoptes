@@ -1,6 +1,6 @@
 # Operation reference
 
-Find the scope and tool name for each of the 373 operations in this checkout. Check `GET /api/v1/capabilities` or MCP `tools/list` to see which ones your account or token can discover.
+Find the scope and tool name for each of the 374 operations in this checkout. Check `GET /api/v1/capabilities` or MCP `tools/list` to see which ones your account or token can discover.
 
 See [API access and permissions](api.md) for authentication and requests, [the agent guide](agents.md) for tool use and [the JSON reference](operations.json) for descriptions and schemas.
 
@@ -452,6 +452,7 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 | `mitigations.consolidate_preview` | Preview consolidated temporary WAF rules | `read`   | No     | No           | `mitigations_consolidate_preview` |
 | `mitigations.create`              | Record temporary mitigation              | `triage` | Yes    | No           | None                              |
 | `mitigations.list`                | List temporary mitigations               | `read`   | No     | No           | `mitigations_list`                |
+| `mitigations.record_check`        | Record a check of a temporary mitigation | `triage` | Yes    | Yes          | None                              |
 | `mitigations.telemetry`           | Inspect WAF mitigation telemetry         | `read`   | No     | No           | `mitigations_telemetry`           |
 | `mitigations.update_mode`         | Update temporary mitigation mode         | `triage` | Yes    | No           | None                              |
 
