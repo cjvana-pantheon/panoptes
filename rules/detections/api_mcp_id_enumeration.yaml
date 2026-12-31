@@ -1,6 +1,6 @@
 key: 'api_mcp_id_enumeration'
 title: 'API or MCP resource ID enumeration'
-description: 'At least fifty failed or denied lookups across fifty distinct resource identifiers by one authenticated user or API key within 15 minutes, indicating automated ID walking across REST API or MCP endpoints.'
+description: 'At least fifty failed or denied lookups across fifty distinct resource identifiers by one authenticated user or API key within 15 minutes, indicating automated ID walking across REST API or MCP endpoints. Events need a target ID. Those that the security monitor reads from agent_requests have none, so they never match.'
 severity: 'high'
 events:
   {
