@@ -91,12 +91,17 @@ The [local reader](provider-sync.md#storage-and-recovery) has separate limits. T
   to size a shorter read from the last checkpoint. If necessary it tries one minute. It drops
   the optional overlap on these retries. No partial page set moves the checkpoint.
 - Auth0 has 20 seconds and up to 22 requests, and starts at most two requests a second. Each poll
-  reads entries after the checkpoint first, then the MFA and connection settings, then the ten
-  minutes of overlap, newest first. If a 429, the time limit or the ten-page limit stops the new
-  entries early, the worker stores what it read, moves the checkpoint to just before the last entry
-  and continues on the next poll. A poll that reads nothing new fails. A 429 on the settings or the
-  overlap does not fail the poll and is not shown as an error: the next poll tries them again. An
-  entry whose `user_name` or `user_agent` is not text is stored without that value.
+  reads up to 1,000 entries after the checkpoint, then the ten minutes before it for entries that
+  arrived late, then the MFA and connection settings.
+  - If a tenant has more new entries, or stops answering partway, the worker stores what it read,
+    moves the checkpoint to just before the last entry and continues on the next poll. That poll
+    doesn't look for late entries, so a very busy tenant can miss some of them.
+  - If the search for late entries is cut short, the checkpoint stays where it is so that the next
+    poll repeats it. After 30 minutes the checkpoint moves on without them.
+  - After a 429, the next poll waits at least as long as the tenant asked. The feed shows an error
+    only when the poll could not move past the checkpoint at all.
+  - The settings are read last. A tenant that allows very few requests may never reach them.
+  - An entry whose `user_name` or `user_agent` is not text is stored without that value.
 - While the checkpoint is more than ten minutes behind, a successful feed is eligible again
   in one minute. Compare the checkpoint with the current time across polls. If the gap stays
   level or grows, check the feed volume, retention and provider limits. A full one-minute
