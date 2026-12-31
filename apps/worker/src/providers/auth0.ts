@@ -13,8 +13,12 @@ const AUTH0_MAX_LOG_PAGES = 10;
 const AUTH0_TIMEOUT_MS = 20_000;
 // Between the starts of two requests. All 22 then need at least 10.5 of the 20 seconds.
 const AUTH0_REQUEST_INTERVAL_MS = 500;
-// How far behind the checkpoint may be and still wait for a replay that was cut short.
+// How old the checkpoint may get while it waits for a replay that was cut short.
 const AUTH0_REPLAY_HOLD_MS = 30 * 60_000;
+// The logs can use up what a slow or limited tenant allows, so the settings come first in one of 13
+// five-minute slots. Polls 5, 15 or 60 minutes apart all reach that slot within a day.
+const AUTH0_SETTINGS_SLOT_MS = 5 * 60_000;
+const AUTH0_SETTINGS_SLOTS = 13;
 // Answers that end a read early without making the pages before them wrong.
 const TEMPORARY: ReadonlySet<ProviderError> = new Set([
   'rate_limited',
@@ -212,7 +216,18 @@ export async function collectAuth0(
     return { rows, complete: false };
   };
 
-  // New entries come first. A slow or limited tenant would otherwise spend each poll on the replay.
+  const settings: EventInput[] = [];
+  // Not while the checkpoint is old, or a tenant that allows very little could hold it for good.
+  const settingsFirst =
+    cursor !== null &&
+    now.getTime() - cursor.getTime() < AUTH0_REPLAY_HOLD_MS / 2 &&
+    Math.floor(now.getTime() / AUTH0_SETTINGS_SLOT_MS) % AUTH0_SETTINGS_SLOTS === 0;
+  if (settingsFirst) {
+    const refused = await checkSettings();
+    if (refused) throw refused;
+  }
+
+  // New entries before the replay. A slow or limited tenant would otherwise only get the replay.
   const fresh = await readLogs(cursor ?? range.from, range.until, 'date:1');
   let { rows, stopped } = fresh;
   let through = range.until;
@@ -225,33 +240,34 @@ export async function collectAuth0(
       throw stopped ?? new ReadError('window_full');
     rows = rows.filter((row) => Date.parse(row.date) <= throughMs);
     through = new Date(throughMs);
-  } else if (cursor !== null) {
+  }
+
+  // Leave a tenant alone once it refuses a request, and keep what was read before that.
+  if (!stopped && cursor !== null) {
     // Entries that arrived late: read the ten minutes before the checkpoint again, newest first.
     const replay = await readLogs(range.from, cursor, 'date:-1');
     rows = [...rows, ...replay.rows];
     stopped = replay.stopped;
-    // The next poll replays the ten minutes before its own checkpoint. Keep this one until these
-    // are read, but not for good when the tenant never answers in full.
-    if (stopped && now.getTime() - cursor.getTime() < AUTH0_REPLAY_HOLD_MS) through = cursor;
+    // The next poll replays the ten minutes before its own checkpoint, so keep this one when they
+    // were not read. Do not when there are more new entries than a poll can hold, or for long.
+    if (stopped && fresh.complete && now.getTime() - cursor.getTime() < AUTH0_REPLAY_HOLD_MS)
+      through = cursor;
   }
-  const events = rows.map(toEvent);
-
-  // Settings checks come last. Leave a tenant alone once it refuses a request.
-  if (!stopped) stopped = await checkSettings();
+  if (!stopped && !settingsFirst) stopped = await checkSettings();
   return {
-    events,
+    events: [...rows.map(toEvent), ...settings],
     through,
     ...(stopped && stopped.retryMs > 0 ? { retryAfterMs: stopped.retryMs } : {}),
   };
 
-  /** Adds what the tenant settings show to `events`, and returns the 429 that cut it short. */
+  /** Adds what the tenant settings show to `settings`. Returns the 429 that cut it short. */
   async function checkSettings(): Promise<ReadError | undefined> {
     // Guardian MFA factors
     try {
       const factors = await request('guardian/factors', auth0FactorsSchema);
       const enabledCount = factors.filter((f) => f.enabled).length;
       if (factors.length > 0 && enabledCount === 0) {
-        events.push({
+        settings.push({
           source: feed.source,
           event_id: digest(
             `auth0:mfa-disabled:${feed.resource}:${range.until.toISOString().slice(0, 10)}`
@@ -273,7 +289,7 @@ export async function collectAuth0(
       const connections = await request('connections?per_page=25', auth0ConnectionsSchema);
       for (const conn of connections) {
         if (conn.strategy === 'auth0' && conn.options?.brute_force_protection === false) {
-          events.push({
+          settings.push({
             source: feed.source,
             event_id: digest(`auth0:conn-bfp:${conn.id}:${range.until.toISOString().slice(0, 10)}`),
             at: range.until.toISOString(),
