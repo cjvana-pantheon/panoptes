@@ -35,7 +35,7 @@ import { collectGitLab } from './providers/gitlab.js';
 import { collectGoogleWorkspace } from './providers/google-workspace.js';
 import { localSnapshot, SnapshotFailure } from './providers/local.js';
 import { collectOkta } from './providers/okta.js';
-import { ReadError, reader } from './providers/read.js';
+import { collectionWindow, ReadError, reader } from './providers/read.js';
 import { collectSentry } from './providers/sentry.js';
 import {
   configuredFeeds,
@@ -277,6 +277,7 @@ type Batch<Events = Snapshot['events']> = {
   alerts?: DependabotAlert[];
   cloudSnapshot?: CloudAccountSnapshot;
   retryAfterMs?: number;
+  logUnread?: boolean;
 };
 
 async function collect(
@@ -504,6 +505,13 @@ async function poll(
       inserted = result.inserted;
       received = result.received;
       const checkedAt = 'local' in feed ? result.through : now;
+      // A log that stays down must still reach the inbox as a feed that does not update, although
+      // the rest of the read is stored. Without a checkpoint, the first window is where it starts.
+      const stuck =
+        result.logUnread === true &&
+        result.through <=
+          (previous.collected_through ?? collectionWindow(now, null, previous.created_at).from);
+      const lastOkAt = stuck ? previous.last_ok_at : checkedAt;
       const deployment = result.deployment;
       const sha = deployment?.commit_sha ?? null;
       const prior =
@@ -535,7 +543,7 @@ async function poll(
           : behind
             ? MINUTE
             : POLL;
-      await tx`update provider_feeds set lease_id=null,last_error=${issue},last_ok_at=${checkedAt},
+      await tx`update provider_feeds set lease_id=null,last_error=${issue},last_ok_at=${lastOkAt},
         last_snapshot_at=${lastSnapshotAt},
         next_attempt_at=${after(now, next)}, collected_through=${result.through},
         last_usable_at=${usable},last_received=${received},last_inserted=${inserted},
