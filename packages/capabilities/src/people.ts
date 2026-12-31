@@ -1,6 +1,25 @@
 import { ACCOUNT_ROLES, PanoptesError, accountSchema } from '@panoptes/core';
+import type { TransactionSql } from '@panoptes/db';
 import { z } from 'zod';
 import { defineCapability, storedTextSchema } from './define.js';
+
+/**
+ * Ends the long-lived credentials an account holds: API tokens with the desktop grants among them,
+ * unused sign-in links, pending passkey challenges and the runner pairing. Lock the account row
+ * first, and use the same transaction as the access change. Returns the number of tokens revoked.
+ */
+export async function revokeAccountCredentials(
+  db: TransactionSql,
+  accountId: string,
+  clock: Date
+): Promise<number> {
+  await db`delete from webauthn_challenges where account_id=${accountId}`;
+  await db`update signin_links set used_at=${clock} where account_id=${accountId} and used_at is null`;
+  const revoked =
+    await db`update api_tokens set revoked_at=${clock} where owner_account_id=${accountId} and revoked_at is null returning id`;
+  await db`update investigator_preferences set enabled=false,paired_id=null,checked_at=null,runner_state=null,revision=revision+1 where account_id=${accountId}`;
+  return revoked.length;
+}
 
 const peopleList = defineCapability({
   name: 'people.list',
@@ -77,10 +96,7 @@ const peopleUpdate = defineCapability({
     await db`update accounts set role=${role},disabled_at=${op === 'suspend' ? clock : null},
       access_valid_after=greatest(access_valid_after,${clock}) where id=${target.id}`;
     await db`delete from sessions where account_id=${target.id}`;
-    await db`delete from webauthn_challenges where account_id=${target.id}`;
-    await db`update signin_links set used_at=${clock} where account_id=${target.id} and used_at is null`;
-    await db`update api_tokens set revoked_at=${clock} where owner_account_id=${target.id} and revoked_at is null`;
-    await db`update investigator_preferences set enabled=false,paired_id=null,checked_at=null,runner_state=null,revision=revision+1 where account_id=${target.id}`;
+    await revokeAccountCredentials(db, target.id, clock);
     return { id: target.id, active: op !== 'suspend', role };
   },
 });

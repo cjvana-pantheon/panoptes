@@ -1524,3 +1524,49 @@ it('supports early revocation preserving revoked state, linked renewals across s
       },
     });
   }));
+
+it('sweeps mitigation expiry, overdue follow-ups, and post-fix WAF cleanup inside processWorkflow', () =>
+  withRuntimeTestDb(async (db) => {
+    const { admin, finding } = await fixture(db);
+    const adminId = admin.kind === 'account' ? admin.id : null;
+    const [mit] = await db<{ id: string }[]>`
+      insert into finding_mitigations (
+        finding_id, mitigation_kind, provider, rule_name, rule_expression,
+        rule_mode, target_scope, false_positive_risk, deployed_at, expires_at,
+        created_by_kind, created_by_id, created_at, updated_at
+      )
+      values (
+        ${finding}::uuid, 'waf_rule', 'cloudflare', 'cf_workflow_sweep_rule', '(http.request.uri.path eq "/api/start")',
+        'enforcing', 'GET /api/start', 'low', ${NOW}::timestamptz, ${day(2)}::timestamptz,
+        'account', ${adminId}::uuid, ${NOW}::timestamptz, ${NOW}::timestamptz
+      )
+      returning id`;
+    await db`
+      insert into remediation_followups (
+        finding_id, mitigation_id, title, root_cause_summary, fix_plan, verification_criteria,
+        remediation_kind, status, priority, due_at, waf_cleanup_required,
+        created_by_kind, created_by_id, created_at, updated_at
+      )
+      values (
+        ${finding}::uuid, ${mit!.id}::uuid, 'Fix root cause in start handler',
+        'Missing input validation.', 'Add strict schema validation.', 'Unit tests pass.',
+        'code_fix', 'open', 'p1_urgent', ${day(1)}::timestamptz, false,
+        'account', ${adminId}::uuid, ${NOW}::timestamptz, ${NOW}::timestamptz
+      )`;
+
+    // At day(2) - 12h: mitigation is expiring soon (<=72h) and follow-up (due day 1) is overdue.
+    const sweepTime = new Date(day(1).getTime() + 12 * 3_600_000);
+    await processWorkflow(db, sweepTime);
+    const notices = await db<{ kind: string; subject: string; subject_id: string }[]>`
+      select kind, subject, subject_id
+      from inbox_notices
+      where kind = 'workflow' and subject = 'finding' and subject_id = ${finding}::uuid`;
+    expect(notices).toHaveLength(2);
+
+    // Second sweep at the same timestamp is deduplicated cleanly.
+    await processWorkflow(db, sweepTime);
+    const noticesAfterRepeat = await db<{ id: string }[]>`
+      select id from inbox_notices
+      where kind = 'workflow' and subject = 'finding' and subject_id = ${finding}::uuid`;
+    expect(noticesAfterRepeat).toHaveLength(2);
+  }));

@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import {
   type ParsedItem,
   cleanItems,
+  isRequirementsFile,
   parseCargoLock,
   parseDenoLock,
   parseDenoManifest,
@@ -22,6 +23,7 @@ import {
   parseRustToolchain,
   parseUvLock,
   parseWorkflow,
+  parseYarnLock,
   parserFor,
   pnpmKey,
 } from './parse.js';
@@ -55,6 +57,23 @@ describe('pnpm', () => {
       version: '7.0.0',
     });
     expect(pnpmKey('/lodash/4.17.21')).toEqual({ name: 'lodash', version: '4.17.21' });
+  });
+
+  it('cuts the peers off a lockfile 5 key and leaves later forms as they were', () => {
+    for (const [key, name, version] of [
+      ['/react-dom/17.0.2_react@17.0.2', 'react-dom', '17.0.2'],
+      ['/@babel/plugin-syntax-jsx/7.18.6_@babel+core@7.20.5', '@babel/plugin-syntax-jsx', '7.18.6'],
+      ['/ts-node/11.0.0-beta.1_typescript@5.4.2', 'ts-node', '11.0.0-beta.1'],
+      // Many peers are written as one hash.
+      ['/webpack-cli/4.10.0_9b8c7d6e5f4a3b2c1d0e', 'webpack-cli', '4.10.0'],
+      ['/@babel/core/7.20.5', '@babel/core', '7.20.5'],
+      ['/react-dom/18.2.0(react@18.2.0)', 'react-dom', '18.2.0'],
+      ['/react-dom@18.2.0(react@18.2.0)', 'react-dom', '18.2.0'],
+      ['/@acme/under_score@1.0.0', '@acme/under_score', '1.0.0'],
+      ['@babel/core@7.20.5(@types/node@24.1.0)', '@babel/core', '7.20.5'],
+    ] as const) {
+      expect({ key, split: pnpmKey(key) }).toEqual({ key, split: { name, version } });
+    }
   });
 
   it('reads workspace overrides (scoped to a parent or not) and patched dependencies', () => {
@@ -106,6 +125,76 @@ describe('the other lockfiles', () => {
       ['npm', 'dependency', '@types/node', '24.1.0'],
       ['npm', 'dependency', 'left-pad', '1.1.0'],
       ['npm', 'dependency', 'local', '0.0.1'],
+    ]);
+  });
+
+  it('names the package a lockfile 1 alias installs, not the alias', () => {
+    const lock = JSON.stringify({
+      name: 'northwind-ledger',
+      lockfileVersion: 1,
+      dependencies: {
+        'lodash-old': { version: 'npm:lodash@4.17.20' },
+        'node-types': { version: 'npm:@types/node@24.1.0', dev: true },
+        cliui: {
+          version: '8.0.1',
+          dependencies: { 'string-width-cjs': { version: 'npm:string-width@4.2.3' } },
+        },
+      },
+    });
+    const items = parsePackageLock(lock);
+    expect(tuples(items)).toEqual([
+      ['npm', 'dependency', 'lodash', '4.17.20'],
+      ['npm', 'dependency', '@types/node', '24.1.0'],
+      ['npm', 'dependency', 'cliui', '8.0.1'],
+      ['npm', 'dependency', 'string-width', '4.2.3'],
+    ]);
+    expect(items.map((item) => item.scope)).toEqual(['prod', 'dev', 'prod', 'prod']);
+    // The path keeps the name the tree installs it under.
+    expect(items[3]?.attrs?.dep_path).toBe('. > cliui > string-width-cjs');
+  });
+
+  it('keeps an alias that names no version, never with an empty one', () => {
+    const lock = JSON.stringify({
+      lockfileVersion: 1,
+      dependencies: {
+        one: { version: 'npm:evil-pkg' },
+        two: { version: 'npm:evil-two@' },
+        three: { version: 'npm:@evil/three@ ' },
+      },
+    });
+    expect(tuples(cleanItems(parsePackageLock(lock)))).toEqual([
+      ['npm', 'dependency', 'evil-pkg', '*'],
+      ['npm', 'dependency', 'evil-two', '*'],
+      ['npm', 'dependency', '@evil/three', '*'],
+    ]);
+  });
+
+  it('names the package a yarn classic alias installs, not the alias', () => {
+    // yarn writes one block for descriptors that resolve to one tarball, the alias often first.
+    const lock = [
+      '# yarn lockfile v1',
+      '',
+      '',
+      '"lodash-old@npm:lodash@4.17.20":',
+      '  version "4.17.20"',
+      '  resolved "https://registry.yarnpkg.com/lodash/-/lodash-4.17.20.tgz#aaaa"',
+      '',
+      '"node-types@npm:@types/node@^24.0.0":',
+      '  version "24.1.0"',
+      '',
+      '"string-width-cjs@npm:string-width@^4.2.0", string-width@^4.1.0:',
+      '  name string-width-cjs',
+      '  version "4.2.3"',
+      '',
+      '"left-pad@git+https://example.com/npm:left-pad.git":',
+      '  version "1.3.0"',
+      '',
+    ].join('\n');
+    expect(tuples(parseYarnLock(lock))).toEqual([
+      ['npm', 'dependency', 'lodash', '4.17.20'],
+      ['npm', 'dependency', '@types/node', '24.1.0'],
+      ['npm', 'dependency', 'string-width', '4.2.3'],
+      ['npm', 'dependency', 'left-pad', '1.3.0'],
     ]);
   });
 
@@ -211,6 +300,165 @@ describe('the other lockfiles', () => {
       },
     ]);
   });
+
+  /** What the inventory reads from a file at `file`, or undefined when it reads none there. */
+  const requirements = (file: string, lines: readonly string[]): string[][] | undefined => {
+    const items = parserFor(file)?.(lines.join('\n'));
+    return items === undefined
+      ? undefined
+      : tuples(items).map(([, , name = '', version = '']) => [name, version]);
+  };
+
+  it('reads the pins of a requirements folder and of a file named with a prefix', () => {
+    const pins = [
+      '-r base.txt',
+      'django==3.2.0',
+      'psycopg[binary]==3.1.0 ; python_version >= "3.9"',
+      'celery>=5.3,<6  # any recent one',
+      'gunicorn',
+    ];
+    for (const file of [
+      'requirements/base.txt',
+      'requirements/local.txt',
+      'services/billing/requirements/production.txt',
+      'dev-requirements.txt',
+      'services/billing/test_requirements.txt',
+      'prod.requirements.txt',
+    ]) {
+      expect({ file, found: requirements(file, pins) }).toEqual({
+        file,
+        found: [
+          ['django', '3.2.0'],
+          ['psycopg', '3.1.0'],
+          ['celery', '>=5.3,<6'],
+          ['gunicorn', '*'],
+        ],
+      });
+    }
+    // pip-compile with hashes: one requirement over several lines.
+    expect(
+      requirements('requirements/production.txt', [
+        'django==3.2.0 \\',
+        '    --hash=sha256:aaaa \\',
+        '    --hash=sha256:bbbb',
+        '    # via -r requirements/production.in',
+      ])
+    ).toEqual([['django', '3.2.0']]);
+    // The same with the hashes indented by a tab, in a file of either kind of name.
+    for (const file of ['requirements/production.txt', 'requirements.txt']) {
+      const found = requirements(file, ['django==3.2.0 \\', '\t--hash=sha256:aaaa']);
+      expect({ file, found }).toEqual({ file, found: [['django', '3.2.0']] });
+    }
+  });
+
+  it('takes a pip option alone as the sign of a requirements file', () => {
+    expect(requirements('requirements/local.txt', ['-r base.txt', 'pytest'])).toEqual([
+      ['pytest', '*'],
+    ]);
+    expect(requirements('requirements/local.txt', ['pytest'])).toEqual([]);
+  });
+
+  it('reads a specifier in parentheses as the same one without them', () => {
+    for (const file of ['requirements/base.txt', 'requirements.txt']) {
+      // Alone in the file, so the pin in parentheses is also what shows it to be a pip file.
+      expect({ file, found: requirements(file, ['Django (==3.2.0)']) }).toEqual({
+        file,
+        found: [['Django', '3.2.0']],
+      });
+      const found = requirements(file, [
+        'Flask(===2.0.1)',
+        'psycopg[binary] ( == 3.1.0 ) ; python_version >= "3.9"',
+        'gunicorn (==20.1.0) --hash=sha256:aaaa',
+        'celery (>=5.3,<6)  # any recent one',
+      ]);
+      expect({ file, found }).toEqual({
+        file,
+        found: [
+          ['Flask', '2.0.1'],
+          ['psycopg', '3.1.0'],
+          ['gunicorn', '20.1.0'],
+          ['celery', '>=5.3,<6'],
+        ],
+      });
+    }
+    // A pin is recorded as one, not as a range.
+    expect(parserFor('requirements.txt')?.('Django (==3.2.0)')[0]?.attrs).toBeUndefined();
+    // Words or a measure in parentheses are still no version.
+    expect(
+      requirements('requirements/notes.txt', [
+        'django==3.2.0',
+        'latency (< 200ms)',
+        'uptime (high)',
+      ])
+    ).toEqual([['django', '3.2.0']]);
+  });
+
+  it('keeps the pins of a requirements folder beside lines that name no package', () => {
+    expect(
+      requirements('requirements/base.txt', [
+        './libs/shared',
+        'libs/shared',
+        'wheels/ledger-1.0-py3-none-any.whl',
+        'ledger-1.0-py3-none-any.whl',
+        'https://example.com/wheels/thing.whl',
+        'ledger-sdk @ https://example.com/ledger-sdk.zip',
+        '-e .',
+        'django==3.2.0',
+      ])
+    ).toEqual([['django', '3.2.0']]);
+  });
+
+  it('makes no package of the prose a requirements folder or file can hold', () => {
+    const notes = [
+      'Functional requirements',
+      '',
+      'The ledger must close a month in under 2 days.',
+      '- p95 latency < 200ms',
+      'latency < 200ms',
+      'uptime >= 99.9%',
+      'Overview:',
+      'Throughput.',
+    ];
+    for (const file of ['requirements/notes.txt', 'docs/system-requirements.txt']) {
+      expect({ file, found: requirements(file, notes) }).toEqual({ file, found: [] });
+      // Bare words alone could be packages or a list of topics: with no version and no pip
+      // option in the file, they are taken for the second.
+      expect({ file, found: requirements(file, ['latency', 'throughput']) }).toEqual({
+        file,
+        found: [],
+      });
+      // A note on what a system needs is written like version ranges, so ranges alone are no sign
+      // of a pip file. No advisory matches a range, so a pip file of ranges only loses no match.
+      expect({
+        file,
+        found: requirements(file, [
+          'System requirements',
+          'Python >= 3.8',
+          'Node.js >= 18',
+          'Docker',
+          'PostgreSQL >= 14, < 19',
+          'Linux',
+          'RAM >= 8',
+        ]),
+      }).toEqual({ file, found: [] });
+    }
+  });
+
+  it('reads a requirements folder file built to be slow in time that grows with the file', () => {
+    const long = 200_000;
+    const lines = [
+      `a${' '.repeat(long)}!`,
+      `a==1${'.1'.repeat(long)}!`,
+      `a==1.0a${'-a'.repeat(long)}!`,
+      `a${'-'.repeat(long)}`,
+      `a==1${',>1'.repeat(long)}!`,
+      `a[${'x,'.repeat(long)}`,
+      'django==3.2.0',
+    ];
+    const started = performance.now();
+    expect(requirements('requirements/base.txt', lines)).toEqual([['django', '3.2.0']]);
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
 });
 
 describe('pins, images and runtimes', () => {
@@ -310,6 +558,18 @@ describe('parserFor', () => {
     ] as const) {
       expect({ file, found: parserFor(file) === parser }).toEqual({ file, found: true });
     }
+    // The rule for requirements files, for callers that need the name and not the parser.
+    for (const file of [
+      'requirements.txt',
+      'tools/requirements-dev.lock',
+      'requirements/base.txt',
+      'dev-requirements.txt',
+    ]) {
+      expect({ file, named: isRequirementsFile(file) }).toEqual({ file, named: true });
+    }
+    for (const file of ['requirements.in', 'requirements/base.in', 'docs/base.txt']) {
+      expect({ file, named: isRequirementsFile(file) }).toEqual({ file, named: false });
+    }
     for (const file of [
       'node_modules/x/package.json',
       'README.md',
@@ -318,6 +578,12 @@ describe('parserFor', () => {
       'docs/Containerfiles.md',
       'docs/.github/workflows/x.yml',
       'requirements.in',
+      'requirements/base.in',
+      'requirements/README.md',
+      'requirements/archive/old.txt',
+      'business_requirements/base.txt',
+      'myrequirements.txt',
+      'node_modules/x/requirements/base.txt',
       // Test data names what a test feeds a parser, not what the repository runs.
       'apps/worker/src/inventory/fixtures/pnpm-lock.yaml',
       'tests/__fixtures__/app/package-lock.json',

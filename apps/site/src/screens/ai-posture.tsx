@@ -21,7 +21,7 @@ import {
   useApp,
 } from '../ui.js';
 import { outside, useAction } from './workflow-ui.js';
-import { KpiStrip, StatusPill, type Tone } from './parity-ui.js';
+import { KpiStrip, StatusPill, type Tone, kpi } from './parity-ui.js';
 import {
   PARITY_V2_CAPABILITIES,
   type LlmGuardrailCheck,
@@ -131,6 +131,8 @@ export function AiPostureScreen(): ReactNode {
   } | null>(null);
   const auditAction = useAction();
   const data = state.data;
+  // The notice above the summary gives the reason, so each table only says that it has no data.
+  const unread = state.error ? 'AI posture could not be loaded.' : null;
   const mcpRows = (data?.branches ?? []).flatMap((branch) =>
     branch.mcp_tools.map((tool, index) => ({
       key: `${branch.repo}:${branch.branch}:${tool.path.text}:${tool.name.text}:${String(tool.line ?? index)}`,
@@ -200,21 +202,24 @@ export function AiPostureScreen(): ReactNode {
       <KpiStrip
         label="AI surface inventory"
         items={[
-          { term: 'Model callers', value: data?.counts.functions ?? 0 },
-          { term: 'Model keys', value: data?.counts.keys ?? 0 },
-          { term: 'Read tools', value: data?.counts.tools_read ?? 0 },
+          { term: 'Model callers', ...kpi(data !== null, data?.counts.functions) },
+          { term: 'Model keys', ...kpi(data !== null, data?.counts.keys) },
+          { term: 'Read tools', ...kpi(data !== null, data?.counts.tools_read) },
           {
             term: 'Write tools',
-            value: data?.counts.tools_write ?? 0,
-            tone: (data?.counts.tools_write ?? 0) > 0 ? 'warn' : 'neutral',
+            ...kpi(
+              data !== null,
+              data?.counts.tools_write,
+              (data?.counts.tools_write ?? 0) > 0 ? 'warn' : 'neutral'
+            ),
           },
-          { term: 'MCP tools', value: data?.counts.mcp_tools ?? mcpRows.length },
-          { term: 'Kill switches', value: data?.counts.switches ?? 0 },
+          { term: 'MCP tools', ...kpi(data !== null, data?.counts.mcp_tools ?? mcpRows.length) },
+          { term: 'Kill switches', ...kpi(data !== null, data?.counts.switches) },
         ]}
       />
 
       <section className="parity-panel" aria-label="AI posture findings">
-        <h2>AI posture findings ({data?.findings.length ?? 0})</h2>
+        <h2>AI posture findings ({kpi(data !== null, data?.findings.length).value})</h2>
         <TableFrame label="AI posture findings">
           <thead>
             <tr>
@@ -236,8 +241,8 @@ export function AiPostureScreen(): ReactNode {
             <TableState
               columns={4}
               loading={state.loading && data === null}
-              error={null}
-              empty={!state.loading && (data?.findings.length ?? 0) === 0}
+              error={unread}
+              empty={data?.findings.length === 0}
               emptyText="No AI posture findings recorded. Run repository posture and code scans to map AI model callers and tool boundaries."
             />
             {(data?.findings ?? []).map((f) => (
@@ -268,7 +273,7 @@ export function AiPostureScreen(): ReactNode {
       </section>
 
       <section className="parity-panel" aria-label="MCP tools and agent CLI posture">
-        <h2>MCP tools &amp; agent CLI posture ({mcpRows.length})</h2>
+        <h2>MCP tools &amp; agent CLI posture ({kpi(data !== null, mcpRows.length).value})</h2>
         <TableFrame label="MCP tools and agent CLI posture">
           <thead>
             <tr>
@@ -293,8 +298,8 @@ export function AiPostureScreen(): ReactNode {
             <TableState
               columns={5}
               loading={state.loading && data === null}
-              error={null}
-              empty={!state.loading && mcpRows.length === 0}
+              error={unread}
+              empty={data !== null && mcpRows.length === 0}
               emptyText="No MCP tools recorded yet. Run code scans to inventory MCP tool schemas and agent CLI posture."
             />
             {mcpRows.map(({ key, repo, branch, tool }) => (
@@ -417,7 +422,7 @@ export function AiPostureScreen(): ReactNode {
       </section>
 
       <section className="parity-panel" aria-label="Scanned branches">
-        <h2>Scanned branches ({data?.branches.length ?? 0})</h2>
+        <h2>Scanned branches ({kpi(data !== null, data?.branches.length).value})</h2>
         <TableFrame label="AI surface branches">
           <thead>
             <tr>
@@ -442,8 +447,8 @@ export function AiPostureScreen(): ReactNode {
             <TableState
               columns={5}
               loading={state.loading && data === null}
-              error={null}
-              empty={!state.loading && (data?.branches.length ?? 0) === 0}
+              error={unread}
+              empty={data?.branches.length === 0}
               emptyText="No branches have recorded an AI surface scan yet."
             />
             {(data?.branches ?? []).map((b) => (

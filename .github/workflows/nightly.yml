@@ -20,14 +20,14 @@ concurrency:
 
 jobs:
   verify:
-    name: Static, build and Postgres 17 tests
+    name: Static, build and Postgres 19 tests
     runs-on: ubuntu-latest
     timeout-minutes: 35
     permissions:
       contents: read
     services:
       postgres:
-        image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+        image: postgres:19@sha256:a3b48114862b375a73475637947e96ac529f8833eb805f85e9b3c7257e5f03e8
         env:
           POSTGRES_USER: postgres
           POSTGRES_DB: panoptes
@@ -78,10 +78,10 @@ jobs:
       - name: Set up pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - name: Set up Node.js 24
+      - name: Set up Node.js 26
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24'
+          node-version: '26'
           cache: pnpm
 
       - name: Install dependencies
@@ -105,14 +105,19 @@ jobs:
           pnpm build
 
   e2e-and-recovery:
-    name: Playwright E2E, WCAG 2.2 AA and recovery
+    name: Playwright E2E, WCAG 2.2 AA and recovery (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
+    # Every spec file runs. The four jobs only divide them.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     timeout-minutes: 40
     permissions:
       contents: read
     services:
       postgres:
-        image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+        image: postgres:19@sha256:a3b48114862b375a73475637947e96ac529f8833eb805f85e9b3c7257e5f03e8
         env:
           POSTGRES_USER: postgres
           POSTGRES_DB: panoptes
@@ -134,10 +139,10 @@ jobs:
       - name: Set up pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - name: Set up Node.js 24
+      - name: Set up Node.js 26
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24'
+          node-version: '26'
           cache: pnpm
 
       - name: Install dependencies
@@ -167,25 +172,23 @@ jobs:
           PANOPTES_SCANNER_DB_PASSWORD: panoptes_nightly_e2e_scanner_password
           PANOPTES_DB_PORT: '55432'
           PANOPTES_DB_NAME: panoptes
-        run: >-
-          pnpm e2e
-          e2e/parity-v2.operations.spec.ts
-          e2e/accessibility.operations.spec.ts
-          e2e/shell.operations.spec.ts
-          e2e/controls.operations.spec.ts
-          e2e/welcome.operations.spec.ts
-          e2e/parity-screens.operations.spec.ts
+        run: pnpm e2e --shard=${{ matrix.shard }}/4
 
-      - name: Pull pinned PostgreSQL 17 image for recovery proof
+      # The recovery proof does not depend on the browser tests, so one of the four jobs runs it.
+      - name: Pull pinned PostgreSQL 17 and 19 images for recovery proof
+        if: matrix.shard == 1
         env:
           POSTGRES_PASSWORD: nightly-recovery-owner-password
           PANOPTES_APP_DB_PASSWORD: nightly-recovery-app-password
-        run: docker compose -f compose.yaml pull db
+        run: |
+          docker compose -f compose.yaml pull db
+          docker pull "$(node --input-type=module -e 'import { SOURCE_IMAGE } from "./scripts/db-upgrade.mjs"; console.log(SOURCE_IMAGE)')"
 
       - name: Run backup, interruption and recovery proof
+        if: matrix.shard == 1
         env:
           PANOPTES_TEST_RECOVERY: '1'
-        run: pnpm exec vitest run scripts/recovery.test.ts
+        run: pnpm exec vitest run scripts/recovery.test.ts scripts/db-upgrade.test.ts
 
   buttonmash:
     name: Buttonmash UI chaos crawl
@@ -195,6 +198,7 @@ jobs:
       contents: read
     services:
       postgres:
+        # Existing, external and Helm databases can still run PostgreSQL 17, so this crawl keeps using it.
         image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
         env:
           POSTGRES_USER: postgres
@@ -217,10 +221,10 @@ jobs:
       - name: Set up pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - name: Set up Node.js 24
+      - name: Set up Node.js 26
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24'
+          node-version: '26'
           cache: pnpm
 
       - name: Install dependencies
@@ -385,11 +389,17 @@ jobs:
       matrix:
         include:
           - name: desk
+            context: .
             target: runtime
             image: ghcr.io/eventools-io/panoptes/desk
           - name: scanner
+            context: .
             target: scanner
             image: ghcr.io/eventools-io/panoptes/scanner
+          - name: edr-sensor
+            context: sensor/ebpf
+            target: runtime
+            image: ghcr.io/eventools-io/panoptes/edr-sensor
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -418,7 +428,7 @@ jobs:
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          context: .
+          context: ${{ matrix.context }}
           target: ${{ matrix.target }}
           platforms: linux/amd64,linux/arm64
           push: true
@@ -502,10 +512,10 @@ jobs:
           ref: nightly
           persist-credentials: false
 
-      - name: Set up Node.js 24
+      - name: Set up Node.js 26
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24'
+          node-version: '26'
 
       - name: Download nightly qualification artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

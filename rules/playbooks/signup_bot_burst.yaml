@@ -1,0 +1,16 @@
+key: signup_bot_burst
+version: 1
+title: Automated account signup burst review
+trigger: alert
+steps:
+  - kind: gather
+  - kind: checklist
+    tasks:
+      - Review newly registered accounts sharing the flagged user agent and source network range.
+      - Check whether any newly created accounts issued API calls, resource probes, or outbound abuse.
+      - Verify CAPTCHA, email verification, and bot-protection controls on the registration endpoint.
+      - Suspend confirmed automated accounts after preserving registration and edge logs.
+  - kind: analysis
+  - kind: due
+    days: 2
+  - kind: notify

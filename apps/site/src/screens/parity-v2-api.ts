@@ -44,6 +44,7 @@ import {
 } from '@panoptes/core';
 import { INTAKE_FORMATS } from '@panoptes/core/intake';
 import { z } from 'zod';
+import type { ApiClient } from '../api.js';
 
 const outside = z.object({ untrusted: z.literal(true), text: z.string() }).readonly();
 
@@ -419,6 +420,44 @@ export const pqcTlsProbesListSchema = z.object({
   items: z.array(pqcTlsProbeItemSchema),
   next_cursor: z.string().nullable().optional().default(null),
 });
+
+export const pqcSummarySchema = z.object({
+  total_assets: z.int(),
+  by_status: z.object({
+    quantum_safe: z.int(),
+    hybrid_ready: z.int(),
+    vulnerable_2030: z.int(),
+    deprecated_now: z.int(),
+  }),
+  tls_endpoints_probed: z.int(),
+});
+export type PqcSummaryTotals = z.output<typeof pqcSummarySchema>;
+
+const LIST_PAGE_ROWS = 200;
+/** Most rows a screen reads from one list. */
+export const MAX_LISTED_ROWS = 2_000;
+
+/** Every page of a list, up to `MAX_LISTED_ROWS`, and the number of pages that were read. */
+export async function loadAllPages<Row>(
+  api: ApiClient,
+  operation: string,
+  schema: z.ZodType<{ items: Row[]; next_cursor: string | null }>
+): Promise<{ items: Row[]; pages: number }> {
+  const items: Row[] = [];
+  let pages = 0;
+  let cursor: string | null = null;
+  do {
+    const page: { items: Row[]; next_cursor: string | null } = await api.call(
+      operation,
+      { limit: LIST_PAGE_ROWS, ...(cursor === null ? {} : { cursor }) },
+      schema
+    );
+    items.push(...page.items);
+    pages += 1;
+    cursor = page.next_cursor;
+  } while (cursor !== null && items.length < MAX_LISTED_ROWS);
+  return { items, pages };
+}
 
 // ---------------------------------------------------------------------------
 // 4. Compliance v2 (7 Frameworks, SLAs, SHA-256 Evidence Export)

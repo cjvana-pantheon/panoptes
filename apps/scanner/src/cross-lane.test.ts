@@ -97,7 +97,10 @@ describe('cross-lane scanner hooks', () => {
         const mockFetch: Fetch = (input) => {
           const url =
             typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-          if (url === 'https://api.github.test/repos/o/r/pulls?state=open&per_page=100') {
+          if (
+            url ===
+            'https://api.github.test/repos/o/r/pulls?state=open&sort=created&direction=desc&per_page=100'
+          ) {
             return Promise.resolve(
               jsonResponse([
                 {

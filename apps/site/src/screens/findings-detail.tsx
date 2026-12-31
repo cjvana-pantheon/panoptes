@@ -1,5 +1,5 @@
 import { ArrowClockwise, Copy, Sparkle } from '@phosphor-icons/react';
-import { Activity, type FormEvent, type ReactNode, useId, useState } from 'react';
+import { Activity, type FormEvent, type ReactNode, useCallback, useId, useState } from 'react';
 import { findingReachabilitySchema } from '@panoptes/core/reachability';
 import { z } from 'zod';
 import { errorCodeOf } from '../api.js';
@@ -30,7 +30,13 @@ import {
   remediationBriefRunSchema,
 } from './remediation-brief-api.js';
 import { ExceptionDriftBadge, FindingPrecedentsCard } from './triage-memory-card.js';
+import {
+  FindingRemediationFollowupCard,
+  type FollowupViewClient,
+  type RecommendedFollowupClient,
+} from './remediation-followup-card.js';
 import { FindingVexCard } from './vex-panel.js';
+import { FindingWafMitigationCard } from './waf-mitigation-card.js';
 import { navigate } from '../navigation.js';
 import { Button, Dialog, Field, INPUT, Link, Mark, Text, useApp } from '../ui.js';
 import {
@@ -434,6 +440,44 @@ export function FindingDetail({ id }: { id: string }): ReactNode {
   const reachability = item ? resolveFindingReachability(item.reachability, item.evidence) : null;
   const previous = useListState();
   const alerts = alertSelection(previous);
+  const [mitigationSyncVersion, setMitigationSyncVersion] = useState(0);
+  const [openFollowupCreateSignal, setOpenFollowupCreateSignal] = useState(0);
+  const [blueprintState, setBlueprintState] = useState<{
+    readonly findingId: string;
+    readonly blueprint: RecommendedFollowupClient;
+  } | null>(null);
+  const [openFollowupsState, setOpenFollowupsState] = useState<{
+    readonly findingId: string;
+    readonly items: readonly FollowupViewClient[];
+  } | null>(null);
+
+  const handleBlueprintLoaded = useCallback(
+    (blueprint: RecommendedFollowupClient) => {
+      setBlueprintState({ findingId: id, blueprint });
+    },
+    [id]
+  );
+
+  const handleOpenFollowupsLoaded = useCallback(
+    (items: readonly FollowupViewClient[]) => {
+      setOpenFollowupsState({ findingId: id, items });
+    },
+    [id]
+  );
+
+  const handleJumpToFollowup = useCallback(() => {
+    setOpenFollowupCreateSignal((value) => value + 1);
+  }, []);
+
+  const handleMitigationOrFollowupMutated = useCallback(() => {
+    setMitigationSyncVersion((value) => value + 1);
+    info.reload();
+  }, [info.reload]);
+
+  const activeBlueprint =
+    item && blueprintState?.findingId === item.id ? blueprintState.blueprint : null;
+  const activeOpenFollowups =
+    item && openFollowupsState?.findingId === item.id ? openFollowupsState.items : [];
   return (
     <section className={column + ' work-surface finding-detail ph-no-capture'}>
       <div className="finding-return">
@@ -586,6 +630,26 @@ export function FindingDetail({ id }: { id: string }): ReactNode {
               />
             ) : null}
             <RemediationBriefCard key={item.id} item={item} />
+            <FindingWafMitigationCard
+              key={`waf-${item.id}`}
+              findingId={item.id}
+              findingStatus={item.status}
+              findingSeverity={item.severity}
+              refreshKey={mitigationSyncVersion}
+              existingOpenFollowups={activeOpenFollowups}
+              onBlueprintLoaded={handleBlueprintLoaded}
+              onJumpToFollowup={handleJumpToFollowup}
+              onMutated={handleMitigationOrFollowupMutated}
+            />
+            <FindingRemediationFollowupCard
+              key={`followups-${item.id}`}
+              findingId={item.id}
+              refreshKey={mitigationSyncVersion}
+              recommendedFollowup={activeBlueprint}
+              openCreateSignal={openFollowupCreateSignal}
+              onOpenFollowupsLoaded={handleOpenFollowupsLoaded}
+              onMutated={handleMitigationOrFollowupMutated}
+            />
             <FindingPrecedentsCard key={`precedents-${item.id}`} findingId={item.id} />
             <FindingVexCard key={`vex-${item.id}`} findingId={item.id} />
             <Comments item={item} saved={info.reload} />
@@ -1751,7 +1815,6 @@ function VerificationPanel({
 }): ReactNode {
   const { api, account } = useApp();
   const headingId = useId();
-  const branchSelectId = useId();
   const [selectedBranch, setSelectedBranch] = useState('');
   const [rechecking, setRechecking] = useState(false);
   const [recheckError, setRecheckError] = useState<string | null>(null);
@@ -1811,13 +1874,7 @@ function VerificationPanel({
         {canRecheck ? (
           <div className={bar}>
             {verification.watched_branches.length > 1 ? (
-              <label className="sr-only" htmlFor={branchSelectId}>
-                Branch scope for recheck
-              </label>
-            ) : null}
-            {verification.watched_branches.length > 1 ? (
               <select
-                id={branchSelectId}
                 className={INPUT}
                 aria-label="Branch scope for recheck"
                 value={selectedBranch}

@@ -76,6 +76,22 @@ app.kubernetes.io/managed-by: {{ .root.Release.Service }}
 {{- end }}
 
 {{/*
+Labels of the built-in PostgreSQL volume claim template. Kubernetes refuses any change to this part of
+a StatefulSet, so the labels hold no version, and an upgrade keeps the ones the live object has. Charts
+before 2.0.0 put their version there. "helm template" and Argo CD cannot read the live object.
+*/}}
+{{- define "panoptes.postgresqlClaimLabels" -}}
+{{- $labels := include "panoptes.componentSelectorLabels" (dict "root" . "component" "postgresql") | fromYaml }}
+{{- $live := lookup "apps/v1" "StatefulSet" .Release.Namespace (printf "%s-postgresql" (include "panoptes.fullname" .)) | default dict }}
+{{- range dig "spec" "volumeClaimTemplates" list $live }}
+{{- if eq .metadata.name "data" }}
+{{- $labels = .metadata.labels | default dict }}
+{{- end }}
+{{- end }}
+{{- toYaml $labels }}
+{{- end }}
+
+{{/*
 ServiceAccount name.
 */}}
 {{- define "panoptes.serviceAccountName" -}}
@@ -121,6 +137,18 @@ Scanner container image reference (supports optional immutable digest).
 {{- else }}
 {{- $tag := default (printf "v%s" .Chart.AppVersion) .Values.scanner.image.tag }}
 {{- printf "%s:%s" .Values.scanner.image.repository $tag }}
+{{- end }}
+{{- end }}
+
+{{/*
+EDR sensor container image reference (supports optional immutable digest).
+*/}}
+{{- define "panoptes.edrImage" -}}
+{{- if .Values.edr.image.digest }}
+{{- printf "%s@%s" .Values.edr.image.repository .Values.edr.image.digest }}
+{{- else }}
+{{- $tag := default (printf "v%s" .Chart.AppVersion) .Values.edr.image.tag }}
+{{- printf "%s:%s" .Values.edr.image.repository $tag }}
 {{- end }}
 {{- end }}
 
@@ -259,6 +287,11 @@ Fail-fast values validation run during helm lint, template, install, and upgrade
 {{- $requiresPublicMcpOptIn := or .Values.config.access.enabled .Values.config.trustedProxy.enabled .Values.config.gatewayJwt.enabled (and .Values.config.oidc.enabled .Values.api.mcpPort.enabled) -}}
 {{- if and $requiresPublicMcpOptIn (not .Values.config.publicMcp.enabled) -}}
 {{- fail "ingress.mcp.enabled with an active access gateway or separated OIDC client port requires config.publicMcp.enabled=true (otherwise the API rejects /mcp on the public listener with 403)." -}}
+{{- end -}}
+{{- end -}}
+{{- if .Values.edr.enabled -}}
+{{- if not (trim (default "" .Values.edr.tokenExistingSecret)) -}}
+{{- fail "edr.enabled=true requires edr.tokenExistingSecret referencing a pre-created Kubernetes Secret holding the EDR collector bearer token." -}}
 {{- end -}}
 {{- end -}}
 {{- end }}

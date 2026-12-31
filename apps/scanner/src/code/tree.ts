@@ -11,7 +11,11 @@
 //   .opengrep/;
 // - dependency and fixture directories, as the inventory leaves them out (node_modules, vendor,
 //   fixtures, __fixtures__, testdata);
+// - files whose content is an engine's rules or rule-test cases (classification.ts);
 // - files over SCAN_FILE_MAX_BYTES.
+// The files left out for their size or content are listed in `unread`, as are the ones written that
+// opengrep and gitleaks pass over for their size: a run that did not read a file closes no finding
+// in it.
 // Past SCAN_TREE_MAX_FILES files or SCAN_TREE_MAX_BYTES bytes the rest is not written and the
 // tree is marked truncated, so the scan that reads it is not complete.
 
@@ -22,6 +26,11 @@ import { isStaticAnalysisRuleBuffer, isStaticAnalysisRulePath } from './classifi
 
 /** The largest file written for the engines; a larger one is skipped. */
 export const SCAN_FILE_MAX_BYTES = 2 * 1024 * 1024;
+/**
+ * The largest file opengrep and gitleaks read, by the limits they are run with. They pass over a
+ * larger one without saying so.
+ */
+export const ENGINE_FILE_MAX_BYTES = 2_000_000;
 /** The most files one tree holds. */
 export const SCAN_TREE_MAX_FILES = 100_000;
 /** The most bytes one tree holds. */
@@ -91,11 +100,21 @@ export function skipReason(
   return undefined;
 }
 
+/** The files of a branch, as repository-relative paths, that a run over its tree did not read. */
+export interface UnreadFiles {
+  /** Left out of the tree for their size or content, so nothing read them. */
+  all: string[];
+  /** Written, but over ENGINE_FILE_MAX_BYTES, so opengrep and gitleaks did not read them. */
+  engines: string[];
+}
+
 export interface WrittenTree {
   /** The repository-relative paths written, in the order of the branch's file list. */
   paths: string[];
   /** Files left out, by reason. */
   skipped: { path: number; engine_control: number; directory: number; size: number };
+  /** What a run over this tree does not read: a finding in one of these files is not fixed by it. */
+  unread: UnreadFiles;
   /** True when the file or byte cap stopped the writing: the tree is not the whole branch. */
   truncated: boolean;
   bytes: number;
@@ -111,6 +130,7 @@ export async function writeTree(
   signal: AbortSignal
 ): Promise<WrittenTree> {
   const skipped = { path: 0, engine_control: 0, directory: 0, size: 0 };
+  const unread: UnreadFiles = { all: [], engines: [] };
   const wanted: { file: TreeFile; relative: string }[] = [];
   let truncated = false;
   let planned = 0;
@@ -118,6 +138,7 @@ export async function writeTree(
     const reason = skipReason(file);
     if (reason !== undefined) {
       skipped[reason] += 1;
+      if (reason === 'size') unread.all.push(file.path);
       continue;
     }
     if (wanted.length >= SCAN_TREE_MAX_FILES || planned + file.size > SCAN_TREE_MAX_BYTES) {
@@ -143,6 +164,7 @@ export async function writeTree(
       if (entry === undefined) throw new Error('git returned more blobs than were asked for');
       if (isStaticAnalysisRuleBuffer(entry.relative, data)) {
         skipped.engine_control += 1;
+        unread.all.push(entry.relative);
         return;
       }
       const target = path.resolve(root, entry.relative);
@@ -165,8 +187,9 @@ export async function writeTree(
         throw error;
       }
       written.push(entry.relative);
+      if (data.length > ENGINE_FILE_MAX_BYTES) unread.engines.push(entry.relative);
       bytes += data.length;
     }
   );
-  return { paths: written, skipped, truncated, bytes };
+  return { paths: written, skipped, unread, truncated, bytes };
 }

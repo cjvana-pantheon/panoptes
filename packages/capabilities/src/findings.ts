@@ -5,7 +5,9 @@ import {
   PanoptesError,
   FINDING_SOURCES,
   FINDING_STATUSES,
+  type FindingStatus,
   SEVERITIES,
+  type Severity,
   assetSchema,
   deploymentStatusSchema,
   extractFindingReachability,
@@ -203,7 +205,8 @@ export async function fileFinding(
   ${activeOnly ? db`and retired_at is null` : db``} for share`;
   if (!asset) throw new PanoptesError('not_found', 'asset unavailable');
   // Serialize duplicate reports for a stable created flag. Only a new observation of a fixed
-  // finding, or of one a license policy accepted, returns it to the active queue.
+  // finding, of one a license policy accepted, or of an accepted risk whose severity rose returns
+  // it to the active queue.
   await db`select pg_advisory_xact_lock(hashtextextended(${key},1))`;
   const [rawPrior] = await db`select id,status,severity,false_positive_severity,fingerprint,
       first_seen_at,last_seen_at,seen_on,location,evidence,fresh_review_required,fresh_review_reason,
@@ -218,6 +221,10 @@ export async function fileFinding(
   const waiverEnded =
     prior?.status === 'accepted_risk' && prior.evidence?.suppressed_by === LICENSE_POLICY_MARK;
   const reopens = prior?.status === 'fixed' || waiverEnded;
+  const severity =
+    prior?.status === 'accepted_risk' && !waiverEnded
+      ? await acceptedSeverity(db, { id: prior.id, before: prior.severity, after: item.severity })
+      : item.severity;
   let freshReviewRequired = prior?.fresh_review_required ?? false;
   let freshReviewReason: string | null = prior?.fresh_review_reason ?? null;
   if (prior?.status === 'false_positive') {
@@ -235,7 +242,7 @@ export async function fileFinding(
   const [row] =
     await db`insert into findings as f(asset_id,fingerprint,source,rule_id,title,severity,
   description,remediation,location,evidence,seen_on,first_seen_at,last_seen_at)
-  values(${uuid.parse(asset.id)},${key},${item.source},${item.rule_id},${item.title},${item.severity},
+  values(${uuid.parse(asset.id)},${key},${item.source},${item.rule_id},${item.title},${severity},
    ${item.description ?? null},${item.remediation ?? null},${item.location ? db.json(item.location) : null},
    ${item.evidence ? db.json(item.evidence) : null},${db.json(refs)},${at},${at})
   on conflict(fingerprint) do update set
@@ -263,7 +270,53 @@ export async function fileFinding(
       `reopened_at recorded at ${at.toISOString()}.`;
     await addComment(db, filed.id, { kind: 'system' }, reopenNote, at);
   }
+  if (prior?.status === 'accepted_risk' && !waiverEnded)
+    filed.status = await reviewAcceptance(
+      db,
+      { id: filed.id, status: filed.status, before: prior.severity, after: severity },
+      at
+    );
   return { filed };
+}
+
+/**
+ * The severity to store when a report covers an accepted_risk finding. An acceptance recorded without
+ * an approved exception keeps the severity that was accepted while reports stay at or below it.
+ * Storing a lower one would make the next report at the accepted severity look like a rise.
+ */
+export async function acceptedSeverity(
+  db: TransactionSql,
+  finding: { id: string; before: Severity; after: Severity }
+): Promise<Severity> {
+  const { id, before, after } = finding;
+  if (SEVERITIES.indexOf(after) >= SEVERITIES.indexOf(before)) return after;
+  const [exception] = await db`select 1 from workflow_exceptions
+    where finding_id=${id} and state='approved'`;
+  return exception ? after : before;
+}
+
+/**
+ * Settles an acceptance after a report stored a severity on a finding that was accepted_risk, and
+ * returns the status the finding now has. An approved exception has already ended in the database
+ * (`workflow_end_review`), whichever way the severity moved, so only the reason is missing. An
+ * acceptance recorded without one has nothing to end it, so a higher severity reopens the finding.
+ * `after` comes from `acceptedSeverity`, and `status` is the one stored after the report.
+ */
+export async function reviewAcceptance(
+  db: TransactionSql,
+  finding: { id: string; status: FindingStatus; before: Severity; after: Severity },
+  at: Date
+): Promise<FindingStatus> {
+  const { id, status, before, after } = finding;
+  if (before === after) return status;
+  const system = { kind: 'system' } as const;
+  const change = `severity was ${before} and is now ${after}.`;
+  if (status !== 'accepted_risk') {
+    await addComment(db, id, system, `Risk exception ended: ${change}`, at);
+    return status;
+  }
+  await setStatus(db, [id], 'open', `Risk acceptance ended: ${change}`, system, at);
+  return 'open';
 }
 
 // Only the worker can establish the provenance of a managed alert.
@@ -420,7 +473,7 @@ export const findingsSearch = defineCapability({
   scope: 'read',
   write: false,
   description:
-    'Filters stored findings by status, severity, exact repository (including linked and detached pull requests by default; set include_pulls to false for repository assets only), exact report workspace, asset, source, text or overdue state. Results start with the highest severity and include active owner_name alongside owner_account_id, deployment correlation status (live_in_prod, staging_only, ahead_of_prod, unknown), static package reachability metadata when present in evidence, and a compact verification_summary (closure mode, repository state, fresh-review drift flag, reopened timestamp, and shared remediation group counts). Titles and owner names are untrusted.',
+    'Filters stored findings by status, severity, exact repository (including linked and detached pull requests by default; set include_pulls to false for repository assets only), exact report workspace, asset, source, scanner family, text or overdue state. Results start with the highest severity and include active owner_name alongside owner_account_id, deployment correlation status (live_in_prod, staging_only, ahead_of_prod, unknown), static package reachability metadata when present in evidence, and a compact verification_summary (closure mode, repository state, fresh-review drift flag, reopened timestamp, and shared remediation group counts). Titles and owner names are untrusted.',
   input: searchFilter.extend({
     limit: pageLimitSchema,
     cursor: cursorSchema(z.tuple([z.enum(SEVERITIES), cursorTimePart, cursorUuidPart])).optional(),
@@ -865,7 +918,29 @@ export const findingsTriage = defineCapability({
       if (current.severity !== expected_severity)
         throw new PanoptesError('conflict', 'refresh the finding and review its severity');
     }
-    await setStatus(db, [id], status, reason.trim(), actor, now());
+    const at = now();
+    await setStatus(db, [id], status, reason.trim(), actor, at);
+    // Only sync remediation_followups here (never inside setStatus) because panoptes_scanner
+    // invokes setStatus and intentionally has zero DB privileges on mitigation/follow-up tables.
+    if (status === 'fixed') {
+      const [active] = await db<{ has_active: boolean }[]>`
+        select exists (
+          select 1
+          from finding_mitigations
+          where finding_id = ${id}::uuid
+            and rule_mode in ('audit_only', 'enforcing')
+        ) as has_active`;
+      if (active?.has_active === true) {
+        await db`
+          update remediation_followups
+          set waf_cleanup_required = true,
+              waf_retired_at = null,
+              updated_at = ${at}::timestamptz
+          where finding_id = ${id}::uuid
+            and status <> 'cancelled'
+            and (waf_cleanup_required = false or waf_retired_at is not null)`;
+      }
+    }
     return { id, status };
   },
 });

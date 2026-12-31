@@ -70,4 +70,71 @@ describe('minimizeCycle', () => {
       await minimizeCycle(app, now);
       expect(await app`select id from security_searches`).toHaveLength(0);
     }));
+
+  it('prunes expired rows in edr_events_default and siem_events_default without dropping default partitions', () =>
+    withRuntimeTestDb(async (app, owner) => {
+      const now = new Date();
+      // 45 days ago and pre-2020 timestamps land in *_default because no dated partitions exist for them.
+      const oldAt45d = new Date(now.getTime() - 45 * 86_400_000);
+      const oldPre2020 = new Date('2019-06-15T12:00:00.000Z');
+      // 10 days ago (without a dated partition) also lands in *_default and MUST be retained.
+      const recentAt10d = new Date(now.getTime() - 10 * 86_400_000);
+
+      await app`
+        insert into public.edr_events (
+          observed_at, producer, event_kind, severity, hostname, pid, comm, raw_digest
+        )
+        values
+          (${oldAt45d}, 'panoptes_ebpf', 'process_exec', 'info', 'old-edr-45d.example.com', 101, 'sh', ${'a'.repeat(64)}),
+          (${oldPre2020}, 'panoptes_ebpf', 'process_exec', 'info', 'old-edr-2019.example.com', 102, 'sh', ${'b'.repeat(64)}),
+          (${recentAt10d}, 'panoptes_ebpf', 'process_exec', 'info', 'recent-edr-10d.example.com', 103, 'node', ${'c'.repeat(64)})`;
+
+      await app`
+        insert into public.siem_events (
+          observed_at, source_type, source_name, category, action, raw_digest
+        )
+        values
+          (${oldAt45d}, 'waf_http', 'acme-waf', 'http', 'old_45d', ${'d'.repeat(64)}),
+          (${oldPre2020}, 'waf_http', 'acme-waf', 'http', 'old_2019', ${'e'.repeat(64)}),
+          (${recentAt10d}, 'waf_http', 'acme-waf', 'http', 'recent_10d', ${'f'.repeat(64)})`;
+
+      // Confirm all 6 rows landed in the default partitions before minimizeCycle runs.
+      const [edrBefore] = await app<{ n: number }[]>`
+        select count(*)::int as n from public.edr_events_default`;
+      const [siemBefore] = await app<{ n: number }[]>`
+        select count(*)::int as n from public.siem_events_default`;
+      expect(edrBefore?.n).toBe(3);
+      expect(siemBefore?.n).toBe(3);
+
+      // Contended default-retention advisory lock skips default pruning cleanly.
+      await owner.begin(async (tx) => {
+        await tx`select pg_advisory_xact_lock(hashtextextended('telemetry_default.retention', 0))`;
+        await minimizeCycle(app, now);
+        const [edrLocked] = await tx<{ n: number }[]>`
+          select count(*)::int as n from public.edr_events_default`;
+        const [siemLocked] = await tx<{ n: number }[]>`
+          select count(*)::int as n from public.siem_events_default`;
+        expect(edrLocked?.n).toBe(3);
+        expect(siemLocked?.n).toBe(3);
+      });
+
+      // Normal cycle prunes expired default rows (including pre-2020) and preserves recent rows.
+      await minimizeCycle(app, now);
+      // Even a skewed future clock must NOT prune recent rows inside *_default.
+      await minimizeCycle(app, new Date(now.getTime() + 90 * 86_400_000));
+
+      const remainingEdr = await app<{ hostname: string }[]>`
+        select hostname from public.edr_events_default order by hostname`;
+      const remainingSiem = await app<{ action: string }[]>`
+        select action from public.siem_events_default order by action`;
+      expect(remainingEdr).toEqual([{ hostname: 'recent-edr-10d.example.com' }]);
+      expect(remainingSiem).toEqual([{ action: 'recent_10d' }]);
+
+      // Default partitions themselves MUST remain attached and intact.
+      for (const defaultPart of ['public.edr_events_default', 'public.siem_events_default']) {
+        const [partRow] = await owner<{ exists: boolean }[]>`
+          select to_regclass(${defaultPart}) is not null as exists`;
+        expect(partRow?.exists, defaultPart).toBe(true);
+      }
+    }));
 });

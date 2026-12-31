@@ -12,8 +12,8 @@ test('keep filter captions above their values and inside their native select tar
   const viewport = page.viewportSize();
   for (const [route, tab, names] of [
     ['work', '', ['Ticket type', 'Severity', 'Due']],
-    ['findings', '', ['Severity', 'Source']],
-    ['findings', 'All findings', ['Severity', 'Source', 'Status']],
+    ['findings', '', ['Severity', 'Source', 'Scanner family']],
+    ['findings', 'All findings', ['Severity', 'Source', 'Scanner family', 'Status']],
     ['workspaces', '', ['Show']],
     ['workspaces', 'Component index', ['Coverage']],
     ['alerts', '', ['State', 'Severity']],

@@ -157,7 +157,7 @@ All forms validate client-side for immediate ergonomics AND enforce authoritativ
 
 ### Labels and hints
 
-Keep a persistent `<label>` above every field -- never rely on placeholder text as a label. State accepted ranges and units (`1 to 100`, `USD / month`, `UTC`) in hint text linked via `aria-describedby`.
+Keep a persistent `<label>` above every field -- never rely on placeholder text as a label. State accepted ranges and units (`1 to 100`, `USD / month`, `UTC`) in hint text linked via `aria-describedby`. A hint can hold a long address or path: let it break inside the word, so that it never widens the page on a phone.
 
 ### Inline errors
 
@@ -200,7 +200,7 @@ Order actions with **Cancel** (`secondary`) first and the named destructive verb
 
 ### Dismiss
 
-`Escape` and **Cancel** leave all records untouched and return keyboard focus cleanly to the button that opened the dialog (even when the trigger was clicked via a nested SVG icon).
+`Escape` and **Cancel** leave all records untouched and return keyboard focus cleanly to the button that opened the dialog (even when the trigger was clicked via a nested SVG icon). When the confirmed action succeeds and removes that button, move focus to a control that stays on the page. When it fails, leave focus in the dialog.
 
 ## Keep status separate from severity.
 

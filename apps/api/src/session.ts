@@ -4,6 +4,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import {
   SIGNIN_TOKEN_FORMAT,
   auditSessionEvent,
+  revokeAccountCredentials,
   scopesForRole,
   verifyPassword,
   writeAudit,
@@ -256,6 +257,11 @@ export async function signInWithOidc(
           const [updated] = await tx`update accounts set role=${desiredRole}
             where id=${existing.id} returning id,display_name,email::text,role`;
           account = profile.parse(updated);
+          // The same loss of access as a change in Team access. A sign-in without a groups claim
+          // does not prove that a group was removed, so it changes only the role.
+          const demoted = existing.role === 'admin';
+          const revokes = demoted && identity.hasGroupsClaim === true;
+          const revoked = revokes ? await revokeAccountCredentials(tx, existing.id, time) : 0;
           await writeAudit(tx, {
             actor: { kind: 'system' },
             capability: 'people.update',
@@ -264,6 +270,8 @@ export async function signInWithOidc(
               account_id: existing.id,
               from_role: existing.role,
               to_role: desiredRole,
+              ...(demoted && { tokens_revoked: revoked }),
+              ...(demoted && !revokes && { reason: 'no_groups_claim' }),
             },
             outcome: 'ok',
             errorCode: null,

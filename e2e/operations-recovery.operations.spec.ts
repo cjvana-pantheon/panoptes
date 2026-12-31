@@ -7,9 +7,9 @@ const button = (scope: Page | Locator, name: string) =>
 const table = (page: Page, name: string) => page.getByRole('table', { name, exact: true });
 const endpoint = (name: string) => '**/api/v1/capabilities/' + name;
 const fits = async (page: Page) =>
-  expect(
-    await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)
-  ).toBe(true);
+  expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1))
+    .toBe(true);
 
 // A wide table should be its own keyboard scroll stop. Compact cards and short
 // tables that fit have no extra stop. Measure the actual layout in each project.

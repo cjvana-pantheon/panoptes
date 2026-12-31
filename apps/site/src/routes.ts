@@ -141,7 +141,8 @@ const aliases: Record<string, string> = {
     'repos git scanner scans launch discovered branches opengrep gitleaks kingfisher trivy syft osv zizmor actionlint nuclei sbom cbom agent-guard intent-drift auth-parity attack-delta hndl hndl-pqc dogfood',
   domains: 'hosts subdomains tls headers csp surface external',
   images: 'containers docker digests oci layers',
-  'cloud-posture': 'cspm cwpp kspm cloud aws gcp azure kubernetes k8s cis host posture resources',
+  'cloud-posture':
+    'cspm cwpp kspm cloud aws gcp azure kubernetes k8s cis host posture resources edr ebpf runtime kernel sensors tetragon falco auditd osquery process lineage',
   fleet:
     'fleet inventory vm hosts os build patch status affected blast radius classification trust level rescan ingest',
   'attack-paths':
@@ -180,7 +181,8 @@ const aliases: Record<string, string> = {
   tokens: 'credentials permissions',
   people:
     'users accounts sign in authentik authelia pomerium iap tailscale oauth2-proxy oidc sso gateway access',
-  events: 'search filters saved views',
+  events:
+    'search filters saved views siem logs ocsf cef syslog cloudtrail waf k8s_audit iocs threat intel correlation sigma attack stories partitions rollups',
   inbox: 'notifications discord delivery',
   governance: 'access review',
   response: 'approvals proposals',
@@ -203,12 +205,22 @@ export function searchMenu(admin: boolean, query: string) {
 }
 const details = new Set(['findings', 'cases', 'response', 'hunts']);
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+/** Views inside a screen that a notice links to, so they need an address of their own. */
+const views: Record<string, true> = { 'cloud-posture/runtime': true };
 export function resolveRoute(path: string, admin: boolean) {
   const [name = '', id, ...extra] = path.split('/').filter(Boolean);
   const section = name === 'identity' ? 'identities' : name;
   const current = items.find((item) => item.name === section);
-  if (!current || extra.length || (id && (!details.has(name) || !uuid.test(id))))
-    return { name: 'missing', title: 'Page not found', section: '', area: '', id: null };
+  const view = id && views[`${name}/${id}`] ? id : null;
+  if (!current || extra.length || (id && !view && (!details.has(name) || !uuid.test(id))))
+    return {
+      name: 'missing',
+      title: 'Page not found',
+      section: '',
+      area: '',
+      id: null,
+      view: null,
+    };
   if (!admin && current.admin)
     return {
       name: 'denied',
@@ -216,12 +228,14 @@ export function resolveRoute(path: string, admin: boolean) {
       section: '',
       area: '',
       id: null,
+      view: null,
     };
   return {
     name,
     title: current.title,
     section: current.name,
     area: areaOf(current.name)?.key ?? '',
-    id: id?.toLowerCase() ?? null,
+    id: view ? null : (id?.toLowerCase() ?? null),
+    view,
   };
 }

@@ -15,6 +15,7 @@ import {
 } from '@panoptes/core';
 import { type FormEvent, type ReactNode, useId, useState } from 'react';
 import { z } from 'zod';
+import type { ApiClient } from '../api.js';
 import { FINDING_SOURCES, SEVERITIES, label } from '../enums.js';
 import { formatTime } from '../format.js';
 import { useLoad } from '../load.js';
@@ -270,7 +271,42 @@ export function frameworkReadinessPct(
   return Math.round((fw.passing_controls / evaluated) * 100);
 }
 
-/** Builds a deterministic automated check coverage bundle with SHA-256 hash when server export is unavailable. */
+/** The tone of a framework card. A warning is never shown as a clean pass. */
+export function frameworkCoverageTone(entry: ComplianceScorecardFramework | null): Tone {
+  if (entry === null || frameworkReadinessPct(entry) === null) return 'neutral';
+  if (entry.failing_controls > 0) return 'stop';
+  return entry.warn_controls > 0 ? 'warn' : 'go';
+}
+
+/**
+ * Saves the bundle that the server built and recorded, and returns its digest. A failed request
+ * rejects before anything is saved, so the caller can never report it as an export.
+ */
+export async function exportEvidenceBundle(
+  api: ApiClient,
+  request: { framework: ComplianceFramework; format: 'markdown' | 'json'; service_id?: string },
+  download: typeof downloadTextFile = downloadTextFile
+): Promise<string> {
+  const res = await api.call(
+    PARITY_V2_CAPABILITIES.complianceEvidenceExport,
+    request,
+    complianceEvidenceExportResultSchema
+  );
+  const [ext, mime] =
+    request.format === 'markdown' ? ['md', 'text/markdown'] : ['json', 'application/json'];
+  const day = new Date().toISOString().slice(0, 10);
+  download(
+    res.filename ?? `panoptes-evidence-${request.framework}-${day}.${ext}`,
+    res.content.text,
+    mime
+  );
+  return res.digest_sha256;
+}
+
+/**
+ * Builds a local coverage summary with a SHA-256 digest from a loaded scorecard. The server keeps no
+ * receipt for it, so it says so and never stands in for a failed evidence export.
+ */
 export async function buildAuditEvidenceBundle(
   framework: ComplianceFramework,
   fw: ComplianceScorecardFramework | null,
@@ -291,11 +327,13 @@ export async function buildAuditEvidenceBundle(
             framework_name: name,
             scope: scopeLabel,
             generated_at: generatedAt,
+            recorded_on_server: false,
             boundary: NOT_AUDIT_ATTESTATION_FALLBACK,
             summary: fw
               ? {
                   total_controls: fw.total_controls,
                   passing_controls: fw.passing_controls,
+                  warn_controls: fw.warn_controls,
                   failing_controls: fw.failing_controls,
                   unverified_controls: fw.unverified_controls,
                   open_findings: fw.open_findings,
@@ -337,8 +375,9 @@ export async function buildAuditEvidenceBundle(
           `- Generated (UTC): ${generatedAt}`,
           `- Framework: ${name} (${framework})`,
           `- Scope: ${scopeLabel}`,
+          '- Record: Not recorded on the server. This copy has no export receipt.',
           `- Automated check coverage (not an audit attestation): ${coverage !== null ? `${coverage}%` : 'Not run'}`,
-          `- Controls: ${fw ? `${fw.passing_controls} pass, ${fw.failing_controls} fail, ${fw.unverified_controls} not run (${fw.total_controls} total)` : 'No controls evaluated yet'}`,
+          `- Controls: ${fw ? `${fw.passing_controls} pass, ${fw.warn_controls} warn, ${fw.failing_controls} fail, ${fw.unverified_controls} not run (${fw.total_controls} total)` : 'No controls evaluated yet'}`,
           '',
           '## Control Status',
           '',
@@ -708,28 +747,13 @@ export function FrameworkCoveragePanel({
 
   function exportBundle(format: 'markdown' | 'json'): void {
     action.run(async () => {
-      const ext = format === 'markdown' ? 'md' : 'json';
-      const mime = format === 'markdown' ? 'text/markdown' : 'application/json';
-      const day = new Date().toISOString().slice(0, 10);
-      try {
-        const res = await api.call(
-          PARITY_V2_CAPABILITIES.complianceEvidenceExport,
-          { framework: selected, format, ...scopeParams },
-          complianceEvidenceExportResultSchema
-        );
-        downloadTextFile(
-          res.filename ?? `panoptes-evidence-${selected}-${day}.${ext}`,
-          res.content.text,
-          mime
-        );
-        setLastExportDigest(res.digest_sha256);
-        return `Exported ${FRAMEWORK_LABELS[selected]} automated check coverage bundle (${format.toUpperCase()}, SHA-256 ${res.digest_sha256.slice(0, 12)}...).`;
-      } catch {
-        const local = await buildAuditEvidenceBundle(selected, fw, slaRules, format, scopeLabel);
-        downloadTextFile(`panoptes-evidence-${selected}-${day}.${ext}`, local.content, mime);
-        setLastExportDigest(local.digest);
-        return `Exported ${FRAMEWORK_LABELS[selected]} automated check coverage bundle (${format.toUpperCase()}, SHA-256 ${local.digest.slice(0, 12)}...).`;
-      }
+      const digest = await exportEvidenceBundle(api, {
+        framework: selected,
+        format,
+        ...scopeParams,
+      });
+      setLastExportDigest(digest);
+      return `Exported ${FRAMEWORK_LABELS[selected]} automated check coverage bundle (${format.toUpperCase()}, SHA-256 ${digest.slice(0, 12)}...).`;
     });
   }
 
@@ -867,8 +891,7 @@ export function FrameworkCoveragePanel({
         {SEVEN_FRAMEWORKS.map(([id, name]) => {
           const entry = scorecardByFramework.get(id) ?? null;
           const pct = frameworkReadinessPct(entry);
-          const statusTone: Tone =
-            pct === null ? 'neutral' : (entry?.failing_controls ?? 0) > 0 ? 'stop' : 'go';
+          const statusTone = frameworkCoverageTone(entry);
           return (
             <button
               key={id}
@@ -892,7 +915,7 @@ export function FrameworkCoveragePanel({
               </div>
               <span className="v2-card-meta">
                 {entry
-                  ? `${entry.passing_controls} pass / ${entry.failing_controls} fail / ${entry.unverified_controls} not run`
+                  ? `${entry.passing_controls} pass / ${entry.warn_controls} warn / ${entry.failing_controls} fail / ${entry.unverified_controls} not run`
                   : 'Select to inspect mappings'}
               </span>
             </button>
@@ -909,6 +932,11 @@ export function FrameworkCoveragePanel({
               term: 'Passing',
               value: fw.passing_controls,
               tone: fw.passing_controls > 0 ? 'go' : 'neutral',
+            },
+            {
+              term: 'Warning',
+              value: fw.warn_controls,
+              tone: fw.warn_controls > 0 ? 'warn' : 'neutral',
             },
             {
               term: 'Failing',

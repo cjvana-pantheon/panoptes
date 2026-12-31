@@ -14,11 +14,26 @@ export const HUNT_KEEP_DAYS = 90;
 
 export function readsAddressData(document: RuleDocument) {
   const { events, match, alert } = document;
+  const actionWhereFields = Object.values(events.action_where ?? {}).flatMap((list) =>
+    (list ?? []).map((c) => c.field)
+  );
+  const stepFields =
+    match.sequence?.steps.flatMap((s) => [
+      ...(s.where ?? []).map((c) => c.field),
+      ...(s.unless ?? []).map((c) => c.field),
+    ]) ?? [];
+  const distinctFields = (match.threshold?.distinct ?? []).flatMap((c) => [
+    c.field,
+    ...(c.fallback === undefined ? [] : Array.isArray(c.fallback) ? c.fallback : [c.fallback]),
+  ]);
   const fields = [
     ...(events.where ?? []).map((c) => c.field),
     ...(events.unless ?? []).map((c) => c.field),
+    ...actionWhereFields,
+    ...stepFields,
     ...(match.threshold?.group_by ?? []),
-    ...(match.threshold?.distinct ?? []).map((c) => c.field),
+    ...distinctFields,
+    ...(match.anomaly?.spray_entropy ? [match.anomaly.spray_entropy.field] : []),
   ];
   return (
     !!match.first_seen ||

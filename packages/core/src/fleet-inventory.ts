@@ -192,8 +192,6 @@ export interface InventorySettings {
   readonly cve_reviews_enabled: boolean;
   /** Whether the worker answers rescan requests. */
   readonly rescans_enabled: boolean;
-  /** Whether the worker automatically queues rescans from matching deployment/cloud/CVE events. */
-  readonly auto_rescan_on_events: boolean;
 }
 
 export const DEFAULT_INVENTORY_SETTINGS: InventorySettings = Object.freeze({
@@ -219,7 +217,6 @@ export const DEFAULT_INVENTORY_SETTINGS: InventorySettings = Object.freeze({
   }),
   cve_reviews_enabled: true,
   rescans_enabled: true,
-  auto_rescan_on_events: false,
 });
 
 export interface ClassificationRule {
@@ -751,7 +748,6 @@ const inventorySettingsRow = z.object({
   environment_values: z.record(text, z.enum(LABEL_ENVIRONMENTS)),
   cve_reviews_enabled: flag,
   rescans_enabled: flag,
-  auto_rescan_on_events: flag,
   updated_by: uuid.nullable(),
   updated_at: time,
 });

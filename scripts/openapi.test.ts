@@ -6,7 +6,7 @@ import {
   registry,
   scopesForRole,
 } from '@panoptes/capabilities';
-import { ACCOUNT_ROLES, ERROR_CODES, serviceScopes } from '@panoptes/core';
+import { ACCOUNT_ROLES, ERROR_CODES, SIEM_PARSER_FORMATS, serviceScopes } from '@panoptes/core';
 import { describe, expect, it } from 'vitest';
 import { inputJsonSchema } from '../apps/api/src/request.js';
 import { cookieName } from '../apps/api/src/session.js';
@@ -221,6 +221,9 @@ describe('Panoptes OpenAPI 3.1.0 specification generator', () => {
       ['/api/v1/chatgpt', 'post'],
       ['/mcp', 'post'],
       ['/v1/logs', 'post'],
+      ['/v1/siem/ingest', 'post'],
+      ['/v1/edr/ingest', 'post'],
+      ['/v1/edr/heartbeat', 'post'],
     ];
 
     for (const [pathKey, method] of requiredCoreRoutes) {
@@ -228,6 +231,12 @@ describe('Panoptes OpenAPI 3.1.0 specification generator', () => {
         publishedDoc.paths[pathKey]?.[method],
         `${method.toUpperCase()} ${pathKey}`
       ).toBeDefined();
+    }
+
+    for (const telemetryPath of ['/v1/siem/ingest', '/v1/edr/ingest', '/v1/edr/heartbeat']) {
+      const op = publishedDoc.paths[telemetryPath]?.post;
+      expect(op?.tags, telemetryPath).toEqual(['telemetry']);
+      expect(op?.security, telemetryPath).toEqual([{ BearerAuth: [] }]);
     }
 
     expect(publishedDoc.paths['/mcp']?.post?.['x-panoptes-mcp']).toMatchObject({
@@ -310,5 +319,97 @@ describe('Panoptes OpenAPI 3.1.0 specification generator', () => {
     );
     expect(/\/(?:Users|home|private|tmp)\//.test(publishedRaw)).toBe(false);
     expect(/"(?:handler|auditOk|_zod|token_hash|session_hash)"\s*:/.test(publishedRaw)).toBe(false);
+  });
+
+  it('documents SIEM/EDR ingest observability receipts, zstd compression, and all SIEM parser formats', () => {
+    const liveDoc = buildOpenApiDocument();
+    const expectedEncodings = ['identity', 'gzip', 'zstd'];
+    const expectedFormats = ['auto', ...SIEM_PARSER_FORMATS];
+    expect(expectedFormats).toContain('dns_query');
+    expect(expectedFormats).toContain('scm_audit');
+
+    const expectedReceiptProps = {
+      elapsed_ms: { minimum: 0, type: 'integer' },
+      content_encoding: { enum: expectedEncodings, type: 'string' },
+      compressed_bytes: { minimum: 0, type: 'integer' },
+      decompressed_bytes: { minimum: 0, type: 'integer' },
+      deduplicated_in_batch: { minimum: 0, type: 'integer' },
+    };
+    const expectedReceiptRequired = [
+      'elapsed_ms',
+      'content_encoding',
+      'compressed_bytes',
+      'decompressed_bytes',
+      'deduplicated_in_batch',
+    ];
+
+    for (const schemaName of ['SiemIngestResponse', 'EdrIngestResponse'] as const) {
+      const schema = liveDoc.components.schemas[schemaName] as {
+        additionalProperties: boolean;
+        properties: Record<string, unknown>;
+        required: string[];
+      };
+      expect(schema.additionalProperties, schemaName).toBe(false);
+      for (const [field, fieldSchema] of Object.entries(expectedReceiptProps)) {
+        expect(schema.properties[field], `${schemaName}.${field}`).toEqual(fieldSchema);
+      }
+      for (const reqField of expectedReceiptRequired) {
+        expect(schema.required, `${schemaName} required ${reqField}`).toContain(reqField);
+      }
+    }
+
+    for (const pathKey of ['/v1/siem/ingest', '/v1/edr/ingest'] as const) {
+      const op = liveDoc.paths[pathKey]?.post as {
+        description: string;
+        parameters: Array<{
+          in: string;
+          name: string;
+          description: string;
+          schema: Record<string, unknown>;
+        }>;
+        responses: Record<string, { description: string }>;
+      };
+      expect(op.description, `${pathKey} description`).toContain('zstd');
+      expect(op.description, `${pathKey} 415 description`).toContain('415');
+      const ceParam = op.parameters.find(
+        (param) => param.in === 'header' && param.name === 'Content-Encoding'
+      );
+      expect(ceParam, `${pathKey} Content-Encoding`).toBeDefined();
+      expect(ceParam?.schema).toEqual({
+        default: 'identity',
+        enum: expectedEncodings,
+        type: 'string',
+      });
+      expect(ceParam?.description).toContain('zstd');
+      expect(ceParam?.description).toContain('415');
+      expect(op.responses['415']?.description).toContain('Zstandard');
+    }
+
+    const siemOp = liveDoc.paths['/v1/siem/ingest']?.post as {
+      parameters: Array<{ in: string; name: string; schema: Record<string, unknown> }>;
+      requestBody: {
+        content: {
+          'application/json': {
+            schema: {
+              anyOf: Array<{ properties?: { format?: { enum?: string[]; type?: string } } }>;
+            };
+          };
+        };
+      };
+    };
+    const queryFormatParam = siemOp.parameters.find(
+      (param) => param.in === 'query' && param.name === 'format'
+    );
+    expect(queryFormatParam?.schema).toEqual({
+      default: 'auto',
+      enum: expectedFormats,
+      type: 'string',
+    });
+    const envelopeFormat =
+      siemOp.requestBody.content['application/json'].schema.anyOf[0]?.properties?.format;
+    expect(envelopeFormat).toEqual({
+      enum: expectedFormats,
+      type: 'string',
+    });
   });
 });

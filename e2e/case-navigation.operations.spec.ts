@@ -38,9 +38,9 @@ async function destination(page: Page, id: string) {
   expect(visible, 'Sticky controls clear ' + id).toBe(true);
 }
 async function fits(page: Page) {
-  expect(
-    await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)
-  ).toBeLessThanOrEqual(1);
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth - innerWidth))
+    .toBeLessThanOrEqual(1);
 }
 async function accessible(page: Page) {
   const result = await new AxeBuilder({ page })

@@ -1,5 +1,15 @@
-import { type Capability, type Ctx, exposedOverMcp, mcpToolName } from './define.js';
-import { invokeWith } from './invoke.js';
+import {
+  type Actor,
+  type Capability,
+  type Ctx,
+  INPUT_REFUSAL_MESSAGE,
+  actorAllows,
+  exposedOverMcp,
+  mcpToolName,
+} from './define.js';
+import { auditArgs, redact, writeAudit } from './audit.js';
+import { INVOKE_TIMEOUT_MS, invokeWith } from './invoke.js';
+import { PanoptesError, type ErrorCode } from '@panoptes/core';
 import { governanceCapabilities } from './governance.js';
 import { inboxCapabilities } from './inbox.js';
 import { intakeCapabilities } from './intake.js';
@@ -66,6 +76,17 @@ import { fleetInventoryCapabilities } from './fleet-inventory.js';
 import { exploitabilityCapabilities } from './exploitability.js';
 import { advisoryCapabilities } from './advisories.js';
 import { ticketingSyncCapabilities } from './ticketing-sync.js';
+import { behaviorCapabilities } from './behavior.js';
+import { mitigationsCapabilities } from './mitigations.js';
+import { remediationFollowupsCapabilities } from './remediation-followups.js';
+import {
+  edrCapabilities,
+  edrHeartbeat,
+  edrIngest,
+  ingestEdrEvents,
+  recordEdrHeartbeat,
+} from './edr.js';
+import { ingestSiemRecords, siemCapabilities, siemIngest } from './siem.js';
 import * as accounts from './accounts.js';
 import * as audit from './audit.js';
 import * as cases from './cases.js';
@@ -77,7 +98,6 @@ import * as overview from './overview.js';
 import { rundownList } from './rundown.js';
 import { forensicsCapabilities } from './forensics.js';
 import { endpointCredentialCapabilities } from './endpoint-credentials.js';
-import { interimMitigationCapabilities } from './interim-mitigations.js';
 import { workspaceList, workspaceComponents, workspacePackages } from './workspaces.js';
 import * as people from './people.js';
 
@@ -176,7 +196,6 @@ export * from './license-policies.js';
 export * from './fleet-inventory.js';
 export * from './forensics.js';
 export * from './endpoint-credentials.js';
-export * from './interim-mitigations.js';
 export * from './fleet-admin.js';
 export * from './classification-preview.js';
 export * from './fleet-ingest.js';
@@ -198,6 +217,11 @@ export {
 export * from './advisories.js';
 export * from './ticketing-plan.js';
 export * from './ticketing-sync.js';
+export * from './behavior.js';
+export * from './mitigations.js';
+export * from './remediation-followups.js';
+export * from './edr.js';
+export * from './siem.js';
 export { INVOKE_TIMEOUT_MS, UNKNOWN_CAPABILITY, isAbandonedCall } from './invoke.js';
 export const registry: readonly Capability<unknown, unknown>[] = Object.freeze([
   health.healthGet,
@@ -293,9 +317,13 @@ export const registry: readonly Capability<unknown, unknown>[] = Object.freeze([
   ...exploitabilityCapabilities,
   ...advisoryCapabilities,
   ...ticketingSyncCapabilities,
+  ...behaviorCapabilities,
+  ...mitigationsCapabilities,
+  ...remediationFollowupsCapabilities,
+  ...edrCapabilities,
+  ...siemCapabilities,
   ...forensicsCapabilities,
   ...endpointCredentialCapabilities,
-  ...interimMitigationCapabilities,
   inventorySearch,
   sbomExport,
   ...searchCapabilities,
@@ -331,6 +359,239 @@ export function invokeMcpTool(ctx: Ctx, name: string, input: unknown): Promise<u
       : byTool.get(name);
   return cap ? invokeWith(mcpCapabilities, ctx, cap.name, input) : invokeWith([], ctx, name, input);
 }
+export type TelemetryIngestCapabilityName = 'edr.heartbeat' | 'edr.ingest' | 'siem.ingest';
+
+export const TELEMETRY_INGEST_CAPABILITIES: ReadonlySet<string> = Object.freeze(
+  new Set<TelemetryIngestCapabilityName>(['edr.heartbeat', 'edr.ingest', 'siem.ingest'])
+);
+
+export function isTelemetryIngestCapability(name: string): name is TelemetryIngestCapabilityName {
+  return TELEMETRY_INGEST_CAPABILITIES.has(name);
+}
+
+/**
+ * Matches the HTTP telemetry intake caller policy on /v1/siem/ingest,
+ * /v1/edr/ingest, and /v1/edr/heartbeat: requires a non-CI Bearer token
+ * that is either a collector grant or a run-scoped service token.
+ */
+export function permitsTelemetryIngestActor(
+  actor: Actor
+): actor is Extract<Actor, { kind: 'token' }> {
+  if (actor.kind !== 'token' || actor.ci) return false;
+  if (actor.collector) return true;
+  return actorAllows(actor, 'run');
+}
+
+async function safeWriteTelemetryAudit(
+  db: Ctx['db'],
+  actor: Actor,
+  capability: TelemetryIngestCapabilityName,
+  outcome: 'denied' | 'error',
+  errorCode: ErrorCode,
+  meta: Readonly<Record<string, unknown>>
+): Promise<void> {
+  try {
+    await writeAudit(db, {
+      actor,
+      capability,
+      args: auditArgs(redact({ transport: 'rest', ...meta })),
+      outcome,
+      errorCode,
+    });
+  } catch {
+    // Never mask the original capability error if failure auditing fails.
+  }
+}
+
+/**
+ * Invokes a telemetry ingest capability (siem.ingest, edr.ingest, edr.heartbeat)
+ * over the generic REST capability route using the same non-CI collector / run-scoped
+ * bearer token rules, live collector grant verification, collector namespace pinning,
+ * and redacted receipt auditing (including failure auditing outside rolled-back transactions)
+ * as the dedicated /v1/siem/* and /v1/edr/* intake endpoints.
+ */
+export async function invokeTelemetryIngestCapability(
+  ctx: Ctx,
+  name: TelemetryIngestCapabilityName,
+  rawInput: unknown
+): Promise<unknown> {
+  if (!permitsTelemetryIngestActor(ctx.actor)) {
+    await safeWriteTelemetryAudit(ctx.db, ctx.actor, name, 'denied', 'forbidden', {});
+    throw new PanoptesError('forbidden', 'A collector or run-scoped service grant is required.');
+  }
+
+  const actor = ctx.actor;
+  const receiptMeta: Record<string, unknown> = {};
+  let auditedFailure = false;
+
+  const parseWithAudit = <T>(schema: {
+    safeParse: (
+      input: unknown
+    ) => { success: true; data: T } | { success: false; error: { issues: unknown } };
+  }): Promise<T> => {
+    let parsed: { success: true; data: T } | { success: false; error: { issues: unknown } };
+    try {
+      parsed = schema.safeParse(rawInput);
+    } catch {
+      auditedFailure = true;
+      return safeWriteTelemetryAudit(ctx.db, actor, name, 'error', 'internal', receiptMeta).then(
+        () => {
+          throw new PanoptesError('internal', 'internal error');
+        }
+      );
+    }
+    if (!parsed.success) {
+      auditedFailure = true;
+      return safeWriteTelemetryAudit(
+        ctx.db,
+        actor,
+        name,
+        'error',
+        'invalid_input',
+        receiptMeta
+      ).then(() => {
+        throw new PanoptesError('invalid_input', INPUT_REFUSAL_MESSAGE, parsed.error.issues);
+      });
+    }
+    return Promise.resolve(parsed.data);
+  };
+
+  const at = ctx.now();
+  const signal = ctx.signal;
+
+  const assertLiveGrant = async (tx: Parameters<typeof ingestSiemRecords>[0]) => {
+    if (!actor.collector) return;
+    const [owner] = await tx`
+      select id from accounts
+      where id = ${actor.ownerAccountId}
+        and role = 'admin'
+        and disabled_at is null
+      for share`;
+    const [grant] = await tx`
+      select id from api_tokens
+      where id = ${actor.id}
+        and owner_account_id = ${actor.ownerAccountId}
+        and revoked_at is null
+        and expires_at > ${at}
+        and ci is null
+        and collector is not distinct from ${actor.collector}::text
+      for share`;
+    if (!owner || !grant) {
+      throw new PanoptesError('forbidden', 'The collector grant is no longer active.');
+    }
+  };
+
+  try {
+    if (name === 'siem.ingest') {
+      const input = await parseWithAudit(siemIngest.input);
+      receiptMeta.format = input.format;
+      if (input.source_name !== undefined) receiptMeta.source_name = input.source_name;
+      receiptMeta.received = input.records.length;
+
+      const wrapped = await ctx.db.begin('read write', async (tx) => {
+        if (signal?.aborted) throw new PanoptesError('internal', 'Request aborted.');
+        await tx`select set_config('statement_timeout', ${String(INVOKE_TIMEOUT_MS)}, true)`;
+        await assertLiveGrant(tx);
+        const rawOut = await ingestSiemRecords(tx, input, at, { pinCollector: actor.collector });
+        const validated = siemIngest.output.safeParse(rawOut);
+        if (!validated.success) throw new PanoptesError('internal', 'internal error');
+        await writeAudit(tx, {
+          actor,
+          capability: 'siem.ingest',
+          args: auditArgs(
+            redact({
+              transport: 'rest',
+              ...receiptMeta,
+              inserted: validated.data.inserted,
+              duplicates: validated.data.duplicates,
+            })
+          ),
+          outcome: 'ok',
+          errorCode: null,
+        });
+        if (signal?.aborted) throw new PanoptesError('internal', 'Request aborted.');
+        return { output: validated.data };
+      });
+      return wrapped.output;
+    }
+
+    if (name === 'edr.ingest') {
+      const input = await parseWithAudit(edrIngest.input);
+      if (input.sensor_key !== undefined) receiptMeta.sensor_key = input.sensor_key;
+      if (input.producer !== undefined) receiptMeta.producer = input.producer;
+      receiptMeta.received = input.events.length;
+
+      const wrapped = await ctx.db.begin('read write', async (tx) => {
+        if (signal?.aborted) throw new PanoptesError('internal', 'Request aborted.');
+        await tx`select set_config('statement_timeout', ${String(INVOKE_TIMEOUT_MS)}, true)`;
+        await assertLiveGrant(tx);
+        const rawOut = await ingestEdrEvents(tx, input, at, { pinCollector: actor.collector });
+        const validated = edrIngest.output.safeParse(rawOut);
+        if (!validated.success) throw new PanoptesError('internal', 'internal error');
+        await writeAudit(tx, {
+          actor,
+          capability: 'edr.ingest',
+          args: auditArgs(
+            redact({
+              transport: 'rest',
+              ...receiptMeta,
+              inserted: validated.data.inserted,
+              detections_upserted: validated.data.detections_upserted,
+            })
+          ),
+          outcome: 'ok',
+          errorCode: null,
+        });
+        if (signal?.aborted) throw new PanoptesError('internal', 'Request aborted.');
+        return { output: validated.data };
+      });
+      return wrapped.output;
+    }
+
+    const input = await parseWithAudit(edrHeartbeat.input);
+    receiptMeta.sensor_key = input.sensor_key;
+    receiptMeta.producer = input.producer;
+    receiptMeta.status = input.status;
+
+    const wrapped = await ctx.db.begin('read write', async (tx) => {
+      if (signal?.aborted) throw new PanoptesError('internal', 'Request aborted.');
+      await tx`select set_config('statement_timeout', ${String(INVOKE_TIMEOUT_MS)}, true)`;
+      await assertLiveGrant(tx);
+      const rawOut = await recordEdrHeartbeat(tx, input, at, { pinCollector: actor.collector });
+      const validated = edrHeartbeat.output.safeParse(rawOut);
+      if (!validated.success) throw new PanoptesError('internal', 'internal error');
+      await writeAudit(tx, {
+        actor,
+        capability: 'edr.heartbeat',
+        args: auditArgs(
+          redact({
+            transport: 'rest',
+            sensor_key: validated.data.sensor_key,
+            producer: input.producer,
+            status: validated.data.status,
+          })
+        ),
+        outcome: 'ok',
+        errorCode: null,
+      });
+      if (signal?.aborted) throw new PanoptesError('internal', 'Request aborted.');
+      return { output: validated.data };
+    });
+    return wrapped.output;
+  } catch (error) {
+    const normalized =
+      error instanceof PanoptesError ? error : new PanoptesError('internal', 'internal error');
+    if (!auditedFailure) {
+      const outcome =
+        normalized.code === 'forbidden' || normalized.code === 'unauthenticated'
+          ? 'denied'
+          : 'error';
+      await safeWriteTelemetryAudit(ctx.db, actor, name, outcome, normalized.code, receiptMeta);
+    }
+    throw normalized;
+  }
+}
+
 export function invoke(ctx: Ctx, name: string, input: unknown): Promise<unknown> {
   return invokeWith(registry, ctx, name, input);
 }

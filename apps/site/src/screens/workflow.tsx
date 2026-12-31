@@ -24,6 +24,7 @@ import { navigate, useHistoryState } from '../navigation.js';
 import { Button, Field, INPUT, Link, Mark, ScreenHeader, Text, useApp } from '../ui.js';
 import { Deadlines, Exceptions } from './workflow-settings.js';
 import { Rules } from './workflow-rules.js';
+import { WorkFollowupsView } from './remediation-followup-card.js';
 import {
   Deadline,
   Select,
@@ -42,7 +43,7 @@ import {
 
 const workTypes = ['finding', 'case'] as const;
 const urls = z.object({
-  view: z.enum(['queue', 'exceptions', 'rules', 'deadlines']).optional(),
+  view: z.enum(['queue', 'exceptions', 'followups', 'rules', 'deadlines']).optional(),
   queue: z.enum(['mine', 'unassigned', 'all']).optional(),
   severity: z.enum(SEVERITIES).optional(),
   due: z.enum(['overdue', 'week', 'none']).optional(),
@@ -165,6 +166,7 @@ const exportPage = pageOf(ticket).extend({
 const routes = {
   queue: 'Queue',
   exceptions: 'Risk exceptions',
+  followups: 'Follow-ups',
   rules: 'Workflow rules',
   deadlines: 'Deadlines',
 };
@@ -178,13 +180,18 @@ export function WorkflowScreen(): ReactNode {
   return (
     <section className={column + ' workflow-screen work-surface'}>
       <ScreenHeader title="My work">
-        <div className="work-views" role="group" aria-label="Work sections">
+        <div
+          className="work-views min-w-0 max-w-full overflow-x-auto"
+          role="group"
+          aria-label="Work sections"
+        >
           {Object.entries(routes)
             .filter(([k]) => admin || k !== 'rules')
             .map(([k, name]) => (
               <button
                 type="button"
                 key={k}
+                className="shrink-0"
                 onKeyDown={(event) => {
                   const button = event.currentTarget;
                   const parent = button.parentElement;
@@ -213,6 +220,8 @@ export function WorkflowScreen(): ReactNode {
         <Deadlines />
       ) : view === 'exceptions' ? (
         <Exceptions key={state} findingId={start?.finding_id ?? null} />
+      ) : view === 'followups' ? (
+        <WorkFollowupsView />
       ) : (
         <Queue initial={start} />
       )}

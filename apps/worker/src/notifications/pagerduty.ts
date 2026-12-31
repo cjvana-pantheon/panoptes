@@ -7,6 +7,7 @@ import {
   type SinkMessage,
   type SinkSendResult,
   type SinkTransportOptions,
+  headline,
   sanitizePlainText,
 } from './types.js';
 
@@ -44,7 +45,7 @@ export function buildPagerDutyPayload(
     event_action: 'trigger',
     dedup_key: dedupKey,
     payload: {
-      summary: sanitizePlainText(`${message.title}: ${message.summary}`, 1024),
+      summary: sanitizePlainText(headline(message.title, message.summary), 1024),
       source: 'panoptes',
       severity: mapPagerDutySeverity(message.severity),
       timestamp: message.occurredAt.toISOString(),

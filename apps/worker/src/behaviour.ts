@@ -5,6 +5,7 @@ import {
   evaluateNewEvents,
   refreshBaselines,
   rerunDetection,
+  runBehavioralAnalysis,
   runHunt,
 } from '@panoptes/capabilities';
 import type { Sql, TransactionSql } from '@panoptes/db';
@@ -38,6 +39,21 @@ export const runActivity: ActivityHandler = async (job, ctx) => {
     }
     case 'baselines.refresh':
       return refreshBaselines(ctx.db, ctx.now(), ctx.signal);
+    case 'behavior.analyze': {
+      const summary = await runBehavioralAnalysis(
+        { db: ctx.db, now: ctx.now, signal: ctx.signal },
+        {
+          window: job.payload.window,
+          ...(job.payload.source !== undefined ? { source: job.payload.source } : {}),
+        }
+      );
+      return {
+        profiles: summary.profiles_updated,
+        insights: summary.insights_upserted,
+        campaigns: summary.campaigns_upserted,
+        cross_layer_enriched: summary.cross_layer_enriched,
+      };
+    }
   }
 };
 
@@ -64,6 +80,10 @@ export function countResult(value: unknown): Record<string, number> {
     'skipped',
     'skipped_no_history',
     'duration_ms',
+    'profiles',
+    'insights',
+    'campaigns',
+    'cross_layer_enriched',
   ]);
   for (const [key, count] of Object.entries(value)) {
     if (allowed.has(key) && typeof count === 'number' && Number.isSafeInteger(count) && count >= 0)

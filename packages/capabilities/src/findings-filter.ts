@@ -1,4 +1,10 @@
-import { FINDING_SOURCES, FINDING_STATUSES, SEVERITIES } from '@panoptes/core';
+import {
+  FINDING_FAMILIES,
+  FINDING_SOURCES,
+  FINDING_STATUSES,
+  SEVERITIES,
+  findingFamilyPattern,
+} from '@panoptes/core';
 import type { TransactionSql } from '@panoptes/db';
 import { z } from 'zod';
 import { identifierSchema, storedTextSchema } from './define.js';
@@ -9,6 +15,7 @@ const status = z.enum(FINDING_STATUSES);
 export const groupingKey = z.string().regex(/^[0-9a-f]{32}$/);
 export const groupFilter = z.strictObject({
   source: z.enum(FINDING_SOURCES).optional(),
+  family: z.enum(FINDING_FAMILIES).optional(),
   severity: z.union([level, z.array(level).min(1).max(5)]).optional(),
   asset_key: identifierSchema.optional(),
   repo: identifierSchema.max(295).optional(),
@@ -42,6 +49,7 @@ export function members(
   // lookup keyed by ID for filtered reads and let broad lists use a single join.
   const filtered =
     q.source ||
+    q.family ||
     levels ||
     states ||
     q.asset_key ||
@@ -62,6 +70,7 @@ export function members(
   where true
    ${activeOnly ? db`and t.active` : db``}
    ${q.source ? db`and f.source=${q.source}` : db``}
+   ${q.family ? db`and f.rule_id ~* ${findingFamilyPattern(q.family)}` : db``}
    ${levels ? db`and f.severity=any(${levels}::text[])` : db``}
    ${states ? db`and f.status=any(${states}::text[])` : db``}
    ${q.asset_key ? db`and a.key=${q.asset_key}` : db``}

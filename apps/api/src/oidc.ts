@@ -147,6 +147,8 @@ export interface OidcIdentity {
   role: AccountRole | undefined;
   /** False in existing_accounts trust mode: never auto-provision unknown emails. */
   autoProvision?: boolean | undefined;
+  /** Whether the ID token carried a groups list, even an empty one. */
+  hasGroupsClaim?: boolean | undefined;
 }
 
 export type OidcDecision =
@@ -1292,6 +1294,7 @@ export function createOidcServiceFromConfig(
           subject: claims.sub,
           role,
           autoProvision: trustMode !== 'existing_accounts',
+          hasGroupsClaim: Array.isArray(claims.groups),
         },
       };
     },

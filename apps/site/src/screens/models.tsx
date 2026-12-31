@@ -41,7 +41,14 @@ import {
   useApp,
 } from '../ui.js';
 import { useAction } from './workflow-ui.js';
-import { KpiStrip, StatusPill, type Tone, formatCapMicros, formatMicros } from './parity-ui.js';
+import {
+  KpiStrip,
+  StatusPill,
+  type Tone,
+  formatCapMicros,
+  formatMicros,
+  kpi,
+} from './parity-ui.js';
 import {
   blockerDisplay,
   blockerSchema,
@@ -533,6 +540,8 @@ export function ModelsScreen(): ReactNode {
   const monthCap = usage ? usage.month.cap_micros : 100_000_000;
   const monthPct = monthCap > 0 ? Math.min(100, Math.round((monthUsed / monthCap) * 100)) : 0;
   const dayUsed = usage ? usage.day.spent_micros : 0;
+  const bundleRead = bundle.data !== null;
+  const investigator = blockerDisplay(invStatus?.blocker ?? invStatus?.unavailable_reason ?? null);
   const providerKeyTone = keyCheckTone(status);
   const selectedProviderTone: Tone =
     selectedProvider === activeProvider
@@ -849,7 +858,9 @@ export function ModelsScreen(): ReactNode {
         title="Models & budget"
         chips={
           <>
-            <li>Active provider: {LLM_PROVIDER_META[activeProvider].name}</li>
+            <li>
+              Active provider: {kpi(bundleRead, LLM_PROVIDER_META[activeProvider].name).value}
+            </li>
             <li>Deterministic-first AI governance</li>
           </>
         }
@@ -882,45 +893,52 @@ export function ModelsScreen(): ReactNode {
         items={[
           {
             term: 'Server AI',
-            value: status?.enabled ? 'Enabled' : 'Off',
-            tone: status?.enabled ? 'go' : 'neutral',
+            ...kpi(
+              bundleRead,
+              status?.enabled ? 'Enabled' : 'Off',
+              status?.enabled ? 'go' : 'neutral'
+            ),
           },
           {
             term: 'Active LLM',
-            value: LLM_PROVIDER_META[activeProvider].name,
-            tone: status?.enabled ? 'go' : 'neutral',
+            ...kpi(
+              bundleRead,
+              LLM_PROVIDER_META[activeProvider].name,
+              status?.enabled ? 'go' : 'neutral'
+            ),
           },
           {
             term: 'Month spend',
-            value: `${formatMicros(monthUsed)} / ${formatCapMicros(monthCap)}`,
-            tone:
-              status?.provider_over_cap || monthPct >= 90 ? 'stop' : monthPct >= 70 ? 'warn' : 'go',
+            ...kpi(
+              bundleRead,
+              `${formatMicros(monthUsed)} / ${formatCapMicros(monthCap)}`,
+              status?.provider_over_cap || monthPct >= 90 ? 'stop' : monthPct >= 70 ? 'warn' : 'go'
+            ),
           },
           {
             term: 'Day spend',
-            value: usage
-              ? `${formatMicros(dayUsed)} / ${formatCapMicros(usage.day.cap_micros)}`
-              : '$0.00',
+            ...kpi(
+              bundleRead,
+              `${formatMicros(dayUsed)} / ${formatCapMicros(usage?.day.cap_micros ?? 0)}`
+            ),
           },
           {
             term: 'Provider key',
-            value: status?.key_present
-              ? status.key_check === 'ok'
-                ? 'OK'
-                : status.key_check
-                  ? label(status.key_check)
-                  : 'Pending check'
-              : 'Missing',
-            tone: providerKeyTone,
+            ...kpi(
+              bundleRead,
+              status?.key_present
+                ? status.key_check === 'ok'
+                  ? 'OK'
+                  : status.key_check
+                    ? label(status.key_check)
+                    : 'Pending check'
+                : 'Missing',
+              providerKeyTone
+            ),
           },
           {
             term: 'Investigator',
-            value: invStatus
-              ? blockerDisplay(invStatus.blocker ?? invStatus.unavailable_reason).shortLabel
-              : 'Off',
-            tone: invStatus
-              ? blockerDisplay(invStatus.blocker ?? invStatus.unavailable_reason).tone
-              : 'neutral',
+            ...kpi(bundleRead, investigator.shortLabel, investigator.tone),
           },
         ]}
       />

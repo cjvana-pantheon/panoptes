@@ -39,6 +39,8 @@ Modern repositories routinely ship machine-consumed instructions and automation 
 
 In `code.scan` and `pulls.scan`, findings are filed under the scanner-reserved `panoptes:` namespace (`panoptes:<ruleId>`) and integrate with Panoptes workspace suppression rules and inline code review marks. Standalone SARIF exports emit `<ruleId>` directly under tool driver `Panoptes Agent Guard`.
 
+On **Findings**, set **Scanner family** to **Agent Guard** to list them, including the ones a CI upload stores as `ci:<ruleId>`. If you add a rule whose ID starts differently, add that start to `FAMILY_RULES` in `packages/core/src/views.ts`.
+
 ### Unicode and steganography (`unicode.ts`)
 
 | Rule ID                          | Default severity  | CWE        | OWASP LLM    | MITRE ATLAS     | Detects                                                                                                                                                                                                                 |

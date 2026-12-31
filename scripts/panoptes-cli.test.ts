@@ -14,6 +14,11 @@ import {
   SUPPORTED_FIX_PREVIEW_FORMATS,
   SUPPORTED_MCP_FORMATS,
   SUPPORTED_MCP_TOPOLOGIES,
+  SUPPORTED_REPLAY_FORMATS,
+  SUPPORTED_WAF_SIMULATE_FORMATS,
+  SUPPORTED_WAF_SIMULATE_PROVIDERS,
+  SUPPORTED_WAF_SUGGEST_FORMATS,
+  SUPPORTED_WAF_SUGGEST_PROVIDERS,
   checkNodeRuntime,
   detectContainerRuntime,
   dispatchSubcommand,
@@ -23,19 +28,28 @@ import {
   formatDoctorReport,
   formatFixPreviewReport,
   formatMcpTestReport,
+  formatReplayReport,
   formatStatusReport,
+  formatWafSimulateReport,
+  formatWafSuggestReport,
   renderMcpConfig,
   runCli,
   runDoctor,
   runFixPreview,
   runMcpTest,
+  runReplay,
   runStatus,
+  runWafSimulate,
+  runWafSuggest,
   type DoctorReport,
   type ExecFn,
   type ExecResult,
   type FixPreviewReport,
   type McpTestReport,
+  type ReplayCliReport,
   type StatusReport,
+  type WafSimulateReport,
+  type WafSuggestReport,
 } from './panoptes-cli.mjs';
 
 const REPO_ROOT = resolve(import.meta.dirname, '..');
@@ -214,6 +228,32 @@ function createHealthyDockerExec(
   return { exec, calls };
 }
 
+// One row of "docker compose ps --all --format json", with the fields Compose v5 prints.
+function psRow(
+  service: string,
+  overrides: { State?: string; Health?: string; ExitCode?: number; oneoff?: boolean } = {}
+): Record<string, unknown> {
+  const { oneoff = false, ...fields } = overrides;
+  const name = oneoff ? `panoptes-${service}-run-1a2b3c4d5e6f` : `panoptes-${service}-1`;
+  return {
+    Name: name,
+    Names: name,
+    Project: 'panoptes',
+    Service: service,
+    State: 'running',
+    Health: 'healthy',
+    ExitCode: 0,
+    Labels: `com.docker.compose.oneoff=${oneoff ? 'True' : 'False'},com.docker.compose.project=panoptes,com.docker.compose.service=${service}`,
+    ...fields,
+  };
+}
+
+function psOutput(...rows: Array<Record<string, unknown>>): string {
+  return rows.map((row) => JSON.stringify(row)).join('\n') + '\n';
+}
+
+const migrateDone = psRow('migrate', { State: 'exited', Health: '', ExitCode: 0 });
+
 afterEach(async () => {
   while (openServers.length > 0) {
     const server = openServers.pop();
@@ -242,10 +282,14 @@ describe('panoptes CLI help, version, and entrypoint safety', () => {
         'status',
         'mcp-config',
         'fix-preview',
+        'waf-suggest',
+        'waf-simulate',
+        'replay',
         'install',
         'autoupdate',
         'backup',
         'restore',
+        'db-upgrade',
         'demo',
         'scan',
         'sarif',
@@ -410,13 +454,14 @@ describe('panoptes doctor diagnostics', () => {
     expect(report.ok).toBe(true);
     expect(report.status).toBe('pass');
     expect(report.healthUrl).toBe(server.url);
-    expect(report.counts).toEqual({ pass: 7, warn: 0, fail: 0, not_run: 0 });
+    expect(report.counts).toEqual({ pass: 8, warn: 0, fail: 0, not_run: 0 });
     expect(report.checks.map((c) => c.id)).toEqual([
       'node-runtime',
       'container-runtime',
       'file-permissions',
       'secret-hygiene',
       'compose-config',
+      'containers',
       'healthz',
       'timers',
     ]);
@@ -439,7 +484,7 @@ describe('panoptes doctor diagnostics', () => {
     const human = formatDoctorReport(report);
     expect(human).toContain('Panoptes doctor');
     expect(human).toContain('[PASS]');
-    expect(human).toContain('7 pass, 0 warn, 0 fail, 0 not_run');
+    expect(human).toContain('8 pass, 0 warn, 0 fail, 0 not_run');
   });
 
   it('exits 0 with warn overall status when timers are inactive', async () => {
@@ -887,6 +932,294 @@ describe('panoptes status snapshot', () => {
   });
 });
 
+describe('Compose service state in status and doctor', () => {
+  async function inspect(
+    psJson: string,
+    options: {
+      env?: NodeJS.ProcessEnv;
+      wrapExec?: (exec: ExecFn) => ExecFn;
+      dotenv?: string;
+      extraFiles?: string[];
+    } = {}
+  ) {
+    const server = await startHealthServer(() => ({
+      status: 200,
+      body: { ok: true, migrations: ['0001_init.sql'] },
+    }));
+    const dir = createHealthyInstallDir(server.port);
+    if (options.dotenv !== undefined) {
+      writeFileSync(join(dir, '.env'), options.dotenv, { mode: 0o600 });
+    }
+    for (const file of options.extraFiles ?? []) {
+      writeFileSync(join(dir, file), 'services: {}\n');
+    }
+    const { exec: baseExec, calls } = createHealthyDockerExec({ psJson });
+    const exec = options.wrapExec ? options.wrapExec(baseExec) : baseExec;
+    const deps = {
+      env: options.env ?? {},
+      platform: 'linux' as const,
+      nodeVersion: '26.0.0',
+      exec,
+    };
+    const target = { dir, healthUrl: server.url };
+    const status = await runStatus(target, deps);
+    const doctor = await runDoctor(target, deps);
+    const check = doctor.checks.find((c) => c.id === 'containers');
+    return { status, doctor, check, calls };
+  }
+
+  it.each([
+    ['unhealthy', [psRow('worker', { Health: 'unhealthy' })], 'worker is unhealthy'],
+    [
+      'restarting',
+      [psRow('worker', { State: 'restarting', Health: '' })],
+      'worker keeps restarting',
+    ],
+    [
+      'exited',
+      [psRow('worker', { State: 'exited', Health: '', ExitCode: 143 })],
+      'worker exited with code 143',
+    ],
+    ['dead', [psRow('worker', { State: 'dead', Health: '' })], 'worker is dead'],
+    ['paused', [psRow('worker', { State: 'paused', Health: '' })], 'worker is paused'],
+    ['missing', [], 'worker has no container'],
+  ])(
+    'fails both commands when the worker is %s although /healthz passes',
+    async (_name, workerRows, problem) => {
+      const { status, doctor, check } = await inspect(
+        psOutput(psRow('db'), migrateDone, psRow('api'), ...workerRows)
+      );
+      expect(status.health.status).toBe('pass');
+      expect(status.containers.status).toBe('fail');
+      expect(status.containers.summary).toContain(problem);
+      expect(status.status).toBe('fail');
+      expect(status.ok).toBe(false);
+      expect(status.exitCode).toBe(1);
+      const text = formatStatusReport(status);
+      expect(text).toContain(`Containers:  [FAIL] ${problem}`);
+      expect(text).toContain('docker compose');
+
+      expect(check?.status).toBe('fail');
+      expect(check?.summary).toContain(problem);
+      expect(doctor.ok).toBe(false);
+      expect(doctor.exitCode).toBe(1);
+    }
+  );
+
+  it('names the log command for a sick service and the start command for a missing one', async () => {
+    const sick = await inspect(
+      psOutput(psRow('db'), psRow('api'), psRow('worker', { Health: 'unhealthy' }))
+    );
+    expect(sick.check?.remediation).toContain(
+      'docker compose -f docker-compose.yml -f compose.local.yaml logs --tail 60 worker'
+    );
+    expect(sick.check?.remediation).not.toContain('up -d');
+
+    const missing = await inspect(psOutput(psRow('db'), psRow('api')));
+    expect(missing.check?.remediation).toContain(
+      'docker compose -f docker-compose.yml -f compose.local.yaml up -d --no-deps --no-recreate worker"'
+    );
+    expect(missing.check?.remediation).not.toContain('logs');
+  });
+
+  it('starts a missing service from the files the installation runs on', async () => {
+    const withoutWorker = psOutput(psRow('db'), psRow('api'));
+    const start = 'up -d --no-deps --no-recreate worker';
+    const pins = 'compose.autoupdate.override.yaml';
+
+    const updated = await inspect(withoutWorker, { extraFiles: [pins] });
+    expect(updated.check?.remediation).toContain(
+      `docker compose -f docker-compose.yml -f compose.local.yaml -f ${pins} ${start}`
+    );
+    expect(updated.status.containers.remediation).toBe(updated.check?.remediation);
+
+    // Without COMPOSE_FILE, Compose starts a source checkout from compose.yaml.
+    const checkout = await inspect(withoutWorker, { extraFiles: ['compose.yaml'], dotenv: '' });
+    expect(checkout.check?.remediation).toContain(`"docker compose ${start}"`);
+  });
+
+  it('leaves out --no-deps for nerdctl, which does not have it', async () => {
+    const { check } = await inspect(psOutput(psRow('db'), psRow('api')), {
+      wrapExec: (exec) => (binary, args, options) => {
+        if (binary === 'docker') return failExec('not found', 127, 'ENOENT');
+        return exec(binary === 'nerdctl' ? 'docker' : binary, args, options);
+      },
+    });
+    expect(check?.remediation).toContain('nerdctl compose');
+    expect(check?.remediation).toContain('up -d --no-recreate worker"');
+  });
+
+  it('passes with healthy services, a finished migrate task and stopped one-off containers', async () => {
+    const { status, doctor, check, calls } = await inspect(
+      psOutput(
+        psRow('db'),
+        migrateDone,
+        psRow('api'),
+        psRow('worker'),
+        psRow('worker', { State: 'exited', Health: '', ExitCode: 4, oneoff: true })
+      )
+    );
+    expect(status.status).toBe('pass');
+    expect(status.exitCode).toBe(0);
+    expect(status.containers.services.map((s) => s.name)).toEqual([
+      'db',
+      'migrate',
+      'api',
+      'worker',
+    ]);
+    expect(status.containers.services.find((s) => s.name === 'migrate')).toEqual({
+      name: 'migrate',
+      state: 'exited',
+      health: '',
+      exitCode: 0,
+    });
+    expect(check?.status).toBe('pass');
+    expect(doctor.exitCode).toBe(0);
+    expect(calls.find((c) => c.args.includes('ps'))?.args.slice(-4)).toEqual([
+      'ps',
+      '--all',
+      '--format',
+      'json',
+    ]);
+  });
+
+  it('does not let a running one-off container stand in for a stopped worker', async () => {
+    const { check } = await inspect(
+      psOutput(
+        psRow('db'),
+        psRow('api'),
+        psRow('worker', { Health: '', oneoff: true }),
+        psRow('worker', { State: 'exited', Health: '', ExitCode: 1 })
+      )
+    );
+    expect(check?.status).toBe('fail');
+    expect(check?.summary).toContain('worker exited with code 1');
+  });
+
+  it('prefers the running row when a service also has an old stopped container', async () => {
+    const { check } = await inspect(
+      JSON.stringify([
+        { Service: 'db', State: 'running' },
+        { Service: 'api', State: 'running' },
+        { Service: 'worker', State: 'exited', ExitCode: 1 },
+        { Service: 'worker', State: 'running' },
+      ])
+    );
+    expect(check?.status).toBe('pass');
+  });
+
+  it('warns without failing while a service is starting or only created', async () => {
+    for (const [worker, problem] of [
+      [psRow('worker', { Health: 'starting' }), 'worker is still starting'],
+      [psRow('worker', { State: 'created', Health: '' }), 'worker was created but never started'],
+      [psRow('worker', { State: 'removing', Health: '' }), 'worker is in state removing'],
+    ] as const) {
+      const { status, doctor, check } = await inspect(psOutput(psRow('db'), psRow('api'), worker));
+      expect(check?.status, problem).toBe('warn');
+      expect(check?.summary).toContain(problem);
+      expect(status.status, problem).toBe('warn');
+      expect(status.exitCode, problem).toBe(0);
+      expect(doctor.exitCode, problem).toBe(0);
+    }
+  });
+
+  it('fails when the migrate task ended with an error', async () => {
+    const { check } = await inspect(
+      psOutput(
+        psRow('db'),
+        psRow('migrate', { State: 'exited', Health: '', ExitCode: 1 }),
+        psRow('api'),
+        psRow('worker')
+      )
+    );
+    expect(check?.status).toBe('fail');
+    expect(check?.summary).toContain('migrate exited with code 1');
+  });
+
+  it.skipIf(!POSIX)('expects the scanner only when it is enabled or running', async () => {
+    const core = [psRow('db'), psRow('api'), psRow('worker')];
+    const stopped = psRow('scanner', { State: 'exited', Health: '', ExitCode: 0 });
+
+    expect((await inspect(psOutput(...core))).check?.status).toBe('pass');
+    // Left behind after the profile was switched off.
+    expect((await inspect(psOutput(...core, stopped))).check?.status).toBe('pass');
+    // Started with --profile scanner on the command line.
+    const active = await inspect(psOutput(...core, psRow('scanner', { Health: 'unhealthy' })));
+    expect(active.check?.summary).toContain('scanner is unhealthy');
+    expect(active.check?.status).toBe('fail');
+
+    const fromEnv = await inspect(psOutput(...core), { env: { COMPOSE_PROFILES: 'scanner' } });
+    expect(fromEnv.check?.summary).toContain('scanner has no container');
+    const fromDotenv = await inspect(psOutput(...core, stopped), {
+      dotenv: 'COMPOSE_FILE=docker-compose.yml\nCOMPOSE_PROFILES=scanner\n',
+    });
+    expect(fromDotenv.check?.summary).toContain('scanner exited with code 0');
+    expect(fromDotenv.status.exitCode).toBe(1);
+  });
+
+  it('never calls services missing on a host whose API and worker run outside Compose', async () => {
+    const none = await inspect('');
+    expect(none.status.status).toBe('warn');
+    expect(none.status.exitCode).toBe(0);
+    expect(none.check?.status).toBe('warn');
+
+    const databaseOnly = await inspect(psOutput(psRow('db')));
+    expect(databaseOnly.check?.status).toBe('warn');
+    expect(databaseOnly.check?.summary).toContain('not checked');
+    expect(databaseOnly.doctor.exitCode).toBe(0);
+
+    // podman ps rows can carry a container name but no Service key.
+    const unnamed = await inspect(JSON.stringify([{ Name: 'panoptes_api_1', State: 'running' }]));
+    expect(unnamed.check?.status).toBe('warn');
+    expect(unnamed.status.exitCode).toBe(0);
+  });
+
+  it('retries without --all and warns when Compose output cannot be read', async () => {
+    const withoutAll = (exec: ExecFn): ExecFn => {
+      return (binary, args, options) =>
+        args.includes('--all')
+          ? failExec('error: unrecognized arguments: --all', 2)
+          : exec(binary, args, options);
+    };
+    const healthy = await inspect(psOutput(psRow('db'), psRow('api'), psRow('worker')), {
+      wrapExec: withoutAll,
+    });
+    expect(healthy.check?.status).toBe('pass');
+    const gone = await inspect(psOutput(psRow('db'), psRow('api')), { wrapExec: withoutAll });
+    expect(gone.check?.status).toBe('fail');
+
+    const dotenvError =
+      'failed to read /srv/panoptes/.env: line 2: unterminated quoted value "Zq9synthetic7value8example';
+    const garbled = await inspect('CONTAINER ID  IMAGE  STATUS\n');
+    expect(garbled.check?.status).toBe('warn');
+    expect(garbled.check?.summary).toContain('could not be read');
+    expect(garbled.status.exitCode).toBe(0);
+
+    const broken = await inspect('', {
+      wrapExec: (exec) => (binary, args, options) =>
+        args.includes('ps') || args.includes('config')
+          ? failExec(dotenvError, 1)
+          : exec(binary, args, options),
+    });
+    expect(broken.check?.status).toBe('warn');
+    expect(broken.check?.summary).toContain('Could not query Compose containers');
+    expect(broken.check?.remediation).toContain('compose.local.yaml ps"');
+    // Compose quotes the .env text it could not parse.
+    expect(broken.doctor.checks.find((c) => c.id === 'compose-config')?.summary).toContain(
+      'line 2: unterminated quoted value [REDACTED]'
+    );
+    expect(JSON.stringify([broken.status, broken.doctor])).not.toContain('Zq9synthetic');
+  });
+
+  it('reports not_run in doctor when no container runtime is reachable', async () => {
+    const { check, status } = await inspect('', {
+      wrapExec: () => () => failExec('not found', 127, 'ENOENT'),
+    });
+    expect(check?.status).toBe('not_run');
+    expect(status.status).toBe('pass');
+  });
+});
+
 describe('subcommand dispatch argv safety and env key parsing', () => {
   it('forwards every allowlisted subcommand with literal argv arrays and zero shell interpolation', () => {
     const trickyArgs = [
@@ -934,6 +1267,7 @@ describe('subcommand dispatch argv safety and env key parsing', () => {
     const checks: Array<[string, string]> = [
       ['backup', 'pnpm backup'],
       ['restore', 'pnpm restore'],
+      ['db-upgrade', 'pnpm db:upgrade'],
       ['autoupdate', 'scripts/autoupdate.mjs'],
       ['install', 'install-wizard.mjs'],
       ['sarif', 'panoptes-sarif-gate'],
@@ -1868,5 +2202,917 @@ describe('panoptes vex import and vex list', () => {
       })
     ).toBe(2);
     expect(tokenErr.text()).toContain('not accepted on --token');
+  });
+});
+
+describe('panoptes waf-suggest (offline deterministic temporary WAF mitigations)', () => {
+  it('renders pure-ASCII Markdown and JSON temporary WAF rules from SARIF with honest Not Applicable reasons and mandatory follow-ups', async () => {
+    expect(SUPPORTED_WAF_SUGGEST_FORMATS).toEqual(['markdown', 'json']);
+    expect(SUPPORTED_WAF_SUGGEST_PROVIDERS).toEqual([
+      'all',
+      'cloudflare',
+      'aws_waf',
+      'modsecurity',
+      'nginx',
+      'cloud_armor',
+      'fastly',
+      'envoy',
+    ]);
+
+    const dir = makeTempDir('panoptes-waf-suggest-sarif-');
+    const sarifPath = join(dir, 'northwind-web.sarif');
+    const sarifDoc = {
+      $schema: 'https://json.schemastore.org/sarif-2.1.0.json',
+      version: '2.1.0',
+      runs: [
+        {
+          tool: {
+            driver: {
+              name: 'OpenGrep',
+              version: '1.0.0',
+              rules: [
+                {
+                  id: 'opengrep:sql-injection',
+                  shortDescription: {
+                    text: 'SQL injection via order_id parameter on POST /api/v1/orders',
+                  },
+                },
+                {
+                  id: 'gitleaks:generic-api-key',
+                  shortDescription: { text: 'Committed API token in deploy script' },
+                },
+                {
+                  id: 'pqc:rsa-2048-signing',
+                  shortDescription: { text: 'RSA-2048 long-lived receipt signing key' },
+                },
+              ],
+            },
+          },
+          results: [
+            {
+              ruleId: 'opengrep:sql-injection',
+              level: 'error',
+              message: {
+                text: 'User-controlled query parameter order_id concatenated into SQL on POST /api/v1/orders at api.acme.example.',
+              },
+              locations: [
+                {
+                  physicalLocation: {
+                    artifactLocation: { uri: 'apps/ledger-api/src/routes/orders.ts' },
+                    region: { startLine: 44 },
+                  },
+                },
+              ],
+              properties: {
+                severity: 'critical',
+                hostname: 'api.acme.example',
+                route: '/api/v1/orders',
+                method: 'POST',
+                parameter: 'order_id',
+              },
+            },
+            {
+              ruleId: 'gitleaks:generic-api-key',
+              level: 'error',
+              message: { text: 'Hardcoded secret committed in scripts/local-settlement.sh' },
+              locations: [
+                {
+                  physicalLocation: {
+                    artifactLocation: { uri: 'scripts/local-settlement.sh' },
+                    region: { startLine: 19 },
+                  },
+                },
+              ],
+              properties: { severity: 'critical' },
+            },
+            {
+              ruleId: 'pqc:rsa-2048-signing',
+              level: 'warning',
+              message: {
+                text: 'Classical RSA-2048 signing key used for archival ledger receipts.',
+              },
+              locations: [
+                {
+                  physicalLocation: {
+                    artifactLocation: { uri: 'src/crypto/receipt-signer.ts' },
+                    region: { startLine: 42 },
+                  },
+                },
+              ],
+              properties: { severity: 'high' },
+            },
+          ],
+        },
+      ],
+    };
+    writeFileSync(sarifPath, JSON.stringify(sarifDoc, null, 2), 'utf8');
+
+    const neverFetch: typeof fetch = () => {
+      throw new Error('panoptes waf-suggest must never perform network calls');
+    };
+
+    // 1. Default Markdown mode across all 5 native providers
+    const mdOut = captureStream();
+    const mdErr = captureStream();
+    const mdCode = await runCli(['waf-suggest', '--sarif', sarifPath], {
+      stdout: mdOut,
+      stderr: mdErr,
+      fetch: neverFetch,
+    });
+    expect(mdCode).toBe(0);
+    expect(mdErr.text()).toBe('');
+    const markdown = mdOut.text();
+    expect(markdown).toContain('# Panoptes Temporary WAF Mitigation Suggestions');
+    expect(markdown).toContain('Temporary Mitigation Only (Not a Remediation):');
+    expect(markdown).toContain('Not Applicable (non-HTTP / unsuitable for WAF):** 2');
+    expect(markdown).toContain('Mandatory Root-Cause Remediation Follow-Ups:** 3');
+    expect(markdown).toContain('Audit-First Rule');
+    expect(markdown).toContain('Enforce Rule');
+    expect(markdown).toContain('False-Positive Risk:');
+    expect(markdown).toContain('Coverage Gaps:');
+    expect(markdown).toContain('Bounded TTL:');
+    expect(markdown).toContain('Mandatory Root-Cause Remediation Follow-Up');
+    expect(markdown).toContain('gitleaks:generic-api-key');
+    expect(markdown).toContain('pqc:rsa-2048-signing');
+    for (const provider of [
+      'cloudflare',
+      'aws_waf',
+      'modsecurity',
+      'nginx',
+      'cloud_armor',
+      'fastly',
+      'envoy',
+    ]) {
+      expect(markdown).toContain(`(\`${provider}\`)`);
+    }
+    for (let i = 0; i < markdown.length; i += 1) {
+      const code = markdown.charCodeAt(i);
+      expect(code === 0x0a || (code >= 0x20 && code <= 0x7e)).toBe(true);
+    }
+
+    // 2. JSON mode with --provider cloudflare filter
+    const jsonOut = captureStream();
+    const jsonErr = captureStream();
+    const jsonCode = await runCli(
+      ['waf-suggest', '--sarif', sarifPath, '--provider', 'cloudflare', '--format', 'json'],
+      { stdout: jsonOut, stderr: jsonErr, fetch: neverFetch }
+    );
+    expect(jsonCode).toBe(0);
+    expect(jsonErr.text()).toBe('');
+    const report = JSON.parse(jsonOut.text()) as WafSuggestReport;
+    expect(report.command).toBe('waf-suggest');
+    expect(report.classification).toBe('temporary_mitigation');
+    expect(report.is_remediation).toBe(false);
+    expect(report.remediation_required).toBe(true);
+    expect(report.advisoryOnly).toBe(true);
+    expect(report.inputFormat).toBe('sarif');
+    expect(report.provider).toBe('cloudflare');
+    expect(report.summary).toEqual({
+      total_findings: 3,
+      waf_applicable_count: 1,
+      not_applicable_count: 2,
+      total_rules: 1,
+      followup_count: 3,
+    });
+    expect(report.not_applicable_reasons).toHaveLength(2);
+    const sqliItem = report.items.find((i) => i.finding.rule_id === 'opengrep:sql-injection');
+    expect(sqliItem?.suggestion.waf_applicable).toBe(true);
+    expect(sqliItem?.suggestion.rules).toHaveLength(1);
+    expect(sqliItem?.suggestion.rules[0]?.provider).toBe('cloudflare');
+    expect(sqliItem?.suggestion.recommended_followup.waf_cleanup_required).toBe(true);
+    for (const item of report.items) {
+      expect(item.suggestion.recommended_followup.title.length).toBeGreaterThan(0);
+      expect(item.suggestion.recommended_followup.fix_plan.length).toBeGreaterThan(0);
+    }
+
+    // 3. Standalone Node.js invocation without Vitest/tsx CLI wrapper
+    const directRes = spawnSync(
+      process.execPath,
+      [CLI_PATH, 'waf-suggest', '--sarif', sarifPath, '--provider', 'nginx', '--format', 'json'],
+      { cwd: REPO_ROOT, encoding: 'utf8', timeout: 20_000 }
+    );
+    expect(directRes.status, directRes.stderr).toBe(0);
+    expect(directRes.stderr).toBe('');
+    const directParsed = JSON.parse(directRes.stdout) as WafSuggestReport;
+    expect(directParsed.provider).toBe('nginx');
+    expect(directParsed.summary.total_rules).toBe(1);
+    expect(directParsed.items[0]?.suggestion.rules[0]?.provider).toBe('nginx');
+  });
+
+  it('supports --json <findings.json>, --help, provider filters, and rejects --token and invalid options with exit 2', async () => {
+    const dir = makeTempDir('panoptes-waf-suggest-json-');
+    const jsonPath = join(dir, 'findings.json');
+    writeFileSync(
+      jsonPath,
+      JSON.stringify({
+        findings: [
+          {
+            id: '11111111-1111-4111-8111-111111111111',
+            rule_id: 'opengrep:panoptes-ts-ssrf',
+            source: 'scanner',
+            severity: 'critical',
+            title: 'Unvalidated settlement callback URL reaches outbound fetch',
+            description:
+              'POST /v1/webhooks/dispatch accepts arbitrary callback URL on api.acme.example',
+            location: {
+              hostname: 'api.acme.example',
+              route: '/v1/webhooks/dispatch',
+              method: 'POST',
+              parameter: 'callback',
+              path: 'src/webhooks/dispatch.ts',
+            },
+          },
+          {
+            rule_id: 'zizmor:unpinned-uses',
+            source: 'scanner',
+            severity: 'high',
+            title: 'GitHub Actions workflow uses mutable tag',
+            location: { path: '.github/workflows/deploy.yml' },
+          },
+        ],
+      }),
+      'utf8'
+    );
+
+    const report = await runWafSuggest({ jsonInput: jsonPath, provider: 'aws_waf' });
+    expect(report.inputFormat).toBe('json');
+    expect(report.provider).toBe('aws_waf');
+    expect(report.summary.waf_applicable_count).toBe(1);
+    expect(report.summary.not_applicable_count).toBe(1);
+    expect(report.summary.total_rules).toBe(1);
+    expect(report.items[0]?.suggestion.rules[0]?.provider).toBe('aws_waf');
+
+    const rendered = formatWafSuggestReport(report);
+    expect(rendered).toContain('AWS WAFv2');
+    expect(rendered).toContain('Temporary Mitigation Only (Not a Remediation):');
+    expect(rendered).toContain('zizmor:unpinned-uses');
+    expect(rendered).toContain('Mandatory Root-Cause Remediation Follow-Up');
+
+    // --help exits 0 and prints usage mentioning waf-suggest
+    const helpOut = captureStream();
+    expect(
+      await runCli(['waf-suggest', '--help'], { stdout: helpOut, stderr: captureStream() })
+    ).toBe(0);
+    expect(helpOut.text()).toContain('waf-suggest');
+
+    // --token and --token=... are rejected with CliUsageError (exit 2)
+    for (const badTokenArgv of [
+      ['waf-suggest', '--json', jsonPath, '--token', 'panoptes_secret_value'],
+      ['waf-suggest', '--json', jsonPath, '--token=panoptes_secret_value'],
+    ]) {
+      const tokErr = captureStream();
+      expect(await runCli(badTokenArgv, { stdout: captureStream(), stderr: tokErr })).toBe(2);
+      expect(tokErr.text()).toContain('not accepted on --token');
+      expect(tokErr.text()).not.toContain('panoptes_secret_value');
+    }
+
+    // Invalid usage errors exit 2 cleanly
+    const missingErr = captureStream();
+    expect(await runCli(['waf-suggest'], { stdout: captureStream(), stderr: missingErr })).toBe(2);
+    expect(missingErr.text()).toContain('--sarif <file> or --json <findings.json>');
+
+    const bothErr = captureStream();
+    expect(
+      await runCli(['waf-suggest', '--sarif', jsonPath, '--json', jsonPath], {
+        stdout: captureStream(),
+        stderr: bothErr,
+      })
+    ).toBe(2);
+    expect(bothErr.text()).toContain('not both');
+
+    const badProviderErr = captureStream();
+    expect(
+      await runCli(['waf-suggest', '--json', jsonPath, '--provider', 'akamai'], {
+        stdout: captureStream(),
+        stderr: badProviderErr,
+      })
+    ).toBe(2);
+    expect(badProviderErr.text()).toContain('Unsupported --provider');
+
+    const badFormatErr = captureStream();
+    expect(
+      await runCli(['waf-suggest', '--json', jsonPath, '--format', 'yaml'], {
+        stdout: captureStream(),
+        stderr: badFormatErr,
+      })
+    ).toBe(2);
+    expect(badFormatErr.text()).toContain('Unsupported --format');
+
+    // Supports fastly & envoy providers plus --ticket copyable remediation ticket Markdown
+    for (const v2Provider of ['fastly', 'envoy'] as const) {
+      const ticketOut = captureStream();
+      const ticketErr = captureStream();
+      expect(
+        await runCli(
+          [
+            'waf-suggest',
+            '--json',
+            jsonPath,
+            '--provider',
+            v2Provider,
+            '--ticket',
+            '--tracker',
+            'github',
+          ],
+          { stdout: ticketOut, stderr: ticketErr }
+        )
+      ).toBe(0);
+      expect(ticketErr.text()).toBe('');
+      const md = ticketOut.text();
+      expect(md).toContain(`(\`${v2Provider}\`)`);
+      expect(md).toContain('#### Copyable Root-Cause Remediation Ticket Markdown');
+      expect(md).toContain('# [Security Remediation]');
+      expect(md).toContain('Post-Fix WAF Retirement Checklist');
+    }
+
+    const ticketJsonOut = captureStream();
+    expect(
+      await runCli(
+        ['waf-suggest', '--json', jsonPath, '--provider', 'fastly', '--ticket', '--format', 'json'],
+        { stdout: ticketJsonOut, stderr: captureStream() }
+      )
+    ).toBe(0);
+    const ticketReport = JSON.parse(ticketJsonOut.text()) as WafSuggestReport;
+    expect(ticketReport.includeTicket).toBe(true);
+    expect(ticketReport.provider).toBe('fastly');
+    expect(ticketReport.items[0]?.ticket_markdown).toContain('# [Security Remediation]');
+  });
+
+  it('normalizes SARIF numeric security-severity scores, standard SARIF levels, and named severities in both waf-suggest and waf-simulate', async () => {
+    const dir = makeTempDir('panoptes-waf-sarif-severity-');
+    const sarifPath = join(dir, 'severity-matrix.sarif');
+    const sarifDoc = {
+      $schema: 'https://json.schemastore.org/sarif-2.1.0.json',
+      version: '2.1.0',
+      runs: [
+        {
+          tool: {
+            driver: {
+              name: 'CodeQL',
+              version: '2.18.0',
+              rules: [
+                {
+                  id: 'rule-score-9.8',
+                  shortDescription: { text: 'SQLi numeric 9.8' },
+                  properties: { 'security-severity': '9.8' },
+                },
+                {
+                  id: 'rule-score-7.0',
+                  shortDescription: { text: 'SQLi numeric 7.0' },
+                  properties: { 'security-severity': '7.0' },
+                },
+                {
+                  id: 'rule-score-4.0',
+                  shortDescription: { text: 'XSS numeric 4.0' },
+                  properties: { 'security-severity': '4.0' },
+                },
+                {
+                  id: 'rule-score-2.5',
+                  shortDescription: { text: 'Open redirect numeric 2.5' },
+                  properties: { 'security-severity': '2.5' },
+                },
+                {
+                  id: 'rule-score-0',
+                  shortDescription: { text: 'Info numeric 0.0' },
+                  properties: { 'security-severity': '0.0' },
+                },
+                {
+                  id: 'rule-num-prop',
+                  shortDescription: { text: 'SQLi numeric number prop' },
+                },
+                {
+                  id: 'rule-level-error',
+                  shortDescription: { text: 'SQLi SARIF error level' },
+                },
+                {
+                  id: 'rule-level-warning',
+                  shortDescription: { text: 'SQLi SARIF warning level' },
+                },
+                {
+                  id: 'rule-level-note',
+                  shortDescription: { text: 'SQLi SARIF note level' },
+                },
+                {
+                  id: 'rule-level-none',
+                  shortDescription: { text: 'SQLi SARIF none level' },
+                },
+                {
+                  id: 'rule-named-critical',
+                  shortDescription: { text: 'SQLi explicit critical' },
+                },
+                {
+                  id: 'rule-named-info',
+                  shortDescription: { text: 'SQLi explicit info' },
+                },
+              ],
+            },
+          },
+          results: [
+            {
+              ruleId: 'rule-score-9.8',
+              level: 'warning',
+              message: {
+                text: 'SQL injection on POST /api/v1/orders at api.acme.example via order_id',
+              },
+              locations: [
+                {
+                  physicalLocation: {
+                    artifactLocation: { uri: 'src/routes/orders.ts' },
+                    region: { startLine: 10 },
+                  },
+                },
+              ],
+              properties: {
+                hostname: 'api.acme.example',
+                route: '/api/v1/orders',
+                method: 'POST',
+                parameter: 'order_id',
+              },
+            },
+            {
+              ruleId: 'rule-score-7.0',
+              level: 'note',
+              message: {
+                text: 'SQL injection on POST /api/v1/invoices at api.acme.example via inv_id',
+              },
+              locations: [
+                {
+                  physicalLocation: {
+                    artifactLocation: { uri: 'src/routes/invoices.ts' },
+                    region: { startLine: 20 },
+                  },
+                },
+              ],
+              properties: {
+                hostname: 'api.acme.example',
+                route: '/api/v1/invoices',
+                method: 'POST',
+                parameter: 'inv_id',
+              },
+            },
+            {
+              ruleId: 'rule-score-4.0',
+              level: 'error',
+              message: {
+                text: 'Reflected XSS on GET /api/v1/search at api.acme.example via q',
+              },
+              locations: [
+                {
+                  physicalLocation: {
+                    artifactLocation: { uri: 'src/routes/search.ts' },
+                    region: { startLine: 30 },
+                  },
+                },
+              ],
+              properties: {
+                hostname: 'api.acme.example',
+                route: '/api/v1/search',
+                method: 'GET',
+                parameter: 'q',
+              },
+            },
+            {
+              ruleId: 'rule-score-2.5',
+              level: 'error',
+              message: { text: 'Low numeric severity finding' },
+              locations: [
+                {
+                  physicalLocation: {
+                    artifactLocation: { uri: 'src/routes/redirect.ts' },
+                    region: { startLine: 40 },
+                  },
+                },
+              ],
+            },
+            {
+              ruleId: 'rule-score-0',
+              level: 'warning',
+              message: { text: 'Zero numeric severity finding' },
+              locations: [
+                {
+                  physicalLocation: {
+                    artifactLocation: { uri: 'src/routes/info.ts' },
+                    region: { startLine: 50 },
+                  },
+                },
+              ],
+            },
+            {
+              ruleId: 'rule-num-prop',
+              level: 'warning',
+              message: { text: 'Numeric JSON number security-severity 9.5' },
+              locations: [
+                {
+                  physicalLocation: {
+                    artifactLocation: { uri: 'src/routes/num.ts' },
+                    region: { startLine: 55 },
+                  },
+                },
+              ],
+              properties: { 'security-severity': 9.5 },
+            },
+            {
+              ruleId: 'rule-level-error',
+              level: 'error',
+              message: { text: 'SQL injection with SARIF error level only' },
+              locations: [
+                {
+                  physicalLocation: {
+                    artifactLocation: { uri: 'src/routes/err.ts' },
+                    region: { startLine: 60 },
+                  },
+                },
+              ],
+              properties: {
+                hostname: 'api.acme.example',
+                route: '/api/v1/err',
+                method: 'POST',
+                parameter: 'id',
+              },
+            },
+            {
+              ruleId: 'rule-level-warning',
+              level: 'warning',
+              message: { text: 'Finding with SARIF warning level only' },
+              locations: [
+                {
+                  physicalLocation: {
+                    artifactLocation: { uri: 'src/routes/warn.ts' },
+                    region: { startLine: 70 },
+                  },
+                },
+              ],
+            },
+            {
+              ruleId: 'rule-level-note',
+              level: 'note',
+              message: { text: 'Finding with SARIF note level only' },
+              locations: [
+                {
+                  physicalLocation: {
+                    artifactLocation: { uri: 'src/routes/note.ts' },
+                    region: { startLine: 80 },
+                  },
+                },
+              ],
+            },
+            {
+              ruleId: 'rule-level-none',
+              level: 'none',
+              message: { text: 'Finding with SARIF none level only' },
+              locations: [
+                {
+                  physicalLocation: {
+                    artifactLocation: { uri: 'src/routes/none.ts' },
+                    region: { startLine: 90 },
+                  },
+                },
+              ],
+            },
+            {
+              ruleId: 'rule-named-critical',
+              level: 'warning',
+              message: { text: 'Finding with explicit named critical severity' },
+              locations: [
+                {
+                  physicalLocation: {
+                    artifactLocation: { uri: 'src/routes/crit.ts' },
+                    region: { startLine: 100 },
+                  },
+                },
+              ],
+              properties: { severity: 'CRITICAL' },
+            },
+            {
+              ruleId: 'rule-named-info',
+              level: 'error',
+              message: { text: 'Finding with explicit named info severity' },
+              locations: [
+                {
+                  physicalLocation: {
+                    artifactLocation: { uri: 'src/routes/named-info.ts' },
+                    region: { startLine: 110 },
+                  },
+                },
+              ],
+              properties: { severity: 'info' },
+            },
+          ],
+        },
+      ],
+    };
+    writeFileSync(sarifPath, JSON.stringify(sarifDoc, null, 2), 'utf8');
+
+    const expectedByRule: Record<string, string> = {
+      'rule-score-9.8': 'critical',
+      'rule-score-7.0': 'high',
+      'rule-score-4.0': 'medium',
+      'rule-score-2.5': 'low',
+      'rule-score-0': 'info',
+      'rule-num-prop': 'critical',
+      'rule-level-error': 'high',
+      'rule-level-warning': 'medium',
+      'rule-level-note': 'low',
+      'rule-level-none': 'info',
+      'rule-named-critical': 'critical',
+      'rule-named-info': 'info',
+    };
+
+    const suggestReport = await runWafSuggest({ sarif: sarifPath, provider: 'cloudflare' });
+    expect(suggestReport.items).toHaveLength(Object.keys(expectedByRule).length);
+    for (const [ruleId, expectedSeverity] of Object.entries(expectedByRule)) {
+      const item = suggestReport.items.find((entry) => entry.finding.rule_id === ruleId);
+      expect(item?.finding.severity, `waf-suggest finding ${ruleId}`).toBe(expectedSeverity);
+      expect(item?.suggestion.severity, `waf-suggest suggestion ${ruleId}`).toBe(expectedSeverity);
+    }
+
+    const simulateReport = await runWafSimulate({ sarif: sarifPath, provider: 'cloudflare' });
+    expect(simulateReport.items).toHaveLength(Object.keys(expectedByRule).length);
+    for (const [ruleId, expectedSeverity] of Object.entries(expectedByRule)) {
+      const item = simulateReport.items.find((entry) => entry.finding.rule_id === ruleId);
+      expect(item?.finding.severity, `waf-simulate finding ${ruleId}`).toBe(expectedSeverity);
+      expect(item?.suggestion.severity, `waf-simulate suggestion ${ruleId}`).toBe(expectedSeverity);
+    }
+  });
+});
+
+describe('panoptes waf-simulate (offline WAF rule dry-run simulation & consolidation)', () => {
+  it('simulates and consolidates SARIF and JSON findings across all 7 native providers offline', async () => {
+    expect(SUPPORTED_WAF_SIMULATE_FORMATS).toEqual(['markdown', 'json']);
+    expect(SUPPORTED_WAF_SIMULATE_PROVIDERS).toEqual([
+      'cloudflare',
+      'aws_waf',
+      'modsecurity',
+      'nginx',
+      'cloud_armor',
+      'fastly',
+      'envoy',
+    ]);
+
+    const dir = makeTempDir('panoptes-waf-simulate-');
+    const jsonPath = join(dir, 'northwind-findings.json');
+    writeFileSync(
+      jsonPath,
+      JSON.stringify({
+        findings: [
+          {
+            id: '11111111-1111-4111-8111-111111111111',
+            rule_id: 'opengrep:sql-injection',
+            severity: 'critical',
+            title: 'SQL injection on /api/v1/orders search parameter',
+            description: 'POST /api/v1/orders parameter q reaches SQL query on api.acme.example',
+            location: {
+              hostname: 'api.acme.example',
+              route: '/api/v1/orders/search',
+              method: 'POST',
+              parameter: 'q',
+              path: 'apps/ledger-api/src/routes/orders.ts',
+            },
+          },
+          {
+            id: '22222222-2222-4222-8222-222222222222',
+            rule_id: 'opengrep:sql-injection',
+            severity: 'high',
+            title: 'SQL injection on /api/v1/orders export parameter',
+            description: 'POST /api/v1/orders/export parameter filter reaches SQL query',
+            location: {
+              hostname: 'api.acme.example',
+              route: '/api/v1/orders/export',
+              method: 'POST',
+              parameter: 'filter',
+              path: 'apps/ledger-api/src/routes/orders-export.ts',
+            },
+          },
+          {
+            id: '33333333-3333-4333-8333-333333333333',
+            rule_id: 'gitleaks:generic-api-key',
+            severity: 'critical',
+            title: 'Committed token in deploy script',
+            location: { path: 'scripts/local-settlement.sh' },
+          },
+        ],
+      }),
+      'utf8'
+    );
+
+    const neverFetch: typeof fetch = () => {
+      throw new Error('panoptes waf-simulate must never perform network calls');
+    };
+
+    // 1. Markdown simulation with --input and --provider fastly
+    const mdOut = captureStream();
+    const mdErr = captureStream();
+    expect(
+      await runCli(['waf-simulate', '--input', jsonPath, '--provider', 'fastly'], {
+        stdout: mdOut,
+        stderr: mdErr,
+        fetch: neverFetch,
+      })
+    ).toBe(0);
+    expect(mdErr.text()).toBe('');
+    const markdown = mdOut.text();
+    expect(markdown).toContain(
+      '# Panoptes Offline WAF Rule Dry-Run Simulation & Consolidation Report'
+    );
+    expect(markdown).toContain('Temporary Mitigation Only (Not a Remediation):');
+    expect(markdown).toContain('Provider:** `fastly`');
+    expect(markdown).toContain('Consolidated Rule Groups:** 1 (saves 1 duplicate rule(s)');
+    expect(markdown).toContain('Consolidated Paired Root-Cause Remediation Sprint Plan');
+    for (let i = 0; i < markdown.length; i += 1) {
+      const code = markdown.charCodeAt(i);
+      expect(code === 0x0a || (code >= 0x20 && code <= 0x7e)).toBe(true);
+    }
+
+    // 2. JSON simulation with --provider envoy
+    const jsonOut = captureStream();
+    expect(
+      await runCli(
+        ['waf-simulate', '--input', jsonPath, '--provider', 'envoy', '--format', 'json'],
+        { stdout: jsonOut, stderr: captureStream(), fetch: neverFetch }
+      )
+    ).toBe(0);
+    const report = JSON.parse(jsonOut.text()) as WafSimulateReport;
+    expect(report.command).toBe('waf-simulate');
+    expect(report.classification).toBe('temporary_mitigation');
+    expect(report.is_remediation).toBe(false);
+    expect(report.remediation_required).toBe(true);
+    expect(report.provider).toBe('envoy');
+    expect(report.summary.total_findings).toBe(3);
+    expect(report.summary.waf_applicable_count).toBe(2);
+    expect(report.summary.not_applicable_count).toBe(1);
+    expect(report.summary.consolidated_groups_count).toBe(1);
+    expect(report.summary.rules_saved_count).toBe(1);
+    expect(report.summary.average_attack_coverage_pct).toBeGreaterThan(0);
+
+    // 3. Direct helper & SARIF auto-detection via --input
+    const sarifPath = join(dir, 'northwind.sarif');
+    writeFileSync(
+      sarifPath,
+      JSON.stringify({
+        version: '2.1.0',
+        runs: [
+          {
+            tool: { driver: { name: 'OpenGrep', version: '1.0.0' } },
+            results: [
+              {
+                ruleId: 'opengrep:panoptes-ts-ssrf',
+                level: 'error',
+                message: { text: 'SSRF on POST /v1/webhooks/dispatch at api.acme.example' },
+                locations: [
+                  {
+                    physicalLocation: {
+                      artifactLocation: { uri: 'src/webhooks/dispatch.ts' },
+                      region: { startLine: 44 },
+                    },
+                  },
+                ],
+                properties: {
+                  severity: 'critical',
+                  hostname: 'api.acme.example',
+                  route: '/v1/webhooks/dispatch',
+                  method: 'POST',
+                  parameter: 'callback',
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      'utf8'
+    );
+    const sarifSim = await runWafSimulate({ input: sarifPath, provider: 'cloudflare' });
+    expect(sarifSim.inputFormat).toBe('sarif');
+    expect(sarifSim.summary.waf_applicable_count).toBe(1);
+    expect(formatWafSimulateReport(sarifSim)).toContain('cloudflare');
+
+    // 4. Standalone Node.js execution
+    const directRes = spawnSync(
+      process.execPath,
+      [CLI_PATH, 'waf-simulate', '--input', sarifPath, '--provider', 'fastly', '--format', 'json'],
+      { cwd: REPO_ROOT, encoding: 'utf8', timeout: 20_000 }
+    );
+    expect(directRes.status, directRes.stderr).toBe(0);
+    expect(directRes.stderr).toBe('');
+    const directReport = JSON.parse(directRes.stdout) as WafSimulateReport;
+    expect(directReport.provider).toBe('fastly');
+    expect(directReport.is_remediation).toBe(false);
+
+    // 5. Usage guards (exit 2)
+    const missingErr = captureStream();
+    expect(await runCli(['waf-simulate'], { stdout: captureStream(), stderr: missingErr })).toBe(2);
+    expect(missingErr.text()).toContain('--input <file>');
+
+    const badProvErr = captureStream();
+    expect(
+      await runCli(['waf-simulate', '--input', jsonPath, '--provider', 'all'], {
+        stdout: captureStream(),
+        stderr: badProvErr,
+      })
+    ).toBe(2);
+    expect(badProvErr.text()).toContain('Unsupported --provider');
+
+    const tokErr = captureStream();
+    expect(
+      await runCli(['waf-simulate', '--input', jsonPath, '--token', 'secret'], {
+        stdout: captureStream(),
+        stderr: tokErr,
+      })
+    ).toBe(2);
+    expect(tokErr.text()).toContain('not accepted on --token');
+  });
+});
+
+describe('panoptes replay (offline cross-layer purple-team validation scorecard)', () => {
+  it('runs all 10 scenarios offline in Markdown and JSON modes with 100% TPR and 0% FPR', async () => {
+    expect(SUPPORTED_REPLAY_FORMATS).toEqual(['markdown', 'json']);
+
+    const neverFetch: typeof fetch = () => {
+      throw new Error('panoptes replay must never perform network calls');
+    };
+
+    // 1. Default Markdown mode
+    const mdOut = captureStream();
+    const mdErr = captureStream();
+    expect(await runCli(['replay'], { stdout: mdOut, stderr: mdErr, fetch: neverFetch })).toBe(0);
+    expect(mdErr.text()).toBe('');
+    const markdown = mdOut.text();
+    expect(markdown).toContain('# Panoptes Purple-Team Detection Replay & Regression Scorecard');
+    expect(markdown).toContain('panoptes-behavioral-v2.0.0');
+    expect(markdown).toContain('100.0% (8/8)');
+    expect(markdown).toContain('0.0% (0/2)');
+    for (let i = 0; i < markdown.length; i += 1) {
+      const code = markdown.charCodeAt(i);
+      expect(code === 0x0a || (code >= 0x20 && code <= 0x7e)).toBe(true);
+    }
+
+    // 2. JSON mode with --scenario filter
+    const jsonOut = captureStream();
+    expect(
+      await runCli(
+        [
+          'replay',
+          '--scenario',
+          'sqli_waf_bypass_to_edr_shell',
+          '--scenario',
+          'ci_bot_benign_hard_negative',
+          '--format',
+          'json',
+        ],
+        { stdout: jsonOut, stderr: captureStream(), fetch: neverFetch }
+      )
+    ).toBe(0);
+    const cliReport = JSON.parse(jsonOut.text()) as ReplayCliReport;
+    expect(cliReport.command).toBe('replay');
+    expect(cliReport.exitCode).toBe(0);
+    expect(cliReport.report.total_scenarios).toBe(2);
+    expect(cliReport.report.true_positive_rate).toBe(1);
+    expect(cliReport.report.false_positive_rate).toBe(0);
+    expect(cliReport.report.overall_verdict).toBe('pass');
+
+    // 3. Direct helper invocation
+    const directHelper = await runReplay({ scenario: 'sre_break_glass_benign_hard_negative' });
+    expect(directHelper.report.false_positive_rate).toBe(0);
+    const rendered = await formatReplayReport(directHelper);
+    expect(rendered).toContain('sre_break_glass_benign_hard_negative');
+
+    // 4. Standalone Node.js invocation without Vitest/tsx CLI wrapper
+    const directRes = spawnSync(
+      process.execPath,
+      [CLI_PATH, 'replay', '--scenario', 'imds_ssrf_to_cloud_iam_takeover', '--format', 'json'],
+      { cwd: REPO_ROOT, encoding: 'utf8', timeout: 25_000 }
+    );
+    expect(directRes.status, directRes.stderr).toBe(0);
+    expect(directRes.stderr).toBe('');
+    const parsedStandalone = JSON.parse(directRes.stdout) as ReplayCliReport;
+    expect(parsedStandalone.report.overall_verdict).toBe('pass');
+    expect(parsedStandalone.report.true_positives).toBe(1);
+
+    // 5. Usage guards (exit 2)
+    const unknownScenarioErr = captureStream();
+    expect(
+      await runCli(['replay', '--scenario', 'bogus_scenario'], {
+        stdout: captureStream(),
+        stderr: unknownScenarioErr,
+      })
+    ).toBe(2);
+    expect(unknownScenarioErr.text()).toContain('Unknown --scenario');
+
+    const badFmtErr = captureStream();
+    expect(
+      await runCli(['replay', '--format', 'xml'], {
+        stdout: captureStream(),
+        stderr: badFmtErr,
+      })
+    ).toBe(2);
+    expect(badFmtErr.text()).toContain('Unsupported --format');
+
+    const tokErr = captureStream();
+    expect(
+      await runCli(['replay', '--token', 'secret'], {
+        stdout: captureStream(),
+        stderr: tokErr,
+      })
+    ).toBe(2);
+    expect(tokErr.text()).toContain('not accepted on --token');
   });
 });

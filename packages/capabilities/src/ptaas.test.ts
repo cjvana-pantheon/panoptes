@@ -21,9 +21,12 @@ import {
   ptaasRetestRequest,
   ptaasRetestsList,
 } from './ptaas.js';
+import { findingsFile, findingsGet } from './findings.js';
+import { invoke } from './index.js';
 import { invokeWith } from './invoke.js';
 import {
   NOW,
+  SYSTEM,
   adversarialCursors,
   ctxFor,
   expectCode,
@@ -604,4 +607,156 @@ describe('PTaaS engagement, report import, safe retest, and attestation lifecycl
         );
       }
     }));
+
+  describe('recording a retest on a finding that already has a decision', () => {
+    const DAY = 86_400_000;
+    const day = (n: number) => new Date(NOW.getTime() + n * DAY);
+
+    async function setup(app: Sql, owner: Sql) {
+      const { admin, member } = await setupActors(owner);
+      await invoke(ctxFor(app, admin), 'assets.upsert', {
+        kind: 'repo',
+        key: 'repo:acme/portal',
+        name: 'acme/portal',
+      });
+      const file = async (rule: string) =>
+        findingsFile.output.parse(
+          await invoke(ctxFor(app, SYSTEM), 'findings.file', {
+            source: 'pentest',
+            rule_id: rule,
+            asset_key: 'repo:acme/portal',
+            severity: 'critical',
+            title: 'Reported by the pentest team',
+          })
+        ).id;
+      const retest = async (findingId: string, status: string, at: Date) => {
+        const requested = ptaasRetestRequest.output.parse(
+          await call(
+            app,
+            member,
+            'ptaas.retest_request',
+            { finding_id: findingId, verification_mode: 'manual_attestation' },
+            at
+          )
+        );
+        return ptaasRetestRecord.output.parse(
+          await call(
+            app,
+            member,
+            'ptaas.retest_record',
+            {
+              retest_id: requested.retest.id,
+              status,
+              evidence_summary: 'Repeated the reported request by hand.',
+            },
+            at
+          )
+        );
+      };
+      const read = async (id: string, at: Date) =>
+        findingsGet.output.parse(await invoke(ctxFor(app, admin, at), 'findings.get', { id }));
+      return { admin, member, file, retest, read };
+    }
+
+    it('settles a verified fix, so no later verification is owed', () =>
+      withRuntimeTestDb(async (app, owner) => {
+        const { member, file, retest, read } = await setup(app, owner);
+        const id = await file('pentest:invoice-idor');
+        const result = await retest(id, 'verified_fixed', day(1));
+        expect(result.finding_status).toBe('fixed');
+        const found = await read(id, day(10));
+        expect(found).toMatchObject({
+          status: 'fixed',
+          resolved_at: day(1),
+          verified_absent_at: day(1),
+          closure_evidence: null,
+          comments_total: 1,
+          dual_clocks: {
+            lifecycle_state: 'fixed',
+            framework_sla_clock: { retest_due_at: null },
+          },
+        });
+        expect(found.comments[0]).toMatchObject({ author_kind: 'account', author_id: member.id });
+        expect(found.comments[0]?.body.text).toContain(result.retest.id);
+        expect(found.comments[0]?.body.text).toContain(result.retest.evidence_digest_sha256);
+      }));
+
+    it('reopens a fixed finding that is still vulnerable, with a reason', () =>
+      withRuntimeTestDb(async (app, owner) => {
+        const { file, retest, read } = await setup(app, owner);
+        const id = await file('pentest:invoice-idor');
+        await retest(id, 'verified_fixed', day(1));
+        const result = await retest(id, 'still_vulnerable', day(2));
+        expect(result.finding_status).toBe('open');
+        const found = await read(id, day(3));
+        expect(found).toMatchObject({
+          status: 'open',
+          resolved_at: null,
+          reopened_at: day(2),
+          verified_absent_at: null,
+          comments_total: 2,
+        });
+        expect(found.comments[0]?.body.text).toContain(result.retest.id);
+      }));
+
+    it('keeps an approved exception when the retest finds the accepted issue still there', () =>
+      withRuntimeTestDb(async (app, owner) => {
+        const { admin, file, retest, read } = await setup(app, owner);
+        const id = await file('pentest:invoice-idor');
+        await invoke(ctxFor(app, admin), 'workflow.exceptions_accept', {
+          finding_id: id,
+          days: 30,
+          reason: 'Accepted until the rewrite ships',
+          compensating_controls: 'Edge rule in place',
+          expected_severity: 'critical',
+        });
+        const before = await read(id, NOW);
+        const result = await retest(id, 'still_vulnerable', day(1));
+        expect(result.finding_status).toBe('accepted_risk');
+        const found = await read(id, day(1));
+        expect(found).toMatchObject({
+          status: 'accepted_risk',
+          request_state: 'approved',
+          suppressed_reason: before.suppressed_reason,
+          comments_total: before.comments_total + 1,
+        });
+        expect(found.comments[0]?.body.text).toContain(result.retest.id);
+        expect(await app`select state from workflow_exceptions where finding_id=${id}`).toEqual([
+          { state: 'approved' },
+        ]);
+      }));
+
+    it.each(['open', 'triaged', 'retired'])(
+      'leaves a finding that is %s as it was and notes the result',
+      (status) =>
+        withRuntimeTestDb(async (app, owner) => {
+          const { file, retest, read } = await setup(app, owner);
+          const id = await file('pentest:invoice-idor');
+          await app`update findings set status=${status},
+            resolved_at=${status === 'retired' ? NOW : null} where id=${id}`;
+          const result = await retest(id, 'still_vulnerable', day(1));
+          expect(result.finding_status).toBe(status);
+          const found = await read(id, day(1));
+          expect(found).toMatchObject({ status, reopened_at: null, comments_total: 1 });
+          expect(found.comments[0]?.body.text).toContain(result.retest.id);
+        })
+    );
+
+    it('drops the acceptance reason once an accepted finding is verified fixed', () =>
+      withRuntimeTestDb(async (app, owner) => {
+        const { admin, file, retest, read } = await setup(app, owner);
+        const id = await file('pentest:invoice-idor');
+        await invoke(ctxFor(app, admin), 'findings.bulk_triage', {
+          items: [{ finding_id: id, status: 'accepted_risk', reason: 'Accepted in review' }],
+        });
+        expect(await retest(id, 'verified_fixed', day(1))).toMatchObject({
+          finding_status: 'fixed',
+        });
+        expect(await read(id, day(1))).toMatchObject({
+          status: 'fixed',
+          suppressed_reason: null,
+          comments_total: 2,
+        });
+      }));
+  });
 });

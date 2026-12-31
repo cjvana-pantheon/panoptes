@@ -11,7 +11,8 @@ import {
 } from '@modelcontextprotocol/server';
 import type { Context } from 'hono';
 import type { Access } from './auth.js';
-import { inputJsonSchema, jsonObject, publicError, requireJson } from './request.js';
+import { inputError } from './input-errors.js';
+import { PublicError, inputJsonSchema, jsonObject, publicError, requireJson } from './request.js';
 import { PANOPTES_SERVER_NAME, PANOPTES_VERSION } from './version.js';
 
 export interface McpSettings {
@@ -103,7 +104,15 @@ async function call(ctx: Ctx, name: string, args: unknown): Promise<CallToolResu
       ],
     };
   } catch (error) {
-    const result = publicError(error);
+    // The registry has refused and audited the call. Choose the text here, where the tool names
+    // are known. A name on the list keeps the generic text for its missing records.
+    const unknown =
+      error instanceof PanoptesError && error.code === 'not_found' && !mcpTools.has(name);
+    const result = publicError(
+      unknown
+        ? new PublicError('not_found', 'Unknown tool. Use a name from tools/list.')
+        : inputError(error, mcpTools.get(name))
+    );
     return {
       isError: true,
       content: [{ type: 'text', text: result.code + ' - ' + result.message }],
@@ -134,7 +143,7 @@ export async function serveMcp(
   requireJson(c);
   const version = c.req.header('mcp-protocol-version');
   if (version !== undefined && !SUPPORTED_PROTOCOL_VERSIONS.some((item) => item === version))
-    throw new PanoptesError('invalid_input', 'Unsupported protocol.');
+    throw new PublicError('invalid_input', 'Unsupported protocol.');
   const body = await jsonObject(c);
   const controller = new AbortController();
   const signal = AbortSignal.any([controller.signal, c.req.raw.signal]);

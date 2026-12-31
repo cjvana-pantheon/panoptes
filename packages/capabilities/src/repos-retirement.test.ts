@@ -8,6 +8,7 @@ import { type Sql, withRuntimeTestDb } from '@panoptes/db';
 import { describe, expect, it } from 'vitest';
 import type { Actor } from './define.js';
 import { invoke, invokeMcpTool, mcpTools } from './index.js';
+import { overviewGet } from './overview.js';
 import {
   classifyRepoAsset,
   computeRetirementScopeDigest,
@@ -792,6 +793,43 @@ describe('repository and pull request finding retirement', () => {
         items: unknown[];
       };
       expect(ctemQueue.items).toHaveLength(0);
+    }));
+
+  it('shows retired findings as closed in the overview trend', () =>
+    withRuntimeTestDb(async (app, owner) => {
+      const { admin } = await createActors(owner);
+      const assetId = await seedAsset(app, {
+        kind: 'repo',
+        key: 'repo:acme/retired-svc',
+        name: 'acme/retired-svc',
+      });
+      const opened = new Date(NOW.getTime() - 2 * DAY_MS);
+      for (const title of ['First', 'Second', 'Third'])
+        await seedFinding(app, { assetId, title, firstSeenAt: opened });
+
+      const preview = reposRetirementPreview.output.parse(
+        await invoke(ctxFor(app, admin, NOW), reposRetirementPreview.name, {
+          repo: 'acme/retired-svc',
+        })
+      );
+      const retired = reposRetireFindings.output.parse(
+        await invoke(ctxFor(app, admin, NOW), reposRetireFindings.name, {
+          repo: 'acme/retired-svc',
+          reason: 'Legacy service decommissioned after cutover',
+          expected_scope_digest: preview.scope_digest,
+        })
+      );
+      expect(retired.retired_count).toBe(3);
+
+      const overview = overviewGet.output.parse(
+        await invoke(ctxFor(app, admin, NOW), overviewGet.name, { days: 7 })
+      );
+      expect(overview.metrics.open).toBe(0);
+      const today = NOW.toISOString().slice(0, 10);
+      expect(overview.trend.filter((day) => day.opened > 0 || day.closed > 0)).toEqual([
+        { day: opened.toISOString().slice(0, 10), opened: 3, closed: 0 },
+        { day: today, opened: 0, closed: 3 },
+      ]);
     }));
 
   it('enforces admin-session-only write authorization while exposing preview to read-only MCP tokens', () =>

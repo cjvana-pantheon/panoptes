@@ -3,13 +3,20 @@
 // Document Format (ADF) descriptions, SSRF-validates the Jira site URL, and records issue key.
 import type { Severity } from '@panoptes/core';
 import { z } from 'zod';
-import { SinkSsrfError, parseRetryAfterMs, pinnedSinkPost, validateSinkUrl } from './ssrf.js';
+import {
+  SinkSsrfError,
+  neverSent,
+  parseRetryAfterMs,
+  pinnedSinkPost,
+  validateSinkUrl,
+} from './ssrf.js';
 import {
   type SinkMessage,
   type SinkSendResult,
   type SinkTransportOptions,
   sanitizePlainText,
   severityLabel,
+  ticketTitle,
 } from './types.js';
 
 const jiraConfigSchema = z.object({
@@ -79,7 +86,7 @@ export function buildJiraAdfIssuePayload(
     fields: {
       project: { key: config.project_key },
       issuetype: { name: config.issue_type },
-      summary: sanitizePlainText(`[${severityLabel(message.severity)}] ${message.title}`, 240),
+      summary: ticketTitle(message, 240),
       priority: { name: mapJiraPriority(message.severity) },
       labels: config.labels && config.labels.length > 0 ? config.labels : ['panoptes'],
       description: {
@@ -220,14 +227,16 @@ export async function sendJiraNotification(
       errorClass: retryable ? 'unavailable' : 'refused',
       retryable,
     };
-  } catch {
+  } catch (error) {
+    // Once the request went out, Jira may have created the issue before the connection broke.
+    const retryable = neverSent(error);
     return {
       status: 'failed',
       httpStatus: null,
       externalRef: null,
       retryAfterMs: null,
-      errorClass: 'unreachable',
-      retryable: true,
+      errorClass: retryable ? 'not_connected' : 'unreachable',
+      retryable,
     };
   }
 }

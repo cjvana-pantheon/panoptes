@@ -4,6 +4,7 @@ import { posix } from 'node:path';
 import { parse, parseAllDocuments } from 'yaml';
 import { it, expect } from 'vitest';
 import { z } from 'zod';
+import { SOURCE_IMAGE } from './db-upgrade.mjs';
 
 const read = (path: string) => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const updates = z
@@ -12,7 +13,8 @@ const updates = z
     updates: z.array(
       z.object({
         'package-ecosystem': z.enum(['npm', 'github-actions', 'docker', 'docker-compose']),
-        directory: z.literal('/'),
+        directory: z.literal('/').optional(),
+        directories: z.array(z.string()).optional(),
         schedule: z.object({
           interval: z.enum(['weekly', 'daily']),
           day: z.string().optional(),
@@ -64,6 +66,15 @@ it('routes all root ecosystem updates through nightly without suppressing majors
   expect(updates.find((u) => u['package-ecosystem'] === 'github-actions')?.cooldown).toEqual({
     'default-days': 3,
   });
+});
+
+it('covers the directory of every published Dockerfile', () => {
+  for (const update of updates) {
+    const docker = update['package-ecosystem'] === 'docker';
+    expect(update.directories ?? [update.directory]).toEqual(
+      docker ? ['/', '/sensor/ebpf'] : ['/']
+    );
+  }
 });
 
 it('schedules weekly grouped updates across all four ecosystems in UTC', () => {
@@ -214,6 +225,7 @@ it('keeps all public GHAS and CI workflows least-privilege and pinned by immutab
   expect(verifySource).toContain('actionlint');
   expect(verifySource).toContain('helm lint charts/panoptes');
   expect(verifySource).toContain('NOTICE.txt');
+  expect(verifySource).toContain('context: sensor/ebpf');
   expect(verifySource).toContain("PANOPTES_TEST_HELM: '1'");
 
   const fuzzSource = read('.github/workflows/fuzz.yml');
@@ -259,9 +271,19 @@ it('keeps all public GHAS and CI workflows least-privilege and pinned by immutab
   expect(releaseSource).toContain('panoptes-release.sigstore.json');
   expect(releaseSource).toContain('release-assets/SHA256SUMS.txt');
   expect(releaseSource).toContain('oci://ghcr.io/eventools-io/charts');
+  expect(releaseSource).toContain('source/.github/release-notes/$RELEASE_TAG.md');
 
   const pagesSource = read('.github/workflows/pages.yml');
   expect(pagesSource).not.toContain('continue-on-error: true');
+});
+
+it('ships written release notes with a major version', () => {
+  const { version } = z
+    .object({ version: z.string().regex(/^\d+\.\d+\.\d+$/) })
+    .parse(parse(read('charts/panoptes/Chart.yaml')));
+  if (!version.endsWith('.0.0')) return;
+  const notes = read('.github/release-notes/v' + version + '.md');
+  expect(notes).toContain('### Before you upgrade');
 });
 
 it('checks installed package notices before a database or site build is needed', () => {
@@ -293,6 +315,37 @@ it('runs notice and maintenance checks in verify static lane before lint, typech
   expect(jobs.static.steps[install + 1]?.run).toContain('scripts/opengrep-rules.test.ts');
 });
 
+it('runs every browser spec file on pull requests and before a nightly image', () => {
+  const step = z.object({ name: z.string().optional(), run: z.string().optional() });
+  const lane = z.object({
+    strategy: z.object({
+      'fail-fast': z.literal(false),
+      matrix: z.strictObject({ shard: z.array(z.int()) }),
+    }),
+    steps: z.array(step),
+  });
+  for (const [file, job] of [
+    ['verify.yml', 'browser-e2e'],
+    ['nightly.yml', 'e2e-and-recovery'],
+  ] as const) {
+    const { jobs } = z
+      .object({ jobs: z.record(z.string(), z.unknown()) })
+      .parse(parse(read('.github/workflows/' + file)));
+    const { strategy, steps } = lane.parse(jobs[job]);
+    const { shard } = strategy.matrix;
+    expect(shard, file).toEqual(shard.map((_, index) => index + 1));
+    // A list of files or a filter here would leave specs out without a failure.
+    expect(
+      steps.flatMap(({ run }) => (run?.includes('pnpm e2e') ? [run.trim()] : [])),
+      file
+    ).toEqual(['pnpm e2e --shard=${{ matrix.shard }}/' + String(shard.length)]);
+  }
+  const specs = readdirSync('e2e').filter((name) => name.endsWith('.spec.ts'));
+  expect(specs.length).toBeGreaterThan(0);
+  expect(specs.filter((name) => !name.endsWith('.operations.spec.ts'))).toEqual([]);
+  expect(read('e2e/operations.config.ts')).toContain("testMatch: '*.operations.spec.ts'");
+});
+
 it('locks every Node stage and the database to multi-platform image digests', () => {
   const stages = [...read('Dockerfile').matchAll(/^FROM (\S+) AS (\S+)$/gm)];
   const bases = stages.map((m) => m[1]);
@@ -315,26 +368,30 @@ it('locks every Node stage and the database to multi-platform image digests', ()
   const database = z.object({
     image: z.string(),
     volumes: z.array(z.string()),
-    environment: z.object({ PGDATA: z.literal('/var/lib/postgresql/data').optional() }),
+    // PostgreSQL only refuses older files on the volume while this keeps the image's default.
+    environment: z.object({ PGDATA: z.never().optional() }),
   });
-  const {
-    services: { db },
-  } = z.object({ services: z.object({ db: database }) }).parse(parse(read('compose.yaml')));
+  const [source, installed] = ['compose.yaml', 'docker-compose.yml'].map(
+    (file) =>
+      z.object({ services: z.object({ db: database }) }).parse(parse(read(file))).services.db
+  );
   expect(
-    db.image,
+    source?.image,
     'A PostgreSQL major change requires a tested data migration. See docs/runners.md.'
-  ).toMatch(/^postgres:17@sha256:[0-9a-f]{64}$/);
-  expect(db.volumes).toEqual(['database:/var/lib/postgresql/data']);
+  ).toMatch(/^postgres:19@sha256:[0-9a-f]{64}$/);
+  expect(source?.volumes).toEqual(['database:/var/lib/postgresql']);
+  expect(installed).toEqual(source);
+  expect(SOURCE_IMAGE).toMatch(/^postgres:17@sha256:[0-9a-f]{64}$/);
 });
 
 it('keeps the browser database on the same major with temporary storage', () => {
   const db = z.object({
     image: z.never().optional(),
-    environment: z.object({ PGDATA: z.literal('/var/lib/postgresql/data/browser') }),
+    environment: z.never().optional(),
     volumes: z.tuple([
       z.object({
         type: z.literal('tmpfs'),
-        target: z.literal('/var/lib/postgresql/data'),
+        target: z.literal('/var/lib/postgresql'),
         tmpfs: z.object({ size: z.literal(3 * 1024 ** 3) }),
       }),
     ]),

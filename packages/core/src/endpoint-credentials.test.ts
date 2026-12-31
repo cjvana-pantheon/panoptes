@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   classifyEndpointCredentialPath,
+  endpointPathKey,
   hashNormalizedEndpointPath,
   normalizeEndpointPath,
+  resolveEndpointPath,
 } from './endpoint-credentials.js';
 
 describe('endpoint credential path normalization and classifier', () => {
@@ -53,5 +55,46 @@ describe('endpoint credential path normalization and classifier', () => {
     const longEmojiPath = '/' + 'a'.repeat(498) + '\u{1f511}';
     expect(normalizeEndpointPath(longEmojiPath).isWellFormed()).toBe(true);
     expect(normalizeEndpointPath(longEmojiPath).length).toBeLessThanOrEqual(500);
+  });
+
+  it('classifies and tells apart paths that only differ past the stored length', () => {
+    const deep = `/home/dev/${'nested/'.repeat(150)}`;
+    const [one, two] = [`${deep}one/.ssh/id_rsa`, `${deep}two/.ssh/id_rsa`];
+    expect(classifyEndpointCredentialPath(one)).toBe('ssh_private_key');
+    expect(normalizeEndpointPath(one)).toBe(normalizeEndpointPath(two));
+    expect(hashNormalizedEndpointPath(resolveEndpointPath(one), 'linux')).not.toBe(
+      hashNormalizedEndpointPath(resolveEndpointPath(two), 'linux')
+    );
+  });
+
+  it('gives paths that clean up to the same text different keys and leaves clean paths alone', () => {
+    const raw = [
+      '/home/dev/.npmrc',
+      '/home/dev/.npm\u0007rc',
+      '/home/dev/.npm\u0000rc',
+      '/home/dev/.npmrc\n',
+      '\n/home/dev/.npmrc',
+      '/home/dev/.npmrc ',
+      '/home/dev/.npmrc\u00a0',
+      ' /home/dev/.npmrc',
+      '/home/dev/.npmrc\ud800',
+      '/home/dev/.npmrc\udc00',
+      '/home/dev/.npmrc\ufffd',
+      // A path that spells out an escape is not the path the escape stands for.
+      '/home/dev/.npm\\0007rc',
+      '/home/dev/.npmrc\\0020',
+    ];
+    for (const os of ['linux', 'macos'] as const) {
+      const hashes = raw.map((path) => hashNormalizedEndpointPath(endpointPathKey(path), os));
+      expect(new Set(hashes).size).toBe(raw.length);
+    }
+    expect(raw.slice(0, 8).map(resolveEndpointPath)).toEqual(Array(8).fill(raw[0]));
+    for (const path of [
+      'C:\\Work\\sub\\..\\.aws\\Credentials\\',
+      '~/a//./b/../.netrc',
+      '/\u{1f511}/.env',
+    ])
+      expect(endpointPathKey(path)).toBe(resolveEndpointPath(path));
+    expect(endpointPathKey('/a/x/../.n\u0007etrc')).toBe(endpointPathKey('//a/./.n\u0007etrc'));
   });
 });

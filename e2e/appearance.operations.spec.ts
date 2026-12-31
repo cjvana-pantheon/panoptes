@@ -3,9 +3,9 @@ import { test, expect, waitForDestination } from './desk.js';
 import type { Page } from '@playwright/test';
 const button = (p: Page, name: string) => p.getByRole('button', { name, exact: true });
 const fits = async (p: Page) =>
-  expect(
-    await p.evaluate(() => document.documentElement.scrollWidth - innerWidth)
-  ).toBeLessThanOrEqual(1);
+  expect
+    .poll(() => p.evaluate(() => document.documentElement.scrollWidth - innerWidth))
+    .toBeLessThanOrEqual(1);
 const theme = async (p: Page) => p.evaluate(() => getComputedStyle(document.body).backgroundColor);
 
 test('restore table density across reloads, tabs and media changes, and collapse the sidebar', async ({
@@ -43,7 +43,8 @@ test('restore table density across reloads, tabs and media changes, and collapse
   await expect(toggle).toBeFocused();
   await expect.poll(() => theme(page)).toBe(ink);
   await toggle.click();
-  await page.getByRole('heading', { level: 1 }).click();
+  // On a phone the open menu can cover the middle of the heading, never its start.
+  await page.getByRole('heading', { level: 1 }).click({ position: { x: 4, y: 4 } });
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await fits(page);
   await other.close();

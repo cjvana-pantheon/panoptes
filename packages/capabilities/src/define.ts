@@ -178,6 +178,12 @@ export interface Capability<I, O> {
    * define.test.ts lists every capability that does.
    */
   readonly auditOk?: AuditOk<O>;
+  /**
+   * What the audit rows of a call keep of its input, for a capability whose caller could send
+   * something Panoptes must not store. It gets the input as sent, refused or not. The result is
+   * redacted and bounded like any other. Without it, the rows keep the whole input.
+   */
+  readonly auditInput?: (raw: unknown) => unknown;
   // A method signature on purpose: its parameter is checked bivariantly, so a Capability<I, O>
   // can sit in the registry as a Capability<unknown, unknown>. That is sound because invoke only
   // ever passes a handler the value its own `input` schema parsed.
@@ -283,17 +289,18 @@ function isStorableJson(value: unknown, level: number): boolean {
  * Anything else is `invalid_input`, so no input can make the insert fail. A top-level `__proto__`
  * key is dropped by zod's record parsing, so it can never replace the object's prototype.
  */
-export const jsonObjectSchema = z
-  .record(z.string(), z.unknown())
-  .refine(
-    (value) =>
-      isStorableJson(value, 1) && JSON.stringify(value).length <= JSON_OBJECT_MAX_CHARACTERS,
-    {
+export const jsonObjectSchema = jsonObjectUpTo(JSON_OBJECT_MAX_CHARACTERS);
+
+/** `jsonObjectSchema` with another length limit. */
+export function jsonObjectUpTo(maxCharacters: number) {
+  return z
+    .record(z.string(), z.unknown())
+    .refine((value) => isStorableJson(value, 1) && JSON.stringify(value).length <= maxCharacters, {
       message:
-        'the object must be plain JSON of at most 32 levels and 100000 characters, with no NUL ' +
-        'character or unpaired surrogate',
-    }
-  );
+        `the object must be plain JSON of at most 32 levels and ${maxCharacters} characters, ` +
+        'with no NUL character or unpaired surrogate',
+    });
+}
 
 // Pagination. Every list capability, in this package and later ones, takes
 // `{ limit?: number, cursor?: string }` and returns `{ items, next_cursor: string | null }`.

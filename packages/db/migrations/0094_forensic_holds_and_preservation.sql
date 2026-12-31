@@ -1,4 +1,4 @@
--- 0087_forensic_holds_and_preservation.sql
+-- 0094_forensic_holds_and_preservation.sql
 -- Forensic evidence preservation deadlines, active cloud-resource maintenance holds,
 -- and dependency-ordered credential containment plans tied to incident cases.
 -- Least privilege: zero DELETE/TRUNCATE for panoptes_app; zero grants for panoptes_scanner.
@@ -29,7 +29,8 @@ create table case_evidence_preservations (
   ),
   sha256_digest text check (sha256_digest is null or sha256_digest ~ '^[0-9a-f]{64}$'),
   owner_account_id uuid references accounts (id) on delete set null,
-  verified_by uuid references accounts (id) on delete set null,
+  -- A CHECK below needs this account, so deleting it is refused. Same for released_by, completed_by.
+  verified_by uuid references accounts (id),
   verified_at timestamptz,
   notes text check (notes is null or (length(btrim(notes)) between 1 and 2000 and length(notes) <= 2000)),
   created_by uuid references accounts (id) on delete set null,
@@ -63,7 +64,7 @@ create table case_asset_holds (
   placed_by uuid references accounts (id) on delete set null,
   placed_at timestamptz not null default now(),
   expires_at timestamptz,
-  released_by uuid references accounts (id) on delete set null,
+  released_by uuid references accounts (id),
   released_at timestamptz,
   release_reason text check (
     release_reason is null or (length(btrim(release_reason)) between 3 and 1000 and length(release_reason) <= 1000)
@@ -105,7 +106,7 @@ create table case_containment_steps (
   credential_expires_at timestamptz,
   depends_on_step_id uuid,
   status text not null default 'pending' check (status in ('pending', 'completed', 'skipped')),
-  completed_by uuid references accounts (id) on delete set null,
+  completed_by uuid references accounts (id),
   completed_at timestamptz,
   completion_note text check (
     completion_note is null or (length(btrim(completion_note)) between 1 and 1000 and length(completion_note) <= 1000)
@@ -120,7 +121,7 @@ create table case_containment_steps (
   unique (case_id, step_order),
   foreign key (depends_on_step_id, case_id)
     references case_containment_steps (id, case_id)
-    on delete set null
+    on delete set null (depends_on_step_id)
     deferrable initially deferred,
   check (depends_on_step_id is null or depends_on_step_id <> id),
   check ((completed_at is null) = (completed_by is null)),

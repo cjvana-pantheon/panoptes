@@ -31,7 +31,17 @@ export type RuleField = keyof typeof RULE_FIELD_TYPES;
 export const RULE_FIELDS = Object.keys(RULE_FIELD_TYPES) as RuleField[];
 export const IDENTITY_FIELDS = ['identity', 'target_identity'] as const;
 export const BASELINE_FIELDS = ['country', 'asn', 'network'] as const;
-export const MATCH_KINDS = ['single', 'threshold', 'sequence', 'first_seen'] as const;
+export const SPRAY_ENTROPY_FIELDS = [
+  'target_id',
+  'identity',
+  'target_identity',
+  'network',
+  'country',
+  'asn',
+  'user_agent',
+] as const;
+export const MATCH_KINDS = ['single', 'threshold', 'sequence', 'first_seen', 'anomaly'] as const;
+export type MatchKind = (typeof MATCH_KINDS)[number];
 export const RULE_WINDOW_MAX_DAYS = 90;
 export const MAX_FIXTURE_EVENTS = 1000;
 
@@ -99,7 +109,7 @@ export function operatorOf(c: RuleCondition) {
 }
 const total = z.int().min(1).max(10000);
 const group = z.enum(['identity', 'network']);
-export const ALERT_SUBJECTS = ['identity', 'network', 'target'] as const;
+export const ALERT_SUBJECTS = ['identity', 'network', 'target', 'user_agent'] as const;
 export type AlertSubject = (typeof ALERT_SUBJECTS)[number];
 const alertSubject = z.enum(ALERT_SUBJECTS);
 const match = z
@@ -111,7 +121,13 @@ const match = z
         group_by: z.array(field).min(1).max(3),
         count: total.optional(),
         distinct: z
-          .array(z.strictObject({ field, count: total }))
+          .array(
+            z.strictObject({
+              field,
+              fallback: z.union([field, z.array(field).min(1).max(3)]).optional(),
+              count: total,
+            })
+          )
           .min(1)
           .max(3)
           .optional(),
@@ -128,6 +144,8 @@ const match = z
               actions: z.array(action).min(1).max(12),
               key: z.enum(['identity', 'target_identity', 'network']).optional(),
               count: total.optional(),
+              where: z.array(conditionSchema).max(20).optional(),
+              unless: z.array(conditionSchema).max(20).optional(),
             })
           )
           .min(2)
@@ -147,6 +165,31 @@ const match = z
           .min(1)
           .max(3),
         combine: z.enum(['any', 'all']).optional(),
+        needs_history: z.boolean().optional(),
+      })
+      .optional(),
+    anomaly: z
+      .strictObject({
+        window: duration,
+        by: alertSubject,
+        min_events: total.optional(),
+        baseline_multiplier: z.number().finite().min(1.5).max(100).optional(),
+        mad_zscore_min: z.number().finite().min(1).max(25).optional(),
+        off_hours_circadian_min: z.number().finite().min(0.1).max(1).optional(),
+        spray_entropy: z
+          .strictObject({
+            field: z.enum(SPRAY_ENTROPY_FIELDS),
+            min_distinct: z.int().min(2).max(10000),
+            min_entropy: z.number().finite().min(0).max(1).optional(),
+          })
+          .optional(),
+        beaconing: z
+          .strictObject({
+            max_cv: z.number().finite().gt(0).max(1).optional(),
+            min_regularity: z.number().finite().min(0.2).max(1),
+            min_intervals: z.int().min(3).max(500).optional(),
+          })
+          .optional(),
         needs_history: z.boolean().optional(),
       })
       .optional(),
@@ -177,7 +220,7 @@ export type FixtureEvent = z.infer<typeof fixture>;
 const test = z.strictObject({
   name: text(120),
   expect: z.enum(['fire', 'no_fire']),
-  events: z.array(fixture).min(1).max(50),
+  events: z.array(fixture).min(1).max(100),
   lists: z.record(name, z.array(text(300)).max(100)).optional(),
   context: z
     .array(z.strictObject({ identity: text(320), team_admin: z.boolean() }))
@@ -194,6 +237,7 @@ export const ruleDocumentSchema = z.strictObject({
     actions: z.array(action).min(1).max(24),
     where: z.array(conditionSchema).max(20).optional(),
     unless: z.array(conditionSchema).max(20).optional(),
+    action_where: z.partialRecord(action, z.array(conditionSchema).min(1).max(10)).optional(),
   }),
   match,
   alert: z.strictObject({
@@ -208,9 +252,14 @@ export type RuleValidation = { ok: true; document: RuleDocument } | { ok: false;
 export function hasBothTestKinds(d: RuleDocument) {
   return new Set(d.tests?.map((t) => t.expect)).size === 2;
 }
+function allRuleConditions(d: RuleDocument): RuleCondition[] {
+  const actionWhere = Object.values(d.events.action_where ?? {}).flatMap((list) => list ?? []);
+  const stepConditions =
+    d.match.sequence?.steps.flatMap((s) => [...(s.where ?? []), ...(s.unless ?? [])]) ?? [];
+  return [...(d.events.where ?? []), ...(d.events.unless ?? []), ...actionWhere, ...stepConditions];
+}
 export function ruleListNames(d: RuleDocument) {
-  const conditions = [...(d.events.where ?? []), ...(d.events.unless ?? [])];
-  return [...new Set(conditions.flatMap((c) => c.in_list ?? c.not_in_list ?? []))].sort();
+  return [...new Set(allRuleConditions(d).flatMap((c) => c.in_list ?? c.not_in_list ?? []))].sort();
 }
 export function matchKindOf(d: RuleDocument) {
   return MATCH_KINDS.find((k) => d.match[k] !== undefined) ?? 'single';
@@ -226,14 +275,20 @@ export function validateRuleDocument(value: unknown): RuleValidation {
     };
   const d = result.data;
   const issues: string[] = [];
-  const { threshold, sequence, first_seen: first } = d.match;
+  const { threshold, sequence, first_seen: first, anomaly } = d.match;
   if (new Set(d.events.actions).size !== d.events.actions.length)
     issues.push('Select each action once.');
   if (new Set(d.alert.subject).size !== d.alert.subject.length)
     issues.push('Select each subject once.');
+  if (d.alert.subject.includes('target') && d.alert.subject.includes('user_agent'))
+    issues.push('Choose either target or user_agent as the subject, not both.');
   if (/\{|\}/.test(d.alert.title.replaceAll('{count}', '').replaceAll('{minutes}', '')))
     issues.push('Only {count} and {minutes} can be inserted into a summary.');
-  for (const c of [...(d.events.where ?? []), ...(d.events.unless ?? [])]) {
+  for (const act of Object.keys(d.events.action_where ?? {})) {
+    if (!d.events.actions.some((selected) => selected === act))
+      issues.push('Scope action_where only to selected actions.');
+  }
+  for (const c of allRuleConditions(d)) {
     const kind = RULE_FIELD_TYPES[c.field];
     const op = operatorOf(c);
     if (
@@ -253,11 +308,25 @@ export function validateRuleDocument(value: unknown): RuleValidation {
       const matched =
         s === 'target'
           ? threshold.group_by.includes('target_id') && threshold.group_by.includes('target_kind')
-          : threshold.group_by.includes(s) ||
-            (s === 'identity' && threshold.group_by.includes('target_identity'));
+          : s === 'user_agent'
+            ? threshold.group_by.includes('user_agent')
+            : threshold.group_by.includes(s) ||
+              (s === 'identity' && threshold.group_by.includes('target_identity'));
       if (!matched) issues.push('Group the threshold by its subject.');
     }
-    if (threshold.distinct?.some((d) => RULE_FIELD_TYPES[d.field] === 'set'))
+    if (
+      threshold.distinct?.some((entry) => {
+        const distinctFields = [
+          entry.field,
+          ...(entry.fallback === undefined
+            ? []
+            : Array.isArray(entry.fallback)
+              ? entry.fallback
+              : [entry.fallback]),
+        ];
+        return distinctFields.some((f) => RULE_FIELD_TYPES[f] === 'set');
+      })
+    )
       issues.push('Count distinct values only on single-value fields.');
     if (threshold.group_by.some((k) => RULE_FIELD_TYPES[k] === 'set'))
       issues.push('Group by individual values.');
@@ -283,6 +352,17 @@ export function validateRuleDocument(value: unknown): RuleValidation {
   }
   if (first && (d.alert.subject.length !== 1 || d.alert.subject[0] !== 'identity'))
     issues.push('A history comparison requires one identity.');
+  if (anomaly) {
+    if (d.alert.subject.length !== 1 || d.alert.subject[0] !== anomaly.by)
+      issues.push('Use one subject matching the anomaly key.');
+    const hasCriterion =
+      anomaly.baseline_multiplier !== undefined ||
+      anomaly.mad_zscore_min !== undefined ||
+      anomaly.off_hours_circadian_min !== undefined ||
+      anomaly.spray_entropy !== undefined ||
+      anomaly.beaconing !== undefined;
+    if (!hasCriterion) issues.push('Specify at least one anomaly criterion.');
+  }
   let size = 0;
   const titles = new Set<string>();
   for (const t of d.tests ?? []) {

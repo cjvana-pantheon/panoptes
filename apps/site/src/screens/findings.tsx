@@ -3,6 +3,7 @@ import { CaretRight, MagnifyingGlass } from '@phosphor-icons/react';
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from 'react';
 import './work-list.css';
 import { findingReachabilitySchema } from '@panoptes/core/reachability';
+import { FINDING_FAMILIES, type FindingFamily, findingFamilyOf } from '@panoptes/core/views';
 import { z } from 'zod';
 import { pageOf } from '../api.js';
 import { FINDING_SOURCES, FINDING_STATUSES, SEVERITIES, label } from '../enums.js';
@@ -190,55 +191,18 @@ const group = z.object({
   can_apply: z.boolean(),
 });
 type Group = z.output<typeof group>;
-export const SCANNER_FAMILIES = [
-  {
-    id: 'agent-guard',
-    label: 'Agent Guard',
-    prefixes: ['agent-guard:', 'agent_guard:'],
-    tone: 'signal' as Tone,
-  },
-  {
-    id: 'intent-drift',
-    label: 'Intent Drift',
-    prefixes: ['intent-drift:', 'intent_drift:'],
-    tone: 'warn' as Tone,
-  },
-  {
-    id: 'auth-parity',
-    label: 'Auth Parity',
-    prefixes: ['auth-parity:', 'auth_parity:'],
-    tone: 'stop' as Tone,
-  },
-  {
-    id: 'attack-delta',
-    label: 'Attack Delta',
-    prefixes: ['attack-delta:', 'attack_delta:'],
-    tone: 'signal' as Tone,
-  },
-  {
-    id: 'hndl-pqc',
-    label: 'HNDL-PQC',
-    prefixes: ['hndl-pqc:', 'hndl:', 'pqc:'],
-    tone: 'warn' as Tone,
-  },
-  {
-    id: 'dogfood',
-    label: 'Dogfood PTaaS',
-    prefixes: ['pentest:panoptes-dogfood'],
-    tone: 'neutral' as Tone,
-  },
-] as const;
-
-export type ScannerFamilyId = (typeof SCANNER_FAMILIES)[number]['id'];
+export const SCANNER_FAMILIES: readonly { id: FindingFamily; label: string; tone: Tone }[] = [
+  { id: 'agent-guard', label: 'Agent Guard', tone: 'signal' },
+  { id: 'intent-drift', label: 'Intent Drift', tone: 'warn' },
+  { id: 'auth-parity', label: 'Auth Parity', tone: 'stop' },
+  { id: 'attack-delta', label: 'Attack Delta', tone: 'signal' },
+  { id: 'hndl-pqc', label: 'HNDL-PQC', tone: 'warn' },
+  { id: 'dogfood', label: 'Dogfood PTaaS', tone: 'neutral' },
+];
 
 export function scannerFamilyOf(ruleId: string): (typeof SCANNER_FAMILIES)[number] | null {
-  const lower = ruleId.toLowerCase();
-  for (const family of SCANNER_FAMILIES) {
-    if (family.prefixes.some((prefix) => lower.startsWith(prefix))) {
-      return family;
-    }
-  }
-  return null;
+  const id = findingFamilyOf(ruleId);
+  return SCANNER_FAMILIES.find((family) => family.id === id) ?? null;
 }
 
 const groupTotals = {
@@ -261,6 +225,18 @@ type ViewMode = 'groups' | 'all' | 'shared_remediation';
 const active = ['open', 'triaged', 'awaiting_promotion'];
 const REPO_PATTERN = /^[A-Za-z0-9._:/@+#~=-]{1,295}$/;
 
+/** The filters to send. Groups hold open records only, so they take no status. */
+export function findingsQuery(filters: Filters, all: boolean): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(filters).filter(([key, value]) => {
+      if (value === '' || value === false) return false;
+      if (!all && key === 'status') return false;
+      if (key === 'repo' && typeof value === 'string' && !REPO_PATTERN.test(value)) return false;
+      return true;
+    })
+  );
+}
+
 export function FindingsScreen({ findingId }: { findingId: string | null }): ReactNode {
   return findingId ? <FindingDetail key={findingId} id={findingId} /> : <List />;
 }
@@ -274,9 +250,7 @@ function List(): ReactNode {
       q: z.string().max(200).optional(),
       severity: z.enum(SEVERITIES).optional(),
       source: z.enum(FINDING_SOURCES).optional(),
-      family: z
-        .enum(['agent-guard', 'intent-drift', 'auth-parity', 'attack-delta', 'hndl-pqc', 'dogfood'])
-        .optional(),
+      family: z.enum(FINDING_FAMILIES).optional(),
       status: z.enum(FINDING_STATUSES).optional(),
       repo: z.string().max(295).optional(),
       branch: z.string().max(256).optional(),
@@ -323,19 +297,7 @@ function List(): ReactNode {
     select(null);
     setNotice('');
   }
-  const selectedFamily = SCANNER_FAMILIES.find((entry) => entry.id === filters.family) ?? null;
-  const params = Object.fromEntries(
-    Object.entries(filters).filter(([key, value]) => {
-      if (value === '' || value === false) return false;
-      if (key === 'family') return false;
-      if (!all && key === 'status') return false;
-      if (key === 'repo' && typeof value === 'string' && !REPO_PATTERN.test(value)) return false;
-      return true;
-    })
-  );
-  if (selectedFamily && !params.q) {
-    params.q = selectedFamily.prefixes[0];
-  }
+  const params = findingsQuery(filters, all);
   const grouped = useRows('findings.groups', all ? null : params, group, route, groupTotals);
   const individual = useRows('findings.search', all ? params : null, finding, route);
   const savedSnapshot: FindingsFilterSnapshot = {

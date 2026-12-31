@@ -1,0 +1,110 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Panoptes Contributors
+#
+# Panoptes Defensive Cilium Tetragon TracingPolicy (Strictly Read-Only).
+#
+# Security posture:
+#   - 100% read-only kernel observability using action: Post exclusively.
+#   - Zero enforcement, process termination, signal injection, or syscall return
+#     modification actions.
+#   - Pairs with the Panoptes EDR DaemonSet in Tetragon adapter mode
+#     (edr.enabled=true, edr.mode=tetragon) or Tetragon JSON export forwarding
+#     to Panoptes POST /v1/edr/ingest?producer=tetragon.
+#
+# Observed defensive signals:
+#   1. Process execution (sys_execve, complementing Tetragon built-in process_exec)
+#   2. Sensitive credential and linker file reads (/etc/shadow, /etc/gshadow,
+#      /etc/ld.so.preload, Kubernetes ServiceAccount tokens)
+#   3. eBPF program loading: sys_bpf with BPF_PROG_LOAD (cmd = 5)
+#   4. io_uring ring initialization: sys_io_uring_setup
+#   5. userfaultfd creation: sys_userfaultfd
+#   6. Process memory inspection: sys_ptrace
+#
+# Usage:
+#   kubectl apply -f charts/panoptes/examples/tetragon-tracingpolicy.yaml
+
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: panoptes-defensive-observability
+  labels:
+    app.kubernetes.io/name: panoptes
+    app.kubernetes.io/component: edr
+    app.kubernetes.io/part-of: panoptes
+spec:
+  kprobes:
+    # 1. Process execution telemetry (read-only).
+    - call: 'sys_execve'
+      syscall: true
+      args:
+        - index: 0
+          type: 'string'
+      selectors:
+        - matchActions:
+            - action: Post
+
+    # 2. Sensitive file reads (/etc/shadow, /etc/gshadow, /etc/ld.so.preload, K8s SA tokens).
+    - call: 'security_file_open'
+      syscall: false
+      args:
+        - index: 0
+          type: 'file'
+      selectors:
+        - matchArgs:
+            - index: 0
+              operator: 'Prefix'
+              values:
+                - '/etc/shadow'
+                - '/etc/gshadow'
+                - '/etc/ld.so.preload'
+                - '/var/run/secrets/kubernetes.io/serviceaccount'
+                - '/run/secrets/kubernetes.io/serviceaccount'
+          matchActions:
+            - action: Post
+
+    # 3. eBPF program load telemetry: sys_bpf(BPF_PROG_LOAD = 5).
+    - call: 'sys_bpf'
+      syscall: true
+      args:
+        - index: 0
+          type: 'int'
+      selectors:
+        - matchArgs:
+            - index: 0
+              operator: 'Equal'
+              values:
+                - '5'
+          matchActions:
+            - action: Post
+
+    # 4. io_uring setup telemetry (detects io_uring syscall-evasion channels).
+    - call: 'sys_io_uring_setup'
+      syscall: true
+      args:
+        - index: 0
+          type: 'uint32'
+      selectors:
+        - matchActions:
+            - action: Post
+
+    # 5. userfaultfd telemetry (detects kernel race and heap-spray exploitation primitives).
+    - call: 'sys_userfaultfd'
+      syscall: true
+      args:
+        - index: 0
+          type: 'int'
+      selectors:
+        - matchActions:
+            - action: Post
+
+    # 6. ptrace telemetry (detects process memory inspection and credential dumping).
+    - call: 'sys_ptrace'
+      syscall: true
+      args:
+        - index: 0
+          type: 'int'
+        - index: 1
+          type: 'int'
+      selectors:
+        - matchActions:
+            - action: Post

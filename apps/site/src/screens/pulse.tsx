@@ -235,7 +235,7 @@ export function Trend({
           <table className="history-table">
             <caption>
               Daily totals in UTC. Reopened findings count as openings. Closures include accepted
-              risks and false positives.
+              risks, false positives and retired findings.
             </caption>
             <thead>
               <tr>

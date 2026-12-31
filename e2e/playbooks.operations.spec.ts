@@ -67,7 +67,7 @@ test('starts case tasks, handles conflicts and keeps a complete review history',
   const id = await makeCase(desk.app);
   await interruptRead(page, desk.origin + '/playbooks', 'playbooks.list', 'Loading playbooks...');
   await expect(page.getByText('No playbook has run yet.')).toBeVisible();
-  await expect(page.getByRole('link', { name: '0 of 23 alert rules enabled' })).toBeVisible();
+  await expect(page.getByRole('link', { name: '0 of 39 alert rules enabled' })).toBeVisible();
   await withinPage(page);
   await page.getByRole('link', { name: 'Open cases' }).click();
   await expect(page).toHaveURL(desk.origin + '/cases');
@@ -161,7 +161,7 @@ test('pages the library, inspects an automatic run and follows its case', async 
   await activity(desk.app);
   await page.goto(desk.origin + '/playbooks');
   const history = page.getByRole('list', { name: 'Playbook run history' });
-  await page.getByRole('link', { name: '1 of 23 alert rules enabled' }).click();
+  await page.getByRole('link', { name: '1 of 39 alert rules enabled' }).click();
   await expect(page).toHaveURL(desk.origin + '/detections');
   await page.goBack();
   await expect(history.getByRole('link')).toHaveCount(5);
@@ -282,8 +282,8 @@ test('creates, checks, renews and removes reference entries with role and expira
     when = page.getByLabel('Expires (optional)');
   const save = button(page, 'Save entry');
   await value.fill('invalid');
-  await save.click();
-  await expect(page.getByRole('alert')).toBeVisible();
+  await expect(page.getByRole('alert')).toContainText('two-letter ISO country code');
+  await expect(save).toBeDisabled();
   await value.fill('ca');
   await reason.fill('Limited review');
   await when.fill('2020-01-01T09:00');
@@ -306,9 +306,9 @@ test('creates, checks, renews and removes reference entries with role and expira
   await select.selectOption('approved_regions');
   await expect(page.getByText('Renewed')).toBeVisible();
   await withinPage(page);
-  await button(page, 'Remove').click();
+  await button(page, 'Remove CA').click();
   await button(page, 'Keep').click();
-  await button(page, 'Remove').click();
+  await button(page, 'Remove CA').click();
   await button(page, 'Confirm removal').click();
   await expect(page.getByText('Entry removed.')).toBeVisible();
   await expect(page.getByText('No entries on this list.')).toBeVisible();
@@ -319,16 +319,16 @@ test('creates, checks, renews and removes reference entries with role and expira
   await expect(page.getByRole('alert')).toBeVisible();
   await button(page, 'Refresh').click();
   await button(page, 'Next page').click();
-  await expect(button(page, 'Remove')).toHaveCount(1);
+  await expect(page.getByRole('button', { name: /^Remove / })).toHaveCount(1);
   await button(page, 'Previous page').click();
-  await expect(button(page, 'Remove')).toHaveCount(20);
+  await expect(page.getByRole('button', { name: /^Remove / })).toHaveCount(20);
   await desk.owner`update accounts set role='member' where id=${desk.accountId}`;
   await page.reload();
   await select.selectOption('approved_regions');
   await expect(page.getByText(/21 active of 21/)).toBeVisible();
   await expect(button(page, 'New list')).toHaveCount(0);
   await expect(button(page, 'Save entry')).toHaveCount(0);
-  await expect(button(page, 'Remove')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /^Remove / })).toHaveCount(0);
 });
 test('validates rule drafts, records examples, activates a version and queues a bounded historical evaluation', async ({
   page,

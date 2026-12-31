@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readReportContainer } from '@panoptes/core/intake';
+import { findingFamilyOf } from '@panoptes/core/views';
 import { describe, expect, it } from 'vitest';
 import {
   inspectDocument,
@@ -921,6 +922,19 @@ describe('agent-guard: End-to-End Orchestrator, Symlink Guard, .panoptes-ignore,
     const report = await scanAgentSupplyChain(repoRoot);
     expect(report.stats.filesScanned).toBeGreaterThanOrEqual(4);
     expect(report.findings).toEqual([]);
+  });
+
+  it('lists every rule, and no other MCP check, under the Agent Guard scanner family', () => {
+    for (const id of AGENT_GUARD_RULE_IDS) {
+      expect(findingFamilyOf(`panoptes:${id}`), id).toBe('agent-guard');
+      expect(findingFamilyOf(`ci:${id}`), id).toBe('agent-guard');
+    }
+    for (const id of [
+      'mcp-tool-poisoning-pattern',
+      'mcp-tool-schema-unbounded',
+      'mcp-write-tool-unconfirmed',
+    ])
+      expect(findingFamilyOf(`panoptes:${id}`), id).toBeNull();
   });
 
   it('keeps rule catalog, glob matcher, and metadata strictly complete', () => {

@@ -22,7 +22,7 @@ jobs:
       contents: read
     services:
       postgres:
-        image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+        image: postgres:19@sha256:a3b48114862b375a73475637947e96ac529f8833eb805f85e9b3c7257e5f03e8
         env:
           POSTGRES_USER: postgres
           POSTGRES_DB: panoptes
@@ -44,10 +44,10 @@ jobs:
       - name: Set up pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - name: Set up Node.js 24
+      - name: Set up Node.js 26
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24'
+          node-version: '26'
           cache: pnpm
 
       - name: Install dependencies
@@ -154,11 +154,17 @@ jobs:
       matrix:
         include:
           - name: desk
+            context: .
             target: runtime
             image: ghcr.io/eventools-io/panoptes/desk
           - name: scanner
+            context: .
             target: scanner
             image: ghcr.io/eventools-io/panoptes/scanner
+          - name: edr-sensor
+            context: sensor/ebpf
+            target: runtime
+            image: ghcr.io/eventools-io/panoptes/edr-sensor
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -194,7 +200,7 @@ jobs:
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          context: .
+          context: ${{ matrix.context }}
           target: ${{ matrix.target }}
           platforms: linux/amd64,linux/arm64
           push: true
@@ -306,6 +312,13 @@ jobs:
       attestations: write
       artifact-metadata: write
     steps:
+      - name: Check out release notes
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: source
+          sparse-checkout: .github/release-notes
+
       - name: Download release artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -318,20 +331,28 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
+          NOTES_FILE="$PWD/source/.github/release-notes/$RELEASE_TAG.md"
           cd release-assets
           sha256sum panoptes-*.cdx.json panoptes-*.digest.txt > SHA256SUMS.txt
           DESK_REF="$(cat panoptes-desk.digest.txt)"
           SCANNER_REF="$(cat panoptes-scanner.digest.txt)"
+          EDR_SENSOR_REF="$(cat panoptes-edr-sensor.digest.txt)"
           {
             printf '## Panoptes %s\n\n' "$RELEASE_TAG"
+            if [[ -f "$NOTES_FILE" ]]; then
+              cat "$NOTES_FILE"
+              printf '\n'
+            fi
             printf 'Multi-arch (\140linux/amd64\140, \140linux/arm64\140) OCI images published to GHCR with CycloneDX SBOMs and SLSA Build Provenance attestations:\n\n'
             printf -- '- Desk (API, Worker, Migrations): \140%s\140\n' "$DESK_REF"
             printf -- '- Optional Scanner: \140%s\140\n' "$SCANNER_REF"
+            printf -- '- Optional EDR Sensor: \140%s\140\n' "$EDR_SENSOR_REF"
             printf -- '- Helm Chart (OCI): \140oci://ghcr.io/eventools-io/charts/panoptes:%s\140\n\n' "${RELEASE_TAG#v}"
             printf '### Verify provenance\n\n'
             printf '\140\140\140sh\n'
             printf 'gh attestation verify oci://%s --owner eventools-io\n' "$DESK_REF"
             printf 'gh attestation verify oci://%s --owner eventools-io\n' "$SCANNER_REF"
+            printf 'gh attestation verify oci://%s --owner eventools-io\n' "$EDR_SENSOR_REF"
             printf 'gh attestation verify SHA256SUMS.txt --owner eventools-io --bundle panoptes-release.sigstore.json\n'
             printf '\140\140\140\n'
           } > RELEASE_NOTES.md
@@ -344,8 +365,10 @@ jobs:
             release-assets/SHA256SUMS.txt
             release-assets/panoptes-desk.cdx.json
             release-assets/panoptes-scanner.cdx.json
+            release-assets/panoptes-edr-sensor.cdx.json
             release-assets/panoptes-desk.digest.txt
             release-assets/panoptes-scanner.digest.txt
+            release-assets/panoptes-edr-sensor.digest.txt
 
       - name: Stage Sigstore provenance bundle
         env:
@@ -370,8 +393,10 @@ jobs:
             --verify-tag
             release-assets/panoptes-desk.cdx.json
             release-assets/panoptes-scanner.cdx.json
+            release-assets/panoptes-edr-sensor.cdx.json
             release-assets/panoptes-desk.digest.txt
             release-assets/panoptes-scanner.digest.txt
+            release-assets/panoptes-edr-sensor.digest.txt
             release-assets/SHA256SUMS.txt
             release-assets/panoptes-release.sigstore.json
           )

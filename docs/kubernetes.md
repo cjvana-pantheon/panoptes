@@ -16,15 +16,15 @@ You can deploy using either of two paths:
 Verify the signed GHCR container digests before deploying:
 
 ```sh
-gh attestation verify oci://ghcr.io/eventools-io/panoptes/desk:v1.4.0 --owner eventools-io
-gh attestation verify oci://ghcr.io/eventools-io/panoptes/scanner:v1.4.0 --owner eventools-io
+gh attestation verify oci://ghcr.io/eventools-io/panoptes/desk:v2.0.0 --owner eventools-io
+gh attestation verify oci://ghcr.io/eventools-io/panoptes/scanner:v2.0.0 --owner eventools-io
 ```
 
-Both paths below work identically with either the OCI registry chart (`oci://ghcr.io/eventools-io/charts/panoptes --version 1.4.0`) or a local checkout (`./charts/panoptes`).
+Both paths below work identically with either the OCI registry chart (`oci://ghcr.io/eventools-io/charts/panoptes --version 2.0.0`) or a local checkout (`./charts/panoptes`).
 
 ## Path A: Fastest single-cluster install (built-in PostgreSQL 17)
 
-When `postgresql.enabled=true`, the chart deploys a hardened single-instance PostgreSQL 17 StatefulSet (`postgres:17@sha256:...`, non-root UID `999`, `readOnlyRootFilesystem: true`, `allowPrivilegeEscalation: false`, `PGDATA=/var/lib/postgresql/data/pgdata`, PVC-backed storage, SCRAM-SHA-256 authentication, and a strict NetworkPolicy allowing TCP `5432` only from Panoptes pods). You do not need to assemble DSN strings manually.
+When `postgresql.enabled=true`, the chart deploys a hardened single-instance PostgreSQL 17 StatefulSet (`postgres:17@sha256:...`, non-root UID `999`, `readOnlyRootFilesystem: true`, `allowPrivilegeEscalation: false`, `PGDATA=/var/lib/postgresql/data/pgdata`, PVC-backed storage, SCRAM-SHA-256 authentication, and a strict NetworkPolicy allowing TCP `5432` only from Panoptes pods). You do not need to assemble DSN strings manually. The bundled database stays on PostgreSQL 17 while Compose uses 19. Changing `postgresql.image` to a new major does not move its data, and the pod will not start on the old files.
 
 Generate two URL-safe passwords (`[a-zA-Z0-9._~-]`, 16 to 128 characters; always use `openssl rand -hex 24`, not `openssl rand -base64`) and install in two commands:
 
@@ -36,7 +36,7 @@ kubectl -n panoptes create secret generic panoptes-postgresql \
   --from-literal=PANOPTES_APP_DB_PASSWORD="$(openssl rand -hex 24)"
 
 helm upgrade --install panoptes oci://ghcr.io/eventools-io/charts/panoptes \
-  --version 1.4.0 \
+  --version 2.0.0 \
   --namespace panoptes \
   --set postgresql.enabled=true \
   --set config.publicUrl=http://127.0.0.1:58080 \
@@ -181,7 +181,7 @@ Deploy Panoptes with Helm. In external-database mode, `job-migrate.yaml` creates
 
 ```sh
 helm upgrade --install panoptes oci://ghcr.io/eventools-io/charts/panoptes \
-  --version 1.4.0 \
+  --version 2.0.0 \
   --namespace panoptes \
   --values values-prod.yaml \
   --wait
@@ -341,6 +341,60 @@ metrics:
       kubernetes.io/metadata.name: monitoring
 ```
 
+### Opt-in Linux eBPF CO-RE Kernel EDR DaemonSet (`edr.enabled`)
+
+The chart includes an optional, strictly defensive, read-only Linux eBPF CO-RE Kernel EDR `DaemonSet` (`templates/edr-daemonset.yaml`, disabled by default with `edr.enabled: false`). In native `edr.mode: ebpf` mode, pods run `privileged: false` with `readOnlyRootFilesystem: true`, `allowPrivilegeEscalation: false`, `capabilities.drop: ["ALL"]`, and only `CAP_BPF` + `CAP_PERFMON` (no `CAP_SYS_ADMIN`) alongside read-only `/sys/kernel/btf` and `/sys/kernel/tracing` mounts. In adapter modes (`tetragon`, `falco`, `auditd`, `proc`), pods run as non-root UID `1000` with zero added Linux capabilities.
+
+Pods run `ghcr.io/eventools-io/panoptes/edr-sensor`, published for `linux/amd64` and `linux/arm64` with each release after v1.4.0. The tag defaults to the chart's version. Set `edr.image.digest` to pin one build.
+
+On shared access gateway deployments (Cloudflare Access, Trusted Forward-Auth Proxy / Pangolin, Gateway JWT) and dual-listener OIDC deployments (`api.mcpPort.enabled: true`), the public browser origin (`config.publicUrl`) intentionally blocks telemetry intake (`/v1/edr/heartbeat`, `/v1/edr/ingest`, `/v1/siem/ingest`) with HTTP `403`. Always route the EDR DaemonSet to a reachable, protected path into the private client intake listener (`PANOPTES_ACCESS_CLIENT_PORT`, ClusterIP Service `<fullname>-mcp:58081`) -- either through an internal TLS ingress/proxy targeting `<fullname>-mcp:58081` or directly to `<fullname>-mcp:58081` inside an encrypted mTLS service mesh:
+
+```yaml
+# Option 1 (recommended): internal TLS ingress/proxy terminating TLS in front of
+# the private client intake Service (<fullname>-mcp:58081 / PANOPTES_ACCESS_CLIENT_PORT).
+# Enable api.mcpPort alongside your active access gateway or OIDC mode.
+api:
+  mcpPort:
+    enabled: true
+
+service:
+  mcp:
+    enabled: true
+
+edr:
+  enabled: true
+  mode: ebpf # or tetragon, falco, auditd, proc, auto
+  endpoint: 'https://panoptes-intake.internal'
+  allowedHosts: 'panoptes-intake.internal'
+  allowPrivateEndpoint: true
+  allowInsecureHttp: false
+  tokenExistingSecret: panoptes-edr-token
+  tokenKey: token
+```
+
+For clusters running an encrypted mTLS service mesh (such as Istio, Linkerd, or Cilium transparent encryption) or a trusted isolated internal transport, you can omit `edr.endpoint` (so the chart targets `http://<fullname>-mcp:58081` when `service.mcp.enabled` or `api.mcpPort.enabled` is enabled, or `http://<fullname>:<service.port>` on standalone desks, and automatically sets `PANOPTES_EDR_ALLOW_PRIVATE_ENDPOINT=true` with `PANOPTES_EDR_ALLOWED_HOSTS` pinned to the Service host) and explicitly opt into `edr.allowInsecureHttp: true` (ensuring your mesh/sidecar rewrites upstream `Host` to `127.0.0.1:58081` on separated client listeners, or adding `<fullname>:<service.port>` to `config.allowedHosts` on standalone desks):
+
+```yaml
+edr:
+  enabled: true
+  mode: ebpf
+  endpoint: '' # defaults to http://<fullname>-mcp:58081 when mcpPort/service.mcp is enabled
+  allowInsecureHttp: true # permitted ONLY inside an encrypted mTLS service mesh or trusted internal transport
+  tokenExistingSecret: panoptes-edr-token
+  tokenKey: token
+```
+
+Required host, TLS, and peer settings for EDR intake:
+
+- **`allowedHosts` and `Host` header requirements:**
+  - Pin `edr.allowedHosts` (`PANOPTES_EDR_ALLOWED_HOSTS`) to the exact internal intake hostname when overriding `edr.endpoint`, and set `edr.allowPrivateEndpoint: true` whenever that hostname resolves to a private or cluster IP.
+  - On separated private client listeners (`PANOPTES_ACCESS_CLIENT_PORT`, `<fullname>-mcp:58081`), the API requires a loopback `Host` header matching the client port (`127.0.0.1:58081`, `localhost:58081`, or `[::1]:58081`), an `Authorization: Bearer <token>` header, and zero `Cookie`, gateway identity assertion, or proxy-forwarded (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`, `X-Forwarded-Host`) headers. Configure any internal TLS ingress/proxy or mTLS sidecar fronting `<fullname>-mcp:58081` to rewrite upstream `Host` to `127.0.0.1:58081` and strip forwarded headers.
+  - On standalone deployments without an external access gateway or separated `api.mcpPort`, add the internal intake hostname or Service `host:port` (for example `panoptes-intake.internal` or `panoptes:80`) to `config.allowedHosts` (`PANOPTES_ALLOWED_HOSTS`) so the API accepts that `Host` header.
+- **TLS and peer requirements:** `edr.endpoint` requires `https://` by default so the collector bearer token stays encrypted in transit (`helm template` fails closed on `http://` unless `edr.allowInsecureHttp: true`). Set `edr.allowInsecureHttp: true` **only** inside an encrypted mTLS service mesh or trusted isolated internal transport (plaintext `http://` to public IPs is unconditionally rejected by the sensor). When using a private CA for an internal TLS endpoint, mount the CA certificate and set `NODE_EXTRA_CA_CERTS` via `edr.extraEnv`. The private client listener also restricts TCP peers to container-local / cluster-private ranges (`127.0.0.0/8`, `::1`, RFC 1918, `fc00::/7`, `fe80::/10`; public IPs and CGNAT `100.64.0.0/10` are rejected).
+- **NetworkPolicy alignment:** Enabling `edr.enabled: true` automatically allows EDR pods to reach the API's client intake port (`api.mcpPort.port` when enabled, otherwise `api.port`). When routing through an internal TLS ingress or proxy outside the API pods, add matching egress rules under `networkPolicy.extraEgress` and allow that proxy namespace via `networkPolicy.mcpClientNamespaceSelector`.
+
+See [Behavioral ML, WAF mitigations, eBPF EDR, and SIEM](behavioral-edr-siem.md#opt-in-linux-ebpf-co-re-kernel-edr), [Separate browser and cluster-internal MCP listeners](#separate-browser-and-cluster-internal-mcp-listeners), and [sensor/ebpf/README.md](../sensor/ebpf/README.md) for collector token provisioning and NetworkPolicy routing.
+
 ### GitOps production examples (k3s/CNPG/Authentik, ArgoCD, Flux)
 
 Ready-to-adapt, redacted production manifests live under `examples/kubernetes/`:
@@ -468,6 +522,18 @@ printf '%s\n' 'REPLACE_WITH_STRONG_PASSWORD' | kubectl -n panoptes exec -i deplo
 
 Before every upgrade, take a verified logical PostgreSQL backup per [backup and recovery](recovery.md), pin the exact GHCR digest (`image.digest` and `scanner.image.digest`), and run `helm upgrade` so the `pre-upgrade` migration hook completes before rolling pods.
 
+Charts before 2.0.0 put their version into the volume claim template of the built-in PostgreSQL (`postgresql.enabled=true`). Kubernetes refuses any change there, so `helm upgrade` to a new chart version failed after the migrations had run. From 2.0.0 on, the chart reads the live StatefulSet and keeps its labels, so `helm upgrade` works from any earlier chart. Tools that apply the output of `helm template`, such as Argo CD, cannot read the live object. With those, delete the old StatefulSet once, for the first sync to chart 2.0.0 or later. This keeps the database pod and the volume. Kubernetes does not let anyone change the finished migration Job either, so delete it before every sync to another chart version:
+
+1. Pause automated sync. With `selfHeal: true`, Argo CD can otherwise put the old StatefulSet back.
+2. Set the new chart version, `targetRevision` in Argo CD.
+3. Run the commands below, then sync. Later versions need only the second one.
+4. Turn automated sync on again.
+
+```sh
+kubectl -n panoptes delete statefulset panoptes-postgresql --cascade=orphan
+kubectl -n panoptes delete job panoptes-migrate-1 --ignore-not-found
+```
+
 ## Troubleshooting
 
 Both `job-migrate` and `deployment-api` emit secret-safe diagnostic codes and reasons on startup failure without logging URLs, passwords, or SQL. Inspect logs with `kubectl -n panoptes logs job/<job-name>` or `kubectl -n panoptes logs deploy/panoptes-api`.
@@ -477,6 +543,8 @@ Both `job-migrate` and `deployment-api` emit secret-safe diagnostic codes and re
 | `serviceaccount "panoptes" not found` on `helm install` | Installing chart `<= 1.1.0` where `job-migrate` referenced the non-hook release ServiceAccount.                 | Upgrade to chart `>= 1.1.2`, which emits an ephemeral `<fullname>-migrate` hook ServiceAccount (weight `-10`) before `job-migrate` (weight `-5`).                         |
 | `CrashLoopBackOff` or `/healthz` HTTP `403`             | Running image `v1.1.0` (which rejected container-bridge kubelet peers on `/healthz`) or curling via Ingress.    | Use image `>= v1.1.2` (chart default), verify probe `Host: 127.0.0.1:58080`, and test `/healthz` via `kubectl port-forward` with `-H "Host: 127.0.0.1:58080"`.            |
 | `job-migrate` fails with password, `42501`, or TLS code | Base64 password chars, non-superuser CloudNativePG `-app` DSN, or self-signed Postgres CA.                      | Generate passwords with `openssl rand -hex 24`, use `<cluster>-superuser` for `DATABASE_URL`, and configure `NODE_EXTRA_CA_CERTS` or `sslmode` per Path B.                |
+| `updates to statefulset spec ... are forbidden`         | Built-in PostgreSQL installed by a chart `< 2.0.0`, upgraded to another chart below 2.0.0 or by Argo CD.        | Upgrade to chart `>= 2.0.0`. With Argo CD, first follow the one-time step in [Verify health and upgrades](#verify-health-and-upgrades).                                   |
+| API restarts, `config.publicUrl` is `http://127.0.0.1`  | Chart `< 2.0.0`. The API wants a private folder for ChatGPT sign-in, and the volume it got was open to others.  | Upgrade to chart `>= 2.0.0`.                                                                                                                                              |
 | Database timeout/refused via LoadBalancer URI           | Hairpin NAT (`externalTrafficPolicy: Local`) on k3s/MetalLB or NetworkPolicy pod/CIDR mismatch on LB IP.        | Point `DATABASE_URL` and `PANOPTES_APP_DATABASE_URL` at cluster-internal Service DNS (`<svc>.<ns>.svc.cluster.local:5432`) and match pods with `databasePodSelector`.     |
 | `504 Gateway Timeout` through Ingress or LoadBalancer   | Default-deny `NetworkPolicy` blocks the Ingress controller namespace or external LB traffic.                    | Set `networkPolicy.ingressControllerNamespaceSelector`, `networkPolicy.ingressFrom`, or `service.type=LoadBalancer`; verify with temporary `networkPolicy.enabled=false`. |
 | `ENOTFOUND` or `EAI_AGAIN` DNS lookup failures          | Non-root CoreDNS listening on port `5353` (GKE Autopilot, Talos, hardened k3s, OpenShift, Cilium).              | Upgrade to chart `>= 1.1.2`, which allows UDP and TCP `5353` alongside `53` in `-dns-and-db`.                                                                             |
@@ -488,4 +556,5 @@ Both `job-migrate` and `deployment-api` emit secret-safe diagnostic codes and re
 - [Setup and upgrades](setup.md)
 - [Configuration reference](configuration.md)
 - [GitHub Action and SARIF PR gate](github-action.md)
+- [Behavioral ML, WAF mitigations, eBPF EDR, and SIEM](behavioral-edr-siem.md)
 - [Backup and recovery](recovery.md)

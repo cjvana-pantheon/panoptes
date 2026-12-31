@@ -292,10 +292,10 @@ test('create a reference list, revise its description, replace and retire an ent
   await page.reload();
   await field('Reference list').selectOption('review_group');
   await expect(text('Verified by owner')).toBeVisible();
-  await button('Remove').click();
+  await button('Remove example-user').click();
   await button('Keep').click();
   await fits(page);
-  await button('Remove').click();
+  await button('Remove example-user').click();
   await button('Confirm removal').click();
   await expect(text('Entry removed.')).toBeVisible();
   await expect(text('Verified by owner')).toHaveCount(0);

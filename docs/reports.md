@@ -20,6 +20,10 @@ Select a row to read its details. Use the Up and Down arrow keys to move between
 
 **Assign to me** claims an unassigned finding or case for your account, as **Claim** does in [My work](workflow.md). The list then loads again. If the owner changed first, the desk says so and offers **Refresh owner**. Alerts have no owner.
 
+Tick findings in the list to review several at once: assign them, clear their owner, or set a status with a reason. The desk saves them one at a time. If a request fails part way, the message says how many findings were saved. The list then loads again from its first page, and the findings that were not saved stay selected with your reason kept. If some of them are on a later page, the desk says how many. Choose **Show more** to see them. When a reply is lost, the desk reads that finding before it counts it as unsaved, so a decision that landed is not sent again. If that read fails too, the message says that one finding could not be confirmed. Choose **Apply** again with the same action and reason: the desk reads the finding before it sends anything.
+
+When the queue deadline and the framework SLA differ, the deadline column names the clock that applies first, such as **SLA 72h governs**, and shows the other date below it.
+
 The strip under the list counts open items, items in **Act now**, overdue items, workspaces that have reported and current feeds. It also gives the UTC time of the list. A token with `read` gets the same list from `rundown.list`. Its `path` field lists linked attack-path hops when an item participates in an open chain (or is empty when no chain connects to it).
 
 ## Read Trends
@@ -34,7 +38,7 @@ In **Needs attention**, follow a subject to review its record. On narrow screens
 
 ### Inspect a day
 
-**Finding activity** compares openings and closures over 7, 14 or 30 days in UTC. While another period loads, the caption identifies both the displayed period and the one you requested. The solid orange line and circles show openings. The dashed blue-gray line and squares show closures. A square inside a circle marks equal counts. Read the values at the dates. The straight lines connect day totals. Each thin vertical guide stops at the number opened that day. The chart has no hourly data. Hover, tap or slide across the chart to inspect a day. Touch selections stay visible after you lift your finger. With the chart focused, use the arrow keys, Home or End. Press Escape to return to the latest day. **View daily totals** opens the same counts in a table.
+**Finding activity** compares openings and closures over 7, 14 or 30 days in UTC. While another period loads, the caption identifies both the displayed period and the one you requested. The solid orange line and circles show openings. The dashed blue-gray line and squares show closures. A square inside a circle marks equal counts. Read the values at the dates. The straight lines connect day totals. Each thin vertical guide stops at the number opened that day. The chart has no hourly data. Hover, tap or slide across the chart to inspect a day. Touch selections stay visible after you lift your finger. With the chart focused, use the arrow keys, Home or End. Press Escape to return to the latest day. **View daily totals** opens the same counts in a table. Closures include accepted risks, false positives and findings retired with a repository or pull request. Retired findings never count as code fixes.
 
 Each time you load **Rundown**, **Trends** or **Reports**, the totals, activity and examples on that page come from one snapshot of committed records. If someone imports a report or closes a finding while the page loads, refresh to see the change. The pages load independently.
 
@@ -70,6 +74,8 @@ The [control map](../rules/frameworks/nist.json) selects identifiers from the [N
 - **No check here** means the desk supplies no mapped check for that control.
 - **N/A** means the supporting records have no applicable finding count.
 - **0** means no open findings in the mapped source families. Check coverage before drawing conclusions.
+
+**Framework readiness** uses the same scorecard as [Control evidence](controls.md) and its exports. **Unverified** includes controls with a warning and controls that have not run. **Verified %** leaves out both. The note names each framework with warnings and says when the access-review scope is empty.
 
 Use the results as supporting evidence only. Neither operations reports nor [control coverage scorecards](controls.md) establish compliance or constitute an external audit attestation. Note also that work queue deadlines (`workflow_policy`, default 7 days for critical) and framework remediation SLAs (`compliance_sla_rules`, default 72 hours for critical) are separate clocks explained in [Findings and work queues](workflow.md) and [Control evidence](controls.md).
 

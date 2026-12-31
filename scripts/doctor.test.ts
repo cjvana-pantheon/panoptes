@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   symlinkSync,
   utimesSync,
@@ -17,6 +18,7 @@ import { gzipSync } from 'node:zlib';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   checkBackupFreshness,
+  checkComposeServices,
   checkDiskSpace,
   checkEnvFile,
   checkHealthEndpoint,
@@ -537,6 +539,357 @@ describe('checkBackupFreshness', () => {
     const corrupt = await checkBackupFreshness(makeOptions(dir), { now: () => now });
     expect(corrupt.status).toBe('fail');
     expect(corrupt.summary).toContain('not a valid gzip');
+  });
+
+  // Rows in the shape scripts/backup.mjs writes: table name, tab, hex-encoded JSON.
+  function archiveText(rowCount = 200): string {
+    const rows = Array.from({ length: rowCount }, (_, id) => {
+      const row = JSON.stringify({ id, email: `person${id}@example.com` });
+      return `accounts\t${Buffer.from(row).toString('hex')}`;
+    });
+    return ['desk-data-v1 ' + 'a'.repeat(64), ...rows, 'end-desk-data-v1', ''].join('\n');
+  }
+
+  async function checkNewestBackup(bytes: Buffer, options: { sidecar?: boolean } = {}) {
+    const dir = makeTempDir();
+    const backupDir = join(dir, 'backups');
+    mkdirSync(backupDir, { mode: 0o700 });
+    const archivePath = join(backupDir, 'desk-2026-12-20.desk.gz');
+    writeFileSync(archivePath, bytes);
+    if (options.sidecar) {
+      const digest = createHash('sha256').update(bytes).digest('hex');
+      writeFileSync(`${archivePath}.sha256`, `${digest}  desk-2026-12-20.desk.gz\n`);
+    }
+    const check = await checkBackupFreshness(makeOptions(dir));
+    return { check, files: readdirSync(backupDir) };
+  }
+
+  it('verifies a complete archive without a sidecar and writes nothing beside it', async () => {
+    const { check, files } = await checkNewestBackup(gzipSync(archiveText()));
+    expect(check.status).toBe('pass');
+    expect(check.summary).toContain('archive verified');
+    expect(files).toEqual(['desk-2026-12-20.desk.gz']);
+
+    const withSidecar = await checkNewestBackup(gzipSync(archiveText()), { sidecar: true });
+    expect(withSidecar.check.status).toBe('pass');
+    expect(withSidecar.check.summary).toContain('SHA-256 verified');
+  });
+
+  it('fails when the newest archive is cut short, even with a matching sidecar', async () => {
+    const complete = gzipSync(archiveText());
+    const endMarkerMissing = gzipSync(archiveText().replace('end-desk-data-v1\n', ''));
+    for (const bytes of [
+      complete.subarray(0, complete.length / 2),
+      complete.subarray(0, complete.length - 1),
+      complete.subarray(0, 2),
+      endMarkerMissing,
+    ]) {
+      for (const sidecar of [false, true]) {
+        const { check } = await checkNewestBackup(bytes, { sidecar });
+        expect(check.status, `${bytes.length} bytes`).toBe('fail');
+        expect(check.summary, `${bytes.length} bytes`).toContain('is incomplete');
+        expect(check.summary).not.toContain('verified');
+      }
+    }
+  });
+
+  it('fails when the newest archive holds something other than a Panoptes backup', async () => {
+    for (const text of [
+      'hello',
+      'x'.repeat(300_000),
+      'desk-data-v1 not-a-digest\nend-desk-data-v1\n',
+    ]) {
+      const { check } = await checkNewestBackup(gzipSync(text));
+      expect(check.status).toBe('fail');
+      expect(check.summary).toContain('is not a Panoptes backup');
+    }
+  });
+
+  it('fails when the archive bytes are damaged', async () => {
+    const damaged = gzipSync(archiveText());
+    // The gzip checksum sits in the last eight bytes.
+    damaged.writeUInt8(damaged.readUInt8(damaged.length - 8) ^ 0xff, damaged.length - 8);
+    const { check } = await checkNewestBackup(damaged);
+    expect(check.status).toBe('fail');
+    expect(check.summary).toContain('is damaged');
+  });
+});
+
+describe('checkComposeServices', () => {
+  const psRow = (service: string, fields: Record<string, unknown> = {}) => ({
+    Name: `panoptes-${service}-1`,
+    Service: service,
+    State: 'running',
+    Health: 'healthy',
+    ExitCode: 0,
+    Labels: `com.docker.compose.oneoff=False,com.docker.compose.service=${service}`,
+    ...fields,
+  });
+  const migrateDone = psRow('migrate', { State: 'exited', Health: '' });
+
+  async function containersCheck(
+    rows: unknown[] | string,
+    options: {
+      runtime?: 'docker' | 'podman-compose' | 'none';
+      composeFile?: boolean;
+      files?: string[];
+      env?: Record<string, string>;
+    } = {}
+  ) {
+    const dir = makeTempDir();
+    writeFileSync(join(dir, '.env'), makeValidEnvText(options.env), { mode: 0o600 });
+    if (options.composeFile !== false) {
+      for (const file of options.files ?? ['docker-compose.yml']) {
+        writeFileSync(join(dir, file), 'services: {}\n');
+      }
+    }
+    const srv = await startEphemeralServer(() => ({
+      status: 200,
+      body: { ok: true, migrations: ['0001_access.sql'] },
+    }));
+    const runtime = options.runtime ?? 'docker';
+    const calls: string[][] = [];
+    const ok = (stdout: string) => ({ status: 0, stdout, stderr: '' });
+    const output =
+      typeof rows === 'string' ? rows : rows.map((row) => JSON.stringify(row)).join('\n');
+    const exec: DoctorExecFn = (file, args) => {
+      calls.push([file, ...args]);
+      if (runtime === 'docker' && file === 'docker') {
+        return ok(args.includes('ps') ? output : 'version 29.0.0');
+      }
+      if (runtime === 'podman-compose') {
+        if (file === 'podman' && args[0] !== 'compose') return ok('podman version 5.3.0');
+        if (file === 'podman-compose') {
+          if (args.includes('--all')) return { status: 2, stdout: '', stderr: 'usage error' };
+          return ok(args.includes('ps') ? output : '1.2.0');
+        }
+      }
+      return { status: 127, stdout: '', stderr: '' };
+    };
+    const report = await runDoctor(makeOptions(dir, { healthUrl: srv.url }), {
+      exec,
+      env: {},
+      platform: 'linux',
+      statfs: () => Promise.resolve({ bsize: 4096, blocks: 25_000_000, bavail: 15_000_000 }),
+    });
+    return { report, check: report.checks.find((c) => c.id === 'containers'), calls, dir };
+  }
+
+  it.each([
+    ['unhealthy', [psRow('worker', { Health: 'unhealthy' })], 'worker is unhealthy'],
+    [
+      'restarting',
+      [psRow('worker', { State: 'restarting', Health: '' })],
+      'worker keeps restarting',
+    ],
+    [
+      'exited',
+      [psRow('worker', { State: 'exited', Health: '', ExitCode: 143 })],
+      'worker exited with code 143',
+    ],
+    ['missing', [], 'worker has no container'],
+  ])('fails when the worker is %s although /healthz passes', async (_name, worker, problem) => {
+    const { report, check, dir } = await containersCheck([
+      psRow('db'),
+      migrateDone,
+      psRow('api'),
+      ...worker,
+    ]);
+    expect(report.checks.find((c) => c.id === 'health.api')?.status).toBe('pass');
+    expect(report.exitCode).toBe(1);
+    expect(check?.status).toBe('fail');
+    expect(check?.summary).toContain(problem);
+    expect(check?.remediation[0]).toContain(`cd ${dir} && docker compose`);
+  });
+
+  it('starts only the missing service, from the files the installation runs on', async () => {
+    const withoutWorker = [psRow('db'), migrateDone, psRow('api')];
+    const pins = 'compose.autoupdate.override.yaml';
+    const start = 'up -d --no-deps --no-recreate worker';
+    const installed = {
+      env: { COMPOSE_FILE: 'docker-compose.yml:compose.local.yaml' },
+      files: ['docker-compose.yml', 'compose.local.yaml'],
+    };
+    const plain = await containersCheck(withoutWorker, installed);
+    expect(plain.check?.remediation).toEqual([
+      `cd ${plain.dir} && docker compose -f docker-compose.yml -f compose.local.yaml ${start}`,
+    ]);
+
+    // The updater keeps its image digests in a file that COMPOSE_FILE does not name.
+    const updated = await containersCheck(withoutWorker, {
+      ...installed,
+      files: [...installed.files, pins],
+    });
+    expect(updated.check?.remediation).toEqual([
+      `cd ${updated.dir} && docker compose -f docker-compose.yml -f compose.local.yaml -f ${pins} ${start}`,
+    ]);
+
+    // Reinstalled by hand since the last update: the running containers no longer use the digests.
+    const labels = (row: { Labels: string }) => ({
+      ...row,
+      Labels: `${row.Labels},com.docker.compose.project.config_files=/srv/docker-compose.yml,/srv/compose.local.yaml`,
+    });
+    const reinstalled = await containersCheck(withoutWorker.map(labels), {
+      ...installed,
+      files: [...installed.files, pins],
+    });
+    expect(reinstalled.check?.remediation[0]).not.toContain(pins);
+
+    // A source checkout holds both base files and starts from the one Compose prefers.
+    const checkout = await containersCheck(withoutWorker, {
+      files: ['compose.yaml', 'docker-compose.yml'],
+    });
+    expect(checkout.check?.remediation).toEqual([`cd ${checkout.dir} && docker compose ${start}`]);
+  });
+
+  it('passes healthy services and expects the scanner only with its profile', async () => {
+    const core = [psRow('db'), migrateDone, psRow('api'), psRow('worker')];
+    const healthy = await containersCheck(core);
+    expect(healthy.check?.status).toBe('pass');
+    expect(healthy.report.exitCode).toBe(0);
+    expect(healthy.calls).toContainEqual(['docker', 'compose', 'ps', '--all', '--format', 'json']);
+
+    const scanner = await containersCheck(core, { env: { COMPOSE_PROFILES: 'scanner' } });
+    expect(scanner.check?.status).toBe('fail');
+    expect(scanner.check?.summary).toContain('scanner has no container');
+  });
+
+  it('expects the scanner from its overlay unless the base file keeps it behind a profile', async () => {
+    const core = [psRow('db'), psRow('api'), psRow('worker')];
+    const source = await containersCheck(core, {
+      env: { COMPOSE_FILE: 'compose.yaml:./compose.scanner.yaml' },
+    });
+    expect(source.check?.summary).toContain('scanner has no container');
+    const turnkey = await containersCheck(core, {
+      env: { COMPOSE_FILE: 'docker-compose.yml:compose.scanner.yaml' },
+    });
+    expect(turnkey.check?.status).toBe('pass');
+  });
+
+  it('passes a custom env file to Compose and never repeats what Compose printed about it', () => {
+    const dir = makeTempDir();
+    writeFileSync(join(dir, 'docker-compose.yml'), 'services: {}\n');
+    const calls: string[][] = [];
+    const check = checkComposeServices(makeOptions(dir, { envFile: '/etc/panoptes/desk.env' }), {
+      env: {},
+      runtime: checkRuntime({
+        exec: (file) => ({ status: file === 'docker' ? 0 : 127, stdout: '', stderr: '' }),
+      }),
+      exec: (file, args) => {
+        calls.push([file, ...args]);
+        return {
+          status: 1,
+          stdout: '',
+          stderr:
+            'failed to read /etc/panoptes/desk.env: line 2: unterminated quoted value "Zq9synthetic7value8example\n',
+        };
+      },
+    });
+    const base = ['docker', 'compose', '--env-file', '/etc/panoptes/desk.env'];
+    expect(calls[0]).toEqual([...base, 'ps', '--all', '--format', 'json']);
+    expect(check.status).toBe('warn');
+    expect(check.summary).toContain('Could not query Compose containers');
+    expect(check.remediation).toEqual([`cd ${dir} && ${base.join(' ')} ps`]);
+    expect(JSON.stringify(check)).not.toContain('Zq9synthetic');
+  });
+
+  // podman-compose hands "ps --format json" to podman, which prints one indented array of its own
+  // rows: Labels is an object, Names a list, and there is no Service, Name or Health.
+  const podmanRow = (service: string, fields: Record<string, unknown> = {}) => ({
+    AutoRemove: false,
+    Command: ['node', 'dist/index.js'],
+    CreatedAt: '2 hours ago',
+    Exited: false,
+    ExitedAt: -62135596800,
+    ExitCode: 0,
+    Id: 'f5c0a7d1e2b3',
+    Image: 'registry.example.com/panoptes/desk:latest',
+    IsInfra: false,
+    Labels: {
+      'com.docker.compose.container-number': '1',
+      'com.docker.compose.project': 'panoptes',
+      'com.docker.compose.project.config_files': 'docker-compose.yml,compose.local.yaml',
+      'com.docker.compose.service': service,
+      'io.podman.compose.project': 'panoptes',
+    },
+    Names: [`panoptes_${service}_1`],
+    State: 'running',
+    Status: 'Up 2 hours (healthy)',
+    ...fields,
+  });
+  const podmanMigrate = podmanRow('migrate', {
+    Exited: true,
+    State: 'exited',
+    Status: 'Exited (0) 2 hours ago',
+  });
+  const onPodman = (...rows: unknown[]) =>
+    containersCheck(
+      JSON.stringify([podmanRow('db'), podmanMigrate, podmanRow('api'), ...rows], null, 2),
+      { runtime: 'podman-compose' }
+    );
+
+  it('reads podman-compose rows and retries without --all when that flag is refused', async () => {
+    const { check, calls } = await onPodman(podmanRow('worker'));
+    expect(check?.status).toBe('pass');
+    expect(check?.meta.services).toContainEqual({
+      name: 'worker',
+      state: 'running',
+      health: 'healthy',
+      exitCode: 0,
+    });
+    expect(calls).toContainEqual(['podman-compose', 'ps', '--format', 'json']);
+  });
+
+  it.each([
+    [
+      'exited',
+      [{ State: 'exited', ExitCode: 143, Status: 'Exited (143) 3 minutes ago' }],
+      'worker exited with code 143',
+    ],
+    [
+      'stopped',
+      [{ State: 'stopped', ExitCode: 137, Status: 'Exited (137) 1 second ago' }],
+      'worker exited with code 137',
+    ],
+    ['unhealthy', [{ Status: 'Up 2 hours (unhealthy)' }], 'worker is unhealthy'],
+    ['missing', [], 'worker has no container'],
+    [
+      'replaced by a one-off container',
+      [{ Names: ['panoptes_worker_tmp40231'], Status: 'Up 2 minutes' }],
+      'worker has no container',
+    ],
+  ])('fails on podman-compose when the worker is %s', async (_name, rows, problem) => {
+    const { report, check } = await onPodman(...rows.map((row) => podmanRow('worker', row)));
+    expect(check?.status).toBe('fail');
+    expect(check?.summary).toContain(problem);
+    expect(check?.remediation[0]).toContain('podman-compose ');
+    expect(report.exitCode).toBe(1);
+  });
+
+  it('warns while a podman-compose worker starts', async () => {
+    const { check } = await onPodman(podmanRow('worker', { Status: 'Up 4 seconds (starting)' }));
+    expect(check?.status).toBe('warn');
+    expect(check?.summary).toContain('worker is still starting');
+  });
+
+  it('reports not_run without a Compose file, runtime or container, and warns on unreadable output', async () => {
+    const noFile = await containersCheck([], { composeFile: false });
+    expect(noFile.check?.status).toBe('not_run');
+    expect(noFile.calls.some((call) => call.includes('ps'))).toBe(false);
+    expect((await containersCheck([], { runtime: 'none' })).check?.status).toBe('not_run');
+
+    const nativeHost = await containersCheck([]);
+    expect(nativeHost.check?.status).toBe('not_run');
+    expect(nativeHost.report.exitCode).toBe(0);
+
+    const garbled = await containersCheck('NAME  IMAGE  STATUS\n');
+    expect(garbled.check?.status).toBe('warn');
+    expect(garbled.report.exitCode).toBe(0);
+
+    // Containers exist here, but nothing says which service each one runs.
+    const unlabeled = await containersCheck([{ Names: ['panoptes_worker_1'], State: 'exited' }]);
+    expect(unlabeled.check?.status).toBe('warn');
+    expect(unlabeled.check?.summary).toContain('could not be read');
   });
 });
 

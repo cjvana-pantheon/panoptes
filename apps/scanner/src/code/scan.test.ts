@@ -7,7 +7,9 @@
 // awaiting_promotion via setStatus; a moved line keeps the same finding; a finding gone on every
 // branch closes as fixed while a CI receipt finding is never touched; active service_workspaces
 // attribute file paths by longest prefix without altering fingerprints; engines receive no control
-// file of the repository's and none of the scanner's environment; and no secret value leaks.
+// file of the repository's and none of the scanner's environment; no secret value leaks; a file the
+// scan leaves out (its size, a rulepack) closes nothing; a rule-test comment hides no shipped file;
+// and a Dockerfile or compose line that moves keeps its finding and the decision made on it.
 
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -15,7 +17,13 @@ import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { CODE_SCAN, applyReport, launchScans, reportDigest } from '@panoptes/capabilities';
+import {
+  CODE_SCAN,
+  applyReport,
+  launchScans,
+  reportDigest,
+  setStatus,
+} from '@panoptes/capabilities';
 import { type Sql, withRuntimeTestDb, withScannerTestDb } from '@panoptes/db';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -27,10 +35,11 @@ const run = promisify(execFile);
 
 /** A stand-in opengrep: every `eval(` in a .ts file is an panoptes-ts-eval result. */
 const OPENGREP_STAND_IN = `#!/usr/bin/env node
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 const args = process.argv.slice(2);
 const output = args[args.indexOf('--output') + 1];
+const maxBytes = Number(args[args.indexOf('--max-target-bytes') + 1]);
 const files = [];
 const walk = (dir) => {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -41,7 +50,7 @@ const walk = (dir) => {
 };
 walk(process.cwd());
 const results = [];
-for (const file of files.filter((f) => f.endsWith('.ts'))) {
+for (const file of files.filter((f) => f.endsWith('.ts') && statSync(f).size <= maxBytes)) {
   const text = readFileSync(file, 'utf8');
   let at = text.indexOf('eval(');
   while (at >= 0) {
@@ -72,17 +81,18 @@ writeFileSync(seen, JSON.stringify({ files, env: Object.keys(process.env), cwd: 
 
 /** A stand-in gitleaks: every client_secret = "..." is a generic-api-key leak, secret in full. */
 const GITLEAKS_STAND_IN = `#!/usr/bin/env node
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 const args = process.argv.slice(2);
 const root = args[1];
+const maxBytes = Number(args[args.indexOf('--max-target-megabytes') + 1]) * 1000000;
 const report = args[args.indexOf('--report-path') + 1];
 const leaks = [];
 const walk = (dir) => {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) walk(full);
-    else {
+    else if (statSync(full).size <= maxBytes) {
       readFileSync(full, 'utf8').split('\\n').forEach((text, index) => {
         const match = /client_secret = "([^"]+)"/.exec(text);
         if (match === null) return;
@@ -794,5 +804,257 @@ describe('code.scan, end to end', () => {
     } finally {
       await rm(base, { recursive: true, force: true });
     }
+  }, 120_000);
+});
+
+/**
+ * A repository (`main` and any other branch named) that both stand-in engines scan, with a clock that moves on between
+ * scans. `scan` commits the files on the branch it is given, scans it and returns every finding as
+ * `rule status path:line`.
+ */
+async function withWatchedRepo(
+  branches: string[],
+  test: (repo: {
+    db: Sql;
+    scan: (files: Record<string, string | null>, branch?: string) => Promise<string[]>;
+  }) => Promise<void>
+): Promise<void> {
+  const base = await mkdtemp(path.join(tmpdir(), 'panoptes-scan-unread-'));
+  const repoDir = path.join(base, 'repo');
+  const scratchDir = path.join(base, 'scratch');
+  const engines = path.join(base, 'engines');
+  try {
+    for (const dir of [repoDir, scratchDir, engines]) await mkdir(dir, { mode: 0o700 });
+    await writeFile(path.join(engines, 'opengrep'), OPENGREP_STAND_IN, { mode: 0o755 });
+    await writeFile(path.join(engines, 'gitleaks'), GITLEAKS_STAND_IN, { mode: 0o755 });
+    await git(repoDir, 'init', '--quiet', '--initial-branch=main');
+    await commit(repoDir, { 'src/ok.ts': 'export {};\n' }, 'start');
+    for (const branch of branches.filter((name) => name !== 'main')) {
+      await git(repoDir, 'branch', branch);
+    }
+    await withRuntimeTestDb(async (db) => {
+      await db`
+        insert into repos (name, url, branches, enabled)
+        values ('northwind-ledger', ${repoDir}, ${branches}, true)`;
+      let clock = new Date('2026-12-18T12:00:00.000Z');
+      const handler = codeScan({
+        scratchDir,
+        now: () => clock,
+        opengrep: { command: path.join(engines, 'opengrep'), rulesDir: '/unused/rules' },
+        gitleaks: { command: path.join(engines, 'gitleaks') },
+      });
+      const scan = async (files: Record<string, string | null>, branch = 'main') => {
+        clock = new Date(clock.getTime() + 60_000);
+        await git(repoDir, 'switch', '--quiet', branch);
+        await commit(repoDir, files, 'next');
+        await db`
+          insert into scan_jobs (kind, payload, run_after)
+          values (${CODE_SCAN}, ${db.json({ repo: 'northwind-ledger', branch })}, ${clock})`;
+        await drain(db, handler, []);
+        const failed = await db`select id from scan_jobs where state <> 'done'`;
+        expect(failed).toEqual([]);
+        return (await findings(db))
+          .map(
+            (f) =>
+              `${f.rule_id} ${f.status} ${String(f.location?.path)}:${String(f.location?.start_line)}`
+          )
+          .sort();
+      };
+      await test({ db, scan });
+    });
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+}
+
+describe('code.scan, files it does not read', () => {
+  const source = 'export function run(a: string) {\n  eval(a);\n}\n';
+  const settings = `DEBUG = False\nclient_secret = "${randomBytes(24).toString('base64url')}"\n`;
+  const padding = `DATA = "${'a'.repeat(2_200_000)}"\n`;
+
+  it('reads shipped source that carries a rule-test comment, on its first commit and later', async () => {
+    await withWatchedRepo(['main'], async ({ scan }) => {
+      const open = [
+        'gitleaks:generic-api-key open config/app.py:2',
+        'opengrep:panoptes-ts-eval open src/a.ts:2',
+      ];
+      expect(
+        await scan({
+          'src/a.ts': `${source}// ruleid: x\n`,
+          'config/app.py': `${settings}# ruleid: x\n`,
+        })
+      ).toEqual(open);
+      expect(await scan({ 'src/a.ts': source, 'config/app.py': settings })).toEqual(open);
+      expect(
+        await scan({
+          'src/a.ts': `${source}// ruleid: x\n`,
+          'config/app.py': `${settings}# ruleid: x\n`,
+        })
+      ).toEqual(open);
+    });
+  }, 120_000);
+
+  it('holds the findings of a file past the size limit until the file is read or gone', async () => {
+    await withWatchedRepo(['main'], async ({ scan }) => {
+      const files = { 'config/app.py': settings, 'config/jobs.py': settings };
+      const open = [
+        'gitleaks:generic-api-key open config/app.py:2',
+        'gitleaks:generic-api-key open config/jobs.py:2',
+      ];
+      expect(await scan(files)).toEqual(open);
+      expect(
+        await scan({
+          'config/app.py': `${settings}${padding}`,
+          'config/jobs.py': `${settings}${padding}`,
+        })
+      ).toEqual(open);
+      expect(await scan({ 'config/app.py': 'DEBUG = False\n', 'config/jobs.py': null })).toEqual([
+        'gitleaks:generic-api-key fixed config/app.py:2',
+        'gitleaks:generic-api-key fixed config/jobs.py:2',
+      ]);
+    });
+  }, 120_000);
+
+  it('holds the findings of a file left out as a rulepack', async () => {
+    await withWatchedRepo(['main'], async ({ scan }) => {
+      const config = settings.replace('DEBUG = False', '# production');
+      const open = ['gitleaks:generic-api-key open config/prod.yaml:2'];
+      expect(await scan({ 'config/prod.yaml': config })).toEqual(open);
+      const rulepack = 'rules:\n  - id: x\n    languages: [generic]\n    pattern: x\n';
+      expect(await scan({ 'config/prod.yaml': `${config}${rulepack}` })).toEqual(open);
+    });
+  }, 120_000);
+
+  it('closes a finding of a branch no longer watched only once the file is read', async () => {
+    await withWatchedRepo(['main', 'staging'], async ({ db, scan }) => {
+      const open = ['gitleaks:generic-api-key open config/app.py:2'];
+      expect(await scan({ 'config/app.py': settings }, 'staging')).toEqual(open);
+      await db`update repos set branches = array['main'] where name = 'northwind-ledger'`;
+      expect(await scan({ 'config/app.py': `${settings}${padding}` })).toEqual(open);
+      expect(await scan({ 'config/app.py': 'DEBUG = False\n' })).toEqual([
+        'gitleaks:generic-api-key fixed config/app.py:2',
+      ]);
+    });
+  }, 120_000);
+
+  it('holds engine findings in a file the engines pass over, and still runs the checks on it', async () => {
+    await withWatchedRepo(['main'], async ({ scan }) => {
+      const filler = `# ${'a'.repeat(98)}\n`.repeat(20_300);
+      const compose = (socket: string) =>
+        `services:\n  proxy:\n    image: proxy:1.0.0\n    volumes:\n${socket}      - data:/data\n`;
+      const socket = '      - /var/run/docker.sock:/var/run/docker.sock\n';
+      const held = [
+        'gitleaks:generic-api-key open config/app.py:2',
+        'opengrep:panoptes-ts-eval open src/a.ts:2',
+      ];
+      expect(await scan({ 'config/app.py': settings, 'src/a.ts': source })).toEqual(held);
+      expect(
+        await scan({
+          'config/app.py': `${settings}${filler}`,
+          'src/a.ts': `${source}${filler.replaceAll('#', '//')}`,
+          'compose.yaml': `${compose(socket)}${filler}`,
+        })
+      ).toEqual([...held, 'panoptes:compose-docker-socket open compose.yaml:5']);
+      expect(await scan({ 'compose.yaml': `${compose('')}${filler}` })).toEqual([
+        ...held,
+        'panoptes:compose-docker-socket fixed compose.yaml:5',
+      ]);
+    });
+  }, 120_000);
+
+  it('neither promotes nor closes a finding while another watched branch left its file out', async () => {
+    const clean = { 'config/app.py': 'DEBUG = False\n' };
+    const large = { 'config/app.py': `${settings}${padding}` };
+    const open = ['gitleaks:generic-api-key open config/app.py:2'];
+    await withWatchedRepo(['main', 'staging'], async ({ db, scan }) => {
+      expect(await scan({ 'config/app.py': settings })).toEqual(open);
+      expect(await scan(large, 'staging')).toEqual(open);
+      expect(await scan(clean)).toEqual(open);
+      expect(await scan(clean, 'staging')).toEqual([
+        'gitleaks:generic-api-key fixed config/app.py:2',
+      ]);
+      const [closed] = await db<{ branches: string[] }[]>`
+        select closure_evidence -> 'branches_verified' as branches from findings`;
+      expect(closed?.branches).toEqual(['main', 'staging']);
+    });
+    // The same with staging scanned first.
+    await withWatchedRepo(['main', 'staging'], async ({ scan }) => {
+      expect(await scan(large, 'staging')).toEqual([]);
+      expect(await scan({ 'config/app.py': settings })).toEqual(open);
+      expect(await scan(clean)).toEqual(open);
+    });
+  }, 120_000);
+
+  it('keeps a branch on a finding while that branch leaves its file out', async () => {
+    await withWatchedRepo(['main', 'staging'], async ({ db, scan }) => {
+      const open = ['gitleaks:generic-api-key open config/app.py:2'];
+      expect(await scan({ 'config/app.py': settings })).toEqual(open);
+      expect(await scan({ 'config/app.py': settings }, 'staging')).toEqual(open);
+      expect(await scan({ 'config/app.py': `${settings}${padding}` }, 'staging')).toEqual(open);
+      const [row] = await findings(db);
+      expect(Object.keys(row!.seen_on).sort()).toEqual(['main', 'staging']);
+    });
+  }, 120_000);
+
+  it('does not count another branch as clean without its list of unread files', async () => {
+    const clean = { 'config/app.py': 'DEBUG = False\n' };
+    const open = ['gitleaks:generic-api-key open config/app.py:2'];
+    const awaiting = ['gitleaks:generic-api-key awaiting_promotion config/app.py:2'];
+    const fixed = ['gitleaks:generic-api-key fixed config/app.py:2'];
+    // An entry written before the scanner kept the list.
+    await withWatchedRepo(['main', 'staging'], async ({ db, scan }) => {
+      expect(await scan({ 'config/app.py': settings })).toEqual(open);
+      expect(await scan({ 'src/b.ts': 'export {};\n' }, 'staging')).toEqual(awaiting);
+      await db`
+        update repos set scan_state = scan_state #- '{staging,unread_files}'
+        where name = 'northwind-ledger'`;
+      expect(await scan(clean)).toEqual(awaiting);
+      expect(await scan({ 'src/b.ts': 'export const b = 1;\n' }, 'staging')).toEqual(fixed);
+    });
+    // More files left out than the list holds.
+    await withWatchedRepo(['main', 'staging'], async ({ scan }) => {
+      const rulepack = 'rules:\n  - id: x\n    languages: [generic]\n    pattern: x\n';
+      const packs = Array.from({ length: 501 }, (_, index) => `packs/${String(index)}.yaml`);
+      expect(await scan({ 'config/app.py': settings })).toEqual(open);
+      expect(
+        await scan(Object.fromEntries(packs.map((name) => [name, rulepack])), 'staging')
+      ).toEqual(awaiting);
+      expect(await scan(clean)).toEqual(awaiting);
+      expect(await scan({ [packs[0]!]: null }, 'staging')).toEqual(fixed);
+    });
+  }, 120_000);
+});
+
+describe('code.scan, lines that move', () => {
+  it('keeps a piped download and a socket mount, and the decision made on them', async () => {
+    await withWatchedRepo(['main'], async ({ db, scan }) => {
+      const docker =
+        'FROM node:24.1.0-alpine\nRUN curl -fsSL https://example.com/i.sh | sh\nUSER node\n';
+      const compose =
+        'services:\n  proxy:\n    image: proxy:1.0.0\n    volumes:\n' +
+        '      - /var/run/docker.sock:/var/run/docker.sock\n';
+      expect(await scan({ Dockerfile: docker, 'compose.yaml': compose })).toEqual([
+        'panoptes:compose-docker-socket open compose.yaml:5',
+        'panoptes:docker-download-piped open Dockerfile:2',
+      ]);
+      const [piped] = await db<{ id: string }[]>`
+        select id from findings where rule_id = 'panoptes:docker-download-piped'`;
+      await db.begin((tx) =>
+        setStatus(
+          tx,
+          [piped!.id],
+          'false_positive',
+          'Pinned by the mirror.',
+          { kind: 'system' },
+          new Date('2026-12-18T12:01:30.000Z')
+        )
+      );
+      expect(
+        await scan({ Dockerfile: `# a note\n${docker}`, 'compose.yaml': `# a note\n${compose}` })
+      ).toEqual([
+        'panoptes:compose-docker-socket open compose.yaml:6',
+        'panoptes:docker-download-piped false_positive Dockerfile:3',
+      ]);
+    });
   }, 120_000);
 });

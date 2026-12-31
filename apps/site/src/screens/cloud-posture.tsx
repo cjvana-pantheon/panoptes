@@ -59,6 +59,7 @@ import {
   launchedScanJobsSchema,
   postureChecksListSchema,
 } from './parity-v2-api.js';
+import { EdrWorkspace } from './edr-workspace.js';
 import './parity.css';
 import './parity-v2.css';
 
@@ -240,12 +241,12 @@ function defaultRemediation(check: PostureCheckItem): string {
   return 'Restrict public exposure or excessive IAM privileges using read-only reviewed IaC changes, then re-run the cloud posture scan to confirm remediation.';
 }
 
-type View = 'checks' | 'resources' | 'accounts';
+type View = 'checks' | 'resources' | 'accounts' | 'edr';
 
-export function CloudPostureScreen(): ReactNode {
+export function CloudPostureScreen({ runtime = false }: { runtime?: boolean }): ReactNode {
   const { api, account, analytics } = useApp();
   const isAdmin = account.role === 'admin';
-  const [view, setView] = useState<View>('checks');
+  const [view, setView] = useState<View>(runtime ? 'edr' : 'checks');
 
   // Check filters
   const [checkEngine, setCheckEngine] = useState('');
@@ -605,6 +606,9 @@ export function CloudPostureScreen(): ReactNode {
           onClick={() => setView('accounts')}
         >
           Configured targets ({accounts.length})
+        </button>
+        <button type="button" aria-pressed={view === 'edr'} onClick={() => setView('edr')}>
+          Runtime EDR (eBPF)
         </button>
       </div>
 
@@ -1105,6 +1109,8 @@ export function CloudPostureScreen(): ReactNode {
           </TableFrame>
         </section>
       ) : null}
+
+      {view === 'edr' ? <EdrWorkspace /> : null}
 
       <Dialog
         open={addOpen}

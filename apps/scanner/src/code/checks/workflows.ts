@@ -36,18 +36,42 @@ const FIRST_PARTY = new Set(['actions', 'github']);
 const RELEASE_WORKFLOW_NAME = /(?:release|deploy|publish|desktop)/i;
 /** Permissions scopes that indicate release, publish, or OIDC cloud-credential authority. */
 const RELEASE_WRITE_SCOPES = new Set(['contents', 'packages', 'attestations', 'id-token']);
-/** Untrusted PR head ref or fork repository expressions dangerous under pull_request_target. */
-const UNTRUSTED_PR_REF =
-  /\$\{\{[^}]*\b(?:github\.event\.pull_request\.(?:head\.[a-zA-Z0-9_.-]+|merge_commit_sha)|github\.head_ref)\b[^}]*\}\}|refs\/pull\/\$\{\{[^}]*\bgithub\.event\.(?:pull_request\.)?number\b[^}]*\}\}\/(?:head|merge)/;
+const PR_HEAD =
+  /\b(?:github\.event\.pull_request\.(?:head\.[a-zA-Z0-9_.-]+|merge_commit_sha)|github\.head_ref)\b/;
+const PR_NUMBER = /\bgithub\.event\.(?:pull_request\.)?number\b/;
 
+/**
+ * Untrusted PR head ref or fork repository expressions dangerous under pull_request_target:
+ * `${{ ... }}` around PR_HEAD, or `refs/pull/${{ ... }}/head` (or `/merge`) around PR_NUMBER. Read
+ * one `}` at a time, because one pattern for it all tries every start with every end.
+ */
+function untrustedPrRef(text: string): boolean {
+  const parts = text.split('}');
+  const holds = (part: string, open: string, name: RegExp): boolean => {
+    const at = part.indexOf(open);
+    return at >= 0 && name.test(part.slice(at + open.length));
+  };
+  return parts.some((part, index) => {
+    const after = parts[index + 2];
+    if (parts[index + 1] !== '' || after === undefined) return false;
+    return (
+      holds(part, '${{', PR_HEAD) ||
+      (/^\/(?:head|merge)/.test(after) && holds(part, 'refs/pull/${{', PR_NUMBER))
+    );
+  });
+}
+
+// These three only say whether a line or step matches. So each is written to read a part of the text
+// once: back from the shell to the download, or no further than the next command of the same name.
 /** A download piped straight into a shell. */
-const PIPED_TO_SHELL = /\b(curl|wget)\b[^|\n]*\|\s*(sudo\s+(-\S+\s+)*)?(ba|z|da|k)?sh\b/;
+const PIPED_TO_SHELL =
+  /(?<=\b(?:curl|wget)\b[^|\n]*\|\s*(?:sudo\s+(?:-\S+\s+)*)?(?:ba|z|da|k)?)sh\b/;
 /** A download written to a file. */
 const DOWNLOAD_TO_FILE =
-  /\b(curl\b[^\n]*(\s-[a-zA-Z]*[oO]\b|\s--output\b|\s--remote-name\b)|wget\b(?![^\n]*\s-O\s*-))/;
+  /\b(curl\b(?:(?!\bcurl\b)[^\n])*(\s-[a-zA-Z]*[oO]\b|\s--output\b|\s--remote-name\b)|wget\b(?![^\n]*?(?:\bwget\b|\s-O\s*-)))/;
 /** Running, installing or unpacking what was downloaded. */
 const INSTALL =
-  /(\btar\s+-?[a-zA-Z]*x|\bunzip\b|\bdpkg\s+-i\b|\brpm\s+-[a-zA-Z]*i|\binstall\s+-|\bchmod\s+[^\n]*\+x\b|\bmv\s+\S+\s+\S*\/bin\b|\bapt(-get)?\s+install\s+\.\/|\b(ba)?sh\s+\S+\.sh\b|\bsource\s+\S+)/;
+  /(\btar\s+-?[a-zA-Z]*x|\bunzip\b|\bdpkg\s+-i\b|\brpm\s+-[a-zA-Z]*i|\binstall\s+-|\bchmod\s+(?!\s)(?:(?!\bchmod\s)[^\n])*\+x\b|\bmv\s+\S+\s+\S*\/bin\b|\bapt(-get)?\s+install\s+\.\/|\b(ba)?sh\s+\S+\.sh\b|\bsource\s+\S+)/;
 /** A checksum or signature check. */
 const VERIFY =
   /\b(sha(1|224|256|384|512)sum|shasum|b2sum|md5sum)\b|\bgpg\s+(--verify|-v)\b|\bcosign\s+verify|\bminisign\s+-V|\bopenssl\s+dgst\b|\bslsa-verifier\b|--checksum\b|\bgh\s+attestation\s+verify\b/;
@@ -239,12 +263,12 @@ export function checkWorkflowText(file: string, text: string): CheckFinding[] {
             const refText = scalarText(refEntry?.value);
             const repoEntry = entry(withMap, 'repository');
             const repoText = scalarText(repoEntry?.value);
-            if (refText !== undefined && UNTRUSTED_PR_REF.test(refText)) {
+            if (refText !== undefined && untrustedPrRef(refText)) {
               prtUntrustedCheckout.push({
                 line: lineOf(refEntry?.value ?? uses),
                 detail: refText,
               });
-            } else if (repoText !== undefined && UNTRUSTED_PR_REF.test(repoText)) {
+            } else if (repoText !== undefined && untrustedPrRef(repoText)) {
               prtUntrustedCheckout.push({
                 line: lineOf(repoEntry?.value ?? uses),
                 detail: repoText,

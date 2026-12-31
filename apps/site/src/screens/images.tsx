@@ -22,7 +22,7 @@ import {
   useApp,
 } from '../ui.js';
 import { outside } from './workflow-ui.js';
-import { KpiStrip, StatusPill, type Tone } from './parity-ui.js';
+import { KpiStrip, StatusPill, type Tone, kpi } from './parity-ui.js';
 import './parity.css';
 
 const imageSchema = z.object({
@@ -97,6 +97,7 @@ export function ImagesScreen(): ReactNode {
     JSON.stringify(query)
   );
   const items = state.data?.items ?? [];
+  const readCount = items.filter((i) => imageReadState(i).read).length;
   const next = state.data?.next_cursor ?? null;
 
   return (
@@ -111,20 +112,25 @@ export function ImagesScreen(): ReactNode {
       <KpiStrip
         label="Container images on this page"
         items={[
-          { term: 'Images', value: items.length },
+          { term: 'Images', ...kpi(state.data !== null, items.length) },
           {
             term: 'Read',
-            value: items.filter((i) => imageReadState(i).read).length,
-            tone: 'go',
+            ...kpi(state.data !== null, readCount, readCount > 0 ? 'go' : 'neutral'),
           },
           {
             term: 'Not read',
-            value: items.filter((i) => !imageReadState(i).read).length,
-            tone: items.some((i) => !imageReadState(i).read) ? 'warn' : 'neutral',
+            ...kpi(
+              state.data !== null,
+              items.length - readCount,
+              items.length > readCount ? 'warn' : 'neutral'
+            ),
           },
           {
             term: 'Open findings',
-            value: items.reduce((sum, i) => sum + i.open_findings, 0),
+            ...kpi(
+              state.data !== null,
+              items.reduce((sum, i) => sum + i.open_findings, 0)
+            ),
           },
         ]}
       />

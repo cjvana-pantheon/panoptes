@@ -99,8 +99,10 @@ export const casesPreservationUpsert = defineCapability({
   description:
     'Records an evidence source (CDN logs, IdP logs, cloud audit logs, VM disk snapshots, or ' +
     'database backups) with its retention expiry deadline, archive reference, and SHA-256 digest ' +
-    'for an open incident case. Verifying or un-verifying an item requires a signed-in account; ' +
-    'omitting optional fields on update preserves stored values while passing null clears them.',
+    'for an open incident case. Verifying an item, or changing a verified one, requires a ' +
+    'signed-in account; omitting optional fields on update, status included, preserves stored ' +
+    'values while passing null clears them. Changing the archive, digest or time window of a ' +
+    'verified item also requires a status. A new item starts as requested.',
   scope: 'triage',
   write: true,
   mcp: false,
@@ -111,7 +113,7 @@ export const casesPreservationUpsert = defineCapability({
     window_start: isoTimeSchema.nullable().optional(),
     window_end: isoTimeSchema.nullable().optional(),
     retention_expires_at: isoTimeSchema,
-    status: z.enum(EVIDENCE_PRESERVATION_STATUSES).default('requested'),
+    status: z.enum(EVIDENCE_PRESERVATION_STATUSES).optional(),
     archive_ref: trimmedText(1, 400).nullable().optional(),
     sha256_digest: z
       .string()
@@ -130,7 +132,7 @@ export const casesPreservationUpsert = defineCapability({
     const [existing] = await ctx.db<
       {
         id: string;
-        status: string;
+        status: (typeof EVIDENCE_PRESERVATION_STATUSES)[number];
         window_start: Date | null;
         window_end: Date | null;
         archive_ref: string | null;
@@ -149,17 +151,18 @@ export const casesPreservationUpsert = defineCapability({
         and source_kind = ${input.source_kind}
         and source_ref = ${sourceRef}
       for update`;
+    const status = input.status ?? existing?.status ?? 'requested';
 
     // Enforce a future deadline when requesting a new item; allow updates after expiry so
     // operators can transition past-due items to expired, preserved, verified, or not_needed.
     const retentionExpiresAt = validateBoundedDate(input.retention_expires_at, now, {
-      requireFuture: !existing && input.status === 'requested',
+      requireFuture: !existing && status === 'requested',
       maxFutureDays: MAX_RETENTION_DAYS,
       label: 'retention_expires_at',
     });
     if (
       existing &&
-      input.status === 'requested' &&
+      status === 'requested' &&
       retentionExpiresAt.getTime() <= existing.created_at.getTime()
     ) {
       throw new PanoptesError(
@@ -200,16 +203,17 @@ export const casesPreservationUpsert = defineCapability({
       if (!owner) throw new PanoptesError('not_found', 'owner account not found');
     }
 
-    if (existing?.status === 'verified' && input.status !== 'verified') {
-      await assertActiveAccount(ctx.db, ctx.actor);
-    }
-
     let verifiedBy: string | null = null;
     let verifiedAt: Date | null = null;
-    if (input.status === 'verified') {
-      const verifierId = await assertActiveAccount(ctx.db, ctx.actor);
-      verifiedBy = verifierId;
-      verifiedAt = now;
+    if (existing?.status === 'verified' || status === 'verified') {
+      const actorId = await assertActiveAccount(ctx.db, ctx.actor);
+      if (input.status === 'verified') {
+        verifiedBy = actorId;
+        verifiedAt = now;
+      } else if (existing && status === 'verified') {
+        verifiedBy = existing.verified_by;
+        verifiedAt = existing.verified_at;
+      }
     }
 
     const archiveRef =
@@ -221,13 +225,28 @@ export const casesPreservationUpsert = defineCapability({
     const notes =
       input.notes !== undefined ? (input.notes?.trim() ?? null) : (existing?.notes ?? null);
 
+    // The stored verifier only vouches for the evidence they saw.
+    if (
+      existing?.status === 'verified' &&
+      input.status === undefined &&
+      (archiveRef !== existing.archive_ref ||
+        sha256Digest !== existing.sha256_digest ||
+        windowStart?.getTime() !== existing.window_start?.getTime() ||
+        windowEnd?.getTime() !== existing.window_end?.getTime())
+    ) {
+      throw new PanoptesError(
+        'conflict',
+        'this evidence is verified; send a status to change its archive, digest or time window'
+      );
+    }
+
     if (existing) {
       const [updated] = await ctx.db`
         update case_evidence_preservations
         set window_start = ${windowStart},
             window_end = ${windowEnd},
             retention_expires_at = ${retentionExpiresAt},
-            status = ${input.status},
+            status = ${status},
             archive_ref = ${archiveRef},
             sha256_digest = ${sha256Digest},
             owner_account_id = ${ownerAccountId}::uuid,
@@ -250,7 +269,7 @@ export const casesPreservationUpsert = defineCapability({
       values (
         ${input.case_id}::uuid, ${input.source_kind}, ${sourceRef},
         ${windowStart}, ${windowEnd}, ${retentionExpiresAt},
-        ${input.status}, ${archiveRef}, ${sha256Digest},
+        ${status}, ${archiveRef}, ${sha256Digest},
         ${ownerAccountId}::uuid, ${verifiedBy}::uuid, ${verifiedAt},
         ${notes}, ${actorId}::uuid, ${now}, ${now}
       )
@@ -268,8 +287,10 @@ export const casesPreservationList = defineCapability({
   name: 'cases.preservation_list',
   title: 'List forensic evidence preservation deadlines',
   description:
-    'Lists tracked evidence preservation records sorted by earliest retention expiry, flagging ' +
-    'requested items expiring within 72 hours so logs and backups are exported before loss.',
+    'Lists tracked evidence preservation records, open requested items first and then by earliest ' +
+    'retention expiry, flagging requested items expiring within 72 hours so logs and backups are ' +
+    'exported before loss. expiring_soon_count covers every record the filters match, not only ' +
+    'the returned page.',
   scope: 'read',
   write: false,
   repeatableRead: true,
@@ -294,18 +315,24 @@ export const casesPreservationList = defineCapability({
       input.expiring_within_hours !== undefined
         ? new Date(now.getTime() + input.expiring_within_hours * HOUR_MS)
         : null;
+    const soon = new Date(now.getTime() + EXPIRING_SOON_HOURS * HOUR_MS);
+    const matches = ctx.db`
+      (${input.case_id ?? null}::uuid is null or case_id = ${input.case_id ?? null}::uuid)
+        and (${input.status ?? null}::text is null or status = ${input.status ?? null})
+        and (${cutoff}::timestamptz is null or retention_expires_at <= ${cutoff})`;
     const rows = await ctx.db`
       select * from case_evidence_preservations
-      where (${input.case_id ?? null}::uuid is null or case_id = ${input.case_id ?? null}::uuid)
-        and (${input.status ?? null}::text is null or status = ${input.status ?? null})
-        and (${cutoff}::timestamptz is null or retention_expires_at <= ${cutoff})
-      order by retention_expires_at asc, id asc
+      where ${matches}
+      order by (status = 'requested') desc, retention_expires_at asc, id asc
       limit ${input.limit}`;
+    const [expiring] = await ctx.db<{ count: number }[]>`
+      select count(*)::int as count from case_evidence_preservations
+      where ${matches} and status = 'requested' and retention_expires_at <= ${soon}`;
     const items = rows.map((row) => {
       const parsed = caseEvidencePreservationFromRow(row);
       const hours =
         Math.round(((parsed.retention_expires_at.getTime() - now.getTime()) / HOUR_MS) * 10) / 10;
-      const expiringSoon = parsed.status === 'requested' && hours <= EXPIRING_SOON_HOURS;
+      const expiringSoon = parsed.status === 'requested' && parsed.retention_expires_at <= soon;
       return {
         ...parsed,
         hours_until_expiry: hours,
@@ -314,7 +341,7 @@ export const casesPreservationList = defineCapability({
     });
     return {
       as_of: now,
-      expiring_soon_count: items.filter((i) => i.expiring_soon).length,
+      expiring_soon_count: expiring?.count ?? 0,
       items,
     };
   },
@@ -475,7 +502,8 @@ export const casesAssetHoldsList = defineCapability({
   title: 'List forensic maintenance holds on cloud resources',
   description:
     'Lists forensic asset holds across cases or for a specific resource. Defaults to active ' +
-    'unexpired holds so rollout and maintenance operators can verify hold lists before reboots.',
+    'unexpired holds so rollout and maintenance operators can verify hold lists before reboots. ' +
+    'active_count covers every active hold the filters match, not only the returned page.',
   scope: 'read',
   write: false,
   repeatableRead: true,
@@ -493,26 +521,22 @@ export const casesAssetHoldsList = defineCapability({
   }),
   async handler(ctx, input) {
     const now = ctx.now();
+    const active = ctx.db`released_at is null and (expires_at is null or expires_at > ${now})`;
+    const matches = ctx.db`
+      (${input.case_id ?? null}::uuid is null or case_id = ${input.case_id ?? null}::uuid)
+        and (${input.resource_uid ?? null}::text is null or resource_uid = ${input.resource_uid ?? null})
+        and (${input.hold_kind ?? null}::text is null or hold_kind = ${input.hold_kind ?? null})`;
     const rows = await ctx.db`
       select * from case_asset_holds
-      where (${input.case_id ?? null}::uuid is null or case_id = ${input.case_id ?? null}::uuid)
-        and (${input.resource_uid ?? null}::text is null or resource_uid = ${input.resource_uid ?? null})
-        and (${input.hold_kind ?? null}::text is null or hold_kind = ${input.hold_kind ?? null})
-        and (
-          not ${input.active_only}::boolean
-          or (released_at is null and (expires_at is null or expires_at > ${now}))
-        )
+      where ${matches} and (not ${input.active_only}::boolean or (${active}))
       order by placed_at desc, id asc
       limit ${input.limit}`;
-    const items = rows.map((row) => caseAssetHoldFromRow(row));
-    const activeCount = items.filter(
-      (h) =>
-        h.released_at === null && (h.expires_at === null || h.expires_at.getTime() > now.getTime())
-    ).length;
+    const [held] = await ctx.db<{ count: number }[]>`
+      select count(*)::int as count from case_asset_holds where ${matches} and ${active}`;
     return {
       as_of: now,
-      active_count: activeCount,
-      items,
+      active_count: held?.count ?? 0,
+      items: rows.map((row) => caseAssetHoldFromRow(row)),
     };
   },
 });
@@ -523,8 +547,10 @@ export const casesContainmentStepUpsert = defineCapability({
   description:
     'Adds or updates a pending dependency-ordered containment step on an open incident case ' +
     '(evidence preservation, root identity/certificate revocation, derived token revocation, key ' +
-    'disable, entry-vector closure, secret rotation, verification). Finalized steps cannot be ' +
-    'modified. Signed-in accounts only; never over MCP.',
+    'disable, entry-vector closure, secret rotation, verification). Omitting target_ref, ' +
+    'credential_expires_at, or depends_on_step_id keeps the stored value and null clears it. ' +
+    'Removing or changing a prerequisite that is not completed requires an active administrator. ' +
+    'Finalized steps cannot be modified. Signed-in accounts only; never over MCP.',
   scope: 'triage',
   write: true,
   accountOnly: true,
@@ -553,13 +579,53 @@ export const casesContainmentStepUpsert = defineCapability({
       : null;
 
     const [existingAtOrder] = await ctx.db<
-      { id: string; status: (typeof CONTAINMENT_STEP_STATUSES)[number] }[]
+      {
+        id: string;
+        status: (typeof CONTAINMENT_STEP_STATUSES)[number];
+        target_ref: string | null;
+        credential_expires_at: Date | null;
+        depends_on_step_id: string | null;
+        blocked: boolean;
+      }[]
     >`
-      select id, status from case_containment_steps
+      select id, status, target_ref, credential_expires_at, depends_on_step_id,
+             exists (
+               select 1 from case_containment_steps prerequisite
+               where prerequisite.id = case_containment_steps.depends_on_step_id
+                 and prerequisite.status <> 'completed'
+             ) as blocked
+      from case_containment_steps
       where case_id = ${input.case_id}::uuid and step_order = ${input.step_order}
       for update`;
     if (existingAtOrder && existingAtOrder.status !== 'pending') {
       throw new PanoptesError('conflict', 'cannot modify a finalized containment step');
+    }
+
+    // An omitted field keeps its stored value. Only an explicit null clears it.
+    const targetRef =
+      input.target_ref !== undefined
+        ? (input.target_ref?.trim() ?? null)
+        : (existingAtOrder?.target_ref ?? null);
+    const credentialExpiresAt =
+      input.credential_expires_at !== undefined
+        ? credExpires
+        : (existingAtOrder?.credential_expires_at ?? null);
+    const dependsOnStepId =
+      input.depends_on_step_id !== undefined
+        ? input.depends_on_step_id
+        : (existingAtOrder?.depends_on_step_id ?? null);
+
+    if (existingAtOrder?.blocked && dependsOnStepId !== existingAtOrder.depends_on_step_id) {
+      const [admin] = await ctx.db<{ id: string }[]>`
+        select id from accounts
+        where id = ${actorId}::uuid and role = 'admin' and disabled_at is null
+        for share`;
+      if (!admin) {
+        throw new PanoptesError(
+          'conflict',
+          'prerequisite containment step is not completed; complete it first or have an administrator change it'
+        );
+      }
     }
 
     if (input.depends_on_step_id !== undefined && input.depends_on_step_id !== null) {
@@ -594,8 +660,8 @@ export const casesContainmentStepUpsert = defineCapability({
       )
       values (
         ${input.case_id}::uuid, ${input.step_order}, ${input.phase}, ${input.title.trim()},
-        ${input.target_ref?.trim() ?? null}, ${credExpires},
-        ${input.depends_on_step_id ?? null}::uuid, 'pending', ${actorId}::uuid, ${now}, ${now}
+        ${targetRef}, ${credentialExpiresAt},
+        ${dependsOnStepId}::uuid, 'pending', ${actorId}::uuid, ${now}, ${now}
       )
       on conflict (case_id, step_order) do update set
         phase = excluded.phase,

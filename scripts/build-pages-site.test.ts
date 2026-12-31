@@ -307,7 +307,14 @@ describe('Panoptes GitHub Pages documentation portal builder', () => {
       expect(mcpGuideHtml).toContain('Panoptes MCP server and AI client setup');
       expect(mcpGuideHtml).toContain('PANOPTES_PUBLIC_MCP_ENABLED');
       expect(mcpGuideHtml).toContain('MCP-Protocol-Version: 2025-11-25');
-      expect(mcpGuideHtml).toContain('157 read-only tools');
+      expect(mcpGuideHtml).toContain('175 read-only tools');
+      expect(mcpGuideHtml).toContain('findings_waf_suggest');
+      expect(mcpGuideHtml).toContain('findings_waf_simulate');
+      expect(mcpGuideHtml).toContain('mitigations_consolidate_preview');
+      expect(mcpGuideHtml).toContain('behavior_model_info');
+      expect(mcpGuideHtml).toContain('edr_detections_list');
+      expect(mcpGuideHtml).toContain('siem_attack_stories');
+      expect(mcpGuideHtml).toContain('siem_story_promote');
       expect(mcpGuideHtml).toContain('licenses_evaluate_sbom');
       expect(mcpGuideHtml).toContain('inventory_cve_blast_radius');
       expect(mcpGuideHtml).toContain('exploitability_analyses_list');
@@ -357,6 +364,7 @@ describe('Panoptes GitHub Pages documentation portal builder', () => {
         'docs/auth-parity-scanner.html',
         'docs/attack-path-delta-scanner.html',
         'docs/hndl-pqc-scanner.html',
+        'docs/behavioral-edr-siem.html',
       ];
       for (const guidePath of expectedFlagshipGuides) {
         expect(indexHtml, `index.html links ${guidePath}`).toContain(`href="${guidePath}"`);
@@ -434,6 +442,9 @@ describe('Panoptes GitHub Pages documentation portal builder', () => {
       expect(
         PORTAL_GUIDES.find((guide) => guide.source === 'docs/report-intake.md')?.summary
       ).toContain('OpenVEX v0.2.0');
+      expect(
+        PORTAL_GUIDES.find((guide) => guide.source === 'docs/behavioral-edr-siem.md')?.summary
+      ).toContain('panoptes-behavioral-v2.0.0');
       expect(indexHtml).toContain('OpenVEX + CycloneDX VEX');
       expect(indexHtml).toContain('Static Reachability');
       expect(indexHtml).toContain('Risk Exception Register');

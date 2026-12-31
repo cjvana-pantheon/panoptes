@@ -265,7 +265,7 @@
   display: block;
   color: var(--label);
   font: 400 11px/14px var(--face-data);
-  white-space: nowrap;
+  white-space: normal;
 }
 .rundown-due-warn {
   display: block;
@@ -610,9 +610,6 @@ dialog.desk-sheet .insp-scroll {
   gap: 2px 8px;
   min-width: 0;
   text-align: left;
-  white-space: normal;
-}
-.rundown-table[data-layout='stacked'] .rundown-row > .c-due .rundown-due-sub {
   white-space: normal;
 }
 .rundown-table[data-layout='stacked'] .rundown-row > .c-open {

@@ -23,7 +23,11 @@ export interface SinkMessage {
   readonly severity: Severity;
   readonly title: string;
   readonly summary: string;
+  /** Short name of the record, such as `case 7d020c4e`. Never its title. */
+  readonly reference?: string;
   readonly dedupKey: string;
+  /** Names this event in the delivery ledger when the notice alone doesn't. */
+  readonly ledgerKey?: string;
   readonly deepLink: string | null;
   readonly occurredAt: Date;
   readonly action?: 'trigger' | 'resolve';
@@ -116,4 +120,18 @@ export function sanitizeSafeHttpsLink(raw: string | null | undefined): string | 
 
 export function severityLabel(severity: Severity): string {
   return severity.toUpperCase();
+}
+
+/** The title and the summary on one line. A title that is a sentence keeps its period. */
+export function headline(title: string, summary: string): string {
+  return `${title}${title.endsWith('.') ? '' : ':'} ${summary}`;
+}
+
+/** What tells one ticket from the next in a list. */
+export function ticketTitle(message: SinkMessage, maxLength: number): string {
+  const reference = message.reference ? ` (${message.reference})` : '';
+  return sanitizePlainText(
+    `[${severityLabel(message.severity)}] ${message.title}${reference}`,
+    maxLength
+  );
 }

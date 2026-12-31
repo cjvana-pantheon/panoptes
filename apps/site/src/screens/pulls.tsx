@@ -25,7 +25,7 @@ import {
   useApp,
 } from '../ui.js';
 import { outside } from './workflow-ui.js';
-import { KpiStrip, StatusPill, loadAllRepos, onSelectableRowKeyDown } from './parity-ui.js';
+import { KpiStrip, StatusPill, kpi, loadAllRepos, onSelectableRowKeyDown } from './parity-ui.js';
 import { isRepoName } from './form-validation.js';
 import './parity.css';
 
@@ -131,14 +131,23 @@ export function PullsScreen(): ReactNode {
       <KpiStrip
         label="Pull request scan summary"
         items={[
-          { term: 'Shown', value: items.length },
+          { term: 'Shown', ...kpi(list.data !== null, items.length) },
           {
             term: 'With open findings',
-            value: items.filter((p) => p.findings_open > 0).length,
-            tone: items.some((p) => p.findings_open > 0) ? 'warn' : 'go',
+            ...kpi(
+              list.data !== null,
+              items.filter((p) => p.findings_open > 0).length,
+              items.some((p) => p.findings_open > 0) ? 'warn' : 'go'
+            ),
           },
-          { term: 'From forks', value: items.filter((p) => p.from_fork).length },
-          { term: 'Scanned', value: items.filter((p) => p.scanned_sha !== null).length },
+          {
+            term: 'From forks',
+            ...kpi(list.data !== null, items.filter((p) => p.from_fork).length),
+          },
+          {
+            term: 'Scanned',
+            ...kpi(list.data !== null, items.filter((p) => p.scanned_sha !== null).length),
+          },
         ]}
       />
 

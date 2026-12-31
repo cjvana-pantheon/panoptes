@@ -808,11 +808,14 @@ const FILTER_OPTIONS: readonly { id: AttackGraphFilter; label: string }[] = [
 
 export function AttackPathsVisualGraph({
   graph,
+  loaded = true,
   mode,
   onSelectChain,
   onInspectInGraph,
 }: {
   graph: AttackGraphData;
+  /** False while the read behind the graph is loading or after it failed: no data, not no nodes. */
+  loaded?: boolean;
   mode: 'chains' | 'graph';
   onSelectChain?: (chainId: string) => void;
   onInspectInGraph?: (nodeId: string, nodeLabel: string) => void;
@@ -968,10 +971,16 @@ export function AttackPathsVisualGraph({
             Interactive attack graph
           </h2>
           <p className="apg-meta">
-            {filtered.nodes.length} {filtered.nodes.length === 1 ? 'node' : 'nodes'} &middot;{' '}
-            {filtered.edges.length} {filtered.edges.length === 1 ? 'edge' : 'edges'} &middot;{' '}
-            {chokePointCount} {chokePointCount === 1 ? 'choke point' : 'choke points'} &middot;
-            Click or press Enter on any node to inspect
+            {loaded ? (
+              <>
+                {filtered.nodes.length} {filtered.nodes.length === 1 ? 'node' : 'nodes'} &middot;{' '}
+                {filtered.edges.length} {filtered.edges.length === 1 ? 'edge' : 'edges'} &middot;{' '}
+                {chokePointCount} {chokePointCount === 1 ? 'choke point' : 'choke points'} &middot;
+                Click or press Enter on any node to inspect
+              </>
+            ) : (
+              'Not loaded'
+            )}
           </p>
         </div>
         <div className="apg-export-group">
@@ -1057,9 +1066,11 @@ export function AttackPathsVisualGraph({
         {filtered.nodes.length === 0 ? (
           <div className="apg-empty">
             <p className="text-sm text-muted">
-              {graph.nodes.length === 0
-                ? 'No attack path nodes available yet. Run a code scan on a watched repository to populate the visual graph.'
-                : 'No graph nodes match this filter. Switch back to All to inspect the full attack graph.'}
+              {!loaded
+                ? 'The attack graph has not been loaded.'
+                : graph.nodes.length === 0
+                  ? 'No attack path nodes available yet. Run a code scan on a watched repository to populate the visual graph.'
+                  : 'No graph nodes match this filter. Switch back to All to inspect the full attack graph.'}
             </p>
             {filter !== 'all' ? (
               <Button onClick={() => setFilter('all')}>Show all nodes</Button>

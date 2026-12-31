@@ -3,12 +3,22 @@ import type { Sql, TransactionSql } from '@panoptes/db';
 import {
   type Alerting,
   type DetectionRule,
+  type JudgedEvent,
   eventRow,
   asEvent,
+  identityKeyOf,
   maxSeverity,
   parseIdentityKey,
+  TRIMMED_CHARACTERS,
 } from './engine.js';
 import { listNames, loadLists } from './lists.js';
+import {
+  BASELINE_METRIC,
+  BASELINE_WINDOW,
+  enrichedBaselineSchema,
+  type EnrichedBaseline,
+} from './baselines.js';
+import { networkOf } from './net.js';
 import { allDetections, platformRules } from './registry.js';
 import { evaluateRule } from './language.js';
 import { recomputeRisk } from './risk.js';
@@ -18,6 +28,22 @@ export { refreshBaselines } from './baselines.js';
 export const DETECTION_BATCH = 500;
 export const ALERT_EVENT_IDS_MAX = 1000;
 export const CASE_JOIN_WINDOW_MS = 86_400_000;
+const ANOMALY_BASELINE_HISTORY_MS = 90 * 86_400_000;
+const ANOMALY_BASELINE_HISTORY_LIMIT = 10_000;
+const CONTEXT_LIMIT = 50_000;
+/** How long one job keeps working on a rule in smaller pages. The next job continues from there. */
+const SMALL_PAGES_MS = 30_000;
+
+/** A page needs more context than one query may load. `read` is how many new events it held. */
+class ContextLimitError extends Error {
+  override name = 'ContextLimitError';
+  constructor(
+    message: string,
+    readonly read = 0
+  ) {
+    super(message);
+  }
+}
 
 export interface DetectionRunOptions {
   db: Sql;
@@ -78,6 +104,65 @@ export interface Range {
   since: Date;
   until: Date;
 }
+function buildTargetScope(
+  tx: TransactionSql,
+  rows: readonly { target_kind: string | null; target_id: string | null }[]
+) {
+  const pairSet = new Set<string>();
+  const pairKinds: string[] = [];
+  const pairIds: string[] = [];
+  const kindOnlySet = new Set<string>();
+  const idOnlySet = new Set<string>();
+
+  for (const row of rows) {
+    const rawKind = row.target_kind;
+    const rawId = row.target_id;
+    const hasKind = rawKind !== null && rawKind.trim().length > 0;
+    const hasId = rawId !== null && rawId.trim().length > 0;
+    if (hasKind && hasId) {
+      const pairKey = JSON.stringify([rawKind, rawId]);
+      if (!pairSet.has(pairKey)) {
+        pairSet.add(pairKey);
+        pairKinds.push(rawKind);
+        pairIds.push(rawId);
+      }
+      if (rawKind.trim() === 'target') idOnlySet.add(rawId);
+    } else if (hasKind) {
+      kindOnlySet.add(rawKind);
+    } else if (hasId) {
+      idOnlySet.add(rawId);
+    }
+  }
+
+  const kindOnly = [...kindOnlySet];
+  const idOnly = [...idOnlySet];
+  const clauses = [];
+  if (pairKinds.length > 0) {
+    clauses.push(
+      tx`(e.target_kind, e.target_id) in (select t.kind, t.id from unnest(${pairKinds}::text[], ${pairIds}::text[]) as t(kind, id))`
+    );
+  }
+  if (kindOnly.length > 0) {
+    clauses.push(
+      tx`(e.target_kind = any(${kindOnly}::text[]) and (e.target_id is null or btrim(e.target_id) = ''))`
+    );
+  }
+  if (idOnly.length > 0) {
+    clauses.push(
+      tx`((e.target_kind is null or btrim(e.target_kind) = '' or btrim(e.target_kind) = 'target') and e.target_id = any(${idOnly}::text[]))`
+    );
+  }
+  const hasSubjects = clauses.length > 0;
+  if (!hasSubjects) return { hasSubjects, fragment: tx`and false` };
+  if (clauses.length === 1) return { hasSubjects, fragment: tx`and ${clauses[0]!}` };
+  if (clauses.length === 2)
+    return { hasSubjects, fragment: tx`and (${clauses[0]!} or ${clauses[1]!})` };
+  return {
+    hasSubjects,
+    fragment: tx`and (${clauses[0]!} or ${clauses[1]!} or ${clauses[2]!})`,
+  };
+}
+
 // Only static query fragments reach SQL. A rule selects an enum of action labels.
 // A single source and subject are always required for multi-record matches.
 export async function evaluatePage(
@@ -98,12 +183,15 @@ export async function evaluatePage(
       id: string;
       at: Date;
       source: string;
+      actor_kind: string;
       actor_id: string | null;
       target_kind: string | null;
       target_id: string | null;
+      ip: string | null;
+      user_agent: string | null;
     }[]
   >`
-  select id::text,at,source,actor_id,target_kind,target_id from events e where e.id>${after}::bigint and e.id<=${through}::bigint
+  select id::text,at,source,actor_kind,actor_id,target_kind,target_id,host(ip) as ip,user_agent from events e where e.id>${after}::bigint and e.id<=${through}::bigint
    and action=any(${rule.actions}::text[])
    ${range ? tx`and at>=${range.since} and at<${range.until}` : tx``}
    ${enabledAt ? tx`and at>${enabledAt}` : tx``}
@@ -130,29 +218,34 @@ export async function evaluatePage(
         .filter((id) => id !== null)
     ),
   ];
-  const targetKinds = [
-    ...new Set(fresh.map((row) => row.target_kind).filter((kind): kind is string => kind !== null)),
+  const networks = [
+    ...new Set(fresh.map((row) => networkOf(row.ip)).filter((net): net is string => net !== null)),
   ];
-  const targetIds = [
-    ...new Set(fresh.map((row) => row.target_id).filter((id): id is string => id !== null)),
+  const userAgents = [
+    ...new Set(
+      fresh.map((row) => row.user_agent?.trim() ?? '').filter((ua): ua is string => ua.length > 0)
+    ),
   ];
+  const targetScope = buildTargetScope(tx, fresh);
   const scoped = rule.document.match.single
     ? tx`and e.id=any(${fresh.map((row) => row.id)}::bigint[])`
-    : !rule.document.alert.subject.includes('identity')
-      ? rule.document.alert.subject.includes('target') &&
-        rule.document.match.threshold?.group_by.includes('target_id') &&
-        rule.document.match.threshold?.group_by.includes('target_kind')
-        ? tx`and e.target_kind=any(${targetKinds}::text[]) and e.target_id=any(${targetIds}::text[])`
-        : rule.document.alert.subject.includes('target') &&
-            rule.document.match.threshold?.group_by.includes('target_id')
-          ? tx`and e.target_id=any(${targetIds}::text[])`
-          : rule.document.alert.subject.includes('target') &&
-              rule.document.match.threshold?.group_by.includes('target_kind')
-            ? tx`and e.target_kind=any(${targetKinds}::text[])`
-            : tx``
-      : usesTarget
-        ? tx`and (e.actor_id=any(${identities}::text[]) or e.target_id=any(${identities}::text[]))`
-        : tx`and e.actor_id=any(${identities}::text[])`;
+    : rule.document.alert.subject.includes('identity')
+      ? identities.length === 0
+        ? tx`and false`
+        : usesTarget
+          ? tx`and (e.actor_id=any(${identities}::text[]) or e.target_id=any(${identities}::text[]))`
+          : tx`and e.actor_id=any(${identities}::text[])`
+      : rule.document.alert.subject.includes('target')
+        ? targetScope.fragment
+        : rule.document.alert.subject.includes('network')
+          ? networks.length > 0
+            ? tx`and e.ip is not null and e.ip <<= any(${networks}::cidr[])`
+            : tx`and false`
+          : rule.document.alert.subject.includes('user_agent')
+            ? userAgents.length > 0
+              ? tx`and btrim(e.user_agent,${TRIMMED_CHARACTERS})=any(${userAgents}::text[])`
+              : tx`and false`
+            : tx``;
   const records = await tx`
    select e.id::text,e.at,e.source,e.actor_kind,e.actor_id,e.target_kind,e.target_id,e.action,e.outcome,
      e.asn,e.country,host(e.ip) as ip,e.user_agent,e.address_lists
@@ -161,19 +254,84 @@ export async function evaluatePage(
     and e.at>=${new Date(start)} and e.at<${new Date(endExclusive)}
     ${range ? tx`and e.at>=${range.since} and e.at<${range.until}` : tx``}
     ${enabledAt && !rule.needsBaseline ? tx`and e.at>${enabledAt}` : tx``}
-    order by e.at,e.id limit 50001`;
-  if (records.length > 50000)
-    throw new Error('Too many context records. Select a shorter time range.');
+    order by e.at,e.id limit ${CONTEXT_LIMIT + 1}`;
+  if (records.length > CONTEXT_LIMIT)
+    throw new ContextLimitError(
+      'Too many context records. Select a shorter time range.',
+      fresh.length
+    );
   const input = records.map((row) => asEvent(eventRow.parse(row)));
   const admins = rule.readsContext
     ? await tx<{ key: string }[]>`
    select kind||':'||external_id as key from identities where team_admin and external_id=any(
    ${identities}::text[])`
     : [];
+  const baselines = new Map<string, EnrichedBaseline>();
+  if (
+    rule.document.match.anomaly !== undefined &&
+    rule.needsBaseline &&
+    rule.document.match.anomaly.by === 'identity' &&
+    identities.length > 0
+  ) {
+    const baselineRows = await tx<{ subject_kind: string; subject_id: string; stats: unknown }[]>`
+      select subject_kind, subject_id, stats from baselines
+      where metric = ${BASELINE_METRIC} and window_name = ${BASELINE_WINDOW}
+        and subject_id = any(${identities}::text[])`;
+    for (const row of baselineRows) {
+      const parsed = enrichedBaselineSchema.safeParse(row.stats);
+      if (parsed.success) {
+        baselines.set(`${row.subject_kind}:${row.subject_id}`, parsed.data);
+      }
+    }
+  }
+  let baselineHistory: JudgedEvent[] = [];
+  if (rule.document.match.anomaly !== undefined && rule.needsBaseline) {
+    const by = rule.document.match.anomaly.by;
+    let historyScope: typeof targetScope.fragment | null = null;
+    if (by === 'identity') {
+      const missingIdentityIds = [
+        ...new Set(
+          fresh
+            .filter((row) => {
+              const key = identityKeyOf(row.actor_kind, row.actor_id);
+              return key !== null && !baselines.has(key);
+            })
+            .map((row) => row.actor_id)
+            .filter((id): id is string => id !== null)
+        ),
+      ];
+      if (missingIdentityIds.length > 0) {
+        historyScope = tx`and e.actor_id=any(${missingIdentityIds}::text[])`;
+      }
+    } else if (by === 'network') {
+      if (networks.length > 0) {
+        historyScope = tx`and e.ip is not null and e.ip <<= any(${networks}::cidr[])`;
+      }
+    } else if (by === 'user_agent') {
+      if (userAgents.length > 0) {
+        historyScope = tx`and btrim(e.user_agent,${TRIMMED_CHARACTERS})=any(${userAgents}::text[])`;
+      }
+    } else if (targetScope.hasSubjects) {
+      historyScope = targetScope.fragment;
+    }
+    if (historyScope !== null) {
+      const historyStart = start - ANOMALY_BASELINE_HISTORY_MS;
+      const historyRows = await tx`
+        select e.id::text,e.at,e.source,e.actor_kind,e.actor_id,e.target_kind,e.target_id,e.action,e.outcome,
+          e.asn,e.country,host(e.ip) as ip,e.user_agent,e.address_lists
+        from events e where e.action=any(${rule.actions}::text[]) and e.id<=${through}::bigint
+          and e.source=any(${sources}::text[]) ${historyScope}
+          and e.at>=${new Date(historyStart)} and e.at<${new Date(start)}
+        order by e.at desc,e.id desc limit ${ANOMALY_BASELINE_HISTORY_LIMIT}`;
+      baselineHistory = historyRows.map((row) => asEvent(eventRow.parse(row)));
+    }
+  }
   const judged = evaluateRule(rule, input, {
     accepted: new Set(fresh.map((r) => r.id)),
     lists: await loadLists(tx, ruleListNames(rule.document), now),
     admins: new Set(admins.map((a) => a.key)),
+    ...(baselines.size > 0 ? { baselines } : {}),
+    ...(baselineHistory.length > 0 ? { baselineHistory } : {}),
   });
   return { cursor, done, read: fresh.length, ...judged };
 }
@@ -319,8 +477,8 @@ async function run(options: DetectionRunOptions, key?: string, range?: Range) {
     cases_opened: 0,
     skipped_no_history: 0,
   };
-  for (const rule of rules) {
-    if (key !== undefined && rule.key !== key) continue;
+  const evaluated = new Set<string>();
+  async function evaluate(rule: DetectionRule, size: number, stopAt = Infinity) {
     let after = '0';
     for (;;) {
       options.signal?.throwIfAborted();
@@ -346,7 +504,7 @@ async function run(options: DetectionRunOptions, key?: string, range?: Range) {
         const page = await evaluatePage(tx, rule, {
           after: range ? after : row.cursor,
           through: upTo,
-          limit,
+          limit: size,
           now,
           ...(range ? { range } : { enabledAt: row.enabled_at }),
         });
@@ -361,7 +519,7 @@ async function run(options: DetectionRunOptions, key?: string, range?: Range) {
         return { page, updates };
       });
       if (!batch) break;
-      if (after === '0') result.detections++;
+      evaluated.add(rule.key);
       after = batch.page.cursor;
       result.events_judged += batch.page.read;
       result.skipped_no_history += batch.page.skippedNoHistory;
@@ -381,12 +539,48 @@ async function run(options: DetectionRunOptions, key?: string, range?: Range) {
           options.caseOpened?.({ case_id: update.caseId, severity: update.severity });
         } else result.cases_joined++;
       }
-      if (batch.page.done) break;
+      if (batch.page.done || options.now().getTime() >= stopAt) break;
       await options.heartbeat?.();
     }
   }
+  // Returns the number of new events in a page that needs too much context, or 0 if no page did.
+  // The rule's cursor stays before that page. Any other error stops the run, and so does a check
+  // of stored activity, because its range can be shortened.
+  async function eventsInOversizedPage(rule: DetectionRule, size: number, stopAt?: number) {
+    try {
+      await evaluate(rule, size, stopAt);
+      return 0;
+    } catch (error) {
+      if (range || !(error instanceof ContextLimitError)) throw error;
+      return error.read;
+    }
+  }
+  const oversized: { rule: DetectionRule; read: number }[] = [];
+  for (const rule of rules) {
+    if (key !== undefined && rule.key !== key) continue;
+    const read = await eventsInOversizedPage(rule, limit);
+    if (read > 0) oversized.push({ rule, read });
+  }
   await db.begin((tx) => recomputeRisk(tx, options.now()));
-  return result;
+  // Fewer new events need less context but take more pages, so this waits for the other rules and
+  // the risk scores. Pages do not grow again in the same job, because each page that is too large
+  // costs a full query. Time runs out only after a page that fits, so every job makes progress.
+  const alerts = () => result.alerts_opened + result.alerts_updated;
+  const scored = alerts();
+  const unfinished: string[] = [];
+  for (const { rule, read } of oversized) {
+    const stopAt = options.now().getTime() + SMALL_PAGES_MS;
+    let left = read;
+    while (left > 1) left = await eventsInOversizedPage(rule, Math.floor(left / 2), stopAt);
+    if (left === 1) unfinished.push(rule.key);
+  }
+  if (alerts() > scored) await db.begin((tx) => recomputeRisk(tx, options.now()));
+  // The other rules are done. Fail the job so that it does not look as if every rule finished.
+  if (unfinished.length > 0)
+    throw new ContextLimitError(
+      `Too many context records for these rules: ${unfinished.join(', ')}.`
+    );
+  return { ...result, detections: evaluated.size };
 }
 export function evaluateNewEvents(options: DetectionRunOptions) {
   return run(options);

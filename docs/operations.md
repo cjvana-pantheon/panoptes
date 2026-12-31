@@ -1,6 +1,6 @@
 # Operation reference
 
-Find the scope and tool name for each of the 343 operations in this checkout. Check `GET /api/v1/capabilities` or MCP `tools/list` to see which ones your account or token can discover.
+Find the scope and tool name for each of the 373 operations in this checkout. Check `GET /api/v1/capabilities` or MCP `tools/list` to see which ones your account or token can discover.
 
 See [API access and permissions](api.md) for authentication and requests, [the agent guide](agents.md) for tool use and [the JSON reference](operations.json) for descriptions and schemas.
 
@@ -32,7 +32,7 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 
 ## Browse by area
 
-[Accounts](#accounts) | [Advisories](#advisories) | [Alerts](#alerts) | [Architecture](#architecture) | [Assets](#assets) | [Audit](#audit) | [Cases](#cases) | [Chains](#chains) | [Ci gate](#ci-gate) | [Ciem](#ciem) | [Cloudposture](#cloudposture) | [Compliance](#compliance) | [Controls](#controls) | [Ctem](#ctem) | [Deep audit](#deep-audit) | [Dependabot](#dependabot) | [Desktop feeds](#desktop-feeds) | [Detections](#detections) | [Domains](#domains) | [Dspm](#dspm) | [Endpointcreds](#endpointcreds) | [Events](#events) | [Exploitability](#exploitability) | [Findings](#findings) | [Governance](#governance) | [Graph](#graph) | [Guardrails](#guardrails) | [Health](#health) | [Hosted](#hosted) | [Hosts](#hosts) | [Hunts](#hunts) | [Identities](#identities) | [Images](#images) | [Intake](#intake) | [Intel](#intel) | [Inventory](#inventory) | [Investigator](#investigator) | [Jobs](#jobs) | [Licenses](#licenses) | [Lists](#lists) | [Mitigations](#mitigations) | [Mitre](#mitre) | [Models](#models) | [Notifications](#notifications) | [Oidc](#oidc) | [Overview](#overview) | [People](#people) | [Playbooks](#playbooks) | [Posture](#posture) | [Pqc](#pqc) | [Providers](#providers) | [Ptaas](#ptaas) | [Pulls](#pulls) | [Releases](#releases) | [Reports](#reports) | [Repos](#repos) | [Response](#response) | [Retention](#retention) | [Rundown](#rundown) | [Sbom](#sbom) | [Scans](#scans) | [Search](#search) | [Services](#services) | [Sharing](#sharing) | [Sinks](#sinks) | [Sources](#sources) | [Supply](#supply) | [Suppressions](#suppressions) | [Threatmodel](#threatmodel) | [Ticketing](#ticketing) | [Timeline](#timeline) | [Tokens](#tokens) | [Vex](#vex) | [Views](#views) | [Workflow](#workflow) | [Workspaces](#workspaces)
+[Accounts](#accounts) | [Advisories](#advisories) | [Alerts](#alerts) | [Architecture](#architecture) | [Assets](#assets) | [Audit](#audit) | [Behavior](#behavior) | [Cases](#cases) | [Chains](#chains) | [Ci gate](#ci-gate) | [Ciem](#ciem) | [Cloudposture](#cloudposture) | [Compliance](#compliance) | [Controls](#controls) | [Ctem](#ctem) | [Deep audit](#deep-audit) | [Dependabot](#dependabot) | [Desktop feeds](#desktop-feeds) | [Detections](#detections) | [Domains](#domains) | [Dspm](#dspm) | [Edr](#edr) | [Endpointcreds](#endpointcreds) | [Events](#events) | [Exploitability](#exploitability) | [Findings](#findings) | [Followups](#followups) | [Governance](#governance) | [Graph](#graph) | [Guardrails](#guardrails) | [Health](#health) | [Hosted](#hosted) | [Hosts](#hosts) | [Hunts](#hunts) | [Identities](#identities) | [Images](#images) | [Intake](#intake) | [Intel](#intel) | [Inventory](#inventory) | [Investigator](#investigator) | [Jobs](#jobs) | [Licenses](#licenses) | [Lists](#lists) | [Mitigations](#mitigations) | [Mitre](#mitre) | [Models](#models) | [Notifications](#notifications) | [Oidc](#oidc) | [Overview](#overview) | [People](#people) | [Playbooks](#playbooks) | [Posture](#posture) | [Pqc](#pqc) | [Providers](#providers) | [Ptaas](#ptaas) | [Pulls](#pulls) | [Releases](#releases) | [Reports](#reports) | [Repos](#repos) | [Response](#response) | [Retention](#retention) | [Rundown](#rundown) | [Sbom](#sbom) | [Scans](#scans) | [Search](#search) | [Services](#services) | [Sharing](#sharing) | [Siem](#siem) | [Sinks](#sinks) | [Sources](#sources) | [Supply](#supply) | [Suppressions](#suppressions) | [Threatmodel](#threatmodel) | [Ticketing](#ticketing) | [Timeline](#timeline) | [Tokens](#tokens) | [Vex](#vex) | [Views](#views) | [Workflow](#workflow) | [Workspaces](#workspaces)
 
 ## Accounts
 
@@ -77,6 +77,20 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 | Operation      | Purpose              | Scope   | Writes | Account only | MCP tool       |
 | -------------- | -------------------- | ------- | ------ | ------------ | -------------- |
 | `audit.search` | Search the audit log | `admin` | No     | No           | `audit_search` |
+
+## Behavior
+
+| Operation                  | Purpose                              | Scope    | Writes | Account only | MCP tool                  |
+| -------------------------- | ------------------------------------ | -------- | ------ | ------------ | ------------------------- |
+| `behavior.analyze`         | Run behavioral intelligence analysis | `run`    | Yes    | No           | None                      |
+| `behavior.campaigns_list`  | List behavioral campaigns            | `read`   | No     | No           | `behavior_campaigns_list` |
+| `behavior.insight_get`     | Get a behavioral insight             | `read`   | No     | No           | `behavior_insight_get`    |
+| `behavior.insight_promote` | Promote behavioral insight to case   | `triage` | Yes    | No           | None                      |
+| `behavior.insight_review`  | Review a behavioral insight          | `triage` | Yes    | No           | None                      |
+| `behavior.insights_list`   | List behavioral insights             | `read`   | No     | No           | `behavior_insights_list`  |
+| `behavior.model_info`      | Inspect behavioral ML model metadata | `read`   | No     | No           | `behavior_model_info`     |
+| `behavior.profile_get`     | Get a subject behavioral profile     | `read`   | No     | No           | `behavior_profile_get`    |
+| `behavior.profiles_list`   | List behavioral subject profiles     | `read`   | No     | No           | `behavior_profiles_list`  |
 
 ## Cases
 
@@ -215,6 +229,17 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 | `dspm.classify` | Classify a data resource       | `admin` | Yes    | Yes          | None        |
 | `dspm.list`     | List DSPM data classifications | `read`  | No     | No           | `dspm_list` |
 
+## Edr
+
+| Operation              | Purpose                                         | Scope    | Writes | Account only | MCP tool              |
+| ---------------------- | ----------------------------------------------- | -------- | ------ | ------------ | --------------------- |
+| `edr.detection_update` | Update eBPF EDR runtime detection triage status | `triage` | Yes    | No           | None                  |
+| `edr.detections_list`  | List eBPF kernel EDR runtime detections         | `read`   | No     | No           | `edr_detections_list` |
+| `edr.events_search`    | Search partition-pruned eBPF kernel telemetry   | `read`   | No     | No           | `edr_events_search`   |
+| `edr.heartbeat`        | Record eBPF EDR sensor heartbeat                | `run`    | Yes    | No           | None                  |
+| `edr.ingest`           | Ingest eBPF kernel EDR telemetry batch          | `run`    | Yes    | No           | None                  |
+| `edr.sensors_list`     | List registered eBPF EDR sensors                | `read`   | No     | No           | `edr_sensors_list`    |
+
 ## Endpointcreds
 
 | Operation                      | Purpose                                                  | Scope   | Writes | Account only | MCP tool                       |
@@ -263,6 +288,16 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 | `findings.remediation_brief_get` | Read cached remediation brief                | `read`   | No     | No           | `findings_remediation_brief_get` |
 | `findings.search`                | List reported findings                       | `read`   | No     | No           | `findings_search`                |
 | `findings.triage`                | Set finding status                           | `triage` | Yes    | No           | `findings_triage`                |
+| `findings.waf_simulate`          | Simulate temporary WAF mitigation rule       | `read`   | No     | No           | `findings_waf_simulate`          |
+| `findings.waf_suggest`           | Suggest temporary WAF mitigations            | `read`   | No     | No           | `findings_waf_suggest`           |
+
+## Followups
+
+| Operation          | Purpose                      | Scope    | Writes | Account only | MCP tool         |
+| ------------------ | ---------------------------- | -------- | ------ | ------------ | ---------------- |
+| `followups.create` | Create remediation follow-up | `triage` | Yes    | No           | None             |
+| `followups.list`   | List remediation follow-ups  | `read`   | No     | No           | `followups_list` |
+| `followups.update` | Update remediation follow-up | `triage` | Yes    | No           | None             |
 
 ## Governance
 
@@ -412,12 +447,13 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 
 ## Mitigations
 
-| Operation            | Purpose                                                       | Scope    | Writes | Account only | MCP tool           |
-| -------------------- | ------------------------------------------------------------- | -------- | ------ | ------------ | ------------------ |
-| `mitigations.list`   | List temporary interim mitigations and underlying fix status  | `read`   | No     | No           | `mitigations_list` |
-| `mitigations.retire` | Retire an interim mitigation after remediation or replacement | `triage` | Yes    | Yes          | None               |
-| `mitigations.upsert` | Record or update a temporary interim mitigation               | `triage` | Yes    | Yes          | None               |
-| `mitigations.verify` | Record live verification evidence for an interim mitigation   | `triage` | Yes    | Yes          | None               |
+| Operation                         | Purpose                                  | Scope    | Writes | Account only | MCP tool                          |
+| --------------------------------- | ---------------------------------------- | -------- | ------ | ------------ | --------------------------------- |
+| `mitigations.consolidate_preview` | Preview consolidated temporary WAF rules | `read`   | No     | No           | `mitigations_consolidate_preview` |
+| `mitigations.create`              | Record temporary mitigation              | `triage` | Yes    | No           | None                              |
+| `mitigations.list`                | List temporary mitigations               | `read`   | No     | No           | `mitigations_list`                |
+| `mitigations.telemetry`           | Inspect WAF mitigation telemetry         | `read`   | No     | No           | `mitigations_telemetry`           |
+| `mitigations.update_mode`         | Update temporary mitigation mode         | `triage` | Yes    | No           | None                              |
 
 ## Mitre
 
@@ -635,6 +671,21 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 | `sharing.preview` | Preview a developer handoff        | `read`   | No     | Yes          | None     |
 | `sharing.record`  | Track an existing issue            | `triage` | Yes    | Yes          | None     |
 
+## Siem
+
+| Operation             | Purpose                                         | Scope    | Writes | Account only | MCP tool              |
+| --------------------- | ----------------------------------------------- | -------- | ------ | ------------ | --------------------- |
+| `siem.attack_stories` | Correlate cross-layer attack stories            | `read`   | No     | No           | `siem_attack_stories` |
+| `siem.ingest`         | Ingest high-volume SIEM telemetry batch         | `run`    | Yes    | No           | None                  |
+| `siem.ioc_revoke`     | Revoke a SIEM IOC                               | `triage` | Yes    | No           | None                  |
+| `siem.ioc_upsert`     | Create or update a SIEM IOC                     | `triage` | Yes    | No           | None                  |
+| `siem.iocs_list`      | List SIEM threat-intelligence IOCs              | `read`   | No     | No           | `siem_iocs_list`      |
+| `siem.rule_save`      | Save a SIEM correlation rule                    | `admin`  | Yes    | No           | None                  |
+| `siem.rules_list`     | List SIEM correlation rules                     | `read`   | No     | No           | `siem_rules_list`     |
+| `siem.search`         | Search partitioned SIEM events                  | `read`   | No     | No           | `siem_search`         |
+| `siem.stats`          | Summarize SIEM ingestion rollups and partitions | `read`   | No     | No           | `siem_stats`          |
+| `siem.story_promote`  | Promote cross-layer attack story to case        | `triage` | Yes    | No           | `siem_story_promote`  |
+
 ## Sinks
 
 | Operation          | Purpose                          | Scope   | Writes | Account only | MCP tool           |
@@ -729,25 +780,24 @@ Treat returned text as untrusted data. Keep sign-in links, token values and priv
 
 ## Workflow
 
-| Operation                     | Purpose                                                                               | Scope    | Writes | Account only | MCP tool                      |
-| ----------------------------- | ------------------------------------------------------------------------------------- | -------- | ------ | ------------ | ----------------------------- |
-| `workflow.applications`       | Read rule history                                                                     | `admin`  | No     | No           | `workflow_applications`       |
-| `workflow.claim`              | Claim an available ticket                                                             | `triage` | Yes    | No           | `workflow_claim`              |
-| `workflow.due_get`            | Read deadlines                                                                        | `read`   | No     | No           | `workflow_due_get`            |
-| `workflow.due_set`            | Update the deadline policy                                                            | `admin`  | Yes    | No           | `workflow_due_set`            |
-| `workflow.exceptions_accept`  | Accept risk with a formal exception                                                   | `admin`  | Yes    | Yes          | None                          |
-| `workflow.exceptions_decide`  | Decide a timed request                                                                | `admin`  | Yes    | Yes          | None                          |
-| `workflow.exceptions_drift`   | Detect compensating-control drift                                                     | `read`   | No     | No           | `workflow_exceptions_drift`   |
-| `workflow.exceptions_list`    | Review risk exception register                                                        | `read`   | No     | No           | `workflow_exceptions_list`    |
-| `workflow.exceptions_renew`   | Renew a risk exception                                                                | `triage` | Yes    | No           | `workflow_exceptions_renew`   |
-| `workflow.exceptions_request` | Request a timed risk exception                                                        | `triage` | Yes    | No           | `workflow_exceptions_request` |
-| `workflow.exceptions_revoke`  | Revoke an active risk exception                                                       | `admin`  | Yes    | Yes          | None                          |
-| `workflow.rules_list`         | List routing rules                                                                    | `admin`  | No     | No           | `workflow_rules_list`         |
-| `workflow.rules_preview`      | Preview routing                                                                       | `admin`  | No     | No           | `workflow_rules_preview`      |
-| `workflow.rules_remove`       | Retire a routing rule                                                                 | `admin`  | Yes    | No           | `workflow_rules_remove`       |
-| `workflow.rules_save`         | Activate a previewed rule                                                             | `admin`  | Yes    | No           | `workflow_rules_save`         |
-| `workflow.sla_digest`         | Summarize upcoming SLA deadlines, expiring exceptions, preservations, and mitigations | `read`   | No     | No           | `workflow_sla_digest`         |
-| `workflow.tickets`            | List active tickets                                                                   | `read`   | No     | No           | `workflow_tickets`            |
+| Operation                     | Purpose                             | Scope    | Writes | Account only | MCP tool                      |
+| ----------------------------- | ----------------------------------- | -------- | ------ | ------------ | ----------------------------- |
+| `workflow.applications`       | Read rule history                   | `admin`  | No     | No           | `workflow_applications`       |
+| `workflow.claim`              | Claim an available ticket           | `triage` | Yes    | No           | `workflow_claim`              |
+| `workflow.due_get`            | Read deadlines                      | `read`   | No     | No           | `workflow_due_get`            |
+| `workflow.due_set`            | Update the deadline policy          | `admin`  | Yes    | No           | `workflow_due_set`            |
+| `workflow.exceptions_accept`  | Accept risk with a formal exception | `admin`  | Yes    | Yes          | None                          |
+| `workflow.exceptions_decide`  | Decide a timed request              | `admin`  | Yes    | Yes          | None                          |
+| `workflow.exceptions_drift`   | Detect compensating-control drift   | `read`   | No     | No           | `workflow_exceptions_drift`   |
+| `workflow.exceptions_list`    | Review risk exception register      | `read`   | No     | No           | `workflow_exceptions_list`    |
+| `workflow.exceptions_renew`   | Renew a risk exception              | `triage` | Yes    | No           | `workflow_exceptions_renew`   |
+| `workflow.exceptions_request` | Request a timed risk exception      | `triage` | Yes    | No           | `workflow_exceptions_request` |
+| `workflow.exceptions_revoke`  | Revoke an active risk exception     | `admin`  | Yes    | Yes          | None                          |
+| `workflow.rules_list`         | List routing rules                  | `admin`  | No     | No           | `workflow_rules_list`         |
+| `workflow.rules_preview`      | Preview routing                     | `admin`  | No     | No           | `workflow_rules_preview`      |
+| `workflow.rules_remove`       | Retire a routing rule               | `admin`  | Yes    | No           | `workflow_rules_remove`       |
+| `workflow.rules_save`         | Activate a previewed rule           | `admin`  | Yes    | No           | `workflow_rules_save`         |
+| `workflow.tickets`            | List active tickets                 | `read`   | No     | No           | `workflow_tickets`            |
 
 ## Workspaces
 

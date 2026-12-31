@@ -56,10 +56,10 @@ jobs:
       - name: Set up pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - name: Set up Node.js 24
+      - name: Set up Node.js 26
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24'
+          node-version: '26'
           cache: pnpm
 
       - name: Install dependencies
@@ -96,7 +96,7 @@ jobs:
       contents: read
     services:
       postgres:
-        image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+        image: postgres:19@sha256:a3b48114862b375a73475637947e96ac529f8833eb805f85e9b3c7257e5f03e8
         env:
           POSTGRES_USER: postgres
           POSTGRES_DB: panoptes
@@ -117,10 +117,10 @@ jobs:
       - name: Set up pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - name: Set up Node.js 24
+      - name: Set up Node.js 26
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24'
+          node-version: '26'
           cache: pnpm
 
       - name: Install dependencies
@@ -137,14 +137,19 @@ jobs:
         run: pnpm test
 
   browser-e2e:
-    name: Playwright E2E and WCAG 2.2 AA accessibility
+    name: Playwright E2E and WCAG 2.2 AA accessibility (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
+    # Every spec file runs. The four jobs only divide them.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     timeout-minutes: 30
     permissions:
       contents: read
     services:
       postgres:
-        image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+        image: postgres:19@sha256:a3b48114862b375a73475637947e96ac529f8833eb805f85e9b3c7257e5f03e8
         env:
           POSTGRES_USER: postgres
           POSTGRES_DB: panoptes
@@ -165,10 +170,10 @@ jobs:
       - name: Set up pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - name: Set up Node.js 24
+      - name: Set up Node.js 26
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24'
+          node-version: '26'
           cache: pnpm
 
       - name: Install dependencies
@@ -198,20 +203,13 @@ jobs:
           PANOPTES_SCANNER_DB_PASSWORD: panoptes_e2e_scanner_password
           PANOPTES_DB_PORT: '55432'
           PANOPTES_DB_NAME: panoptes
-        run: >-
-          pnpm e2e
-          e2e/parity-v2.operations.spec.ts
-          e2e/accessibility.operations.spec.ts
-          e2e/shell.operations.spec.ts
-          e2e/controls.operations.spec.ts
-          e2e/welcome.operations.spec.ts
-          e2e/parity-screens.operations.spec.ts
+        run: pnpm e2e --shard=${{ matrix.shard }}/4
 
       - name: Upload Playwright failure traces and reports
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: playwright-e2e-failures
+          name: playwright-e2e-failures-${{ matrix.shard }}
           path: |
             test-results/
             playwright-report/
@@ -233,6 +231,7 @@ jobs:
       - name: Set up pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
+      # Host scripts support Node.js 24, so this lane runs them on the minimum version.
       - name: Set up Node.js 24
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -242,16 +241,18 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Pull pinned PostgreSQL 17 image for recovery drill
+      - name: Pull pinned PostgreSQL 17 and 19 images for recovery drills
         env:
           POSTGRES_PASSWORD: ci-recovery-owner-password
           PANOPTES_APP_DB_PASSWORD: ci-recovery-app-password
-        run: docker compose -f compose.yaml pull db
+        run: |
+          docker compose -f compose.yaml pull db
+          docker pull "$(node --input-type=module -e 'import { SOURCE_IMAGE } from "./scripts/db-upgrade.mjs"; console.log(SOURCE_IMAGE)')"
 
-      - name: Run full Docker Compose backup and restore proof
+      - name: Run full Docker Compose backup, restore and database upgrade proof
         env:
           PANOPTES_TEST_RECOVERY: '1'
-        run: pnpm exec vitest run scripts/recovery.test.ts
+        run: pnpm exec vitest run scripts/recovery.test.ts scripts/db-upgrade.test.ts
 
   docker-smoke:
     name: Docker hardening and 9-binary scanner smoke
@@ -332,6 +333,30 @@ jobs:
             --entrypoint node \
             panoptes-scanner:ci-smoke \
             /tmp/scanner-live-compat.mjs
+
+      - name: Build EDR sensor image smoke
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: sensor/ebpf
+          target: runtime
+          load: true
+          push: false
+          tags: panoptes-edr-sensor:ci-smoke
+          cache-from: type=gha,scope=edr-sensor-smoke
+          cache-to: ${{ github.event_name == 'push' && 'type=gha,mode=max,scope=edr-sensor-smoke' || '' }}
+
+      - name: Verify EDR sensor image hardening and loader
+        run: |
+          set -euo pipefail
+          docker run --rm --read-only --cap-drop ALL --entrypoint sh panoptes-edr-sensor:ci-smoke -c '
+            set -eu
+            test "$(id -u)" != "0"
+            test -s /opt/panoptes-edr/bpf/panoptes_edr.bpf.o
+            test -x /usr/local/bin/panoptes-ebpf-loader
+            libs="$(ldd /usr/local/bin/panoptes-ebpf-loader)"
+            case "$libs" in *"not found"*) echo "$libs" >&2; exit 1 ;; esac
+            node /opt/panoptes-edr/agent.ts --help >/dev/null
+          '
 
   verify-gate:
     name: Verify Panoptes

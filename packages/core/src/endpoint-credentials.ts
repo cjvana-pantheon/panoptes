@@ -172,13 +172,9 @@ function stripControlChars(raw: string): string {
   return out;
 }
 
-/** Normalizes an endpoint filesystem path for deterministic deduplication and hashing. */
-export function normalizeEndpointPath(raw: string): string {
-  const clean = stripControlChars(raw)
-    .toWellFormed()
-    .trim()
-    .replaceAll('\\', '/')
-    .replace(/\/{2,}/g, '/');
+/** Resolves dot segments, repeated slashes and a drive prefix in a path that uses forward slashes. */
+function resolveSegments(path: string): string {
+  const clean = path.trim().replace(/\/{2,}/g, '/');
   if (clean === '') return '';
 
   const driveMatch = /^([a-zA-Z]:)(\/.*)?$/.exec(clean);
@@ -200,8 +196,38 @@ export function normalizeEndpointPath(raw: string): string {
     }
   }
 
-  let normalized = `${drivePrefix}${isAbsolute ? '/' : ''}${stack.join('/')}`;
-  if (normalized === '' && isAbsolute) normalized = `${drivePrefix}/`;
+  const resolved = `${drivePrefix}${isAbsolute ? '/' : ''}${stack.join('/')}`;
+  return resolved === '' && isAbsolute ? `${drivePrefix}/` : resolved;
+}
+
+/** Resolves an endpoint filesystem path in full, for classification and display. */
+export function resolveEndpointPath(raw: string): string {
+  return resolveSegments(stripControlChars(raw).toWellFormed().replaceAll('\\', '/'));
+}
+
+function escapeChars(text: string): string {
+  return text.replace(/./gsu, (char) => `\\${char.charCodeAt(0).toString(16).padStart(4, '0')}`);
+}
+
+/**
+ * The text that tells one file from another, for hashing. It is the resolved path, but a control
+ * character, an unpaired surrogate, or a space at either end becomes an escape where
+ * `resolveEndpointPath` drops or replaces it. A backslash is always a separator, also on linux, so
+ * a resolved path holds none and cannot spell an escape.
+ */
+export function endpointPathKey(raw: string): string {
+  const path = raw.trim();
+  const start = raw.length - raw.trimStart().length;
+  return resolveSegments(
+    escapeChars(raw.slice(0, start)) +
+      path.replaceAll('\\', '/').replace(/[\p{Cc}\p{Cs}]/gu, escapeChars) +
+      escapeChars(raw.slice(start + path.length))
+  );
+}
+
+/** The path as stored and shown: resolved, then cut to 500. Different long paths can share it. */
+export function normalizeEndpointPath(raw: string): string {
+  let normalized = resolveEndpointPath(raw);
   if (normalized.length > 500) {
     normalized = normalized.slice(0, 500);
     const last = normalized.charCodeAt(normalized.length - 1);
@@ -210,18 +236,19 @@ export function normalizeEndpointPath(raw: string): string {
   return normalized;
 }
 
+/** Hashes a key from `endpointPathKey`, never the stored path, which different files can share. */
 export function hashNormalizedEndpointPath(
-  normalizedPath: string,
+  pathKey: string,
   osFamily: EndpointOsFamily = 'unknown'
 ): string {
   // Linux filesystems are case-sensitive; macOS/Windows default to case-insensitive matching.
-  const key = osFamily === 'linux' ? normalizedPath : normalizedPath.toLowerCase();
+  const key = osFamily === 'linux' ? pathKey : pathKey.toLowerCase();
   return createHash('sha256').update(key, 'utf8').digest('hex');
 }
 
 /** Deterministic path-based classifier when an endpoint collector omits an explicit class. */
 export function classifyEndpointCredentialPath(rawPath: string): EndpointCredentialClass | null {
-  const p = normalizeEndpointPath(rawPath).toLowerCase();
+  const p = resolveEndpointPath(rawPath).toLowerCase();
   if (p === '') return null;
   if (
     /(?:^|\/)\.ssh\/(?:id_(?:rsa|dsa|ecdsa|ed25519)|[^/]+\.(?:pem|key))$/.test(p) &&
@@ -292,6 +319,7 @@ const endpointCredentialCaseRow = z.object({
   credential_class: z.enum(ENDPOINT_CREDENTIAL_CLASSES),
   normalized_path: text,
   path_hash: text,
+  exact_path_hash: text,
   process_name: text.nullable(),
   status: z.enum(ENDPOINT_CREDENTIAL_CASE_STATUSES),
   policy_mode: z.enum(ENDPOINT_CREDENTIAL_POLICY_MODES),
@@ -336,6 +364,7 @@ const endpointCredentialEventRow = z.object({
   credential_class: z.enum(ENDPOINT_CREDENTIAL_CLASSES),
   normalized_path: text,
   path_hash: text,
+  exact_path_hash: text,
   process_name: text.nullable(),
   case_id: uuid.nullable(),
   observed_at: time,

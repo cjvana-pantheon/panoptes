@@ -20,10 +20,10 @@ import {
   untrustedTextSchema,
 } from '@panoptes/core';
 import { z } from 'zod';
+import { complianceScorecardGet } from './compliance-v2.js';
 import type { HandlerCtx } from './define.js';
 import { allDetections, ruleDirectory } from './detect/registry.js';
 import { knownListNames } from './detect/store.js';
-import { controlsFrameworkCoverage } from './framework-coverage.js';
 import { providerSignals, providerStateOf } from './providers.js';
 import { detectionSource, recordedSignals, sourcesList } from './sources.js';
 
@@ -723,25 +723,35 @@ export async function hostedAndDesktopDriftSummary(
   };
 }
 
+/** Reads the same scorecard as the Control evidence page and the evidence exports. */
 export async function frameworkReadinessSummary(
   ctx: HandlerCtx
 ): Promise<ExecutiveDigestSections['framework_readiness']> {
-  const coverage = await controlsFrameworkCoverage.handler(ctx, {});
+  const scorecard = await complianceScorecardGet.handler(ctx, {});
+  const warned = scorecard.frameworks.filter((fw) => fw.warn_controls > 0);
   return {
-    note: coverage.note,
-    frameworks: coverage.frameworks.map((fw) => {
-      const verified = fw.passing_controls + fw.failing_controls;
+    note: [
+      scorecard.note,
+      'Unverified includes controls with a warning and controls that have not run. Verified % leaves out both.',
+      ...(warned.length === 0
+        ? []
+        : [
+            `Controls with a warning: ${warned.map((fw) => `${fw.name} (${fw.warn_controls})`).join(', ')}.`,
+          ]),
+      ...scorecard.scope_warnings,
+    ].join(' '),
+    frameworks: scorecard.frameworks.map((fw) => {
+      const share = (controls: number) =>
+        fw.total_controls === 0 ? 0 : Math.round((controls * 100) / fw.total_controls);
       return {
         framework: fw.framework,
         total_controls: fw.total_controls,
-        passing_controls: fw.passing_controls,
-        failing_controls: fw.failing_controls,
-        unverified_controls: fw.unverified_controls,
+        passing_controls: fw.pass_controls,
+        failing_controls: fw.fail_controls,
+        unverified_controls: fw.warn_controls + fw.not_run_controls,
         open_findings: fw.open_findings,
-        passing_pct:
-          fw.total_controls === 0 ? 0 : Math.round((fw.passing_controls * 100) / fw.total_controls),
-        verified_pct:
-          fw.total_controls === 0 ? 0 : Math.round((verified * 100) / fw.total_controls),
+        passing_pct: share(fw.pass_controls),
+        verified_pct: share(fw.pass_controls + fw.fail_controls),
       };
     }),
   };

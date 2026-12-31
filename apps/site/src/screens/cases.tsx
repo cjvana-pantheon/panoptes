@@ -85,6 +85,7 @@ import { RequestReview } from './investigations.js';
 import { PlaybookPanel } from './playbooks.js';
 import { CaseNavigation } from './case-navigation.js';
 import { CaseTimeline } from './timeline.js';
+import { CaseBehavioralSection } from './behavioral-intelligence-panel.js';
 
 const NOTE_MAX = 20_000;
 
@@ -407,7 +408,7 @@ function CaseBody({
                   <code className="incident-key">{alert.detection}</code>
                   {alert.subject_key ? (
                     <p className="ph-no-capture font-mono text-xs text-muted">
-                      Target:{' '}
+                      Subject:{' '}
                       <bdi className="text-ink">
                         <Text value={alert.subject_key} />
                       </bdi>
@@ -492,6 +493,15 @@ function CaseBody({
             ))}
           </ul>
         )}
+      </Section>
+
+      <Section id="case-behavior" title="Behavioral intelligence">
+        <CaseBehavioralSection
+          key={data.id}
+          caseId={data.id}
+          identityKeys={data.identity_keys}
+          networkKeys={data.network_keys}
+        />
       </Section>
 
       <Section id="case-analysis" title="Analysis">

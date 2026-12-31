@@ -39,9 +39,9 @@ const button = (page: Page, name: string) => page.getByRole('button', { name, ex
 const click = async (page: Page, name: string) => button(page, name).click();
 const input = (page: Page, name: string) => page.getByLabel(name, { exact: true });
 async function fits(page: Page): Promise<void> {
-  expect(
-    await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
-  ).toBeLessThanOrEqual(1);
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth))
+    .toBeLessThanOrEqual(1);
 }
 async function openSingle(page: Page): Promise<void> {
   await click(page, 'All findings');

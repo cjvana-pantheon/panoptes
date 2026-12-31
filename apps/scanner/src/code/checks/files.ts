@@ -29,6 +29,7 @@
 
 import { LineCounter, type Node, isMap, isScalar, isSeq, parseDocument } from 'yaml';
 import { parse as parseToml } from 'smol-toml';
+import { codeAnchor } from '@panoptes/core';
 import { cutText } from '../../close.js';
 import { isContainerFileName } from '../../inventory/parse.js';
 import {
@@ -67,6 +68,16 @@ const SECRET_NAME =
   /(SECRET|TOKEN|PASSW(OR)?D|PASSPHRASE|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|CREDENTIAL)/i;
 const COMPOSE_FILE = /(?:^|\/)(?:docker-)?compose(?:\.[A-Za-z0-9_-]+)*\.ya?ml$/;
 const DOCKER_SOCKET = '/var/run/docker.sock';
+
+/** Counts equal keys, so two identical hits in one file get different anchors: 0, 1, 2. */
+function occurrences(): (key: string) => number {
+  const counts = new Map<string, number>();
+  return (key) => {
+    const seen = counts.get(key) ?? 0;
+    counts.set(key, seen + 1);
+    return seen;
+  };
+}
 
 function baseName(file: string): string {
   return file.slice(file.lastIndexOf('/') + 1);
@@ -156,6 +167,7 @@ function setNames(keyword: string, args: string): string[] {
 
 function checkDockerfile(file: string, text: string): CheckFinding[] {
   const found: CheckFinding[] = [];
+  const occurrence = occurrences();
   const stages = new Set<string>();
   let finalFrom: { image: string; line: number } | undefined;
   let lastUser: string | undefined;
@@ -199,12 +211,14 @@ function checkDockerfile(file: string, text: string): CheckFinding[] {
         });
       }
     } else if (keyword === 'RUN' && PIPED_TO_SHELL.test(args)) {
+      // The command is hashed (codeAnchor), since it can hold a token.
+      const command = args.replace(/\s+/g, ' ').trim();
       found.push({
         check: 'docker-download-piped',
         title: `A RUN in ${file} pipes a download into a shell`,
         path: file,
         line,
-        anchor: `docker:${file}:piped:${String(line)}`,
+        anchor: codeAnchor(`docker:${file}:piped`, command, occurrence(command)),
         evidence: { instruction: 'RUN' },
       });
     }
@@ -230,6 +244,18 @@ function lineOf(node: Node | null | undefined, counter: LineCounter): number {
   return start === undefined ? 1 : counter.linePos(start).line;
 }
 
+/** The path in the container that a volume entry (short or long form) mounts onto. */
+function mountTarget(item: unknown): string {
+  if (isMap(item)) {
+    const target = item.get('target');
+    return typeof target === 'string' ? cutText(target, 200) : '';
+  }
+  if (!isScalar(item)) return '';
+  // source:target[:mode], where the source may be a variable with a default (`${NAME:-/path}`).
+  const parts = cutText(String(item.value), 1_000).match(/(?:\$\{[^}]*\}|[^:])+/g) ?? [];
+  return cutText(parts[1] ?? parts[0] ?? '', 200);
+}
+
 function checkCompose(file: string, text: string): CheckFinding[] {
   const counter = new LineCounter();
   const document = parseDocument(text, { lineCounter: counter, uniqueKeys: false });
@@ -237,6 +263,7 @@ function checkCompose(file: string, text: string): CheckFinding[] {
   const services = document.get('services', true);
   if (!isMap(services)) return [];
   const found: CheckFinding[] = [];
+  const occurrence = occurrences();
   for (const pair of services.items) {
     const name = isScalar(pair.key) ? cutText(String(pair.key.value), 100) : '';
     const service = pair.value;
@@ -280,13 +307,13 @@ function checkCompose(file: string, text: string): CheckFinding[] {
         }
       }
       if (source === undefined) continue;
-      const line = lineOf(source, counter);
+      const mount = `compose:${file}:${name}:socket:${mountTarget(item)}`;
       found.push({
         check: 'compose-docker-socket',
         title: `The ${name} service in ${file} mounts the Docker socket`,
         path: file,
-        line,
-        anchor: `compose:${file}:${name}:socket:${String(line)}`,
+        line: lineOf(source, counter),
+        anchor: `${mount}#${String(occurrence(mount))}`,
         evidence: { service: name },
       });
     }

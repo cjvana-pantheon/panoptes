@@ -123,7 +123,6 @@ const settingsSchema = z.object({
   environment_values: z.record(z.string(), z.enum(LABEL_ENVIRONMENTS)).readonly(),
   cve_reviews_enabled: z.boolean(),
   rescans_enabled: z.boolean(),
-  auto_rescan_on_events: z.boolean(),
 });
 
 export const inventorySettingsGet = defineCapability({
@@ -132,8 +131,7 @@ export const inventorySettingsGet = defineCapability({
   description:
     'Returns the label and tag keys read for trust level, owner, environment and resource group, ' +
     'what each environment value means, the trust level to score an unclassified resource at, and ' +
-    'whether the worker runs scheduled vulnerability reviews, answers rescan requests, and ' +
-    'automatically enqueues event-driven rescans (auto_rescan_on_events).',
+    'whether the worker runs scheduled vulnerability reviews and answers rescan requests.',
   scope: 'read',
   write: false,
   mcp: false,
@@ -149,12 +147,9 @@ export const inventorySettingsSet = defineCapability({
     'Sets the label and tag keys read for trust level, owner, environment and resource group, what ' +
     'each environment value means, and the trust level to score an unclassified resource at. ' +
     'cve_reviews_enabled and rescans_enabled turn the worker steps that review vulnerabilities and ' +
-    'answer rescan requests on or off; auto_rescan_on_events (off by default) lets the worker ' +
-    'enqueue bounded, deduplicated rescans from GCP cloud_config_changed events, production ' +
-    'GitHub deployments, and new critical/KEV vulnerability claims while rescans_enabled is on. ' +
-    'A setting left out keeps its value. No label value can mean sandbox: only a classification ' +
-    'rule can hide a resource. Collected resources change on the next collection, ingested ones ' +
-    'when they are next sent. Requires an active administrator session.',
+    'answer rescan requests on or off. A setting left out keeps its value. No label value can mean ' +
+    'sandbox: only a classification rule can hide a resource. Collected resources change on the ' +
+    'next collection, ingested ones when they are next sent. Requires an active administrator session.',
   scope: 'admin',
   write: true,
   accountOnly: true,
@@ -171,7 +166,6 @@ export const inventorySettingsSet = defineCapability({
       .optional(),
     cve_reviews_enabled: z.boolean().optional(),
     rescans_enabled: z.boolean().optional(),
-    auto_rescan_on_events: z.boolean().optional(),
   }),
   output: settingsSchema,
   async handler(ctx, input) {
@@ -188,7 +182,6 @@ export const inventorySettingsSet = defineCapability({
       environment_values: input.environment_values ?? { ...current.environment_values },
       cve_reviews_enabled: input.cve_reviews_enabled ?? current.cve_reviews_enabled,
       rescans_enabled: input.rescans_enabled ?? current.rescans_enabled,
-      auto_rescan_on_events: input.auto_rescan_on_events ?? current.auto_rescan_on_events,
     };
     await db`
       insert into inventory_settings ${db({
@@ -206,10 +199,9 @@ export const inventorySettingsSet = defineCapability({
         environment_values = excluded.environment_values,
         cve_reviews_enabled = excluded.cve_reviews_enabled,
         rescans_enabled = excluded.rescans_enabled,
-        auto_rescan_on_events = excluded.auto_rescan_on_events,
         updated_by = excluded.updated_by,
         updated_at = excluded.updated_at`;
-    const switches = ['cve_reviews_enabled', 'rescans_enabled', 'auto_rescan_on_events'];
+    const switches = ['cve_reviews_enabled', 'rescans_enabled'];
     if (Object.keys(input).some((key) => !switches.includes(key))) await collectSoon(db);
     return next;
   },

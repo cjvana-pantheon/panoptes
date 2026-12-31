@@ -1,5 +1,20 @@
 export * from './activity.js';
 export * from './arch-diff.js';
+export * from './behavioral-patterns.js';
+export type {
+  BehavioralCounterfactual,
+  BehavioralFeatureAttribution,
+  BehavioralFeatureMap,
+  BehavioralFeatureVector,
+  BehavioralMlPrediction,
+  BehavioralModelMetadata,
+  PercentileThresholds,
+  UncertaintyBand,
+} from './behavioral-ml.js';
+export * from './edr.js';
+export * from './siem.js';
+export * from './waf-mitigations.js';
+export * from './remediation-followups.js';
 export * from './corpus.js';
 export * from './enums.js';
 export * from './errors.js';
@@ -9,7 +24,6 @@ export * from './advisories.js';
 export * from './fingerprint.js';
 export * from './fleet-inventory.js';
 export * from './forensics.js';
-export * from './interim-mitigations.js';
 export * from './gateway-address.js';
 export * from './governance.js';
 export * from './graph.js';

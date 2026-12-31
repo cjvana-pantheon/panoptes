@@ -192,7 +192,7 @@ describe('models.scorecard capability metadata and pure calculations', () => {
   });
 });
 
-describe('models.scorecard against real PostgreSQL 17', () => {
+describe('models.scorecard against real PostgreSQL', () => {
   it('aggregates investigator_runs, deep_audit_findings, and model_calls with $0 local cost and noisy warnings', () =>
     withRuntimeTestDb(async (db) => {
       const readToken = tokenActor(randomUUID(), ['read']);

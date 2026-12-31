@@ -112,6 +112,18 @@ export function KpiStrip({
   );
 }
 
+/**
+ * The value and tone of one summary item. Until the read behind that item has data, because it is
+ * still loading or it failed, the item is a neutral '-', never a zero or a pass.
+ */
+export function kpi<T extends ReactNode>(
+  loaded: boolean,
+  value: T,
+  tone: Tone = 'neutral'
+): { value: T | '-'; tone: Tone } {
+  return loaded ? { value, tone } : { value: '-', tone: 'neutral' };
+}
+
 /** Compact inline attack-path chip chain for Rundown and Attack Paths rows. */
 export function PathChips({ steps }: { steps: readonly PathStep[] }): ReactNode {
   if (steps.length === 0) return null;

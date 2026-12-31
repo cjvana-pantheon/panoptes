@@ -3,13 +3,20 @@
 // and persists the created issue identifier/URL in external_ref.
 import type { Severity } from '@panoptes/core';
 import { z } from 'zod';
-import { SinkSsrfError, parseRetryAfterMs, pinnedSinkPost, validateSinkUrl } from './ssrf.js';
+import {
+  SinkSsrfError,
+  neverSent,
+  parseRetryAfterMs,
+  pinnedSinkPost,
+  validateSinkUrl,
+} from './ssrf.js';
 import {
   type SinkMessage,
   type SinkSendResult,
   type SinkTransportOptions,
   sanitizePlainText,
   severityLabel,
+  ticketTitle,
 } from './types.js';
 
 export const LINEAR_GRAPHQL_URL = 'https://api.linear.app/graphql';
@@ -124,7 +131,7 @@ export async function sendLinearNotification(
 
   const input: Record<string, unknown> = {
     teamId: config.data.team_id,
-    title: sanitizePlainText(`[${severityLabel(message.severity)}] ${message.title}`, 200),
+    title: ticketTitle(message, 200),
     description: descriptionLines.join('\n'),
     priority: mapLinearPriority(message.severity),
     ...(config.data.label_ids && config.data.label_ids.length > 0
@@ -165,27 +172,23 @@ export async function sendLinearNotification(
       try {
         parsedBody = JSON.parse(res.body);
       } catch {
+        parsedBody = null;
+      }
+      const reply = linearResponseSchema.safeParse(parsedBody).data;
+      const created = reply?.data?.issueCreate;
+      if (created?.success !== true) {
+        const refused = created?.success === false || Boolean(reply?.errors?.length);
         return {
           status: 'failed',
           httpStatus: 200,
           externalRef: null,
           retryAfterMs: null,
-          errorClass: 'malformed',
+          // Without a clear refusal the issue may exist, and later cycles don't retry `malformed`.
+          errorClass: refused ? 'graphql_error' : 'malformed',
           retryable: false,
         };
       }
-      const parsed = linearResponseSchema.safeParse(parsedBody);
-      if (!parsed.success || parsed.data.data?.issueCreate?.success !== true) {
-        return {
-          status: 'failed',
-          httpStatus: 200,
-          externalRef: null,
-          retryAfterMs: null,
-          errorClass: 'graphql_error',
-          retryable: false,
-        };
-      }
-      const issue = parsed.data.data.issueCreate.issue;
+      const issue = created.issue;
       const ref = issue?.url ?? issue?.identifier ?? issue?.id ?? null;
       return {
         status: 'sent',
@@ -215,14 +218,16 @@ export async function sendLinearNotification(
       errorClass: retryable ? 'unavailable' : 'refused',
       retryable,
     };
-  } catch {
+  } catch (error) {
+    // Once the request went out, Linear may have created the issue before the connection broke.
+    const retryable = neverSent(error);
     return {
       status: 'failed',
       httpStatus: null,
       externalRef: null,
       retryAfterMs: null,
-      errorClass: 'unreachable',
-      retryable: true,
+      errorClass: retryable ? 'not_connected' : 'unreachable',
+      retryable,
     };
   }
 }

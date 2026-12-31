@@ -6,6 +6,7 @@
 // data_collection: deny and zdr: true).
 import {
   branchSchema,
+  ciAuditBudgetLeft,
   fileFinding,
   isWatchableUrl,
   repoNameSchema,
@@ -111,6 +112,10 @@ const diffPayloadSchema = z.object({
   repo: repoNameSchema,
   branch: branchSchema,
   base_branch: branchSchema,
+  head_sha: z
+    .string()
+    .regex(/^([0-9a-f]{40}|[0-9a-f]{64})$/)
+    .optional(),
   pr_number: z.int().min(1).max(2_147_483_647).optional(),
   budget_micros: z.int().min(0).max(MODEL_CAP_MAX_MICROS).default(DEEP_AUDIT_DEFAULT_BUDGET_MICROS),
   diff_hash: z
@@ -1251,6 +1256,27 @@ export function auditDiffReview(config: DeepAuditConfig): JobHandler {
 
       await ctx.db`update deep_audit_runs set commit = ${diff.headCommit} where id = ${runId}`;
 
+      // The branch moved between the request and this checkout. Reviewing the new tip would hand its
+      // verdict to the commit that asked, and that tip gets a run of its own.
+      if (payload.head_sha !== undefined && diff.headCommit !== payload.head_sha) {
+        await finishRun(
+          ctx.db,
+          runId,
+          'failed',
+          { spentMicros: 0, unitsPlanned: 0, unitsReviewed: 0 },
+          now()
+        );
+        return {
+          run_id: runId,
+          state: 'failed',
+          head_moved: true,
+          units_planned: 0,
+          units_reviewed: 0,
+          model_calls: 0,
+          findings_filed: 0,
+        };
+      }
+
       const reviewable = diff.changedFiles.filter(
         (file) =>
           classifyAuditFile({ path: file.path, bytes: file.bytes, content: file.content }).review
@@ -1401,28 +1427,6 @@ export function auditDiffReview(config: DeepAuditConfig): JobHandler {
         contents,
         upcomingCodeBytes: diffBytes,
       });
-      if (diffExactBound + verifyReserve > payload.budget_micros) {
-        await ctx.db`
-          update deep_audit_units set status = 'skipped_budget'
-          where run_id = ${runId} and unit_id = 'diff'`;
-        await finishRun(
-          ctx.db,
-          runId,
-          'budget_capped',
-          { spentMicros: 0, unitsPlanned: 1, unitsReviewed: 0 },
-          now()
-        );
-        return {
-          run_id: runId,
-          state: 'budget_capped',
-          diff_truncated: diffTruncated,
-          units_planned: 1,
-          units_reviewed: 0,
-          model_calls: 0,
-          findings_filed: 0,
-        };
-      }
-
       if (ctx.signal.aborted) {
         await finishRun(
           ctx.db,
@@ -1442,9 +1446,39 @@ export function auditDiffReview(config: DeepAuditConfig): JobHandler {
         };
       }
 
-      await ctx.db`
-        update deep_audit_units set status = 'reviewing'
-        where run_id = ${runId} and unit_id = 'diff'`;
+      // Other CI audits of the repository may have spent since this one was queued, so its share of
+      // the monthly cap is settled here, in the transaction that marks it as spending.
+      const claimant = runId;
+      const budgetMicros = await ctx.db.begin(async (tx) => {
+        const left = await ciAuditBudgetLeft(tx, claimant, now());
+        const budget = Math.min(payload.budget_micros, left ?? payload.budget_micros);
+        const fits = diffExactBound + verifyReserve <= budget;
+        await tx`
+          update deep_audit_units set status = ${fits ? 'reviewing' : 'skipped_budget'}
+          where run_id = ${claimant} and unit_id = 'diff'`;
+        if (fits) {
+          await tx`update deep_audit_runs set budget_micros = ${budget} where id = ${claimant}`;
+        }
+        return fits ? budget : null;
+      });
+      if (budgetMicros === null) {
+        await finishRun(
+          ctx.db,
+          runId,
+          'budget_capped',
+          { spentMicros: 0, unitsPlanned: 1, unitsReviewed: 0 },
+          now()
+        );
+        return {
+          run_id: runId,
+          state: 'budget_capped',
+          diff_truncated: diffTruncated,
+          units_planned: 1,
+          units_reviewed: 0,
+          model_calls: 0,
+          findings_filed: 0,
+        };
+      }
 
       const tracked = await runModelCallTracked({
         db: ctx.db,
@@ -1589,7 +1623,7 @@ export function auditDiffReview(config: DeepAuditConfig): JobHandler {
         ...(payload.pr_number === undefined ? {} : { prNumber: payload.pr_number }),
         candidates,
         contents,
-        runBudgetMicros: payload.budget_micros,
+        runBudgetMicros: budgetMicros,
         spentMicros,
         onSpend: (total) => {
           spentMicros = total;

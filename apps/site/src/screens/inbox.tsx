@@ -72,7 +72,9 @@ const notices = pageOf(
     message: z.string(),
     href: z
       .string()
-      .regex(/^\/(?:alerts|jobs|providers|reports|(?:findings|cases|response)\/[a-f0-9-]{36})$/),
+      .regex(
+        /^\/(?:alerts|cases|cloud-posture\/runtime|jobs|providers|reports|(?:findings|cases|response)\/[a-f0-9-]{36})$/
+      ),
     created_at: z.string(),
     read_at: z.string().nullable(),
     delivery,

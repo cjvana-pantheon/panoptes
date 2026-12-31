@@ -77,8 +77,10 @@ spec:
               value: {{ .Values.api.port | quote }}
             - name: PANOPTES_SITE_DIR
               value: /opt/desk/site
+            # The API needs a private directory. A volume's own root is open to its group and others,
+            # so the API creates this one inside it.
             - name: PANOPTES_CHATGPT_LOCAL_DIR
-              value: /var/lib/panoptes/plan
+              value: /var/lib/panoptes/plan/private
             - name: PANOPTES_PUBLIC_URL
               value: {{ .Values.config.publicUrl | quote }}
             - name: PANOPTES_USAGE_ENABLED

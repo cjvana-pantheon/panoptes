@@ -190,6 +190,164 @@ describe('pnpm scope', () => {
   });
 });
 
+describe('pnpm scope of a lockfile with no importers', () => {
+  // A repository of one package: lockfiles 5 and 6 name its dependencies at the root.
+  it('reads the root groups of a lockfile 6', () => {
+    const found = scopes(
+      parsePnpmLock(`lockfileVersion: '6.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+dependencies:
+  lodash-old:
+    specifier: npm:lodash@4.17.20
+    version: /lodash@4.17.20
+  react-dom:
+    specifier: ^18.2.0
+    version: 18.2.0(react@18.2.0)
+
+optionalDependencies:
+  fsevents:
+    specifier: ^2.3.3
+    version: 2.3.3
+
+devDependencies:
+  vitest:
+    specifier: ^0.34.6
+    version: 0.34.6
+
+packages:
+
+  /fsevents@2.3.3:
+    resolution: {integrity: sha512-AAAA}
+    optional: true
+
+  /lodash@4.17.20:
+    resolution: {integrity: sha512-BBBB}
+    dev: false
+
+  /react-dom@18.2.0(react@18.2.0):
+    resolution: {integrity: sha512-CCCC}
+    peerDependencies:
+      react: ^18.2.0
+    dependencies:
+      scheduler: 0.23.0
+    dev: false
+
+  /scheduler@0.23.0:
+    resolution: {integrity: sha512-DDDD}
+    dev: false
+
+  /tinypool@0.7.0:
+    resolution: {integrity: sha512-EEEE}
+    dev: true
+
+  /vitest@0.34.6:
+    resolution: {integrity: sha512-FFFF}
+    dependencies:
+      tinypool: 0.7.0
+    dev: true
+`)
+    );
+    expect(found['react-dom@18.2.0']).toEqual(['prod', true, ['.'], '. > react-dom']);
+    expect(found['scheduler@0.23.0']).toEqual(['prod', false, ['.'], '. > react-dom > scheduler']);
+    expect(found['lodash@4.17.20']).toEqual(['prod', true, ['.'], '. > lodash-old']);
+    expect(found['fsevents@2.3.3']?.[0]).toBe('prod');
+    expect(found['vitest@0.34.6']).toEqual(['dev', true, [], '. > vitest']);
+    expect(found['tinypool@0.7.0']).toEqual(['dev', false, [], '. > vitest > tinypool']);
+  });
+
+  it('reads the root groups of a lockfile 5, peers in its keys and versions', () => {
+    const found = scopes(
+      parsePnpmLock(`lockfileVersion: 5.4
+
+specifiers:
+  '@babel/plugin-syntax-jsx': ^7.18.6
+  react: ^17.0.2
+  react-dom: ^17.0.2
+
+dependencies:
+  react: 17.0.2
+  react-dom: 17.0.2_react@17.0.2
+
+devDependencies:
+  '@babel/plugin-syntax-jsx': 7.18.6_@babel+core@7.20.5
+
+packages:
+
+  /@babel/core/7.20.5:
+    resolution: {integrity: sha512-AAAA}
+    dev: true
+
+  /@babel/plugin-syntax-jsx/7.18.6_@babel+core@7.20.5:
+    resolution: {integrity: sha512-BBBB}
+    peerDependencies:
+      '@babel/core': ^7.0.0-0
+    dependencies:
+      '@babel/core': 7.20.5
+    dev: true
+
+  /react-dom/17.0.2_react@17.0.2:
+    resolution: {integrity: sha512-CCCC}
+    peerDependencies:
+      react: 17.0.2
+    dependencies:
+      react: 17.0.2
+      scheduler: 0.20.2
+    dev: false
+
+  /react/17.0.2:
+    resolution: {integrity: sha512-DDDD}
+    dev: false
+
+  /scheduler/0.20.2:
+    resolution: {integrity: sha512-EEEE}
+    dev: false
+`)
+    );
+    expect(found).toEqual({
+      '@babel/core@7.20.5': ['dev', false, [], '. > @babel/plugin-syntax-jsx > @babel/core'],
+      '@babel/plugin-syntax-jsx@7.18.6': ['dev', true, [], '. > @babel/plugin-syntax-jsx'],
+      'react-dom@17.0.2': ['prod', true, ['.'], '. > react-dom'],
+      'react@17.0.2': ['prod', true, ['.'], '. > react'],
+      'scheduler@0.20.2': ['prod', false, ['.'], '. > react-dom > scheduler'],
+    });
+  });
+
+  it('calls a package prod when any of its peer variants is', () => {
+    const items = parsePnpmLock(`lockfileVersion: 5.4
+
+dependencies:
+  ledger-form: 1.0.0_react@17.0.2
+
+devDependencies:
+  storybook: 6.5.0
+
+packages:
+
+  /ledger-form/1.0.0_react@16.14.0:
+    resolution: {integrity: sha512-AAAA}
+    dev: true
+
+  /ledger-form/1.0.0_react@17.0.2:
+    resolution: {integrity: sha512-AAAA}
+
+  /storybook/6.5.0:
+    resolution: {integrity: sha512-BBBB}
+    dependencies:
+      ledger-form: 1.0.0_react@16.14.0
+    dev: true
+`);
+    expect(items.map((item) => [item.package, item.scope])).toEqual([
+      ['ledger-form', 'prod'],
+      ['ledger-form', 'prod'],
+      ['storybook', 'dev'],
+    ]);
+  });
+});
+
 describe('package-lock.json scope', () => {
   const lock = JSON.stringify({
     name: 'fixture',
@@ -338,6 +496,32 @@ describe('yarn.lock', () => {
     ]);
     expect(found['colord@2.11.0']?.[0]).toBe('prod');
     expect(found['prettier@3.10.2']?.[0]).toBe('dev');
+  });
+
+  it('follows a classic alias from the manifest to the package it installs', () => {
+    const lock = `# yarn lockfile v1
+
+
+"lodash-old@npm:lodash@4.17.20":
+  version "4.17.20"
+
+wrap@^1.0.0:
+  version "1.0.0"
+  dependencies:
+    string-width-cjs "npm:string-width@^4.2.0"
+
+"string-width-cjs@npm:string-width@^4.2.0":
+  version "4.2.3"
+`;
+    const manifest = JSON.stringify({
+      dependencies: { 'lodash-old': 'npm:lodash@4.17.20' },
+      devDependencies: { wrap: '^1.0.0' },
+    });
+    expect(scopes(parseYarnLock(lock, { manifest }))).toEqual({
+      'lodash@4.17.20': ['prod', true, ['.'], '. > lodash-old'],
+      'wrap@1.0.0': ['dev', true, [], '. > wrap'],
+      'string-width@4.2.3': ['dev', false, [], '. > wrap > string-width-cjs'],
+    });
   });
 
   it('calls every package unknown when there is no manifest beside it', () => {

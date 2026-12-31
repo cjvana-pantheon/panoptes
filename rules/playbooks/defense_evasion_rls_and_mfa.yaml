@@ -1,0 +1,15 @@
+key: defense_evasion_rls_and_mfa
+version: 1
+title: Defense evasion security control tamper review
+trigger: alert
+steps:
+  - kind: gather
+  - kind: checklist
+    tasks:
+      - Inspect the disabled row-level security policies, MFA bypass events, and cloud security configuration changes immediately.
+      - Check for follow-on data reads, exports, or credential creation executed after the controls were weakened.
+      - Re-enable RLS, MFA enforcement, and hardened baseline settings, then rotate credentials for the acting identity.
+  - kind: analysis
+  - kind: due
+    days: 1
+  - kind: notify

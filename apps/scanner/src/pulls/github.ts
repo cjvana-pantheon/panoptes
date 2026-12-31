@@ -1,6 +1,7 @@
 // What the pull request scan reads from GitHub's REST API, every call through githubGet (GET only,
 // redirects refused):
-//   GET /repos/{owner}/{repo}/pulls?state=open&per_page=100          the open pull requests
+//   GET /repos/{owner}/{repo}/pulls?state=open&sort=created&direction=desc&per_page=100
+//                                                                     the open pull requests
 //   GET /repos/{owner}/{repo}/pulls/{number}/files?per_page=100       what one changes (up to 3000)
 //   GET /repos/{owner}/{repo}/git/blobs/{sha}                         one changed file's content
 //   GET /repos/{owner}/{repo}/contents/{path}?ref={sha}               one base-commit file's content
@@ -96,13 +97,21 @@ function dateOf(text: string | null | undefined): Date | null {
   return Number.isNaN(at.getTime()) ? null : at;
 }
 
-/** The open pull requests of `slug` (at most five pages of 100). */
+/**
+ * The open pull requests of `slug`, newest first (at most five pages of 100). `truncated` says that
+ * older ones are open too and were not read.
+ */
 export async function listOpenPulls(
   reader: GithubReader,
   slug: string,
   signal: AbortSignal
-): Promise<{ ok: true; pulls: PullSummary[] } | NotRead> {
-  const read = await pagesOf(reader, `${repoPath(slug)}/pulls?state=open&per_page=100`, 5, signal);
+): Promise<{ ok: true; pulls: PullSummary[]; truncated: boolean } | NotRead> {
+  const read = await pagesOf(
+    reader,
+    `${repoPath(slug)}/pulls?state=open&sort=created&direction=desc&per_page=100`,
+    5,
+    signal
+  );
   if (!read.ok) return read;
   const pulls: PullSummary[] = [];
   for (const raw of read.items) {
@@ -129,7 +138,7 @@ export async function listOpenPulls(
       updatedAt: dateOf(pull.updated_at),
     });
   }
-  return { ok: true, pulls };
+  return { ok: true, pulls, truncated: read.truncated };
 }
 
 export interface ChangedFile {
