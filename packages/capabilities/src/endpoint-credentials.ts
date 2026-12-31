@@ -401,8 +401,21 @@ export const endpointCredsEventsIngest = defineCapability({
     }
 
     // On a machine that reports linux, an event whose collector names no family is one of linux too.
+    // Only an event that will be stored counts: not a replay, nor a deletion that may find no case.
+    const replays = new Set(
+      (
+        await ctx.db<{ event_id: string }[]>`
+          select event_id from endpoint_credential_events
+          where source = ${input.source}
+            and event_id = any(${prepared.map((p) => p.event_id)}::text[])`
+      ).map((row) => row.event_id)
+    );
     const linuxMachines = new Set(
-      prepared.filter((p) => p.os_family === 'linux').map((p) => p.machine_key)
+      prepared
+        .filter(
+          (p) => p.os_family === 'linux' && p.credential_class !== null && !replays.has(p.event_id)
+        )
+        .map((p) => p.machine_key)
     );
     for (const row of await ctx.db<{ machine_key: string }[]>`
       select m.machine_key from unnest(${machines}::text[]) as m (machine_key)
@@ -465,7 +478,7 @@ export const endpointCredsEventsIngest = defineCapability({
           if (openCase?.os_family === 'unknown' && osFamily !== 'unknown') {
             await sp`
               update endpoint_credential_cases
-              set os_family = ${osFamily}, updated_at = ${now}
+              set os_family = ${osFamily}, path_hash = ${pathHash}, updated_at = ${now}
               where id = ${openCase.id}::uuid`;
           }
 
@@ -749,11 +762,10 @@ export const endpointCredsWeeklySummary = defineCapability({
         with linux as (
           select distinct machine_key from endpoint_credential_events where os_family = 'linux'
         ), writes as (
-          -- Events from before their machine reported linux keep the hash that folds case.
+          -- One file can have events of several families on a machine that has reported linux.
           select e.credential_class, e.machine_key, e.observed_at,
-                 e.machine_key || ':' || case
-                   when e.os_family = 'unknown' and l.machine_key is not null then e.exact_path_hash
-                   else e.path_hash end as file
+                 e.machine_key || ':' || case when l.machine_key is null then e.path_hash
+                                              else e.exact_path_hash end as file
           from endpoint_credential_events e
           left join linux l on l.machine_key = e.machine_key
           where e.event_kind in ('created', 'modified')

@@ -841,7 +841,7 @@ describe('endpoint plaintext credential-file hygiene capabilities', () => {
 
   it('finds the case of the same path when a machine reports linux and another family', () =>
     withRuntimeTestDb(async (db) => {
-      const { ingest, cases } = await desk(db);
+      const { ingest, cases, weekly } = await desk(db);
       const path = '/Users/Dev/.env';
       const container = { os_family: 'linux', event_kind: 'created', path: '/srv/other/.env' };
       for (const family of ['macos', 'windows']) {
@@ -863,6 +863,25 @@ describe('endpoint plaintext credential-file hygiene capabilities', () => {
           expect(items.map((item) => item.normalized_path.text)).toEqual([container.path]);
         }
       }
+      // Two files on each of the eight machines, counted once whatever the family of their events.
+      await ingest(
+        ...['macos', 'windows'].flatMap((family) =>
+          [0, 1, 2, 3].flatMap((i) =>
+            [family, 'linux', 'unknown'].map((os_family) => ({
+              machine_key: `${family}-${i}`,
+              os_family,
+              event_kind: 'modified',
+              path,
+              at: ago(5),
+            }))
+          )
+        ),
+        ...['macos', 'windows'].flatMap((family) =>
+          [0, 1, 2, 3].map((i) => ({ ...container, machine_key: `${family}-${i}`, at: ago(5) }))
+        )
+      );
+      const dotenv = (await weekly()).items.find((item) => item.credential_class === 'dotenv');
+      expect(dotenv).toMatchObject({ machines_7d: 8, files_7d: 16 });
 
       // Two open cases can match a path on such a machine. The one with the same path is taken,
       // whichever of the two hashes sorts first.
@@ -895,16 +914,44 @@ describe('endpoint plaintext credential-file hygiene capabilities', () => {
       const { items } = await cases({ status: 'open' });
       expect(items.map((item) => item.normalized_path.text)).toEqual([upper]);
 
-      // A write in a disabled class is not stored, so it changes no case either.
+      // An event that is not stored changes no case: a write in a disabled class, a deletion of a
+      // file without a class or case, and a replay that now names linux.
       await policy('kubeconfig', 'disabled');
       const on = { machine_key: 'laptop-02' };
-      await ingest({ ...on, event_kind: 'created', path: upper, at: ago(5) });
-      const skipped = { ...on, os_family: 'linux', event_kind: 'created', path: '/h/.kube/config' };
-      expect(await ingest({ ...skipped, at: ago(4) })).toMatchObject({
+      const first = { ...on, event_id: 'write-1', event_kind: 'created', path: upper, at: ago(5) };
+      await ingest(first);
+      const linux = { ...on, os_family: 'linux', at: ago(4) };
+      expect(
+        await ingest(
+          { ...linux, event_kind: 'created', path: '/h/.kube/config' },
+          { ...linux, event_kind: 'deleted', path: '/tmp/build.log' },
+          { ...first, os_family: 'linux' }
+        )
+      ).toMatchObject({
         inserted: 0,
         disabled_skipped: 1,
+        unclassified_skipped: 1,
+        duplicates_skipped: 1,
       });
       expect((await cases(on)).items.map((item) => item.os_family)).toEqual(['unknown']);
+      // Letter case still does not split a file here.
+      expect(await ingest({ ...on, event_kind: 'deleted', path: lower, at: ago(3) })).toMatchObject(
+        { cases_closed_deleted: 1 }
+      );
+
+      // A linux deletion without a class finds the case by its path, and is stored.
+      const token = { machine_key: 'laptop-03', path: '/srv/App/deploy.txt' };
+      const typed = { ...token, credential_class: 'cli_token' };
+      await ingest({ ...typed, event_kind: 'created', at: ago(5) });
+      expect(
+        await ingest({ ...token, os_family: 'linux', event_kind: 'deleted', at: ago(6) })
+      ).toMatchObject({ inserted: 1, cases_closed_deleted: 0 });
+      expect(
+        await ingest({ ...typed, path: '/srv/app/deploy.txt', event_kind: 'created', at: ago(4) })
+      ).toMatchObject({ cases_opened: 1 });
+      expect(await ingest({ ...token, event_kind: 'deleted', at: ago(3) })).toMatchObject({
+        cases_closed_deleted: 1,
+      });
     }));
 
   it('does not close a case when a file with a space around its name is deleted', () =>
