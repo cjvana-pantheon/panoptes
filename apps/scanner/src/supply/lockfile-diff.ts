@@ -1095,12 +1095,12 @@ export function parseYarnLockfile(text: string, file = 'yarn.lock'): LockedPacka
       const indent = line.length - line.trimStart().length;
       if (indent <= 2) {
         inDeps = trimmed === 'dependencies:' || trimmed === 'optionalDependencies:';
-        const verMatch = /^version\s+(.+)$/.exec(trimmed);
+        const verMatch = /^version\s+(\S.*)$/.exec(trimmed);
         if (verMatch?.[1] !== undefined) {
           curVersion = clampText(unquoteScalar(verMatch[1]));
           continue;
         }
-        const resMatch = /^resolved\s+(.+)$/.exec(trimmed);
+        const resMatch = /^resolved\s+(\S.*)$/.exec(trimmed);
         if (resMatch?.[1] !== undefined) {
           const full = unquoteScalar(resMatch[1]);
           const hashIdx = full.indexOf('#');
@@ -1111,14 +1111,14 @@ export function parseYarnLockfile(text: string, file = 'yarn.lock'): LockedPacka
           }
           continue;
         }
-        const intMatch = /^integrity\s+(.+)$/.exec(trimmed);
+        const intMatch = /^integrity\s+(\S.*)$/.exec(trimmed);
         if (intMatch?.[1] !== undefined) {
           curIntegrity = clampText(unquoteScalar(intMatch[1]));
         }
         continue;
       }
       if (inDeps) {
-        const depMatch = /^("[^"]+"|\S+)\s+(.+)$/.exec(trimmed);
+        const depMatch = /^("[^"]+"|\S+)\s+(\S.*)$/.exec(trimmed);
         if (depMatch?.[1] !== undefined && depMatch[2] !== undefined) {
           curDeps.push(`${unquoteScalar(depMatch[1])}@${unquoteScalar(depMatch[2])}`);
         }

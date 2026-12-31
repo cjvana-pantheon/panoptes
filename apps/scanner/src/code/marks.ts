@@ -32,9 +32,14 @@ function reasonText(text: string): string | null {
 
 /** The mark on one line, and whether the comment holding it is all the line holds. */
 function markOn(text: string): { mark: Mark; alone: boolean } | undefined {
-  const found = MARK.exec(text);
+  // `.*$` matches only after the last character that `.` does not match, so the search starts at the
+  // comment sign (at most 4 characters) that can stand before it. From an earlier start each mark on
+  // the line would read on to that character in vain.
+  const ends = ['\n', '\r', '\u2028', '\u2029'].map((end) => text.lastIndexOf(end));
+  const start = Math.max(text.slice(0, Math.max(...ends) + 1).trimEnd().length - 4, 0);
+  const found = MARK.exec(text.slice(start));
   if (found?.[2] === undefined) return undefined;
-  const before = text.slice(0, found.index).trim();
+  const before = text.slice(0, start + found.index).trim();
   const alone = before === '' || before === '{';
   // The rest of the comment, without the closing of a block, JSX or HTML comment (linear O(n)).
   let rest = found[2].trimEnd();

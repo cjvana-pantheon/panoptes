@@ -136,6 +136,15 @@ export function cleanItems(items: readonly ParsedItem[]): ParsedItem[] {
   return kept;
 }
 
+/**
+ * Where the last line of `text` starts, counting each character that `.` does not match as the end
+ * of a line. A pattern that ends in `.*$` can match only from there on, so it is run only on that
+ * part: on the whole text it would try every earlier start and read on from each.
+ */
+function lastLineStart(text: string): number {
+  return Math.max(...['\n', '\r', '\u2028', '\u2029'].map((end) => text.lastIndexOf(end))) + 1;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -611,7 +620,7 @@ function yarnBerryEntries(text: string): YarnEntry[] {
     if (key === '__metadata') continue;
     const entry = asRecord(raw);
     const resolution = stringOf(entry.resolution) ?? '';
-    const workspace = /@workspace:(.+)$/.exec(resolution)?.[1];
+    const workspace = /@workspace:(.+)$/.exec(resolution.slice(lastLineStart(resolution)))?.[1];
     const version = stringOf(entry.version) ?? '';
     const npm = YARN_NPM_RESOLUTION.exec(resolution);
     entries.push({
@@ -659,7 +668,7 @@ function yarnClassicEntries(text: string): YarnEntry[] {
       continue;
     }
     if (!inDependencies) continue;
-    const dependency = /^("[^"]+"|\S+)\s+"?([^"]*)"?$/.exec(body);
+    const dependency = /^("[^"]+"|\S+)\s+(?!\s)"?([^"]*)"?$/.exec(body);
     if (dependency?.[1] !== undefined && dependency[2] !== undefined) {
       const name = unquote(dependency[1]);
       current.dependencies.push([name, `${name}@${dependency[2]}`]);
@@ -1153,7 +1162,16 @@ function dependency(ecosystem: InventoryEcosystem, name: string, found: string):
   return { ecosystem, kind: 'dependency', package: name, version: found };
 }
 
-const REQUIREMENT = /^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(\[[^\]]*\])?\s*(.*)$/;
+/** Each lookahead ends a run where it stops, so a line that cannot match is given up at once. */
+const REQUIREMENT =
+  /^([A-Za-z0-9][A-Za-z0-9._-]*)(?![A-Za-z0-9._-])\s*(?!\s)(?:(\[[^\]]*\])\s*(?!\s))?(.*)$/;
+
+/** A line of a requirements file without its comment. */
+function withoutComment(line: string): string {
+  // The blank before a `#` can be the character that ends the line before, so it is kept.
+  const start = Math.max(lastLineStart(line) - 1, 0);
+  return line.slice(0, start) + line.slice(start).replace(/(^|\s)#.*$/, '');
+}
 
 /**
  * requirements*.txt: each requirement, its version the `==` or `===` pin, else the specifier as
@@ -1168,7 +1186,7 @@ export const parseRequirements: Parser = (text) => {
     .split(/\r?\n/);
   const items: ParsedItem[] = [];
   for (const raw of lines) {
-    const line = raw.replace(/(^|\s)#.*$/, '').trim();
+    const line = withoutComment(raw).trim();
     if (line === '' || line.startsWith('-') || line.includes('://')) continue;
     const match = REQUIREMENT.exec(line);
     if (match?.[1] === undefined) continue;
@@ -1318,7 +1336,7 @@ export const parsePackageJson: Parser = (text) => {
 /** rust-toolchain.toml (its [toolchain] channel) or a plain rust-toolchain file (its first line). */
 export const parseRustToolchain: Parser = (text) => {
   let channel: string | undefined;
-  if (/^\s*\[toolchain\]/m.test(text)) {
+  if (/^[^\S\n\r\u2028\u2029]*\[toolchain\]/m.test(text)) {
     channel = stringOf(asRecord(asRecord(parseToml(text)).toolchain).channel);
   } else {
     channel = text.split(/\r?\n/)[0]?.trim();
